@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.44.2
+
+- Add `ModuleHandler::on_project_config_state` to distinguish named project
+  configuration states from user-settings states. The default forwards to
+  `on_config_state` for compatibility.
+
 ## 0.44.1
 
 - Add `ModuleHandler::on_upgrading` with a monotonic reconnect deadline so

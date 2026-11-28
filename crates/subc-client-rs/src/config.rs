@@ -373,6 +373,17 @@ impl Delivery {
             .unwrap_or(ConfigAvailability::NoApprovedConfig)
     }
 
+    async fn state<H: ModuleHandler>(handler: &H, project: Option<&str>, state: ConfigState) {
+        match project {
+            Some(project) => {
+                handler
+                    .on_project_config_state(project.to_owned(), state)
+                    .await
+            }
+            None => handler.on_config_state(state).await,
+        }
+    }
+
     async fn error<H: ModuleHandler>(
         &self,
         handler: &H,
@@ -410,7 +421,7 @@ impl Delivery {
                 return;
             }
         };
-        handler.on_config_state(state).await;
+        Self::state(handler, project, state).await;
     }
 
     async fn report<H: ModuleHandler>(
@@ -427,9 +438,7 @@ impl Delivery {
                 if report.result.is_ack() {
                     if let Some(view) = self.view.as_mut() {
                         view.status = ConfigStatus::Active;
-                        handler
-                            .on_config_state(ConfigState::Active(view.clone()))
-                            .await;
+                        Self::state(handler, project, ConfigState::Active(view.clone())).await;
                     }
                 }
                 self.report = None;
@@ -553,13 +562,16 @@ impl Delivery {
         match handler.config_apply(view.clone()).await {
             Ok(()) => {
                 self.view = Some(view.clone());
-                handler
-                    .on_config_state(match view.status {
+                Self::state(
+                    handler,
+                    project_id,
+                    match view.status {
                         ConfigStatus::Unstamped => ConfigState::Unstamped(view.clone()),
                         ConfigStatus::Pending => ConfigState::Pending(view.clone()),
                         _ => ConfigState::Active(view.clone()),
-                    })
-                    .await;
+                    },
+                )
+                .await;
                 if let Some(attempt) = attempt {
                     let mut report = ConfigAppliedRequest::new(
                         view.generation,
@@ -577,17 +589,20 @@ impl Delivery {
                     match handler.config_apply(active.clone()).await {
                         Ok(()) => {
                             self.view = Some(active.clone());
-                            handler.on_config_state(ConfigState::Active(active)).await;
+                            Self::state(handler, project_id, ConfigState::Active(active)).await;
                         }
                         Err(recovery_reasons) => failure_reasons = recovery_reasons,
                     }
                 }
-                handler
-                    .on_config_state(ConfigState::Failed {
+                Self::state(
+                    handler,
+                    project_id,
+                    ConfigState::Failed {
                         view: self.available(),
                         reasons: failure_reasons,
-                    })
-                    .await;
+                    },
+                )
+                .await;
                 if let Some(attempt) = attempt {
                     let mut report = ConfigAppliedRequest::new(
                         view.generation,

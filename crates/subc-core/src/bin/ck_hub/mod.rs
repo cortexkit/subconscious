@@ -15,22 +15,25 @@ use super::{
     terminal_safe_string, CkClient, CkError, Command, JsonOutput, CONTROL_RESPONSE_TIMEOUT,
 };
 
+mod join;
 mod status;
 #[cfg(test)]
 mod tests;
 
-pub(super) const HELP: &str = "ck hub — move or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub status [--json]\n\nUse a computer name or fingerprint. Callosum asks you to approve the move.\nThe CLI waits for progress for 15 minutes by default; the move continues after it exits.";
+pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub status [--json]\n\nUse a computer name or fingerprint. Callosum asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
 
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY: &str = "entorhinal";
 const ADMIT: &str = "hub.admit_move";
 const CANCEL: &str = "hub.cancel_move";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const DEFAULT_WAIT: Duration = Duration::from_secs(15 * 60);
 const TIMEOUT_EXIT_CODE: i32 = 2;
 const HOSTED_UNAVAILABLE: &str = "The hosted hub isn't available yet.";
 
 pub(super) enum Action {
     Move { computer: String, wait: Duration },
+    Join { computer: String },
     Status,
 }
 
@@ -42,16 +45,22 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         return Ok(Command::Help(HELP.into()));
     }
     let help = || CkError::Usage(HELP.into());
+    let computer = |target: &OsString| {
+        target
+            .to_str()
+            .filter(|target| !target.is_empty() && !target.starts_with('-'))
+            .map(str::to_owned)
+            .ok_or_else(help)
+    };
     let action = match tail {
         [verb] if verb == "status" => Action::Status,
+        [verb, target] if verb == "join" => Action::Join {
+            computer: computer(target)?,
+        },
         [verb, target, rest @ ..] if verb == "move" => {
-            let computer = target
-                .to_str()
-                .filter(|target| !target.is_empty() && !target.starts_with('-'))
-                .ok_or_else(help)?
-                .to_owned();
+            let computer = computer(target)?;
             let wait = match rest {
-                [] => Duration::from_secs(15 * 60),
+                [] => DEFAULT_WAIT,
                 [flag, minutes] if flag == "--wait" => minutes
                     .to_str()
                     .and_then(|value| value.parse::<u32>().ok())
@@ -114,7 +123,7 @@ impl ModuleCalls for CkClient {
                 CkError::Rejected { .. } => CallFailure::RouteUnavailable,
                 _ => CallFailure::NoReply,
             })?;
-        let timeout = if method == HUB_SET {
+        let timeout = if matches!(method, HUB_SET | join::APPLY) {
             CONTROL_RESPONSE_TIMEOUT + response_budget::operator()
         } else {
             CONTROL_RESPONSE_TIMEOUT
@@ -172,26 +181,47 @@ fn admit_failure(error: CallFailure) -> CkError {
     message(reason)
 }
 
-fn switch_failure(error: &CallFailure) -> &'static str {
-    match error {
+fn switch_failure(action: &str, error: &CallFailure) -> CkError {
+    let reason = match error {
         CallFailure::Refused(refusal) => match refusal.code.as_str() {
-            "fed_operator_confirmation_refused" => "Not moved: the change was declined.",
+            "fed_operator_confirmation_refused" => "the change was declined.",
             "fed_operator_confirmation_backoff" => {
-                "Not moved: Callosum is waiting before it can ask again."
+                let reason = "Callosum is waiting before it can ask again.";
+                if let Some(ms) = refusal
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail["retry_after_ms"].as_u64())
+                {
+                    return message(format!(
+                        "{action}: {reason} Try again in {} seconds.",
+                        ms.div_ceil(1000)
+                    ));
+                }
+                reason
             }
-            "fed_bad_request" => "Not moved: Callosum did not accept the request.",
-            "fed_not_ready" => "Not moved: Callosum isn't ready. Try again shortly.",
-            "fed_not_authorized" => "Not moved: Callosum did not authorize this computer.",
-            "fed_not_paired" => "Not moved: the target is not a verified paired computer.",
-            "fed_target_unavailable" => {
-                "Not moved: the target is unavailable. Try again when it reconnects."
-            }
-            _ => "Not moved: Callosum refused the hub change.",
+            "fed_bad_request" => "Callosum did not accept the request.",
+            "fed_not_ready" => "Callosum isn't ready. Try again shortly.",
+            "fed_not_authorized" => "Callosum did not authorize this computer.",
+            "fed_not_paired" => "the target is not a verified paired computer.",
+            "fed_target_unavailable" => "the target is unavailable. Try again when it reconnects.",
+            _ => "Callosum refused the hub change.",
         },
-        CallFailure::RouteUnavailable => "Not moved: the Callosum route is unavailable.",
+        CallFailure::RouteUnavailable => "the Callosum route is unavailable.",
         CallFailure::NoReply => {
-            "Callosum did not confirm the hub change. Check `ck hub status` before retrying."
+            return message(
+                "Callosum did not confirm the hub change. Check `ck hub status` before retrying.",
+            );
         }
+    };
+    message(format!("{action}: {reason}"))
+}
+
+async fn switch_hub(calls: &mut impl ModuleCalls, params: Value) -> Result<(), CallFailure> {
+    let reply = calls.call(callosum::MODULE, HUB_SET, params).await?;
+    if reply.as_object().is_some_and(|body| body.is_empty()) {
+        Ok(())
+    } else {
+        Err(CallFailure::NoReply)
     }
 }
 
@@ -222,12 +252,23 @@ async fn run_with(
     err: &mut impl Write,
 ) -> Result<(), CkError> {
     let roster = status::read_roster(calls).await?;
+    let action = match action {
+        Action::Join { computer } => {
+            let output = Output {
+                json_output,
+                out,
+                err,
+            };
+            return join::run(calls, &roster, &computer, output).await;
+        }
+        action => action,
+    };
     let current_hub = roster.hub_fingerprint()?;
     let Action::Move { computer, wait } = action else {
         let progress = status::read_progress(calls, &roster, current_hub, None, None).await;
         return progress.render(json_output, out);
     };
-    let target = roster.find(&computer)?;
+    let target = roster.find(&computer, true)?;
     if current_hub == Some(&target.fingerprint) {
         let name = target.display_name();
         if json_output.enabled {
@@ -238,7 +279,7 @@ async fn run_with(
         return output_line(out, format_args!("{name} is already the hub."));
     }
 
-    let old_hub_id = status::old_hub_id(calls).await?;
+    let old_hub_id = status::old_hub_id(calls, "Not moved").await?;
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random)
         .map_err(|_| message("Could not generate a hub move request key."))?;
@@ -259,16 +300,7 @@ async fn run_with(
     } else {
         json!({"fingerprint": target.fingerprint})
     };
-    let switch = calls
-        .call(callosum::MODULE, HUB_SET, params)
-        .await
-        .and_then(|reply| {
-            if reply.as_object().is_some_and(|body| body.is_empty()) {
-                Ok(())
-            } else {
-                Err(CallFailure::NoReply)
-            }
-        });
+    let switch = switch_hub(calls, params).await;
     if let Err(error) = switch {
         // Only a refusal tells us that the switch didn't take place. If the
         // answer was lost, keep the hold so agent moves cannot race the switch.
@@ -282,22 +314,7 @@ async fn run_with(
                 format_args!("Could not release the hold on agent moves. It expires on its own."),
             )?;
         }
-        let reason = switch_failure(&error);
-        if let CallFailure::Refused(refusal) = &error {
-            if refusal.code == "fed_operator_confirmation_backoff" {
-                if let Some(ms) = refusal
-                    .detail
-                    .as_ref()
-                    .and_then(|detail| detail["retry_after_ms"].as_u64())
-                {
-                    return Err(message(format!(
-                        "{reason} Try again in {} seconds.",
-                        ms.div_ceil(1000)
-                    )));
-                }
-            }
-        }
-        return Err(message(reason));
+        return Err(switch_failure("Not moved", &error));
     }
 
     let output = Output {

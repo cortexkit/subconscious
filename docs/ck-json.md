@@ -4,7 +4,7 @@
 versioned JSON contract below. `ck --json <command>` retains its original
 piped JSON bytes and shapes, even on a terminal: no ANSI, progress, or implicit
 wait for a module to become healthy. A module action returns its acknowledgement.
-Stack stop/start, window revert, doctor and hub move wait for completion instead.
+Stack stop/start, window revert, doctor, hub move and hub join wait for completion instead.
 Place `--json` before the command (built-ins also accept it in their tail).
 
 ## Plain output coverage
@@ -128,8 +128,27 @@ prints the reason to stderr and exits 1. `ck hub status [--json]` shows one
 snapshot for the hub this computer has selected without starting a move.
 
 With `--json`, both commands print one final [status object](#ckhubstatusv1)
-to stdout, including when a move's wait expires. Progress lines are suppressed;
-errors and notices go to stderr.
+to stdout, including when a move's wait expires. In `ckni` the move uses
+[`ck.hub.move/v1`](#ckhubmovev1) to label the same shape. Progress lines are
+suppressed; errors and notices go to stderr.
+
+## Joining a fleet
+
+When paired computers started with separate hubs, run
+`ck hub join <computer> [--json]` on the computer giving up its hub. Use the
+name or full fingerprint of a paired computer in the fleet you want to join.
+If that fleet's hub is on another computer, pair with the hub computer first.
+
+Approve the hub change, then review and confirm the changes to shared records.
+A computer already in the fleet must be awake and connected to make the report
+available. If you decline the report or stop waiting for it, this computer
+stays on the fleet's hub; run the same command again to resume the join. Once
+approved, the join continues even if the CLI stops waiting. The command exits
+0 on completion, 1 on refusal, and 2 when the wait expires.
+
+With `--json`, progress lines (including the printed report) are suppressed.
+Once the hub change was accepted or a pending join was found, one final
+[join object](#ckhubjoinv1) goes to stdout. Errors and notices go to stderr.
 
 ## Other completion reports
 
@@ -176,9 +195,14 @@ drain budget, exit/retry/resource data, and pending-reload evidence when the
 daemon supplies them. The JSON is the roster, not the joined ckni plain table;
 it does not invent PID, uptime or build fields from other sources.
 
+### `ck.hub.move/v1`
+
+`hub move <computer>` returns the same shape as [`hub status`](#ckhubstatusv1).
+`ckni --json` adds `schema:"ck.hub.move/v1"`; `ck --json` does not add a schema field.
+
 ### `ck.hub.status/v1`
 
-`hub status` and `hub move <computer>` both return:
+`hub status` returns:
 
 ```text
 {computers:[{name:string, fingerprint:string, this_computer:boolean,
@@ -193,17 +217,43 @@ old hub. `new_hub_id` is null until the chosen hub computer reports a live link
 to the new hub. `entorhinal_state` is `installed` after the registry has been
 verified on the hub, `seeding` while replay and verification are underway,
 `fenced` when writes are blocked and need operator attention, or
-`backfill_incomplete` when the local registry copy has not caught up. It is
-null if no answer was read.
+`backfill_incomplete` when the local registry copy has not caught up.
+`join_pending` means the computer is waiting to join a fleet. The
+`entorhinal_state` field is null if no answer was read.
 
 | `state` | Meaning |
 | --- | --- |
 | `connecting` | The paired computer's tunnel is coming up. |
 | `waiting_for_new_hub` | A link to the selected hub hasn't been confirmed. |
 | `sending_data` | Linked to the selected hub; Entorhinal hasn't reported it installed there yet. |
+| `join_pending` | Waiting for join confirmation on that computer. |
 | `done` | Linked to the selected hub, with Entorhinal installed on that hub. |
 | `offline` | Not reachable; it finishes when it reconnects. |
 | `needs_attention` | Entorhinal is fenced and needs operator attention. |
+
+### `ck.hub.join/v1`
+
+`hub join <computer>` returns:
+
+```text
+{hub_id:string|null, state:"connecting"|"join_pending"|"applying"|"done",
+ report:JoinReport|null, id_changes:[{kind:"project"|"agent", old_id:string, new_id:string}]}
+
+JoinReport = {state:"review"|"applying"|"done", hub_id:string, report_digest:string,
+              summary:[string], agents:[{agent_id:string, name:string, workspace_id:string,
+                                         renamed_to?:string, merged_into?:string}],
+              projects:[{old_id:string, new_id:string, name:string, matched:boolean,
+                         placement_changed:boolean}],
+              workspaces:[{workspace_id:string, merged:boolean, document_dropped:boolean}],
+              profile_differs:boolean}
+```
+
+`ckni --json` adds `schema:"ck.hub.join/v1"`; `ck --json` does not add a schema
+field. The report is the most recent one read, or `null` if none was available.
+The state describes where the command stopped, not the state of the report.
+Before the link has been confirmed, `hub_id` is null. The completed result
+lists changed IDs; an agent ID appears only if the agent was merged into the
+fleet's agent.
 
 ### `ck.module.resources/v1`
 

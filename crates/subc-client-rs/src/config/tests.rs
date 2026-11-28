@@ -17,6 +17,7 @@ use tokio::{
 enum Seen {
     Applied(ConfigView),
     State(ConfigState),
+    ProjectState(String, ConfigState),
     Files,
     Error(String),
     ProjectError(String, ConfigError),
@@ -84,6 +85,12 @@ impl ModuleHandler for ProjectErrors {
     }
     async fn on_config_state(&self, state: ConfigState) {
         self.0.on_config_state(state).await;
+    }
+    async fn on_project_config_state(&self, project_id: String, state: ConfigState) {
+        self.0
+            .seen
+            .send(Seen::ProjectState(project_id, state))
+            .unwrap();
     }
     async fn on_config_error(&self, error: ConfigError) {
         self.0.on_config_error(error).await;
@@ -775,14 +782,83 @@ async fn config_sdk_project_refresh_returns_false_after_connection_closes() {
     assert!(!handle.refresh_project_config("p"));
 }
 
-async fn refuse_project_refresh(rig: &mut Rig, rx: &mut mpsc::UnboundedReceiver<Seen>) {
+async fn refuse_project_refresh_with(
+    rig: &mut Rig,
+    rx: &mut mpsc::UnboundedReceiver<Seen>,
+    code: &str,
+) {
     declared(rig).await;
     get(rig, Some(view(1, ConfigStatus::Active, 1)), None).await;
     active(rx, 1).await;
     assert!(rig.handle.refresh_project_config("p"));
     let request = rig.request(CONFIG_GET_OP).await;
     assert_eq!(body(&request), json!({"op":"config.get","project_id":"p"}));
-    rig.refuse(request, "layer_root_ambiguous").await;
+    rig.refuse(request, code).await;
+}
+
+async fn refuse_project_refresh(rig: &mut Rig, rx: &mut mpsc::UnboundedReceiver<Seen>) {
+    refuse_project_refresh_with(rig, rx, "layer_root_ambiguous").await;
+}
+
+fn is_gate_state(state: &ConfigState, code: &str) -> bool {
+    match state {
+        ConfigState::ConfigGated { refusal, .. } => code == "config_gated" && refusal.code == code,
+        ConfigState::NotDeliveryTarget { refusal, .. } => {
+            code == "not_delivery_target" && refusal.code == code
+        }
+        ConfigState::AnchorPending { refusal, .. } => {
+            code == "anchor_pending" && refusal.code == code
+        }
+        _ => false,
+    }
+}
+
+#[tokio::test]
+async fn config_sdk_project_gate_state_includes_project_id() {
+    for code in ["config_gated", "not_delivery_target", "anchor_pending"] {
+        let (handler, mut rx) = sample();
+        let (mut rig, _) = Rig::new(ProjectErrors(handler), true).await;
+        refuse_project_refresh_with(&mut rig, &mut rx, code).await;
+        let event = seen(&mut rx).await;
+        assert!(
+            matches!(&event, Seen::ProjectState(project, state) if project == "p" && is_gate_state(state, code)),
+            "unexpected event: {event:?}"
+        );
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn config_sdk_user_gate_state_uses_user_callback() {
+    for code in ["config_gated", "not_delivery_target", "anchor_pending"] {
+        let (handler, mut rx) = sample();
+        let (mut rig, _) = Rig::new(ProjectErrors(handler), true).await;
+        declared(&mut rig).await;
+        let request = rig.request(CONFIG_GET_OP).await;
+        assert_eq!(body(&request), json!({"op":"config.get"}));
+        rig.refuse(request, code).await;
+        let event = seen(&mut rx).await;
+        assert!(
+            matches!(&event, Seen::State(state) if is_gate_state(state, code)),
+            "unexpected event: {event:?}"
+        );
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn config_sdk_project_gate_state_defaults_to_user_callback() {
+    for code in ["config_gated", "not_delivery_target", "anchor_pending"] {
+        let (handler, mut rx) = sample();
+        let (mut rig, _) = Rig::new(handler, true).await;
+        refuse_project_refresh_with(&mut rig, &mut rx, code).await;
+        let event = seen(&mut rx).await;
+        assert!(
+            matches!(&event, Seen::State(state) if is_gate_state(state, code)),
+            "unexpected event: {event:?}"
+        );
+        rig.finish().await;
+    }
 }
 
 #[tokio::test]

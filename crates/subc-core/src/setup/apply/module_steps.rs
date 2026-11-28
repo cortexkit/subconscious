@@ -108,9 +108,6 @@ impl SetupBackend {
             steps.push(SetupOperation::RegisterCerebellumNativeHost);
         }
         let settings = match component {
-            Component::Fusiform => settings::plan(&path, &self.inventory, || {
-                settings::fusiform_precondition(&self.paths.config_path, &path)
-            })?,
             Component::Cerebellum => settings::plan(&path, &self.inventory, || {
                 Ok(settings::cerebellum_precondition(self.platform))
             })?,
@@ -247,10 +244,6 @@ impl SetupBackend {
 
     pub(super) fn apply_module_step(&mut self, operation: &SetupOperation) -> Result<(), String> {
         let detail = match operation {
-            SetupOperation::WriteModuleSettings {
-                component: Component::Fusiform,
-                path,
-            } => settings::ensure_fusiform(&self.paths.config_path, path, &mut self.inventory)?,
             SetupOperation::WriteModuleSettings {
                 component: Component::Cerebellum,
                 path,

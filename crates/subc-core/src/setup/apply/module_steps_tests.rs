@@ -179,65 +179,6 @@ fn module_grant_retries_only_documented_codes_and_reports_uncertain_retry_as_ens
 }
 
 #[test]
-fn fusiform_writes_for_empty_descriptor_directory_but_not_for_store_and_keeps_receipt_on_repeat() {
-    let root = ScratchDir::new("fusiform-descriptor");
-    let config = root.join("subc.jsonc");
-    let data = root.join("chosen-data-home");
-    fs::write(
-        &config,
-        serde_json::json!({"version":1,"storage":{"backend":"sqlite","data_home":data}})
-            .to_string(),
-    )
-    .unwrap();
-    let folder = data.join("cortexkit/fusiform");
-    fs::create_dir_all(&folder).unwrap();
-    let settings_path = root.join("fusiform.jsonc");
-    let mut inventory = inventory(root.path());
-    assert!(matches!(
-        settings::plan(&settings_path, &inventory, || {
-            settings::fusiform_precondition(&config, &settings_path)
-        })
-        .unwrap(),
-        settings::Plan::Write
-    ));
-    fs::write(folder.join("store.db"), b"already initialized").unwrap();
-    let condition = settings::fusiform_precondition(&config, &settings_path)
-        .unwrap()
-        .unwrap();
-    // The storage descriptor writes `<data_home>/cortexkit/<module>/store.db`
-    // with forward slashes on every platform (daemon_config::descriptor_for),
-    // so the note names the store that way, not with Windows separators.
-    let store = format!("{}/cortexkit/fusiform/store.db", data.display());
-    assert!(
-        condition.contains("existing store.db") && condition.contains(&store),
-        "{condition}"
-    );
-    fs::remove_file(folder.join("store.db")).unwrap();
-    inventory.start_transaction().unwrap();
-    assert!(
-        settings::ensure_fusiform(&config, &settings_path, &mut inventory)
-            .unwrap()
-            .ends_with("ensured")
-    );
-    inventory.commit_transaction(&mut FileRecovery).unwrap();
-    assert_eq!(
-        fs::read_to_string(&settings_path).unwrap(),
-        concat!(
-            r#"{"source":{"mode":"store","url":"https://models.cortexkit.io","keys":[{"kid":"models-1","public_key":"YMEG61WYx6n19Xs44Q6FlEmsbEee_gvDnpl7GOjwz2U"}]}}"#,
-            "\n"
-        )
-    );
-    assert!(inventory.owns_path("settings-receipt", &settings_path));
-    assert!(matches!(
-        settings::plan(&settings_path, &inventory, || panic!(
-            "receipt already recorded"
-        ))
-        .unwrap(),
-        settings::Plan::Skip
-    ));
-}
-
-#[test]
 fn native_host_register_runs_on_macos_only() {
     let root = ScratchDir::new("native-host-macos-only");
     let mut backend = tests::backend_without_user_manager(&root);
@@ -340,21 +281,21 @@ fn new_steps_follow_component_order_and_defer_list_when_vault_bootstrap_is_pendi
     let operations = &plan.operations;
     let position =
         |predicate: fn(&SetupOperation) -> bool| operations.iter().position(predicate).unwrap();
-    let write = position(|op| {
-        matches!(
+    // Fusiform ships its model-store settings, so setup writes no settings
+    // file for it: only the install step remains.
+    assert!(
+        !operations.iter().any(|op| matches!(
             op,
             SetupOperation::WriteModuleSettings {
                 component: Component::Fusiform,
                 ..
             }
-        )
-    });
-    assert_eq!(
-        operations[write + 1],
-        SetupOperation::InstallComponent {
-            component: Component::Fusiform
-        }
+        )),
+        "{operations:?}"
     );
+    assert!(operations.contains(&SetupOperation::InstallComponent {
+        component: Component::Fusiform
+    }));
     let key = position(|op| matches!(op, SetupOperation::EnsureBrocaKey { .. }));
     assert_eq!(
         operations[key - 1],

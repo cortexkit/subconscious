@@ -282,9 +282,9 @@ The command surface is:
   configuration, including bare setup and an explicit component selection such
   as `ck setup --with striatum --key-path <file>`. Otherwise setup uses the
   default claustrum key path.
-  Per-module settings (such as `fusiform.jsonc`, `broca.jsonc`, and
-  `cerebellum.jsonc`) live under the config home's `cortexkit/` directory,
-  alongside `subc.jsonc`. Setup does not overwrite existing settings files.
+  Per-module settings (such as `broca.jsonc` and `cerebellum.jsonc`) live
+  under the config home's `cortexkit/` directory, alongside `subc.jsonc`.
+  Setup does not overwrite existing settings files.
 - `ck setup broca` creates a deployment key only if the local vault has no
   active deployment key, and ensures Broca can read each active key. It does
   not write `session_storage.deployment_key_id`.

@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::super::{stack_cli, window_cli, CkError, Command, ModuleCommand};
+use super::super::{ck_hub, stack_cli, window_cli, CkError, Command, ModuleCommand};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JsonForm {
@@ -58,7 +58,11 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         Command::Doctor(_) => JsonForm::Schema("ck.doctor.report/v1"),
         Command::MachineShow => JsonForm::Schema("ck.machine.show/v1"),
         Command::MachineAdopt { .. } => JsonForm::Schema("ck.machine.adopt/v1"),
-        Command::Hub(_) => JsonForm::Schema("ck.hub.status/v1"),
+        Command::Hub(action) => match action {
+            ck_hub::Action::Status => JsonForm::Schema("ck.hub.status/v1"),
+            ck_hub::Action::Move { .. } => JsonForm::Schema("ck.hub.move/v1"),
+            ck_hub::Action::Join { .. } => JsonForm::Schema("ck.hub.join/v1"),
+        },
         Command::Quota { .. } => JsonForm::Schema("ck.quota/v1"),
         Command::Setup(_) | Command::SetupExtra(_) => JsonForm::None("setup"),
         Command::Upgrade { .. } => JsonForm::None("upgrade"),
@@ -433,7 +437,12 @@ mod tests {
             (
                 "hub move studio",
                 PlainOutput::PipedText,
-                JsonForm::Schema("ck.hub.status/v1"),
+                JsonForm::Schema("ck.hub.move/v1"),
+            ),
+            (
+                "hub join studio",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.hub.join/v1"),
             ),
             (
                 "setup --dry-run",

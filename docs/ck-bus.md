@@ -106,6 +106,11 @@ After you approve the move, Callosum propagates the new choice and each computer
 reconnects to the new hub. Each module resends its own data; the two hubs do not
 copy data between them. Offline computers catch up when they reconnect.
 
+If two paired computers started with separate hubs, run
+[`ck hub join <computer>`](ck-json.md#joining-a-fleet) on the computer giving up
+its hub. Name a paired computer in the fleet you want to join. After approving
+the hub change, review the changes to shared records before confirming the join.
+
 ## Constraints
 
 Evidence currency and citation form. Every citation is a repository-relative path plus

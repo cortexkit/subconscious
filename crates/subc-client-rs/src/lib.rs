@@ -2294,8 +2294,16 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// whose HELLO_ACK lacks `config.gate`, never after a gate refusal.
     async fn config_files(&self) {}
 
-    /// Observe wire status and refusals without ending the serving connection.
+    /// Observe user-settings wire status and refusals without ending the serving
+    /// connection. Project states also arrive here through the default
+    /// [`Self::on_project_config_state`] implementation.
     async fn on_config_state(&self, _state: config::ConfigState) {}
+
+    /// Observe wire status and gate refusals for a named project refresh.
+    /// By default, forwards to [`Self::on_config_state`].
+    async fn on_project_config_state(&self, _project_id: String, state: config::ConfigState) {
+        self.on_config_state(state).await;
+    }
 
     /// Observe transport, malformed-reply and other config errors. These never
     /// authorize a file fallback or end the module connection.

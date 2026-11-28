@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.24.21
+
+- Use `ck hub join` on the computer giving up its hub to review and confirm
+  which shared records it will add to the fleet.
+- `ckni --json` labels `hub move` results `ck.hub.move/v1` and `hub join`
+  results `ck.hub.join/v1`; `hub status` keeps `ck.hub.status/v1`.
+- `ck setup` no longer writes `fusiform.jsonc`; Fusiform uses the CortexKit model
+  store by default.
+- Require subc-client-rs 0.44.2.
+
 ## 0.24.20
 
 - Move the message-bus hub to another paired computer with `ck hub move`, and

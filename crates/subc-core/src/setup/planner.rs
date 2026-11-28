@@ -248,9 +248,6 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
                     .map(|message| PlanOutcome::SetupNote { message }),
             );
         }
-        if component == Component::Fusiform {
-            plan.operations.extend(module_steps.clone().cloned());
-        }
         if needs_placement {
             plan.operations
                 .push(SetupOperation::InstallComponent { component });
@@ -285,9 +282,7 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
                 }
             }
         }
-        if component != Component::Fusiform {
-            plan.operations.extend(module_steps.cloned());
-        }
+        plan.operations.extend(module_steps.cloned());
         plan.validation.push(component);
     }
     append_needs_notes(observed, request, &mut plan);

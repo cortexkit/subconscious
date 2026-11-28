@@ -1,16 +1,8 @@
 use super::{Inventory, RuntimePlatform};
 use crate::setup::install_journal::files;
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
-use subc_daemon::daemon_config::{self, StorageConfig};
+use std::{fs, io, path::Path};
 
 const RECEIPT: &str = "settings-receipt";
-const FUSIFORM: &str = concat!(
-    r#"{"source":{"mode":"store","url":"https://models.cortexkit.io","keys":[{"kid":"models-1","public_key":"YMEG61WYx6n19Xs44Q6FlEmsbEee_gvDnpl7GOjwz2U"}]}}"#,
-    "\n"
-);
 const MAC_CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const LINUX_CHROME: &str = "/usr/bin/google-chrome";
 const LINUX_CHROME_IMAGE: &str = "/opt/google/chrome/chrome";
@@ -64,49 +56,6 @@ pub(super) fn plan(
 
 pub(super) fn left_as_is(path: &Path) -> String {
     format!("{} left as it is", path.display())
-}
-
-fn store_path(config: &Path) -> Result<PathBuf, String> {
-    let storage = daemon_config::load(config)
-        .map_err(|error| error.to_string())?
-        .and_then(|config| config.storage)
-        .unwrap_or_else(|| StorageConfig::Sqlite {
-            data_home: daemon_config::default_data_home(),
-        });
-    let descriptor = storage.descriptor_for("fusiform");
-    descriptor
-        .pointer("/backend/path")
-        .and_then(serde_json::Value::as_str)
-        .map(PathBuf::from)
-        .ok_or_else(|| "Fusiform storage descriptor has no SQLite path".into())
-}
-
-pub(super) fn fusiform_precondition(config: &Path, path: &Path) -> Result<Option<String>, String> {
-    let store = store_path(config)?;
-    Ok(present(&store)?.then(|| {
-        format!(
-            "{} not written: existing store.db at {}",
-            path.display(),
-            store.display()
-        )
-    }))
-}
-
-pub(super) fn ensure_fusiform(
-    config: &Path,
-    path: &Path,
-    inventory: &mut Inventory,
-) -> Result<String, String> {
-    if present(path)? {
-        return Ok(left_as_is(path));
-    }
-    if let Some(note) = fusiform_precondition(config, path)? {
-        return Ok(note);
-    }
-    Ok(write_report(
-        path,
-        write(path, FUSIFORM.as_bytes(), inventory)?,
-    ))
 }
 
 #[derive(Clone, Copy)]

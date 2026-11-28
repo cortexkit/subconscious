@@ -75,6 +75,7 @@ pub(super) struct Computer {
     name: Option<String>,
     pub(super) fingerprint: String,
     pub(super) this_computer: bool,
+    hub_conflict: Option<Value>,
     tunnel: Tunnel,
 }
 
@@ -92,11 +93,28 @@ impl Computer {
     pub(super) fn display_name(&self) -> String {
         terminal_safe_string(self.name())
     }
+
+    pub(super) fn display_name_or_fingerprint(&self) -> String {
+        terminal_safe_string(self.name.as_deref().unwrap_or(&self.fingerprint))
+    }
+
+    pub(super) fn conflicting_hub(&self) -> Result<Option<&str>, CkError> {
+        self.hub_conflict
+            .as_ref()
+            .map(|conflict| {
+                conflict["their_hub_fingerprint"]
+                    .as_str()
+                    .filter(|fp| is_hex(fp, 32))
+                    .ok_or_else(|| message("Not joined: the other computer's hub is unknown."))
+            })
+            .transpose()
+    }
 }
 
 pub(super) struct Roster {
     hub: Option<Hub>,
     computers: Vec<Computer>,
+    pub(super) unpaired_hub: Option<Value>,
 }
 
 impl Roster {
@@ -112,27 +130,41 @@ impl Roster {
         })
     }
 
-    pub(super) fn find(&self, target: &str) -> Result<&Computer, CkError> {
-        if let Some(computer) = self
+    pub(super) fn computer_by_fingerprint(&self, fp: &str) -> Option<&Computer> {
+        self.computers
+            .iter()
+            .find(|computer| computer.fingerprint == fp)
+    }
+
+    pub(super) fn find(&self, target: &str, allow_self: bool) -> Result<&Computer, CkError> {
+        let eligible = self
             .computers
             .iter()
+            .filter(|computer| allow_self || !computer.this_computer);
+        if let Some(computer) = eligible
+            .clone()
             .find(|computer| computer.fingerprint == target)
         {
             return Ok(computer);
         }
-        let mut matches = self
-            .computers
-            .iter()
-            .filter(|computer| computer.name.as_deref() == Some(target));
+        let mut matches = eligible.filter(|computer| computer.name.as_deref() == Some(target));
         let name = terminal_safe_string(target);
+        let action = if allow_self {
+            "Not moved"
+        } else {
+            "Not joined"
+        };
         let computer = matches.next().ok_or_else(|| {
-            message(format!(
-                "Not moved: {name} is not this computer or a paired computer."
-            ))
+            let allowed = if allow_self {
+                "this computer or a paired computer"
+            } else {
+                "a paired computer"
+            };
+            message(format!("{action}: {name} is not {allowed}."))
         })?;
         if matches.next().is_some() {
             return Err(message(format!(
-                "Not moved: more than one computer is named {name}. Use its fingerprint."
+                "{action}: more than one computer is named {name}. Use its fingerprint."
             )));
         }
         Ok(computer)
@@ -165,6 +197,7 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
         name: own["account_name"].as_str().map(str::to_owned),
         fingerprint: own_fp.to_owned(),
         this_computer: true,
+        hub_conflict: None,
         tunnel: Tunnel::Established,
     }];
     for device in devices {
@@ -188,11 +221,16 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
             name: device["name"].as_str().map(str::to_owned),
             fingerprint: fp.to_owned(),
             this_computer: false,
+            hub_conflict: device.get("hub_conflict").cloned(),
             tunnel,
         });
     }
     computers[1..].sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
-    Ok(Roster { hub, computers })
+    Ok(Roster {
+        hub,
+        computers,
+        unpaired_hub: body.get("unpaired_hub").cloned(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -201,7 +239,7 @@ struct BusHub {
 }
 
 #[derive(Deserialize)]
-struct BusStatus {
+pub(super) struct BusStatus {
     hub: Option<BusHub>,
     linked: bool,
     state: BusState,
@@ -221,12 +259,18 @@ impl BusStatus {
         self.hub.as_ref().map(|hub| hub.id.as_str())
     }
 
-    fn linked_id(&self) -> Option<&str> {
+    pub(super) fn linked_id(&self) -> Option<&str> {
         if self.state == BusState::Ok && self.linked {
             self.id()
         } else {
             None
         }
+    }
+
+    pub(super) fn linked_id_if_changed(&self, old_id: Option<&str>) -> Option<&str> {
+        // A stale `ok` can still describe the old hub. Compare hub IDs,
+        // not generations, which are per computer.
+        self.linked_id().filter(|id| Some(*id) != old_id)
     }
 }
 
@@ -243,9 +287,10 @@ enum RegistryState {
     Seeding,
     Fenced,
     BackfillIncomplete,
+    JoinPending,
 }
 
-async fn read_bus(
+pub(super) async fn read_bus(
     calls: &mut impl ModuleCalls,
     peer: Option<&str>,
 ) -> Result<BusStatus, CallFailure> {
@@ -260,9 +305,14 @@ async fn read_bus(
     Ok(status)
 }
 
-pub(super) async fn old_hub_id(calls: &mut impl ModuleCalls) -> Result<Option<String>, CkError> {
+pub(super) async fn old_hub_id(
+    calls: &mut impl ModuleCalls,
+    action: &str,
+) -> Result<Option<String>, CkError> {
     let status = read_bus(calls, None).await.map_err(|_| {
-        message("Not moved: ck-bus did not report the old hub ID. Try again shortly.")
+        message(format!(
+            "{action}: ck-bus did not report the old hub ID. Try again shortly."
+        ))
     })?;
     Ok(status.hub.map(|hub| hub.id))
 }
@@ -271,12 +321,15 @@ async fn read_registry(
     calls: &mut impl ModuleCalls,
     peer: Option<&str>,
 ) -> Result<RegistryStatus, CallFailure> {
-    let mut value = read_status(calls, peer, REGISTRY, MOVE_STATUS).await?;
-    let result = value
+    let value = read_status(calls, peer, REGISTRY, MOVE_STATUS).await?;
+    serde_json::from_value(registry_result(value)?).map_err(|_| CallFailure::NoReply)
+}
+
+pub(super) fn registry_result(mut value: Value) -> Result<Value, CallFailure> {
+    value
         .get_mut("result")
         .map(Value::take)
-        .ok_or(CallFailure::NoReply)?;
-    serde_json::from_value(result).map_err(|_| CallFailure::NoReply)
+        .ok_or(CallFailure::NoReply)
 }
 
 async fn read_status(
@@ -301,6 +354,7 @@ enum State {
     Connecting,
     WaitingForNewHub,
     SendingData,
+    JoinPending,
     Done,
     Offline,
     NeedsAttention,
@@ -312,6 +366,7 @@ impl State {
             Self::Connecting => "connecting",
             Self::WaitingForNewHub => "waiting for the new hub",
             Self::SendingData => "linked, sending its data",
+            Self::JoinPending => "waiting for join confirmation",
             Self::Done => "done",
             Self::Offline => "offline: finishes when it reconnects",
             Self::NeedsAttention => "needs attention: fenced",
@@ -441,14 +496,11 @@ pub(super) async fn read_progress(
             let peer = (!computer.this_computer).then_some(computer.fingerprint.as_str());
             let bus = read_bus(calls, peer).await;
             let registry = read_registry(calls, peer).await;
-            // A stale `ok` on the target may still describe the old hub.
-            // Generations are per computer, so compare the listener IDs.
             if target == Some(&computer.fingerprint) && progress.new_hub_id.is_none() {
                 progress.new_hub_id = bus
                     .as_ref()
                     .ok()
-                    .and_then(BusStatus::linked_id)
-                    .filter(|id| Some(*id) != old_hub_id)
+                    .and_then(|bus| bus.linked_id_if_changed(old_hub_id))
                     .map(str::to_owned);
             }
             Some((bus, registry))
@@ -484,6 +536,8 @@ fn apply_sample(
     row.entorhinal_state = registry.as_ref().map(|status| status.state);
     if row.entorhinal_state == Some(RegistryState::Fenced) {
         row.state = State::NeedsAttention;
+    } else if row.entorhinal_state == Some(RegistryState::JoinPending) {
+        row.state = State::JoinPending;
     } else if new_hub_id.is_some() && bus.as_ref().and_then(BusStatus::linked_id) == new_hub_id {
         row.state = if registry.is_some_and(|status| {
             status.state == RegistryState::Installed

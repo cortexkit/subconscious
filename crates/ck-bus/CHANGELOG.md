@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.21
+
+- Require subc-client-rs 0.44.2; test against subc-core 0.24.21.
+
 ## 0.13.20
 
 - Hub credential issue and renew identify the pinned hub and the local hub-row

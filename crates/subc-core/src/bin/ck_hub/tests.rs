@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 
 use super::*;
 
+mod join;
+
 const LOCAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PEER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const OLD: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -68,7 +70,7 @@ impl Calls {
 
     fn admit(&mut self, reply: Result<Value, CallFailure>) {
         // Entorhinal admission takes a request key and returns a hold deadline
-        // or a refusal. The recorded samples belong in test-vectors/hub-move-v1/.
+        // or a refusal. The recorded samples live in vectors/entorhinal-hub-move-v1/.
         self.0.push_back(Call {
             module: "entorhinal".into(),
             method: "hub.admit_move",
@@ -615,6 +617,192 @@ async fn successful_json_move_prints_only_the_final_snapshot() {
             "new_hub_id":NEW
         })
     );
+}
+
+fn hub_move_vectors_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/entorhinal-hub-move-v1")
+}
+
+fn hub_move_samples(file: &str) -> Vec<Value> {
+    let path = hub_move_vectors_dir().join(file);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!("vendored Entorhinal hub-move vectors unreadable at {path:?}: {error}")
+    });
+    serde_json::from_str(&text).expect("hub-move vectors must be a JSON array")
+}
+
+/// Split a recorded Entorhinal reply into the shapes the double returns: a
+/// `result` body succeeds, while a `code` body arrives as a refusal.
+fn hub_move_reply(entry: &Value) -> Result<Value, CallFailure> {
+    let reply = entry["reply"].clone();
+    if reply.get("result").is_some() {
+        Ok(reply)
+    } else {
+        Err(CallFailure::Refused(
+            serde_json::from_value(reply).expect("recorded refusal must match ErrorBody"),
+        ))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_vectors_admit_success_moves_to_completion() {
+    let samples = hub_move_samples("admit-move.json");
+    let admitted = samples
+        .iter()
+        .find(|entry| {
+            entry["op"] == "hub.admit_move"
+                && entry["principal"]["kind"] == "direct"
+                && entry["reply"]["result"]["admitted"] == true
+        })
+        .expect("admit-move.json records an admitted hold");
+    let mut calls = Calls::default();
+    calls.prepare(self_hub(), bus(Some(OLD), "ok"));
+    calls.admit(hub_move_reply(admitted));
+    calls.expect(
+        "callosum",
+        "callosum.hub_set",
+        json!({"fingerprint": PEER}),
+        Ok(json!({})),
+    );
+    calls.roster(peer_hub(), "established");
+    calls.both_sample(bus(Some(NEW), "ok"), registry(Some(NEW), "installed"));
+    let (result, out, err) = calls.run(move_to("Studio"), false).await;
+    result.unwrap();
+    assert!(err.is_empty());
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        ["Desk (this computer): done", "Studio: done"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_vectors_admit_refusals_list_moves_and_retry() {
+    let samples = hub_move_samples("admit-move.json");
+    // Reserved-principal samples test Entorhinal's own operator-only admission
+    // and request validation; the CLI never sees those paths, so only the
+    // direct-principal refusals drive the double here.
+    let refusal = |code: &str| {
+        samples
+            .iter()
+            .find(|entry| {
+                entry["op"] == "hub.admit_move"
+                    && entry["principal"]["kind"] == "direct"
+                    && entry["reply"]["code"] == code
+            })
+            .unwrap_or_else(|| panic!("admit-move.json records a {code} refusal"))
+    };
+    let open = refusal("agent_move_open");
+    let moves = open["reply"]["detail"]["moves"]
+        .as_array()
+        .expect("agent_move_open refusal lists its moves")
+        .iter()
+        .map(|move_id| move_id.as_str().expect("recorded move ids are strings"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(!moves.is_empty());
+    for (entry, line) in [
+        (
+            open,
+            format!("These agent moves are still open: {moves}; finish or abort them first"),
+        ),
+        (
+            refusal("backfill_incomplete"),
+            "This computer hasn't caught up with the shared registry yet; retry shortly."
+                .to_owned(),
+        ),
+    ] {
+        let mut calls = Calls::default();
+        calls.prepare(self_hub(), bus(Some(OLD), "ok"));
+        calls.admit(hub_move_reply(entry));
+        let (result, out, err) = calls.run(move_to("Studio"), false).await;
+        let result = result.unwrap_err();
+        assert_eq!(result.exit_code(), 1);
+        assert_eq!(result.to_string(), line);
+        assert!(out.is_empty() && err.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_vectors_cancel_cleared_true_and_false() {
+    let samples = hub_move_samples("cancel-move.json");
+    for cleared in [false, true] {
+        let entry = samples
+            .iter()
+            .find(|entry| {
+                entry["op"] == "hub.cancel_move"
+                    && entry["principal"]["kind"] == "direct"
+                    && entry["reply"]["result"]["cleared"] == cleared
+            })
+            .unwrap_or_else(|| panic!("cancel-move.json records cleared {cleared}"));
+        let mut calls = Calls::default();
+        calls.prepare(self_hub(), bus(Some(OLD), "ok"));
+        calls.admit(Ok(
+            json!({"result":{"admitted":true,"hold_until_ms":1_800_001}}),
+        ));
+        calls.expect(
+            "callosum",
+            "callosum.hub_set",
+            json!({"fingerprint": PEER}),
+            Err(refusal("fed_not_ready", None)),
+        );
+        calls.expect(
+            "entorhinal",
+            "hub.cancel_move",
+            json!({}),
+            hub_move_reply(entry),
+        );
+        let (result, out, err) = calls.run(move_to("Studio"), false).await;
+        let result = result.unwrap_err();
+        assert_eq!(result.exit_code(), 1, "cleared {cleared}");
+        assert_eq!(
+            result.to_string(),
+            "Not moved: Callosum isn't ready. Try again shortly."
+        );
+        assert!(out.is_empty() && err.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_vectors_move_status_states_map_to_row_states() {
+    let samples = hub_move_samples("move-status.json");
+    for (state, row) in [
+        ("installed", "done"),
+        ("seeding", "sending_data"),
+        ("fenced", "needs_attention"),
+        ("backfill_incomplete", "sending_data"),
+    ] {
+        let entry = samples
+            .iter()
+            .find(|entry| {
+                entry["op"] == "hub.move_status" && entry["reply"]["result"]["state"] == state
+            })
+            .unwrap_or_else(|| panic!("move-status.json records {state}"));
+        // Status bodies read the same whichever caller recorded them; only the
+        // admission and validation refusals stay out of this test.
+        let hub_id = entry["reply"]["result"]["installed_hub_id"]
+            .as_str()
+            .expect("recorded status carries its installed hub id");
+        let mut calls = Calls::default();
+        calls.roster(peer_hub(), "established");
+        calls.sample(
+            false,
+            bus(Some(hub_id), "ok"),
+            registry(Some(hub_id), "installed"),
+        );
+        calls.sample(
+            true,
+            bus(Some(hub_id), "ok"),
+            hub_move_reply(entry).unwrap(),
+        );
+        let (result, out, err) = calls.run(Action::Status, true).await;
+        result.unwrap();
+        assert!(err.is_empty());
+        let snapshot: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(snapshot["new_hub_id"], hub_id);
+        assert_eq!(snapshot["computers"][0]["state"], "done");
+        assert_eq!(snapshot["computers"][1]["state"], row, "entorhinal {state}");
+        assert_eq!(snapshot["computers"][1]["entorhinal_state"], state);
+    }
 }
 
 #[tokio::test(start_paused = true)]

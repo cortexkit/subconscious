@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.10
+
+- Test-only: supervision tests check the original child rather than mistaking
+  a process that reused its PID for a child that survived cleanup.
+
 ## 0.54.9
 
 - Test-only: a Windows supervision test switched its accepted socket back to

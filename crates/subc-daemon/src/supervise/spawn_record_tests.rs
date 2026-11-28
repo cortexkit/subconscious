@@ -1,24 +1,63 @@
 use super::*;
 
+const MODULE_ID: &str = "spawn-record-worker";
+
 thread_local! {
+    #[cfg(not(windows))]
     static LAST_PID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    #[cfg(windows)]
+    static LAST_CHILD: std::cell::Cell<Option<subc_os::Process>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn after_create(child: &Child, _spec: &ModuleSpec) {
-    LAST_PID.set(child.id());
+pub(super) fn after_create(child: &Child, spec: &ModuleSpec) {
+    if spec.module_id != MODULE_ID {
+        return;
+    }
+    let pid = child.id().expect("the real OS child was created");
+    #[cfg(not(windows))]
+    LAST_PID.set(Some(pid));
     #[cfg(windows)]
-    if let Some((_, address)) = _spec
+    if let Some((_, address)) = spec
         .env
         .iter()
         .find(|(key, _)| key == "SUBC_TEST_AFTER_CREATE")
     {
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(address).unwrap();
-        stream
-            .write_all(&child.id().unwrap().to_ne_bytes())
-            .unwrap();
+        stream.write_all(&pid.to_ne_bytes()).unwrap();
         let mut release = [0];
         stream.read_exact(&mut release).unwrap();
+    } else {
+        // Retain the handle while the child is still suspended. Looking up its
+        // PID after cleanup could find an unrelated process.
+        LAST_CHILD.set(Some(open_child(pid)));
+    }
+}
+
+#[cfg(windows)]
+fn open_child(pid: u32) -> subc_os::Process {
+    subc_os::Process::open(pid)
+        .expect("open the new child")
+        .expect("the new child still has a process handle")
+}
+
+fn assert_rejected_child_reaped() {
+    #[cfg(not(windows))]
+    {
+        let pid = LAST_PID.take().expect("the real OS child was created");
+        assert!(
+            subc_os::Process::open(pid).unwrap().is_none(),
+            "child {pid} survived rejected admission or was not reaped"
+        );
+    }
+    #[cfg(windows)]
+    {
+        let child = LAST_CHILD.take().expect("the real OS child was created");
+        assert!(
+            child.wait_for_exit(Duration::ZERO).unwrap(),
+            "child {} survived rejected admission",
+            child.pid()
+        );
     }
 }
 
@@ -51,7 +90,7 @@ pub(super) fn assignment_failpoint(spec: &ModuleSpec) -> io::Result<()> {
 fn spec() -> ModuleSpec {
     ModuleSpec {
         script: None,
-        module_id: "spawn-record-worker".into(),
+        module_id: MODULE_ID.into(),
         #[cfg(unix)]
         program: "/bin/sleep".into(),
         #[cfg(windows)]
@@ -86,11 +125,7 @@ async fn record_sync_failure_fails_spawn_and_reaps_child() {
         module.stop().await.unwrap();
     }
     assert!(failed, "record failure must fail spawn");
-    let pid = LAST_PID.get().expect("the real OS child was created");
-    assert!(
-        subc_os::Process::open(pid).unwrap().is_none(),
-        "child {pid} survived rejected admission or was not reaped"
-    );
+    assert_rejected_child_reaped();
 }
 
 #[cfg(target_os = "macos")]
@@ -240,12 +275,15 @@ fn windows_daemon_death_before_module_job_assignment_leaves_no_child() {
     let mut pid = [0; 4];
     stream.read_exact(&mut pid).unwrap();
     let pid = u32::from_ne_bytes(pid);
-    assert!(subc_jobobject::process_exists(pid));
+    // The daemon is blocked in after_create with the original Child, so the
+    // handle opened here belongs to that child even after the daemon exits.
+    let child = open_child(pid);
+    assert!(!child.wait_for_exit(Duration::ZERO).unwrap());
     // Terminate only the daemon, not its outer job: otherwise the host job
     // would also kill a child whose daemon never joined its root job.
     daemon.child.kill().unwrap();
     daemon.child.wait().unwrap();
-    let exited = subc_jobobject::wait_for_process_exit(pid, Duration::from_secs(10));
+    let exited = child.wait_for_exit(Duration::from_secs(10)).unwrap();
     if !exited {
         daemon.job.terminate().unwrap();
     }
@@ -286,7 +324,7 @@ async fn windows_containment_failure_never_resumes() {
         !sentinel.exists(),
         "refused module executed store-touch sentinel"
     );
-    assert!(!subc_jobobject::process_exists(LAST_PID.get().unwrap()));
+    assert_rejected_child_reaped();
 }
 
 #[cfg(windows)]

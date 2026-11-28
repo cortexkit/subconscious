@@ -10,6 +10,7 @@
   losing its role.
 - Grant the hand-off mover exact Stream Info access to its own current-pin hub inbox
   so it can confirm that the old inbox is empty before re-pinning.
+- Test against subc-daemon 0.54.10.
 
 ## 0.13.19
 

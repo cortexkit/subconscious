@@ -2,8 +2,8 @@
 //!
 //! One task owns every decision: it follows callosum's hub row, makes sure the
 //! federation account exists, reads the leaf key, gets and renews the hub's JWT for it,
-//! builds the remote, watches whether the link is up (to fall back to callosum's relay
-//! bridge, and to bounce the link after a renewal), and publishes `{generation,
+//! builds the remote, watches whether the link is up (to reopen a failed Callosum relay
+//! bridge or bounce the link after a renewal), and publishes `{generation,
 //! remotes}` to every `ckbus.leaf_watch`. `ckbus.leaf_sign` only reads the published
 //! remote and the current JWT, so a signature never waits on that task.
 
@@ -45,9 +45,8 @@ pub struct Timing {
     pub key_poll: Duration,
     /// How often the local server's leaf report is read.
     pub link_poll: Duration,
-    /// How long one candidate address may take to connect before the round counts it
-    /// failed: a TLS handshake, the engine's 5 s wait for this module's signature, and the
-    /// server's 1 s reconnect delay.
+    /// The grace before replacing a bridge with no live link (10 s by default), enough
+    /// for a TLS handshake, the engine's 5 s signature wait, and the server's reconnect.
     pub round_per_url: Duration,
     /// How long the outbound side must be idle before a renewal kick.
     pub quiet_window: Duration,
@@ -144,9 +143,18 @@ struct LinkTrack {
     /// The last report: `None` before the first one or after a read that failed.
     connected: Option<bool>,
     links: Vec<LeafLink>,
-    down_since: Option<Instant>,
-    bridge_opened_at: Option<Instant>,
+    bridge_down_since: Option<Instant>,
     read_failure_logged: bool,
+}
+
+impl LinkTrack {
+    fn reaches_bridge(&self, port: u16) -> bool {
+        self.connected == Some(true)
+            && self
+                .links
+                .iter()
+                .any(|link| link.ip == "127.0.0.1" && link.port == port)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -189,6 +197,7 @@ struct Inner {
     /// replaces it also bounces the connection.
     replacing: bool,
     bridge: Option<u16>,
+    bridge_retry: Retry,
     link: LinkTrack,
     kick: Option<KickPlan>,
     remote_state: &'static str,
@@ -213,6 +222,7 @@ impl Inner {
             issue_retry: Retry::default(),
             replacing: false,
             bridge: None,
+            bridge_retry: Retry::default(),
             link: LinkTrack::default(),
             kick: None,
             remote_state: "none",
@@ -240,6 +250,7 @@ impl Inner {
         self.issue_retry = Retry::default();
         self.replacing = false;
         self.bridge = None;
+        self.bridge_retry = Retry::default();
         self.link = LinkTrack::default();
         self.kick = None;
     }
@@ -437,22 +448,22 @@ impl LeafArea {
         if !self.ensure_credential(now, &hub, &key, pin).await {
             return self.settle("waiting_credential", false);
         }
-        // The leaf report first: a bridge it opens joins this pass's remote.
-        self.watch_link(now, &hub, &account).await;
+        let polled = self.poll_link(now, &account).await;
+        if let HubView::Peer { fingerprint, .. } = &hub {
+            self.ensure_bridge(now, fingerprint, polled).await;
+        }
+        if polled {
+            self.kick_if_due(now).await;
+        }
         let bridge = self.inner().bridge;
         let remote = match (&hub, &local) {
-            (
-                HubView::Peer {
+            (HubView::Peer { spki_sha256, .. }, _) => bridge.map(|port| {
+                Remote::spki(
+                    &account,
+                    vec![format!("tls://127.0.0.1:{port}")],
                     spki_sha256,
-                    candidates,
-                    ..
-                },
-                _,
-            ) => {
-                let mut urls: Vec<String> = candidates.iter().map(|c| c.url()).collect();
-                urls.extend(bridge.map(|port| format!("tls://127.0.0.1:{port}")));
-                (!urls.is_empty()).then(|| Remote::spki(&account, urls, spki_sha256))
-            }
+                )
+            }),
             (HubView::SelfHub { .. }, Some(local)) => Some(Remote::spki(
                 &account,
                 vec![format!("tls://127.0.0.1:{}", local.leaf_port)],
@@ -460,22 +471,15 @@ impl LeafArea {
             )),
             _ => None,
         };
-        self.publish(remote.iter().cloned().collect());
+        self.publish(remote.into_iter().collect());
         let mut inner = self.inner();
-        // The bridge is only the last URL the engine tries, so an open bridge says nothing
-        // about the live link. Report it only when a link's peer is the bridge's own port.
-        let via_bridge = inner.bridge.is_some_and(|port| {
-            inner
-                .link
-                .links
-                .iter()
-                .any(|link| link.ip == "127.0.0.1" && link.port == port)
-        });
-        inner.remote_state = match (remote.is_some(), inner.link.connected) {
-            (false, _) => "no_address",
-            (true, Some(true)) if via_bridge => "connected_via_bridge",
-            (true, Some(true)) => "connected",
-            (true, _) => "connecting",
+        inner.remote_state = match (&hub, bridge) {
+            (HubView::Peer { .. }, None) => "waiting_bridge",
+            (HubView::Peer { .. }, Some(port)) if inner.link.reaches_bridge(port) => {
+                "connected_via_bridge"
+            }
+            (HubView::SelfHub { .. }, _) if inner.link.connected == Some(true) => "connected",
+            _ => "connecting",
         };
     }
 
@@ -706,89 +710,94 @@ impl LeafArea {
         inner.credential.is_some()
     }
 
-    /// Reads the leaf report when due, then opens the relay bridge after a failed round
-    /// and bounces the link for a pending kick.
-    async fn watch_link(&self, now: Instant, hub: &HubView, account: &str) {
+    /// Reads the leaf report when due. A bridge counts as up only if its own port is live.
+    async fn poll_link(&self, now: Instant, account: &str) -> bool {
         if self.inner().link.next_poll.is_some_and(|at| now < at) {
-            return;
+            return false;
         }
         let report = self.deps.links.leafs(account).await;
-        let open_bridge = {
-            let mut inner = self.inner();
-            inner.link.next_poll = Some(now + self.timing.link_poll);
-            match report {
-                Ok(links) => {
-                    inner.link.read_failure_logged = false;
-                    inner.link.connected = Some(!links.is_empty());
-                    if links.is_empty() {
-                        inner.link.down_since.get_or_insert(now);
+        let mut inner = self.inner();
+        inner.link.next_poll = Some(now + self.timing.link_poll);
+        match report {
+            Ok(links) => {
+                inner.link.read_failure_logged = false;
+                inner.link.connected = Some(!links.is_empty());
+                inner.link.links = links;
+                if let Some(port) = inner.bridge {
+                    if inner.link.reaches_bridge(port) {
+                        inner.link.bridge_down_since = None;
+                        inner.bridge_retry.succeeded();
                     } else {
-                        inner.link.down_since = None;
+                        inner.link.bridge_down_since.get_or_insert(now);
                     }
-                    inner.link.links = links;
-                }
-                Err(reason) => {
-                    // An unreadable report says nothing about the link, so neither a
-                    // bridge nor a kick is decided on it.
-                    if !inner.link.read_failure_logged {
-                        log_event(
-                            "ckbus.federation.leaf_report_unavailable",
-                            json!({ "reason": reason }),
-                        );
-                        inner.link.read_failure_logged = true;
-                    }
-                    inner.link.connected = None;
                 }
             }
-            self.bridge_due(&inner, now, hub)
-        };
-        if let (true, Some(fingerprint)) = (open_bridge, hub.fingerprint()) {
-            let opened = self.deps.callosum.leaf_bridge_open(fingerprint).await;
-            let mut inner = self.inner();
-            inner.link.bridge_opened_at = Some(now);
-            match opened {
-                Ok(port) => {
+            Err(reason) => {
+                // An unreadable report is not evidence that a live link went down.
+                if !inner.link.read_failure_logged {
                     log_event(
-                        "ckbus.federation.bridge_opened",
-                        json!({ "hub": fingerprint, "port": port }),
+                        "ckbus.federation.leaf_report_unavailable",
+                        json!({ "reason": reason }),
                     );
-                    inner.bridge = Some(port);
+                    inner.link.read_failure_logged = true;
                 }
-                Err(reason) => log_event(
-                    "ckbus.federation.bridge_unavailable",
-                    json!({ "hub": fingerprint, "reason": reason }),
-                ),
+                inner.link.connected = None;
+                inner.link.bridge_down_since = None;
             }
         }
-        self.kick_if_due(now).await;
+        true
     }
 
-    /// A peer hub gets a bridge once a whole round of its direct candidates has failed:
-    /// each candidate given `round_per_url`, or at once with no candidates. A bridge that
-    /// does not bring the link up within another round is reopened, since its port may
-    /// have closed.
-    fn bridge_due(&self, inner: &Inner, now: Instant, hub: &HubView) -> bool {
-        let HubView::Peer { candidates, .. } = hub else {
-            return false;
+    async fn ensure_bridge(&self, now: Instant, fingerprint: &str, polled: bool) {
+        let reopen_reason = {
+            let inner = self.inner();
+            if !inner.bridge_retry.due(now) {
+                return;
+            }
+            // Replacing an existing port requires a fresh report: a link may have
+            // recovered since the last poll. An initial open needs no report at all.
+            if inner.bridge.is_some()
+                && (!polled
+                    || inner
+                        .link
+                        .bridge_down_since
+                        .is_none_or(|since| now.duration_since(since) < self.timing.round_per_url))
+            {
+                return;
+            }
+            if inner.bridge_retry.at.is_some() {
+                Some("open_failed")
+            } else {
+                inner.bridge.map(|_| "link_down")
+            }
         };
-        if inner.link.connected == Some(true) {
-            return false;
+        if let Some(reason) = reopen_reason {
+            log_event(
+                "ckbus.federation.bridge_reopening",
+                json!({ "hub": fingerprint, "reason": reason }),
+            );
         }
-        let round = self.timing.round_per_url * u32::try_from(candidates.len().max(1)).unwrap_or(1);
-        if candidates.is_empty() && inner.link.bridge_opened_at.is_none() {
-            return true;
+        let opened = self.deps.callosum.leaf_bridge_open(fingerprint).await;
+        let mut inner = self.inner();
+        match opened {
+            Ok(port) => {
+                log_event(
+                    "ckbus.federation.bridge_opened",
+                    json!({ "hub": fingerprint, "port": port }),
+                );
+                inner.bridge = Some(port);
+                inner.bridge_retry.succeeded();
+                // The new port gets its own grace period to bring the link up.
+                inner.link.bridge_down_since = Some(now);
+            }
+            Err(reason) => {
+                log_event(
+                    "ckbus.federation.bridge_unavailable",
+                    json!({ "hub": fingerprint, "reason": reason }),
+                );
+                inner.bridge_retry.failed(now);
+            }
         }
-        if inner.link.connected != Some(false) {
-            return false;
-        }
-        let since = match inner.link.bridge_opened_at {
-            Some(opened) => opened.max(inner.link.down_since.unwrap_or(opened)),
-            None => match inner.link.down_since {
-                Some(down) => down,
-                None => return false,
-            },
-        };
-        now.duration_since(since) >= round
     }
 
     /// Bounces the leaf connection once after its JWT was replaced, at a quiet moment

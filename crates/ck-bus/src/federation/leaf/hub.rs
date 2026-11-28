@@ -4,23 +4,11 @@
 
 use serde_json::Value;
 
-/// One address callosum lists for a peer hub, best first.
+/// One legacy address Callosum lists for a peer hub, best first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub host: String,
     pub port: u16,
-}
-
-impl Candidate {
-    /// The remote URL the engine dials. An IPv6 literal is bracketed so the port stays
-    /// separable.
-    pub fn url(&self) -> String {
-        if self.host.contains(':') && !self.host.starts_with('[') {
-            format!("tls://[{}]:{}", self.host, self.port)
-        } else {
-            format!("tls://{}:{}", self.host, self.port)
-        }
-    }
 }
 
 /// What callosum says about this machine's hub.
@@ -65,8 +53,7 @@ impl HubView {
     }
 }
 
-/// The most candidate addresses a remote carries. The engine accepts 16 URLs; one place
-/// is kept for the relay bridge, which is always the last.
+/// The maximum number of legacy candidate addresses retained from a hub row.
 pub const MAX_DIRECT_CANDIDATES: usize = 15;
 
 /// Parses one `hub_read` reply or `hub_watch` notice. A `{"result": ...}` envelope is
@@ -138,7 +125,8 @@ fn parse_hub(hub: &Value) -> HubView {
     }
 }
 
-/// A candidate the engine can dial; anything else is skipped rather than refusing the hub.
+/// Callosum still sends candidates, so parse valid addresses and skip malformed ones.
+/// The leaf does not dial them; it reaches a peer hub only through Callosum's bridge.
 fn parse_candidate(candidate: &Value) -> Option<Candidate> {
     let host = candidate["host"].as_str()?;
     let port = u16::try_from(candidate["port"].as_u64()?).ok()?;
@@ -227,11 +215,13 @@ mod tests {
     }
 
     #[test]
-    fn candidate_urls_bracket_ipv6() {
-        let v6 = Candidate {
-            host: "fe80::1".to_string(),
-            port: 7422,
-        };
-        assert_eq!(v6.url(), "tls://[fe80::1]:7422");
+    fn candidate_parsing_accepts_ipv6_literals() {
+        assert_eq!(
+            parse_candidate(&serde_json::json!({"host": "fe80::1", "port": 7422})),
+            Some(Candidate {
+                host: "fe80::1".to_string(),
+                port: 7422,
+            })
+        );
     }
 }

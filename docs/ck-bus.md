@@ -841,16 +841,23 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   acknowledgement that was not recorded leaves a gap; ck-bus does not purge past it. A failed
   purge does not interrupt delivery, is counted in `fed.hub_purge_failures`, and leaves the
   seven-day max-age bound in place.
-- Leaf configuration. ck-bus reads `callosum.hub_read` every 60 s and on every
-  reconnect. Exactly one hub is accepted; two are refused. The SPKI SHA-256 pin from the
-  roster column is the authority and candidate addresses are advisory: a dial whose
-  presented SPKI differs is refused before any credential is sent. A tombstoned or
-  changed hub identity disconnects the leaf within 75 s of the roster write. ck-bus
-  produces a leaf configuration document into its run directory: the ordered candidates,
-  the pin, the federation account's public key and the leaf credential reference. The
-  mechanism by which the leaf-bearing server consumes it, and whether config reload
-  can add, change and drop a leaf remote without a restart, rests on
-  `nats-federation-rig` and on the leaf-signing shape.
+- Leaf configuration. ck-bus follows Callosum's hub row. Exactly one hub is accepted;
+  two are refused. A peer hub is reached only through the encrypted Callosum session:
+  after obtaining the leaf credential, ck-bus opens `callosum.leaf_bridge_open` and
+  publishes its `tls://127.0.0.1:<port>` URL as the only endpoint on `ckbus.leaf_watch`.
+  The leaf never dials addresses advertised in the hub row. It verifies the hub's pin,
+  a SHA-256 hash of the certificate's Subject Public Key Info (SPKI), before sending
+  any credential. ck-bus gives the bridge a 10-second grace period to connect or recover
+  before reopening it, and backs off after failed opens.
+  A replacement port updates the same pinned remote. A self hub is dialed directly on
+  its own loopback listener; a hosted hub is not dialed by this build.
+- Leaf health (`fed.remote_state`). `none`, `hosted_unsupported`, and `refused` mean no
+  usable hub was selected. `waiting_account`, `waiting_leaf_key`, `waiting_credential`,
+  and `self_hub_unavailable` mean setup is incomplete. `waiting_bridge` means the leaf
+  has its credential but no bridge endpoint yet, so it publishes no remote.
+  `connecting` means the remote is published but no live link is confirmed.
+  `connected_via_bridge` means a live link to the current bridge port; `connected`
+  applies only to a self hub.
 - Hub and accounts. A self-hosted hub (the default) or the hosted hub (opt-in) holds
   one account per user. The leaf binds the federation account into it. Routing from a
   per-machine federation account into a per-user hub account is `nats-federation-rig`.
@@ -1380,9 +1387,9 @@ Row contents.
     no path at all.
 - Leaf configuration (`harness-stub`). `callosum.hub_read` is read every 60 s and on
   every reconnect. One hub is accepted and two are refused. The pin is the authority:
-  a candidate presenting another SPKI is refused before a credential is sent. A
-  tombstoned or changed hub withdraws the leaf document, with its disconnect observable
-  asserted in the link row within 75 s. No hub row leaves the federation inert and
+  a hub presenting a certificate that does not match the pin is refused before a
+  credential is sent. A tombstoned or changed hub withdraws the leaf remote, with its
+  disconnect observable in the link row within 75 s. No hub row leaves federation inert and
   health unchanged. The stub's `hub_read` shape is the foundation's (weaker citation)
   until Callosum's served shape is recorded.
 - Leaf link, labelled. A message published toward another machine crosses a harness

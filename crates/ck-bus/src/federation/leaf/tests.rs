@@ -71,6 +71,7 @@ struct FakeCallosum {
     watch_up: AtomicBool,
     reads: AtomicUsize,
     bridges: Mutex<Vec<String>>,
+    bridge_results: Mutex<VecDeque<Result<u16, &'static str>>>,
 }
 
 #[async_trait]
@@ -96,7 +97,12 @@ impl Callosum for FakeCallosum {
 
     async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, String> {
         self.bridges.lock().unwrap().push(fingerprint.to_string());
-        Ok(49152)
+        self.bridge_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Ok(49152))
+            .map_err(str::to_string)
     }
 }
 
@@ -151,7 +157,7 @@ impl LocalHub for FakeLocalHub {
 #[derive(Default)]
 struct FakeLinks {
     up: AtomicBool,
-    /// The peer address an up link reports; `None` means a direct link to 10.0.0.1:7422.
+    /// The peer address an up link reports; `None` means the default bridge port.
     peer: Mutex<Option<(String, u16)>>,
     kicks: Mutex<Vec<u64>>,
 }
@@ -166,7 +172,7 @@ impl LeafLinks for FakeLinks {
                 .lock()
                 .unwrap()
                 .clone()
-                .unwrap_or_else(|| ("10.0.0.1".to_string(), 7422));
+                .unwrap_or_else(|| ("127.0.0.1".to_string(), 49152));
             vec![LeafLink {
                 server_id: "NSERVER".to_string(),
                 id: 7,
@@ -333,7 +339,7 @@ async fn no_hub_means_no_remote_and_neutral_health() {
 }
 
 #[tokio::test]
-async fn a_peer_hub_gets_one_pinned_remote_with_the_hubs_jwt() {
+async fn a_peer_hub_opens_its_bridge_and_publishes_only_that_url_at_once() {
     let fixture = Fixture::new();
     fixture
         .area
@@ -349,10 +355,8 @@ async fn a_peer_hub_gets_one_pinned_remote_with_the_hubs_jwt() {
     assert_eq!(remotes.len(), 1);
     let remote = &remotes[0];
     assert_eq!(remote["account"], ACCOUNT);
-    assert_eq!(
-        remote["urls"],
-        json!(["tls://192.168.1.46:7422", "tls://10.0.0.9:7422"])
-    );
+    assert_eq!(remote["urls"], json!(["tls://127.0.0.1:49152"]));
+    assert_eq!(*fixture.callosum.bridges.lock().unwrap(), vec![HUB]);
     assert_eq!(remote["pin"], json!({"kind": "spki", "sha256_hex": PIN}));
     assert_eq!(remote["deny_imports"], json!(["fedlocal.>", "fedout.>"]));
     assert_eq!(remote["deny_exports"], json!(["fedlocal.>", "fedout.>"]));
@@ -364,7 +368,7 @@ async fn a_peer_hub_gets_one_pinned_remote_with_the_hubs_jwt() {
     fixture.links.up.store(true, Ordering::SeqCst);
     let generation = fixture.area.current().generation;
     fixture.at(1).await;
-    assert_eq!(fixture.metric("fed.remote_state"), "connected");
+    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
     assert_eq!(fixture.metric("fed.hub_state"), "ok");
     assert_eq!(
         fixture.area.current().generation,
@@ -434,6 +438,10 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
     assert_eq!(remotes[0]["urls"], json!(["tls://127.0.0.1:7422"]));
     assert_eq!(remotes[0]["pin"]["sha256_hex"], "cd".repeat(32));
     assert_eq!(local.issued.load(Ordering::SeqCst), 1);
+    *fixture.links.peer.lock().unwrap() = Some(("127.0.0.1".to_string(), 7422));
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(1).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "connected");
     *local.pin.lock().unwrap() = "ef".repeat(32);
     fixture.at(Timing::default().key_poll.as_secs()).await;
     assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], "ef".repeat(32));
@@ -442,6 +450,7 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
         fixture.issuer.calls.lock().unwrap().is_empty(),
         "a self hub is never asked through callosum"
     );
+    assert!(fixture.callosum.bridges.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -564,69 +573,89 @@ async fn a_replaced_leaf_key_gets_a_new_jwt_at_once() {
 }
 
 #[tokio::test]
-async fn the_bridge_opens_after_one_failed_round_and_comes_last() {
+async fn a_down_bridge_is_replaced_without_renaming_the_remote() {
     let fixture = Fixture::new();
-    fixture
-        .area
-        .apply_hub(peer(&[("10.0.0.1", 7422), ("10.0.0.2", 7422)]));
-    fixture.at(0).await;
-    let name_before = name(&fixture);
-    // Two candidates make a 20 s round.
-    fixture.at(19).await;
-    assert!(fixture.callosum.bridges.lock().unwrap().is_empty());
-    fixture.at(20).await;
-    assert_eq!(*fixture.callosum.bridges.lock().unwrap(), vec![HUB]);
-    fixture.at(21).await;
-    let remotes = fixture.remotes();
-    assert_eq!(
-        remotes[0]["urls"],
-        json!([
-            "tls://10.0.0.1:7422",
-            "tls://10.0.0.2:7422",
-            "tls://127.0.0.1:49152"
-        ])
-    );
-    assert_eq!(remotes[0]["name"], name_before, "a new URL keeps the name");
-    *fixture.links.peer.lock().unwrap() = Some(("127.0.0.1".to_string(), 49152));
-    fixture.links.up.store(true, Ordering::SeqCst);
-    fixture.at(22).await;
-    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
-}
-
-#[tokio::test]
-async fn a_direct_link_reports_connected_while_a_bridge_is_open() {
-    let fixture = Fixture::new();
-    fixture
-        .area
-        .apply_hub(peer(&[("10.0.0.1", 7422), ("10.0.0.2", 7422)]));
-    fixture.at(0).await;
-    fixture.at(20).await;
-    assert_eq!(*fixture.callosum.bridges.lock().unwrap(), vec![HUB]);
-    // The engine reached a direct candidate after the bridge opened.
-    fixture.links.up.store(true, Ordering::SeqCst);
-    fixture.at(22).await;
-    assert_eq!(fixture.metric("fed.remote_state"), "connected");
-}
-
-#[tokio::test]
-async fn a_connected_link_never_opens_a_bridge_and_no_candidates_opens_one_at_once() {
-    let fixture = Fixture::new();
-    fixture.links.up.store(true, Ordering::SeqCst);
-    fixture.area.apply_hub(peer(&[("10.0.0.1", 7422)]));
-    for second in [0, 30, 60] {
-        fixture.at(second).await;
-    }
-    assert!(fixture.callosum.bridges.lock().unwrap().is_empty());
-
-    let fixture = Fixture::new();
+    *fixture.callosum.bridge_results.lock().unwrap() = [Ok(49152), Ok(49153)].into();
     fixture.area.apply_hub(peer(&[]));
     fixture.at(0).await;
+    let name_before = name(&fixture);
+    let generation_before = fixture.area.current().generation;
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(30).await;
     assert_eq!(*fixture.callosum.bridges.lock().unwrap(), vec![HUB]);
-    fixture.at(1).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
+
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.at(31).await;
+    fixture.at(40).await;
+    assert_eq!(*fixture.callosum.bridges.lock().unwrap(), vec![HUB]);
     assert_eq!(
         fixture.remotes()[0]["urls"],
         json!(["tls://127.0.0.1:49152"])
     );
+    fixture.at(41).await;
+    assert_eq!(*fixture.callosum.bridges.lock().unwrap(), vec![HUB, HUB]);
+    assert_eq!(fixture.remotes().len(), 1);
+    assert_eq!(
+        fixture.remotes()[0]["urls"],
+        json!(["tls://127.0.0.1:49153"])
+    );
+    assert_eq!(name(&fixture), name_before);
+    assert!(fixture.area.current().generation > generation_before);
+
+    // A report for the previous port is not evidence that the new bridge is live.
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(42).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "connecting");
+    *fixture.links.peer.lock().unwrap() = Some(("127.0.0.1".to_string(), 49153));
+    fixture.at(43).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
+}
+
+#[tokio::test]
+async fn a_failed_bridge_open_backs_off_and_publishes_no_remote() {
+    let fixture = Fixture::new();
+    *fixture.callosum.bridge_results.lock().unwrap() = [Err("bridge refused"); 3].into();
+    fixture.area.apply_hub(peer(&[("10.0.0.1", 7422)]));
+    let mut seen = Vec::new();
+    for second in 0..7 {
+        fixture.at(second).await;
+        seen.push(fixture.callosum.bridges.lock().unwrap().len());
+        assert_eq!(
+            fixture.area.current().watch_json().unwrap()["remotes"],
+            json!([])
+        );
+        assert_eq!(fixture.metric("fed.remote_state"), "waiting_bridge");
+    }
+    assert_eq!(seen, [1, 2, 2, 3, 3, 3, 3]);
+    fixture.at(7).await;
+    assert_eq!(fixture.callosum.bridges.lock().unwrap().len(), 4);
+    assert_eq!(fixture.remotes().len(), 1);
+    assert_eq!(
+        fixture.remotes()[0]["urls"],
+        json!(["tls://127.0.0.1:49152"])
+    );
+}
+
+#[tokio::test]
+async fn a_recovered_bridge_is_kept_after_a_failed_reopen() {
+    let fixture = Fixture::new();
+    *fixture.callosum.bridge_results.lock().unwrap() =
+        [Ok(49152), Err("bridge refused"), Ok(49153)].into();
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    fixture.at(10).await;
+    assert_eq!(*fixture.callosum.bridges.lock().unwrap(), vec![HUB, HUB]);
+    assert_eq!(
+        fixture.remotes()[0]["urls"],
+        json!(["tls://127.0.0.1:49152"])
+    );
+
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(11).await;
+    fixture.at(30).await;
+    assert_eq!(*fixture.callosum.bridges.lock().unwrap(), vec![HUB, HUB]);
+    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
 }
 
 fn name(fixture: &Fixture) -> String {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.19
+
+- Reach peer hubs only through Callosum's loopback bridge, without dialing advertised
+  candidates. Open the bridge once the leaf has its credential, reopen it after a link
+  outage, and back off after failed bridge opens. A self hub still uses its own listener.
+- Test against subc-daemon 0.54.9.
+
 ## 0.13.18
 
 - Require subc-client-rs 0.44.0, cortexkit-bus-testkit 0.9.9, and subc-core 0.24.19.

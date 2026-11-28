@@ -1196,7 +1196,7 @@ mod leaf_link {
 
     use super::{
         b64url, http_get, leafs_at, nats_server_bin, note, unix_now, url_port, wait_for, Account,
-        Operator, Resolver, Server, RIG_LOCK,
+        Operator, Proxy, Resolver, Server, RIG_LOCK,
     };
     use crate::{
         bootstrap::plane::{LeafLink, NatsSystem, SystemPlane},
@@ -1473,9 +1473,10 @@ mod leaf_link {
         format!("{input}.{}", b64url(&signature))
     }
 
-    /// Callosum with one peer hub row and no bridge.
+    /// Callosum with one hub row and, for a peer hub, a loopback relay.
     struct OneHub {
         body: Vec<u8>,
+        bridge_port: Option<u16>,
     }
 
     #[async_trait]
@@ -1495,8 +1496,10 @@ mod leaf_link {
             Ok(self.body.clone())
         }
 
-        async fn leaf_bridge_open(&self, _fingerprint: &str) -> Result<u16, String> {
-            Err("this rig has no relay bridge".to_string())
+        async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, String> {
+            assert_eq!(fingerprint, HUB_FINGERPRINT);
+            self.bridge_port
+                .ok_or_else(|| "no peer hub bridge".to_string())
         }
     }
 
@@ -1845,9 +1848,10 @@ mod leaf_link {
         }
     }
 
-    /// A leaf area for a peer hub at `hub_leaf_port` pinned to `pin`.
+    /// A leaf area for a peer hub pinned to `pin`, reached through the relay.
     fn leaf(
         hub_leaf_port: u16,
+        bridge_port: u16,
         pin: &str,
         hub_account: &Account,
         sys_creds: &str,
@@ -1875,6 +1879,7 @@ mod leaf_link {
             LeafDeps {
                 callosum: Arc::new(OneHub {
                     body: serde_json::to_vec(&body).unwrap(),
+                    bridge_port: Some(bridge_port),
                 }),
                 issuer: Arc::new(HubIssuer {
                     account: KeyPair::from_seed(&hub_account.kp.seed().unwrap()).unwrap(),
@@ -1888,8 +1893,6 @@ mod leaf_link {
             },
             Timing {
                 link_poll: Duration::from_millis(500),
-                // Never a bridge here: the rig has none, and its one candidate answers.
-                round_per_url: Duration::from_secs(3600),
                 tick: Duration::from_millis(200),
                 ..Timing::default()
             },
@@ -1941,6 +1944,7 @@ mod leaf_link {
         let varz: Value =
             serde_json::from_str(&http_get(hub.http_port, "/varz").await.unwrap()).unwrap();
         let hub_leaf_port = u16::try_from(varz["leaf"]["port"].as_u64().unwrap()).unwrap();
+        let bridge = Proxy::start(hub_leaf_port).await;
         let user = hub_account.public_key();
 
         // This machine: its own operator and the federation account. Each arm gets its
@@ -1968,6 +1972,7 @@ mod leaf_link {
         {
             let leaf = leaf(
                 hub_leaf_port,
+                bridge.port,
                 &"00".repeat(32),
                 &hub_account,
                 &sys_creds,
@@ -2003,6 +2008,7 @@ mod leaf_link {
         // The right pin: the link comes up on the area's remote with the hub's JWT.
         let leaf = leaf(
             hub_leaf_port,
+            bridge.port,
             &pin,
             &hub_account,
             &sys_creds,
@@ -2029,7 +2035,7 @@ mod leaf_link {
         let area = leaf.area.clone();
         wait_for("the area sees the link up", LIMIT, || {
             let area = area.clone();
-            async move { area.health_metrics()["fed.remote_state"] == "connected" }
+            async move { area.health_metrics()["fed.remote_state"] == "connected_via_bridge" }
         })
         .await;
         let first_link = leaf.links.leafs(&fed.public_key()).await.unwrap();
@@ -2351,6 +2357,7 @@ mod leaf_link {
                 HubDeps {
                     callosum: Arc::new(OneHub {
                         body: serde_json::to_vec(&self_hub).unwrap(),
+                        bridge_port: None,
                     }),
                     devices: devices.clone(),
                     vault: vault.clone(),
@@ -2399,8 +2406,8 @@ mod leaf_link {
             .unwrap()
             .to_string();
 
-        // The joining computer: its own operator and federation account, its leaf area
-        // dialling the hub at 7422 through the pin, credentialed by `hub_leaf_issue`.
+        // The joining computer: its own operator and federation account, connecting to
+        // the pinned hub through the relay with a JWT from `hub_leaf_issue`.
         let box_operator = Operator::new("BOX");
         let fed = Account::new("FED", true);
         let box_conf = Server::configure(
@@ -2431,11 +2438,13 @@ mod leaf_link {
             "spki_sha256": pin,
             "candidates": [{"host": "127.0.0.1", "port": 7422, "kind": "lan"}],
         }});
+        let bridge = Proxy::start(7422).await;
         let new_leaf = || {
             LeafArea::new(
                 LeafDeps {
                     callosum: Arc::new(OneHub {
                         body: serde_json::to_vec(&peer_row).unwrap(),
+                        bridge_port: Some(bridge.port),
                     }),
                     issuer: Arc::new(ForwardedIssue {
                         hub: hub.clone(),
@@ -2449,7 +2458,6 @@ mod leaf_link {
                 },
                 Timing {
                     link_poll: Duration::from_millis(500),
-                    round_per_url: Duration::from_secs(3600),
                     tick: Duration::from_millis(200),
                     ..Timing::default()
                 },

@@ -6,13 +6,14 @@
 //! each connect signature the engine needs into one `ckbus.leaf_sign`. Everything else
 //! is here:
 //!
-//! - which hub to dial, from callosum's hub row (`hub`): a peer computer's candidate
-//!   addresses and its certificate pin, this computer's own hub (through the `LocalHub`
-//!   seam), or the hosted hub (not dialled by this build);
+//! - which hub to dial, from Callosum's hub row (`hub`): a peer computer through Callosum's
+//!   bridge pinned to the hub's certificate, this computer's own hub (its loopback listener
+//!   and certificate pin, read through the `LocalHub` trait in `seams`), or the hosted hub
+//!   (not dialled by this build);
 //! - the remote the engine builds (`remote`), bound only to the federation account;
 //! - the leaf credential (`credential`): the vault key `signing:bus-leaf:1`'s public half
 //!   as the leaf nkey, and the hub-issued user JWT naming it, renewed at half its life;
-//! - the link's health and the relay-bridge fallback, read from the local server's
+//! - the link's health and when to reopen a bridge, read from the local server's
 //!   system account (`area`).
 
 pub mod area;

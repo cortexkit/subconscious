@@ -123,20 +123,6 @@ const FRAME_DROP_ALERT_REQUIRED_NONZERO_MINUTES: u64 = 10;
 
 const DOMAIN_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Two seconds is the production deadline; it is what keeps a wedged domain
-/// binary from holding `ck --help` hostage. Test builds may widen it, because
-/// the CLI suite proves discovery with shell-script domains on a host that is
-/// also running eight hundred other tests, where a script's own startup has
-/// exceeded two seconds and a genuine domain then read as refused.
-fn domain_probe_timeout() -> Duration {
-    #[cfg(feature = "test-support")]
-    if let Some(millis) = env::var_os("CK_TEST_DOMAIN_PROBE_TIMEOUT_MS")
-        .and_then(|value| value.to_str()?.parse::<u64>().ok())
-    {
-        return Duration::from_millis(millis);
-    }
-    DOMAIN_PROBE_TIMEOUT
-}
 const DOMAIN_PROBE_CACHE_FILE: &str = "domain-probes.json";
 
 /// Names of installed module programs, derived from setup's component tables so
@@ -339,7 +325,7 @@ fn run_domain_probe(path: &Path) -> Option<String> {
         let _ = std::io::Read::read_to_end(&mut std::io::BufReader::new(stdout), &mut bytes);
         bytes
     });
-    let deadline = Instant::now() + domain_probe_timeout();
+    let deadline = Instant::now() + response_budget::domain_probe();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -982,11 +968,12 @@ async fn dashboard(args: &CkArgs) -> Result<(), CkError> {
     let result = match discover_connection_file(args.subc.as_deref()) {
         Ok(resolved) => {
             let path = resolved.path.clone();
-            match time::timeout(DASHBOARD_PROBE_TIMEOUT, dashboard_probe(resolved)).await {
+            let deadline = response_budget::dashboard_probe();
+            match time::timeout(deadline, dashboard_probe(resolved)).await {
                 Ok(result) => result,
                 Err(_) => Err(CkError::Connection {
                     path,
-                    source: format!("dashboard probe timed out after {DASHBOARD_PROBE_TIMEOUT:?}"),
+                    source: format!("dashboard probe timed out after {deadline:?}"),
                 }),
             }
         }

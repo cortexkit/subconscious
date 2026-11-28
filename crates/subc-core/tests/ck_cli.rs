@@ -291,10 +291,24 @@ async fn daemon_reports_and_renders_route_counters() {
     );
 }
 
+/// The dashboard's production deadline is two seconds. On a loaded 2-vCPU CI
+/// runner a healthy test daemon has taken longer to answer, and `ck` then
+/// rendered it as stopped. The tests below prove what a live daemon renders, not
+/// the deadline, so they give the probe more time.
+const LIVE_DASHBOARD_PROBE_TIMEOUT_MS: &str = "20000";
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bare_ck_renders_live_dashboard_and_commands() {
     let server = TestServer::start().await;
-    let output = ck_with_subc(&server.connection_file_path, []);
+    let output = ck_command()
+        .env(
+            "CK_TEST_DASHBOARD_PROBE_TIMEOUT_MS",
+            LIVE_DASHBOARD_PROBE_TIMEOUT_MS,
+        )
+        .arg("--subc")
+        .arg(&server.connection_file_path)
+        .output()
+        .unwrap();
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
     assert!(
@@ -1556,6 +1570,10 @@ async fn bare_ck_renders_degraded_module_and_no_updates_byte_for_byte() {
         .args(["--subc"])
         .arg(&server.connection_file_path)
         .env("CK_UPDATE_CACHE_PATH", &cache)
+        .env(
+            "CK_TEST_DASHBOARD_PROBE_TIMEOUT_MS",
+            LIVE_DASHBOARD_PROBE_TIMEOUT_MS,
+        )
         .output()
         .unwrap();
     assert_exit(&output, 0);

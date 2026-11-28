@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.18
+
+- Test builds can widen the bare `ck` dashboard's two-second daemon probe, so
+  the live-daemon dashboard tests no longer render a healthy daemon as stopped
+  on a loaded CI runner. Shipped `ck` is unchanged.
+
 ## 0.24.17
 
 - Set up a message-bus hub and shared registry on the first computer. Guide

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.17
+
+- Hub credential refusals distinguish a hub that is not set up from one that is unreachable.
+  The `fed.hub_state` health metric reports the hub link without changing local-bus health.
+
 ## 0.13.16
 
 - Takes cortexkit-bus-nats 0.5.10 (was 0.5.2).

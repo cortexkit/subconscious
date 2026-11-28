@@ -106,6 +106,9 @@ pub fn parse_hub_body(body: &[u8]) -> HubView {
 
 fn parse_hub(hub: &Value) -> HubView {
     let refused = |reason: String| HubView::Refused { reason };
+    if hub["kind"] == "none" {
+        return HubView::None;
+    }
     let source = hub["source"].as_str().unwrap_or_default();
     if source == "hosted" {
         return HubView::Hosted;

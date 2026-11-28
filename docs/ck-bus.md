@@ -451,7 +451,17 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     Hub credentials have a separate `hub.{module}` census entry and follow the same
     supersede and revocation rules. To connect, name the hub key in `ckbus.nonce_sign`.
     Both hub ops refuse an ineligible module with terminal `hub_not_granted`, and refuse
-    with retryable `hub_unavailable` while there is no live hub link or federation signing key.
+    with retryable `hub_unavailable` when they cannot issue. The Error frame includes
+    `detail.reason`:
+    - `not_set_up`: this computer has no hub chosen. On an older install, run `ck upgrade`
+      to set up the hub.
+    - `unreachable`: the hub is not usable yet. Its link may be down, this computer's hub
+      or local bus may still be starting, or a federation signing key may be unavailable.
+      This also covers startup before ck-bus has learned the hub choice.
+    - `moving`: a hub move is in progress. Reserved; ck-bus does not emit it yet.
+
+    The health metric `fed.hub_state` is `ok` when the hub link is up, and otherwise
+    reports the reason the link is unavailable. Having no hub does not degrade local-bus health.
   - These ops authorize by the stamped principal alone. `Principal::Reserved { module_id }`
     binds the answer to that `module_id` and to the live generation the spawn stream
     shows for it. A body field claiming another id is ignored. A `Direct` caller gets

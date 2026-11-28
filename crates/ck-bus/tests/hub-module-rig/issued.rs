@@ -101,6 +101,16 @@ fn refused(outcome: HandlerOutcome, expected: &str) {
     }
 }
 
+fn hub_unreachable(outcome: HandlerOutcome) {
+    match outcome {
+        HandlerOutcome::ErrorWithDetail { code, detail, .. } => {
+            assert_eq!(code, "hub_unavailable");
+            assert_eq!(detail, json!({ "reason": "unreachable" }));
+        }
+        other => panic!("expected hub_unavailable with detail, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn hub_credential_refuses_non_hub_attested_caller_even_if_it_claims_a_hub_module() {
     let dir = tempfile::tempdir().unwrap();
@@ -212,6 +222,7 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
         credentials: credentials.clone(),
         store: store.clone(),
         linked: Arc::new(move || link_state.load(Ordering::Relaxed)),
+        hub_not_set_up: Arc::new(|| false),
     }));
     let revoker = Arc::new(revocation::Revoker::new(
         credentials,
@@ -231,9 +242,9 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
             json!({"module_id": "not-the-attested-id"}),
         )
     };
-    refused(issue().await, "hub_unavailable");
+    hub_unreachable(issue().await);
     linked.store(true, Ordering::Relaxed);
-    refused(issue().await, "hub_unavailable");
+    hub_unreachable(issue().await);
     assert!(ready.fedout_account.get().is_none());
     assert!(box_plane
         .census_get(&names, "hub.magic-context")

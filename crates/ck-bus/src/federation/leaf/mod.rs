@@ -24,7 +24,7 @@ pub mod remote;
 pub mod seams;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The module id the daemon attests for the local server's wrapper. Only it may hold the
 /// watch or ask for a signature.

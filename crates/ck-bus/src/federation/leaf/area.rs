@@ -219,6 +219,16 @@ impl Inner {
         }
     }
 
+    fn has_hub_link(&self) -> bool {
+        self.link.connected == Some(true)
+            && matches!(self.remote_state, "connected" | "connected_via_bridge")
+    }
+
+    fn hub_not_set_up(&self) -> bool {
+        // Until Callosum answers, there may be a hub we have not learned about.
+        self.hub_known && self.hub == HubView::None
+    }
+
     /// Forgets everything tied to the previous hub computer.
     fn leave_hub(&mut self) {
         self.local = None;
@@ -298,9 +308,11 @@ impl LeafArea {
     }
 
     pub fn has_hub_link(&self) -> bool {
-        let inner = self.inner();
-        inner.link.connected == Some(true)
-            && matches!(inner.remote_state, "connected" | "connected_via_bridge")
+        self.inner().has_hub_link()
+    }
+
+    pub fn hub_not_set_up(&self) -> bool {
+        self.inner().hub_not_set_up()
     }
 
     /// The `fed.` entries health carries. They never change the module's status: the
@@ -309,6 +321,14 @@ impl LeafArea {
         let inner = self.inner();
         let mut metrics = Map::new();
         metrics.insert("fed.hub_kind".into(), json!(inner.hub.kind()));
+        let hub_state = if inner.has_hub_link() {
+            "ok"
+        } else if inner.hub_not_set_up() {
+            "not_set_up"
+        } else {
+            "unreachable"
+        };
+        metrics.insert("fed.hub_state".into(), json!(hub_state));
         metrics.insert("fed.remote_state".into(), json!(inner.remote_state));
         metrics.insert(
             "fed.jwt_expires_at_ms".into(),

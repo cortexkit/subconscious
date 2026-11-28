@@ -211,6 +211,10 @@ struct Fixture {
     clock: Arc<AtomicI64>,
 }
 
+pub(crate) fn test_area() -> Arc<LeafArea> {
+    Fixture::new().area
+}
+
 impl Fixture {
     fn new() -> Self {
         Self::with(Arc::new(NoLocalHub), Arc::new(AlwaysQuiet))
@@ -354,12 +358,14 @@ async fn a_peer_hub_gets_one_pinned_remote_with_the_hubs_jwt() {
     assert_eq!(remote["deny_exports"], json!(["fedlocal.>", "fedout.>"]));
     assert_eq!(fixture.metric("fed.hub_kind"), "peer");
     assert_eq!(fixture.metric("fed.remote_state"), "connecting");
+    assert_eq!(fixture.metric("fed.hub_state"), "unreachable");
     assert!(fixture.metric("fed.jwt_expires_at_ms").as_u64().is_some());
 
     fixture.links.up.store(true, Ordering::SeqCst);
     let generation = fixture.area.current().generation;
     fixture.at(1).await;
     assert_eq!(fixture.metric("fed.remote_state"), "connected");
+    assert_eq!(fixture.metric("fed.hub_state"), "ok");
     assert_eq!(
         fixture.area.current().generation,
         generation,
@@ -777,6 +783,7 @@ fn settings_declaration_is_empty_and_valid() {
 #[tokio::test]
 async fn health_gains_fed_entries_and_keeps_everything_else() {
     let fixture = Fixture::new();
+    fixture.area.apply_hub(HubView::None);
     let handler = LeafHandler::new(Inner, fixture.area.clone(), "ckbus".into());
     let report = handler.health().await;
     assert_eq!(report.status, HealthStatus::Failing);
@@ -787,6 +794,7 @@ async fn health_gains_fed_entries_and_keeps_everything_else() {
             "class": "Unavailable",
             "cause": "broker-unavailable",
             "fed.hub_kind": "none",
+            "fed.hub_state": "not_set_up",
             "fed.remote_state": "none",
             "fed.jwt_expires_at_ms": null,
         })

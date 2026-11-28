@@ -260,9 +260,16 @@ fn frame(outcome: Result<Value, Refusal>) -> HandlerOutcome {
         Ok(result) => HandlerOutcome::Response(
             serde_json::to_vec(&json!({ "result": result })).expect("an answer encodes"),
         ),
-        Err(refusal) => HandlerOutcome::Error {
-            code: refusal.code.to_string(),
-            message: refusal.message,
+        Err(refusal) => match refusal.hub_reason {
+            Some(reason) => HandlerOutcome::ErrorWithDetail {
+                code: refusal.code.to_string(),
+                message: refusal.message,
+                detail: json!({ "reason": reason }),
+            },
+            None => HandlerOutcome::Error {
+                code: refusal.code.to_string(),
+                message: refusal.message,
+            },
         },
     }
 }
@@ -415,6 +422,7 @@ pub struct ReadyHub {
     pub credentials: Arc<Credentials>,
     pub store: crate::bootstrap::store::Store,
     pub linked: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub hub_not_set_up: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 #[async_trait]
@@ -427,17 +435,22 @@ impl HubSource for ReadyHub {
     }
 
     async fn current(&self) -> Result<HubPlane, Refusal> {
-        let unavailable = |message| Refusal::new(code::HUB_UNAVAILABLE, message);
         if !(self.linked)() {
-            return Err(unavailable("the hub link is not available".to_owned()));
+            if (self.hub_not_set_up)() {
+                return Err(Refusal::hub_unavailable(
+                    super::hub_unavailable_reason::NOT_SET_UP,
+                    "no hub has been set up on this computer",
+                ));
+            }
+            return Err(Refusal::hub_unreachable("the hub link is not available"));
         }
         let ready = self
             .ready
             .borrow()
             .clone()
-            .ok_or_else(|| unavailable("the local bus is not ready".to_owned()))?;
+            .ok_or_else(|| Refusal::hub_unreachable("the local bus is not ready"))?;
         let box_id = cortexkit_bus_naming::federation::BoxId::parse(&ready.account.machine_id)
-            .map_err(|error| unavailable(error.to_string()))?;
+            .map_err(|error| Refusal::hub_unreachable(error.to_string()))?;
         let account_public = ready
             .fedout_account
             .get_or_try_init(|| async {
@@ -456,7 +469,7 @@ impl HubSource for ReadyHub {
                 .ok_or_else(|| "FEDOUT is waiting for the federation signing key".to_owned())
             })
             .await
-            .map_err(unavailable)?
+            .map_err(Refusal::hub_unreachable)?
             .clone();
         Ok(HubPlane {
             account_public,

@@ -114,11 +114,21 @@ pub mod code {
     pub const HUB_UNAVAILABLE: &str = "hub_unavailable";
 }
 
+/// Values of `detail.reason` on a `hub_unavailable` refusal.
+pub mod hub_unavailable_reason {
+    pub const NOT_SET_UP: &str = "not_set_up";
+    pub const UNREACHABLE: &str = "unreachable";
+    /// Reserved for a hub move; no operation emits it yet.
+    #[allow(dead_code)]
+    pub const MOVING: &str = "moving";
+}
+
 /// A refused request: the Error frame code and a message naming the cause.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub code: &'static str,
     pub message: String,
+    hub_reason: Option<&'static str>,
 }
 
 impl Refusal {
@@ -126,7 +136,20 @@ impl Refusal {
         Self {
             code,
             message: message.into(),
+            hub_reason: None,
         }
+    }
+
+    fn hub_unavailable(reason: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code: code::HUB_UNAVAILABLE,
+            message: message.into(),
+            hub_reason: Some(reason),
+        }
+    }
+
+    fn hub_unreachable(message: impl Into<String>) -> Self {
+        Self::hub_unavailable(hub_unavailable_reason::UNREACHABLE, message)
     }
 }
 
@@ -342,7 +365,7 @@ impl Issuance {
         }
         let source = lock(&self.hub)
             .clone()
-            .ok_or_else(|| Refusal::new(code::HUB_UNAVAILABLE, "the hub link is not available"))?;
+            .ok_or_else(|| Refusal::hub_unreachable("the hub link is not available"))?;
         source.current().await
     }
 
@@ -650,16 +673,16 @@ impl Issuance {
         )
         .await
         .map_err(|error| {
-            let code = if hub.is_some()
+            if hub.is_some()
                 && matches!(
                     error,
                     IssueError::Vault(VaultError::RootKeyUnreachable { .. })
-                ) {
-                code::HUB_UNAVAILABLE
+                )
+            {
+                Refusal::hub_unreachable(error.to_string())
             } else {
-                code::SIGNING_FAILED
-            };
-            Refusal::new(code, error.to_string())
+                Refusal::new(code::SIGNING_FAILED, error.to_string())
+            }
         })?;
         if let Some(hub) = hub {
             let actual = federation_account::ensure_account(
@@ -670,10 +693,9 @@ impl Issuance {
                 Some(signed.issuer.clone()),
             )
             .await
-            .map_err(|error| Refusal::new(code::HUB_UNAVAILABLE, error))?;
+            .map_err(Refusal::hub_unreachable)?;
             if actual != *account {
-                return Err(Refusal::new(
-                    code::HUB_UNAVAILABLE,
+                return Err(Refusal::hub_unreachable(
                     "the federation account changed while signing",
                 ));
             }

@@ -35,6 +35,9 @@ mod activity_mirror;
 mod federation;
 
 #[cfg(test)]
+mod hub_status_tests;
+
+#[cfg(test)]
 #[path = "../tests/support/handoff_rig.rs"]
 mod handoff_rig;
 // The spawn-stream consumer: revokes the credential of every process that exits, and
@@ -111,6 +114,25 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         std::process::exit(status);
     }
     run_supervised()
+}
+
+fn leaf_hub_source(
+    leaf: &Arc<federation::leaf::area::LeafArea>,
+    ready: tokio::sync::watch::Receiver<Option<Arc<bootstrap::Ready>>>,
+    server_url: String,
+    credentials: Arc<credentials::Credentials>,
+    store: bootstrap::store::Store,
+) -> Arc<issuance::handler::ReadyHub> {
+    let linked = leaf.clone();
+    let hub_row = leaf.clone();
+    Arc::new(issuance::handler::ReadyHub {
+        ready,
+        server_url,
+        credentials,
+        store,
+        linked: Arc::new(move || linked.has_hub_link()),
+        hub_not_set_up: Arc::new(move || hub_row.hub_not_set_up()),
+    })
 }
 
 #[tokio::main(flavor = "multi_thread")]
@@ -216,16 +238,15 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
         bootstrap.ready(),
         leaf.subscribe_inbox(),
     );
-    let linked = leaf.clone();
-    issuance.set_hub_source(Arc::new(issuance::handler::ReadyHub {
-        ready: bootstrap.ready(),
-        server_url: bootstrap::config::BrokerConfig::from_env()
+    issuance.set_hub_source(leaf_hub_source(
+        &leaf,
+        bootstrap.ready(),
+        bootstrap::config::BrokerConfig::from_env()
             .map(|config| config.url)
             .unwrap_or_default(),
         credentials,
-        store: bootstrap::store::Store::new(store_root.clone()),
-        linked: Arc::new(move || linked.has_hub_link()),
-    }));
+        bootstrap::store::Store::new(store_root.clone()),
+    ));
     let revoker = wired.handler.area().revoker().clone();
     let manifest =
         federation::hub::handler::advertise(federation::leaf::handler::advertise(wired.manifest));

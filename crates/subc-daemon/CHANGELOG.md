@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.54.9
+
+- Test-only: a Windows supervision test switched its accepted socket back to
+  blocking mode before reading, so it waits for the child's report instead of
+  failing with WouldBlock.
+
 ## 0.54.8
 
 - On Windows, keep module stores and daemon runtime data in local app data

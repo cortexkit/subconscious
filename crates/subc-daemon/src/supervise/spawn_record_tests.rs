@@ -231,6 +231,9 @@ fn windows_daemon_death_before_module_job_assignment_leaves_no_child() {
         );
         std::thread::yield_now();
     };
+    // On Windows an accepted socket inherits the listener's non-blocking mode,
+    // so without this the read below fails with WouldBlock instead of waiting.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();

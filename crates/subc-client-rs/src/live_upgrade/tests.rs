@@ -222,7 +222,7 @@ fn ack(capability: &str, generation: u64) -> ModuleHelloAckBody {
     }
 }
 
-fn configure(handle: &ModuleHandle, ack: &ModuleHelloAckBody, handler: &Probe) {
+fn configure(handle: &ModuleHandle, ack: &ModuleHelloAckBody, handler: &impl ModuleHandler) {
     let shared = handle.shared();
     let manifest = ModuleManifest::builder("test-module", "1")
         .ready(true)
@@ -232,10 +232,9 @@ fn configure(handle: &ModuleHandle, ack: &ModuleHelloAckBody, handler: &Probe) {
     state.upgrade.manifest = Some(manifest);
     state.upgrade.resume_token = ack.resume_token.clone();
     let _ = shared.served_control_ops.set(handler.control_ops());
-    let _ = shared
-        .config
-        .declaration
-        .set(handler.config_declaration().unwrap());
+    if let Some(declaration) = handler.config_declaration() {
+        let _ = shared.config.declaration.set(declaration);
+    }
     registration::rebind_owner(&shared);
 }
 
@@ -321,7 +320,7 @@ async fn live_upgrade_fences_new_calls_and_resumes_with_scope_first() {
         CancellationToken::new(),
         tokio::runtime::Handle::current(),
     );
-    configure(&handle, &initial, &handler);
+    configure(&handle, &initial, &*handler);
     let old_route = handle.route_handle(1, 1);
     handle.install_route(old_route).unwrap();
     let old_caps = handle.daemon_capabilities();
@@ -567,6 +566,200 @@ async fn live_upgrade_fences_new_calls_and_resumes_with_scope_first() {
     timeout(BUDGET, serving).await.unwrap().unwrap().unwrap();
     assert_eq!(*observed.ends.lock().unwrap(), [ConnectionEnd::Eof]);
     assert!(observed.retired_cancelled.load(Ordering::Acquire));
+}
+
+struct UpgradeHookProbe {
+    handle: ModuleHandle,
+    notices: mpsc::UnboundedSender<(UpgradeNotice, ScopeCallError)>,
+    calls: AtomicU64,
+    release: Notify,
+    finished: AtomicBool,
+    reconnected: Notify,
+    ends: Mutex<Vec<ConnectionEnd>>,
+}
+
+#[async_trait]
+impl ModuleHandler for UpgradeHookProbe {
+    async fn handle(&self, _: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+        HandlerOutcome::Response(body)
+    }
+
+    async fn on_upgrading(&self, notice: UpgradeNotice) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let error = self.handle.scope_sync(3, vec![]).await.unwrap_err();
+        self.notices.send((notice, error)).unwrap();
+        self.release.notified().await;
+        self.finished.store(true, Ordering::Release);
+    }
+
+    async fn resume_scope_sync(&self, _: &ModuleHandle) -> Option<ResumeScopeSync> {
+        Some(ResumeScopeSync {
+            generation: 43,
+            scopes: vec![],
+        })
+    }
+
+    async fn on_reconnected(
+        &self,
+        _: &ModuleHandle,
+        sync: Option<Result<ScopeSyncReply, ScopeCallError>>,
+    ) {
+        assert!(self.finished.load(Ordering::Acquire));
+        assert_eq!(sync.unwrap().unwrap().generation, 43);
+        self.reconnected.notify_one();
+    }
+
+    async fn on_connection_end(&self, end: ConnectionEnd) {
+        self.ends.lock().unwrap().push(end);
+    }
+}
+
+struct UpgradeHookFixture {
+    daemon: tokio::io::DuplexStream,
+    probe: Arc<UpgradeHookProbe>,
+    notices: mpsc::UnboundedReceiver<(UpgradeNotice, ScopeCallError)>,
+    serving: tokio::task::JoinHandle<Result<(), SubcModuleError>>,
+}
+
+impl UpgradeHookFixture {
+    fn new(local: &Local) -> Self {
+        let (module, daemon) = tokio::io::duplex(65536);
+        let (reader, writer) = tokio::io::split(module);
+        let (tx, rx) = mpsc::channel(EGRESS_BUFFER);
+        let initial = ack("old-capability", 1);
+        let handle = ModuleHandle::new(
+            &initial,
+            tx.clone(),
+            u64::MAX - 1,
+            CancellationToken::new(),
+            tokio::runtime::Handle::current(),
+        );
+        let (notice_tx, notices) = mpsc::unbounded_channel();
+        let probe = Arc::new(UpgradeHookProbe {
+            handle: handle.clone(),
+            notices: notice_tx,
+            calls: AtomicU64::new(0),
+            release: Notify::new(),
+            finished: AtomicBool::new(false),
+            reconnected: Notify::new(),
+            ends: Mutex::new(Vec::new()),
+        });
+        configure(&handle, &initial, &*probe);
+        handle.install_route(handle.route_handle(1, 1)).unwrap();
+        let options = ServeOptions {
+            connection_file: Some(local.file.clone()),
+            ..ServeOptions::default().with_live_upgrade(true)
+        };
+        let serving = tokio::spawn(connection_serve_future_with_options(
+            reader,
+            tx,
+            probe.clone(),
+            handle,
+            tokio::spawn(drain_writer(writer, rx)),
+            options,
+            None,
+        ));
+        Self {
+            daemon,
+            probe,
+            notices,
+            serving,
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_upgrade_waits_for_upgrading_hook_before_resuming() {
+    let local = Local::new();
+    let UpgradeHookFixture {
+        mut daemon,
+        probe,
+        mut notices,
+        serving,
+    } = UpgradeHookFixture::new(&local);
+
+    let start = Instant::now();
+    let reconnect_by_ms =
+        (SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + BUDGET).as_millis() as u64;
+    send(
+        &mut daemon,
+        FrameType::Push,
+        0,
+        json!({"op":"module.upgrading","reconnect_by_ms":reconnect_by_ms}),
+    )
+    .await;
+    let (notice, error) = timeout(BUDGET, notices.recv()).await.unwrap().unwrap();
+    assert!(notice.deadline >= start + BUDGET - Duration::from_millis(1));
+    assert!(notice.deadline <= Instant::now() + BUDGET);
+    assert_eq!(error.code(), Some(error_codes::MODULE_RELOADING));
+    assert_eq!(error.detail(), Some(&json!({"reason":"daemon_upgrade"})));
+    assert!(error.is_daemon_upgrade());
+
+    send(
+        &mut daemon,
+        FrameType::Push,
+        0,
+        json!({"op":"module.upgrading","reconnect_by_ms":reconnect_by_ms + 10_000}),
+    )
+    .await;
+    let request =
+        Frame::build(FrameType::Request, data_flags(), 1, 1, 90, b"echo".to_vec()).unwrap();
+    write_frame(&mut daemon, &request).await.unwrap();
+    let response = recv(&mut daemon).await;
+    // This is the first frame back: the scope call in the hook did not send.
+    assert_eq!(
+        (response.header.ty, response.header.corr),
+        (FrameType::Response, 90)
+    );
+    assert_eq!(response.body, b"echo");
+    assert!(!probe.finished.load(Ordering::Acquire));
+    send(&mut daemon, FrameType::Goodbye, 0, ()).await;
+
+    let (mut resumed, _) = local.hello().await;
+    send(
+        &mut resumed,
+        FrameType::HelloAck,
+        HELLO_CORR,
+        ack("new-capability", 2),
+    )
+    .await;
+    assert!(
+        timeout(Duration::from_millis(100), read_frame(&mut resumed))
+            .await
+            .is_err(),
+        "scope sync reached the wire before on_upgrading finished"
+    );
+    probe.release.notify_one();
+    let sync = recv(&mut resumed).await;
+    assert_eq!(operation(&sync), SCOPE_SYNC_OP);
+    send(
+        &mut resumed,
+        FrameType::Response,
+        sync.header.corr,
+        json!({"op":"scope.sync","generation":43,"results":[],"ended":[]}),
+    )
+    .await;
+    wait(&probe.reconnected).await;
+    assert!(probe.ends.lock().unwrap().is_empty());
+    drop(resumed);
+    timeout(BUDGET, serving).await.unwrap().unwrap().unwrap();
+    assert_eq!(*probe.ends.lock().unwrap(), [ConnectionEnd::Eof]);
+    assert_eq!(probe.calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn live_upgrade_hook_is_not_called_without_notice() {
+    let local = Local::new();
+    let UpgradeHookFixture {
+        daemon,
+        probe,
+        serving,
+        ..
+    } = UpgradeHookFixture::new(&local);
+    drop(daemon);
+    timeout(BUDGET, serving).await.unwrap().unwrap().unwrap();
+    assert_eq!(*probe.ends.lock().unwrap(), [ConnectionEnd::Eof]);
+    assert_eq!(probe.calls.load(Ordering::Relaxed), 0);
 }
 
 async fn reconnect_without_ack(refusal: Option<&str>) {

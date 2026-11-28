@@ -3,6 +3,15 @@
 use super::*;
 use std::sync::OnceLock;
 use subc_protocol::session::LIVE_UPGRADE_CAPABILITY;
+use tokio_util::task::AbortOnDropHandle;
+
+/// A daemon `module.upgrading` notice for the current connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UpgradeNotice {
+    /// The monotonic deadline for reconnecting to the new daemon.
+    pub deadline: Instant,
+}
 
 /// Complete scope set to send first on a resumed connection.
 #[derive(Debug, Clone)]
@@ -86,7 +95,7 @@ impl ModuleHandle {
         )
     }
 
-    pub(super) fn announce_upgrade(&self, reconnect_by_ms: u64) {
+    pub(super) fn announce_upgrade(&self, reconnect_by_ms: u64) -> Option<UpgradeNotice> {
         let shared = self.shared();
         let mut state = shared.lock_inner();
         if state.upgrade.manifest.is_some() && state.upgrade.deadline.is_none() {
@@ -94,8 +103,12 @@ impl ModuleHandle {
                 .duration_since(SystemTime::now())
                 .unwrap_or_default();
             let now = Instant::now();
-            state.upgrade.deadline = Some(now.checked_add(remaining).unwrap_or(now));
+            let deadline = now.checked_add(remaining).unwrap_or(now);
+            state.upgrade.deadline = Some(deadline);
             shared.upgrade_notice.cancel();
+            Some(UpgradeNotice { deadline })
+        } else {
+            None
         }
     }
 }
@@ -411,6 +424,7 @@ async fn serve_generations<H: ModuleHandler>(
             loop_result = writer_connection_end((&mut writer).await);
         }
         shared.config.stop.cancel();
+        let mut upgrading_hook = dispatcher.take_upgrading_hook();
         if let Some((path, deadline)) = announced_upgrade(&options, &shared, &loop_result) {
             // The old connection cannot carry any more replies. Dispose of its
             // writer before resuming, including sends blocked on old capacity.
@@ -428,17 +442,26 @@ async fn serve_generations<H: ModuleHandler>(
                 retired.push(dispatcher);
             }
             let session = match reconnect(path, deadline, &shared, &options.stop_handle).await {
-                Some((stream, ack, manifest)) => install_resumed(
-                    stream,
-                    ack,
-                    manifest,
-                    &shared,
-                    &serve_handle,
-                    &*handler,
-                    &options.stop_handle,
-                )
-                .await
-                .map(Some),
+                Some((stream, ack, manifest)) => {
+                    // Keep the handshake on its own deadline. Wait only after ACK,
+                    // while the handle still points to the fenced old connection.
+                    if UpgradeHook::wait_for_resume(&mut upgrading_hook, &options.stop_handle).await
+                    {
+                        install_resumed(
+                            stream,
+                            ack,
+                            manifest,
+                            &shared,
+                            &serve_handle,
+                            &*handler,
+                            &options.stop_handle,
+                        )
+                        .await
+                        .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                }
                 None => Ok(None),
             };
             if let Ok(Some((next_wire, next_hooks))) = session {
@@ -450,7 +473,12 @@ async fn serve_generations<H: ModuleHandler>(
             } else {
                 ConnectionEnd::Eof
             };
-            finish_retired(&retired, Instant::now() + options.writer_drain_timeout).await;
+            UpgradeHook::wait_to_start(&mut upgrading_hook).await;
+            let deadline = Instant::now() + options.writer_drain_timeout;
+            tokio::join!(
+                finish_retired(&retired, deadline),
+                UpgradeHook::finish(upgrading_hook, deadline),
+            );
             handler.on_connection_end(end).await;
             if options.registration_channel && end != ConnectionEnd::Closed {
                 std::process::exit(registration_channel_exit_code(&Ok(end)));
@@ -458,7 +486,10 @@ async fn serve_generations<H: ModuleHandler>(
             return session.map(|_| ());
         }
         let deadline = Instant::now() + options.writer_drain_timeout;
-        dispatcher.wait_for_draining_hooks_to_start().await;
+        tokio::join!(
+            dispatcher.wait_for_draining_hooks_to_start(),
+            UpgradeHook::wait_to_start(&mut upgrading_hook),
+        );
         dispatcher.tasks.close();
         dispatcher.data_tasks.close();
         for old in &retired {
@@ -490,7 +521,10 @@ async fn serve_generations<H: ModuleHandler>(
         }
         dispatcher.abort_all();
         dispatcher.wait_tasks().await;
-        finish_retired(&retired, deadline).await;
+        tokio::join!(
+            finish_retired(&retired, deadline),
+            UpgradeHook::finish(upgrading_hook, deadline),
+        );
         let daemon_eof = matches!(loop_result, Ok(ConnectionEnd::Eof));
         let locally_closed = matches!(loop_result, Ok(ConnectionEnd::Closed));
         // The module ended the connection itself: a stop, an internal close
@@ -991,7 +1025,63 @@ async fn install_resumed<H: ModuleHandler>(
     ))
 }
 
+pub(super) struct UpgradeHook {
+    started: oneshot::Receiver<()>,
+    // The dispatcher drops old control work on upgrade. Track this hook
+    // separately so it can finish after the old connection is cut.
+    task: AbortOnDropHandle<()>,
+}
+
+impl UpgradeHook {
+    async fn wait_to_start(hook: &mut Option<Self>) {
+        if let Some(hook) = hook {
+            let _ = timeout(DRAINING_HOOK_START_LIMIT, &mut hook.started).await;
+        }
+    }
+
+    async fn wait_for_resume(hook: &mut Option<Self>, stop: &ModuleStopHandle) -> bool {
+        if let Some(running) = hook {
+            tokio::select! {
+                biased;
+                () = stop.token.cancelled() => return false,
+                _ = &mut running.task => {}
+            }
+            *hook = None;
+        }
+        true
+    }
+
+    async fn finish(hook: Option<Self>, deadline: Instant) {
+        if let Some(Self { mut task, .. }) = hook {
+            if timeout_at(deadline, &mut task).await.is_err() {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+    }
+}
+
 impl RequestDispatcher {
+    pub(super) fn spawn_upgrading_hook<H: ModuleHandler>(
+        &self,
+        handler: Arc<H>,
+        notice: UpgradeNotice,
+    ) {
+        let (hook, started) = track_hook_start(async move { handler.on_upgrading(notice).await });
+        let task = AbortOnDropHandle::new(tokio::spawn(hook));
+        *self
+            .upgrading_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(UpgradeHook { started, task });
+    }
+
+    fn take_upgrading_hook(&self) -> Option<UpgradeHook> {
+        self.upgrading_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     pub(super) fn spawn_data(&self, future: impl Future<Output = ()> + Send + 'static) {
         let task = self.data_tasks.spawn(future);
         let mut aborts = self.data_aborts.lock().unwrap_or_else(|e| e.into_inner());

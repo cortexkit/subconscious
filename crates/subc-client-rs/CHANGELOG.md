@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.44.1
+
+- Add `ModuleHandler::on_upgrading` with a monotonic reconnect deadline so
+  modules can pause local work and hold incoming calls before the daemon
+  switches over. On resume, the SDK waits for the hook before syncing scopes
+  or calling `on_reconnected`.
+
 ## 0.44.0
 
 - Preserve structured refusal data in `ScopeCallError::Refused.detail` for

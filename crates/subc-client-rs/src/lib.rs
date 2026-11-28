@@ -11,7 +11,7 @@ use live_upgrade::connection_serve_future_with_options;
 use live_upgrade::register_connection;
 #[cfg(test)]
 use live_upgrade::registration_channel_exit_code;
-pub use live_upgrade::ResumeScopeSync;
+pub use live_upgrade::{ResumeScopeSync, UpgradeNotice};
 pub use subc_protocol::session::{AgentCommandFinished, AgentCommandRoot};
 pub mod consumer;
 mod operator_app;
@@ -389,6 +389,8 @@ struct RequestDispatcher {
     /// acting on its end, so a hook is always called before the GOODBYE that
     /// follows its drain is handled.
     draining_hooks: Arc<Mutex<Vec<oneshot::Receiver<()>>>>,
+    /// Unlike drain hooks, this hook can outlive the old connection on resume.
+    upgrading_hook: Arc<Mutex<Option<live_upgrade::UpgradeHook>>>,
     /// Set after the first channel-0 push this SDK could not decode has been
     /// logged, so a daemon that repeats a newer push cannot flood the log.
     undecodable_push_logged: Arc<AtomicBool>,
@@ -415,6 +417,7 @@ impl RequestDispatcher {
             control_slots: Arc::new(tokio::sync::Semaphore::new(16)),
             pools,
             draining_hooks: Arc::new(Mutex::new(Vec::new())),
+            upgrading_hook: Arc::new(Mutex::new(None)),
             undecodable_push_logged: Arc::new(AtomicBool::new(false)),
             failure: Arc::new(Mutex::new(None)),
             failed: CancellationToken::new(),
@@ -2191,6 +2194,22 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// negotiated capabilities and any storage descriptor supplied by the daemon.
     async fn on_hello_ack(&self, _ack: &ModuleHelloAckBody) {}
 
+    /// Called once when the daemon announces an in-place upgrade, before it
+    /// closes this connection. Stop starting work that cannot finish by
+    /// [`UpgradeNotice::deadline`] and hold incoming calls as needed. The hook
+    /// runs off the reader, so the connection can close while it is running.
+    ///
+    /// The SDK has already fenced the handle: module-to-daemon control calls
+    /// (scope, catalog, claims, and config) are refused locally without sending
+    /// anything. Typed refusals use `module_reloading` with `detail.reason`
+    /// set to `daemon_upgrade` (see [`ScopeCallError::is_daemon_upgrade`]).
+    /// Stop local work here rather than making control calls.
+    ///
+    /// On resume the SDK waits for this hook before [`Self::resume_scope_sync`]
+    /// and [`Self::on_reconnected`]. If the upgrade does not resume,
+    /// [`Self::on_connection_end`] follows instead.
+    async fn on_upgrading(&self, _notice: UpgradeNotice) {}
+
     /// Supply a full scope sync to send before dispatching any resumed frames.
     /// The handle exposes the new ACK metadata, but cannot send RPCs in this
     /// hook. Make calls and reopen routes in [`Self::on_reconnected`] instead.
@@ -3287,7 +3306,9 @@ fn handle_control_push<H>(
                 .push(started);
         }
         Ok(ModuleControlCommand::Upgrading { reconnect_by_ms }) => {
-            module_handle.announce_upgrade(reconnect_by_ms)
+            if let Some(notice) = module_handle.announce_upgrade(reconnect_by_ms) {
+                dispatcher.spawn_upgrading_hook(handler, notice);
+            }
         }
         Err(error) => {
             if !dispatcher
@@ -3319,9 +3340,17 @@ fn spawn_draining_hook<H>(
 where
     H: ModuleHandler,
 {
+    let (hook, started) = track_hook_start(async move { handler.on_draining_notice(notice).await });
+    dispatcher.spawn(hook);
+    started
+}
+
+fn track_hook_start(
+    hook: impl Future<Output = ()> + Send,
+) -> (impl Future<Output = ()> + Send, oneshot::Receiver<()>) {
     let (started_tx, started_rx) = oneshot::channel();
-    dispatcher.spawn(async move {
-        let mut hook = handler.on_draining_notice(notice);
+    let hook = async move {
+        tokio::pin!(hook);
         let mut started_tx = Some(started_tx);
         std::future::poll_fn(|cx| {
             let poll = hook.as_mut().poll(cx);
@@ -3331,8 +3360,8 @@ where
             poll
         })
         .await;
-    });
-    started_rx
+    };
+    (hook, started_rx)
 }
 
 /// Convert the wire reason into this crate's public [`RouteCloseReason`], via

@@ -343,6 +343,9 @@ A module that did not opt in, or that misses the deadline, is restarted by the
 new daemon as before. A connection that ends without `module.upgrading` is
 still a stop. The Rust and TypeScript SDKs implement this reconnect when the
 module declares the capability.
+Rust modules can use `ModuleHandler::on_upgrading` to pause local work before
+the switch; the SDK waits for it before syncing scopes and calling
+`on_reconnected`.
 
 ### Module lifecycle
 

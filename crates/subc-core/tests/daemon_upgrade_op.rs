@@ -477,7 +477,11 @@ fn assert_scratch_paths(daemon: &Daemon, paths: &[PathBuf], module_image: Option
     // it with the running image after the module announces registration.
     let module_image = module_image.map(|path| fs::canonicalize(path).unwrap());
     for target in paths {
-        if target.is_absolute() && target != Path::new("/dev/null") {
+        // /proc is the kernel's process table, not a file the daemon owns: its
+        // process scans hold a directory handle there for a moment, so a
+        // snapshot taken during a scan can list it.
+        if target.is_absolute() && target != Path::new("/dev/null") && !target.starts_with("/proc")
+        {
             let canonical = fs::canonicalize(target).unwrap_or_else(|_| target.clone());
             assert!(
                 canonical.starts_with(&root)

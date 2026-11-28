@@ -11,13 +11,13 @@
 //! - `conf`: the hub's `server.conf` under `<cortexkit data dir>/nats-hub/`.
 //! - `area`: the task that runs setup, brings the instance's accounts and streams up,
 //!   issues leaf credentials and revokes a removed computer's.
-//! - `handler`: the four hub ops and the `peer-sharing/v1` share that lets callosum
-//!   expose `ckbus.hub_leaf_issue` to paired computers.
+//! - `handler`: the hub ops and the `peer-sharing/v1` share that lets Callosum
+//!   expose `ckbus.hub_leaf_issue` and `ckbus.hub_status` to paired computers.
 //!
 //! The `nats-hub` entry is installed enabled on every computer. Its engine opens no
 //! port until `ckbus.hub_server_watch` carries a `hub_listener`, which ck-bus sends only
-//! once setup has written the configuration, and withdraws when this computer stops
-//! being the hub.
+//! once setup has written the configuration, and withdraws after this computer's hub
+//! retirement period.
 //!
 //! The ck-bus federation design ("ck-bus operations", "Leaf credentials, per hub kind",
 //! "The self-hosted hub" and "Hub streams and grants") is the contract this follows.
@@ -51,6 +51,7 @@ pub const HUB_SERVER_WATCH_OP: &str = "ckbus.hub_server_watch";
 pub const HUB_TLS_SIGN_OP: &str = "ckbus.hub_tls_sign";
 pub const HUB_IDENTITY_READ_OP: &str = "ckbus.hub_identity_read";
 pub const HUB_LEAF_ISSUE_OP: &str = "ckbus.hub_leaf_issue";
+pub const HUB_STATUS_OP: &str = "ckbus.hub_status";
 
 /// The role a module declares its peer shares under.
 pub const PEER_SHARING_ROLE: &str = "peer-sharing/v1";
@@ -61,7 +62,7 @@ pub fn hub_share() -> serde_json::Value {
     serde_json::json!({
         "id": "hub",
         "label": "Sign up for this computer's hub",
-        "operations": [HUB_LEAF_ISSUE_OP],
+        "operations": [HUB_LEAF_ISSUE_OP, HUB_STATUS_OP],
         "peer_classes": ["computer"],
     })
 }

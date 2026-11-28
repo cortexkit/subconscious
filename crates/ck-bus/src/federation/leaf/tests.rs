@@ -317,6 +317,7 @@ fn peer(candidates: &[(&str, u16)]) -> HubView {
     HubView::Peer {
         fingerprint: HUB.to_string(),
         spki_sha256: PIN.to_string(),
+        generation: Some("7".to_owned()),
         candidates: candidates
             .iter()
             .map(|(host, port)| Candidate {
@@ -371,10 +372,128 @@ async fn a_peer_hub_opens_its_bridge_and_publishes_only_that_url_at_once() {
     assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
     assert_eq!(fixture.metric("fed.hub_state"), "ok");
     assert_eq!(
+        fixture.area.hub_status().to_json(),
+        json!({
+            "hub": {"id": PIN, "generation": "7"}, "linked": true, "state": "ok"
+        })
+    );
+    assert_eq!(
         fixture.area.current().generation,
         generation,
         "an unchanged remote is not sent again"
     );
+}
+
+const NEW_PORT: u16 = 49153;
+const NEW_HUB: &str = "22222222222222222222222222222222";
+const NEW_PIN: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+fn move_to_peer(fixture: &Fixture) {
+    fixture
+        .callosum
+        .bridge_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(NEW_PORT));
+    fixture.area.apply_hub(HubView::Peer {
+        fingerprint: NEW_HUB.to_owned(),
+        spki_sha256: NEW_PIN.to_owned(),
+        candidates: Vec::new(),
+        generation: Some("8".to_owned()),
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn moving_keeps_the_old_remote_until_handoff_drains_and_the_new_hub_links() {
+    let fixture = Fixture::new();
+    let drains = fixture.area.subscribe_drain();
+    let route = fixture.area.subscribe_inbox();
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    assert_eq!(
+        fixture.metric("fed.hub_state"),
+        "unreachable",
+        "first hub is not a move"
+    );
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(1).await;
+    let old_remote = fixture.remotes();
+    let old_route = route.borrow().clone().unwrap();
+    let old_name = name(&fixture);
+    let old_jwt = fixture.area.sign(&old_name, NONCE).await.unwrap()["jwt"].clone();
+    move_to_peer(&fixture);
+    fixture.at(2).await;
+    assert_eq!(fixture.remotes(), old_remote);
+    assert_eq!(
+        fixture.area.sign(&old_name, NONCE).await.unwrap()["jwt"],
+        old_jwt
+    );
+    assert_eq!(*route.borrow(), Some(old_route.clone()));
+    assert_eq!(
+        fixture.area.hub_status().to_json(),
+        json!({
+            "hub": null, "linked": false, "state": "moving"
+        })
+    );
+    let drain = drains.borrow().clone().unwrap();
+    assert_eq!(drain.hub, old_route.hub);
+    assert_eq!(*fixture.callosum.bridges.lock().unwrap(), [HUB]);
+
+    fixture.area.report_inbox_drained(&drain);
+    fixture.at(3).await;
+    assert!(drains.borrow().is_none());
+    assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], NEW_PIN);
+    assert_ne!(*route.borrow(), Some(old_route));
+    assert_eq!(
+        fixture.area.hub_status().to_json(),
+        json!({
+            "hub": {"id": NEW_PIN, "generation": "8"}, "linked": false, "state": "moving"
+        })
+    );
+    assert_eq!(
+        fixture.metric("fed.hub_state"),
+        "moving",
+        "old link still up"
+    );
+    *fixture.links.peer.lock().unwrap() = Some(("127.0.0.1".to_owned(), NEW_PORT));
+    fixture.at(4).await;
+    assert_eq!(
+        fixture.area.hub_status().to_json(),
+        json!({
+            "hub": {"id": NEW_PIN, "generation": "8"}, "linked": true, "state": "ok"
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_move_re_pins_at_the_two_minute_drain_bound() {
+    let fixture = Fixture::new();
+    fixture.area.apply_hub(peer(&[]));
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(0).await;
+    move_to_peer(&fixture);
+    tokio::time::advance(Duration::from_secs(119)).await;
+    fixture.at(119).await;
+    assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], PIN);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    fixture.at(120).await;
+    assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], NEW_PIN);
+    assert_eq!(fixture.metric("fed.hub_state"), "moving");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_move_skips_the_drain_if_the_old_link_is_down() {
+    let fixture = Fixture::new();
+    let mut drains = fixture.area.subscribe_drain();
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], PIN);
+    move_to_peer(&fixture);
+    fixture.at(1).await;
+    assert!(!drains.has_changed().unwrap());
+    assert!(drains.borrow_and_update().is_none());
+    assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], NEW_PIN);
+    assert_eq!(fixture.metric("fed.hub_state"), "moving");
 }
 
 #[tokio::test]
@@ -420,6 +539,7 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
     let fixture = Fixture::new();
     fixture.area.apply_hub(HubView::SelfHub {
         fingerprint: HUB.to_string(),
+        generation: Some("8".to_owned()),
     });
     fixture.at(0).await;
     assert!(fixture.remotes().is_empty());
@@ -432,6 +552,7 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
     let fixture = Fixture::with(local.clone(), Arc::new(AlwaysQuiet));
     fixture.area.apply_hub(HubView::SelfHub {
         fingerprint: HUB.to_string(),
+        generation: Some("8".to_owned()),
     });
     fixture.at(0).await;
     let remotes = fixture.remotes();
@@ -442,6 +563,12 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
     fixture.links.up.store(true, Ordering::SeqCst);
     fixture.at(1).await;
     assert_eq!(fixture.metric("fed.remote_state"), "connected");
+    assert_eq!(
+        fixture.area.hub_status().to_json(),
+        json!({
+            "hub": {"id": "cd".repeat(32), "generation": "8"}, "linked": true, "state": "ok"
+        })
+    );
     *local.pin.lock().unwrap() = "ef".repeat(32);
     fixture.at(Timing::default().key_poll.as_secs()).await;
     assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], "ef".repeat(32));
@@ -484,6 +611,7 @@ async fn a_new_peer_pin_reissues_the_leaf_grant_and_publishes_its_inbox_route() 
         fingerprint,
         candidates,
         spki_sha256: "cd".repeat(32),
+        generation: Some("8".to_owned()),
     });
     fixture.at(1).await;
     assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 2);

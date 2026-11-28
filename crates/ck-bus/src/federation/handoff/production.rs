@@ -40,7 +40,10 @@ use crate::{
     },
     federation::{
         hub::{devices::parse_devices, seams::PairedDevices},
-        leaf::{area::InboxRoute, production::SubcFederation},
+        leaf::{
+            area::{InboxRoute, LeafArea},
+            production::SubcFederation,
+        },
     },
     grants::{Grant, GrantRole},
 };
@@ -54,10 +57,11 @@ pub(crate) fn start(
     credentials: Arc<Credentials>,
     root: PathBuf,
     mut ready: watch::Receiver<Option<Arc<Ready>>>,
-    mut route: watch::Receiver<Option<InboxRoute>>,
+    leaf: Arc<LeafArea>,
 ) -> Arc<Health> {
     let health = Arc::new(Health::default());
     let report = health.clone();
+    let mut route = leaf.subscribe_inbox();
     tokio::spawn(async move {
         let plane = match ready.wait_for(Option::is_some).await {
             Ok(ready) => ready.as_ref().cloned().expect("waited for bootstrap"),
@@ -94,6 +98,7 @@ pub(crate) fn start(
                             report.state("fed.mover_waiting", None);
                             tokio::select! {
                                 () = mover.run() => return,
+                                () = report_drain(&leaf, &connection), if connection.drain_inbox.is_some() => return,
                                 changed = route.changed() => if changed.is_err() { return; },
                             }
                             continue;
@@ -117,6 +122,7 @@ struct Connection {
     names: AccountNames,
     js: jetstream::Context,
     sources: Vec<String>,
+    drain_inbox: Option<(HubName, String)>,
     inbox_floor: u64,
     _renewal: RenewalTask,
     credentials: Arc<Credentials>,
@@ -165,7 +171,16 @@ async fn connect(
         .as_secs() as i64;
     let user = credentials.custody.generate_user();
     let sources = route.map_or_else(Vec::new, |route| inbox_sources(&machine, route));
-    let grant = mover_grant(&machine, &user, &sources);
+    let drain_inbox = route.and_then(|route| {
+        let inbox = hub_inbox_stream_name(&machine, &route.hub);
+        sources.contains(&inbox).then(|| (route.hub.clone(), inbox))
+    });
+    let grant = mover_grant(
+        &machine,
+        &user,
+        &sources,
+        drain_inbox.as_ref().map(|(hub, _)| hub),
+    );
     let result = async {
         let signed = sign_user_jwt(
             credentials.vault.as_ref(),
@@ -209,6 +224,7 @@ async fn connect(
             names,
             js,
             sources,
+            drain_inbox,
             inbox_floor,
             _renewal: renewal,
             credentials: credentials.clone(),
@@ -220,6 +236,45 @@ async fn connect(
         credentials.custody.forget(&user);
     }
     result
+}
+
+async fn report_drain(leaf: &LeafArea, connection: &Connection) {
+    let (hub, inbox) = connection
+        .drain_inbox
+        .as_ref()
+        .expect("a drain probe has an inbox");
+    let js = jetstream::with_prefix(connection.js.client(), HUB_API_PREFIX);
+    let mut requests = leaf.subscribe_drain();
+    loop {
+        let Ok(drain) = requests
+            .wait_for(|request| request.as_ref().is_some_and(|drain| &drain.hub == hub))
+            .await
+            .map(|request| {
+                request
+                    .as_ref()
+                    .expect("waited for a drain request")
+                    .clone()
+            })
+        else {
+            return;
+        };
+        let empty = tokio::select! {
+            _ = requests.changed() => continue,
+            info = js.get_stream(inbox) => info.is_ok_and(|stream| stream.cached_info().state.messages == 0),
+        };
+        // The mover keeps sourcing, processing and purging while the probe waits.
+        if empty {
+            leaf.report_inbox_drained(&drain);
+            if requests.changed().await.is_err() {
+                return;
+            }
+        } else {
+            tokio::select! {
+                _ = requests.changed() => {},
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+            }
+        }
+    }
 }
 
 fn inbox_sources(machine: &BoxId, route: &InboxRoute) -> Vec<String> {
@@ -242,7 +297,12 @@ fn inbox_sources(machine: &BoxId, route: &InboxRoute) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn mover_grant(machine: &BoxId, user: &str, sources: &[String]) -> Grant {
+pub(crate) fn mover_grant(
+    machine: &BoxId,
+    user: &str,
+    sources: &[String],
+    pinned_hub: Option<&HubName>,
+) -> Grant {
     let inbox = inbox_stream_name(machine);
     let mut publish = vec![
         format!("$JS.API.STREAM.INFO.{inbox}"),
@@ -252,6 +312,12 @@ pub(crate) fn mover_grant(machine: &BoxId, user: &str, sources: &[String]) -> Gr
     ];
     for source in sources {
         publish.push(format!("{HUB_API_PREFIX}.STREAM.PURGE.{source}"));
+    }
+    if let Some(inbox) = pinned_hub
+        .map(|hub| hub_inbox_stream_name(machine, hub))
+        .filter(|inbox| sources.contains(inbox))
+    {
+        publish.push(format!("{HUB_API_PREFIX}.STREAM.INFO.{inbox}"));
     }
     // A recipient is learned after the mover connects. Limit the wildcard to the
     // consumer token on FEDOUT; each receive consumer has an exact grant.

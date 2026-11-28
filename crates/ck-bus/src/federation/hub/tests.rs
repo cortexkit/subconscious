@@ -225,6 +225,7 @@ impl Fixture {
     async fn become_hub(&self) {
         self.area.apply_hub(HubView::SelfHub {
             fingerprint: HUB_FP.to_string(),
+            generation: None,
         });
         self.area.step(Instant::now()).await;
     }
@@ -368,6 +369,7 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
     );
     restarted.apply_hub(HubView::SelfHub {
         fingerprint: HUB_FP.to_string(),
+        generation: None,
     });
     restarted.step(Instant::now()).await;
     assert_eq!(restarted.current().listener, Some(record.cert_der.clone()));
@@ -410,12 +412,23 @@ async fn setup_refuses_an_admin_port_the_local_server_holds() {
     assert_eq!(fixture.area.current().listener, None);
 }
 
-#[tokio::test]
-async fn leaving_the_hub_role_withdraws_the_listener_and_keeps_the_store() {
+#[tokio::test(start_paused = true)]
+async fn leaving_the_hub_role_withdraws_the_listener_after_ten_minutes() {
     let fixture = Fixture::new();
     fixture.become_hub().await;
     let generation = fixture.area.current().generation;
-    fixture.area.apply_hub(HubView::None);
+    fixture.area.apply_hub(peer_hub());
+    fixture.area.step(Instant::now()).await;
+    assert!(fixture.area.current().listener.is_some());
+    assert_eq!(fixture.metric("fed.hub_setup"), json!("ready"));
+    assert!(fixture.area.leaf_issue(PEER_FP, &leaf_nkey()).await.is_ok());
+    let message = URL_SAFE_NO_PAD.encode(certificate_verify(32));
+    assert!(fixture.area.tls_sign(&message, "ed25519").await.is_ok());
+
+    tokio::time::advance(Duration::from_secs(599)).await;
+    fixture.area.step(Instant::now()).await;
+    assert!(fixture.area.current().listener.is_some());
+    tokio::time::advance(Duration::from_secs(1)).await;
     fixture.area.step(Instant::now()).await;
     let state = fixture.area.current();
     assert_eq!(state.listener, None);
@@ -423,6 +436,40 @@ async fn leaving_the_hub_role_withdraws_the_listener_and_keeps_the_store() {
     assert_eq!(fixture.metric("fed.hub_setup"), json!("not_hub"));
     assert_eq!(fixture.area.identity_json(), json!({ "hub": null }));
     assert!(fixture.files.server_conf().exists());
+    assert_eq!(
+        fixture
+            .area
+            .tls_sign(&message, "ed25519")
+            .await
+            .unwrap_err()
+            .code,
+        tls_code::NOT_HUB
+    );
+}
+
+fn peer_hub() -> HubView {
+    super::super::leaf::hub::parse_hub_body(
+        &serde_json::to_vec(&json!({"hub": {
+            "source": "peer", "fingerprint": PEER_FP, "spki_sha256": "a".repeat(64)
+        }}))
+        .unwrap(),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn returning_to_self_cancels_listener_withdrawal() {
+    let fixture = Fixture::new();
+    fixture.become_hub().await;
+    let before = fixture.area.current();
+    fixture.area.apply_hub(peer_hub());
+    fixture.area.step(Instant::now()).await;
+    tokio::time::advance(Duration::from_secs(599)).await;
+    fixture.become_hub().await;
+    tokio::time::advance(Duration::from_secs(600)).await;
+    fixture.area.step(Instant::now()).await;
+    let after = fixture.area.current();
+    assert_eq!(after.listener, before.listener);
+    assert_eq!(after.generation, before.generation);
 }
 
 #[tokio::test]
@@ -754,6 +801,7 @@ fn only_callosum_with_a_fed_computer_harness_names_a_forwarded_computer() {
 async fn each_op_answers_only_its_admitted_caller() {
     let fixture = Fixture::new();
     fixture.become_hub().await;
+    let leaf = crate::federation::leaf::tests::test_area();
     let request = |method: &str, params: Value| json!({ "method": method, "params": params });
     let tls = request(
         "ckbus.hub_tls_sign",
@@ -765,32 +813,81 @@ async fn each_op_answers_only_its_admitted_caller() {
     let callosum = caller(reserved("callosum"), "callosum");
     let peer = caller(reserved("callosum"), &format!("fed-computer:{PEER_FP}"));
 
-    assert!(outcome_code(query(&fixture.area, Some(&hub), &tls).await).starts_with("response"));
+    assert!(
+        outcome_code(query(&fixture.area, &leaf, Some(&hub), &tls).await).starts_with("response")
+    );
     assert_eq!(
-        outcome_code(query(&fixture.area, Some(&callosum), &tls).await),
+        outcome_code(query(&fixture.area, &leaf, Some(&callosum), &tls).await),
         "not admitted"
     );
     assert!(
-        outcome_code(query(&fixture.area, Some(&callosum), &identity).await)
+        outcome_code(query(&fixture.area, &leaf, Some(&callosum), &identity).await)
             .starts_with("response")
     );
     assert_eq!(
-        outcome_code(query(&fixture.area, Some(&hub), &identity).await),
+        outcome_code(query(&fixture.area, &leaf, Some(&hub), &identity).await),
         "not admitted"
     );
-    let issued = outcome_code(query(&fixture.area, Some(&peer), &issue).await);
+    let issued = outcome_code(query(&fixture.area, &leaf, Some(&peer), &issue).await);
     let body: Value = serde_json::from_str(issued.strip_prefix("response ").unwrap()).unwrap();
     assert!(body["result"]["jwt"].as_str().unwrap().contains('.'));
     assert_eq!(body.as_object().unwrap().len(), 1);
     for refused in [&callosum, &hub] {
         assert_eq!(
-            outcome_code(query(&fixture.area, Some(refused), &issue).await),
+            outcome_code(query(&fixture.area, &leaf, Some(refused), &issue).await),
             "not admitted"
         );
     }
     assert_eq!(
-        outcome_code(query(&fixture.area, None, &request("ckbus.other", json!({}))).await),
+        outcome_code(
+            query(
+                &fixture.area,
+                &leaf,
+                None,
+                &request("ckbus.other", json!({}))
+            )
+            .await
+        ),
         "no answer"
+    );
+}
+
+#[tokio::test]
+async fn hub_status_answers_only_direct_and_forwarded_computer_callers() {
+    let fixture = Fixture::new();
+    let request = json!({"method": "ckbus.hub_status", "params": {}});
+    let leaf = crate::federation::leaf::tests::test_area();
+    leaf.apply_hub(HubView::None);
+    let fed = format!("fed-computer:{PEER_FP}");
+    for admitted in [
+        caller(Some(Principal::Direct), "ck"),
+        caller(reserved("callosum"), &fed),
+    ] {
+        let Some(HandlerOutcome::Response(body)) =
+            query(&fixture.area, &leaf, Some(&admitted), &request).await
+        else {
+            panic!("{admitted:?} must receive hub status");
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "result": {"hub": null, "linked": false, "state": "not_set_up"}
+            })
+        );
+    }
+    for refused in [
+        caller(reserved("callosum"), "callosum"),
+        caller(reserved("nats-hub"), &fed),
+        caller(None, &fed),
+    ] {
+        assert_eq!(
+            outcome_code(query(&fixture.area, &leaf, Some(&refused), &request).await),
+            issue_code::NOT_ADMITTED
+        );
+    }
+    assert_eq!(
+        outcome_code(query(&fixture.area, &leaf, None, &request).await),
+        issue_code::NOT_ADMITTED
     );
 }
 
@@ -812,6 +909,7 @@ fn the_share_and_the_watch_are_declared() {
         "ckbus.hub_tls_sign",
         "ckbus.hub_identity_read",
         "ckbus.hub_leaf_issue",
+        "ckbus.hub_status",
     ] {
         assert!(!manifest.is_watch_operation(op));
         assert!(manifest.provides.iter().any(|role| matches!(
@@ -822,7 +920,10 @@ fn the_share_and_the_watch_are_declared() {
     }
     assert_eq!(
         serde_json::to_string(&manifest.role_declarations["peer-sharing/v1"]).unwrap(),
-        r#"{"shares":[{"id":"hub","label":"Sign up for this computer's hub","operations":["ckbus.hub_leaf_issue"],"peer_classes":["computer"]}]}"#
+        r#"{"shares":[{"id":"hub","label":"Sign up for this computer's hub","operations":["ckbus.hub_leaf_issue","ckbus.hub_status"],"peer_classes":["computer"]}]}"#
     );
-    assert_eq!(hub_share()["operations"], json!(["ckbus.hub_leaf_issue"]));
+    assert_eq!(
+        hub_share()["operations"],
+        json!(["ckbus.hub_leaf_issue", "ckbus.hub_status"])
+    );
 }

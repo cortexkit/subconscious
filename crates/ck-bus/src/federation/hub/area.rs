@@ -204,9 +204,13 @@ impl Retry {
     }
 }
 
+const HUB_RETIREMENT: Duration = Duration::from_secs(600);
+
 struct Inner {
     view: HubView,
     view_known: bool,
+    /// The old self fingerprint and when it stops serving existing leaves.
+    retiring: Option<(String, Instant)>,
     record: Option<HubRecord>,
     /// Set once `hub.json` has been read this process (present or absent).
     record_read: bool,
@@ -225,6 +229,19 @@ struct Inner {
     leafs_connected: Option<usize>,
     leaf_next_poll: Option<Instant>,
     tls_bucket: TokenBucket,
+}
+
+impl Inner {
+    fn serving_fingerprint(&self, now: Instant) -> Option<&str> {
+        match &self.view {
+            HubView::SelfHub { fingerprint, .. } => Some(fingerprint),
+            _ => self
+                .retiring
+                .as_ref()
+                .filter(|(_, until)| now < *until)
+                .map(|(fp, _)| fp.as_str()),
+        }
+    }
 }
 
 pub struct HubArea {
@@ -262,6 +279,7 @@ impl HubArea {
             inner: Mutex::new(Inner {
                 view: HubView::None,
                 view_known: false,
+                retiring: None,
                 record: None,
                 record_read: false,
                 setup: SetupState::NotHub,
@@ -346,6 +364,15 @@ impl HubArea {
     ) {
         loop {
             self.step(Instant::now()).await;
+            let sleep = self
+                .inner()
+                .retiring
+                .as_ref()
+                .map_or(self.timing.tick, |(_, until)| {
+                    self.timing
+                        .tick
+                        .min(until.saturating_duration_since(Instant::now()))
+                });
             tokio::select! {
                 view = hub_views.recv() => match view {
                     Some(view) => self.apply_hub(view),
@@ -353,7 +380,7 @@ impl HubArea {
                 },
                 Some(devices) = device_views.recv() => self.apply_devices(devices),
                 _ = self.wake.notified() => {}
-                _ = tokio::time::sleep(self.timing.tick) => {}
+                _ = tokio::time::sleep(sleep) => {}
             }
         }
     }
@@ -367,16 +394,28 @@ impl HubArea {
         }
         let was_self = matches!(inner.view, HubView::SelfHub { .. });
         let is_self = matches!(view, HubView::SelfHub { .. });
+        let now = Instant::now();
+        let was_serving = inner.serving_fingerprint(now).is_some();
+        if is_self {
+            inner.retiring = None;
+        } else if let HubView::SelfHub { fingerprint, .. } = &inner.view {
+            if self.published.borrow().listener.is_some() {
+                inner.retiring = Some((fingerprint.clone(), now + HUB_RETIREMENT));
+            }
+        }
         if was_self != is_self {
             log_event(
                 "ckbus.federation.hub_role",
                 json!({ "this_computer_is_hub": is_self }),
             );
-            // Becoming the hub again re-checks the instance from the start.
-            inner.online = false;
-            inner.online_retry = Retry::default();
-            inner.setup_retry = Retry::default();
-            inner.key_next_poll = None;
+            // Becoming the hub from cold re-checks the instance; cancelling a
+            // retirement keeps serving the leaves without interruption.
+            if is_self && !was_serving {
+                inner.online = false;
+                inner.online_retry = Retry::default();
+                inner.setup_retry = Retry::default();
+                inner.key_next_poll = None;
+            }
         }
         inner.view = view;
     }
@@ -388,19 +427,29 @@ impl HubArea {
 
     fn self_fingerprint(&self) -> Option<String> {
         match &self.inner().view {
-            HubView::SelfHub { fingerprint } => Some(fingerprint.clone()),
+            HubView::SelfHub { fingerprint, .. } => Some(fingerprint.clone()),
             _ => None,
         }
     }
 
     /// One pass over everything due at `now`.
     pub async fn step(&self, now: Instant) {
-        // A default view is not a decision to withdraw a running listener.
-        if !self.inner().view_known {
-            return;
-        }
-        if self.self_fingerprint().is_none() {
-            self.inner().setup = SetupState::NotHub;
+        let serving = {
+            let mut inner = self.inner();
+            // A default view is not a decision to withdraw a running listener.
+            if !inner.view_known {
+                return;
+            }
+            if inner.serving_fingerprint(now).is_some() {
+                true
+            } else {
+                inner.retiring = None;
+                inner.setup = SetupState::NotHub;
+                inner.online = false;
+                false
+            }
+        };
+        if !serving {
             // The store under nats-hub and `hub.json` stay; only the listener goes.
             self.publish(None);
             return;
@@ -795,7 +844,10 @@ impl HubArea {
     /// the removed list and revokes every key that could still have a valid JWT.
     async fn revoke_removed(&self) {
         let _guard = self.record_lock.lock().await;
-        let self_fp = self.self_fingerprint();
+        let self_fp = self
+            .inner()
+            .serving_fingerprint(Instant::now())
+            .map(str::to_owned);
         let mut inner = self.inner();
         let Some(devices) = inner.devices.clone() else {
             return;
@@ -965,8 +1017,8 @@ impl HubArea {
         }
         let tls_key_id = {
             let inner = self.inner();
-            match (&inner.view, &inner.record) {
-                (HubView::SelfHub { .. }, Some(record)) => record.tls_key_id.clone(),
+            match (inner.serving_fingerprint(Instant::now()), &inner.record) {
+                (Some(_), Some(record)) => record.tls_key_id.clone(),
                 _ => {
                     return Err(Refusal::new(
                         tls_code::NOT_HUB,
@@ -1045,7 +1097,7 @@ impl HubArea {
 
     fn ready_to_issue(&self) -> Result<(), Refusal> {
         let inner = self.inner();
-        if !matches!(inner.view, HubView::SelfHub { .. }) {
+        if inner.serving_fingerprint(Instant::now()).is_none() {
             return Err(Refusal::new(
                 issue_code::NOT_HUB,
                 "this computer is not the hub",

@@ -448,6 +448,11 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     `prefrontal-core` id could also use the room grant, with its own inbox prefix. These
     users cannot publish or subscribe on per-machine federation subjects.
   - `ckbus.hub_credential_renew` takes `credential_public`, like `ckbus.credential_renew`.
+    Both hub credential answers include `hub: {"id": "<64 lowercase hex>", "generation": "<decimal string>"}`
+    when the remote has a pin and Callosum supplied a hub-row generation. The ID is the
+    leaf's SHA-256 SPKI pin: the peer row's pin or the local hub listener's pin. The
+    generation belongs to this computer's hub row, not to the fleet as a whole. Modules
+    use a changed ID to know when to seed their share into the new hub.
     Hub credentials have a separate `hub.{module}` census entry and follow the same
     supersede and revocation rules. To connect, name the hub key in `ckbus.nonce_sign`.
     Both hub ops refuse an ineligible module with terminal `hub_not_granted`, and refuse
@@ -458,11 +463,12 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     - `unreachable`: the hub is not usable yet. Its link may be down, this computer's hub
       or local bus may still be starting, or a federation signing key may be unavailable.
       This also covers startup before ck-bus has learned the hub choice.
-    - `moving`: a hub move is in progress. Reserved; ck-bus does not emit it yet.
+    - `moving`: this computer switched from one hub to another and its leaf has not
+      yet linked to the new hub. Setting up a first hub is not a move.
 
     The health metric `fed.hub_state` is `ok` when the hub link is up, and otherwise
     reports the reason the link is unavailable. Having no hub does not degrade local-bus health.
-  - These ops authorize by the stamped principal alone. `Principal::Reserved { module_id }`
+  - The credential ops authorize by the stamped principal alone. `Principal::Reserved { module_id }`
     binds the answer to that `module_id` and to the live generation the spawn stream
     shows for it. A body field claiming another id is ignored. A `Direct` caller gets
     the named refusal `ckbus_principal_direct` and nothing else. A caller whose module id
@@ -472,6 +478,14 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     `reserved: true`.
   - Participants at launch are ck-bus and prefrontal only; every other module joins
     when its port lands.
+  - `ckbus.hub_status {}` returns `{"hub": {"id": "...", "generation": "..."} | null,
+    "linked": bool, "state": "ok" | "not_set_up" | "unreachable" | "moving"}`. The `hub`
+    member is `null` until the remote has a pin for the selected hub or if the row lacks
+    a generation. `linked` is true only for a live leaf link to the current hub; the
+    old link does not count during a move. `state` is the same as `fed.hub_state`.
+    A local command can read it as a `Direct` caller. A peer computer can read it
+    through `reserved:callosum` when the daemon stamps the route's harness with a
+    `fed-computer:` prefix to identify a forwarded computer call.
 - Revocation is NATS state, never a vault delete. Three ordered steps, the
   foundation's four minus the dropped vault delete.
   1. Read `user_jwt_id` and the user public key from the census value. Add the user
@@ -840,7 +854,16 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   acknowledgements, and only verified frames can set it. A deferred frame that expires or an
   acknowledgement that was not recorded leaves a gap; ck-bus does not purge past it. A failed
   purge does not interrupt delivery, is counted in `fed.hub_purge_failures`, and leaves the
-  seven-day max-age bound in place.
+  seven-day max-age bound in place. The mover's federation-account grant includes
+  `$JS.hub.API.STREAM.INFO.HUB_INBOX_{box}_{hub}` for exactly its own inbox at the
+  current pin; it uses this read only to check whether that inbox is empty during a move.
+- **Moving the hub.** If the old link is still up after a hub-row switch, ck-bus keeps
+  its old remote published while the hand-off mover drains this computer's old hub
+  inbox. ck-bus re-pins once the inbox is empty, the old link goes down, or two minutes
+  pass, whichever happens first. If the old link is already down, ck-bus re-pins without
+  waiting. The old hub keeps serving for ten minutes after its row stops naming itself,
+  then withdraws its listener without deleting the store. A return to `self` within
+  those ten minutes cancels withdrawal.
 - Leaf configuration. ck-bus follows Callosum's hub row. Exactly one hub is accepted;
   two are refused. A peer hub is reached only through the encrypted Callosum session:
   after obtaining the leaf credential, ck-bus opens `callosum.leaf_bridge_open` and
@@ -1027,6 +1050,28 @@ an edit outside its fence stops and reports.
   That discharges `foundation-disposition-table-unquoted` again. The r1 mapping's A2
   exclusion is rewritten: seed absence for ck-bus's own process is now claimed by
   "User JWT and seed absence". The r1 references to the audit-read gate are removed.
+
+### The `peer-sharing/v1` role
+
+Callosum reads the `peer-sharing/v1` role declaration from each module's entry in
+`catalog.list`. The declaration is an object with a `shares` array. Each share names
+an `id`, a human-readable `label`, the `operations` Callosum may forward, and the
+eligible `peer_classes`. ck-bus declares:
+
+```json
+{
+  "shares": [
+    {
+      "id": "hub",
+      "label": "Sign up for this computer's hub",
+      "operations": ["ckbus.hub_leaf_issue", "ckbus.hub_status"],
+      "peer_classes": ["computer"]
+    }
+  ]
+}
+```
+
+Callosum enables the `hub` share at pairing for computers, not phones.
 
 ## Acceptance ladder
 

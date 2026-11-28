@@ -44,7 +44,7 @@ use credentials::{
 use hub_module_imports::{prove_memory, shared_modules, Topology};
 use issuance::{
     handler::{IssuanceHandler, ReadyHub},
-    Issuance, LiveGenerations, Plane, PlaneSource,
+    HubReference, HubStatus, Issuance, LiveGenerations, Plane, PlaneSource,
 };
 use serde_json::{json, Value};
 use subc_client_rs::HandlerOutcome;
@@ -216,13 +216,24 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
     ));
     let linked = Arc::new(AtomicBool::new(false));
     let link_state = linked.clone();
+    let reference_available = Arc::new(AtomicBool::new(true));
+    let hub_reference = reference_available.clone();
     issuance.set_hub_source(Arc::new(ReadyHub {
         ready: ready_rx.clone(),
         server_url: server_url.clone(),
         credentials: credentials.clone(),
         store: store.clone(),
-        linked: Arc::new(move || link_state.load(Ordering::Relaxed)),
-        hub_not_set_up: Arc::new(|| false),
+        status: Arc::new(move || {
+            let linked = link_state.load(Ordering::Relaxed);
+            HubStatus {
+                linked,
+                hub: hub_reference.load(Ordering::Relaxed).then(|| HubReference {
+                    id: "ab".repeat(32),
+                    generation: "17".into(),
+                }),
+                state: if linked { "ok" } else { "unreachable" },
+            }
+        }),
     }));
     let revoker = Arc::new(revocation::Revoker::new(
         credentials,
@@ -266,6 +277,29 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
         .await,
     );
     let answer = result(issue().await);
+    let expected_hub = json!({"id": "ab".repeat(32), "generation": "17"});
+    let expected_issue = |answer: &Value, module_id: &str| {
+        let jwt = answer["jwt"].as_str().unwrap();
+        let claims = decode_claims(jwt).unwrap();
+        json!({
+            "jwt": jwt,
+            "exp": claims["exp"],
+            "acct": format!("fed_{box_id}"),
+            "account_public": fixture.federation,
+            "inbox_prefix": format!("ckdel.{box_id}.{module_id}"),
+            "server_url": server_url,
+            "credential_public": claims["sub"],
+            "user_jwt_id": claims["jti"],
+            "spawn_generation": 7,
+            "credential_epoch": 0,
+            "box_id": box_id.as_str(),
+            "domain": "hub",
+        })
+    };
+    let mut expected = expected_issue(&answer, "magic-context");
+    expected["hub"] = expected_hub.clone();
+    assert_eq!(answer, expected);
+    reference_available.store(false, Ordering::Relaxed);
     for module_id in ["claustrum", "plexus"] {
         let issued = result(
             request(
@@ -276,7 +310,7 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
             )
             .await,
         );
-        assert_eq!(issued["account_public"], fixture.federation);
+        assert_eq!(issued, expected_issue(&issued, module_id));
         let claims = decode_claims(issued["jwt"].as_str().unwrap()).unwrap();
         assert_eq!(claims["sub"], issued["credential_public"]);
         assert_eq!(claims["nats"]["issuer_account"], fixture.federation);
@@ -339,17 +373,32 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
     assert_eq!(fedout.subjects, ["fedout.>"]);
     assert_eq!(fedout.max_message_size, 1024 * 1024);
 
-    let renewed = result(
-        request(
-            &handler,
-            "magic-context",
-            issuance::HUB_CREDENTIAL_RENEW_OP,
-            json!({"credential_public": answer["credential_public"]}),
-        )
-        .await,
-    );
-    assert_eq!(renewed["credential_public"], answer["credential_public"]);
-    assert_eq!(renewed["credential_epoch"], answer["credential_epoch"]);
+    for hub in [Some(expected_hub), None] {
+        reference_available.store(hub.is_some(), Ordering::Relaxed);
+        let renewed = result(
+            request(
+                &handler,
+                "magic-context",
+                issuance::HUB_CREDENTIAL_RENEW_OP,
+                json!({"credential_public": answer["credential_public"]}),
+            )
+            .await,
+        );
+        let jwt = renewed["jwt"].as_str().unwrap();
+        let claims = decode_claims(jwt).unwrap();
+        let mut expected = json!({
+            "jwt": jwt,
+            "exp": claims["exp"],
+            "user_jwt_id": claims["jti"],
+            "credential_public": answer["credential_public"],
+            "spawn_generation": 7,
+            "credential_epoch": answer["credential_epoch"],
+        });
+        if let Some(hub) = hub {
+            expected["hub"] = hub;
+        }
+        assert_eq!(renewed, expected);
+    }
     let replacement = result(issue().await);
     assert_ne!(
         replacement["credential_public"],

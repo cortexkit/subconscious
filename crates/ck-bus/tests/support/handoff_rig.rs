@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use cortexkit_bus_naming::{
     federation::{
         fedout_stream, hub_inbox_stream, hub_inbox_stream_name, inbox_stream_name, leaf_user_grant,
-        HubName, FEDOUT_STREAM,
+        HubName, FEDOUT_STREAM, HUB_API_PREFIX,
     },
     shipped_streams, AccountNames,
 };
@@ -232,7 +232,7 @@ impl BoxServer {
             Vec::new()
         };
         let mover = scoped_client(&server, &fed, "mover", |user| {
-            mover_grant(&id, user, &purge_sources).jwt_permissions()
+            mover_grant(&id, user, &purge_sources, Some(&hub)).jwt_permissions()
         })
         .await;
         let mover = jetstream::new(mover);
@@ -318,7 +318,7 @@ impl BoxServer {
             .map(|hub| hub_inbox_stream_name(&self.id, hub))
             .collect();
         let mover = scoped_client(&self.server, &self.fed_account, "mover", |user| {
-            mover_grant(&self.id, user, &sources).jwt_permissions()
+            mover_grant(&self.id, user, &sources, hubs.first()).jwt_permissions()
         })
         .await;
         self.fed = jetstream::new(mover);
@@ -1079,6 +1079,92 @@ async fn handoff_hub_retires_legacy_inboxes_without_deleting_messages() {
             .await
             .stream,
             format!("HUB_INBOX_{box_id}_{name}")
+        );
+    }
+}
+
+#[test]
+fn handoff_move_grant_pins_exact_hub_api_subjects() {
+    let id = BoxId::parse(B).unwrap();
+    let hub = hub_name(1);
+    let current = hub_inbox_stream_name(&id, &hub);
+    let previous = hub_inbox_stream_name(&id, &hub_name(2));
+    let hub_subjects = |sources: &[String]| {
+        let jwt = mover_grant(&id, "U_TEST", sources, Some(&hub)).jwt_permissions();
+        jwt["pub"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|subject| subject.starts_with(HUB_API_PREFIX))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        hub_subjects(&[current, previous.clone()]),
+        [
+            format!("$JS.hub.API.STREAM.INFO.HUB_INBOX_{B}_0101010101010101"),
+            format!("$JS.hub.API.STREAM.PURGE.HUB_INBOX_{B}_0101010101010101"),
+            format!("$JS.hub.API.STREAM.PURGE.HUB_INBOX_{B}_0202020202020202"),
+        ]
+    );
+    assert_eq!(
+        hub_subjects(std::slice::from_ref(&previous)),
+        [format!("$JS.hub.API.STREAM.PURGE.{previous}")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handoff_move_grant_reads_only_its_own_hub_inbox() {
+    let Some((rig, hub)) = PurgeRig::start(1, false).await else {
+        return;
+    };
+    hub.ensure_inboxes(&rig.hub_account, &rig.leaf.hub, &[A, B])
+        .await;
+    let user = rig
+        .leaf
+        .fed_account
+        .user_with_claims_for_key("move-drain", |user| {
+            mover_grant(
+                &rig.leaf.id,
+                user,
+                &rig.leaf.purge_sources,
+                Some(&rig.leaf.hub),
+            )
+            .jwt_permissions()
+        });
+    let (errors, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let client = async_nats::ConnectOptions::with_credentials(&user.creds)
+        .unwrap()
+        .custom_inbox_prefix(format!("_INBOX.{}", user.public_key()))
+        .event_callback(move |event| {
+            let errors = errors.clone();
+            async move {
+                if let async_nats::Event::ServerError(error) = event {
+                    let _ = errors.send(error.to_string());
+                }
+            }
+        })
+        .connect(rig.leaf.server.url())
+        .await
+        .unwrap();
+    let own = hub_inbox_stream_name(&rig.leaf.id, &rig.leaf.hub);
+    let other = hub_inbox_stream_name(&rig.a_id, &rig.leaf.hub);
+    let js = jetstream::with_prefix(client.clone(), HUB_API_PREFIX);
+    let stream = js.get_stream(&own).await.unwrap();
+    assert_eq!(stream.cached_info().state.messages, 0);
+    for denied in [
+        format!("{HUB_API_PREFIX}.STREAM.INFO.{other}"),
+        format!("{HUB_API_PREFIX}.STREAM.DELETE.{own}"),
+    ] {
+        client.publish(denied.clone(), "{}".into()).await.unwrap();
+        let error = tokio::time::timeout(DEADLINE, received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            error.contains("Permissions Violation for Publish") && error.contains(&denied),
+            "{error}"
         );
     }
 }

@@ -8,7 +8,10 @@
 //! remote and the current JWT, so a signature never waits on that task.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -33,7 +36,10 @@ use super::{
 use crate::{
     bootstrap::plane::LeafLink,
     credentials::{roots::RootCredential, vault::VaultSigning},
+    issuance::{hub_unavailable_reason, HubReference, HubStatus},
 };
+
+const INBOX_DRAIN_LIMIT: Duration = Duration::from_secs(120);
 
 /// How often things happen. Production uses `Timing::default()`; tests shorten it.
 #[derive(Debug, Clone)]
@@ -99,6 +105,14 @@ pub(crate) struct InboxRoute {
     pub(crate) purge_streams: Vec<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct InboxDrain {
+    pub(crate) hub: HubName,
+    deadline: Instant,
+    // Each drain owns its acknowledgement, so a late reply cannot end a later drain.
+    drained: Arc<AtomicBool>,
+}
+
 impl LeafState {
     pub fn watch_json(&self) -> Option<Value> {
         self.decided.then(|| self.to_json())
@@ -148,7 +162,7 @@ struct LinkTrack {
 }
 
 impl LinkTrack {
-    fn reaches_bridge(&self, port: u16) -> bool {
+    fn reaches_loopback(&self, port: u16) -> bool {
         self.connected == Some(true)
             && self
                 .links
@@ -181,6 +195,7 @@ impl Retry {
 struct Inner {
     hub: HubView,
     hub_known: bool,
+    moving: bool,
     account: Option<String>,
     account_retry: Retry,
     local: Option<LocalHubIdentity>,
@@ -208,6 +223,7 @@ impl Inner {
         Self {
             hub: HubView::None,
             hub_known: false,
+            moving: false,
             account: None,
             account_retry: Retry::default(),
             local: None,
@@ -234,9 +250,17 @@ impl Inner {
             && matches!(self.remote_state, "connected" | "connected_via_bridge")
     }
 
-    fn hub_not_set_up(&self) -> bool {
-        // Until Callosum answers, there may be a hub we have not learned about.
-        self.hub_known && self.hub == HubView::None
+    fn hub_state(&self) -> &'static str {
+        if self.moving {
+            hub_unavailable_reason::MOVING
+        } else if self.has_hub_link() {
+            "ok"
+        } else if self.hub_known && self.hub == HubView::None {
+            hub_unavailable_reason::NOT_SET_UP
+        } else {
+            // Until Callosum answers, there may be a hub we have not learned about.
+            hub_unavailable_reason::UNREACHABLE
+        }
     }
 
     /// Forgets everything tied to the previous hub computer.
@@ -263,6 +287,7 @@ pub struct LeafArea {
     inner: Mutex<Inner>,
     published: watch::Sender<LeafState>,
     inbox_route: watch::Sender<Option<InboxRoute>>,
+    inbox_drain: watch::Sender<Option<InboxDrain>>,
     /// Wakes the driving task early, for example when a signature shows the key moved.
     wake: Notify,
     wall_clock: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -293,6 +318,7 @@ impl LeafArea {
             inner: Mutex::new(Inner::new()),
             published,
             inbox_route: watch::channel(None).0,
+            inbox_drain: watch::channel(None).0,
             wake: Notify::new(),
             wall_clock: Box::new(wall_clock),
         })
@@ -318,12 +344,44 @@ impl LeafArea {
         self.inbox_route.subscribe()
     }
 
-    pub fn has_hub_link(&self) -> bool {
-        self.inner().has_hub_link()
+    pub(crate) fn subscribe_drain(&self) -> watch::Receiver<Option<InboxDrain>> {
+        self.inbox_drain.subscribe()
     }
 
-    pub fn hub_not_set_up(&self) -> bool {
-        self.inner().hub_not_set_up()
+    pub(crate) fn report_inbox_drained(&self, drain: &InboxDrain) {
+        drain.drained.store(true, Ordering::Relaxed);
+        self.wake.notify_one();
+    }
+
+    pub fn hub_status(&self) -> HubStatus {
+        let inner = self.inner();
+        let state = inner.hub_state();
+        let hub = (|| {
+            // Until the old remote is retired it is not pinned to the selected hub.
+            if self.inbox_drain.borrow().is_some() {
+                return None;
+            }
+            let generation = inner.hub.generation()?;
+            let pin = match &inner.hub {
+                HubView::Peer { spki_sha256, .. } => spki_sha256.as_str(),
+                HubView::SelfHub { .. } => &inner.local.as_ref()?.spki_sha256,
+                _ => return None,
+            };
+            let published = self.published.borrow();
+            let remote = published
+                .remotes
+                .first()
+                .filter(|remote| remote.pin.sha256_hex == pin)?;
+            Some(HubReference {
+                id: remote.pin.sha256_hex.clone(),
+                generation: generation.to_owned(),
+            })
+        })();
+        HubStatus {
+            hub,
+            linked: state == "ok",
+            state,
+        }
     }
 
     /// The `fed.` entries health carries. They never change the module's status: the
@@ -332,14 +390,7 @@ impl LeafArea {
         let inner = self.inner();
         let mut metrics = Map::new();
         metrics.insert("fed.hub_kind".into(), json!(inner.hub.kind()));
-        let hub_state = if inner.has_hub_link() {
-            "ok"
-        } else if inner.hub_not_set_up() {
-            "not_set_up"
-        } else {
-            "unreachable"
-        };
-        metrics.insert("fed.hub_state".into(), json!(hub_state));
+        metrics.insert("fed.hub_state".into(), json!(inner.hub_state()));
         metrics.insert("fed.remote_state".into(), json!(inner.remote_state));
         metrics.insert(
             "fed.jwt_expires_at_ms".into(),
@@ -373,6 +424,9 @@ impl LeafArea {
             if let Some(hint) = self.inner().renew_due.filter(|hint| *hint > now) {
                 sleep = sleep.min(hint - now);
             }
+            if let Some(drain) = self.inbox_drain.borrow().as_ref() {
+                sleep = sleep.min(drain.deadline.saturating_duration_since(now));
+            }
             tokio::select! {
                 view = hub_views.recv() => match view {
                     Some(view) => self.apply_hub(view),
@@ -384,8 +438,8 @@ impl LeafArea {
         }
     }
 
-    /// Takes in a hub notice. A different hub computer drops the credential, bridge and
-    /// link state of the old one. An address change alone keeps the credential.
+    /// A move keeps a live old remote until hand-off has drained its inbox. A notice
+    /// for the same computer (such as an address update) does not start a move.
     pub fn apply_hub(&self, view: HubView) {
         let mut inner = self.inner();
         inner.hub_known = true;
@@ -393,7 +447,32 @@ impl LeafArea {
             return;
         }
         if inner.hub.kind() != view.kind() || inner.hub.fingerprint() != view.fingerprint() {
-            inner.leave_hub();
+            let moving = inner.hub.is_selected() && view.is_selected();
+            inner.moving = moving;
+            if !moving {
+                self.inbox_drain
+                    .send_if_modified(|drain| drain.take().is_some());
+                inner.leave_hub();
+            } else if self.inbox_drain.borrow().is_none() {
+                let old_hub = self
+                    .inbox_route
+                    .borrow()
+                    .as_ref()
+                    .map(|route| route.hub.clone());
+                if let Some(hub) = old_hub.filter(|_| inner.has_hub_link()) {
+                    // Check the old link again before waiting: it may have dropped
+                    // since the last periodic report.
+                    inner.link.next_poll = None;
+                    self.inbox_drain.send_replace(Some(InboxDrain {
+                        hub,
+                        deadline: Instant::now() + INBOX_DRAIN_LIMIT,
+                        drained: Arc::new(AtomicBool::new(false)),
+                    }));
+                } else {
+                    inner.leave_hub();
+                    log_inbox_drain("old hub down");
+                }
+            }
         }
         log_event(
             "ckbus.federation.hub",
@@ -409,8 +488,53 @@ impl LeafArea {
         inner.hub = view;
     }
 
+    /// Returns true while the old remote must stay published for the mover.
+    async fn draining_inbox(&self, now: Instant) -> bool {
+        let Some(drain) = self.inbox_drain.borrow().clone() else {
+            return false;
+        };
+        let end = if drain.drained.load(Ordering::Relaxed) {
+            "drained"
+        } else if now >= drain.deadline {
+            "timed out"
+        } else {
+            let account = self
+                .inner()
+                .account
+                .clone()
+                .expect("an old remote has an account");
+            if tokio::time::timeout_at(drain.deadline, self.poll_link(now, &account))
+                .await
+                .is_err()
+            {
+                "timed out"
+            } else {
+                let inner = self.inner();
+                // A failed report does not tell us whether the old link went down.
+                let old_port = inner
+                    .bridge
+                    .or_else(|| inner.local.as_ref().map(|hub| hub.leaf_port));
+                let down = inner.link.connected.is_some_and(|connected| {
+                    !connected || old_port.is_some_and(|port| !inner.link.reaches_loopback(port))
+                });
+                if !down {
+                    return true;
+                }
+                "old hub down"
+            }
+        };
+        let mut inner = self.inner();
+        self.inbox_drain.send_replace(None);
+        inner.leave_hub();
+        log_inbox_drain(end);
+        false
+    }
+
     /// One pass over everything due at `now`.
     pub async fn step(&self, now: Instant) {
+        if self.draining_inbox(now).await {
+            return;
+        }
         let hub = {
             let inner = self.inner();
             if !inner.hub_known {
@@ -471,16 +595,33 @@ impl LeafArea {
             )),
             _ => None,
         };
-        self.publish(remote.into_iter().collect());
+        let remotes: Vec<_> = remote.into_iter().collect();
+        // The report precedes publication. A link seen on this pass cannot confirm
+        // a new remote until the server has been told to use it.
+        let already_published = self.published.borrow().remotes == remotes;
+        self.publish(remotes);
         let mut inner = self.inner();
         inner.remote_state = match (&hub, bridge) {
             (HubView::Peer { .. }, None) => "waiting_bridge",
-            (HubView::Peer { .. }, Some(port)) if inner.link.reaches_bridge(port) => {
+            (HubView::Peer { .. }, Some(port)) if inner.link.reaches_loopback(port) => {
                 "connected_via_bridge"
             }
-            (HubView::SelfHub { .. }, _) if inner.link.connected == Some(true) => "connected",
+            (HubView::SelfHub { .. }, _)
+                if local
+                    .as_ref()
+                    .is_some_and(|hub| inner.link.reaches_loopback(hub.leaf_port)) =>
+            {
+                "connected"
+            }
             _ => "connecting",
         };
+        if inner.moving {
+            if !already_published {
+                inner.link.next_poll = None;
+            } else if inner.has_hub_link() {
+                inner.moving = false;
+            }
+        }
     }
 
     /// Once the first decision has been published, a later loss of credentials still
@@ -724,7 +865,7 @@ impl LeafArea {
                 inner.link.connected = Some(!links.is_empty());
                 inner.link.links = links;
                 if let Some(port) = inner.bridge {
-                    if inner.link.reaches_bridge(port) {
+                    if inner.link.reaches_loopback(port) {
                         inner.link.bridge_down_since = None;
                         inner.bridge_retry.succeeded();
                     } else {
@@ -851,20 +992,19 @@ impl LeafArea {
             ));
         }
         let (jwt, key_id, expires_at) = {
-            let known = self
-                .published
-                .borrow()
-                .remotes
-                .iter()
-                .any(|r| r.name == remote);
             let inner = self.inner();
-            if !known {
+            let published = self.published.borrow();
+            let Some(remote) = published.remotes.iter().find(|r| r.name == remote) else {
                 return Err(SignRefusal::new(
                     sign_code::UNKNOWN_REMOTE,
                     format!("no current remote is named {remote:?}"),
                 ));
-            }
-            let Some(credential) = inner.credential.as_ref() else {
+            };
+            // The next hub's JWT can arrive before its remote is published. Never
+            // return it to the old remote while the switch is being applied.
+            let Some(credential) = inner.credential.as_ref().filter(|_| {
+                inner.credential_pin.as_deref() == Some(remote.pin.sha256_hex.as_str())
+            }) else {
                 return Err(SignRefusal::new(
                     sign_code::NO_CREDENTIAL,
                     "no leaf JWT is held for the hub",
@@ -988,6 +1128,13 @@ fn unix_ms() -> u64 {
 
 fn unix_secs() -> i64 {
     (unix_ms() / 1000) as i64
+}
+
+fn log_inbox_drain(outcome: &str) {
+    log_event(
+        "ckbus.federation.hub_inbox_drain_ended",
+        json!({ "outcome": outcome }),
+    );
 }
 
 pub(crate) fn log_event(event: &str, fields: Value) {

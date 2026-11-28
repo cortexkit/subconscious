@@ -28,9 +28,11 @@ impl ModuleHandler for Healthy {
     }
 }
 
-async fn assert_hub_unavailable(row: &[u8], reason: &str) {
+async fn assert_hub_unavailable(rows: &[&[u8]], reason: &str) {
     let leaf = test_area();
-    leaf.apply_hub(parse_hub_body(row));
+    for row in rows {
+        leaf.apply_hub(parse_hub_body(row));
+    }
     let dir = tempfile::tempdir().unwrap();
     let credentials = Arc::new(Credentials::new(Arc::new(KeyVault::default())));
     let (_ready, ready) = tokio::sync::watch::channel(None);
@@ -53,17 +55,17 @@ async fn assert_hub_unavailable(row: &[u8], reason: &str) {
     let principal = Principal::Reserved {
         module_id: "magic-context".into(),
     };
-    let outcome = handler
-        .answer(
-            Some(&principal),
-            br#"{"method":"ckbus.hub_credential","params":{}}"#,
-        )
-        .await;
-    let Some(HandlerOutcome::ErrorWithDetail { code, detail, .. }) = outcome else {
-        panic!("expected a detailed refusal, got {outcome:?}");
-    };
-    assert_eq!(code, "hub_unavailable");
-    assert_eq!(detail, json!({ "reason": reason }));
+    for request in [
+        br#"{"method":"ckbus.hub_credential","params":{}}"#.as_slice(),
+        br#"{"method":"ckbus.hub_credential_renew","params":{"credential_public":"current"}}"#,
+    ] {
+        let outcome = handler.answer(Some(&principal), request).await;
+        let Some(HandlerOutcome::ErrorWithDetail { code, detail, .. }) = outcome else {
+            panic!("expected a detailed refusal, got {outcome:?}");
+        };
+        assert_eq!(code, "hub_unavailable");
+        assert_eq!(detail, json!({ "reason": reason }));
+    }
 
     let health = LeafHandler::new(handler, leaf, "ckbus".into())
         .health()
@@ -74,15 +76,27 @@ async fn assert_hub_unavailable(row: &[u8], reason: &str) {
 
 #[tokio::test]
 async fn no_hub_row_reports_not_set_up() {
-    assert_hub_unavailable(br#"{"hub":null}"#, "not_set_up").await;
-    assert_hub_unavailable(br#"{"hub":{"kind":"none"}}"#, "not_set_up").await;
+    assert_hub_unavailable(&[br#"{"hub":null}"#], "not_set_up").await;
+    assert_hub_unavailable(&[br#"{"hub":{"kind":"none"}}"#], "not_set_up").await;
 }
 
 #[tokio::test]
 async fn chosen_hub_with_no_link_reports_unreachable() {
     assert_hub_unavailable(
-        br#"{"hub":{"source":"self","fingerprint":"11111111111111111111111111111111"}}"#,
+        &[br#"{"hub":{"source":"self","fingerprint":"11111111111111111111111111111111"}}"#],
         "unreachable",
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn changed_hub_with_no_link_reports_moving() {
+    assert_hub_unavailable(
+        &[
+            br#"{"hub":{"source":"self","fingerprint":"11111111111111111111111111111111"}}"#,
+            br#"{"hub":{"source":"peer","fingerprint":"22222222222222222222222222222222","spki_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
+        ],
+        "moving",
     )
     .await;
 }

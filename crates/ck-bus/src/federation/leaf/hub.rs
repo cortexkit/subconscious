@@ -20,11 +20,15 @@ pub enum HubView {
     Peer {
         fingerprint: String,
         spki_sha256: String,
+        generation: Option<String>,
         candidates: Vec<Candidate>,
     },
     /// This computer runs the hub. Its address and pin come from the local hub
     /// instance, not from the row.
-    SelfHub { fingerprint: String },
+    SelfHub {
+        fingerprint: String,
+        generation: Option<String>,
+    },
     /// The hosted hub, which this build does not dial yet.
     Hosted,
     /// An answer naming more than one hub, or one that could not be read. Refused: no
@@ -47,9 +51,22 @@ impl HubView {
     /// The hub computer's fingerprint, for the kinds that have one.
     pub fn fingerprint(&self) -> Option<&str> {
         match self {
-            Self::Peer { fingerprint, .. } | Self::SelfHub { fingerprint } => Some(fingerprint),
+            Self::Peer { fingerprint, .. } | Self::SelfHub { fingerprint, .. } => Some(fingerprint),
             _ => None,
         }
+    }
+
+    pub fn generation(&self) -> Option<&str> {
+        match self {
+            Self::Peer { generation, .. } | Self::SelfHub { generation, .. } => {
+                generation.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_selected(&self) -> bool {
+        !matches!(self, Self::None | Self::Refused { .. })
     }
 }
 
@@ -103,9 +120,14 @@ fn parse_hub(hub: &Value) -> HubView {
     let Some(fingerprint) = hub["fingerprint"].as_str().filter(|fp| is_hex(fp, 32)) else {
         return refused("hub fingerprint is not 32 lowercase hex characters".to_string());
     };
+    let generation = hub["generation"]
+        .as_str()
+        .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_owned);
     match source {
         "self" => HubView::SelfHub {
             fingerprint: fingerprint.to_string(),
+            generation,
         },
         "peer" => {
             let Some(spki) = hub["spki_sha256"].as_str().filter(|pin| is_hex(pin, 64)) else {
@@ -118,6 +140,7 @@ fn parse_hub(hub: &Value) -> HubView {
             HubView::Peer {
                 fingerprint: fingerprint.to_string(),
                 spki_sha256: spki.to_string(),
+                generation,
                 candidates: candidates.into_iter().take(MAX_DIRECT_CANDIDATES).collect(),
             }
         }
@@ -162,6 +185,7 @@ mod tests {
             HubView::Peer {
                 fingerprint: "1".repeat(32),
                 spki_sha256: "ab".repeat(32),
+                generation: Some("3".to_string()),
                 candidates: vec![Candidate {
                     host: "192.168.1.46".to_string(),
                     port: 7422
@@ -171,9 +195,19 @@ mod tests {
         assert_eq!(
             parse_hub_body(VECTOR_SELF.as_bytes()),
             HubView::SelfHub {
-                fingerprint: "1".repeat(32)
+                fingerprint: "1".repeat(32),
+                generation: Some("3".to_string()),
             }
         );
+    }
+
+    #[test]
+    fn older_rows_without_a_generation_still_select_the_hub() {
+        let mut row: Value = serde_json::from_str(VECTOR_PEER).unwrap();
+        row["hub"].as_object_mut().unwrap().remove("generation");
+        let view = parse_hub_body(row.to_string().as_bytes());
+        assert_eq!(view.kind(), "peer");
+        assert_eq!(view.generation(), None);
     }
 
     #[test]

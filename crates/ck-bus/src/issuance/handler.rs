@@ -36,7 +36,8 @@ use subc_protocol::{
 use tokio::sync::{watch, OnceCell};
 
 use super::{
-    code, log_event, HubPlane, HubSource, Issuance, LiveGenerations, Plane, PlaneSource, Refusal,
+    code, hub_unavailable_reason, log_event, HubPlane, HubReference, HubSource, HubStatus,
+    Issuance, LiveGenerations, Plane, PlaneSource, Refusal,
 };
 use crate::{
     bootstrap::{config::BrokerConfig, Ready},
@@ -421,8 +422,27 @@ pub struct ReadyHub {
     pub server_url: String,
     pub credentials: Arc<Credentials>,
     pub store: crate::bootstrap::store::Store,
-    pub linked: Arc<dyn Fn() -> bool + Send + Sync>,
-    pub hub_not_set_up: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub status: Arc<dyn Fn() -> HubStatus + Send + Sync>,
+}
+
+impl ReadyHub {
+    fn require_link(&self) -> Result<Option<HubReference>, Refusal> {
+        let status = (self.status)();
+        if status.linked {
+            return Ok(status.hub);
+        }
+        Err(match status.state {
+            hub_unavailable_reason::MOVING => Refusal::hub_unavailable(
+                hub_unavailable_reason::MOVING,
+                "the leaf has not linked to the new hub yet",
+            ),
+            hub_unavailable_reason::NOT_SET_UP => Refusal::hub_unavailable(
+                hub_unavailable_reason::NOT_SET_UP,
+                "no hub has been set up on this computer",
+            ),
+            _ => Refusal::hub_unreachable("the hub link is not available"),
+        })
+    }
 }
 
 #[async_trait]
@@ -435,15 +455,7 @@ impl HubSource for ReadyHub {
     }
 
     async fn current(&self) -> Result<HubPlane, Refusal> {
-        if !(self.linked)() {
-            if (self.hub_not_set_up)() {
-                return Err(Refusal::hub_unavailable(
-                    super::hub_unavailable_reason::NOT_SET_UP,
-                    "no hub has been set up on this computer",
-                ));
-            }
-            return Err(Refusal::hub_unreachable("the hub link is not available"));
-        }
+        self.require_link()?;
         let ready = self
             .ready
             .borrow()
@@ -472,6 +484,8 @@ impl HubSource for ReadyHub {
             .map_err(Refusal::hub_unreachable)?
             .clone();
         Ok(HubPlane {
+            // Provisioning can take long enough for the leaf to change hubs.
+            reference: self.require_link()?,
             account_public,
             box_id,
             system: ready.system.clone(),

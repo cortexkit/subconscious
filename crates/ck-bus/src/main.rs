@@ -123,15 +123,13 @@ fn leaf_hub_source(
     credentials: Arc<credentials::Credentials>,
     store: bootstrap::store::Store,
 ) -> Arc<issuance::handler::ReadyHub> {
-    let linked = leaf.clone();
-    let hub_row = leaf.clone();
+    let leaf = leaf.clone();
     Arc::new(issuance::handler::ReadyHub {
         ready,
         server_url,
         credentials,
         store,
-        linked: Arc::new(move || linked.has_hub_link()),
-        hub_not_set_up: Arc::new(move || hub_row.hub_not_set_up()),
+        status: Arc::new(move || leaf.hub_status()),
     })
 }
 
@@ -236,7 +234,7 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
         credentials.clone(),
         store_root.clone(),
         bootstrap.ready(),
-        leaf.subscribe_inbox(),
+        leaf.clone(),
     );
     issuance.set_hub_source(leaf_hub_source(
         &leaf,
@@ -251,7 +249,7 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
     let manifest =
         federation::hub::handler::advertise(federation::leaf::handler::advertise(wired.manifest));
     let handler = federation::leaf::handler::LeafHandler::new(
-        federation::hub::handler::HubHandler::new(wired.handler, hub),
+        federation::hub::handler::HubHandler::new(wired.handler, hub, leaf.clone()),
         leaf,
         module_id.clone(),
     )

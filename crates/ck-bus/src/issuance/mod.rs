@@ -118,7 +118,6 @@ pub mod code {
 pub mod hub_unavailable_reason {
     pub const NOT_SET_UP: &str = "not_set_up";
     pub const UNREACHABLE: &str = "unreachable";
-    /// Reserved for a hub move; no operation emits it yet.
     #[allow(dead_code)]
     pub const MOVING: &str = "moving";
 }
@@ -183,7 +182,33 @@ pub trait PlaneSource: Send + Sync {
     fn current(&self) -> Option<Plane>;
 }
 
+/// The listener pin and this computer's Callosum hub-row generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubReference {
+    pub id: String,
+    pub generation: String,
+}
+
+impl HubReference {
+    pub fn to_json(&self) -> Value {
+        json!({ "id": self.id, "generation": self.generation })
+    }
+}
+
+pub struct HubStatus {
+    pub hub: Option<HubReference>,
+    pub linked: bool,
+    pub state: &'static str,
+}
+
+impl HubStatus {
+    pub fn to_json(&self) -> Value {
+        json!({ "hub": self.hub.as_ref().map(HubReference::to_json), "linked": self.linked, "state": self.state })
+    }
+}
+
 pub struct HubPlane {
+    pub reference: Option<HubReference>,
     pub account_public: String,
     pub box_id: BoxId,
     pub system: Arc<dyn SystemPlane>,
@@ -233,6 +258,7 @@ pub struct CredentialAnswer {
     pub server_url: String,
     pub issued: Issued,
     pub box_id: Option<BoxId>,
+    pub hub: Option<HubReference>,
 }
 
 impl CredentialAnswer {
@@ -253,6 +279,9 @@ impl CredentialAnswer {
             result["box_id"] = json!(box_id.as_str());
             result["domain"] = json!("hub");
         }
+        if let Some(hub) = &self.hub {
+            result["hub"] = hub.to_json();
+        }
         result
     }
 }
@@ -266,18 +295,23 @@ pub struct RenewAnswer {
     /// The renewed token's own `jti`. The census keeps the `user_jwt_id` of the issue.
     pub user_jwt_id: String,
     pub issued: Issued,
+    pub hub: Option<HubReference>,
 }
 
 impl RenewAnswer {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut result = json!({
             "jwt": self.jwt,
             "exp": self.exp,
             "user_jwt_id": self.user_jwt_id,
             "credential_public": self.issued.credential_public,
             "spawn_generation": self.issued.spawn_generation,
             "credential_epoch": self.issued.credential_epoch,
-        })
+        });
+        if let Some(hub) = &self.hub {
+            result["hub"] = hub.to_json();
+        }
+        result
     }
 }
 
@@ -595,17 +629,19 @@ impl Issuance {
         );
 
         // 6. The answer.
-        let (acct, account_public, inbox_prefix, box_id) = match hub {
+        let (acct, account_public, inbox_prefix, box_id, reference) = match hub {
             Some(hub) => (
                 federation_account::federation_account_name(hub.box_id.as_str()),
                 hub.account_public,
                 module_deliver_prefix(&hub.box_id, module_id).expect("validated module id"),
                 Some(hub.box_id),
+                hub.reference,
             ),
             None => (
                 plane.names.account().to_string(),
                 plane.account_public,
                 format!("_INBOX.{user_public}"),
+                None,
                 None,
             ),
         };
@@ -618,6 +654,7 @@ impl Issuance {
             server_url: plane.server_url.clone(),
             issued,
             box_id,
+            hub: reference,
         })
     }
 
@@ -815,6 +852,7 @@ impl Issuance {
             exp: signed.exp,
             user_jwt_id: signed.jti,
             issued: current,
+            hub: hub.and_then(|hub| hub.reference),
         })
     }
 

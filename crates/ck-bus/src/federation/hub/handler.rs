@@ -1,8 +1,8 @@
-//! The subc side of the hub area: the four hub ops on ck-bus's management surface, the
-//! `peer-sharing/v1` share, and the hub's `fed.` entries in health. The watch and the
-//! TLS signature answer only the hub instance's wrapper (`reserved:nats-hub`), the
-//! identity read only callosum, and the leaf issue only a paired computer's call that
-//! callosum forwarded.
+//! The hub operations exposed to the daemon, the `peer-sharing/v1` share declaration,
+//! and the hub's `fed.` entries in health. The watch and TLS signature answer only the
+//! hub instance's wrapper (`reserved:nats-hub`). The identity read answers Callosum;
+//! leaf issue answers paired computers through Callosum, and hub status also answers
+//! direct callers.
 
 use std::{
     collections::HashMap,
@@ -26,10 +26,13 @@ use subc_protocol::{
 use super::{
     area::{HubArea, Refusal},
     hub_share, issue_code, tls_code, CALLOSUM_MODULE, FED_COMPUTER_HARNESS_PREFIX,
-    HUB_IDENTITY_READ_OP, HUB_LEAF_ISSUE_OP, HUB_SERVER_MODULE, HUB_SERVER_WATCH_OP,
+    HUB_IDENTITY_READ_OP, HUB_LEAF_ISSUE_OP, HUB_SERVER_MODULE, HUB_SERVER_WATCH_OP, HUB_STATUS_OP,
     HUB_TLS_SIGN_OP, PEER_SHARING_ROLE,
 };
-use crate::federation::leaf::{area::log_event, hub::is_hex};
+use crate::federation::leaf::{
+    area::{log_event, LeafArea},
+    hub::is_hex,
+};
 
 /// Routes are identified by channel and epoch, as in the other areas.
 type RouteKey = (u16, u32);
@@ -45,8 +48,8 @@ pub struct Caller {
     pub harness: String,
 }
 
-/// Adds the four hub ops to ck-bus's management surface (`ckbus.hub_server_watch` as a
-/// watch) and declares the `peer-sharing/v1` share holding only `ckbus.hub_leaf_issue`.
+/// Adds the hub ops to ck-bus's management surface (`ckbus.hub_server_watch` as a
+/// watch) and declares the `peer-sharing/v1` share for paired computers.
 pub fn advertise(mut manifest: ModuleManifest) -> ModuleManifest {
     for role in &mut manifest.provides {
         if let ProviderRole::ManagementSurface { operations, .. } = role {
@@ -67,6 +70,7 @@ pub fn advertise(mut manifest: ModuleManifest) -> ModuleManifest {
                     HUB_LEAF_ISSUE_OP,
                     "a paired computer's hub leaf credential, through callosum's re-export",
                 ),
+                (HUB_STATUS_OP, "the selected hub and its leaf link state"),
             ] {
                 operations.push(ManagementOperation {
                     name: name.to_string(),
@@ -122,19 +126,22 @@ fn refused(refusal: Refusal) -> HandlerOutcome {
 /// Answers a hub op, or `None` for any other request.
 pub async fn answer(
     area: &HubArea,
+    leaf: &LeafArea,
     caller: Option<&Caller>,
     ctx: &RequestCtx,
     body: &[u8],
 ) -> Option<HandlerOutcome> {
     let request: Value = serde_json::from_slice(body).ok()?;
-    if request.get("method").and_then(Value::as_str) == Some(HUB_SERVER_WATCH_OP) {
-        let principal = caller.and_then(|caller| caller.principal.as_ref());
-        if !reserved(principal, HUB_SERVER_MODULE) {
-            return refuse(caller, HUB_SERVER_WATCH_OP, "reserved:nats-hub");
+    match request.get("method").and_then(Value::as_str)? {
+        HUB_SERVER_WATCH_OP => {
+            let principal = caller.and_then(|caller| caller.principal.as_ref());
+            if !reserved(principal, HUB_SERVER_MODULE) {
+                return refuse(caller, HUB_SERVER_WATCH_OP, "reserved:nats-hub");
+            }
+            Some(serve_watch(area, ctx).await)
         }
-        return Some(serve_watch(area, ctx).await);
+        _ => query(area, leaf, caller, &request).await,
     }
-    query(area, caller, &request).await
 }
 
 fn refuse(caller: Option<&Caller>, method: &str, who: &str) -> Option<HandlerOutcome> {
@@ -152,9 +159,26 @@ fn refuse(caller: Option<&Caller>, method: &str, who: &str) -> Option<HandlerOut
     ))
 }
 
-/// Answers the three hub ops that reply once, or `None` for any other request.
+fn status(leaf: &LeafArea, caller: Option<&Caller>) -> Option<HandlerOutcome> {
+    let admitted = caller.is_some_and(|caller| {
+        matches!(caller.principal, Some(Principal::Direct))
+            || (reserved(caller.principal.as_ref(), CALLOSUM_MODULE)
+                && caller.harness.starts_with(FED_COMPUTER_HARNESS_PREFIX))
+    });
+    if !admitted {
+        return refuse(
+            caller,
+            HUB_STATUS_OP,
+            "a direct caller or a paired computer through reserved:callosum",
+        );
+    }
+    Some(answer_json(leaf.hub_status().to_json()))
+}
+
+/// Answers the hub ops that reply once, or `None` for any other request.
 pub async fn query(
     area: &HubArea,
+    leaf: &LeafArea,
     caller: Option<&Caller>,
     request: &Value,
 ) -> Option<HandlerOutcome> {
@@ -163,6 +187,7 @@ pub async fn query(
     let not_admitted = |who: &str| refuse(caller, method, who);
     let params = &request["params"];
     match method {
+        HUB_STATUS_OP => status(leaf, caller),
         HUB_TLS_SIGN_OP => {
             if !reserved(principal, HUB_SERVER_MODULE) {
                 return not_admitted("reserved:nats-hub");
@@ -245,14 +270,16 @@ async fn serve_watch(area: &HubArea, ctx: &RequestCtx) -> HandlerOutcome {
 pub struct HubHandler<H> {
     inner: H,
     area: Arc<HubArea>,
+    leaf: Arc<LeafArea>,
     callers: Mutex<HashMap<RouteKey, Caller>>,
 }
 
 impl<H> HubHandler<H> {
-    pub fn new(inner: H, area: Arc<HubArea>) -> Self {
+    pub fn new(inner: H, area: Arc<HubArea>, leaf: Arc<LeafArea>) -> Self {
         Self {
             inner,
             area,
+            leaf,
             callers: Mutex::new(HashMap::new()),
         }
     }
@@ -268,7 +295,7 @@ impl<H> HubHandler<H> {
 impl<H: ModuleHandler> ModuleHandler for HubHandler<H> {
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
         let caller = self.callers().get(&route_key(&ctx.route_handle())).cloned();
-        match answer(&self.area, caller.as_ref(), &ctx, &body).await {
+        match answer(&self.area, &self.leaf, caller.as_ref(), &ctx, &body).await {
             Some(outcome) => outcome,
             None => self.inner.handle(ctx, body).await,
         }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.20
+
+- Hub credential issue and renew identify the pinned hub and the local hub-row
+  generation. `ckbus.hub_status` reports the selected hub's link state to local
+  direct and paired-computer callers.
+- On a hub move, report `moving` until the new leaf links. Drain the old inbox for
+  up to two minutes before re-pinning; the old hub serves for ten minutes after
+  losing its role.
+- Grant the hand-off mover exact Stream Info access to its own current-pin hub inbox
+  so it can confirm that the old inbox is empty before re-pinning.
+
 ## 0.13.19
 
 - Reach peer hubs only through Callosum's loopback bridge, without dialing advertised

@@ -34,10 +34,13 @@ final class RemotePairingSessionTests: XCTestCase {
 
     func testUnsolicitedPairingGrantAtIngressNeverReachesOrdinaryDial() async throws {
         let fixture = try await RemotePairingFixture(targetLower: true, advertiseDirect: false)
+        defer { Task { await fixture.rendezvous.disconnect() } }
         let peer = fixture.targetKey.publicKey.lowercaseHex
         let pipe = RemotePairingPipe()
         let ordinary = Task {
-            let grant = try await fixture.rendezvous.awaitRelayGrant(fromPeer: peer)
+            let grant = try await fedTestWithTimeout {
+                try await fixture.rendezvous.openRelayAndAwaitGrant(to: peer, nonce: String(repeating: "ab", count: 16))
+            }
             if grant.side == .b {
                 // A normal dial treats itself as Noise initiator. If the router
                 // misdelivers this ticket, it would write message 1 to T.
@@ -46,19 +49,20 @@ final class RemotePairingSessionTests: XCTestCase {
             }
             return grant
         }
+        let harness = RelayOpsHarness(client: fixture.rendezvous, server: fixture.rendezvousServer)
+        let open = try await harness.awaitRelayOpen()
         let refused = String(repeating: "1", count: 26)
         try await pushGrant(fixture, serverSeq: "2", ofSeq: nil, side: .b, pipeID: refused)
-        // Use a side-a sentinel to distinguish an ignored ticket from a waiter
-        // that happened not to run yet. Nothing in this test starts pairing.
+        // The ordinary dial must receive the reply to its open, not the
+        // unsolicited pairing ticket that arrived first.
         let sentinel = String(repeating: "2", count: 26)
-        try await pushGrant(fixture, serverSeq: "3", ofSeq: "2", side: .a, pipeID: sentinel)
-        let delivered = try await fedTestWithTimeout { try await ordinary.value }
+        try await pushGrant(fixture, serverSeq: "3", ofSeq: open.seq, side: .a, pipeID: sentinel)
+        let delivered = try await ordinary.value
         XCTAssertEqual(delivered.pipeID, sentinel)
         let writes = await pipe.writes
         XCTAssertEqual(writes[0], 0, "D must not send Noise bytes for a refused side-b grant")
         let redeemed = await fixture.rendezvous.isGrantRedeemed(pipeID: refused)
         XCTAssertFalse(redeemed)
-        await fixture.rendezvous.disconnect()
     }
 
     func testUnsolicitedGrantRoutesToThePendingCeremonyAndChecksItsNoisePurpose() async throws {

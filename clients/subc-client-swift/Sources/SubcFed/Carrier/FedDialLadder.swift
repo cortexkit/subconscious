@@ -142,8 +142,7 @@ public struct FedDialLadder: Sendable {
         guard Self.relayInitiatesOpen(localPublicKey: localPublicKey, responderPublicKey: responderPublicKey) else {
             throw FedFailure.notDialOwner
         }
-        try await client.relayOpen(to: peerPubkey, nonce: nonce)
-        let grant = try await client.awaitRelayGrant(fromPeer: peerPubkey)
+        let grant = try await client.openRelayAndAwaitGrant(to: peerPubkey, nonce: nonce)
         try await client.redeemRelayGrant(grant, nowMs: nowMs)
         return grant
     }

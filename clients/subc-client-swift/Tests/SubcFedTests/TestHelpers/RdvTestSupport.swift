@@ -111,6 +111,7 @@ actor RdvMessageQueue {
 actor LoopbackWebSocketStream: FedWebSocketStream {
     let inbox: RdvMessageQueue
     let outbox: RdvMessageQueue
+    private let afterSend: (@Sendable (FedWebSocketMessage) async -> Void)?
     private var closed = false
     /// Recorded keepalive invocations `(interval, pongDeadline)`. The client is
     /// REQUIRED to start liveness probing on its control stream -- the original
@@ -118,9 +119,11 @@ actor LoopbackWebSocketStream: FedWebSocketStream {
     /// itself is what this records for assertion.
     private(set) var keepaliveStarts: [(TimeInterval, TimeInterval)] = []
 
-    init(inbox: RdvMessageQueue, outbox: RdvMessageQueue) {
+    init(inbox: RdvMessageQueue, outbox: RdvMessageQueue,
+         afterSend: (@Sendable (FedWebSocketMessage) async -> Void)? = nil) {
         self.inbox = inbox
         self.outbox = outbox
+        self.afterSend = afterSend
     }
 
     func startKeepalive(interval: TimeInterval, pongDeadline: TimeInterval) {
@@ -130,6 +133,7 @@ actor LoopbackWebSocketStream: FedWebSocketStream {
     func send(_ message: FedWebSocketMessage) async throws {
         guard !closed else { throw FedCarrierError.carrierClosed }
         try await outbox.push(message)
+        await afterSend?(message)
     }
 
     func receive() async throws -> FedWebSocketMessage? {
@@ -156,10 +160,10 @@ struct LoopbackWebSocketPair {
     let client: LoopbackWebSocketStream
     let server: LoopbackWebSocketStream
 
-    init() {
+    init(afterClientSend: (@Sendable (FedWebSocketMessage) async -> Void)? = nil) {
         let clientToServer = RdvMessageQueue()
         let serverToClient = RdvMessageQueue()
-        client = LoopbackWebSocketStream(inbox: serverToClient, outbox: clientToServer)
+        client = LoopbackWebSocketStream(inbox: serverToClient, outbox: clientToServer, afterSend: afterClientSend)
         server = LoopbackWebSocketStream(inbox: clientToServer, outbox: serverToClient)
     }
 }
@@ -306,7 +310,10 @@ struct RelayOpsHarness {
     let client: FedRendezvousClient
     let server: LoopbackWebSocketStream
 
-    static func connect(localX25519Priv: Data, devices: [RdvJSONObject] = []) async throws -> RelayOpsHarness {
+    static func connect(
+        localX25519Priv: Data, devices: [RdvJSONObject] = [],
+        afterClientSend: (@Sendable (FedWebSocketMessage) async -> Void)? = nil
+    ) async throws -> RelayOpsHarness {
         let registry = RdvServerPeerRegistry()
         let x25519Key = try FedNoiseKeyPair(privateKey: localX25519Priv)
         let identity = try FedRendezvousIdentity(
@@ -325,7 +332,7 @@ struct RelayOpsHarness {
             signingKeyPin: pin
         )
         let client = FedRendezvousClient(configuration: configuration) { _ in
-            let pair = LoopbackWebSocketPair()
+            let pair = LoopbackWebSocketPair(afterClientSend: afterClientSend)
             await registry.add(pair.server)
             return pair.client
         }
@@ -363,12 +370,15 @@ struct RelayOpsHarness {
 
     /// Push a plain (unsigned) `relay_grant` to the client. `ofSeq` is set only
     /// for the opener's copy; the target's unsolicited copy passes nil.
-    func sendRelayGrant(serverSeq: String, ofSeq: String?, side: FedRelaySide, peer: String) async throws {
+    func sendRelayGrant(
+        serverSeq: String, ofSeq: String?, side: FedRelaySide, peer: String,
+        pipeID: String = "01HZPIPEPIPEPIPEPIPEPIPEPI"
+    ) async throws {
         var fields: [String: RdvJSONValue] = [
             "type": .string("relay_grant"),
             "server_seq": .string(serverSeq),
-            "pipe_id": .string("01HZPIPEPIPEPIPEPIPEPIPEPI"),
-            "relay_url": .string("wss://rdv.test.invalid/v1/pipe/01HZPIPEPIPEPIPEPIPEPIPEPI"),
+            "pipe_id": .string(pipeID),
+            "relay_url": .string("wss://rdv.test.invalid/v1/pipe/\(pipeID)"),
             "pipe_token": .string("relay-pipe-token"),
             "side": .string(side.rawValue),
             "peer": .string(peer),

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Match each ordinary relay grant to the open it answers. A dial deadline now
+  cancels the wait, so a late grant cannot interfere with the next dial.
+  **Breaking:** callers of `FedRendezvousClient.relayOpen(to:nonce:)` and
+  `awaitRelayGrant(fromPeer:)` should use `openRelayAndAwaitGrant(to:nonce:)`
+  instead. `FedDialLadder.establishRelayGrant` is unchanged.
+
 - Use current private subnets to filter direct share and upload addresses. The
   main session and shares stagger TCP connects by 250 ms, then run Noise and
   hello only on the winning socket. A failed Noise handshake or a connection

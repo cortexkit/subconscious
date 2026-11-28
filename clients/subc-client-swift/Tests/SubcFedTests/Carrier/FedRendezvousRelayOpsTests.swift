@@ -4,11 +4,8 @@ import XCTest
 @testable import SubcFed
 
 /// Control-WS relay-signaling tests for FedRendezvousClient (docs/rdv-wire.md
-/// §6.6): relay_open send with the per-session seq, relay_grant handling for
-/// BOTH sides (the opener's of_seq-bound side-a copy and the target's
-/// unsolicited side-b copy, which the target must act on), the relay_grant's
-/// participation in the per-recipient server_seq cursor, and grant single-use +
-/// redemption-TTL expiry. Driven by the scripted in-memory RelayOpsHarness peer.
+/// §6.6): opener sequence matching, exclusion of unsolicited side-b grants
+/// from ordinary dials, cursor progression, and single-use grant redemption.
 final class FedRendezvousRelayOpsTests: XCTestCase {
 
     private let peerPubkey = String(repeating: "2", count: 64)
@@ -21,20 +18,28 @@ final class FedRendezvousRelayOpsTests: XCTestCase {
         }
     }
 
+    private func startRelayOpen(_ harness: RelayOpsHarness, nonceByte: String = "ab") -> Task<RdvRelayGrant, Error> {
+        Task { [peerPubkey] in
+            try await fedTestWithTimeout {
+                try await harness.client.openRelayAndAwaitGrant(to: peerPubkey, nonce: String(repeating: nonceByte, count: 16))
+            }
+        }
+    }
+
     // MARK: - relay_open send
 
     func testRelayOpenConsumesTheNextSessionSeqAndCarriesToAndNonce() async throws {
         let harness = try await RelayOpsHarness.connect(localX25519Priv: Data(repeating: 0x11, count: 32))
         defer { Task { await harness.client.disconnect() } }
 
-        let nonce = String(repeating: "ab", count: 16)
-        try await harness.client.relayOpen(to: peerPubkey, nonce: nonce)
-
+        let pending = startRelayOpen(harness)
         let open = try await harness.awaitRelayOpen()
         // hello consumed seq "1"; relay_open is the next device→server message.
         XCTAssertEqual(open.seq, "2", "relay_open consumes the next per-session seq after hello")
         XCTAssertEqual(open.to, peerPubkey)
-        XCTAssertEqual(open.nonce, nonce)
+        XCTAssertEqual(open.nonce, String(repeating: "ab", count: 16))
+        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: open.seq, side: .a, peer: peerPubkey)
+        _ = try await pending.value
     }
 
     func testRelayOpenBeforeReadyIsRefused() async throws {
@@ -60,7 +65,7 @@ final class FedRendezvousRelayOpsTests: XCTestCase {
         }
         // Never connected → not ready.
         do {
-            try await client.relayOpen(to: peerPubkey, nonce: String(repeating: "00", count: 16))
+            _ = try await client.openRelayAndAwaitGrant(to: peerPubkey, nonce: String(repeating: "00", count: 16))
             XCTFail("relay_open before ready must be refused")
         } catch let error as FedRendezvousError {
             XCTAssertEqual(error, .relayOpenRequiresReady)
@@ -69,46 +74,167 @@ final class FedRendezvousRelayOpsTests: XCTestCase {
 
     // MARK: - relay_grant handling, both sides
 
-    func testOpenerSideAGrantIsDeliveredWithOfSeq() async throws {
+    func testDeadlineDropsLateGrantAndNextDialRedeemsItsOwnGrant() async throws {
         let harness = try await RelayOpsHarness.connect(localX25519Priv: Data(repeating: 0x11, count: 32))
         defer { Task { await harness.client.disconnect() } }
 
-        // The opener awaits its grant; deliver the of_seq-bound side-a copy.
-        let grantTask = Task { [peerPubkey] in try await harness.client.awaitRelayGrant(fromPeer: peerPubkey) }
-        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: "2", side: .a, peer: peerPubkey)
-        let grant = try await fedTestWithTimeout { try await grantTask.value }
+        let clock = FedFakeClock()
+        let deadline = FedStageDeadlineRunner(clock: clock)
+        let ladder = FedDialLadder(rungTimeout: .seconds(15), clock: clock)
+        let localKey = Data(repeating: 0x11, count: 32)
+        let peerKey = Data(repeating: 0x22, count: 32)
+        let completion = AsyncStream<Bool>.makeStream()
+        let first = Task {
+            try await deadline.run(stage: .relayAuthentication, duration: .seconds(15)) {
+                defer { completion.continuation.finish() }
+                do {
+                    return try await ladder.establishRelayGrant(
+                        client: harness.client, responderPublicKey: peerKey, localPublicKey: localKey,
+                        nonce: String(repeating: "aa", count: 16), nowMs: 1_700_000_000_000
+                    )
+                } catch is CancellationError {
+                    completion.continuation.yield(true)
+                    throw CancellationError()
+                }
+            }
+        }
+        let abandoned = try await harness.awaitRelayOpen()
+        clock.advance(byMilliseconds: 15_000)
+        do {
+            _ = try await first.value
+            XCTFail("the first dial must hit the relay authentication deadline")
+        } catch let error as FedDeadlineError {
+            XCTAssertEqual(error, .timedOut(.relayAuthentication))
+        }
+        // The deadline can return before its operation unwinds. Observe the
+        // cancellation before giving the server's late reply to the client.
+        do {
+            let cancelled = try await fedTestWithTimeout {
+                var completions = completion.stream.makeAsyncIterator()
+                return await completions.next()
+            }
+            XCTAssertEqual(cancelled, true)
+        } catch is FedTestTimeout {
+            XCTFail("the cancelled dial kept waiting for its relay grant")
+        }
 
-        XCTAssertEqual(grant.side, .a)
-        XCTAssertEqual(grant.ofSeq, "2", "the opener's grant echoes the relay_open seq")
-        XCTAssertTrue(grant.isOpenerGrant)
-        XCTAssertEqual(grant.peer, peerPubkey)
+        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: abandoned.seq, side: .a, peer: peerPubkey)
         try await waitFor { await harness.client.relayGrantCount == 1 }
+        let lateGrant = await harness.client.lastRelayGrant
+        XCTAssertNil(lateGrant, "a grant for the abandoned open must not be delivered or buffered")
+
+        let second = Task {
+            try await ladder.establishRelayGrant(
+                client: harness.client, responderPublicKey: peerKey, localPublicKey: localKey,
+                nonce: String(repeating: "bb", count: 16), nowMs: 1_700_000_000_000
+            )
+        }
+        let retry = try await harness.awaitRelayOpen()
+        let retryPipeID = "01HZRETRYRETRYRETRYRETRY00"
+        try await harness.sendRelayGrant(serverSeq: "3", ofSeq: retry.seq, side: .a, peer: peerPubkey, pipeID: retryPipeID)
+        let grant = try await fedTestWithTimeout { try await second.value }
+        XCTAssertEqual(grant.ofSeq, retry.seq)
+        XCTAssertEqual(grant.pipeID, retryPipeID)
+        let redeemed = await harness.client.isGrantRedeemed(pipeID: retryPipeID)
+        XCTAssertTrue(redeemed)
     }
 
-    func testTargetSideBUnsolicitedGrantIsNotBufferedForOrdinaryDial() async throws {
+    func testOutOfOrderOpenerGrantsAreDeliveredByOfSeq() async throws {
         let harness = try await RelayOpsHarness.connect(localX25519Priv: Data(repeating: 0x11, count: 32))
         defer { Task { await harness.client.disconnect() } }
 
+        let first = startRelayOpen(harness)
+        let firstOpen = try await harness.awaitRelayOpen()
+        let second = startRelayOpen(harness, nonceByte: "cd")
+        let secondOpen = try await harness.awaitRelayOpen()
+
+        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: secondOpen.seq, side: .a, peer: peerPubkey)
+        try await harness.sendRelayGrant(serverSeq: "3", ofSeq: firstOpen.seq, side: .a, peer: peerPubkey)
+        let grant = try await first.value
+        let secondGrant = try await second.value
+
+        XCTAssertEqual(grant.side, .a)
+        XCTAssertEqual(grant.ofSeq, firstOpen.seq)
+        XCTAssertEqual(secondGrant.ofSeq, secondOpen.seq)
+        XCTAssertTrue(grant.isOpenerGrant)
+        XCTAssertEqual(grant.peer, peerPubkey)
+    }
+
+    func testTargetSideBUnsolicitedGrantIsNotDeliveredToOrdinaryDial() async throws {
+        let harness = try await RelayOpsHarness.connect(localX25519Priv: Data(repeating: 0x11, count: 32))
+        defer { Task { await harness.client.disconnect() } }
+
+        let pending = startRelayOpen(harness)
+        let open = try await harness.awaitRelayOpen()
         try await harness.sendRelayGrant(serverSeq: "2", ofSeq: nil, side: .b, peer: peerPubkey)
         try await waitFor { await harness.client.relayGrantCount == 1 }
         let published = await harness.client.lastRelayGrant
         XCTAssertNil(published)
-        try await harness.sendRelayGrant(serverSeq: "3", ofSeq: "2", side: .a, peer: peerPubkey)
-        let grant = try await fedTestWithTimeout { [peerPubkey] in try await harness.client.awaitRelayGrant(fromPeer: peerPubkey) }
+        try await harness.sendRelayGrant(serverSeq: "3", ofSeq: open.seq, side: .a, peer: peerPubkey)
+        let grant = try await pending.value
         XCTAssertEqual(grant.side, .a)
         XCTAssertEqual(grant.serverSeq, "3")
     }
 
-    func testBufferedGrantIsReturnedToALateAwaiter() async throws {
+    func testGrantArrivingBeforeOpenSendReturnsIsDelivered() async throws {
+        let sendGate = AsyncStream<Void>.makeStream()
+        defer { sendGate.continuation.finish() }
+        let harness = try await RelayOpsHarness.connect(
+            localX25519Priv: Data(repeating: 0x11, count: 32)
+        ) { message in
+            guard case .text(let text) = message,
+                  (try? RdvRelayOpen.decode(RdvJSONValue.parseObject(Data(text.utf8)))) != nil else { return }
+            // The server has the open, but the send has not returned to the client.
+            var releases = sendGate.stream.makeAsyncIterator()
+            _ = await releases.next()
+        }
+        defer { Task { await harness.client.disconnect() } }
+
+        let pending = startRelayOpen(harness)
+        let open = try await harness.awaitRelayOpen()
+        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: open.seq, side: .a, peer: peerPubkey)
+        try await waitFor { await harness.client.relayGrantCount == 1 }
+        sendGate.continuation.finish()
+        let grant = try await pending.value
+        XCTAssertEqual(grant.ofSeq, open.seq)
+    }
+
+    func testGrantRacingCancellationSettlesOnlyItsOwnOpen() async throws {
         let harness = try await RelayOpsHarness.connect(localX25519Priv: Data(repeating: 0x11, count: 32))
         defer { Task { await harness.client.disconnect() } }
 
-        // The grant arrives BEFORE anyone awaits it; it is buffered per peer and
-        // handed to the next awaiter for that peer.
-        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: "2", side: .a, peer: peerPubkey)
-        try await waitFor { await harness.client.relayGrantCount == 1 }
-        let grant = try await fedTestWithTimeout { [peerPubkey] in try await harness.client.awaitRelayGrant(fromPeer: peerPubkey) }
-        XCTAssertEqual(grant.side, .a)
+        let pending = startRelayOpen(harness)
+        let open = try await harness.awaitRelayOpen()
+        async let reply: Void = harness.sendRelayGrant(serverSeq: "2", ofSeq: open.seq, side: .a, peer: peerPubkey)
+        pending.cancel()
+        try await reply
+        do {
+            let grant = try await pending.value
+            XCTAssertEqual(grant.ofSeq, open.seq)
+        } catch is CancellationError {
+            // Either completion can win the race.
+        }
+
+        let retry = startRelayOpen(harness, nonceByte: "cd")
+        let retryOpen = try await harness.awaitRelayOpen()
+        try await harness.sendRelayGrant(serverSeq: "3", ofSeq: retryOpen.seq, side: .a, peer: peerPubkey)
+        let grant = try await retry.value
+        XCTAssertEqual(grant.ofSeq, retryOpen.seq)
+    }
+
+    func testClosingControlSocketEndsPendingRelayOpen() async throws {
+        let harness = try await RelayOpsHarness.connect(localX25519Priv: Data(repeating: 0x11, count: 32))
+        defer { Task { await harness.client.disconnect() } }
+
+        let pending = startRelayOpen(harness)
+        _ = try await harness.awaitRelayOpen()
+        await harness.server.close()
+        do {
+            _ = try await pending.value
+            XCTFail("a relay open must end when its control socket closes")
+        } catch let error as FedRendezvousError {
+            XCTAssertEqual(error, .relayGrantSessionEnded)
+        }
     }
 
     // MARK: - relay_grant participates in the server_seq cursor
@@ -153,8 +279,10 @@ final class FedRendezvousRelayOpsTests: XCTestCase {
         let harness = try await RelayOpsHarness.connect(localX25519Priv: Data(repeating: 0x11, count: 32))
         defer { Task { await harness.client.disconnect() } }
 
-        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: "2", side: .a, peer: peerPubkey)
-        let grant = try await fedTestWithTimeout { [peerPubkey] in try await harness.client.awaitRelayGrant(fromPeer: peerPubkey) }
+        let pending = startRelayOpen(harness)
+        let open = try await harness.awaitRelayOpen()
+        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: open.seq, side: .a, peer: peerPubkey)
+        let grant = try await pending.value
 
         // The grant's redemption TTL ends at expires_at_ms (1700000060000 in the
         // harness); redeeming at/after it is expired (zero remaining ms).
@@ -172,8 +300,10 @@ final class FedRendezvousRelayOpsTests: XCTestCase {
         let harness = try await RelayOpsHarness.connect(localX25519Priv: Data(repeating: 0x11, count: 32))
         defer { Task { await harness.client.disconnect() } }
 
-        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: "2", side: .a, peer: peerPubkey)
-        let grant = try await fedTestWithTimeout { [peerPubkey] in try await harness.client.awaitRelayGrant(fromPeer: peerPubkey) }
+        let pending = startRelayOpen(harness)
+        let open = try await harness.awaitRelayOpen()
+        try await harness.sendRelayGrant(serverSeq: "2", ofSeq: open.seq, side: .a, peer: peerPubkey)
+        let grant = try await pending.value
 
         // First redemption inside the TTL succeeds…
         try await harness.client.redeemRelayGrant(grant, nowMs: 1_700_000_000_000)

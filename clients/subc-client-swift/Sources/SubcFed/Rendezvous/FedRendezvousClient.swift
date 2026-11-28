@@ -157,13 +157,15 @@ public actor FedRendezvousClient {
     private let epochPushLog = Logger(subsystem: "io.cortexkit.subcfed", category: "rendezvous")
     private let payloadLog = Logger(subsystem: "io.cortexkit.subcfed", category: "rendezvous")
 
-    // Relay signaling state (docs/rdv-wire.md §6.6). Grants are session-scoped:
-    // buffered per peer until the dial ladder claims them, with waiters parked
-    // for a peer whose grant has not arrived yet. The ledger enforces grant
-    // single-use + redemption-TTL expiry at redemption time.
+    // Relay grants belong to the control session that issued them. The ledger
+    // enforces single use and expiry at redemption time.
     private var grantLedger = FedRelayGrantLedger()
-    private var bufferedGrants: [String: [RdvRelayGrant]] = [:]
-    private var grantWaiters: [String: [CheckedContinuation<RdvRelayGrant, Error>]] = [:]
+    private struct RelayWaiter {
+        let id: UUID
+        let peer: String
+        let continuation: CheckedContinuation<RdvRelayGrant, Error>
+    }
+    private var grantWaiters: [String: RelayWaiter] = [:]
     private struct PairRelayWaiter {
         let id: UUID
         let peer: String
@@ -172,14 +174,13 @@ public actor FedRendezvousClient {
     }
     private var pairRelayWaiters: [UUID: PairRelayWaiter] = [:]
     var pendingPairRelayWaiterCount: Int { pairRelayWaiters.count }
-    private var pairRelayOpenSequences: Set<String> = []
     private struct PairHandshakeBudget {
         let lastUpdate: UInt64
         let credit: UInt64
     }
     private var pairHandshakeBudgets: [Data: PairHandshakeBudget] = [:]
     private var pairHandshakesInProgress = 0
-    /// The most recent grant delivered to or buffered for an ordinary dial.
+    /// The most recent grant delivered to a matching ordinary dial waiter.
     private(set) public var lastRelayGrant: RdvRelayGrant?
     /// Count of relay_grant frames accepted off the control WS (both sides).
     private(set) public var relayGrantCount = 0
@@ -271,6 +272,7 @@ public actor FedRendezvousClient {
         task?.cancel()
         let currentStream = stream
         stream = nil
+        endRelayGrantWaits()
         if let currentStream {
             await currentStream.close()
         }
@@ -282,24 +284,19 @@ public actor FedRendezvousClient {
         expectedNextSeq = nil
         quarantined = false
         sessionSeq = 0
-        // Grants are session-scoped signaling (§4 rollover disposition: both the
-        // opener's of_seq-bound grant and the target's unsolicited grant are
-        // dropped with the session and re-driven by a fresh relay_open after
-        // reconnect). Release any parked waiters and drop buffered grants so a
-        // stale grant can never be acted on across a reconnect.
+    }
+
+    private func endRelayGrantWaits() {
+        // A replacement session reuses sequence numbers, not pending opens.
         let waiters = grantWaiters
         grantWaiters = [:]
-        bufferedGrants = [:]
         let pairingWaiters = pairRelayWaiters
         pairRelayWaiters = [:]
-        pairRelayOpenSequences = []
-        for waiter in pairingWaiters.values {
+        for waiter in waiters.values {
             waiter.continuation.resume(throwing: FedRendezvousError.relayGrantSessionEnded)
         }
-        for peerWaiters in waiters.values {
-            for waiter in peerWaiters {
-                waiter.resume(throwing: FedRendezvousError.relayGrantSessionEnded)
-            }
+        for waiter in pairingWaiters.values {
+            waiter.continuation.resume(throwing: FedRendezvousError.relayGrantSessionEnded)
         }
     }
 
@@ -395,11 +392,13 @@ public actor FedRendezvousClient {
     private func readLoopSupervisor() async {
         while !Task.isCancelled {
             let outcome = await runReadLoop()
+            let currentStream = stream
+            stream = nil
+            endRelayGrantWaits()
+            if let currentStream { await currentStream.close() }
             switch outcome {
             case .needsResync:
                 resyncCount += 1
-                if let stream { await stream.close() }
-                stream = nil
                 state = .resyncing
                 do {
                     try await establishSession()
@@ -408,8 +407,6 @@ public actor FedRendezvousClient {
                     return
                 }
             case .lockout:
-                if let stream { await stream.close() }
-                stream = nil
                 if let lockoutError {
                     state = .lockout(lockoutError)
                 } else {
@@ -417,8 +414,6 @@ public actor FedRendezvousClient {
                 }
                 return
             case .closed:
-                if let stream { await stream.close() }
-                stream = nil
                 state = .disconnected
                 return
             }
@@ -540,7 +535,7 @@ public actor FedRendezvousClient {
     /// Route an in-sequence grant to a matching pairing waiter first: opener
     /// replies must match its `of_seq`, and unsolicited side-b grants must name
     /// its selected peer. No other side-b grant is redeemable by this dial-only
-    /// SDK. An ordinary side-a grant resumes a waiter or is buffered by peer.
+    /// SDK. An ordinary side-a grant can only answer a pending open.
     private func deliverRelayGrant(_ grant: RdvRelayGrant) {
         relayGrantCount += 1
         if let waiter = pairRelayWaiters.values.first(where: {
@@ -549,18 +544,10 @@ public actor FedRendezvousClient {
             endPairRelayWait(waiter.id, .success(grant))
             return
         }
-        // The SDK is dial-only. A target-opened grant has no ordinary consumer.
-        guard grant.side == .a else { return }
-        // Drop late opener replies within the retained pairing sequence window.
-        if let sequence = grant.ofSeq, pairRelayOpenSequences.contains(sequence) { return }
+        guard grant.side == .a, let sequence = grant.ofSeq,
+              let waiter = grantWaiters[sequence], waiter.peer == grant.peer else { return }
         lastRelayGrant = grant
-        if var waiters = grantWaiters[grant.peer], !waiters.isEmpty {
-            let waiter = waiters.removeFirst()
-            grantWaiters[grant.peer] = waiters
-            waiter.resume(returning: grant)
-        } else {
-            bufferedGrants[grant.peer, default: []].append(grant)
-        }
+        endRelayGrantWait(sequence: sequence, id: waiter.id, result: .success(grant))
     }
 
     private func processSigned(_ object: RdvJSONObject) async -> ReadLoopOutcome? {
@@ -816,17 +803,45 @@ public actor FedRendezvousClient {
 
     // MARK: - Relay signaling (relay_open / relay_grant)
 
-    /// Send `relay_open` toward `peerPubkey` (docs/rdv-wire.md §6.6). ONLY the
-    /// lower-key initiator of the pair calls this — the dial ladder makes that
-    /// ownership decision. The higher-key peer never opens. An unsolicited
-    /// side-b grant is usable only by a matching remote pairing start. Consumes the next
-    /// per-session `seq`. `nonce` is 16 bytes of hex minted by the caller; a
-    /// replayed open (same nonce) is refused `duplicate_rejected` server-side.
-    public func relayOpen(to peerPubkey: String, nonce: String) async throws {
+    /// Send `relay_open` and await its matching side-a grant. The dial ladder
+    /// only calls this for the peer with the lexicographically lower X25519
+    /// public key. The caller supplies a new 16-byte hex nonce for each open.
+    /// Cancellation abandons the open; `relayGrantSessionEnded` means the
+    /// control session ended before the grant.
+    public func openRelayAndAwaitGrant(to peerPubkey: String, nonce: String) async throws -> RdvRelayGrant {
+        try Task.checkCancellation()
         guard state == .ready, let stream else { throw FedRendezvousError.relayOpenRequiresReady }
         sessionSeq += 1
         let open = RdvRelayOpen(seq: String(sessionSeq), to: peerPubkey, nonce: nonce)
-        try await stream.send(.text(try open.encode()))
+        let message = FedWebSocketMessage.text(try open.encode())
+        let id = UUID()
+        let grant: RdvRelayGrant = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                // The server can reply before send finishes, so install the
+                // waiter before handing the open to the WebSocket.
+                grantWaiters[open.seq] = RelayWaiter(id: id, peer: peerPubkey, continuation: continuation)
+                Task {
+                    guard grantWaiters[open.seq]?.id == id else { return }
+                    do { try await stream.send(message) }
+                    catch { endRelayGrantWait(sequence: open.seq, id: id, result: .failure(error)) }
+                }
+            }
+        } onCancel: {
+            Task { await self.endRelayGrantWait(sequence: open.seq, id: id, result: .failure(CancellationError())) }
+        }
+        try Task.checkCancellation()
+        return grant
+    }
+
+    private func endRelayGrantWait(sequence: String, id: UUID, result: Result<RdvRelayGrant, Error>) {
+        // Cancellation or send failure can arrive after a reconnect has reused
+        // the same sequence. Only the original open's waiter may be resumed.
+        guard grantWaiters[sequence]?.id == id else { return }
+        grantWaiters.removeValue(forKey: sequence)?.continuation.resume(with: result)
     }
 
     func remotePairIdentity() -> FedRendezvousIdentity { configuration.identity }
@@ -872,10 +887,6 @@ public actor FedRendezvousClient {
         if let openNonce {
             sessionSeq += 1
             open = RdvRelayOpen(seq: String(sessionSeq), to: peer, nonce: openNonce)
-            // On each new pairing open, forget recorded sequences more than
-            // 128 client sequence numbers behind it. Reconnect clears the set.
-            pairRelayOpenSequences = pairRelayOpenSequences.filter { (UInt64($0) ?? 0) + 128 >= sessionSeq }
-            pairRelayOpenSequences.insert(String(sessionSeq))
         } else {
             open = nil
         }
@@ -917,20 +928,6 @@ public actor FedRendezvousClient {
 
     private func endPairRelayWait(_ id: UUID, _ result: Result<RdvRelayGrant, Error>) {
         pairRelayWaiters.removeValue(forKey: id)?.continuation.resume(with: result)
-    }
-
-    /// Await an ordinary side-a grant for `peerPubkey`. An already buffered
-    /// grant returns immediately. Throws `relayGrantSessionEnded` if the
-    /// control session tears down before a grant arrives.
-    public func awaitRelayGrant(fromPeer peerPubkey: String) async throws -> RdvRelayGrant {
-        if var buffered = bufferedGrants[peerPubkey], !buffered.isEmpty {
-            let grant = buffered.removeFirst()
-            bufferedGrants[peerPubkey] = buffered
-            return grant
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            grantWaiters[peerPubkey, default: []].append(continuation)
-        }
     }
 
     /// Validate and record redemption of `grant` at wall-clock `nowMs`

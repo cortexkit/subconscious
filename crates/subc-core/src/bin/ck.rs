@@ -7,7 +7,6 @@
 
 use subc_core::cli_output::stdout_result;
 use subc_core::setup;
-use subc_core::setup::text::human_blocking_outcome;
 
 // A reader may stop after the first line (for example, `ck health | head -1`).
 // Treat that as successful consumption, not a panic from std's print macros.
@@ -25,6 +24,7 @@ macro_rules! println {
 #[path = "activity/mod.rs"]
 mod activity;
 mod ck_help;
+mod ck_hub_setup;
 mod ck_setup_cli;
 mod ck_upgrade_cli;
 use ck_upgrade_cli::upgrade_command;
@@ -427,7 +427,7 @@ const HEALTH_HELP: &str = "ck health — module health\n\nusage: ck [--json] [--
 
 const MACHINE_HELP: &str = "ck machine — this machine's id, the name the daemon gives every module\n\nusage:\n  ck [--json] machine show\n  ck [--json] machine adopt <id> [--force]\n\n  show prints the id stored in <data home>/cortexkit/machine-id and the id the\n  running daemon serves, and says when they differ.\n  adopt replaces the stored id with <id> (32 lowercase hex characters), for\n  restoring a machine's identity. It takes effect at the next daemon start, and\n  every module on this machine then reports the new id. It refuses while the\n  daemon is running unless --force is given; even then the running daemon keeps\n  serving its current id until it restarts.";
 
-const UPGRADE_HELP: &str = "ck upgrade — plan managed component upgrades\n\nusage:\n  ck upgrade [--dry-run] [--verbose]\n  ck upgrade --check [--verbose]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --check exits 0 for current binaries or available\n  updates, and 1 when ownership is missing or an unowned destination is found.";
+const UPGRADE_HELP: &str = "ck upgrade — plan managed component upgrades\n\nusage:\n  ck upgrade [--dry-run] [--verbose]\n  ck upgrade --check [--verbose]\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --check exits 0 for current binaries or available\n  updates, and 1 when ownership is missing or an unowned destination is found.";
 
 /// Test builds append one line to the file named by `CK_TEST_INVOCATION_LOG`
 /// for every domain probe this process launches, written by the parent at
@@ -537,7 +537,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         return module_check_script(&running_executable()?, file, *runtime).await;
     }
     if let Command::Setup(request) = &args.command {
-        return setup_command(&running_executable()?, request, ckni);
+        return ck_setup_cli::setup_command(&running_executable()?, request, ckni).await;
     }
     if let Command::SetupExtra(action) = args.command {
         return ck_setup_cli::run(action, args.subc, ckni).await;
@@ -1814,9 +1814,20 @@ impl CkClient {
         body: Value,
         timeout: Duration,
     ) -> Result<Value, CkError> {
+        self.route_request_value_with_error(route, body, timeout, CkError::rejected_frame)
+            .await
+    }
+
+    async fn route_request_value_with_error<E: From<CkError>>(
+        &mut self,
+        route: RouteHandle,
+        body: Value,
+        timeout: Duration,
+        decode_error: impl FnOnce(&[u8]) -> E,
+    ) -> Result<Value, E> {
         let corr = self.next_corr;
         self.next_corr = self.next_corr.saturating_add(1);
-        let body = serde_json::to_vec(&body)?;
+        let body = serde_json::to_vec(&body).map_err(CkError::from)?;
         let frame = Frame::build(
             FrameType::Request,
             Flags::new(false, Priority::Interactive, false),
@@ -1843,11 +1854,13 @@ impl CkClient {
                     continue;
                 }
                 return match reply.header.ty {
-                    FrameType::Response => Ok(serde_json::from_slice(&reply.body)?),
-                    FrameType::Error => Err(CkError::rejected_frame(&reply.body)),
-                    ty => Err(CkError::Message(format!(
-                        "unexpected route response frame {ty:?}"
-                    ))),
+                    FrameType::Response => {
+                        Ok(serde_json::from_slice(&reply.body).map_err(CkError::from)?)
+                    }
+                    FrameType::Error => Err(decode_error(&reply.body)),
+                    ty => Err(
+                        CkError::Message(format!("unexpected route response frame {ty:?}")).into(),
+                    ),
                 };
             }
         })
@@ -6697,84 +6710,6 @@ async fn preview_rescan_restart_required_async() -> Result<Vec<String>, String> 
                 .collect()
         })
         .unwrap_or_default())
-}
-
-fn setup_command(program: &Path, request: &setup::SetupRequest, ckni: bool) -> Result<(), CkError> {
-    let mut backend =
-        setup::SetupBackend::current_with_preview(program.to_path_buf(), request.dry_run)
-            .map_err(CkError::Message)?;
-    backend.set_rescan_preview(preview_rescan_restart_required);
-    let observed = backend.observe(request).map_err(CkError::Message)?;
-    let plan = setup::plan_setup(&observed, request);
-
-    if let Some(message) = setup_unavailable_message(&plan, &observed) {
-        println!("{message}");
-        print_verbose_setup_outcomes(&plan, request.verbose);
-        return if plan.is_authorized() {
-            Ok(())
-        } else {
-            Err(CkError::RenderedExit { exit_code: 1 })
-        };
-    }
-    if !plan.is_authorized() {
-        let message = plan
-            .blocking_outcome()
-            .map(human_blocking_outcome)
-            .unwrap_or_else(|| "setup could not continue; nothing was installed".to_string());
-        println!("{message}");
-        print_verbose_setup_outcomes(&plan, request.verbose);
-        return Err(CkError::RenderedExit { exit_code: 1 });
-    }
-    for outcome in plan
-        .outcomes
-        .iter()
-        .filter(|outcome| outcome.is_default_setup_note())
-    {
-        println!("{outcome}");
-    }
-    if plan.mutation_count() == 0 {
-        for line in setup_no_change_summary(&observed, request) {
-            println!("{line}");
-        }
-        if request.uninstall {
-            for line in backend.unmanaged_uninstall_notes() {
-                println!("{line}");
-            }
-        }
-        print_verbose_setup_outcomes(&plan, request.verbose);
-        return Ok(());
-    }
-    if request.dry_run {
-        backend.print_dry_run(&plan).map_err(CkError::Message)?;
-        backend
-            .print_proposed_diffs(&plan, request)
-            .map_err(CkError::Message)?;
-        print_verbose_setup_outcomes(&plan, request.verbose);
-        return Ok(());
-    }
-    let (stdin_terminal, stdout_terminal) = (io::stdin().is_terminal(), io::stdout().is_terminal());
-    ckni_refuses_to_ask(ckni, request, stdin_terminal, stdout_terminal)?;
-    let paused = setup_would_ask(request, stdin_terminal, stdout_terminal)
-        .then(|| backend.pause_confirmation(&plan, request))
-        .transpose()
-        .map_err(CkError::Message)?;
-    if !confirm_setup_if_interactive(request, stdin_terminal, stdout_terminal, || {
-        confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
-            .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")))
-    })? {
-        println!("Nothing was changed.");
-        return Ok(());
-    }
-    if let Some(paused) = paused {
-        backend
-            .resume_confirmation(paused, request, &observed, &plan)
-            .map_err(CkError::Message)?;
-    }
-    backend
-        .apply_plan(&plan, request)
-        .map_err(CkError::Message)?;
-    print_verbose_setup_outcomes(&plan, request.verbose);
-    Ok(())
 }
 
 fn confirm_setup_if_interactive(

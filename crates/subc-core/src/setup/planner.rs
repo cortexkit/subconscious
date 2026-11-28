@@ -45,6 +45,11 @@ impl SetupPlan {
             + usize::from(self.permission_repair)
     }
 
+    pub fn configures_message_bus(&self) -> bool {
+        self.operations
+            .contains(&SetupOperation::ConfigureMessageBus)
+    }
+
     /// The dry-run text an operator reads before consenting. `ck setup`
     /// prints this verbatim.
     pub fn render(&self) -> String {

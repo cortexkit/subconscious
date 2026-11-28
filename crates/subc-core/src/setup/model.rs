@@ -480,10 +480,17 @@ pub struct SetupRequest {
     pub dry_run: bool,
     pub verbose: bool,
     pub yes: bool,
+    pub computer: Option<SetupComputer>,
     pub convert: Option<Component>,
     pub conversion_confirmed: bool,
     /// The one key-file answer used for both claustrum bootstrap and daemon env.
     pub claustrum_key_path: Option<std::path::PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupComputer {
+    First,
+    Additional,
 }
 
 impl SetupRequest {
@@ -494,6 +501,7 @@ impl SetupRequest {
             dry_run: false,
             verbose: false,
             yes: false,
+            computer: None,
             convert: None,
             conversion_confirmed: false,
             claustrum_key_path: None,

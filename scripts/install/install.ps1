@@ -18,6 +18,22 @@ function Refuse {
     exit 1
 }
 
+function Read-SetupComputerChoice {
+    $console = Get-Host
+    if ($console.Name -ne 'ConsoleHost') { return }
+    try {
+        # KeyAvailable throws if the console input is redirected. False just means no key is queued.
+        $null = $console.UI.RawUI.KeyAvailable
+        $answer = Read-Host -Prompt 'Is this your first CortexKit computer, or are you adding one to computers you already have? [first/add]'
+    }
+    catch { return }
+    switch (([string]$answer).Trim()) {
+        'first' { return '--first-computer' }
+        'add' { return '--add-computer' }
+        'adding' { return '--add-computer' }
+    }
+}
+
 function Get-Sha256 {
     param([Parameter(Mandatory = $true)][string]$Path)
 
@@ -244,10 +260,13 @@ try {
     Check-UserPath
     $placement = Start-Process -FilePath $candidate -ArgumentList @('__install-bootstrap', $expectedDigest, $releaseVersion) -NoNewWindow -Wait -PassThru
     if ($placement.ExitCode -ne 0) { Refuse 'placement-failed' 'verified ck could not complete journaled placement' }
+    $setupArguments = @('setup')
+    $computerChoice = Read-SetupComputerChoice
+    if ($computerChoice) { $setupArguments += $computerChoice }
     $previousFlag = $env:CK_BOOTSTRAP_WINDOWS_PATH
     try {
         $env:CK_BOOTSTRAP_WINDOWS_PATH = '1'
-        $setup = Start-Process -FilePath $destination -ArgumentList 'setup' -NoNewWindow -Wait -PassThru
+        $setup = Start-Process -FilePath $destination -ArgumentList $setupArguments -NoNewWindow -Wait -PassThru
         if ($setup.ExitCode -ne 0) { Refuse 'setup-failed' "ck setup did not complete; run $destination setup to retry" }
     }
     finally {

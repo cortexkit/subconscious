@@ -2059,6 +2059,21 @@ impl SetupFixture {
             .env("CK_TEST_RELEASE_INDEX_PUBKEY", &index.public_key)
             .env("CK_TEST_SETUP_CONTROL_OK", "1")
             .env("CK_TEST_SETUP_MODULES", "aft,claustrum,insula");
+        if args.first() == Some(&"setup")
+            && !args.iter().any(|arg| {
+                matches!(
+                    *arg,
+                    "--first-computer"
+                        | "--add-computer"
+                        | "--dry-run"
+                        | "--uninstall"
+                        | "share-keys"
+                        | "operator-prompt"
+                )
+            })
+        {
+            command.arg("--first-computer");
+        }
         if !runtime_definition(&self.home).exists() {
             command.env("CK_TEST_SETUP_RUNTIME_MISSING", "1");
         }
@@ -2089,7 +2104,10 @@ fn fixture_hub_entry(bin: &Path, data: &Path) -> Value {
     })
 }
 
-const SETUP_MAINTENANCE_NO_CHANGE: &str = "Install an idle message hub entry\n  Message hub entry: nothing changed (existing entry kept)\nLet the message module use this computer's message-plane keys\n  Message-plane grants: nothing changed (all already granted)\nNothing changed.\n";
+#[cfg(not(windows))]
+const SETUP_HUB_UNAVAILABLE: &str =
+    "Message-bus hub: not done — Callosum did not answer. Run `ck callosum hub set self` later.\n";
+const SETUP_MAINTENANCE_NO_CHANGE: &str = "Install an idle message hub entry\n  Message hub entry: nothing changed (existing entry kept)\nLet the message module use this computer's message-plane keys\n  Message-plane grants: nothing changed (all already granted)\nNothing changed.\nMessage-bus hub: not done — Callosum did not answer. Run `ck callosum hub set self` later.\n";
 const UPGRADE_MAINTENANCE_PREFIX: &str = "Message hub entry: nothing changed (existing entry kept)\nLet the message module use this computer's message-plane keys\nMessage-plane grants: nothing changed (all already granted)\n";
 
 /// Default setup leaves key-store selection to the vault on every platform.
@@ -3266,6 +3284,101 @@ fn setup_nothing_to_do_never_renders_outcome_no_op() {
     assert_eq!(text(&output.stdout), SETUP_MAINTENANCE_NO_CHANGE);
 }
 
+#[test]
+fn setup_without_a_terminal_or_with_yes_skips_only_the_hub_without_a_choice() {
+    let fixture = SetupFixture::installed("ck-setup-hub-choice");
+    #[cfg(unix)]
+    set_setup_managed_modes(&fixture);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    for args in [
+        &["setup", "claustrum"][..],
+        &["setup", "claustrum", "--yes"],
+    ] {
+        let output = fixture.command(&index, &[]).args(args).output().unwrap();
+        assert_exit(&output, 0);
+        assert!(output.stderr.is_empty());
+        let stdout = text(&output.stdout);
+        assert!(stdout.contains("Let the message module use"));
+        assert!(!stdout.contains("Is this your first CortexKit computer"));
+        assert_eq!(stdout.lines().last(), Some("Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or pair this one with your hub computer (`ck callosum pair --computer <name>`)."));
+    }
+}
+
+#[test]
+fn setup_adding_a_computer_prints_enrollment_and_pairing() {
+    let fixture = SetupFixture::installed("ck-setup-add-computer");
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let output = fixture
+        .command(&index, &["setup", "claustrum", "--add-computer"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("Run `ck callosum enroll` and approve enrollment on an existing device.")
+    );
+    assert!(stdout.contains(
+        "Run `ck callosum pair --computer <name of your hub computer>` on both computers."
+    ));
+    assert!(!stdout.contains("hub set self"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
+    let fixture = SetupFixture::installed("ck-setup-hub-declined");
+    #[cfg(unix)]
+    set_setup_managed_modes(&fixture);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let call = |method, params, reply| ScriptedControlStep {
+        expected: ClientControlRequest::RouteOpen {
+            target: RouteTarget::ManagementSurface {
+                module_id: "callosum".into(),
+            },
+            identity: BindIdentity::new("ck", "setup-hub"),
+            busy_refusals: None,
+            consumer_identity: None,
+            consumer_capabilities: None,
+            role_versions: None,
+            admission_facts: None,
+            scope: None,
+        },
+        action: ScriptedControlAction::RouteUnary {
+            request: json!({"method": method, "params": params}),
+            reply,
+        },
+    };
+    let mut daemon = ScriptedDaemon::start(
+        "ck-setup-hub-declined",
+        vec![
+            call(
+                "callosum.devices_read",
+                json!({}),
+                Ok(json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]})),
+            ),
+            call(
+                "callosum.hub_set",
+                json!({"self":true,"only_if_lone":true}),
+                Err(subc_protocol::ErrorBody::new(
+                    "fed_operator_confirmation_refused",
+                    "fixture decline",
+                )),
+            ),
+        ],
+    )
+    .await;
+    let output = fixture
+        .command(&index, &["setup", "claustrum", "--first-computer"])
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .output()
+        .unwrap();
+    daemon.assert_complete().await;
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty());
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("Message-plane grants: nothing changed (all already granted)"));
+    assert!(stdout.contains("Nothing changed.\nMessage-bus hub: not done — hub approval was declined or unavailable. Run `ck callosum hub set self` later."));
+}
+
 /// Places the test CLI in the fixture's `cmd` folder, where the bootstrap
 /// installer puts `ck`, and records it in the manifest as setup's own. It
 /// keeps its `ckdev-` name, so no test process runs under a production name;
@@ -3556,7 +3669,7 @@ fn setup_mc_apply_reports_each_completed_change_without_a_plan() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "Install an idle message hub entry\n  Message hub entry: nothing changed (existing entry kept)\nInstalling magic-context (ck-mc-alpha.22464bf2, {})\n  downloaded and verified ck-mc (12.1 MiB)\n  placed ~/.local/share/cortexkit/bin/{}\n  configured magic-context in ~/.config/cortexkit/subc.jsonc\nLet the message module use this computer's message-plane keys\n  Message-plane grants: nothing changed (all already granted)\n  registered with the daemon; magic-context ok\nDone.\n",
+            "Install an idle message hub entry\n  Message hub entry: nothing changed (existing entry kept)\nInstalling magic-context (ck-mc-alpha.22464bf2, {})\n  downloaded and verified ck-mc (12.1 MiB)\n  placed ~/.local/share/cortexkit/bin/{}\n  configured magic-context in ~/.config/cortexkit/subc.jsonc\nLet the message module use this computer's message-plane keys\n  Message-plane grants: nothing changed (all already granted)\n  registered with the daemon; magic-context ok\nDone.\n{SETUP_HUB_UNAVAILABLE}",
             host_target(),
             platform_binary("ck-mc")
         )
@@ -4177,9 +4290,9 @@ fn fresh_setup_installs_runner_and_prints_the_pasteable_claude_code_command() {
     }
     let stdout = text(&output.stdout);
     assert!(
-        stdout.ends_with(
-            "next: connect your agent — Claude Code: claude mcp add ck -- ck subc-mcp shim --harness claude-code\n      other harnesses: https://github.com/cortexkit/subconscious#readme\n"
-        ),
+        stdout.ends_with(&format!(
+            "next: connect your agent — Claude Code: claude mcp add ck -- ck subc-mcp shim --harness claude-code\n      other harnesses: https://github.com/cortexkit/subconscious#readme\n{SETUP_HUB_UNAVAILABLE}"
+        )),
         "stdout:\n{stdout}"
     );
 }

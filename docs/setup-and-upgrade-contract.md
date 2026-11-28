@@ -332,9 +332,10 @@ The command surface is:
   end-of-input, exits successfully with `Nothing was changed.` No-op plans and
   refusals do not ask. `--yes` (`-y`) skips this question, not safety checks or
   the separate `--confirm` required for conversion. If either stream is not a
-  terminal, setup proceeds without a question for scripted callers. The shell
-  and PowerShell bootstrap installers print `Next: ck setup`; they do not
-  invoke it. The shell installer cannot change the PATH of the shell that ran
+  terminal, setup skips the plan confirmation. Setup can also finish without
+  setting up a hub (see [Message-bus hub](#message-bus-hub)). When launching
+  setup, the bootstrap installers ask about the hub if a terminal is available.
+  The shell installer cannot change the PATH of the shell that ran
   it, so when its inherited PATH lacks the command directory it first names the
   profile it changed and prints the `source` command that loads it in the
   current terminal. The PowerShell installer updates the current session's
@@ -426,6 +427,24 @@ to rescan. The daemon starts added or re-enabled entries during the rescan;
 setup never calls `ck module start` for them. A bus-step failure does not undo
 already-committed component installations or vault grants. Rerunning setup
 can complete the bus using the retained state.
+
+### Message-bus hub
+
+After the vault and local message bus are live, applying setup asks whether
+this is the first CortexKit computer or an additional computer. Without a
+terminal, with `--yes`, or when using the non-interactive `ckni` command, setup
+skips the hub step unless you pass `--first-computer` or `--add-computer`.
+Previews do not ask or make changes.
+
+For the first computer, setup makes it its own hub unless it is already the
+hub, then enables the shared registry. Setup waits briefly for the hub to
+become ready. If the hub or registry step cannot finish, setup continues and
+reports it as not done with `ck callosum hub set self` or
+`ck projects log enable` to retry. The registry also waits until Prefrontal
+has started once, because Prefrontal's first start records which agents
+already exist; if setup reports that, start Prefrontal and then run
+`ck projects log enable`. For an additional computer, setup does not
+create a hub; it prints the enrollment and pairing commands instead.
 
 ## AFT conversion
 
@@ -686,6 +705,12 @@ self-update. It neither aborts the upgrade transaction nor offers rollback
 for the bus failure. It exits non-zero, reports the bus error with
 `run ck setup to retry`, and also reports any later stage failure. Bus entries
 already committed are not rolled back when a later stage fails.
+
+Upgrade runs the same hub and registry step when no hub is configured and no
+other computer is in Callosum's roster, in any state. Phones and desktop apps do not count as paired
+computers. On a lone self hub, upgrade only confirms the shared registry is enabled;
+otherwise it leaves existing fleets alone. A hub step that cannot finish is
+reported separately from a failed local bus stage.
 
 Without an installed vault, upgrade does not install one or run the bus
 operation. It upgrades the installed targets and prints

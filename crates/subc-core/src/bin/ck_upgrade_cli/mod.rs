@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use subc_core::setup::{self, text::upgrade_current_summary};
 
-use super::{discover_connection_file, fetch_supervised_roster, CkError};
+use super::{ck_hub_setup, discover_connection_file, fetch_supervised_roster, CkError};
 
 pub(super) async fn upgrade_command(
     executable: &Path,
@@ -18,7 +18,7 @@ pub(super) async fn upgrade_command(
     let connection_path = subc
         .map(Path::to_path_buf)
         .or_else(|| connection.as_ref().map(|found| found.path.clone()));
-    let (_install_hold, discovered) =
+    let (install_hold, discovered) =
         setup::lock_and_discover_upgrade_targets(executable, subc, check || dry_run)
             .map_err(CkError::rejected)?;
     let ownership_outcomes =
@@ -32,10 +32,10 @@ pub(super) async fn upgrade_command(
         println!("{refusal}");
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
-    if !discovered
+    let has_vault = discovered
         .iter()
-        .any(|item| item.target.binary == "ck-auth")
-    {
+        .any(|item| item.target.binary == "ck-auth");
+    if !has_vault {
         println!("the vault and message bus are not installed yet; run ck setup");
     }
     let cache = setup::UpdateCache::from_environment();
@@ -146,6 +146,10 @@ pub(super) async fn upgrade_command(
             "{}",
             setup::text::print_verbose_outcomes(&plan.outcomes, verbose)
         );
+        drop(install_hold);
+        if has_vault {
+            ck_hub_setup::run_upgrade(subc).await;
+        }
         return Ok(());
     }
 
@@ -164,6 +168,10 @@ pub(super) async fn upgrade_command(
             "{}",
             setup::text::print_verbose_outcomes(&plan.outcomes, verbose)
         );
+        drop(install_hold);
+        if has_vault {
+            ck_hub_setup::run_upgrade(subc).await;
+        }
         return Ok(());
     }
 
@@ -200,6 +208,11 @@ pub(super) async fn upgrade_command(
             );
             if verbose {
                 setup::render_execution_report(&report);
+            }
+            drop(backend);
+            drop(install_hold);
+            if has_vault {
+                ck_hub_setup::run_upgrade(subc).await;
             }
             Ok(())
         }

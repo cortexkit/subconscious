@@ -1,6 +1,8 @@
 mod apply;
 pub mod bus;
 mod bus_monitoring;
+#[doc(hidden)]
+pub mod callosum;
 mod ckni;
 mod components;
 mod config;
@@ -50,7 +52,7 @@ pub use components::{component_binaries_for_target, module_program, supervised_m
 pub use install_journal::bootstrap_entry;
 pub use model::{
     version_transition, AlphaTarget, Component, ComponentState, PlanOutcome, PlatformObservation,
-    SetupObserved, SetupRequest, UpgradeOperation, UpgradeState, UpgradeTarget,
+    SetupComputer, SetupObserved, SetupRequest, UpgradeOperation, UpgradeState, UpgradeTarget,
 };
 pub use planner::{plan_setup, plan_upgrade, SetupPlan, UpgradePlan};
 #[doc(hidden)]

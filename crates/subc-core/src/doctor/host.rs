@@ -12,10 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use subc_client_rs::{ConnectionState, ConsumerOptions, SubcConsumer, SupervisorListResponse};
+use subc_client_rs::{
+    CallOptions, ConnectionState, ConsumerOptions, SubcConsumer, SupervisorListResponse,
+};
 use subc_control::{StderrTail, SupervisorHealthEntry, TerminalHistory};
 use subc_daemon::daemon_config;
 use subc_os::{host::DiskSpace, ResourceUsage};
+use subc_protocol::{BindIdentity, RouteTarget};
 use subc_transport::connection_file;
 use tokio::{
     runtime::Handle,
@@ -84,6 +87,7 @@ pub(crate) enum SetEnabledError {
 pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse>;
     fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthEntry>>;
+    fn callosum_devices(&self, deadline: Instant) -> RpcResult<serde_json::Value>;
     fn terminals(&self, module: &str, deadline: Instant) -> RpcResult<TerminalHistory>;
     fn stderr_tail(
         &self,
@@ -438,6 +442,29 @@ impl DoctorDaemon for SystemDaemon {
                 .supervisor_health()
                 .await
                 .map(|response| response.modules)
+        })
+    }
+
+    fn callosum_devices(&self, deadline: Instant) -> RpcResult<serde_json::Value> {
+        self.request(deadline, move |consumer| async move {
+            let reply = consumer
+                .call(
+                    RouteTarget::ManagementSurface {
+                        module_id: setup::callosum::MODULE.into(),
+                    },
+                    BindIdentity::new("ck", "doctor"),
+                    serde_json::to_vec(
+                        &serde_json::json!({"method": setup::callosum::DEVICES_READ, "params": {}}),
+                    )
+                    .expect("the Callosum request encodes"),
+                    CallOptions {
+                        timeout: deadline.saturating_duration_since(Instant::now()),
+                        ..CallOptions::default()
+                    },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            serde_json::from_slice(&reply).map_err(|error| error.to_string())
         })
     }
 

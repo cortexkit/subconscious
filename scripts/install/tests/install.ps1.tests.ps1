@@ -30,6 +30,8 @@ Describe 'native ck installer' {
             [System.Security.Cryptography.SHA256]::Create().ComputeHash($archiveBytes)
         ).Replace('-', '').ToLowerInvariant()
         $setupMarker = Join-Path $TestDrive 'setup-started'
+        Mock Get-Host { [pscustomobject]@{ Name = 'ServerRemoteHost' } }
+        Mock Read-Host { throw 'installer must not ask without a console' }
 
         Mock Invoke-WebRequest {
             param($Uri, $OutFile)
@@ -148,9 +150,34 @@ Describe 'native ck installer' {
         Should -Invoke Start-Process -Times 1 -ParameterFilter {
             $ArgumentList[0] -eq '__install-bootstrap' -and $ArgumentList[1] -eq $archiveDigest -and $ArgumentList[2] -eq '0.16.0'
         }
-        Should -Invoke Start-Process -Times 1 -ParameterFilter { $ArgumentList[0] -eq 'setup' }
+        Should -Invoke Start-Process -Times 1 -ParameterFilter { $ArgumentList[0] -eq 'setup' -and $ArgumentList.Count -eq 1 }
+        Should -Invoke Read-Host -Times 0 -Exactly
         Test-Path (Join-Path $env:LOCALAPPDATA 'cortexkit\installer-manifest.bootstrap.json') | Should -BeFalse
         Should -Invoke Set-ItemProperty -Times 0
+    }
+
+    It 'passes the computer flag for the console answer <Answer>' -TestCases @(
+        @{ Answer = 'first'; Flag = '--first-computer' }
+        @{ Answer = 'add'; Flag = '--add-computer' }
+    ) {
+        param($Answer, $Flag)
+        Mock Get-Host { [pscustomobject]@{ Name = 'ConsoleHost'; UI = @{ RawUI = @{ KeyAvailable = $false } } } }
+        Mock Read-Host { $Answer }
+        & $installerPath | Out-Null
+        Should -Invoke Read-Host -Times 1 -Exactly -ParameterFilter {
+            $Prompt -eq 'Is this your first CortexKit computer, or are you adding one to computers you already have? [first/add]'
+        }
+        Should -Invoke Start-Process -Times 1 -ParameterFilter {
+            $ArgumentList[0] -eq 'setup' -and $ArgumentList.Count -eq 2 -and $ArgumentList[1] -eq $Flag
+        }
+    }
+
+    It 'passes no computer flag for an unrecognised console answer' {
+        Mock Get-Host { [pscustomobject]@{ Name = 'ConsoleHost'; UI = @{ RawUI = @{ KeyAvailable = $false } } } }
+        Mock Read-Host { 'neither' }
+        & $installerPath | Out-Null
+        Should -Invoke Read-Host -Times 1 -Exactly
+        Should -Invoke Start-Process -Times 1 -ParameterFilter { $ArgumentList[0] -eq 'setup' -and $ArgumentList.Count -eq 1 }
     }
 
     It 'selects the native arm64 archive' {

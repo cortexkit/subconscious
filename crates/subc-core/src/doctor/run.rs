@@ -550,7 +550,26 @@ fn online(
             Vec::new()
         }
     };
+    let hub = modules
+        .iter()
+        .any(|module| module.enabled && module.module_id == crate::setup::callosum::MODULE)
+        .then(|| {
+            let daemon = daemon.clone();
+            launch_rpc(limits.rpc, move |deadline| {
+                module_checks::missing_hub(daemon.as_ref(), deadline)
+            })
+        });
     let reads = module_checks::collect_modules(daemon, &modules, cutoff, limits.rpc);
+    if let Some(hub) = hub {
+        match check_rpc(hub.receive()) {
+            Ok(Some(finding)) => module_findings.push(finding),
+            Err(RpcError::ConnectionLost) => {
+                first_loss.get_or_insert(crate::setup::callosum::DEVICES_READ);
+            }
+            // A failed device read does not tell us whether a hub is set.
+            _ => (),
+        }
+    }
     let health = match check_rpc(health.receive()) {
         Ok(health) => health,
         Err(error) => {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.24.17
+
+- Set up a message-bus hub and shared registry on the first computer. Guide
+  additional computers through pairing, and call out missing hubs in `ck doctor`.
+  Unattended setup without a computer choice skips the hub step, not the install.
+- Let `ck upgrade` set up the hub on an existing lone computer or finish
+  bootstrapping its existing self hub.
+
 ## 0.24.16
 
 - On Windows, briefly retry install-journal file operations blocked by sharing

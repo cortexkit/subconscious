@@ -13,6 +13,8 @@ use subc_control::{
     SupervisorHealthStatus, TerminalDisposition, TerminalEntry, TerminalExitKind, TerminalHistory,
 };
 
+use crate::setup::callosum::{self, Hub};
+
 use super::{
     host::{DoctorDaemon, RpcError, RpcResult},
     report::{
@@ -26,6 +28,31 @@ pub(super) const HEALTH: &str = "supervisor.health";
 const TERMINALS: &str = "supervisor.terminals";
 const TAIL: &str = "supervisor.stderr_tail";
 const LOG_FALLBACK: &str = "log fallback";
+
+pub(super) fn missing_hub(
+    daemon: &dyn DoctorDaemon,
+    deadline: Instant,
+) -> RpcResult<Option<Finding>> {
+    let body = daemon.callosum_devices(deadline)?;
+    if callosum::hub(&body) != Ok(Hub::Missing) {
+        return Ok(None);
+    }
+    let paired = callosum::has_other_computer(&body).ok();
+    let remedy = match paired {
+        Some(false) => "ck upgrade",
+        Some(true) => "ck callosum hub set <computer>",
+        None => {
+            "ck upgrade if no other computer is paired, or ck callosum hub set <computer> otherwise"
+        }
+    };
+    Ok(Some(Finding::new(
+        "module.hub_not_set_up",
+        Layer::Module,
+        Severity::Info,
+        format!("No hub on this computer yet. Shared rooms, agent locations, and memory sharing are waiting for a hub. Run {remedy}."),
+        json!({"other_computer_paired": paired, "remedy": remedy}),
+    ).for_module(callosum::MODULE)))
+}
 
 pub(super) fn collect_modules(
     daemon: Arc<dyn DoctorDaemon>,

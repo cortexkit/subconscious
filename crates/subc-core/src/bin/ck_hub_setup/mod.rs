@@ -1,0 +1,526 @@
+use std::{
+    io::{self, BufRead, Write},
+    path::Path,
+    time::Duration,
+};
+
+use serde_json::{json, Value};
+use subc_core::setup::{
+    callosum::{self, Hub},
+    SetupComputer,
+};
+use subc_protocol::ErrorBody;
+use tokio::time::{self, Instant};
+
+use super::{
+    discover_connection_file, policy_root_cli, response_budget, CkClient, CkError,
+    CONTROL_RESPONSE_TIMEOUT,
+};
+
+const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or pair this one with your hub computer (`ck callosum pair --computer <name>`).";
+
+const HUB_SET: &str = "callosum.hub_set";
+const REGISTRY_ENABLE: &str = "identity_log.enable";
+const REGISTRY_MODULE: &str = "entorhinal";
+const HUB_REMEDY: &str = "Run `ck callosum hub set self` later.";
+const REGISTRY_REMEDY: &str = "Run `ck projects log enable` later.";
+
+// The hub area must start its server and create the streams after Callosum
+// records this computer as the hub. Give startup retries 45 seconds per phase;
+// a request that prompts has the CLI's usual separate operator response budget.
+const RETRY_WINDOW: Duration = Duration::from_secs(45);
+const RETRY_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Debug)]
+enum CallFailure {
+    Unavailable,
+    Refused(ErrorBody),
+}
+
+impl From<CkError> for CallFailure {
+    fn from(_: CkError) -> Self {
+        Self::Unavailable
+    }
+}
+
+impl CallFailure {
+    fn from_frame(body: &[u8]) -> Self {
+        serde_json::from_slice(body).map_or(Self::Unavailable, Self::Refused)
+    }
+}
+
+trait ModuleCalls {
+    async fn call(
+        &mut self,
+        module: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, CallFailure>;
+}
+
+impl ModuleCalls for CkClient {
+    async fn call(
+        &mut self,
+        module: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, CallFailure> {
+        let route = policy_root_cli::open_management(self, module, "setup-hub").await?;
+        let timeout = if method == REGISTRY_ENABLE {
+            CONTROL_RESPONSE_TIMEOUT + response_budget::operator()
+        } else {
+            CONTROL_RESPONSE_TIMEOUT
+        };
+        let reply = self
+            .route_request_value_with_error(
+                route,
+                json!({"method": method, "params": params}),
+                timeout,
+                CallFailure::from_frame,
+            )
+            .await;
+        self.route_goodbye(route).await;
+        reply
+    }
+}
+
+#[derive(Debug)]
+struct NotDone {
+    reason: String,
+    remedy: &'static str,
+}
+
+impl std::fmt::Display for NotDone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Message-bus hub: not done — {}. {}",
+            self.reason, self.remedy
+        )
+    }
+}
+
+fn unavailable(module: &str, remedy: &'static str) -> NotDone {
+    NotDone {
+        reason: format!("{module} did not answer"),
+        remedy,
+    }
+}
+
+async fn read_devices(calls: &mut impl ModuleCalls) -> Result<Value, NotDone> {
+    calls
+        .call(callosum::MODULE, callosum::DEVICES_READ, json!({}))
+        .await
+        .map_err(|_| unavailable("Callosum", HUB_REMEDY))
+}
+
+fn retry_delay(method: &str, refusal: &ErrorBody) -> Option<Duration> {
+    match (method, refusal.code.as_str()) {
+        (HUB_SET, "fed_not_ready")
+        | (
+            REGISTRY_ENABLE,
+            "hub_not_ready" | "hub_unavailable" | "identity_log_contended" | "agents_not_imported",
+        ) => Some(RETRY_INTERVAL),
+        (HUB_SET, "fed_operator_confirmation_backoff") => Some(
+            refusal
+                .detail
+                .as_ref()
+                .and_then(|detail| detail["retry_after_ms"].as_u64())
+                .map(Duration::from_millis)
+                .unwrap_or_default()
+                .max(RETRY_INTERVAL),
+        ),
+        _ => None,
+    }
+}
+
+async fn retry(
+    calls: &mut impl ModuleCalls,
+    module: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, CallFailure> {
+    let deadline = Instant::now() + RETRY_WINDOW;
+    loop {
+        let result = calls.call(module, method, params.clone()).await;
+        if let Err(CallFailure::Refused(refusal)) = &result {
+            if let Some(delay) = retry_delay(method, refusal) {
+                if delay < deadline.saturating_duration_since(Instant::now()) {
+                    time::sleep(delay).await;
+                    if Instant::now() < deadline {
+                        continue;
+                    }
+                }
+            }
+        }
+        return result;
+    }
+}
+
+fn hub_failure(error: CallFailure) -> NotDone {
+    let CallFailure::Refused(refusal) = error else {
+        return unavailable("Callosum", HUB_REMEDY);
+    };
+    let reason = match refusal.code.as_str() {
+        "fed_operator_confirmation_refused" => "hub approval was declined or unavailable".into(),
+        "fed_hub_confirmation_required" => {
+            "making this computer the hub requires your approval".into()
+        }
+        // Older Callosum versions reject `only_if_lone`, the flag that makes
+        // Callosum refuse unless no other computer is in its roster. Do not retry
+        // without it: an unattended install must never prompt, and must never
+        // make a member of an existing fleet its own hub.
+        "fed_bad_request" => {
+            "Callosum could not set the hub without checking for other computers".into()
+        }
+        "fed_not_ready" | "fed_operator_confirmation_backoff" => {
+            "Callosum was not ready to set the hub".into()
+        }
+        _ => format!("Callosum could not set the hub ({})", refusal.code),
+    };
+    NotDone {
+        reason,
+        remedy: HUB_REMEDY,
+    }
+}
+
+fn registry_failure(error: CallFailure) -> NotDone {
+    let CallFailure::Refused(refusal) = error else {
+        return unavailable("Entorhinal", REGISTRY_REMEDY);
+    };
+    let reason = match refusal.code.as_str() {
+        "agents_not_imported" => {
+            return NotDone {
+                reason: "Prefrontal has not started yet".into(),
+                remedy: "Start Prefrontal once, then run `ck projects log enable`.",
+            }
+        }
+        "operator_declined" => "shared registry approval was declined".into(),
+        "operator_presence_unavailable" => "shared registry approval was unavailable".into(),
+        "hub_not_ready" | "hub_unavailable" | "identity_log_contended" => {
+            "the shared registry was not ready to enable".into()
+        }
+        _ => format!(
+            "Entorhinal could not enable the shared registry ({})",
+            refusal.code
+        ),
+    };
+    NotDone {
+        reason,
+        remedy: REGISTRY_REMEDY,
+    }
+}
+
+async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), NotDone> {
+    if hub != Hub::ThisComputer {
+        retry(
+            calls,
+            callosum::MODULE,
+            HUB_SET,
+            json!({"self": true, "only_if_lone": true}),
+        )
+        .await
+        .map_err(hub_failure)?;
+    }
+    let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({}))
+        .await
+        .map_err(registry_failure)?;
+    if reply.get("result").unwrap_or(&reply)["state"] != "enabled" {
+        return Err(NotDone {
+            reason: "Entorhinal did not report the shared registry as enabled".into(),
+            remedy: REGISTRY_REMEDY,
+        });
+    }
+    Ok(())
+}
+
+async fn first_computer(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
+    let body = read_devices(calls).await?;
+    let hub = callosum::hub(&body).map_err(|reason| NotDone {
+        reason: reason.into(),
+        remedy: HUB_REMEDY,
+    })?;
+    make_first_hub(calls, hub).await
+}
+
+async fn upgrade_computer(calls: &mut impl ModuleCalls) -> Option<Result<(), NotDone>> {
+    let roster = read_devices(calls).await.ok()?;
+    let hub = callosum::hub(&roster).ok()?;
+    if hub == Hub::Other || callosum::has_other_computer(&roster).ok()? {
+        return None;
+    }
+    Some(make_first_hub(calls, hub).await)
+}
+
+async fn connect(subc: Option<&Path>) -> Result<CkClient, CkError> {
+    CkClient::connect(discover_connection_file(subc)?).await
+}
+
+fn report(result: Result<(), NotDone>) {
+    match result {
+        Ok(()) => {
+            println!("Message-bus hub: this computer is the hub; the shared registry is enabled.")
+        }
+        Err(error) => println!("{error}"),
+    }
+}
+
+fn ask_computer(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> io::Result<Option<SetupComputer>> {
+    writeln!(output, "Is this your first CortexKit computer, or are you adding one to computers you already have?")?;
+    write!(output, "[first/add] ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(match answer.trim().to_ascii_lowercase().as_str() {
+        "first" => Some(SetupComputer::First),
+        "add" | "adding" => Some(SetupComputer::Additional),
+        _ => None,
+    })
+}
+
+pub(super) async fn run_setup(computer: Option<SetupComputer>, may_ask: bool) {
+    let computer = computer.or_else(|| {
+        if may_ask {
+            ask_computer(&mut io::stdin().lock(), &mut io::stdout().lock())
+                .ok()
+                .flatten()
+        } else {
+            None
+        }
+    });
+    match computer {
+        Some(SetupComputer::First) => report(match connect(None).await {
+            Ok(mut calls) => first_computer(&mut calls).await,
+            Err(_) => Err(unavailable("Callosum", HUB_REMEDY)),
+        }),
+        Some(SetupComputer::Additional) => {
+            println!("Message-bus hub: join your existing computers:");
+            println!("  1. Run `ck callosum enroll` and approve enrollment on an existing device.");
+            println!("  2. Run `ck callosum pair --computer <name of your hub computer>` on both computers.");
+        }
+        None => println!("{HUB_SKIPPED}"),
+    }
+}
+
+pub(super) async fn run_upgrade(subc: Option<&Path>) {
+    if let Ok(mut calls) = connect(subc).await {
+        if let Some(result) = upgrade_computer(&mut calls).await {
+            report(result);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    struct FakeModules {
+        requests: Vec<String>,
+        hub: Value,
+        devices: Value,
+        set_failure: Option<ErrorBody>,
+        registry_failures: VecDeque<&'static str>,
+    }
+
+    impl Default for FakeModules {
+        fn default() -> Self {
+            Self {
+                requests: Vec::new(),
+                hub: Value::Null,
+                devices: json!({"self":{"fingerprint":"local"},"devices":[]}),
+                set_failure: None,
+                registry_failures: VecDeque::new(),
+            }
+        }
+    }
+
+    impl ModuleCalls for FakeModules {
+        async fn call(
+            &mut self,
+            module: &str,
+            method: &str,
+            params: Value,
+        ) -> Result<Value, CallFailure> {
+            self.requests.push(format!("{module}/{method}"));
+            assert_eq!(
+                params,
+                if method == HUB_SET {
+                    json!({"self":true,"only_if_lone":true})
+                } else {
+                    json!({})
+                }
+            );
+            Ok(match method {
+                "callosum.devices_read" => {
+                    let mut body = self.devices.clone();
+                    body["hub"] = self.hub.clone();
+                    body
+                }
+                "callosum.hub_set" => {
+                    if let Some(refusal) = self.set_failure.take() {
+                        return Err(CallFailure::Refused(refusal));
+                    }
+                    json!({})
+                }
+                "identity_log.enable" => {
+                    if let Some(code) = self.registry_failures.pop_front() {
+                        return Err(CallFailure::Refused(ErrorBody::new(
+                            code,
+                            "fixture refusal",
+                        )));
+                    }
+                    json!({"state":"enabled"})
+                }
+                _ => panic!("unexpected method {method}"),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn already_self_skips_hub_set() {
+        let mut calls = FakeModules {
+            hub: json!({"source": "self"}),
+            ..FakeModules::default()
+        };
+        first_computer(&mut calls).await.unwrap();
+        assert_eq!(
+            calls.requests,
+            [
+                "callosum/callosum.devices_read",
+                "entorhinal/identity_log.enable"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn first_on_a_fresh_computer_sets_hub_and_enables_registry() {
+        let mut calls = FakeModules::default();
+        first_computer(&mut calls).await.unwrap();
+        assert_eq!(
+            calls.requests,
+            [
+                "callosum/callosum.devices_read",
+                "callosum/callosum.hub_set",
+                "entorhinal/identity_log.enable"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn registry_bootstrap_waits_for_the_hub_and_first_agent_import() {
+        let mut calls = FakeModules {
+            registry_failures: VecDeque::from(["hub_not_ready", "agents_not_imported"]),
+            ..FakeModules::default()
+        };
+        first_computer(&mut calls).await.unwrap();
+        assert_eq!(&calls.requests[2..], ["entorhinal/identity_log.enable"; 3]);
+    }
+
+    #[test]
+    fn agent_import_timeout_says_to_start_prefrontal_before_enabling() {
+        let error = registry_failure(CallFailure::Refused(ErrorBody::new(
+            "agents_not_imported",
+            "fixture refusal",
+        )));
+        assert!(error
+            .to_string()
+            .contains("Start Prefrontal once, then run `ck projects log enable`."));
+    }
+
+    #[tokio::test]
+    async fn hub_confirmation_backoff_is_honoured_without_exceeding_the_window() {
+        let refusal = |retry_after_ms| {
+            ErrorBody::new("fed_operator_confirmation_backoff", "fixture refusal")
+                .with_detail(json!({"retry_after_ms": retry_after_ms}))
+        };
+        let mut calls = FakeModules {
+            set_failure: Some(refusal(350)),
+            ..FakeModules::default()
+        };
+        let start = Instant::now();
+        first_computer(&mut calls).await.unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(350));
+        assert_eq!(&calls.requests[1..3], ["callosum/callosum.hub_set"; 2]);
+
+        let mut calls = FakeModules {
+            set_failure: Some(refusal(RETRY_WINDOW.as_millis() as u64 + 1)),
+            ..FakeModules::default()
+        };
+        first_computer(&mut calls).await.unwrap_err();
+        assert_eq!(
+            calls.requests,
+            [
+                "callosum/callosum.devices_read",
+                "callosum/callosum.hub_set"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn older_callosum_refusal_does_not_fall_back_to_an_interactive_hub_set() {
+        let mut calls = FakeModules {
+            set_failure: Some(ErrorBody::new("fed_bad_request", "unknown member")),
+            ..FakeModules::default()
+        };
+        let error = first_computer(&mut calls).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Run `ck callosum hub set self` later."));
+        assert_eq!(
+            calls.requests,
+            [
+                "callosum/callosum.devices_read",
+                "callosum/callosum.hub_set"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrade_leaves_computers_with_a_paired_computer_alone() {
+        for hub in [json!(null), json!({"source":"self"})] {
+            for row in [
+                json!({"device_class":"computer","trust":"suspended"}),
+                json!({"device_class":"computer","trust":"tombstoned"}),
+                json!({"device_class":"unknown","trust":"verified"}),
+            ] {
+                let mut calls = FakeModules {
+                    hub: hub.clone(),
+                    devices: json!({"devices":[row]}),
+                    ..FakeModules::default()
+                };
+                assert!(upgrade_computer(&mut calls).await.is_none());
+                assert_eq!(calls.requests, ["callosum/callosum.devices_read"]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrade_bootstraps_a_lone_computer_even_with_apps_paired() {
+        for hub in [json!(null), json!({"source":"self"})] {
+            let mut calls = FakeModules {
+                hub: hub.clone(),
+                devices: json!({"devices":[{"device_class":"phone"},{"device_class":"sim"},{"device_class":"app"}]}),
+                ..FakeModules::default()
+            };
+            upgrade_computer(&mut calls).await.unwrap().unwrap();
+            let mut expected = vec!["callosum/callosum.devices_read"];
+            if hub.is_null() {
+                expected.push("callosum/callosum.hub_set");
+            }
+            expected.push("entorhinal/identity_log.enable");
+            assert_eq!(calls.requests, expected);
+        }
+    }
+
+    #[test]
+    fn setup_asks_the_hub_question_once() {
+        let mut prompt = Vec::new();
+        let answer = ask_computer(&mut &b"adding\n"[..], &mut prompt).unwrap();
+        assert_eq!(answer, Some(SetupComputer::Additional));
+        assert_eq!(String::from_utf8(prompt).unwrap(), "Is this your first CortexKit computer, or are you adding one to computers you already have?\n[first/add] ");
+    }
+}

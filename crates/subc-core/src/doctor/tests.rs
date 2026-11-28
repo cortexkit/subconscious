@@ -349,6 +349,7 @@ struct FakeDaemon {
     list_gate: Option<Arc<Gate>>,
     health: Reply,
     health_data: Vec<SupervisorHealthEntry>,
+    callosum_devices: Option<serde_json::Value>,
     terminal: Reply,
     exits: Vec<TerminalEntry>,
     tail: Reply,
@@ -395,6 +396,14 @@ impl DoctorDaemon for FakeDaemon {
     fn health(&self, _: Instant) -> RpcResult<Vec<SupervisorHealthEntry>> {
         self.record("health", "");
         self.health.with(|| self.health_data.clone())
+    }
+
+    fn callosum_devices(&self, _: Instant) -> RpcResult<serde_json::Value> {
+        use crate::setup::callosum;
+        self.record(callosum::DEVICES_READ, callosum::MODULE);
+        self.callosum_devices
+            .clone()
+            .ok_or_else(|| RpcError::Failed("fixture has no reply".into()))
     }
 
     fn terminals(&self, module: &str, _: Instant) -> RpcResult<TerminalHistory> {
@@ -572,6 +581,50 @@ fn usage(user: u64, system: u64, memory_bytes: u64) -> ResourceUsage {
         memory_bytes,
         memory_kind: MemoryKind::ResidentSet,
         swap_bytes: None,
+    }
+}
+
+#[test]
+fn doctor_missing_hub_suggests_the_remedy_for_the_computer_roster() {
+    for (paired, remedy) in [
+        (false, "ck upgrade"),
+        (true, "ck callosum hub set <computer>"),
+    ] {
+        let mut host = Fixture::new("doctor-missing-hub");
+        let mut devices = vec![
+            json!({"device_class":"phone"}),
+            json!({"device_class":"sim"}),
+            json!({"device_class":"app"}),
+        ];
+        if paired {
+            devices.push(json!({"device_class":"computer","trust":"suspended"}));
+        }
+        host.set_daemon(FakeDaemon {
+            modules: vec![module("callosum", "running")],
+            callosum_devices: Some(json!({"result":{"hub":null,"devices":devices}})),
+            ..FakeDaemon::default()
+        });
+        let result = run_with(
+            Arc::new(host),
+            DoctorOptions::default(),
+            Arc::new(FakeLogs::default()),
+            &fixture_limits(),
+        );
+        assert_eq!(result.exit_code, 0);
+        assert_eq!(
+            ids(&result)
+                .into_iter()
+                .filter(|id| *id == "module.hub_not_set_up")
+                .count(),
+            1
+        );
+        let finding = finding(&result, "module.hub_not_set_up");
+        assert_eq!(finding.severity, Severity::Info);
+        assert_eq!(finding.evidence["remedy"], remedy);
+        assert!(finding
+            .summary
+            .contains("Shared rooms, agent locations, and memory sharing"));
+        assert!(finding.summary.ends_with(&format!("Run {remedy}.")));
     }
 }
 

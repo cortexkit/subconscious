@@ -80,6 +80,19 @@ hand-made bus instead of taking it over. See the
 the bus. Setup prints proposed configuration changes and does not overwrite
 user-owned settings; it can repair entries for a bus it already manages.
 
+After the vault and local bus are running, setup asks whether this is your first
+CortexKit computer. The bootstrap installers can ask before launching setup
+when a terminal is available. Setup can run unattended without setting up a
+hub; choose `--first-computer` or `--add-computer` to give it an answer.
+On the first computer, setup makes it the hub and
+starts the shared registry. If either needs your approval and cannot finish,
+setup reports what to run later. Local features still work; shared rooms,
+agent locations, and memory sharing wait for the hub and registry.
+
+On an additional computer, setup leaves the hub alone. Run `ck callosum enroll`
+and approve enrollment on an existing device. Then run
+`ck callosum pair --computer <name of your hub computer>` on both computers.
+
 | Platform | Service registration |
 | --- | --- |
 | macOS | launchd agent `cortexkit.subc` at `~/Library/LaunchAgents/cortexkit.subc.plist` |
@@ -313,6 +326,12 @@ does not roll back completed binary upgrades or offer rollback for that stage.
 It continues with the remaining stages, including any `ck` self-update, then
 prints the bus error and `run ck setup to retry` and exits non-zero. A later
 stage's error is reported too if one fails.
+
+Upgrade sets up a hub and shared registry on a computer with no hub and no
+other computer paired. If a lone computer is already its own hub, upgrade only
+checks that the shared registry is enabled. If `ck doctor` reports no hub on
+a computer with another computer paired, use `ck callosum hub set <computer>`
+instead.
 
 On an older installation with no vault, `ck upgrade` upgrades what is already
 installed and does not install the vault or configure the bus. It prints

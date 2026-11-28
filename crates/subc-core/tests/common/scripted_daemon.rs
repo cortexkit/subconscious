@@ -26,6 +26,10 @@ pub struct ScriptedControlStep {
 pub enum ScriptedControlAction {
     Reply(Box<ClientControlResponse>),
     Error(subc_protocol::ErrorBody),
+    RouteUnary {
+        request: serde_json::Value,
+        reply: Result<serde_json::Value, subc_protocol::ErrorBody>,
+    },
     NeverReply,
     Close,
 }
@@ -145,6 +149,62 @@ impl ScriptedDaemon {
                                     .await
                                     .expect("scripted error writes");
                                 stream.flush().await.expect("scripted error flushes");
+                            }
+                            ScriptedControlAction::RouteUnary { request, reply } => {
+                                let (channel, epoch) = (42, 7);
+                                let open = ClientControlResponse::RouteOpen {
+                                    route_channel: channel,
+                                    route_epoch: epoch,
+                                    request_window: Some(1),
+                                    watch_window: None,
+                                };
+                                let response = Frame::build_with_version(
+                                    request_frame.header.ver,
+                                    FrameType::Response,
+                                    request_frame.header.flags,
+                                    0,
+                                    0,
+                                    request_frame.header.corr,
+                                    serde_json::to_vec(&open).unwrap(),
+                                )
+                                .unwrap();
+                                write_frame(&mut stream, &response).await.unwrap();
+                                let frame = read_frame(&mut stream).await.unwrap().unwrap();
+                                assert_eq!(frame.header.ty, FrameType::Request);
+                                assert_eq!(
+                                    (frame.header.channel, frame.header.epoch),
+                                    (channel, epoch)
+                                );
+                                assert_eq!(
+                                    serde_json::from_slice::<serde_json::Value>(&frame.body)
+                                        .unwrap(),
+                                    request
+                                );
+                                let (kind, body) = match reply {
+                                    Ok(body) => {
+                                        (FrameType::Response, serde_json::to_vec(&body).unwrap())
+                                    }
+                                    Err(body) => {
+                                        (FrameType::Error, serde_json::to_vec(&body).unwrap())
+                                    }
+                                };
+                                let response = Frame::build_with_version(
+                                    frame.header.ver,
+                                    kind,
+                                    frame.header.flags,
+                                    channel,
+                                    epoch,
+                                    frame.header.corr,
+                                    body,
+                                )
+                                .unwrap();
+                                write_frame(&mut stream, &response).await.unwrap();
+                                let goodbye = read_frame(&mut stream).await.unwrap().unwrap();
+                                assert_eq!(goodbye.header.ty, FrameType::Goodbye);
+                                assert_eq!(
+                                    (goodbye.header.channel, goodbye.header.epoch),
+                                    (channel, epoch)
+                                );
                             }
                         }
                     }

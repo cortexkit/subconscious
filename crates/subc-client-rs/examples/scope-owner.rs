@@ -141,7 +141,7 @@ fn resolve_scope_expiries(
 /// so a refusal that lost its code shows up as the wrong kind.
 fn error_json(error: &ScopeCallError) -> Value {
     match error {
-        ScopeCallError::Refused { code, message } => {
+        ScopeCallError::Refused { code, message, .. } => {
             json!({ "refused": { "code": code, "message": message } })
         }
         other => json!({ "other": format!("{other:?}") }),

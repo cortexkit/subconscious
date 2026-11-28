@@ -50,9 +50,21 @@ async fn scope_watch_module_queued_events_precede_terminal_refusal() {
     let (mut watch, corr) = open_watch(&handle, &mut rx).await;
     let event = ScopeWatchPush::new(ScopeWatchEvent::Superseded, selector().scope_ref, 7, Some(9));
     handle.handle_control_reply(control_reply(FrameType::StreamData, corr, serde_json::to_vec(&event).unwrap()));
-    handle.handle_control_reply(control_reply(FrameType::Error, corr, serde_json::to_vec(&serde_json::json!({"code":"future_refusal","message":"stopped"})).unwrap()));
+    let detail = serde_json::json!({"last_epoch": 7});
+    handle.handle_control_reply(control_reply(
+        FrameType::Error,
+        corr,
+        serde_json::to_vec(&serde_json::json!({"code":"future_refusal","message":"stopped","detail":detail})).unwrap(),
+    ));
     assert_eq!(watch.next().await.unwrap(), Some(event));
-    assert_eq!(watch.next().await, Err(ScopeCallError::Refused { code: "future_refusal".into(), message: "stopped".into() }));
+    assert_eq!(
+        watch.next().await,
+        Err(ScopeCallError::Refused {
+            code: "future_refusal".into(),
+            message: "stopped".into(),
+            detail: Some(detail),
+        })
+    );
     assert!(watch.next().await.unwrap().is_none());
 }
 

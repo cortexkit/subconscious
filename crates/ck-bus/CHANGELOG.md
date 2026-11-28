@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.18
+
+- Require subc-client-rs 0.44.0, cortexkit-bus-testkit 0.9.9, and subc-core 0.24.19.
+
 ## 0.13.17
 
 - Hub credential refusals distinguish a hub that is not set up from one that is unreachable.

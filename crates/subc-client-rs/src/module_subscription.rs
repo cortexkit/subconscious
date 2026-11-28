@@ -114,6 +114,7 @@ impl ModuleHandle {
                 Ok(body) => ScopeCallError::Refused {
                     code: body.code,
                     message: body.message,
+                    detail: body.detail,
                 },
                 Err(err) => ScopeCallError::Protocol(err.to_string()),
             }),

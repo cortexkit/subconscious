@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.44.0
+
+- Preserve structured refusal data in `ScopeCallError::Refused.detail` for
+  both daemon refusals and SDK refusals during an announced upgrade. Use
+  `is_daemon_upgrade()` to identify calls safe to resend after reconnecting.
+  Add `..` or the `detail` field to existing `Refused` patterns.
+
 ## 0.43.1
 
 - Stop new local and TCP consumer dials, including reconnect attempts, once the

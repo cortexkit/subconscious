@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.9
+
+- Require subc-client-rs 0.44.0.
+
 ## 0.9.8
 
 - Issue short-lived fixture user JWTs with `TrustChain::expiring_user_jwt`.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.21
+
+- Require subc-client-rs 0.44.0.
+
 ## 0.2.20
 
 - Require subc-daemon 0.54.4 for tests.

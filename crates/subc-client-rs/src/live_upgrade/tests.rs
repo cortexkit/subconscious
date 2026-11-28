@@ -433,10 +433,10 @@ async fn live_upgrade_fences_new_calls_and_resumes_with_scope_first() {
         }
         other => panic!("expected a pre-send refusal, got {other:?}"),
     }
-    assert_eq!(
-        handle.scope_sync(3, vec![]).await.unwrap_err().code(),
-        Some(error_codes::MODULE_RELOADING)
-    );
+    let error = handle.scope_sync(3, vec![]).await.unwrap_err();
+    assert_eq!(error.code(), Some(error_codes::MODULE_RELOADING));
+    assert_eq!(error.detail(), Some(&json!({"reason":"daemon_upgrade"})));
+    assert!(error.is_daemon_upgrade());
     assert!(
         matches!(handle.helper_claim_handoff().await, Err(registration::ClaimError::Refused { code }) if code == error_codes::MODULE_RELOADING)
     );

@@ -2042,10 +2042,14 @@ pub enum ScopeCallError {
     NotSupported { op: &'static str },
     /// The daemon sent a channel-0 Error frame, or the SDK refused to send the
     /// request during an announced upgrade (`module_reloading`). Compare `code` against
-    /// the constants in
-    /// `subc_protocol::error_codes` (`SCOPE_SYNC_STALE`,
-    /// `SCOPE_SYNC_NOT_AUTHORITY`, `SCOPE_LIVE_LIMIT_EXCEEDED`, ...).
-    Refused { code: String, message: String },
+    /// the constants in `subc_protocol::error_codes` (`SCOPE_SYNC_STALE`,
+    /// `SCOPE_SYNC_NOT_AUTHORITY`, `SCOPE_LIVE_LIMIT_EXCEEDED`, ...). `detail`
+    /// holds the optional structured data from the refusal.
+    Refused {
+        code: String,
+        message: String,
+        detail: Option<serde_json::Value>,
+    },
     /// No reply arrived in time. The daemon may still have applied the change.
     Timeout,
     /// The connection closed before a reply arrived.
@@ -2055,7 +2059,7 @@ pub enum ScopeCallError {
 }
 
 impl ScopeCallError {
-    /// The daemon's error code, when the daemon refused the request.
+    /// The error code, when the daemon or SDK refused the request.
     pub fn code(&self) -> Option<&str> {
         match self {
             Self::Refused { code, .. } => Some(code),
@@ -2063,10 +2067,29 @@ impl ScopeCallError {
         }
     }
 
+    /// The optional structured data from the daemon or SDK refusal.
+    pub fn detail(&self) -> Option<&serde_json::Value> {
+        match self {
+            Self::Refused { detail, .. } => detail.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Whether the call was refused because the daemon is upgrading. If `true`,
+    /// the call was not applied and may be resent after reconnecting to the daemon.
+    /// Other `module_reloading` refusals give no such promise.
+    pub fn is_daemon_upgrade(&self) -> bool {
+        self.code() == Some(subc_protocol::error_codes::MODULE_RELOADING)
+            && self
+                .detail()
+                .and_then(|detail| detail.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                == Some("daemon_upgrade")
+    }
+
     /// Convert an error from the pending-reply handling that scope calls share
     /// with `catalog_update`, which reports failures as `CatalogUpdateError`.
-    /// For a daemon Error frame, keep the daemon's code and message whatever
-    /// the code is.
+    /// For a refusal, keep its code, message and detail whatever the code is.
     fn from_control_error(err: CatalogUpdateError) -> Self {
         match err {
             CatalogUpdateError::FrozenField(body)
@@ -2074,6 +2097,7 @@ impl ScopeCallError {
             | CatalogUpdateError::Rejected(body) => Self::Refused {
                 code: body.code,
                 message: body.message,
+                detail: body.detail,
             },
             CatalogUpdateError::Timeout => Self::Timeout,
             CatalogUpdateError::ConnectionClosed => Self::ConnectionClosed,
@@ -2093,7 +2117,7 @@ impl fmt::Display for ScopeCallError {
             Self::NotSupported { op } => {
                 write!(f, "daemon HELLO_ACK did not advertise {op} support")
             }
-            Self::Refused { code, message } => {
+            Self::Refused { code, message, .. } => {
                 write!(f, "subc refused the request: {code} ({message})")
             }
             Self::Timeout => write!(f, "timed out waiting for the daemon's reply"),
@@ -4877,6 +4901,7 @@ mod tests {
                 Err(ScopeCallError::Refused {
                     code: code.into(),
                     message: message.into(),
+                    detail: None,
                 })
             );
         }
@@ -5178,7 +5203,8 @@ mod tests {
                 error,
                 ScopeCallError::Refused {
                     code: code.to_string(),
-                    message: "why".to_string()
+                    message: "why".to_string(),
+                    detail: None,
                 }
             );
             assert_eq!(error.code(), Some(code));
@@ -5271,10 +5297,56 @@ mod tests {
                 error,
                 ScopeCallError::Refused {
                     code: code.to_string(),
-                    message: "why".to_string()
+                    message: "why".to_string(),
+                    detail: None,
                 }
             );
             assert_eq!(error.code(), Some(code));
+        }
+    }
+
+    #[tokio::test]
+    async fn scope_sync_preserves_daemon_upgrade_refusal_detail() {
+        use subc_protocol::error_codes::MODULE_RELOADING;
+
+        let (handle, mut rx) = test_module_handle(&[SCOPE_SYNC_OP]);
+        let upgrade_detail = json!({"reason": "daemon_upgrade"});
+        for (code, detail, is_upgrade) in [
+            (MODULE_RELOADING, Some(upgrade_detail.clone()), true),
+            (MODULE_RELOADING, None, false),
+            (
+                MODULE_RELOADING,
+                Some(json!({"reason": "module_upgrade"})),
+                false,
+            ),
+            ("unexpected", Some(upgrade_detail), false),
+        ] {
+            let sync = tokio::spawn({
+                let handle = handle.clone();
+                async move { handle.scope_sync(1, Vec::new()).await }
+            });
+            let request = timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut body = ErrorBody::new(code, "why");
+            body.detail = detail.clone();
+            assert!(handle.handle_control_reply(control_reply(
+                FrameType::Error,
+                request.header.corr,
+                serde_json::to_vec(&body).unwrap(),
+            )));
+            let error = sync.await.unwrap().unwrap_err();
+            assert_eq!(
+                error,
+                ScopeCallError::Refused {
+                    code: code.into(),
+                    message: "why".into(),
+                    detail: detail.clone(),
+                }
+            );
+            assert_eq!(error.detail(), detail.as_ref());
+            assert_eq!(error.is_daemon_upgrade(), is_upgrade);
         }
     }
 

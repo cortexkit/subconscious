@@ -82,6 +82,7 @@ impl ModuleHandle {
                 Err(ScopeCallError::Refused {
                     code: body.code,
                     message: body.message,
+                    detail: body.detail,
                 })
             }
             other => Err(ScopeCallError::Protocol(format!(

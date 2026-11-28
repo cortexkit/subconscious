@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.19
+
+- Require subc-client-rs 0.44.0 for SDK tests and ck-ui 0.9.10 for the dashboard.
+
 ## 0.24.18
 
 - Test builds can widen the bare `ck` dashboard's two-second daemon probe, so

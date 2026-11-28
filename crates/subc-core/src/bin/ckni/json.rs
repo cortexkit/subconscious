@@ -58,6 +58,7 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         Command::Doctor(_) => JsonForm::Schema("ck.doctor.report/v1"),
         Command::MachineShow => JsonForm::Schema("ck.machine.show/v1"),
         Command::MachineAdopt { .. } => JsonForm::Schema("ck.machine.adopt/v1"),
+        Command::Hub(_) => JsonForm::Schema("ck.hub.status/v1"),
         Command::Quota { .. } => JsonForm::Schema("ck.quota/v1"),
         Command::Setup(_) | Command::SetupExtra(_) => JsonForm::None("setup"),
         Command::Upgrade { .. } => JsonForm::None("upgrade"),
@@ -423,6 +424,16 @@ mod tests {
                 "quota",
                 PlainOutput::PipedText,
                 JsonForm::Schema("ck.quota/v1"),
+            ),
+            (
+                "hub status",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.hub.status/v1"),
+            ),
+            (
+                "hub move studio",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.hub.status/v1"),
             ),
             (
                 "setup --dry-run",

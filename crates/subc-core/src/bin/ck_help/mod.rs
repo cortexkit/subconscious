@@ -1,4 +1,8 @@
-use super::discover_external_domains;
+use super::{
+    activity, ck_hub, config_cli, discover_external_domains, doctor_cli, policy_root_cli,
+    stack_cli, window_cli, CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP,
+    PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP, SETUP_HELP, UPGRADE_HELP,
+};
 
 pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "activity",
@@ -8,6 +12,7 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "doctor",
     "health",
     "help",
+    "hub",
     "machine",
     "module",
     "policy-root",
@@ -24,6 +29,7 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
   routes    live consumers for one module or the whole daemon\n  provenance daemon-attested and module-declared build/process facts\n  health    one-line health for every supervised module\n  quota     AI-provider quota and usage windows\n  daemon    inspect, triage, lint, or upgrade the daemon in place
   doctor    diagnose the stack and modules; --issue saves or files sanitized reports
   machine   this machine's id: show it, or adopt a restored one
+  hub       move or inspect the message-bus hub
   activity  consequential agent and module events
   stack     stop, start, and check the stack
   window    record, keep, revert, or abandon placement changes";
@@ -32,6 +38,30 @@ const TOP_HELP_TAIL: &str = "flags:\n  --subc <file>   use a specific connection
 
 pub(super) fn is_builtin_domain(domain: &str) -> bool {
     BUILTIN_DOMAINS.contains(&domain)
+}
+
+pub(super) fn topic_help(topic: Option<&str>) -> String {
+    match topic {
+        Some("setup") => SETUP_HELP,
+        Some("hub") => ck_hub::HELP,
+        Some("upgrade") => UPGRADE_HELP,
+        Some("module") => MODULE_HELP,
+        Some("config") => config_cli::HELP,
+        Some("policy-root") => policy_root_cli::HELP,
+        Some("routes") => ROUTES_HELP,
+        Some("catalog") => CATALOG_HELP,
+        Some("provenance") => PROVENANCE_HELP,
+        Some("quota") => QUOTA_HELP,
+        Some("health") => HEALTH_HELP,
+        Some("daemon") => DAEMON_HELP,
+        Some("doctor") => doctor_cli::HELP,
+        Some("machine") => MACHINE_HELP,
+        Some("activity") => activity::HELP,
+        Some("stack") => stack_cli::HELP,
+        Some("window") => window_cli::HELP,
+        _ => return top_help(),
+    }
+    .into()
 }
 
 /// Top-level help has one domain list. External commands have to opt in so a

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.20
+
+- Move the message-bus hub to another paired computer with `ck hub move`, and
+  read each computer's progress without starting a move with `ck hub status`.
+- Require subc-client-rs 0.44.1.
+
 ## 0.24.19
 
 - Require subc-client-rs 0.44.0 for SDK tests and ck-ui 0.9.10 for the dashboard.

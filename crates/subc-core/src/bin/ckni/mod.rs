@@ -49,6 +49,7 @@ pub(super) fn plain_output(command: &Command) -> PlainOutput {
         | Command::Stack(_)
         | Command::Window(_)
         | Command::SetupExtra(_)
+        | Command::Hub(_)
         | Command::Upgrade { .. }
         | Command::Routes { .. }
         | Command::Catalog { .. }

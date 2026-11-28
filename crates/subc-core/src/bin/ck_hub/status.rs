@@ -1,0 +1,497 @@
+use std::io::Write;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::{
+    callosum, format_json_output, message, output_line, terminal_safe_string, CallFailure, CkError,
+    JsonOutput, ModuleCalls, REGISTRY,
+};
+
+const BUS: &str = "ckbus";
+const HUB_STATUS: &str = "ckbus.hub_status";
+const MOVE_STATUS: &str = "hub.move_status";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Hub {
+    None,
+    Hosted,
+    ThisComputer,
+    Peer(String),
+}
+
+fn is_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn fingerprint(row: &Value) -> Option<&str> {
+    row["fingerprint"].as_str().filter(|fp| is_hex(fp, 32))
+}
+
+// Match the hub-row forms understood by ck-bus, including its validation of a
+// peer pin. The CLI needs only the chosen computer, not its dial candidates.
+fn parse_hub(row: &Value) -> Option<Hub> {
+    let row = match row {
+        Value::Null => return Some(Hub::None),
+        Value::Array(rows) => match rows.as_slice() {
+            [] => return Some(Hub::None),
+            [row] => row,
+            _ => return None,
+        },
+        row => row,
+    };
+    if row["kind"] == "none" {
+        return Some(Hub::None);
+    }
+    let source = row["source"].as_str()?;
+    if source == "hosted" {
+        return Some(Hub::Hosted);
+    }
+    let fp = fingerprint(row)?;
+    match source {
+        "self" => Some(Hub::ThisComputer),
+        "peer"
+            if row["spki_sha256"]
+                .as_str()
+                .is_some_and(|pin| is_hex(pin, 64)) =>
+        {
+            Some(Hub::Peer(fp.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Tunnel {
+    Established,
+    Connecting,
+    Offline,
+}
+
+pub(super) struct Computer {
+    name: Option<String>,
+    pub(super) fingerprint: String,
+    pub(super) this_computer: bool,
+    tunnel: Tunnel,
+}
+
+impl Computer {
+    fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or_else(|| {
+            if self.this_computer {
+                &self.fingerprint[..8]
+            } else {
+                "unnamed"
+            }
+        })
+    }
+
+    pub(super) fn display_name(&self) -> String {
+        terminal_safe_string(self.name())
+    }
+}
+
+pub(super) struct Roster {
+    hub: Option<Hub>,
+    computers: Vec<Computer>,
+}
+
+impl Roster {
+    pub(super) fn hub_fingerprint(&self) -> Result<Option<&str>, CkError> {
+        let hub = self
+            .hub
+            .as_ref()
+            .ok_or_else(|| message("Callosum did not report a readable current hub."))?;
+        Ok(match hub {
+            Hub::ThisComputer => Some(&self.computers[0].fingerprint),
+            Hub::Peer(fingerprint) => Some(fingerprint),
+            _ => None,
+        })
+    }
+
+    pub(super) fn find(&self, target: &str) -> Result<&Computer, CkError> {
+        if let Some(computer) = self
+            .computers
+            .iter()
+            .find(|computer| computer.fingerprint == target)
+        {
+            return Ok(computer);
+        }
+        let mut matches = self
+            .computers
+            .iter()
+            .filter(|computer| computer.name.as_deref() == Some(target));
+        let name = terminal_safe_string(target);
+        let computer = matches.next().ok_or_else(|| {
+            message(format!(
+                "Not moved: {name} is not this computer or a paired computer."
+            ))
+        })?;
+        if matches.next().is_some() {
+            return Err(message(format!(
+                "Not moved: more than one computer is named {name}. Use its fingerprint."
+            )));
+        }
+        Ok(computer)
+    }
+}
+
+pub(super) async fn read_roster(calls: &mut impl ModuleCalls) -> Result<Roster, CkError> {
+    let reply = calls
+        .call(callosum::MODULE, callosum::DEVICES_READ, json!({}))
+        .await
+        .map_err(|_| {
+            message("Callosum did not answer the request for paired computers and the current hub.")
+        })?;
+    parse_roster(&reply)
+}
+
+fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
+    let body = match reply.get("result") {
+        Some(result) if reply.as_object().is_some_and(|object| object.len() == 1) => result,
+        _ => reply,
+    };
+    let hub = body.get("hub").and_then(parse_hub);
+    let devices = body["devices"]
+        .as_array()
+        .ok_or_else(|| message("Callosum did not report the paired devices."))?;
+    let own = &body["self"];
+    let own_fp = fingerprint(own)
+        .ok_or_else(|| message("Callosum did not report this computer's fingerprint."))?;
+    let mut computers = vec![Computer {
+        name: own["account_name"].as_str().map(str::to_owned),
+        fingerprint: own_fp.to_owned(),
+        this_computer: true,
+        tunnel: Tunnel::Established,
+    }];
+    for device in devices {
+        if device["device_class"] != "computer" || device["trust"] == "tombstoned" {
+            continue;
+        }
+        let fp = fingerprint(device).ok_or_else(|| {
+            message("Callosum reported a paired computer without a readable fingerprint.")
+        })?;
+        if fp == own_fp {
+            continue;
+        }
+        let tunnel = match device["tunnel"].as_str() {
+            Some("established") => Tunnel::Established,
+            Some(state) if state == "away" || state.starts_with("closed:") => Tunnel::Offline,
+            // A tunnel that is still coming up isn't an offline computer we
+            // can leave behind. Wait for it instead of counting the move done.
+            _ => Tunnel::Connecting,
+        };
+        computers.push(Computer {
+            name: device["name"].as_str().map(str::to_owned),
+            fingerprint: fp.to_owned(),
+            this_computer: false,
+            tunnel,
+        });
+    }
+    computers[1..].sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
+    Ok(Roster { hub, computers })
+}
+
+#[derive(Deserialize)]
+struct BusHub {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct BusStatus {
+    hub: Option<BusHub>,
+    linked: bool,
+    state: BusState,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum BusState {
+    Ok,
+    NotSetUp,
+    Unreachable,
+    Moving,
+}
+
+impl BusStatus {
+    fn id(&self) -> Option<&str> {
+        self.hub.as_ref().map(|hub| hub.id.as_str())
+    }
+
+    fn linked_id(&self) -> Option<&str> {
+        if self.state == BusState::Ok && self.linked {
+            self.id()
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RegistryStatus {
+    installed_hub_id: Option<String>,
+    state: RegistryState,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum RegistryState {
+    Installed,
+    Seeding,
+    Fenced,
+    BackfillIncomplete,
+}
+
+async fn read_bus(
+    calls: &mut impl ModuleCalls,
+    peer: Option<&str>,
+) -> Result<BusStatus, CallFailure> {
+    let value = read_status(calls, peer, BUS, HUB_STATUS).await?;
+    if value.get("hub").is_none() {
+        return Err(CallFailure::NoReply);
+    }
+    let status: BusStatus = serde_json::from_value(value).map_err(|_| CallFailure::NoReply)?;
+    if status.id().is_some_and(|id| !is_hex(id, 64)) {
+        return Err(CallFailure::NoReply);
+    }
+    Ok(status)
+}
+
+pub(super) async fn old_hub_id(calls: &mut impl ModuleCalls) -> Result<Option<String>, CkError> {
+    let status = read_bus(calls, None).await.map_err(|_| {
+        message("Not moved: ck-bus did not report the old hub ID. Try again shortly.")
+    })?;
+    Ok(status.hub.map(|hub| hub.id))
+}
+
+async fn read_registry(
+    calls: &mut impl ModuleCalls,
+    peer: Option<&str>,
+) -> Result<RegistryStatus, CallFailure> {
+    let mut value = read_status(calls, peer, REGISTRY, MOVE_STATUS).await?;
+    let result = value
+        .get_mut("result")
+        .map(Value::take)
+        .ok_or(CallFailure::NoReply)?;
+    serde_json::from_value(result).map_err(|_| CallFailure::NoReply)
+}
+
+async fn read_status(
+    calls: &mut impl ModuleCalls,
+    peer: Option<&str>,
+    module: &str,
+    method: &str,
+) -> Result<Value, CallFailure> {
+    match peer {
+        Some(fingerprint) => {
+            calls
+                .call(&format!("fed:{fingerprint}:{module}"), method, json!({}))
+                .await
+        }
+        None => calls.call(module, method, json!({})).await,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Connecting,
+    WaitingForNewHub,
+    SendingData,
+    Done,
+    Offline,
+    NeedsAttention,
+}
+
+impl State {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::WaitingForNewHub => "waiting for the new hub",
+            Self::SendingData => "linked, sending its data",
+            Self::Done => "done",
+            Self::Offline => "offline: finishes when it reconnects",
+            Self::NeedsAttention => "needs attention: fenced",
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ComputerProgress {
+    name: String,
+    fingerprint: String,
+    this_computer: bool,
+    state: State,
+    hub_id: Option<String>,
+    entorhinal_state: Option<RegistryState>,
+}
+
+impl ComputerProgress {
+    fn unknown(computer: &Computer) -> Self {
+        Self {
+            name: computer.name().to_owned(),
+            fingerprint: computer.fingerprint.clone(),
+            this_computer: computer.this_computer,
+            state: match computer.tunnel {
+                Tunnel::Established => State::WaitingForNewHub,
+                Tunnel::Connecting => State::Connecting,
+                Tunnel::Offline => State::Offline,
+            },
+            hub_id: None,
+            entorhinal_state: None,
+        }
+    }
+
+    fn label(&self) -> String {
+        let name = terminal_safe_string(&self.name);
+        if self.this_computer {
+            format!("{name} (this computer)")
+        } else {
+            name
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct Progress {
+    computers: Vec<ComputerProgress>,
+    pub(super) new_hub_id: Option<String>,
+}
+
+impl Progress {
+    pub(super) fn unknown(roster: &Roster) -> Self {
+        Self {
+            computers: roster
+                .computers
+                .iter()
+                .map(ComputerProgress::unknown)
+                .collect(),
+            new_hub_id: None,
+        }
+    }
+
+    pub(super) fn complete(&self) -> bool {
+        self.new_hub_id.is_some()
+            && self
+                .computers
+                .iter()
+                .all(|row| matches!(row.state, State::Done | State::Offline))
+    }
+
+    pub(super) fn offline(&self) -> Vec<String> {
+        self.computers
+            .iter()
+            .filter(|row| row.state == State::Offline)
+            .map(ComputerProgress::label)
+            .collect()
+    }
+
+    pub(super) fn render_changes(
+        &self,
+        previous: Option<&Self>,
+        out: &mut impl Write,
+    ) -> Result<(), CkError> {
+        for row in &self.computers {
+            let unchanged = previous.is_some_and(|previous| {
+                previous
+                    .computers
+                    .iter()
+                    .any(|old| old.fingerprint == row.fingerprint && old.state == row.state)
+            });
+            if !unchanged {
+                output_line(out, format_args!("{}: {}", row.label(), row.state.text()))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn render(
+        &self,
+        json_output: JsonOutput,
+        out: &mut impl Write,
+    ) -> Result<(), CkError> {
+        if json_output.enabled {
+            let value = json_output.value(&serde_json::to_value(self)?);
+            output_line(out, format_args!("{}", format_json_output(&value)?))
+        } else {
+            output_line(out, format_args!("Computer | State"))?;
+            for row in &self.computers {
+                output_line(out, format_args!("{} | {}", row.label(), row.state.text()))?;
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(super) async fn read_progress(
+    calls: &mut impl ModuleCalls,
+    roster: &Roster,
+    target: Option<&str>,
+    old_hub_id: Option<&str>,
+    known_new_hub_id: Option<&str>,
+) -> Progress {
+    let mut progress = Progress::unknown(roster);
+    progress.new_hub_id = known_new_hub_id.map(str::to_owned);
+    let mut samples = Vec::with_capacity(roster.computers.len());
+    for computer in &roster.computers {
+        let sample = if matches!(computer.tunnel, Tunnel::Established) {
+            let peer = (!computer.this_computer).then_some(computer.fingerprint.as_str());
+            let bus = read_bus(calls, peer).await;
+            let registry = read_registry(calls, peer).await;
+            // A stale `ok` on the target may still describe the old hub.
+            // Generations are per computer, so compare the listener IDs.
+            if target == Some(&computer.fingerprint) && progress.new_hub_id.is_none() {
+                progress.new_hub_id = bus
+                    .as_ref()
+                    .ok()
+                    .and_then(BusStatus::linked_id)
+                    .filter(|id| Some(*id) != old_hub_id)
+                    .map(str::to_owned);
+            }
+            Some((bus, registry))
+        } else {
+            None
+        };
+        samples.push(sample);
+    }
+    for (row, sample) in progress.computers.iter_mut().zip(samples) {
+        if let Some((bus, registry)) = sample {
+            apply_sample(row, progress.new_hub_id.as_deref(), bus, registry);
+        }
+    }
+    progress
+}
+
+fn apply_sample(
+    row: &mut ComputerProgress,
+    new_hub_id: Option<&str>,
+    bus: Result<BusStatus, CallFailure>,
+    registry: Result<RegistryStatus, CallFailure>,
+) {
+    if !row.this_computer
+        && bus.as_ref().is_err_and(CallFailure::route_unavailable)
+        && registry.as_ref().is_err_and(CallFailure::route_unavailable)
+    {
+        row.state = State::Offline;
+        return;
+    }
+    let bus = bus.ok();
+    let registry = registry.ok();
+    row.hub_id = bus.as_ref().and_then(BusStatus::id).map(str::to_owned);
+    row.entorhinal_state = registry.as_ref().map(|status| status.state);
+    if row.entorhinal_state == Some(RegistryState::Fenced) {
+        row.state = State::NeedsAttention;
+    } else if new_hub_id.is_some() && bus.as_ref().and_then(BusStatus::linked_id) == new_hub_id {
+        row.state = if registry.is_some_and(|status| {
+            status.state == RegistryState::Installed
+                && status.installed_hub_id.as_deref() == new_hub_id
+        }) {
+            State::Done
+        } else {
+            State::SendingData
+        };
+    }
+}

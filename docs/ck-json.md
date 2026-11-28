@@ -4,7 +4,7 @@
 versioned JSON contract below. `ck --json <command>` retains its original
 piped JSON bytes and shapes, even on a terminal: no ANSI, progress, or implicit
 wait for a module to become healthy. A module action returns its acknowledgement.
-Stack stop/start, window revert and doctor wait for completion instead.
+Stack stop/start, window revert, doctor and hub move wait for completion instead.
 Place `--json` before the command (built-ins also accept it in their tail).
 
 ## Plain output coverage
@@ -17,8 +17,8 @@ Every other built-in prints piped `ck` plain text: `health <module>`, `module
 status`, `module logs`, `module stderr`, `module terminals`, `module rescan`,
 `module release`, `module restart` (including `--swap`), `module stop`, `module
 start`, `routes`, `catalog`, `provenance`, `daemon`, `daemon triage`, `daemon
-lint`, `doctor`, `machine show`, `machine adopt`, `quota`, `setup`, `upgrade`, `stack`
-and `window` commands, help and version. These are not covered by the
+lint`, `doctor`, `machine show`, `machine adopt`, `quota`, `setup`, `upgrade`, `hub`,
+`stack` and `window` commands, help and version. These are not covered by the
 three-table formatting guarantees.
 ckni never asks on the terminal: setup refuses where ck would ask, and
 `doctor --agent` is refused because it can ask for a login and runs Pi's
@@ -110,6 +110,27 @@ outcome, the arrays reflect only the dispositions observed so far. `build` is
 `attempt_id` is omitted if no attempt could be identified. Usage, discovery,
 and initial connection errors still use stderr rather than this report.
 
+## Moving the hub
+
+Use `ck hub move <computer> [--wait <minutes>] [--json]` to move the message-bus
+hub. Name a paired computer or this computer by its name or full fingerprint.
+Callosum asks you to approve the change. Each computer reconnects to the new
+hub and sends its own data; nothing is copied directly between hubs. `hosted`
+is not available yet.
+
+The CLI reports changes every two seconds and waits up to 15 minutes by
+default. Use `--wait` with a positive whole number of minutes to change that
+limit. It exits 0 when every reachable computer is done and lists any offline
+computers, which finish when they reconnect. Computers that are still
+connecting are not counted as offline. If the wait expires, the CLI prints
+the latest table and exits 2; the move continues without it. A refused move
+prints the reason to stderr and exits 1. `ck hub status [--json]` shows one
+snapshot for the hub this computer has selected without starting a move.
+
+With `--json`, both commands print one final [status object](#ckhubstatusv1)
+to stdout, including when a move's wait expires. Progress lines are suppressed;
+errors and notices go to stderr.
+
 ## Other completion reports
 
 `stack stop`, `stack start` and `window revert` are exceptions to the rule
@@ -154,6 +175,35 @@ this document. No table truncation or terminal escaping changes JSON data.
 drain budget, exit/retry/resource data, and pending-reload evidence when the
 daemon supplies them. The JSON is the roster, not the joined ckni plain table;
 it does not invent PID, uptime or build fields from other sources.
+
+### `ck.hub.status/v1`
+
+`hub status` and `hub move <computer>` both return:
+
+```text
+{computers:[{name:string, fingerprint:string, this_computer:boolean,
+            state:string, hub_id:string|null, entorhinal_state:string|null}],
+ new_hub_id:string|null}
+```
+
+`ckni --json` adds `schema:"ck.hub.status/v1"`; `ck --json` does not add a
+schema field. The local computer comes first, followed by peers in fingerprint
+order. A row's `hub_id` is the ID its ck-bus reported, which may still be the
+old hub. `new_hub_id` is null until the chosen hub computer reports a live link
+to the new hub. `entorhinal_state` is `installed` after the registry has been
+verified on the hub, `seeding` while replay and verification are underway,
+`fenced` when writes are blocked and need operator attention, or
+`backfill_incomplete` when the local registry copy has not caught up. It is
+null if no answer was read.
+
+| `state` | Meaning |
+| --- | --- |
+| `connecting` | The paired computer's tunnel is coming up. |
+| `waiting_for_new_hub` | A link to the selected hub hasn't been confirmed. |
+| `sending_data` | Linked to the selected hub; Entorhinal hasn't reported it installed there yet. |
+| `done` | Linked to the selected hub, with Entorhinal installed on that hub. |
+| `offline` | Not reachable; it finishes when it reconnects. |
+| `needs_attention` | Entorhinal is fenced and needs operator attention. |
 
 ### `ck.module.resources/v1`
 

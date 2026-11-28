@@ -98,6 +98,14 @@ There is no `ck bus` command-line interface; use the management surface directly
 - Windows. The unix scope is Linux and macOS; non-unix is `a1-signal-unix-only`.
 - A cold-start admission limiter is not required by the current foundation.
 
+## Moving the hub
+
+Use [`ck hub move <computer>`](ck-json.md#moving-the-hub) to move the hub to a
+paired computer, or `ck hub status` to check progress without changing it.
+After you approve the move, Callosum propagates the new choice and each computer
+reconnects to the new hub. Each module resends its own data; the two hubs do not
+copy data between them. Offline computers catch up when they reconnect.
+
 ## Constraints
 
 Evidence currency and citation form. Every citation is a repository-relative path plus

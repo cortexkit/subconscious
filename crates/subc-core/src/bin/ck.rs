@@ -24,6 +24,7 @@ macro_rules! println {
 #[path = "activity/mod.rs"]
 mod activity;
 mod ck_help;
+mod ck_hub;
 mod ck_hub_setup;
 mod ck_setup_cli;
 mod ck_upgrade_cli;
@@ -563,6 +564,11 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
     if let Command::Window(action) = args.command {
         return window_cli::run(action, args.subc, json_output).await;
     }
+    if let Command::Hub(action) = args.command {
+        return ck_hub::run(action, args.subc.as_deref(), json_output)
+            .await
+            .map_err(|error| decorate_error(error, args.json, args.subc.as_deref()));
+    }
     if let Command::Activity(options) = &args.command {
         return activity::run(
             options,
@@ -741,6 +747,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         Command::FleetLint { .. }
         | Command::Setup(_)
         | Command::SetupExtra(_)
+        | Command::Hub(_)
         | Command::Upgrade { .. }
         | Command::Help(_)
         | Command::External { .. }
@@ -1504,6 +1511,7 @@ enum Command {
     Dashboard,
     Setup(setup::SetupRequest),
     SetupExtra(ck_setup_cli::Extra),
+    Hub(ck_hub::Action),
     Upgrade {
         check: bool,
         verbose: bool,
@@ -7078,29 +7086,11 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
     // Built-in domains parse their verbs strictly and answer verbless/misused
     // invocations with the DOMAIN's help, not the whole command tree.
     match domain {
-        "help" => {
-            let topic = tail.first().map(|t| t.to_string_lossy());
-            Ok(Command::Help(match topic.as_deref() {
-                Some("setup") => SETUP_HELP.into(),
-                Some("upgrade") => UPGRADE_HELP.into(),
-                Some("module") => MODULE_HELP.into(),
-                Some("config") => config_cli::HELP.into(),
-                Some("policy-root") => policy_root_cli::HELP.into(),
-                Some("routes") => ROUTES_HELP.into(),
-                Some("catalog") => CATALOG_HELP.into(),
-                Some("provenance") => PROVENANCE_HELP.into(),
-                Some("quota") => QUOTA_HELP.into(),
-                Some("health") => HEALTH_HELP.into(),
-                Some("daemon") => DAEMON_HELP.into(),
-                Some("doctor") => doctor_cli::HELP.into(),
-                Some("machine") => MACHINE_HELP.into(),
-                Some("activity") => activity::HELP.into(),
-                Some("stack") => stack_cli::HELP.into(),
-                Some("window") => window_cli::HELP.into(),
-                _ => top_help(),
-            }))
-        }
+        "help" => Ok(Command::Help(ck_help::topic_help(
+            tail.first().and_then(|topic| topic.to_str()),
+        ))),
         "activity" => activity::parse(tail),
+        "hub" => ck_hub::parse(tail),
         "config" => config_cli::parse(tail),
         "policy-root" => policy_root_cli::parse(tail),
         "stack" => stack_cli::parse(tail),

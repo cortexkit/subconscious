@@ -1,0 +1,12 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","from":null,"mode":"agent"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"signin_needed","api_key_providers":["anthropic","openai"],"providers":["anthropic","openai-codex","openai","github-copilot"],"terminal_command":"ck doctor --agent"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"signin_failed","sentence":"Pi did not accept that API key."}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"signin_needed","api_key_providers":["anthropic","openai"],"providers":["anthropic","openai-codex","openai","github-copilot"],"terminal_command":"ck doctor --agent"}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"signin_done","provider":"openai"}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"consent_needed","bytes":76,"model":"fixture-model","provider":"openai","text_path":"<text_path>"}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"ready"}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"reply_delta","answer_id":1,"text":"The fixture echoed "}
+{"schema":"ck.doctor.event/v1","seq":9,"type":"reply_delta","answer_id":1,"text":"[redacted]"}
+{"schema":"ck.doctor.event/v1","seq":10,"type":"reply_end","answer_id":1}
+{"schema":"ck.doctor.event/v1","seq":11,"type":"idle","answer_id":1}
+{"schema":"ck.doctor.event/v1","seq":12,"type":"end","exit_code":0}

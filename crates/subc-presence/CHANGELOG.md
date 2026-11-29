@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.3
+
+- Use the fixed Linux system D-Bus socket for polkit authorization.
+- Split domain-qualified Windows credentials and pass a null domain for UPN logins.
+
+## 0.2.2
+
+- Let callers associate the Windows Hello and credential prompts with an app
+  window while retaining the hidden owner window for existing callers. Doctor
+  apps can pass their window handle to `ck doctor` with `--parent-window`.
+
 ## 0.2.1
 
 - Report non-interactive polkit authorization separately as

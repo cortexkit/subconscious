@@ -38,7 +38,7 @@ impl Rows {
     }
 }
 
-pub(super) use filing::file;
+pub(super) use filing::{file, preview, submit};
 
 mod filing {
     use std::{
@@ -46,6 +46,7 @@ mod filing {
         fs::File,
         path::{Path, PathBuf},
         process::{Output, Stdio},
+        sync::Arc,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
@@ -55,20 +56,39 @@ mod filing {
     };
     #[cfg(unix)]
     use std::os::fd::OwnedFd;
+    use tokio::io::AsyncWriteExt;
 
     #[cfg(unix)]
     use rustix::{
-        fs::{fchmod, fstat, mkdirat, open, openat, unlinkat, AtFlags, Mode, OFlags},
+        fs::{
+            fchmod, fstat, mkdirat, open, openat, renameat, unlinkat, AtFlags, FileType, Mode,
+            OFlags,
+        },
         io::Errno,
         process::geteuid,
     };
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use subc_control::ModuleProtocol;
     use subc_core::{
-        doctor::{run_program_pool, Prompter},
+        doctor::{self, run_program_pool, DoctorOptions, Programs, Prompter},
         setup,
     };
+    use subc_daemon::daemon_config;
 
     use super::super::super::utc_parts_from_epoch_secs;
+    use super::super::{interrupt, invocation, presence, response_budget, stream, LocalLogs};
     use super::*;
+
+    #[cfg(test)]
+    mod tests;
+
+    // The issue sample generator freezes preview time and the log-template hash key.
+    #[cfg(test)]
+    thread_local! {
+        static SAMPLE_REPORT: std::cell::Cell<Option<(Duration, [u8; 32])>> = const { std::cell::Cell::new(None) };
+    }
 
     const PUBLIC_CHECK_LIMIT: Duration = Duration::from_secs(10);
     const GH_LIMIT: Duration = Duration::from_secs(60);
@@ -83,6 +103,326 @@ mod filing {
     #[cfg(unix)]
     const FILE_MODE: Mode = Mode::from_bits_truncate(0o600);
 
+    const PREVIEW_SCHEMA: &str = "ck.doctor.issue_preview/v1";
+    const CHANGED: &str = "The report changed since you saw it; show it again.";
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Snapshot {
+        schema: String,
+        digest: String,
+        targets: Vec<Target>,
+        kept_local: Vec<KeptLocal>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Target {
+        // The digest uses compact JSON with these ASCII keys in sorted order.
+        owner: String,
+        public: bool,
+        repository: String,
+        text: String,
+        title: String,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct KeptLocal {
+        owner: String,
+        sentence: String,
+    }
+
+    fn digest(targets: &[Target]) -> io::Result<String> {
+        let canonical = serde_json::to_vec(targets)?;
+        Ok(format!("sha256:{:x}", Sha256::digest(canonical)))
+    }
+
+    pub(in super::super) fn preview(out: &mut impl Write) -> io::Result<()> {
+        let data = setup::data_directory().map_err(io::Error::other)?;
+        let terminal = Arc::new(Terminal::default());
+        let interrupt = Arc::new(Interrupt::default());
+        let (github_api, fail_secondary) = crate::doctor_cli::test_settings();
+        interrupt::listen(interrupt.clone(), terminal.clone(), fail_secondary);
+        let logs = Arc::new(LocalLogs);
+        let run = doctor::run_with_programs(
+            DoctorOptions::default(),
+            Programs {
+                prompter: terminal.as_ref(),
+                interrupt: &interrupt,
+                operator_budget: response_budget::operator(),
+                mode: cortexkit_doctor::Mode::Quick,
+                full_feedback: false,
+            },
+            logs.clone(),
+        );
+        let mut checked = run.checked;
+        let manifests = manifests(&mut checked, &interrupt);
+        let snapshot = prepare_preview(&data, manifests, logs.as_ref(), |repository| {
+            public_now(repository, github_api.as_deref(), &interrupt)
+        })?;
+        if interrupt.signal().is_some() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        write_preview(&data, &snapshot, out)
+    }
+
+    fn prepare_preview<'a>(
+        data: &Path,
+        manifests: impl IntoIterator<Item = (&'a CheckedProgram, ManifestOutcome)>,
+        logs: &dyn LogFallback,
+        mut public: impl FnMut(&str) -> bool,
+    ) -> io::Result<Snapshot> {
+        let mut targets = Vec::new();
+        let mut kept_local = Vec::new();
+        for (program, manifest) in manifests {
+            let (path, reason) = match manifest {
+                ManifestOutcome::Valid(manifest) => {
+                    let title = redact_secrets(&default_title(program)).into_owned();
+                    let now = report_time()?;
+                    let text = report_text(data, now, program, &manifest, logs, &title, "")?;
+                    if let Some(repository) =
+                        github_repository(manifest.repository()).filter(|repo| public(repo))
+                    {
+                        targets.push(Target {
+                            owner: program.module_id.clone(),
+                            public: true,
+                            repository: format!("https://github.com/{repository}"),
+                            text,
+                            title,
+                        });
+                        continue;
+                    }
+                    (
+                        save(data, now.as_secs(), "md", text.as_bytes())?,
+                        "The repository could not be verified as public.",
+                    )
+                }
+                _ => {
+                    let id = program
+                        .module_id
+                        .parse::<ModuleId>()
+                        .map_err(io::Error::other)?;
+                    (
+                        save_local_at(data, program, &id)?,
+                        "The module did not provide a valid manifest.",
+                    )
+                }
+            };
+            kept_local.push(KeptLocal {
+                owner: program.module_id.clone(),
+                sentence: stream::sentence(&format!(
+                    "{reason} The report was saved at {}.",
+                    path.display()
+                )),
+            });
+        }
+        Ok(Snapshot {
+            schema: PREVIEW_SCHEMA.into(),
+            digest: digest(&targets)?,
+            targets,
+            kept_local,
+        })
+    }
+
+    fn write_preview(data: &Path, snapshot: &Snapshot, out: &mut impl Write) -> io::Result<()> {
+        let mut bytes = serde_json::to_vec(snapshot)?;
+        bytes.push(b'\n');
+        save_snapshot(data, &snapshot.digest, &bytes)?;
+        out.write_all(&bytes)?;
+        out.flush()
+    }
+
+    pub(in super::super) fn submit(
+        events: &mut stream::Events<impl Write>,
+        digest: &str,
+        owner: Option<u64>,
+    ) -> io::Result<i32> {
+        let (github_api, fail_secondary) = crate::doctor_cli::test_settings();
+        let interrupt = Arc::new(Interrupt::default());
+        interrupt::listen(
+            interrupt.clone(),
+            Arc::new(Terminal::default()),
+            fail_secondary,
+        );
+        let data = setup::data_directory().map_err(io::Error::other);
+        submit_snapshot(
+            events,
+            || {
+                data.as_ref()
+                    .ok()
+                    .and_then(|data| load_snapshot(data, digest).ok())
+            },
+            |targets| destinations_current(targets, github_api.as_deref(), &interrupt),
+            |text| presence::confirm(text, owner),
+            |target| {
+                file_target(target, |operation, command, body| {
+                    run_gh(&interrupt, operation, command, body)
+                })
+            },
+        )
+    }
+
+    fn submit_snapshot(
+        events: &mut stream::Events<impl Write>,
+        load: impl FnOnce() -> Option<Snapshot>,
+        mut current: impl FnMut(&[Target]) -> bool,
+        confirm: impl FnOnce(&str) -> presence::Confirmation,
+        mut file_target: impl FnMut(&Target) -> Result<String, &'static str>,
+    ) -> io::Result<i32> {
+        events.emit("start", json!({"mode":invocation::Mode::Issue}))?;
+        let Some(snapshot) = load() else {
+            return submit_error(events, "report_changed", CHANGED);
+        };
+        if snapshot.targets.is_empty() {
+            return submit_error(
+                events,
+                "no_targets",
+                "There are no public issue reports to file.",
+            );
+        }
+        if !current(&snapshot.targets) {
+            return submit_error(events, "report_changed", CHANGED);
+        }
+        let prompt = presence::batch_prompt(
+            "File CortexKit reports as public issues: ",
+            snapshot.targets.len(),
+            |index, budget| {
+                let target = &snapshot.targets[index];
+                let repo = target
+                    .repository
+                    .strip_prefix("https://")
+                    .unwrap_or(&target.repository);
+                let title = target.title.escape_debug().to_string();
+                let room = budget - 4; // `: ` and two quotes
+                let title_share = title.encode_utf16().count().min(room / 2);
+                let repo = presence::prompt_label(repo, room - title_share);
+                let title = presence::prompt_label(&title, room - repo.encode_utf16().count());
+                format!("{repo}: \"{title}\"")
+            },
+        );
+        events.emit("confirm_wait", json!({"prompt":prompt}))?;
+        let confirmation = confirm(&prompt);
+        events.emit("confirm_result", json!({"outcome":confirmation}))?;
+        if confirmation != presence::Confirmation::Approved {
+            return submit_end(events, 2);
+        }
+        // The destinations may have changed while the person was deciding.
+        if !current(&snapshot.targets) {
+            return submit_error(events, "report_changed", CHANGED);
+        }
+        let mut filed = Vec::new();
+        let mut failed = Vec::new();
+        for target in &snapshot.targets {
+            match file_target(target) {
+                Ok(url) => filed.push(json!({"owner":target.owner,"url":url})),
+                Err(sentence) => failed.push(json!({"owner":target.owner,"sentence":sentence})),
+            }
+        }
+        let outcome = if failed.is_empty() {
+            "filed"
+        } else if filed.is_empty() {
+            "none_filed"
+        } else {
+            "partly_filed"
+        };
+        events.emit("issue_result", json!({"filed":filed,"failed":failed,"kept_local":snapshot.kept_local,"outcome":outcome}))?;
+        submit_end(events, i32::from(!failed.is_empty()))
+    }
+
+    fn submit_error(
+        events: &mut stream::Events<impl Write>,
+        code: &str,
+        sentence: &str,
+    ) -> io::Result<i32> {
+        events.emit("error", json!({"code":code,"sentence":sentence}))?;
+        submit_end(events, 2)
+    }
+
+    fn submit_end(events: &mut stream::Events<impl Write>, exit_code: i32) -> io::Result<i32> {
+        events.emit("end", json!({"exit_code":exit_code}))?;
+        Ok(exit_code)
+    }
+
+    fn destinations_current(
+        targets: &[Target],
+        github_api: Option<&OsStr>,
+        interrupt: &Interrupt,
+    ) -> bool {
+        let Ok(Some(config)) = daemon_config::load(daemon_config::default_config_path()) else {
+            return false;
+        };
+        let options = runner::Options::new();
+        let limits = runner::Limits::default();
+        destinations_match(
+            targets,
+            |owner| {
+                let module = config
+                    .modules
+                    .iter()
+                    .find(|module| module.module_id == owner)?;
+                if module.script.is_some()
+                    || module.protocol == ModuleProtocol::None
+                    || !module.program.is_absolute()
+                {
+                    return None;
+                }
+                let ManifestOutcome::Valid(manifest) =
+                    read_manifest(&module.program, interrupt, &options, limits)
+                else {
+                    return None;
+                };
+                github_repository(manifest.repository()).map(str::to_owned)
+            },
+            |repository| public_now(repository, github_api, interrupt),
+        ) && interrupt.signal().is_none()
+    }
+
+    fn destinations_match(
+        targets: &[Target],
+        mut module_repository: impl FnMut(&str) -> Option<String>,
+        mut public: impl FnMut(&str) -> bool,
+    ) -> bool {
+        targets.iter().all(|target| {
+            target.public
+                && module_repository(&target.owner).is_some_and(|repository| {
+                    target.repository.strip_prefix("https://github.com/")
+                        == Some(repository.as_str())
+                        && public(&repository)
+                })
+        })
+    }
+
+    fn file_target(
+        target: &Target,
+        mut run: impl FnMut(
+            &'static str,
+            &mut tokio::process::Command,
+            Option<&[u8]>,
+        ) -> Option<io::Result<Output>>,
+    ) -> Result<String, &'static str> {
+        let repository = target
+            .repository
+            .strip_prefix("https://github.com/")
+            .expect("rechecked repository");
+        let auth = run(
+            "gh auth status",
+            gh().args(["auth", "status", "--hostname", "github.com"]),
+            None,
+        );
+        if !auth.is_some_and(|result| result.is_ok_and(|output| output.status.success())) {
+            return Err("GitHub CLI sign-in is unavailable.");
+        }
+        run(
+            "gh issue create",
+            &mut create_command(repository, &target.title, Path::new("-")),
+            Some(target.text.as_bytes()),
+        )
+        .and_then(Result::ok)
+        .and_then(issue_url)
+        .ok_or("GitHub CLI did not confirm that it filed the issue.")
+    }
+
     enum ManifestOutcome {
         Valid(Manifest),
         Invalid,
@@ -96,15 +436,7 @@ mod filing {
         logs: &dyn LogFallback,
         github_api: Option<OsString>,
     ) -> Rows {
-        checked.retain(|program| !program.check.findings().is_empty());
-        checked.sort_unstable_by(|a, b| a.module_id.cmp(&b.module_id));
-        let limits = runner::Limits::default();
-        let options = runner::Options::new();
-        let manifests = run_program_pool(
-            checked.iter().collect(),
-            |program| (program, manifest(program, interrupt, &options, limits)),
-            |program| (program, ManifestOutcome::Skipped("manifest_not_started")),
-        );
+        let manifests = manifests(&mut checked, interrupt);
         let flow = Flow {
             terminal,
             interrupt,
@@ -119,6 +451,21 @@ mod filing {
         )
     }
 
+    fn manifests<'a>(
+        checked: &'a mut Vec<CheckedProgram>,
+        interrupt: &Interrupt,
+    ) -> Vec<(&'a CheckedProgram, ManifestOutcome)> {
+        checked.retain(|program| !program.check.findings().is_empty());
+        checked.sort_unstable_by(|a, b| a.module_id.cmp(&b.module_id));
+        let limits = runner::Limits::default();
+        let options = runner::Options::new();
+        run_program_pool(
+            checked.iter().collect(),
+            |program| (program, manifest(program, interrupt, &options, limits)),
+            |program| (program, ManifestOutcome::Skipped("manifest_not_started")),
+        )
+    }
+
     fn manifest(
         program: &CheckedProgram,
         interrupt: &Interrupt,
@@ -128,12 +475,21 @@ mod filing {
         if !program.unchanged() {
             return ManifestOutcome::Skipped("program_changed");
         }
+        read_manifest(&program.path, interrupt, options, limits)
+    }
+
+    fn read_manifest(
+        path: &Path,
+        interrupt: &Interrupt,
+        options: &runner::Options,
+        limits: runner::Limits,
+    ) -> ManifestOutcome {
         let deadline =
             Instant::now() + limits.manifest + limits.term_to_kill.max(limits.exit_grace);
         let Some(_guard) = interrupt.protect("a module manifest", deadline) else {
             return ManifestOutcome::Skipped("manifest_not_started");
         };
-        match runner::manifest(&program.path, options) {
+        match runner::manifest(path, options) {
             Ok(manifest) => ManifestOutcome::Valid(manifest),
             // A rejected repository (DecodeError::Repository) is an invalid
             // manifest too. The local report contains the check, not the manifest error.
@@ -147,12 +503,26 @@ mod filing {
 
     fn save_local(program: &CheckedProgram, module_id: &ModuleId) -> io::Result<PathBuf> {
         let data = setup::data_directory().map_err(io::Error::other)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?;
-        let ctx = report_context(&data, now)?;
+        save_local_at(&data, program, module_id)
+    }
+
+    fn save_local_at(
+        data: &Path,
+        program: &CheckedProgram,
+        module_id: &ModuleId,
+    ) -> io::Result<PathBuf> {
+        let now = report_time()?;
+        let ctx = report_context(data, now)?;
         let body = build_local_report(&ctx, module_id, &program.check).map_err(io::Error::other)?;
-        save(&data, now.as_secs(), "json", &body)
+        save(data, now.as_secs(), "json", &body)
+    }
+
+    fn default_title(program: &CheckedProgram) -> String {
+        format!(
+            "{}: {}",
+            program.module_id,
+            program.check.findings()[0].id()
+        )
     }
 
     struct Flow<'a> {
@@ -197,13 +567,6 @@ mod filing {
                 }
             };
             let repository = github_repository(manifest.repository());
-            let default_title = || {
-                format!(
-                    "{}: {}",
-                    program.module_id,
-                    program.check.findings()[0].id()
-                )
-            };
             let can_prompt = repository.is_some() && self.terminal.interactive();
             let (title, description) = if can_prompt {
                 let prompt = format!("\n{}: Issue title (required): ", program.module_id);
@@ -222,7 +585,7 @@ mod filing {
                     .unwrap_or_default();
                 (title, description)
             } else {
-                (default_title(), String::new())
+                (default_title(program), String::new())
             };
 
             if self.interrupt.signal().is_some() {
@@ -277,6 +640,7 @@ mod filing {
                 self.interrupt,
                 "gh auth status",
                 gh().args(["auth", "status", "--hostname", "github.com"]),
+                None,
             ) else {
                 return;
             };
@@ -285,29 +649,14 @@ mod filing {
                 let Some(created) = run_gh(
                     self.interrupt,
                     "gh issue create",
-                    gh().args([
-                        "issue",
-                        "create",
-                        "--repo",
-                        &format!("github.com/{repository}"),
-                        "--title",
-                        title,
-                        "--body-file",
-                    ])
-                    .arg(path),
+                    &mut create_command(repository, title, path),
+                    None,
                 ) else {
                     return;
                 };
-                if let Ok(result) = created {
-                    let url = String::from_utf8_lossy(&result.stdout);
-                    let url = url.trim();
-                    if result.status.success()
-                        && url.starts_with("https://github.com/")
-                        && !url.chars().any(char::is_whitespace)
-                    {
-                        row.outcome = format!("filed {url}");
-                        return;
-                    }
+                if let Some(url) = created.ok().and_then(issue_url) {
+                    row.outcome = format!("filed {url}");
+                    return;
                 }
                 row.failed = true;
             }
@@ -383,6 +732,16 @@ mod filing {
                 .is_some_and(|repo| !repo.private)
     }
 
+    fn public_now(repository: &str, test_api: Option<&OsStr>, interrupt: &Interrupt) -> bool {
+        let Some(_guard) = interrupt.protect(
+            "the public repository check",
+            Instant::now() + PUBLIC_CHECK_LIMIT,
+        ) else {
+            return false;
+        };
+        is_public(repository, test_api)
+    }
+
     fn gh() -> tokio::process::Command {
         let mut command = tokio::process::Command::new("gh");
         command
@@ -395,27 +754,67 @@ mod filing {
         command
     }
 
+    fn create_command(repository: &str, title: &str, path: &Path) -> tokio::process::Command {
+        let mut command = gh();
+        command
+            .args([
+                "issue",
+                "create",
+                "--repo",
+                &format!("github.com/{repository}"),
+                "--title",
+                title,
+                "--body-file",
+            ])
+            .arg(path);
+        command
+    }
+
+    fn issue_url(output: Output) -> Option<String> {
+        let url = String::from_utf8_lossy(&output.stdout);
+        let url = url.trim();
+        (output.status.success()
+            && url.starts_with("https://github.com/")
+            && !url.chars().any(char::is_whitespace))
+        .then(|| url.to_owned())
+    }
+
     fn run_gh(
         interrupt: &Interrupt,
         operation: &'static str,
         command: &mut tokio::process::Command,
+        body: Option<&[u8]>,
     ) -> Option<io::Result<Output>> {
         let deadline = Instant::now() + GH_LIMIT;
         let _guard = interrupt.protect(operation, deadline)?;
         Some(tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                tokio::time::timeout_at(deadline.into(), gh_output(command)).await?
+                tokio::time::timeout_at(deadline.into(), gh_output(command, body)).await?
             })
         }))
     }
 
     #[cfg(unix)]
-    async fn gh_output(command: &mut tokio::process::Command) -> io::Result<Output> {
-        command.output().await
+    async fn gh_output(
+        command: &mut tokio::process::Command,
+        body: Option<&[u8]>,
+    ) -> io::Result<Output> {
+        let Some(body) = body else {
+            return command.output().await;
+        };
+        let child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        gh_wait(child, Some(body)).await
     }
 
     #[cfg(windows)]
-    async fn gh_output(command: &mut tokio::process::Command) -> io::Result<Output> {
+    async fn gh_output(
+        command: &mut tokio::process::Command,
+        body: Option<&[u8]>,
+    ) -> io::Result<Output> {
         use subc_jobobject::{ContainedChild, JobObject, CREATE_SUSPENDED_FLAG};
 
         // A separate process group keeps console Ctrl-C from interrupting gh.
@@ -423,6 +822,9 @@ mod filing {
         // killed when the timeout drops the job.
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         let job = JobObject::new()?;
+        if body.is_some() {
+            command.stdin(Stdio::piped());
+        }
         let child = command
             .creation_flags(CREATE_SUSPENDED_FLAG | CREATE_NEW_PROCESS_GROUP)
             .stdout(Stdio::piped())
@@ -430,7 +832,17 @@ mod filing {
             .spawn()?;
         let pid = child.id().expect("a newly spawned child has a pid");
         let ContainedChild { child, job: _job } = ContainedChild::contain(child, job, pid)?;
-        child.wait_with_output().await
+        gh_wait(child, body).await
+    }
+
+    async fn gh_wait(mut child: tokio::process::Child, body: Option<&[u8]>) -> io::Result<Output> {
+        let Some(body) = body else {
+            return child.wait_with_output().await;
+        };
+        let mut stdin = child.stdin.take().expect("issue body needs a pipe");
+        let write = async move { stdin.write_all(body).await };
+        let (_, output) = tokio::try_join!(write, child.wait_with_output())?;
+        Ok(output)
     }
 
     fn fallback_url(repo: &str, title: &str, body: &str) -> String {
@@ -465,6 +877,10 @@ mod filing {
         let config = subc_daemon::daemon_config::default_config_path();
         let mut key = [0; 32];
         getrandom::fill(&mut key).map_err(|error| io::Error::other(error.to_string()))?;
+        #[cfg(test)]
+        if let Some((_, sample_key)) = SAMPLE_REPORT.get() {
+            key = sample_key;
+        }
         Ok(ReportContext::new(
             key,
             now.as_millis() as i64,
@@ -474,6 +890,16 @@ mod filing {
         ))
     }
 
+    fn report_time() -> io::Result<Duration> {
+        #[cfg(test)]
+        if let Some((now, _)) = SAMPLE_REPORT.get() {
+            return Ok(now);
+        }
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)
+    }
+
     fn build_and_save(
         program: &CheckedProgram,
         manifest: &Manifest,
@@ -481,11 +907,23 @@ mod filing {
         title: &str,
         description: &str,
     ) -> io::Result<(String, PathBuf)> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?;
+        let now = report_time()?;
         let data = setup::data_directory().map_err(io::Error::other)?;
-        let ctx = report_context(&data, now)?;
+        let body = report_text(&data, now, program, manifest, logs, title, description)?;
+        let path = save(&data, now.as_secs(), "md", body.as_bytes())?;
+        Ok((body, path))
+    }
+
+    fn report_text(
+        data: &Path,
+        now: Duration,
+        program: &CheckedProgram,
+        manifest: &Manifest,
+        logs: &dyn LogFallback,
+        title: &str,
+        description: &str,
+    ) -> io::Result<String> {
+        let ctx = report_context(data, now)?;
         let log_tail = logs.tail(&program.module_id).tail.ok().flatten();
         let lines = log_tail
             .as_ref()
@@ -501,14 +939,27 @@ mod filing {
             REPORT_BYTES,
         )
         .with_log_tails(&lines);
-        let body = String::from_utf8(build_report(&ctx, &input).map_err(io::Error::other)?)
-            .map_err(io::Error::other)?;
-        let path = save(&data, now.as_secs(), "md", body.as_bytes())?;
-        Ok((body, path))
+        String::from_utf8(build_report(&ctx, &input).map_err(io::Error::other)?)
+            .map_err(io::Error::other)
     }
 
     fn save(data: &Path, seconds: u64, extension: &str, body: &[u8]) -> io::Result<PathBuf> {
         let (reports, directory) = report_directory(data)?;
+        save_at(&reports, &directory, seconds, extension, body)
+    }
+
+    #[cfg(unix)]
+    type Reports = OwnedFd;
+    #[cfg(windows)]
+    type Reports = Vec<File>;
+
+    fn save_at(
+        reports: &Reports,
+        directory: &Path,
+        seconds: u64,
+        extension: &str,
+        body: &[u8],
+    ) -> io::Result<PathBuf> {
         let utc = utc_parts_from_epoch_secs(seconds);
         let (year, month, day, hour, minute, second) = (
             utc.year,
@@ -526,13 +977,89 @@ mod filing {
                 "{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z-{suffix:016x}.{extension}"
             );
             let path = directory.join(&name);
-            match write_new(&reports, &path, body) {
+            match write_new(reports, &path, body) {
                 Ok(()) => return Ok(path),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
                 Err(error) => return Err(error),
             }
         }
         Err(io::ErrorKind::AlreadyExists.into())
+    }
+
+    fn snapshot_name(digest: &str) -> io::Result<String> {
+        if !invocation::valid_digest(digest) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        // Use only the hex portion; a colon is not a portable filename character.
+        Ok(format!("issue-preview-{}.json", &digest["sha256:".len()..]))
+    }
+
+    fn save_snapshot(data: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
+        let name = snapshot_name(digest)?;
+        let (reports, directory) = report_directory(data)?;
+        // Fill an exclusive owner-only file before publishing it under the digest.
+        let staged = save_at(&reports, &directory, report_time()?.as_secs(), "tmp", bytes)?;
+        install_snapshot(&reports, &staged, &directory.join(name))
+    }
+
+    fn load_snapshot(data: &Path, requested: &str) -> io::Result<Snapshot> {
+        let name = snapshot_name(requested)?;
+        let (reports, directory) = report_directory(data)?;
+        let file = open_snapshot(&reports, &directory.join(name))?;
+        let snapshot: Snapshot = serde_json::from_reader(io::BufReader::new(file))?;
+        if snapshot.schema != PREVIEW_SCHEMA
+            || snapshot.digest != requested
+            || digest(&snapshot.targets)? != requested
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(snapshot)
+    }
+
+    #[cfg(unix)]
+    fn install_snapshot(reports: &Reports, staged: &Path, path: &Path) -> io::Result<()> {
+        let from = staged.file_name().expect("generated staging filename");
+        let to = path.file_name().expect("generated snapshot filename");
+        let result = renameat(reports, from, reports, to);
+        if result.is_err() {
+            let _ = unlinkat(reports, from, AtFlags::empty());
+        }
+        Ok(result?)
+    }
+
+    #[cfg(windows)]
+    fn install_snapshot(_reports: &Reports, staged: &Path, path: &Path) -> io::Result<()> {
+        let result = std::fs::rename(staged, path);
+        if result.is_err() {
+            let _ = std::fs::remove_file(staged);
+        }
+        result
+    }
+
+    #[cfg(unix)]
+    fn open_snapshot(reports: &Reports, path: &Path) -> io::Result<File> {
+        let name = path.file_name().expect("generated snapshot filename");
+        let fd = openat(
+            reports,
+            name,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        )?;
+        let stat = fstat(&fd)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || stat.st_uid != geteuid().as_raw()
+            || stat.st_mode & 0o077 != 0
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(File::from(fd))
+    }
+
+    #[cfg(windows)]
+    fn open_snapshot(_reports: &Reports, path: &Path) -> io::Result<File> {
+        let file = subc_os::open_regular_nofollow_all(path).map_err(io::Error::other)?;
+        subc_os::windows_acl::verify_owner_only(&file)?;
+        Ok(file)
     }
 
     #[cfg(unix)]

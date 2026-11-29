@@ -8,8 +8,10 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use rustix::process::{geteuid, getpid, pidfd_open, PidfdFlags};
+use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{Fd, Value};
+use zbus::Address;
 
 use crate::{polkit, Outcome, Withdraw};
 
@@ -23,6 +25,12 @@ const WITHDRAW_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 fn authority(connection: &Connection) -> zbus::Result<Proxy<'_>> {
     Proxy::new(connection, AUTHORITY, AUTHORITY_PATH, AUTHORITY_INTERFACE)
+}
+
+fn connect_system_bus<T>(mut connect: impl FnMut(Address) -> zbus::Result<T>) -> zbus::Result<T> {
+    // An address supplied by the caller does not establish system authority.
+    connect("unix:path=/run/dbus/system_bus_socket".try_into()?)
+        .or_else(|_| connect("unix:path=/var/run/dbus/system_bus_socket".try_into()?))
 }
 
 #[derive(Default)]
@@ -169,7 +177,7 @@ fn prompt_as_user(
     if !std::path::Path::new(&polkit::action_path(uid)).exists() {
         return Outcome::SetupRequired;
     }
-    let Ok(connection) = Connection::system() else {
+    let Ok(connection) = connect_system_bus(|address| Builder::address(address)?.build()) else {
         return Outcome::ProviderError;
     };
     let Some(subject) = subject(uid) else {
@@ -251,6 +259,45 @@ fn prompt_as_user(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_presence_ignores_caller_system_bus_address() {
+        const TEST: &str = "linux::tests::linux_presence_ignores_caller_system_bus_address";
+        const CHILD: &str = "CK_TEST_SYSTEM_BUS_ADDRESS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env(CHILD, "1")
+                .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/not-the-system-bus")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        let mut attempts = Vec::new();
+        connect_system_bus(|address| {
+            attempts.push(address.to_string());
+            if attempts.len() == 1 {
+                assert_eq!(attempts[0], "unix:path=/run/dbus/system_bus_socket");
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            attempts,
+            [
+                "unix:path=/run/dbus/system_bus_socket",
+                "unix:path=/var/run/dbus/system_bus_socket"
+            ]
+        );
+    }
 
     #[test]
     fn root_user_is_provider_error_before_setup_or_bus() {

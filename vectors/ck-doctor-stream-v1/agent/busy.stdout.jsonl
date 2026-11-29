@@ -1,0 +1,8 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","from":null,"mode":"agent"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"consent_needed","bytes":76,"model":"fixture-model","provider":"openai","text_path":"<text_path>"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"ready"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"reply_delta","answer_id":1,"text":"Still checking…"}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"error","code":"busy","sentence":"The rescue agent is still answering."}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"reply_end","answer_id":1}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"idle","answer_id":1}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"end","exit_code":0}

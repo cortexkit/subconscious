@@ -1,0 +1,3 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","from":null,"mode":"check"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"error","code":"from_refused","sentence":"The --from file is not a valid ck.doctor.from/v1 object."}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"end","exit_code":2}

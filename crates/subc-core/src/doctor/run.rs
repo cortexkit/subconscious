@@ -18,12 +18,12 @@ use super::{
     classify_service_and_daemon, fix,
     host::{DoctorDaemon, RpcError, RpcResult, SystemHost},
     module_checks::{self, ModuleFindings, OfflineLogs, HEALTH, LIST},
-    program_checks::{self, CheckedProgram, ProgramChecks, ProgramConfig},
+    program_checks::{self, CheckedProgram, CompletedCheck, ProgramChecks, ProgramConfig},
     program_fixes::Programs,
     report::{DoctorReport, DoctorRun, Finding, Layer, LogTailRecord, Offer, Severity},
     stack_checks::{self, SignatureProbes},
     window_checks::{self, WindowFindings},
-    DescribeOutcome, DoctorHost, DoctorOptions, LogFallback,
+    DescribeOutcome, DoctorHost, DoctorOptions, Interrupt, LogFallback, ModuleCheck,
 };
 
 /// Run one diagnostic pass and, when requested, attempt the offered window revert.
@@ -74,16 +74,10 @@ pub fn run_with_programs_and_summary(
     logs: Arc<dyn LogFallback>,
 ) -> (ProgramRun, Option<usize>) {
     let options = effective_options(options);
-    let host = SystemHost::default();
     let host = if options.fix || (programs.mode == Mode::Full && programs.full_feedback) {
-        // The SDK's connection-wide timeout must not cut off a long drain or
-        // operator prompt. The host still bounds each call by its own deadline.
-        let call_timeout = Duration::from_millis(u64::MAX)
-            .saturating_add(super::program_fixes::DRAIN_RESPONSE_MARGIN)
-            .saturating_add(programs.operator_budget);
-        SystemHost { call_timeout }
+        mutation_host(programs.operator_budget)
     } else {
-        host
+        SystemHost::default()
     };
     run_with_programs_on(
         Arc::new(host),
@@ -93,6 +87,139 @@ pub fn run_with_programs_and_summary(
         &Limits::default(),
         &ProgramConfig::default(),
     )
+}
+
+fn mutation_host(operator_budget: Duration) -> SystemHost {
+    // The connection-wide timeout must not cut off a long drain or prompt.
+    // The host still bounds each call by its own deadline.
+    SystemHost {
+        call_timeout: Duration::from_millis(u64::MAX)
+            .saturating_add(super::program_fixes::DRAIN_RESPONSE_MARGIN)
+            .saturating_add(operator_budget),
+    }
+}
+
+/// Progress from a read-only check pass. Program results need the daemon's
+/// capability declarations before they can be classified.
+#[doc(hidden)]
+pub enum CheckProgress<'a> {
+    Configured(&'a [String]),
+    ModuleStarted(&'a str),
+    Stack(&'a DoctorReport, Option<usize>),
+    ModuleFinished(ModuleCheck, Vec<Finding>),
+}
+
+/// Check the local stack and module programs without prompting or reading stdin.
+#[doc(hidden)]
+pub fn check_with_progress(
+    connection_override: Option<PathBuf>,
+    first_module: Option<&str>,
+    logs: Arc<dyn LogFallback>,
+    progress: impl FnMut(CheckProgress<'_>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    check_progress_on(
+        Arc::new(SystemHost::default()),
+        connection_override,
+        first_module,
+        logs,
+        &Limits::default(),
+        &ProgramConfig::default(),
+        progress,
+    )
+}
+
+fn check_progress_on(
+    host: Arc<dyn DoctorHost>,
+    path: Option<PathBuf>,
+    first_module: Option<&str>,
+    logs: Arc<dyn LogFallback>,
+    limits: &Limits,
+    config: &ProgramConfig,
+    mut progress: impl FnMut(CheckProgress<'_>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    enum Update {
+        Stack(Box<Pass>),
+        Admitted(String),
+        Completed(CompletedCheck),
+    }
+
+    let start = Instant::now();
+    let (configured, mut jobs) = program_checks::configured(config, path.as_deref());
+    let mut ids: Vec<_> = configured
+        .modules
+        .iter()
+        .map(|row| row.id.clone())
+        .collect();
+    ids.extend(jobs.iter().map(|(id, _)| id.clone()));
+    ids.sort_unstable();
+    if let Some(index) = jobs
+        .iter()
+        .position(|(id, _)| Some(id.as_str()) == first_module)
+    {
+        jobs[..=index].rotate_right(1);
+    }
+    progress(CheckProgress::Configured(&ids))?;
+    thread::scope(|scope| {
+        let (sender, receiver) = mpsc::channel();
+        let stack = sender.clone();
+        let stack_path = path.clone();
+        scope.spawn(move || {
+            let local = pass(&host, &logs, stack_path, limits, false, true);
+            let _ = stack.send(Update::Stack(Box::new(local)));
+        });
+        scope.spawn(move || {
+            program_checks::quick_checks(
+                config,
+                &Interrupt::default(),
+                start,
+                jobs,
+                |id| {
+                    let _ = sender.send(Update::Admitted(id.to_owned()));
+                },
+                |check| {
+                    let _ = sender.send(Update::Completed(check));
+                },
+            );
+        });
+
+        let mut declarations = None;
+        let mut waiting = Vec::new();
+        let mut not_asked = configured.modules;
+        for update in receiver {
+            match update {
+                Update::Admitted(id) => progress(CheckProgress::ModuleStarted(&id))?,
+                Update::Stack(mut local) => {
+                    let running = local.running_modules;
+                    let declared = std::mem::take(&mut local.doctor_declarations);
+                    local.findings.extend(configured.findings.iter().cloned());
+                    Finding::sort(&mut local.findings);
+                    progress(CheckProgress::Stack(
+                        &local.report(path.clone(), None, None).document,
+                        running,
+                    ))?;
+                    // A group includes daemon and helper findings, so do not emit
+                    // a helper result before the stack's module observations.
+                    for row in not_asked.drain(..) {
+                        progress(CheckProgress::ModuleStarted(&row.id))?;
+                        progress(CheckProgress::ModuleFinished(row, Vec::new()))?;
+                    }
+                    for check in waiting.drain(..) {
+                        let (row, findings) = CompletedCheck::classify(check, &declared);
+                        progress(CheckProgress::ModuleFinished(row, findings))?;
+                    }
+                    declarations = Some(declared);
+                }
+                Update::Completed(check) => match &declarations {
+                    Some(declared) => {
+                        let (row, findings) = check.classify(declared);
+                        progress(CheckProgress::ModuleFinished(row, findings))?;
+                    }
+                    None => waiting.push(check),
+                },
+            }
+        }
+        Ok(())
+    })
 }
 
 pub(super) struct Limits {
@@ -213,17 +340,15 @@ pub(super) fn run_with_programs_on(
             pass.add_program_checks(checks);
             return pass;
         }
-        thread::scope(|scope| {
-            let start = Instant::now();
-            let override_path = path.as_deref();
-            let interrupt = programs.interrupt;
-            let checks = scope.spawn(move || {
-                program_checks::check_all(config, override_path, interrupt, start, None)
-            });
-            let mut pass = pass(&host, &logs, path.clone(), limits, options.fix, true);
-            pass.add_program_checks(checks.join().expect("program check worker panicked"));
-            pass
-        })
+        quick_program_pass(
+            &host,
+            &logs,
+            path.clone(),
+            limits,
+            config,
+            programs.interrupt,
+            options.fix,
+        )
     };
     let first = check();
     if !options.fix {
@@ -233,6 +358,27 @@ pub(super) fn run_with_programs_on(
     let (last, fix, exit) = fix_program_pass(&host, first, check, &programs, limits, config);
     let running = last.running_modules;
     (last.program_report(path, Some(fix), exit), running)
+}
+
+fn quick_program_pass(
+    host: &Arc<dyn DoctorHost>,
+    logs: &Arc<dyn LogFallback>,
+    path: Option<PathBuf>,
+    limits: &Limits,
+    config: &ProgramConfig,
+    interrupt: &Interrupt,
+    guard_revert: bool,
+) -> Pass {
+    thread::scope(|scope| {
+        let start = Instant::now();
+        let override_path = path.as_deref();
+        let checks = scope.spawn(move || {
+            program_checks::check_all(config, override_path, interrupt, start, None)
+        });
+        let mut pass = pass(host, logs, path.clone(), limits, guard_revert, true);
+        pass.add_program_checks(checks.join().expect("program check worker panicked"));
+        pass
+    })
 }
 
 fn fix_program_pass(
@@ -361,6 +507,97 @@ impl Pass {
             exit_code: exit.unwrap_or(u8::from(!ok)),
         }
     }
+}
+
+/// One validated module program and the exact finding that can be displayed for approval.
+#[doc(hidden)]
+pub struct StreamFix<'a> {
+    pub program: &'a CheckedProgram,
+    pub finding: &'a cortexkit_doctor::Finding,
+}
+
+impl ProgramRun {
+    #[doc(hidden)]
+    pub fn stream_fix(&self, owner: &str, id: &str) -> Option<StreamFix<'_>> {
+        stream_fix(&self.run.document.findings, &self.checked, owner, id)
+    }
+}
+
+fn stream_fix<'a>(
+    findings: &[Finding],
+    checked: &'a [CheckedProgram],
+    owner: &str,
+    id: &str,
+) -> Option<StreamFix<'a>> {
+    let mut rows = findings
+        .iter()
+        .filter(|row| row.owner == owner && row.id == id);
+    rows.next()?.stream_fix()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    let program = checked.iter().find(|program| program.module_id == owner)?;
+    let finding = program
+        .check
+        .findings()
+        .iter()
+        .find(|row| row.id().as_str() == id)?;
+    Some(StreamFix { program, finding })
+}
+
+/// Recheck the approved finding against current configuration and observations,
+/// then apply it once through the same stop/restore path as a terminal fix.
+/// `None` means the approval is stale and nothing was applied.
+#[doc(hidden)]
+pub fn apply_stream_fix(
+    programs: &Programs<'_>,
+    logs: Arc<dyn LogFallback>,
+    approved: &StreamFix<'_>,
+) -> Option<super::ModuleFix> {
+    let limits = Limits::default();
+    let config = ProgramConfig::default();
+    let host: Arc<dyn DoctorHost> = Arc::new(mutation_host(programs.operator_budget));
+    apply_stream_fix_on(programs, &host, &logs, &limits, &config, approved)
+}
+
+pub(super) fn apply_stream_fix_on(
+    programs: &Programs<'_>,
+    host: &Arc<dyn DoctorHost>,
+    logs: &Arc<dyn LogFallback>,
+    limits: &Limits,
+    config: &ProgramConfig,
+    approved: &StreamFix<'_>,
+) -> Option<super::ModuleFix> {
+    let mut fresh = quick_program_pass(host, logs, None, limits, config, programs.interrupt, true);
+    let current = stream_fix(
+        &fresh.findings,
+        &fresh.programs.as_ref()?.checked,
+        &approved.program.module_id,
+        approved.finding.id().as_str(),
+    )?;
+    let before = approved.finding.fix();
+    let now = current.finding.fix();
+    let old_plan = before.plan()?;
+    let new_plan = now.plan()?;
+    if old_plan.digest() != new_plan.digest()
+        || old_plan.timeout_ms() != new_plan.timeout_ms()
+        || before.class() != now.class()
+        || before.needs_stop() != now.needs_stop()
+        || approved.program.path != current.program.path
+        || approved.program.identity != current.program.identity
+    {
+        return None;
+    }
+
+    let mut daemon = super::program_fixes::Daemon::new(host, fresh.daemon.take(), limits.rpc)
+        .require_verified_stop();
+    Some(super::program_fixes::repair_selected(
+        programs,
+        &mut daemon,
+        config,
+        current.program,
+        current.finding,
+    ))
 }
 
 fn pass(

@@ -1551,6 +1551,439 @@ fn supervisor_row(id: &str, state: &str, live: bool) -> subc_control::Supervisor
     .with_drain_timeout_ms(Some(200))
 }
 
+fn doctor_stream_frames(stdout: &[u8]) -> Vec<Value> {
+    assert!(stdout.ends_with(b"\n"));
+    assert!(!stdout.contains(&b'\r'));
+    let lines: Vec<Value> = text(stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{error}: {line}")))
+        .collect();
+    for (index, event) in lines.iter().enumerate() {
+        assert_eq!(event["schema"], "ck.doctor.event/v1");
+        assert_eq!(event["seq"], index + 1);
+    }
+    assert_eq!(lines.first().unwrap()["type"], "start");
+    assert_eq!(lines.last().unwrap()["type"], "end");
+    lines
+}
+
+fn doctor_stream_refusal(output: Output, code: &str, mode: Option<&str>) {
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    let events = doctor_stream_frames(&output.stdout);
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events[0]["mode"], json!(mode));
+    assert_eq!(events[1]["type"], "error");
+    assert_eq!(events[1]["code"], code);
+    assert!(!events[1]["sentence"].as_str().unwrap().is_empty());
+    assert_eq!(events[2]["exit_code"], 2);
+}
+
+#[test]
+fn doctor_stream_every_usage_refusal_has_a_handshake() {
+    let rig = Rig::new();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let only = format!("vault/check.failed@{digest}");
+    let duplicate = format!("{only},{only}");
+    for args in [
+        vec!["doctor", "--full", "--json", "--stream"],
+        vec!["doctor", "--report", "--json", "--stream"],
+        vec!["--subc", "missing", "doctor", "--json", "--stream"],
+        vec!["doctor", "--stream", "--json", "--subc", "missing"],
+        vec!["--verbose", "doctor", "--json", "--stream"],
+        vec!["doctor", "--json", "--stream", "--forget"],
+        vec!["--stream", "doctor", "--json", "--unknown"],
+        vec!["doctor", "--json", "--stream", "--only", &only],
+    ] {
+        doctor_stream_refusal(rig.output(&args), "usage", Some("check"));
+    }
+    for bad_only in ["vault/check.failed@bad-digest", &duplicate] {
+        doctor_stream_refusal(
+            rig.output(&["doctor", "--fix", "--json", "--stream", "--only", bad_only]),
+            "usage",
+            Some("fix"),
+        );
+    }
+    doctor_stream_refusal(
+        rig.output(&[
+            "doctor",
+            "--fix",
+            "--json",
+            "--stream",
+            "--only",
+            &only,
+            "--parent-window",
+            "0xff",
+        ]),
+        "usage",
+        Some("fix"),
+    );
+    doctor_stream_refusal(
+        rig.output(&["doctor", "--issue", "--json", "--stream", "--submit"]),
+        "usage",
+        Some("issue"),
+    );
+    let mut fix = rig.command(&["doctor", "--fix", "--json", "--stream", "--only", &only]);
+    fix.env("SUBC_CONNECTION_FILE", "override");
+    doctor_stream_refusal(fix.output().unwrap(), "usage", Some("fix"));
+    let agent = ["doctor", "--agent", "--stream"];
+    doctor_stream_refusal(rig.output(&agent), "usage", Some("agent"));
+    doctor_stream_refusal(
+        rig.command(&agent)
+            .env("SUBC_CONNECTION_FILE", "override")
+            .output()
+            .unwrap(),
+        "usage",
+        Some("agent"),
+    );
+    let ckni = rig
+        .root
+        .join(format!("bin/ckni{}", std::env::consts::EXE_SUFFIX));
+    fs::hard_link(CK, &ckni)
+        .or_else(|_| fs::copy(CK, &ckni).map(|_| ()))
+        .unwrap();
+    doctor_stream_refusal(
+        rig.command_as(&ckni, &agent).output().unwrap(),
+        "usage",
+        Some("agent"),
+    );
+
+    let forced = rig.output(&[
+        "doctor", "--fix", "--json", "--stream", "--only", &only, "--force",
+    ]);
+    assert_eq!(forced.status.code(), Some(2));
+    let frames = doctor_stream_frames(&forced.stdout);
+    assert_eq!(frames.len(), 3, "{frames:?}");
+    assert_eq!(frames[0]["mode"], "fix");
+    assert_eq!(frames[1]["type"], "fix_skipped");
+    assert_eq!(frames[1]["reason"], "gone");
+    assert_eq!(frames[2]["exit_code"], 2);
+    let legacy = rig.output(&["doctor", "--fix", "--json", "--force"]);
+    assert_eq!(legacy.status.code(), Some(2));
+    assert!(legacy.stdout.is_empty());
+}
+
+#[test]
+fn doctor_stream_reads_group_start_before_helper_release() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+        sync::mpsc,
+    };
+
+    let mut rig = Rig::new();
+    rig.program("aaa", json!({"check":"clean"}));
+    let held = rig.program("claustrum", json!({"wait_stage":"check"}));
+    fs::write(
+        rig.root.join("failure.json"),
+        br#"{"schema":"ck.doctor.from/v1","module":"claustrum","code":"private-code","at_ms":0}"#,
+    )
+    .unwrap();
+    let mut child = rig
+        .command(&["doctor", "--json", "--stream", "--from", "failure.json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (send, recv) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if send.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let release = rig.stage(&held, "check.release");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut lines = Vec::new();
+    let first = loop {
+        match recv.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                let event: Value = serde_json::from_str(&line).unwrap();
+                let admitted = event["type"] == "group_start"
+                    && event["group"].as_str().unwrap().starts_with("module:");
+                lines.push(line);
+                if admitted {
+                    break Some(event);
+                }
+            }
+            Err(_) => break None,
+        }
+    };
+    let completed_before_release = rig.stage(&held, "check.finished").exists();
+    // Also unblock the helper on a timeout so a failing test cannot strand it.
+    fs::write(release, b"release").unwrap();
+    let first = first.expect("timed out reading a module group_start before releasing the helper");
+    assert_eq!(
+        first["group"], "module:claustrum",
+        "--from changes scheduler admission, not just the drawing order"
+    );
+    assert!(
+        !completed_before_release,
+        "the held helper completed without release"
+    );
+    lines.extend(recv);
+    reader.join().unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(1));
+    let frames = doctor_stream_frames(format!("{}\n", lines.join("\n")).as_bytes());
+    assert_eq!(
+        frames[0]["groups"][3],
+        json!({"id":"module:claustrum","title":"Vault"})
+    );
+    assert_eq!(frames[0]["from"], json!({"module":"claustrum"}));
+    assert_eq!(frames.last().unwrap()["exit_code"], status.code().unwrap());
+    assert_eq!(
+        frames.last().unwrap()["from"],
+        json!({"module":"claustrum","explained":true})
+    );
+    let findings: Vec<_> = frames
+        .iter()
+        .filter(|event| event["type"] == "finding")
+        .collect();
+    assert!(findings
+        .iter()
+        .any(|event| event["group"] == "daemon" && event["finding"]["severity"] == "error"));
+    assert!(findings.iter().any(|event| event["group"] == "modules"
+        && event["finding"]["id"] == "module.daemon_unavailable"));
+    assert!(findings
+        .iter()
+        .any(|event| event["group"] == "module:claustrum"
+            && event["finding"]["sentence"] == "Vault: The fixture state needs repair."
+            && event["finding"]["explains_from"] == true));
+    assert!(findings
+        .iter()
+        .all(|event| event["finding"].get("evidence").is_none()));
+    assert!(frames.iter().any(|event| event["type"] == "group_end"
+        && event["group"] == "module:claustrum"
+        && event["outcome"] == "checked"));
+    assert!(!lines.iter().any(|line| line.contains("private-code")));
+}
+
+#[test]
+fn doctor_stream_from_checks_bounds_schema_and_file_type() {
+    let rig = Rig::new();
+    let _daemon = WireDaemon::start(&rig, None, StartReply::Ack);
+    let valid =
+        br#"{"schema":"ck.doctor.from/v1","module":"unknown-module","code":"sentinel","at_ms":0}"#;
+    let file = rig.root.join("failure.json");
+    let open = |path: &str| rig.output(&["doctor", "--json", "--stream", "--from", path]);
+    let mut at_limit = valid.to_vec();
+    at_limit.resize(16 * 1024, b' ');
+    fs::write(&file, &at_limit).unwrap();
+    let accepted = open("failure.json");
+    let frames = doctor_stream_frames(&accepted.stdout);
+    assert_eq!(frames[0]["from"], json!({"module":"unknown-module"}));
+    assert_eq!(
+        frames.last().unwrap()["from"],
+        json!({"module":"unknown-module","explained":false})
+    );
+    at_limit.push(b' ');
+    fs::write(&file, at_limit).unwrap();
+    doctor_stream_refusal(open("failure.json"), "from_refused", Some("check"));
+
+    for malformed in [
+        r#"{"schema":"ck.doctor.from/v1","module":"m","code":"x","at_ms":0,"unknown":1}"#,
+        r#"{"schema":"ck.doctor.from/v1","module":"m","code":"x","at_ms":0,"message":null,"message":null}"#,
+        r#"{"schema":"ck.doctor.from/v1","module":"m","code":"x","at_ms":0,"module":"m"}"#,
+        r#"{"schema":"ck.doctor.from/v1","module":"m","code":"x","at_ms":0} true"#,
+        r#"{"schema":"ck.doctor.from/v1","module":"m","at_ms":0}"#,
+        r#"{"schema":"ck.doctor.from/v1","module":"m","code":"x"}"#,
+        r#"{"schema":"ck.doctor.from/v1","code":"x","at_ms":0}"#,
+        r#"{"schema":"ck.doctor.from/v2","module":"m","code":"x","at_ms":0}"#,
+        r#"{"schema":"ck.doctor.from/v1","module":"a/b","code":"x","at_ms":0}"#,
+        r#"["ck.doctor.from/v1","m",null,"x",null,null,0,null]"#,
+    ] {
+        fs::write(&file, malformed).unwrap();
+        doctor_stream_refusal(open("failure.json"), "from_refused", Some("check"));
+    }
+    fs::write(&file, valid).unwrap();
+    let link = rig.root.join("link.json");
+    #[cfg(unix)]
+    symlink(&file, &link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&file, &link).unwrap();
+    doctor_stream_refusal(open("link.json"), "from_refused", Some("check"));
+    doctor_stream_refusal(open("data"), "from_refused", Some("check"));
+    #[cfg(unix)]
+    {
+        use std::process::Stdio;
+        let fifo = rig.root.join("fifo");
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let mut child = rig
+            .command(&["doctor", "--json", "--stream", "--from", "fifo"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("doctor blocked opening a FIFO");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        doctor_stream_refusal(
+            child.wait_with_output().unwrap(),
+            "from_refused",
+            Some("check"),
+        );
+    }
+}
+
+#[test]
+fn doctor_stream_override_has_no_module_groups_and_marks_the_unreachable_daemon() {
+    let mut rig = Rig::new();
+    let program = rig.program("claustrum", json!({}));
+    let path = rig.root.join("failure.json");
+    let trace = |code, message| {
+        fs::write(&path, json!({"schema":"ck.doctor.from/v1", "module":"claustrum", "code":code, "message":message,"at_ms":0}).to_string()).unwrap();
+        let output = rig
+            .command(&["doctor", "--json", "--stream", "--from", "failure.json"])
+            .env("SUBC_CONNECTION_FILE", rig.root.join("missing-connection"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let trace = doctor_stream_frames(&output.stdout);
+        assert_eq!(trace[0]["groups"].as_array().unwrap().len(), 6);
+        assert_eq!(trace.last().unwrap()["exit_code"], 1);
+        assert_eq!(trace.last().unwrap()["from"]["explained"], true);
+        assert!(trace.iter().any(|line| line["group"] == "modules"
+            && line["finding"]["id"] == "module_program.connection_override"));
+        let related: Vec<_> = trace
+            .into_iter()
+            .filter(|line| line["finding"]["explains_from"] == true)
+            .map(|line| line["finding"]["key"].clone())
+            .collect();
+        assert_eq!(related, vec![json!("ck/daemon.unreachable")]);
+        related
+    };
+    assert_eq!(trace("one", "first"), trace("two", "second"));
+    assert!(!rig.stage(&program, "check.started").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn doctor_stream_groups_summaries_and_duplicate_keys_in_a_successful_check() {
+    let mut rig = Rig::new();
+    rig.seed_install();
+    let program = rig.program(
+        "claustrum",
+        json!({"finding":"module.starting", "severity":"info"}),
+    );
+    rig.program("other", json!({"risky":true,"needs_stop":true}));
+    rig.program("usage", json!({"check":"usage_exit_one"}));
+    rig.entries
+        .insert("skip".into(), json!({"program":program,"protocol":"none"}));
+    let _daemon = WireDaemon::start(
+        &rig,
+        Some(supervisor_row("claustrum", "starting", true)),
+        StartReply::Ack,
+    );
+    let output = rig.output(&["doctor", "--json", "--stream", "--evidence"]);
+    let events = doctor_stream_frames(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{events:?}");
+    let groups: Vec<_> = events[0]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            "install",
+            "service",
+            "daemon",
+            "disk",
+            "update",
+            "modules",
+            "module:claustrum",
+            "module:other",
+            "module:skip",
+            "module:usage"
+        ]
+    );
+    let mut open = std::collections::BTreeSet::new();
+    for event in &events[1..events.len() - 1] {
+        let group = event["group"].as_str().unwrap();
+        assert!(groups.contains(&group));
+        match event["type"].as_str().unwrap() {
+            "group_start" => assert!(open.insert(group)),
+            "group_end" => assert!(open.remove(group)),
+            "finding" | "summary" => assert!(open.contains(group)),
+            kind => panic!("unexpected event {kind}"),
+        }
+    }
+    assert!(open.is_empty());
+    let findings: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.get("finding"))
+        .collect();
+    let repeated: Vec<_> = findings
+        .iter()
+        .copied()
+        .filter(|row| row["owner"] == "claustrum" && row["id"] == "module.starting")
+        .collect();
+    assert_eq!(repeated.len(), 2);
+    assert_eq!(repeated[0]["key"], "claustrum/module.starting");
+    assert_eq!(repeated[0]["sentence"], "Vault is starting.");
+    assert_eq!(repeated[1]["key"], "claustrum/module.starting~2");
+    assert!(repeated.iter().all(|row| row["fix"].is_null()));
+    assert!(findings
+        .iter()
+        .filter(|row| row["owner"] == "ck")
+        .all(|row| row["fix"].is_null()));
+    let other = findings.iter().find(|row| row["owner"] == "other").unwrap();
+    assert_eq!(other["severity"], "warning");
+    assert_eq!(other["section"], "attention");
+    assert_eq!(other["sentence"], "other: The fixture state needs repair.");
+    assert_eq!(
+        other["next"],
+        json!([{"label":"Run","command":"ck doctor --fix"}])
+    );
+    assert_eq!(other["fix"]["class"], "risky");
+    assert_eq!(other["fix"]["needs_stop"], true);
+    assert_eq!(
+        other["fix"]["steps"],
+        json!(["Reset the fixture state.", "Verify the fixture state."])
+    );
+    assert_eq!(
+        other["fix"]["digest"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("sha256:")
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(other.get("evidence").is_some());
+    for (group, sentence) in [
+        ("daemon", "Daemon running"),
+        ("modules", "0 modules running"),
+        ("module:claustrum", "Vault checked: 1 note"),
+    ] {
+        assert!(events.iter().any(|event| event["type"] == "summary"
+            && event["group"] == group
+            && event["sentence"] == sentence));
+    }
+    assert_eq!(events.last().unwrap()["exit_code"], 0);
+    assert_eq!(events.last().unwrap()["ok"], true);
+    assert_eq!(
+        events.last().unwrap()["counts"],
+        json!({
+            "attention":findings.iter().filter(|row| row["section"] == "attention").count(),
+            "fine":findings.iter().filter(|row| row["section"] == "fine").count(),
+            "no_checks":2,
+        })
+    );
+}
+
 #[test]
 fn doctor_plain_distinguishes_declared_failure_from_usage_and_shows_verbose_notes() {
     let mut rig = Rig::new();

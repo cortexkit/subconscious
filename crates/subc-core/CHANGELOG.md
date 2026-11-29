@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.24.34
+
+- Add live JSON Lines output to `ck doctor --json --stream`, with optional
+  evidence and a failure file to prioritize the module a user came from.
+- Distinguish the module ID in a `--from` file from the `ck` owner label on
+  stack and fleet findings.
+- Use module display names in plain doctor output when available.
+- Apply selected doctor stream fixes after one OS confirmation for the batch,
+  recheck each approved plan before applying it, and stream the checks after.
+- `ck doctor --agent --stream` runs the pinned rescue assistant as a talk:
+  consent-bound prompts, API-key sign-in read from stdin and kept out of
+  arguments, environment and logs.
+- Fixes the assistant proposes in a talk run in a worker the talk owns, with
+  the person's usual confirmation; an approved fix finishes even if the
+  assistant is stopped.
+- `ck doctor --issue --json --stream` previews the report, and `--submit <digest>` files it after
+  confirmation, refusing if the snapshot changed in between.
+- Document the doctor stream for apps and publish byte-checked samples of
+  checks, fixes, assistant talks, and issue previews and submissions.
+- Verify supervisor state before a needs-stop doctor stream repair, and restore
+  modules the repair stopped.
+- Send the approved doctor stream issue body directly to GitHub CLI on stdin.
+- Name selected fixes and issue targets in the system confirmation prompt.
+- Redact previously saved rescue API keys from doctor talk output.
+- Redact free-text secrets in the `--from` record before composing rescue context.
+- Report macOS authentication refusals as declined in doctor stream confirmations.
+
 ## 0.24.33
 
 - Keep the daemon's loopback TCP port reserved through an in-place upgrade on

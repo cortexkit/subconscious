@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.16
+
+- Build against subc-presence 0.2.3: the doctor stream's batch confirmation on
+  Windows and the fixed Linux polkit bus connection.
+
 ## 0.54.15
 
 - Keep the loopback TCP listeners bound across in-place daemon upgrades on
@@ -18,6 +23,7 @@
 
 - Report health and drain timeout changes in rescan results. Serve the daemon
   PID and uptime from daemon startup.
+- Update the `subc-presence` dependency to 0.2.2.
 
 ## 0.54.12
 

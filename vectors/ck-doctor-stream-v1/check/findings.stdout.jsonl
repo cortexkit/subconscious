@@ -1,0 +1,31 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","computer":"Example computer","from":null,"groups":[{"id":"install","title":"Installation"},{"id":"service","title":"Background service"},{"id":"daemon","title":"Daemon"},{"id":"disk","title":"Disk"},{"id":"update","title":"Updates"},{"id":"modules","title":"Modules"},{"id":"module:crashed","title":"crashed"},{"id":"module:interrupted","title":"interrupted"},{"id":"module:timeout","title":"timeout"},{"id":"module:vault","title":"vault"}],"mode":"check","run_id":"0123456789abcdef0123456789abcdef","started_ms":1784000000000}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"group_start","group":"install"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"group_start","group":"service"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"group_start","group":"daemon"}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"group_start","group":"disk"}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"group_start","group":"update"}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"group_start","group":"modules"}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"group_start","group":"module:crashed"}
+{"schema":"ck.doctor.event/v1","seq":9,"type":"group_start","group":"module:interrupted"}
+{"schema":"ck.doctor.event/v1","seq":10,"type":"group_start","group":"module:timeout"}
+{"schema":"ck.doctor.event/v1","seq":11,"type":"group_start","group":"module:vault"}
+{"schema":"ck.doctor.event/v1","seq":12,"type":"finding","finding":{"evidence":{"binaries":{"ck":"1.0.0"}},"explains_from":false,"fix":null,"id":"install.versions","key":"ck/install.versions","next":[],"owner":"ck","section":"fine","sentence":"You have ck 1.0.0 installed.","severity":"info"},"group":"install"}
+{"schema":"ck.doctor.event/v1","seq":13,"type":"group_end","group":"install","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":14,"type":"group_end","group":"service","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":15,"type":"summary","group":"daemon","sentence":"Daemon running"}
+{"schema":"ck.doctor.event/v1","seq":16,"type":"group_end","group":"daemon","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":17,"type":"finding","finding":{"evidence":{"free_bytes":1000,"total_bytes":1000000},"explains_from":false,"fix":null,"id":"disk.low_space","key":"ck/disk.low_space","next":[],"owner":"ck","section":"attention","sentence":"Only 0.0 GB is free on the disk holding the stack's data. Free some space before updating.","severity":"warning"},"group":"disk"}
+{"schema":"ck.doctor.event/v1","seq":18,"type":"group_end","group":"disk","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":19,"type":"group_end","group":"update","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":20,"type":"summary","group":"modules","sentence":"4 modules running"}
+{"schema":"ck.doctor.event/v1","seq":21,"type":"group_end","group":"module:crashed","outcome":"failed","sentence":"crashed: The check exited without a report."}
+{"schema":"ck.doctor.event/v1","seq":22,"type":"group_end","group":"module:interrupted","outcome":"skipped","sentence":"interrupted: The check was interrupted."}
+{"schema":"ck.doctor.event/v1","seq":23,"type":"group_end","group":"module:timeout","outcome":"timed_out","sentence":"timeout: The check exceeded its deadline."}
+{"schema":"ck.doctor.event/v1","seq":24,"type":"finding","finding":{"evidence":{"attempts":3},"explains_from":false,"fix":{"class":"risky","digest":"sha256:5b1d792b2f0a4097014946ba24bdd8b555bc3a0f64e556dd3ba156b04b76aca4","needs_stop":true,"steps":["Reset the fixture state."]},"id":"cache.bad","key":"vault/cache.bad","next":[{"command":"ck doctor --fix","label":"Run"}],"owner":"vault","section":"attention","sentence":"vault: The cache could not be read.","severity":"error"},"group":"module:vault"}
+{"schema":"ck.doctor.event/v1","seq":25,"type":"finding","finding":{"evidence":{"attempts":3},"explains_from":false,"fix":{"class":"safe","digest":"sha256:0df45abcb6eef7fefa87cc374068d5492d5d09f349e682b14b7aba242995c840","needs_stop":false,"steps":["Reset the fixture state."]},"id":"index.stale","key":"vault/index.stale","next":[{"command":"ck doctor --fix","label":"Run"}],"owner":"vault","section":"attention","sentence":"vault: The index needs a refresh.","severity":"warning"},"group":"module:vault"}
+{"schema":"ck.doctor.event/v1","seq":26,"type":"finding","finding":{"evidence":{"attempts":3},"explains_from":false,"fix":{"class":"safe","digest":"sha256:b474219a7d59783245d343177eb6ea2f2e50c1401f714e02e68a7caa7f04aa06","needs_stop":false,"steps":["Reset the fixture state."]},"id":"backup.ready","key":"vault/backup.ready","next":[{"command":"ck doctor --fix","label":"Run"}],"owner":"vault","section":"fine","sentence":"vault: The last backup is ready.","severity":"info"},"group":"module:vault"}
+{"schema":"ck.doctor.event/v1","seq":27,"type":"summary","group":"module:vault","sentence":"vault checked: 1 note"}
+{"schema":"ck.doctor.event/v1","seq":28,"type":"group_end","group":"module:vault","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":29,"type":"summary","group":"modules","sentence":"1 note"}
+{"schema":"ck.doctor.event/v1","seq":30,"type":"group_end","group":"modules","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":31,"type":"end","counts":{"attention":3,"fine":2,"no_checks":0},"exit_code":1,"from":null,"ok":false}

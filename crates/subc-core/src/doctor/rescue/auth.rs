@@ -48,12 +48,8 @@ impl Login {
     }
 }
 
-const PROVIDERS: [Login; 4] = [
-    Login::Claude,
-    Login::ChatGpt,
-    Login::OpenAiKey,
-    Login::Copilot,
-];
+pub const TALK_PROVIDERS: &[&str] = &["anthropic", "openai-codex", "openai", "github-copilot"];
+pub const TALK_API_KEY_PROVIDERS: &[&str] = &["anthropic", "openai"];
 
 #[derive(Deserialize)]
 struct CheckOutput<'a> {
@@ -61,11 +57,11 @@ struct CheckOutput<'a> {
     provider: &'a str,
 }
 
-fn check(
+pub(super) fn check_status(
     host: &impl Host,
     child: impl FnOnce(&[&str]) -> Result<Child, String>,
     provider: &str,
-) -> Result<bool, String> {
+) -> Result<&'static str, String> {
     let output = host
         .run(child(&["auth", "check", "--provider", provider, "--json"])?)
         .map_err(|error| format!("Pi auth check for {provider}: {error}"))?;
@@ -87,7 +83,15 @@ fn check(
             "Pi auth check for {provider} returned an invalid or mismatched result"
         ));
     }
-    match status {
+    Ok(status)
+}
+
+fn check(
+    host: &impl Host,
+    child: impl FnOnce(&[&str]) -> Result<Child, String>,
+    provider: &str,
+) -> Result<bool, String> {
+    match check_status(host, child, provider)? {
         "ready" => Ok(true),
         "not_ready" => Ok(false),
         _ => Err(format!(
@@ -101,8 +105,7 @@ pub(super) fn sign_in(
     child: impl Fn(&[&str]) -> Result<Child, String>,
 ) -> Result<&'static str, String> {
     context.check_auth()?;
-    for login in PROVIDERS {
-        let provider = login.provider();
+    for &provider in TALK_PROVIDERS {
         if check(context.host, &child, provider)? {
             context.check_auth()?;
             return Ok(provider);

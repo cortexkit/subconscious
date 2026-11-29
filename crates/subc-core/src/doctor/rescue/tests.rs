@@ -59,7 +59,10 @@ enum CheckFailure {
     Mismatch,
     Malformed,
     WrongProvider,
+    RefuseSentinel,
 }
+
+const SENTINEL_KEY: &str = "doctor-talk-sentinel-secret-never-printed";
 
 impl Fake {
     fn new() -> Self {
@@ -273,6 +276,22 @@ impl Host for Fake {
                         CheckFailure::WrongProvider => {
                             output(0, r#"{"status":"ready","provider":"wrong"}"#)
                         }
+                        CheckFailure::RefuseSentinel => {
+                            let credentials: serde_json::Value = serde_json::from_slice(
+                                &fs::read(self.profile().join(AUTH)).unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(
+                                credentials[provider],
+                                serde_json::json!({"type":"api_key","key":SENTINEL_KEY})
+                            );
+                            output(
+                                2,
+                                &format!(
+                                    r#"{{"status":"invalid","provider":"{provider}","diagnostic":"rejected {SENTINEL_KEY}"}}"#
+                                ),
+                            )
+                        }
                     };
                 }
                 let ready = self.ready == Some(provider)
@@ -364,6 +383,68 @@ impl Host for Fake {
         }
         files::remove_entry(path)
     }
+}
+
+#[test]
+fn doctor_agent_talk_key_is_private_and_the_rejected_login_is_restored() {
+    let mut host = Fake::new().seeded();
+    let roots = Roots::open(&host).unwrap();
+    let tools = TalkTools(
+        tools::installed(&roots.context(&host), &roots.tools)
+            .unwrap()
+            .unwrap(),
+    );
+    let previous = b"{\n  \"anthropic\":{\"type\":\"api_key\",\"key\":\"previous-login\"}\n}\n";
+    roots
+        .profile
+        .new_file(AUTH)
+        .unwrap()
+        .write_all(previous)
+        .unwrap();
+    host.check_failure = Some(CheckFailure::RefuseSentinel);
+    assert!(!tools
+        .api_key_with(&roots, &host, "anthropic", SENTINEL_KEY)
+        .unwrap());
+    assert_eq!(fs::read(roots.profile.path().join(AUTH)).unwrap(), previous);
+    roots.profile.check_auth().unwrap();
+
+    assert!(!tools
+        .api_key_with(&roots, &host, "github-copilot", SENTINEL_KEY)
+        .unwrap());
+    assert!(!tools
+        .api_key_with(&roots, &host, "anthropic", "!must-not-execute")
+        .unwrap());
+    host.check_failure = None;
+    assert!(tools
+        .api_key_with(&roots, &host, "anthropic", SENTINEL_KEY)
+        .unwrap());
+    let now: serde_json::Value =
+        serde_json::from_slice(&fs::read(roots.profile.path().join(AUTH)).unwrap()).unwrap();
+    assert_eq!(now["anthropic"]["key"], SENTINEL_KEY);
+    roots.profile.check_auth().unwrap();
+
+    let children = host.children.lock().unwrap();
+    let auth_calls: Vec<_> = children
+        .iter()
+        .filter(|child| child.args.iter().any(|arg| arg == "auth"))
+        .collect();
+    assert_eq!(auth_calls.len(), 2);
+    for child in auth_calls {
+        assert!(!child
+            .args
+            .iter()
+            .any(|arg| arg.to_string_lossy().contains(SENTINEL_KEY)));
+        assert!(!child.env.iter().any(|(name, value)| name
+            .to_string_lossy()
+            .contains(SENTINEL_KEY)
+            || value.to_string_lossy().contains(SENTINEL_KEY)));
+    }
+    assert!(!host
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event.contains(SENTINEL_KEY)));
 }
 
 #[derive(Default)]

@@ -1,0 +1,398 @@
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    sync::Arc,
+};
+
+use cortexkit_doctor::{FixClass, Mode as CheckMode};
+use serde_json::json;
+use subc_core::doctor::{
+    self, DoctorOptions, Interrupt, ModuleFix, ModuleFixOutcome, ModuleFixSkip, ModuleRestart,
+    ProgramRun, Programs, StreamFix,
+};
+
+use super::{
+    interrupt,
+    invocation::Mode,
+    presence::{self, Confirmation},
+    response_budget,
+    stream::{self, Events},
+    LocalLogs, Terminal,
+};
+
+pub(super) fn run(
+    events: &mut Events<impl Write>,
+    only: &[(String, String)],
+    force: bool,
+    evidence: bool,
+    owner: Option<u64>,
+    withdraw: Option<PathBuf>,
+) -> io::Result<i32> {
+    start(events)?;
+
+    let terminal = Arc::new(Terminal::default());
+    let interrupt = Arc::new(Interrupt::default());
+    interrupt::listen(interrupt.clone(), terminal.clone(), false);
+    let programs = || Programs {
+        prompter: terminal.as_ref(),
+        interrupt: &interrupt,
+        operator_budget: response_budget::operator(),
+        mode: CheckMode::Quick,
+        full_feedback: false,
+    };
+    let run = doctor::run_with_programs(DoctorOptions::default(), programs(), Arc::new(LocalLogs));
+    batch(
+        events,
+        only.iter()
+            .map(|(key, digest)| (key.as_str(), select(&run, key, digest, force))),
+        |text| presence::confirm_fix(text, owner, withdraw.as_deref()),
+        |fix| doctor::apply_stream_fix(&programs(), Arc::new(LocalLogs), fix),
+        |events| stream::check_after(events, evidence),
+    )
+}
+
+fn start(events: &mut Events<impl Write>) -> io::Result<()> {
+    events.emit("start", json!({"mode":Mode::Fix}))
+}
+
+type Selection<'a> = Result<StreamFix<'a>, (&'static str, &'static str)>;
+
+fn batch<'a, W: Write>(
+    events: &mut Events<W>,
+    selections: impl IntoIterator<Item = (&'a str, Selection<'a>)>,
+    confirm: impl FnOnce(&str) -> Confirmation,
+    mut apply: impl FnMut(&StreamFix<'_>) -> Option<ModuleFix>,
+    after: impl FnOnce(&mut Events<W>) -> io::Result<bool>,
+) -> io::Result<i32> {
+    let mut selected = Vec::new();
+    for (key, selection) in selections {
+        match selection {
+            Ok(fix) => selected.push((key, fix)),
+            Err((reason, message)) => {
+                events.emit(
+                    "fix_skipped",
+                    json!({"key":key,"reason":reason,"sentence":stream::sentence(message)}),
+                )?;
+            }
+        }
+    }
+    if selected.is_empty() {
+        return end(events, 2);
+    }
+
+    let fixes: Vec<_> = selected.iter().map(|(key, target)| {
+        let fix = target.finding.fix();
+        let plan = fix.plan().expect("a selected fix has a plan");
+        let steps: Vec<_> = plan.steps().iter().map(ToString::to_string).collect();
+        json!({"key":key,"owner":target.program.module_id,"class":fix.class(),"steps":steps,"needs_stop":fix.needs_stop()})
+    }).collect();
+    events.emit("plan", json!({"fixes":fixes}))?;
+    let omitted_risky = selected
+        .iter()
+        .skip(presence::PROMPT_TARGET_LIMIT)
+        .any(|(_, target)| target.finding.fix().class() == FixClass::Risky);
+    let prefix = if omitted_risky {
+        "Apply CortexKit doctor fixes (including risky fixes): "
+    } else {
+        "Apply CortexKit doctor fixes: "
+    };
+    let prompt = presence::batch_prompt(prefix, selected.len(), |index, budget| {
+        let (key, target) = &selected[index];
+        let risk = if target.finding.fix().class() == FixClass::Risky {
+            "risky "
+        } else {
+            ""
+        };
+        format!("{risk}{}", presence::prompt_label(key, budget - risk.len()))
+    });
+    events.emit("confirm_wait", json!({"prompt":prompt}))?;
+    let confirmation = confirm(&prompt);
+    events.emit("confirm_result", json!({"outcome":confirmation}))?;
+    if confirmation != Confirmation::Approved {
+        return end(events, 2);
+    }
+
+    let mut all_fixed = true;
+    for (key, fix) in selected {
+        events.emit("fix_started", json!({"key":key}))?;
+        let result = apply(&fix);
+        let (outcome, message) = result_message(result.as_ref());
+        all_fixed &= outcome == "fixed";
+        events.emit(
+            "fix_result",
+            json!({"key":key,"outcome":outcome,"sentence":stream::sentence(message)}),
+        )?;
+    }
+    let after_ok = after(events)?;
+    end(events, i32::from(!(all_fixed && after_ok)))
+}
+
+fn select<'a>(run: &'a ProgramRun, key: &str, digest: &str, force: bool) -> Selection<'a> {
+    let (owner, id) = key.split_once('/').expect("validated finding key");
+    let (id, ordinal) = id.split_once('~').map_or((id, 1), |(id, number)| {
+        (id, number.parse::<u64>().expect("validated ordinal"))
+    });
+    let count = run
+        .run
+        .document
+        .findings
+        .iter()
+        .filter(|row| row.owner == owner && row.id == id)
+        .count();
+    if ordinal > count as u64 {
+        return Err(("gone", "The finding is no longer present"));
+    }
+    let target = run
+        .stream_fix(owner, id)
+        .filter(|_| ordinal == 1)
+        .ok_or(("no_fix", "The finding has no selectable fix"))?;
+    let fix = target.finding.fix();
+    let plan = fix
+        .plan()
+        .ok_or(("no_fix", "The finding has no selectable fix"))?;
+    if plan.digest() != digest {
+        return Err(("changed", "The fix plan has changed since it was shown"));
+    }
+    if fix.class() == FixClass::Risky && !force {
+        return Err(("risky_needs_force", "This risky fix requires --force"));
+    }
+    Ok(target)
+}
+
+fn result_message(result: Option<&ModuleFix>) -> (&'static str, &'static str) {
+    let Some(result) = result else {
+        return (
+            "changed",
+            "The approved fix is no longer current and was not applied",
+        );
+    };
+    if result.restart == Some(ModuleRestart::Failed) {
+        return ("failed", "Could not restore the module's enabled state");
+    }
+    if let Some(skip) = result.skip_reason {
+        return match skip {
+            ModuleFixSkip::ProgramChanged => (
+                "changed",
+                "The module program changed and the fix was not applied",
+            ),
+            ModuleFixSkip::StopFailed => ("failed", "The module could not be stopped for the fix"),
+            ModuleFixSkip::Interrupted | ModuleFixSkip::SignalSetupFailed => {
+                ("failed", "The module fix could not run safely")
+            }
+            _ => ("no_result", "The module fix did not return a result"),
+        };
+    }
+    match result.result.as_ref().map(|result| result.outcome) {
+        Some(ModuleFixOutcome::Fixed) => ("fixed", "The module reported the fix was applied"),
+        Some(ModuleFixOutcome::Refused) => ("refused", "The module refused the fix"),
+        Some(ModuleFixOutcome::Failed) => ("failed", "The module could not apply the fix"),
+        Some(ModuleFixOutcome::NoResult) | None => {
+            ("no_result", "The module fix did not return a result")
+        }
+    }
+}
+
+fn end(events: &mut Events<impl Write>, exit_code: i32) -> io::Result<i32> {
+    events.emit("end", json!({"exit_code":exit_code}))?;
+    Ok(exit_code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cortexkit_doctor::{CheckOutput, Finding, FindingId, Fix, Severity};
+    use serde_json::Value;
+    use subc_core::doctor::{CheckedProgram, ModuleFixDecision, ModuleFixResult};
+
+    // The fix sample generator shares the validated two-plan module fixture.
+    #[cfg(feature = "test-support")]
+    mod vectors {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/doctor_stream_vectors/fix.rs"
+        ));
+    }
+
+    fn fixture() -> CheckedProgram {
+        let path = std::env::current_exe().unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let findings = ["first", "second"].map(|name| {
+            let id = FindingId::new(name).unwrap();
+            let fix =
+                Fix::safe(&id, false, vec!["Reset the fixture state.".into()], 4_000).unwrap();
+            Finding::new(
+                id,
+                Severity::Warning,
+                "The fixture state needs repair.",
+                vec![],
+                fix,
+            )
+            .unwrap()
+        });
+        CheckedProgram {
+            module_id: "vault".into(),
+            path,
+            identity: subc_os::retained_file_identity(&file).unwrap(),
+            check: CheckOutput::new(findings.into()).unwrap(),
+            mode: CheckMode::Quick,
+        }
+    }
+
+    fn frames(bytes: &[u8]) -> Vec<Value> {
+        std::str::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn doctor_stream_fix_all_skipped_has_no_plan_or_prompt() {
+        let mut bytes = Vec::new();
+        let mut events = Events::new(&mut bytes);
+        let code = batch(
+            &mut events,
+            [("vault/missing", Err(("gone", "Not present")))],
+            |_| panic!("no prompt for an empty selection"),
+            |_| panic!("no work for an empty selection"),
+            |_| panic!("no check after an empty selection"),
+        )
+        .unwrap();
+        let lines = frames(&bytes);
+        assert_eq!(code, 2);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["type"], "fix_skipped");
+        assert_eq!(lines[0]["reason"], "gone");
+        assert_eq!(lines[1]["exit_code"], code);
+    }
+
+    #[test]
+    fn doctor_stream_fix_confirmation_names_three_targets_and_flags_risk() {
+        let program = fixture();
+        let id = FindingId::new("risky-reset").unwrap();
+        let fix = Fix::risky(&id, false, vec!["Reset the fixture state.".into()], 4_000).unwrap();
+        let risky = Finding::new(
+            id,
+            Severity::Warning,
+            "Fixture requires a reset.",
+            vec![],
+            fix,
+        )
+        .unwrap();
+        let findings = program.check.findings();
+        let mut bytes = Vec::new();
+        let code = batch(
+            &mut Events::new(&mut bytes),
+            [("vault/first", &findings[0]), ("vault/risky-reset", &risky), ("vault/second", &findings[1]), ("vault/first", &findings[0])]
+                .map(|(key, finding)| (key, Ok(StreamFix { program: &program, finding }))),
+            |prompt| {
+                assert_eq!(prompt, "Apply CortexKit doctor fixes: vault/first, risky vault/risky-reset, vault/second and 1 more?");
+                Confirmation::Declined
+            },
+            |_| panic!("declined fixes must not run"),
+            |_| panic!("declined fixes do not need a check after"),
+        ).unwrap();
+        assert_eq!(code, 2);
+        assert_eq!(frames(&bytes)[1]["prompt"], "Apply CortexKit doctor fixes: vault/first, risky vault/risky-reset, vault/second and 1 more?");
+    }
+
+    #[test]
+    fn doctor_stream_fix_uses_one_confirmation_and_preserves_order_and_exit() {
+        let program = fixture();
+        for (confirmation, remain, after_ok, expected) in [
+            (Confirmation::Declined, true, true, 2),
+            (Confirmation::Unavailable, true, true, 2),
+            (Confirmation::Cancelled, true, true, 2),
+            (Confirmation::Approved, false, true, 1),
+            (Confirmation::Approved, true, false, 1),
+            (Confirmation::Approved, true, true, 0),
+        ] {
+            let mut bytes = Vec::new();
+            let mut applied = Vec::new();
+            let mut prompted = 0;
+            let mut checked_after = false;
+            let code = batch(
+                &mut Events::new(&mut bytes),
+                ["vault/second", "vault/first"].into_iter().map(|key| {
+                    let id = key.split_once('/').unwrap().1;
+                    let finding = program
+                        .check
+                        .findings()
+                        .iter()
+                        .find(|f| f.id().as_str() == id)
+                        .unwrap();
+                    (
+                        key,
+                        Ok(StreamFix {
+                            program: &program,
+                            finding,
+                        }),
+                    )
+                }),
+                |prompt| {
+                    assert_eq!(
+                        prompt,
+                        "Apply CortexKit doctor fixes: vault/second, vault/first?"
+                    );
+                    prompted += 1;
+                    confirmation
+                },
+                |fix| {
+                    let id = fix.finding.id().to_string();
+                    if id == "first" && !remain {
+                        return None;
+                    }
+                    applied.push(id.clone());
+                    Some(ModuleFix {
+                        module: fix.program.module_id.clone(),
+                        finding: id,
+                        class: FixClass::Safe,
+                        decision: ModuleFixDecision::Applied,
+                        skip_reason: None,
+                        result: Some(ModuleFixResult {
+                            outcome: ModuleFixOutcome::Fixed,
+                            code: None,
+                            evidence: None,
+                        }),
+                        restart: None,
+                    })
+                },
+                |_| {
+                    checked_after = true;
+                    Ok(after_ok)
+                },
+            )
+            .unwrap();
+            assert_eq!(prompted, 1);
+            assert_eq!(code, expected);
+            let lines = frames(&bytes);
+            assert_eq!(lines[0]["type"], "plan");
+            assert_eq!(lines[0]["fixes"][0]["key"], "vault/second");
+            assert_eq!(lines[0]["fixes"][1]["key"], "vault/first");
+            assert_eq!(lines[1]["type"], "confirm_wait");
+            assert_eq!(lines[2]["outcome"], json!(confirmation));
+            if confirmation == Confirmation::Approved {
+                assert!(checked_after);
+                assert_eq!(
+                    applied,
+                    if remain {
+                        vec!["second", "first"]
+                    } else {
+                        vec!["second"]
+                    }
+                );
+                assert_eq!(lines[3]["type"], "fix_started");
+                assert_eq!(lines[4]["outcome"], "fixed");
+                assert_eq!(
+                    lines[6]["outcome"],
+                    if remain { "fixed" } else { "changed" }
+                );
+            } else {
+                assert!(!checked_after);
+                assert!(applied.is_empty());
+                assert_eq!(lines.len(), 4);
+            }
+            assert_eq!(lines.last().unwrap()["exit_code"], code);
+        }
+    }
+}

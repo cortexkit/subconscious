@@ -4,7 +4,9 @@ use std::{
     io::{self, Write},
 };
 
-use super::doctor::{DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome, Severity};
+use super::doctor::{
+    DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome, Offer, Severity,
+};
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Options {
@@ -20,10 +22,8 @@ pub(super) fn write_summary(
 ) -> io::Result<()> {
     writeln!(out, "ck doctor · this Mac · {local_time}\n")?;
 
-    let (notes, attention): (Vec<_>, Vec<_>) = report
-        .findings
-        .iter()
-        .partition(|f| f.severity == Severity::Info);
+    let (notes, attention): (Vec<_>, Vec<_>) =
+        report.findings.iter().partition(|f| section(f) == "fine");
     match attention.len() {
         0 => (),
         1 => writeln!(out, "1 thing needs attention")?,
@@ -37,40 +37,24 @@ pub(super) fn write_summary(
     }
 
     writeln!(out, "Fine")?;
-    if report.daemon_answered && !attention.iter().any(|f| f.id == "daemon.connection_lost") {
-        if let Some((cores, memory)) = daemon_resources(report) {
-            writeln!(out, "  Daemon running ({cores:.2} cores, {memory:.0} MB)")?;
-        } else {
-            writeln!(out, "  Daemon running")?;
-        }
+    if let Some(summary) = daemon_summary(report) {
+        writeln!(out, "  {summary}")?;
     }
     if let Some(count) = options.running_modules {
-        writeln!(
-            out,
-            "  {count} {} running",
-            plural(count, "module", "modules")
-        )?;
+        writeln!(out, "  {}", running_summary(count))?;
     }
     let mut local_notes = 0;
     let mut module_notes = BTreeMap::new();
     for note in &notes {
-        if note.layer == Layer::ModuleProgram && note.fix.is_some() {
+        if module_note(note) {
             *module_notes.entry(note.owner.as_str()).or_insert(0) += 1;
         } else {
             local_notes += 1;
         }
     }
-    writeln!(
-        out,
-        "  {local_notes} {}",
-        plural(local_notes, "note", "notes")
-    )?;
+    writeln!(out, "  {}", notes_summary(local_notes))?;
     for (owner, count) in module_notes {
-        writeln!(
-            out,
-            "  {owner} checked: {count} {}",
-            plural(count, "note", "notes")
-        )?;
+        writeln!(out, "  {}", module_summary(owner, count))?;
     }
     if options.verbose {
         for note in notes {
@@ -85,7 +69,7 @@ pub(super) fn write_summary(
     let names = no_checks
         .by_ref()
         .take(4)
-        .map(|row| row.id.as_str())
+        .map(|row| module_name(&row.id))
         .collect::<Vec<_>>();
     if !names.is_empty() {
         write!(out, "\nNo checks yet: {}", names.join(", "))?;
@@ -97,18 +81,66 @@ pub(super) fn write_summary(
     }
     for module in modules {
         if module.outcome == ModuleOutcome::Interrupted {
-            writeln!(out, "{}: full check interrupted.", module.id)?;
+            writeln!(out, "{}: full check interrupted.", module_name(&module.id))?;
         } else if module.mode == Some(ModuleCheckMode::Quick)
             && module.outcome != ModuleOutcome::NoChecks
         {
             writeln!(
                 out,
                 "{}: full checks are not supported by its helper; ran the quick check instead.",
-                module.id
+                module_name(&module.id)
             )?;
         }
     }
     Ok(())
+}
+
+pub(super) fn module_name(id: &str) -> &str {
+    super::setup::Component::ALL
+        .into_iter()
+        .find(|component| component.module_id() == Some(id))
+        .and_then(super::setup::Component::display_name)
+        .unwrap_or(id)
+}
+
+pub(super) fn section(finding: &Finding) -> &'static str {
+    if finding.severity == Severity::Info {
+        "fine"
+    } else {
+        "attention"
+    }
+}
+
+pub(super) fn module_note(finding: &Finding) -> bool {
+    finding.severity == Severity::Info
+        && finding.layer == Layer::ModuleProgram
+        && finding.fix.is_some()
+}
+
+pub(super) fn daemon_summary(report: &DoctorReport) -> Option<String> {
+    (report.daemon_answered
+        && !report
+            .findings
+            .iter()
+            .any(|f| f.id == "daemon.connection_lost" && f.severity != Severity::Info))
+    .then(|| {
+        daemon_resources(report).map_or_else(
+            || "Daemon running".into(),
+            |(cores, memory)| format!("Daemon running ({cores:.2} cores, {memory:.0} MB)"),
+        )
+    })
+}
+
+pub(super) fn running_summary(count: usize) -> String {
+    format!("{count} {} running", plural(count, "module", "modules"))
+}
+
+pub(super) fn notes_summary(count: usize) -> String {
+    format!("{count} {}", plural(count, "note", "notes"))
+}
+
+pub(super) fn module_summary(owner: &str, count: usize) -> String {
+    format!("{} checked: {}", module_name(owner), notes_summary(count))
 }
 
 pub(super) fn write_footer(out: &mut impl Write) -> io::Result<()> {
@@ -140,7 +172,15 @@ fn write_finding(
     finding: &Finding,
     prefix: &str,
 ) -> io::Result<()> {
-    let Presentation { message, commands } = present(report, finding);
+    let Presentation { message, commands } = present(report, finding, report.offer.as_ref());
+    writeln!(out, "{prefix}{}", sentence(&message))?;
+    for (label, command) in commands {
+        writeln!(out, "      {label}: {command}")?;
+    }
+    Ok(())
+}
+
+pub(super) fn sentence(message: &str) -> String {
     let message = message.lines().collect::<Vec<_>>().join(" ");
     let message = message.trim_end();
     let end = if message.ends_with(['.', '!', '?']) {
@@ -148,16 +188,12 @@ fn write_finding(
     } else {
         "."
     };
-    writeln!(out, "{prefix}{message}{end}")?;
-    for (label, command) in commands {
-        writeln!(out, "      {label}: {command}")?;
-    }
-    Ok(())
+    format!("{message}{end}")
 }
 
-struct Presentation {
-    message: String,
-    commands: Vec<(&'static str, String)>,
+pub(super) struct Presentation {
+    pub message: String,
+    pub commands: Vec<(&'static str, String)>,
 }
 
 impl Presentation {
@@ -178,9 +214,14 @@ impl Presentation {
     }
 }
 
-fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
+pub(super) fn present(
+    report: &DoctorReport,
+    finding: &Finding,
+    offer: Option<&Offer>,
+) -> Presentation {
     use Presentation as P;
-    let owner = &finding.owner;
+    let id = &finding.owner;
+    let owner = module_name(id);
     let evidence = &finding.evidence;
     let text = |key| evidence[key].as_str();
     let local = report.connection_override.is_none();
@@ -196,13 +237,13 @@ fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
             P::say(message)
         }
     };
-    let module_status = || format!("ck module status {owner}");
-    let module_logs = || format!("ck module stderr {owner}");
+    let module_status = || format!("ck module status {id}");
+    let module_logs = || format!("ck module stderr {id}");
     let window = text("window_id").unwrap_or("(unknown)");
     let window_status = "ck window list";
     let undo = |message: String| {
         let row = P::say(message);
-        match &report.offer {
+        match offer {
             Some(offer) if offer.window_id == window => row.command("Undo it", &offer.command),
             _ => row,
         }
@@ -219,7 +260,7 @@ fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
                     .modules
                     .iter()
                     .flatten()
-                    .any(|m| m.id == *owner && m.mode == Some(ModuleCheckMode::Full));
+                    .any(|m| m.id == *id && m.mode == Some(ModuleCheckMode::Full));
                 row.run(if full {
                     "ck doctor --full --fix"
                 } else {
@@ -295,7 +336,7 @@ fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
                 None => row.run("ck hub status"),
             }
         }
-        (Layer::Module, "module.stopped_by_operator") => P::say(format!("An operator stopped {owner}. Restarting the daemon will start it again")).run(format!("ck module start {owner}")),
+        (Layer::Module, "module.stopped_by_operator") => P::say(format!("An operator stopped {owner}. Restarting the daemon will start it again")).run(format!("ck module start {id}")),
         (Layer::Module, "module.crash_loop") => P::say(format!("{owner} has crashed at least three times in ten minutes")).run(module_logs()),
         (Layer::Module, "module.admission_refused") if text("reason") == Some("registration_channel_unsupported") => P::say(format!("The daemon refused to run {owner} because it doesn't declare support for registration")).run("ck upgrade"),
         (Layer::Module, "module.admission_refused") => P::say(format!("The daemon refused to admit {owner}")).run(module_status()),
@@ -323,7 +364,7 @@ fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::ModuleProgram, "module_program.invalid_output") => P::say(format!("{owner}'s check didn't return a readable report")).run("ck upgrade"),
         (Layer::ModuleProgram, "module_program.timed_out") => P::say(format!("{owner}'s check took too long to finish")).run("ck doctor --full"),
         (Layer::ModuleProgram, "module_program.not_started") => P::say(format!("{owner}'s check didn't get a chance to start")).run("ck doctor --full"),
-        (Layer::ModuleProgram, "module_program.restart_failed") => P::say(format!("Couldn't start {owner} again after its check or repair")).run(format!("ck module start {owner}")),
+        (Layer::ModuleProgram, "module_program.restart_failed") => P::say(format!("Couldn't start {owner} again after its check or repair")).run(format!("ck module start {id}")),
         (_, id) if id.ends_with(".check_failed") || id.ends_with(".timed_out") => {
             let subject = match text("check") {
                 Some("runtime_paths" | "binary_metadata") => "the installed programs".into(),

@@ -86,12 +86,24 @@ pub(super) struct ProgramChecks {
     completed: Vec<CompletedCheck>,
 }
 
-struct CompletedCheck {
+pub(super) struct CompletedCheck {
     id: String,
     path: PathBuf,
     job: Job,
     mode: Option<Mode>,
     fallback: bool,
+}
+
+impl CompletedCheck {
+    pub(super) fn classify(self, declared: &BTreeSet<String>) -> (ModuleCheck, Vec<Finding>) {
+        let mut pass = ProgramChecks::default();
+        let has_checks = declared.contains(&self.id);
+        record(&mut pass, self, has_checks);
+        (
+            pass.modules.pop().expect("one outcome per check"),
+            pass.findings,
+        )
+    }
 }
 
 impl ProgramChecks {
@@ -131,6 +143,39 @@ pub(super) fn check_all(
     start: Instant,
     full: Option<FullChecks<'_>>,
 ) -> ProgramChecks {
+    let (mut pass, jobs) = configured(config, override_path);
+    if let Some(mut full) = full {
+        let options = config.runner.clone().with_limits(config.limits);
+        for (id, path) in jobs {
+            let (job, mode, fallback) = full.check(
+                &id,
+                &path,
+                &options,
+                config.limits,
+                identity_lookup(config),
+                &mut pass.findings,
+            );
+            let mode = job.ran().then_some(mode);
+            pass.completed.push(CompletedCheck {
+                id,
+                path,
+                job,
+                mode,
+                fallback,
+            });
+        }
+    } else {
+        pass.completed = quick_checks(config, interrupt, start, jobs, |_| {}, |check| check);
+    }
+    pass
+}
+
+type ProgramJob = (String, PathBuf);
+
+pub(super) fn configured(
+    config: &ProgramConfig,
+    override_path: Option<&Path>,
+) -> (ProgramChecks, Vec<ProgramJob>) {
     let mut pass = ProgramChecks::default();
     if override_path.is_some() {
         pass.findings.push(diagnostic(
@@ -140,11 +185,11 @@ pub(super) fn check_all(
             "Module program checks are not run with a connection override",
             json!({}),
         ));
-        return pass;
+        return (pass, Vec::new());
     }
     let modules = match daemon_config::load(&config.path) {
         Ok(Some(config)) => config.modules,
-        Ok(None) => return pass,
+        Ok(None) => return (pass, Vec::new()),
         Err(error) => {
             let kind = match error {
                 DaemonConfigError::Read { .. } => "read",
@@ -160,7 +205,7 @@ pub(super) fn check_all(
                 "Module program configuration could not be read",
                 json!({"error": kind}),
             ));
-            return pass;
+            return (pass, Vec::new());
         }
     };
     let mut jobs = Vec::new();
@@ -186,63 +231,58 @@ pub(super) fn check_all(
         }
     }
     jobs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    {
-        #[cfg(test)]
-        let cutoff = start + config.admission;
-        #[cfg(not(test))]
-        let cutoff = start + std::time::Duration::from_secs(11);
-        #[cfg(test)]
-        let identity_lookup = config.identity_lookup;
-        #[cfg(not(test))]
-        let identity_lookup = program_identity;
-        let options = config.runner.clone().with_limits(config.limits);
-        if let Some(mut full) = full {
-            for (id, path) in jobs {
-                let (job, mode, fallback) = full.check(
-                    &id,
-                    &path,
-                    &options,
-                    config.limits,
-                    identity_lookup,
-                    &mut pass.findings,
-                );
-                let mode = job.ran().then_some(mode);
-                pass.completed.push(CompletedCheck {
-                    id,
-                    path,
-                    job,
-                    mode,
-                    fallback,
-                });
-            }
-        } else {
-            for (id, path, result) in pool_until(
-                jobs,
-                cutoff,
-                |(id, path)| {
-                    let result = check_one(
-                        &path,
-                        interrupt,
-                        &options,
-                        config.limits,
-                        Some(cutoff),
-                        identity_lookup,
-                    );
-                    (id, path, result)
-                },
-                |(id, path)| (id, path, Job::NotStarted),
-            ) {
-                pass.completed.push(CompletedCheck {
-                    id,
-                    path,
-                    job: result,
-                    mode: None,
-                    fallback: false,
-                });
-            }
-        }
-    }
-    pass
+    (pass, jobs)
+}
+
+fn identity_lookup(_config: &ProgramConfig) -> fn(&Path) -> Option<subc_os::RetainedFileIdentity> {
+    #[cfg(test)]
+    return _config.identity_lookup;
+    #[cfg(not(test))]
+    return program_identity;
+}
+
+pub(super) fn quick_checks<T: Send>(
+    config: &ProgramConfig,
+    interrupt: &Interrupt,
+    start: Instant,
+    jobs: Vec<ProgramJob>,
+    admit: impl Fn(&str) + Sync,
+    finish: impl Fn(CompletedCheck) -> T + Sync,
+) -> Vec<T> {
+    #[cfg(test)]
+    let cutoff = start + config.admission;
+    #[cfg(not(test))]
+    let cutoff = start + Duration::from_secs(11);
+    let options = config.runner.clone().with_limits(config.limits);
+    let complete = |(id, path), job| {
+        finish(CompletedCheck {
+            id,
+            path,
+            job,
+            mode: None,
+            fallback: false,
+        })
+    };
+    pool_observed(
+        jobs,
+        cutoff,
+        |(id, _)| admit(id),
+        |(id, path)| {
+            let job = check_one(
+                &path,
+                interrupt,
+                &options,
+                config.limits,
+                Some(cutoff),
+                identity_lookup(config),
+            );
+            complete((id, path), job)
+        },
+        |(id, path)| {
+            admit(&id);
+            complete((id, path), Job::NotStarted)
+        },
+    )
 }
 
 fn row(id: String, outcome: ModuleOutcome, detail: Option<String>) -> ModuleCheck {
@@ -277,6 +317,16 @@ fn pool_until<T: Send, R: Send>(
     run: impl Fn(T) -> R + Sync,
     not_started: impl Fn(T) -> R + Sync,
 ) -> Vec<R> {
+    pool_observed(jobs, cutoff, |_| {}, run, not_started)
+}
+
+fn pool_observed<T: Send, R: Send>(
+    jobs: Vec<T>,
+    cutoff: Instant,
+    admit: impl Fn(&T) + Sync,
+    run: impl Fn(T) -> R + Sync,
+    not_started: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
     use std::{sync::Mutex, thread};
 
     let width = jobs.len().min(4);
@@ -292,7 +342,7 @@ fn pool_until<T: Send, R: Send>(
                             if Instant::now() > cutoff {
                                 break;
                             }
-                            queue.next()
+                            queue.next().inspect(|(_, job)| admit(job))
                         };
                         let Some((i, job)) = job else { break };
                         results.push((i, run(job)));

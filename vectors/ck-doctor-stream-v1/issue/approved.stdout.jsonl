@@ -1,0 +1,5 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","mode":"issue"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"confirm_wait","prompt":"File CortexKit reports as public issues: github.com/example/alpha: \"alpha: fixture.degraded\", github.com/example/beta: \"beta: fixture.degraded\"?"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"confirm_result","outcome":"approved"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"issue_result","failed":[],"filed":[{"owner":"alpha","url":"https://github.com/example/alpha/issues/1"},{"owner":"beta","url":"https://github.com/example/beta/issues/2"}],"kept_local":[],"outcome":"filed"}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"end","exit_code":0}

@@ -26,8 +26,8 @@ terminal app. `doctor --agent --forget` does not prompt and works under ckni.
 Under both names, `stack stop`, `stack start`, `window keep`,
 `window abandon`, `window revert` and `doctor --fix` (when it attempts a revert)
 ask the person through the system approval dialog, including with `--json`, and
-exit 2 if approval is declined or cannot be obtained. `doctor` without `--fix`
-or `--agent` never prompts.
+exit 2 if approval is declined or cannot be obtained. The doctor streams and
+issue preview have their own contracts below.
 
 ## JSON conventions and exceptions
 
@@ -52,8 +52,10 @@ query was being printed.
 The following commands have no JSON form and are refused before execution,
 with exit 2 and `ckni: usage: <command> has no JSON form` on stderr (followed
 by the help next step). Bare `ckni --json` is help and is refused too.
-The four `window` commands in this table and `doctor --agent` (including with
-`--forget`) are also refused under `ck --json`.
+The four `window` commands in this table and terminal `doctor --agent`
+(including with `--forget`) are also refused under `ck --json`. The
+`doctor --agent` row covers the terminal talk; `ck doctor --agent --stream`
+writes the doctor stream described below.
 
 | Command | JSON classification |
 | --- | --- |
@@ -469,7 +471,8 @@ daemon.
 
 ### `ck.doctor.report/v1`
 
-`doctor --json` prints one object with these fields:
+`doctor --json` without `--stream` or `--issue` prints one object with these
+fields:
 
 | Field | Type and meaning |
 | --- | --- |
@@ -547,13 +550,206 @@ tails read at most 8,000 bytes from the end of each active file.
 | --- | --- |
 | `0` | No error finding in the final pass. |
 | `1` | An error finding, a revert that stopped part way, a fix skipped because the manager observation outlived its deadline, or a report write failure. |
-| `2` | A usage error, `--force`, `--fix` with an override, a refused report path, or a revert refused before any change (including declined or unavailable approval). |
+| `2` | A usage error, `--force` outside the fix stream, `--fix` with an override, a refused report path, or a revert refused before any change (including declined or unavailable approval). |
 
 The JSON document is printed on exit `0`, exit `1`, and exit `2` for a revert
 refusal. A pre-check refusal doesn't print a JSON document. For a completed
 diagnostic run stderr is empty, except when the report could not be written:
 stderr names the error and path, stdout still contains only the JSON document
 with `report:null`, and the truncated file is left in place.
+
+### `ck.doctor.event/v1`
+
+Use the installed `ck` executable for the doctor streams. On Windows, try
+`%LOCALAPPDATA%\cortexkit\cmd\ck.exe`. On macOS and Linux, try
+`$XDG_DATA_HOME/cortexkit/cmd/ck` if the app has a nonempty `XDG_DATA_HOME`, or
+`~/.local/share/cortexkit/cmd/ck` otherwise. Fall back to `bin/ck` (`bin/ck.exe`
+on Windows) in that same data root for older installs. Do not search `PATH`.
+On Windows, an app starts `ck` without a console window.
+
+| Mode | Invocation | Additional options |
+| --- | --- | --- |
+| check | `ck doctor --json --stream` | `--from <file>`, `--evidence` |
+| fix | `ck doctor --fix --json --stream --only <key>@<digest>[,<key>@<digest>...]` | `--force`, `--evidence`, `--parent-window <handle>` |
+| agent | `ck doctor --agent --stream` | `--from <file>`, `--parent-window <handle>` |
+| issue preview | `ck doctor --issue --json --preview` | none |
+| issue submit | `ck doctor --issue --json --stream --submit <digest>` | `--parent-window <handle>` |
+
+The additional options are accepted only where listed. `--stream` rejects
+`--full`, `--report`, `--verbose`, `--forget`, and `--subc`. A connection override
+refuses fixes and issue commands. Issue preview and submit are refused under
+`ckni`. The agent stream needs no terminal, but is refused under `ckni`,
+`SUBC_CONNECTION_FILE`, or `CK_RESCUE_SESSION`.
+`--parent-window` takes a decimal Windows owner-window handle for the system
+confirmation dialog. It is ignored on other platforms.
+
+Each stdout line is a flushed UTF-8 JSON object ending in LF, with
+`schema:"ck.doctor.event/v1"`, `seq` (starting at 1, counting every line), and
+`type`. Ignore unknown types and fields. Diagnostics on stderr are not part of
+this contract. A stream begins with `start` and finishes with `end`, whose
+`exit_code` equals the process exit code. If `ck` stops without `end`, the
+outcome is unknown. A refusal with `--stream` emits exactly `start` (with `mode`
+or null), `error {code,sentence}`, and `end {exit_code:2}`. Exit 2 with empty
+stdout on a stream invocation identifies an older `ck` that doesn't support
+the stream. An `error` reports a one-line `sentence` and may include a `code`
+or, for agent errors, a `retry` boolean. Display sentences as plain text, not
+Markdown. Sentences are at most 500 characters; truncation ends with `…`.
+
+| Mode | Exit `0` | Exit `1` | Exit `2` |
+| --- | --- | --- | --- |
+| check | No error finding | An error finding | Refusal |
+| fix | All planned fixes `fixed` and no error in the check after | A fix `refused`, `failed`, `changed` or `no_result`, or an error finding after | Refusal, every key skipped, or confirmation declined, unavailable or cancelled |
+| agent | Stdin closed or consent declined | Talk failed (for example, setup failed, sign-in unavailable, or Pi exited unexpectedly) | Refusal |
+| issue preview | Preview printed | Not used | Refusal; nothing on stdout |
+| issue submit | Every target filed | A filing failed | Refusal, report changed, or confirmation declined, unavailable or cancelled |
+
+Check and preview do not read stdin. A check only reads state, so an app can
+stop it by ending the process; no `end` is written in that case.
+
+#### Check events
+
+| Type | Fields and meaning |
+| --- | --- |
+| `start` | `mode:"check"`, `run_id`, `started_ms`, `computer` (display name or null), `groups:[{id,title}]` in drawing order, `from:null\|{module}` |
+| `group_start` | `group` |
+| `finding` | `group`, `finding:{key,id,owner,section,severity,sentence,next:[{label,command}],fix,explains_from}`; `finding.evidence` is present only with `--evidence` |
+| `summary` | `group`, `sentence`; the same Fine summary as plain output, not counted as a finding |
+| `group_end` | `group`, `outcome`, `sentence` when the outcome is not `checked` |
+| `end` | `counts:{attention,fine,no_checks}`, `ok`, `exit_code`, `from:null\|{module,explained}`; `explained` means a finding had `explains_from:true` |
+
+Stack groups are `install`, `service`, `daemon`, `disk`, `update`, and
+`modules`, followed by `module:<id>` groups in id order. `--from` moves its
+module group after `daemon` and starts that module's check program first.
+Group events can interleave; use each event's `group`, not arrival order, to
+draw them. A connection override omits the module program groups and reports
+the override in `modules`. When the daemon is down, the error falls in `daemon` and
+local module program checks still run. Fleet-wide module findings use
+`modules`, and per-module diagnostics use `module:<id>`. Stack groups end as
+`checked`, `timed_out`, or `failed`; module groups may also end as `no_checks`
+or `skipped`. A module's findings arrive together, before its summary and
+`group_end`.
+
+`key` is `<owner>/<id>`; repetitions are suffixed `~2`, `~3`, and so on, and
+every finding with that repeated pair has `fix:null`. `section` is `attention`
+for `error` and `warning` and `fine` for `info`. `fix` is null or
+`{class,needs_stop,steps,digest}`, with `class` `safe` or `risky` and a
+`sha256:` digest; `ck`-owned findings never have a fix in v1. A `next` command
+is advice, not a fix plan. Titles and sentences use module display names
+when available; owners and keys keep module ids. `explains_from` is true only
+for findings matching the `--from` module's group or owner, or for an error
+that reports an unreachable daemon.
+
+#### Fix events
+
+The fix stream checks again before it offers a plan; that pass does not emit
+group or finding lines. Each entry in `--only` supplies the key and plan
+digest the app displayed. Duplicate keys are refused. Only the OS prompt
+raised by `ck` authorizes the batch: neither stdin nor `--force` can approve
+it. Closing stdin while waiting cancels the prompt; closing it after approval
+does not stop the fixes.
+
+| Type | Fields and meaning |
+| --- | --- |
+| `start` | `mode:"fix"` |
+| `fix_skipped` | `key`, `reason` (`gone`, `changed`, `no_fix`, `risky_needs_force`), `sentence`; if no keys remain, end without a prompt |
+| `plan` | `fixes:[{key,owner,class,steps,needs_stop}]`; nothing has changed yet |
+| `confirm_wait` | `prompt`; one system confirmation for the whole batch. The prompt names up to three selected fixes by their `owner/id` keys, marks forced risky fixes, and gives the remaining count as “and N more”. |
+| `confirm_result` | `outcome`: `approved`, `declined`, `cancelled`, or `unavailable`; only explicit approval proceeds |
+| `fix_started` | `key`; the digest is checked again before applying |
+| `fix_result` | `key`, `outcome` (`fixed`, `refused`, `failed`, `changed`, `no_result`), `sentence`; `changed` means nothing was applied for that key |
+| `group_start`, `finding`, `summary`, `group_end` | Same as the check events, with `phase:"after"` |
+| `end` | `exit_code` |
+
+#### Agent commands and events
+
+Write one JSON object per stdin line, at most 64 KiB. Malformed, oversized,
+unknown, or out-of-state commands emit `error` with `code:"bad_command"` and
+do not end the talk. The agent waits for a question; it does not speak first.
+
+| Type | Fields and meaning |
+| --- | --- |
+| `start` | `mode:"agent"`, `from:null\|{module}` |
+| `setup_needed` | `download_bytes`; send `{"type":"setup"}` to install the private runtime |
+| `setup_progress` | `done_bytes`, `total_bytes`; byte counts are null when unknown |
+| `setup_done` | Setup completed |
+| `signin_needed` | `providers`, `api_key_providers`, `terminal_command`, optional `sentence`; use a terminal, then restart, or send `{"type":"api_key","provider":"…","key":"…"}` for an advertised API-key provider |
+| `signin_done` | `provider` |
+| `signin_failed` | `sentence`; the previous login is restored and another `signin_needed` follows |
+| `consent_needed` | `provider`, `model`, `bytes`, `text_path`; send `{"type":"consent","accept":true}` to agree or `false` to end without sending the diagnostic text to Pi |
+| `ready` | Send `{"type":"ask","text":"…"}` to ask a question |
+| `reply_delta` | `answer_id`, `text` (Markdown) |
+| `reply_end` | `answer_id`; ends a text segment, not necessarily the whole answer |
+| `command_start` | `answer_id`, `id`, `command`, `is_fix` |
+| `command_end` | `id`, `exit_code` (null if not reported) |
+| `idle` | `answer_id`; ends the answer and another `ask` can be accepted |
+| `plan`, `confirm_wait`, `confirm_result`, `fix_skipped`, `fix_started`, `fix_result` | Forwarded nested-fix events with the talk's `seq` and `command_id` (matching command id, or null if no unique match) |
+| `end` | `exit_code` |
+
+The API key is written only to the rescue profile's owner-only login file.
+It is not passed in arguments or the environment; the key is redacted from
+child output. A same-user command can still read the file. `text_path` is an
+owner-only regular file (at most 1 MiB) containing the diagnostic context that
+`ck` sends with the first question: the rescue prompt, a sanitized summary,
+and any untrusted `--from` context. It explains that data read by later
+commands is also sent to the provider. Consent is required at each talk start
+and again if sign-in changes the provider or model. The file is deleted at
+the end of the talk.
+
+An `ask` before `idle` produces `error {code:"busy"}`. Send `{"type":"stop"}`
+to abort the answer; late deltas retain that answer's id until `idle`. A
+provider refusal emits `idle`, then either `signin_needed` for a sign-in
+refusal or an `error` with `retry` followed by `ready`. Stdin close aborts
+the answer, resolves nested fixes, stops Pi, removes talk files, then ends.
+Stop and stdin close withdraw nested fixes that are still waiting, but an
+already-approved nested fix finishes and its results are forwarded before
+`end`. Forwarded events are display-only and never substitute for approval.
+
+#### Issue submission events
+
+| Type | Fields and meaning |
+| --- | --- |
+| `start` | `mode:"issue"` |
+| `confirm_wait`, `confirm_result` | One OS prompt for the whole send set, cancelled if stdin closes while waiting. The prompt names up to three recipients by repository and issue title, then gives the remaining count as “and N more”. |
+| `issue_result` | `filed:[{owner,url}]`, `failed:[{owner,sentence}]`, `kept_local`, `outcome` (`filed`, `partly_filed`, `none_filed`) |
+| `end` | `exit_code` |
+
+Submit checks each previewed destination's repository and visibility before
+prompting and again after approval. An empty send set, missing or unreadable
+snapshot, or changed destination emits `error` and ends with exit 2. Nothing
+is filed in those cases. After approval and a successful recheck, `ck` files
+the exact saved text for each target.
+
+Fix and issue `confirm_wait.prompt` text matches the OS prompt. Long names
+are shortened with an ellipsis to fit the prompt; `plan` and the issue
+preview retain their full values.
+
+### `ck.doctor.from/v1`
+
+`--from <file>` accepts one object:
+`{schema:"ck.doctor.from/v1",module,operation,code,class,message,at_ms,session}`.
+`module` is a valid module id, `code` is a string, and `at_ms` is a nonnegative
+integer. Those fields and `schema` are required. The other fields are strings
+or null and may be omitted. The file must be regular (no symlink or Windows
+reparse point) and at most 16 KiB. Unknown or duplicate keys and trailing data
+are refused with `error {code:"from_refused"}` and exit 2. An unknown but
+syntactically valid module id is accepted. Only `module` determines check order
+and whether a finding explains the failure. Other fields are never inserted
+into a sentence, command, report, or issue; the talk can include them only as
+fenced, untrusted context in its consent text.
+
+### `ck.doctor.issue_preview/v1`
+
+`ck doctor --issue --json --preview` writes one JSON object:
+`{schema:"ck.doctor.issue_preview/v1",digest,targets:[{owner,repository,public,title,text}],kept_local:[{owner,sentence}]}`.
+`digest` is `sha256:` of the canonical compact JSON of `targets`; each target's
+keys are sorted. Each `text` is the sanitized body that would be filed in that
+target's repository. The preview saves an owner-only snapshot keyed by the
+digest; submission does not rebuild the report from a later clock or log tail.
+Nothing is filed by previewing.
+
+The [sample streams](../vectors/ck-doctor-stream-v1/README.md) are intended for
+reader development. Pin the `ck-doctor-stream-v1.0` tag (or a later `v1.N` tag)
+for stable sample bytes.
 
 ### `ck.machine.show/v1`
 

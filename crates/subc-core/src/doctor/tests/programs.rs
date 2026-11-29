@@ -234,6 +234,161 @@ fn first_fix(run: &ProgramRun) -> &ModuleFix {
     &run.run.document.fix.as_ref().unwrap().module_fixes[0]
 }
 
+#[test]
+fn doctor_stream_fix_stops_enabled_module_before_repair_and_restores_it_after() {
+    let mut rig = Rig::new();
+    rig.program("m", json!({"needs_stop": true, "record_fix": true}));
+    rig.write_config();
+    let marker = rig.marker("m");
+    rig.script(
+        [
+            Ok(vec![entry("m", true, "running")]),
+            Ok(vec![entry("m", true, "running")]),
+            Ok(vec![entry("m", true, "running")]),
+            Ok(vec![entry("m", false, "draining")]),
+            Ok(vec![entry("m", false, "stopped")]),
+        ],
+        move |_, enabled, _| {
+            assert_eq!(
+                marker.exists(),
+                enabled,
+                "repair must run after stop and before start"
+            );
+            Ok(true)
+        },
+    );
+
+    let row = apply_stream_test_fix(&rig);
+    assert_eq!(row.restart, Some(ModuleRestart::Enabled));
+    assert_eq!(result(&row), ModuleFixOutcome::Fixed);
+    assert_eq!(
+        actions(&rig.host.daemon),
+        [LIST, LIST, LIST, STOP, LIST, LIST, START]
+    );
+}
+
+#[test]
+fn doctor_stream_fix_requires_known_state_before_a_needs_stop_repair() {
+    for (configured_enabled, supervisor, expected_skip) in [
+        (true, Some(Ok(vec![])), Some(ModuleFixSkip::StopFailed)),
+        (false, None, Some(ModuleFixSkip::StopFailed)),
+        (
+            false,
+            Some(Err(RpcError::TimedOut)),
+            Some(ModuleFixSkip::StopFailed),
+        ),
+        (false, Some(Ok(vec![])), None),
+        (true, Some(Ok(vec![entry("m", false, "stopped")])), None),
+    ] {
+        let mut rig = Rig::new();
+        rig.program("m", json!({"needs_stop": true, "record_fix": true}));
+        rig.entries.get_mut("m").unwrap()["enabled"] = json!(configured_enabled);
+        rig.write_config();
+        if let Some(snapshot) = supervisor {
+            rig.script([Ok(vec![]), Ok(vec![]), snapshot], |_, _, _| {
+                panic!("a missing or disabled entry must not trigger a stop or restart")
+            });
+        } else {
+            rig.host_mut().answers = false;
+        }
+
+        let row = apply_stream_test_fix(&rig);
+        assert_eq!(row.skip_reason, expected_skip);
+        assert_eq!(rig.marker("m").exists(), expected_skip.is_none());
+        assert_eq!(row.restart, None);
+    }
+}
+
+fn apply_stream_test_fix(rig: &Rig) -> ModuleFix {
+    let planned = rig.run(false, &NoTerminal);
+    let approved = planned.stream_fix("m", "module.failed").unwrap();
+    let programs = Programs {
+        prompter: &NoTerminal,
+        interrupt: &rig.interrupt,
+        operator_budget: Duration::from_millis(750),
+        mode: cortexkit_doctor::Mode::Quick,
+        full_feedback: false,
+    };
+    let host: Arc<dyn DoctorHost> = rig.host.clone();
+    let logs: Arc<dyn LogFallback> = Arc::new(FakeLogs::default());
+    crate::doctor::run::apply_stream_fix_on(
+        &programs,
+        &host,
+        &logs,
+        &rig.limits,
+        &rig.config,
+        &approved,
+    )
+    .unwrap()
+}
+
+#[test]
+fn doctor_stream_fix_rechecks_each_approved_digest_and_never_reverts() {
+    use crate::doctor::run::apply_stream_fix_on;
+
+    let mut rig = Rig::new();
+    rig.offer_revert();
+    rig.program("first", json!({"clean_after_fix":true}));
+    rig.program("second", json!({"record_fix":true}));
+    rig.write_config();
+    let planned = rig.run(false, &NoTerminal);
+    assert!(planned.run.document.offer.is_some());
+    assert!(planned
+        .run
+        .document
+        .findings
+        .iter()
+        .filter(|f| f.owner == "ck")
+        .all(|f| f.stream_fix().is_none()));
+    let id = "module.failed";
+    let first = planned.stream_fix("first", id).unwrap();
+    let second = planned.stream_fix("second", id).unwrap();
+
+    // The second module changes its plan while the batch awaits approval.
+    fs::write(
+        rig.scenarios.join("second.json"),
+        json!({"needs_stop":true, "record_fix":true}).to_string(),
+    )
+    .unwrap();
+    let rechecked = rig.run(false, &NoTerminal);
+    let changed = rechecked.stream_fix("second", id).unwrap();
+    assert_ne!(
+        second.finding.fix().plan().unwrap().digest(),
+        changed.finding.fix().plan().unwrap().digest(),
+        "the fixture must actually change the approved digest"
+    );
+    let programs = Programs {
+        prompter: &NoTerminal,
+        interrupt: &rig.interrupt,
+        operator_budget: Duration::from_millis(750),
+        mode: cortexkit_doctor::Mode::Quick,
+        full_feedback: false,
+    };
+    let host: Arc<dyn DoctorHost> = rig.host.clone();
+    let logs: Arc<dyn LogFallback> = Arc::new(FakeLogs::default());
+    let apply = |fix: &crate::doctor::StreamFix<'_>| {
+        apply_stream_fix_on(&programs, &host, &logs, &rig.limits, &rig.config, fix)
+    };
+    assert_eq!(
+        apply(&first).unwrap().result.unwrap().outcome,
+        ModuleFixOutcome::Fixed
+    );
+    assert!(rig.marker("first").exists());
+    assert!(
+        apply(&second).is_none(),
+        "the changed plan must not be used"
+    );
+    assert!(!rig.marker("second").exists());
+    assert!(
+        apply(&first).is_none(),
+        "the first finding disappeared after its fix"
+    );
+    assert!(
+        rig.run(false, &NoTerminal).run.document.offer.is_some(),
+        "the window revert must not run"
+    );
+}
+
 fn result(row: &ModuleFix) -> ModuleFixOutcome {
     row.result.as_ref().unwrap().outcome
 }

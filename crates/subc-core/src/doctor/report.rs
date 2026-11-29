@@ -232,6 +232,28 @@ pub struct Finding {
 }
 
 impl Finding {
+    /// Construct an observation for the doctor check and fix sample generators.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn sample_observation(
+        id: &str,
+        layer: Layer,
+        severity: Severity,
+        owner: &str,
+        summary: &str,
+        evidence: serde_json::Value,
+    ) -> Self {
+        Self::new(id, layer, severity, summary, evidence).for_module(owner)
+    }
+
+    /// Only module-program plans are selectable in the stream; never a stack revert.
+    #[doc(hidden)]
+    pub fn stream_fix(&self) -> Option<&cortexkit_doctor::Fix> {
+        self.fix.as_ref().filter(|fix| {
+            self.owner != "ck" && self.layer == Layer::ModuleProgram && fix.plan().is_some()
+        })
+    }
+
     pub(super) fn new(
         id: impl Into<String>,
         layer: Layer,
@@ -293,7 +315,8 @@ impl Finding {
         finding
     }
 
-    pub(super) fn sort(findings: &mut [Self]) {
+    #[doc(hidden)]
+    pub fn sort(findings: &mut [Self]) {
         findings.sort_by(|a, b| {
             if a.layer == Layer::ModuleProgram && b.layer == Layer::ModuleProgram {
                 (&a.owner, a.severity, &a.id).cmp(&(&b.owner, b.severity, &b.id))

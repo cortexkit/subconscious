@@ -116,6 +116,14 @@ impl Component {
         }
     }
 
+    /// Name for display to people. `plain_name` remains the upgrade predicate.
+    pub const fn display_name(self) -> Option<&'static str> {
+        match self {
+            Self::Claustrum => Some("Vault"),
+            _ => self.plain_name(),
+        }
+    }
+
     pub(super) const fn stops_before_upgrade(self) -> bool {
         matches!(self, Self::Basal)
     }

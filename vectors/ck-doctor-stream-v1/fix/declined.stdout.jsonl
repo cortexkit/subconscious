@@ -1,0 +1,5 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","mode":"fix"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"plan","fixes":[{"class":"safe","key":"vault/first","needs_stop":false,"owner":"vault","steps":["Reset the fixture state."]}]}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"confirm_wait","prompt":"Apply CortexKit doctor fixes: vault/first?"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"confirm_result","outcome":"declined"}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"end","exit_code":2}

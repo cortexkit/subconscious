@@ -7,14 +7,23 @@ use subc_core::doctor::{
     LogTail, LogTailRecord, ModuleFix, ModuleFixDecision, ModuleFixOutcome, ModuleFixSkip,
     ModuleRestart, Programs, Prompter, ReportFile,
 };
+use subc_core::setup;
 
 use super::{log_tail, response_budget, Command};
 
 mod agent;
+mod agent_talk;
+mod fix_stream;
+mod from;
 mod interrupt;
+mod invocation;
 mod issue;
+mod nested;
 mod plain;
+mod presence;
 mod report_file;
+mod stream;
+pub(super) use invocation::exit_on_stream_invocation;
 use report_file::ReportTarget;
 
 // Keep triage in its own source file without widening the helpers' visibility.
@@ -26,17 +35,29 @@ usage:
   ck doctor [--verbose] [--json] [--report <file>] [--full] [--fix] [--subc <connection-file>]
   ck doctor --issue [--report <file>]
   ck doctor --agent [--forget]
+  ck doctor --agent --stream [--from <file>] [--parent-window <handle>]
+  ck doctor --json --stream [--from <file>] [--evidence]
+  ck doctor --fix --json --stream --only <key>@<digest>[,...] [--force] [--evidence] [--parent-window <handle>]
+  ck doctor --issue --json --preview
+  ck doctor --issue --json --stream --submit <digest> [--parent-window <handle>]
 
   --verbose        include every diagnostic note in plain text
   --json           print one JSON document; for a completed run, stderr is used only if the report cannot be written
   --report <file>  save a private, unsanitized report with bounded log tails
   --full           run deep checks one module at a time (up to 30 minutes each)
   --fix            attempt an offered window revert or ask to apply module fixes
-  --issue          save sanitized module reports and ask before filing publicly (local, human mode only)
+  --issue          save sanitized module reports and ask before filing publicly
+  --preview        save and print the sanitized issue send set without filing
+  --submit         ask for approval and file a saved send set by digest
   --agent          open the standalone Pi rescue agent for the local stack
   --forget         with --agent, remove only the local rescue login and exit
   --subc <file>    check a specific daemon; cannot be used with --fix or an interactive rescue
-  --force          not available";
+  --stream         write live JSON events instead of one report
+  --from <file>    check the module named in a failure file first
+  --evidence       include structured evidence in stream findings
+  --only           select fixes by finding key and plan digest
+  --force          allow selected risky fixes (fix stream only)
+  --parent-window  Windows owner window handle in decimal";
 
 #[derive(Debug, Default)]
 pub(super) struct Options {
@@ -698,4 +719,13 @@ mod tests {
         let document: Value = serde_json::from_slice(&stdout).unwrap();
         assert!(document["report"].is_null());
     }
+}
+
+// Shared byte comparison and SHA256SUMS support for the doctor stream samples.
+#[cfg(test)]
+mod vector_support {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/doctor_stream_vectors/support.rs"
+    ));
 }

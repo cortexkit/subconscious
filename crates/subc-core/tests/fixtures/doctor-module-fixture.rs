@@ -69,7 +69,6 @@ impl Default for Scenario {
 fn main() {
     let executable = env::current_exe().unwrap();
     let name = executable.file_stem().unwrap().to_string_lossy();
-    #[cfg(windows)]
     if name == "gh" {
         fake_gh();
         return;
@@ -258,7 +257,6 @@ fn fake_node(executable: &std::path::Path) {
     }
 }
 
-#[cfg(windows)]
 fn fake_gh() {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let kind = &args[0];
@@ -275,9 +273,16 @@ fn fake_gh() {
         "auth" => auth,
         "issue" => {
             let index = args.iter().position(|arg| arg == "--body-file").unwrap();
-            fs::copy(&args[index + 1], "body.sent").unwrap();
+            let body = &args[index + 1];
+            if body == "-" {
+                let mut output = fs::File::create("body.sent").unwrap();
+                io::copy(&mut io::stdin().lock(), &mut output).unwrap();
+            } else {
+                fs::copy(body, "body.sent").unwrap();
+            }
             thread::sleep(Duration::from_millis(sleep_ms));
-            println!("https://github.com/example/doctor-fixture/issues/1");
+            let repo = args.iter().position(|arg| arg == "--repo").unwrap();
+            println!("https://{}/issues/1", args[repo + 1]);
             create
         }
         _ => 99,

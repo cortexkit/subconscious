@@ -14,9 +14,9 @@ use windows::{
         Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_SUCCESS, HANDLE, HWND},
         Security::{
             Credentials::{
-                CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW,
-                CREDUIWIN_ENUMERATE_CURRENT_USER, CREDUIWIN_SECURE_PROMPT, CREDUI_INFOW,
-                CRED_PACK_PROTECTED_CREDENTIALS,
+                CredUIParseUserNameW, CredUIPromptForWindowsCredentialsW,
+                CredUnPackAuthenticationBufferW, CREDUIWIN_ENUMERATE_CURRENT_USER,
+                CREDUIWIN_SECURE_PROMPT, CREDUI_INFOW, CRED_PACK_PROTECTED_CREDENTIALS,
             },
             EqualSid, GetTokenInformation, LogonUserW, TokenUser, LOGON32_LOGON_INTERACTIVE,
             LOGON32_PROVIDER_DEFAULT, TOKEN_QUERY, TOKEN_USER,
@@ -36,7 +36,7 @@ use windows::{
     },
 };
 use windows_future::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncOperation};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{no_presence, Outcome, Withdraw};
 
@@ -130,14 +130,14 @@ fn precheck_within(limit: Duration) -> Result<Precheck, ()> {
 struct State {
     withdrawn: bool,
     // HWND is deliberately stored as an integer, never dereferenced in Rust.
-    // It is used only while the owner thread is alive, under this mutex.
+    // It is either kept alive by our window thread or borrowed from the caller.
     window: Option<usize>,
     operation: Option<IAsyncOperation<UserConsentVerificationResult>>,
 }
 
 struct Handle {
     state: Arc<Mutex<State>>,
-    close: mpsc::Sender<()>,
+    close: Option<mpsc::Sender<()>>,
 }
 impl Withdraw for Handle {
     fn withdraw(&self) {
@@ -146,10 +146,11 @@ impl Withdraw for Handle {
             state.withdrawn = true;
             state.operation.clone()
         };
-        // Cancel the Hello operation as well as destroying the owning window.
-        // Destruction is dispatched to its creating thread: DestroyWindow on a
-        // different thread is expressly not supported by Win32.
-        let _ = self.close.send(());
+        // Only the creating thread can destroy our hidden window. The app's
+        // window is borrowed and must never be destroyed by withdrawal.
+        if let Some(close) = &self.close {
+            let _ = close.send(());
+        }
         if let Some(operation) = operation {
             let _ = operation.Cancel();
         }
@@ -262,8 +263,8 @@ fn hello(text: &str, state: &Mutex<State>) -> Outcome {
         let Some(window) = state.window else {
             return Outcome::ProviderError;
         };
-        // SAFETY: the owner thread keeps the HWND alive under this lock. The
-        // message is an owned HSTRING and the requested WinRT interface is typed.
+        // SAFETY: the HWND is opaque. Our hidden owner cannot be destroyed
+        // under this lock; a supplied owner is kept alive by the caller.
         let operation: windows::core::Result<IAsyncOperation<UserConsentVerificationResult>> = unsafe {
             interop.RequestVerificationForWindowAsync(HWND(window as *mut _), &HSTRING::from(text))
         };
@@ -390,6 +391,49 @@ struct Secrets {
     domain: Vec<u16>,
     password: Vec<u16>,
 }
+
+impl Secrets {
+    #[allow(unsafe_code)]
+    fn parse_user_name(&mut self) -> bool {
+        let Some(end) = self.user.iter().position(|&unit| unit == 0) else {
+            return false;
+        };
+        let name = &self.user[..end];
+        let down_level = name.contains(&u16::from(b'\\'));
+        let upn = !down_level && name.contains(&u16::from(b'@'));
+        if !down_level && !upn {
+            // CredUnPack can already return the account and domain separately.
+            return true;
+        }
+        let mut user = Zeroizing::new(vec![0; end + 1]);
+        let mut domain = Zeroizing::new(vec![0; end + 1]);
+        // SAFETY: the input is terminated at `end`; the slices are disjoint,
+        // writable, and each fits the entire input including its terminator.
+        if unsafe {
+            CredUIParseUserNameW(PCWSTR(self.user.as_ptr()), &mut user[..], &mut domain[..])
+        } != ERROR_SUCCESS
+        {
+            return false;
+        }
+        if upn {
+            // The parser keeps the whole UPN as the user. LogonUserW requires a
+            // null domain pointer for that form, not an empty wide string.
+            domain.zeroize();
+        }
+        std::mem::swap(&mut self.user, &mut user);
+        std::mem::swap(&mut self.domain, &mut domain);
+        true
+    }
+
+    fn logon_domain(&self) -> PCWSTR {
+        if self.domain.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(self.domain.as_ptr())
+        }
+    }
+}
+
 impl Drop for Secrets {
     fn drop(&mut self) {
         self.user.zeroize();
@@ -445,13 +489,16 @@ fn check_credentials(buffer: &AuthBuffer) -> Outcome {
     {
         return Outcome::ProviderError;
     }
+    if !secrets.parse_user_name() {
+        return Outcome::Declined;
+    }
     let mut token = HANDLE::default();
-    // SAFETY: the unpacked strings are NUL-terminated and remain live through
+    // SAFETY: the non-null strings are NUL-terminated and remain live through
     // LogonUser. No credentials are persisted, logged or used for impersonation.
     if unsafe {
         LogonUserW(
             PCWSTR(secrets.user.as_ptr()),
-            PCWSTR(secrets.domain.as_ptr()),
+            secrets.logon_domain(),
             PCWSTR(secrets.password.as_ptr()),
             LOGON32_LOGON_INTERACTIVE,
             LOGON32_PROVIDER_DEFAULT,
@@ -494,9 +541,9 @@ fn credentials(text: &str, state: &Mutex<State>) -> Outcome {
         pointer: std::ptr::null_mut(),
         bytes: 0,
     };
-    // SAFETY: all input and output storage remains live until this blocking
-    // call returns. The daemon-owned parent is destroyed on withdraw, including
-    // during a shown fallback. Use the secure desktop, with no save checkbox.
+    // SAFETY: the input and output buffers live through the call. The HWND is
+    // opaque: withdrawal closes our hidden parent but leaves a borrowed app
+    // parent alone. Use the secure desktop, with no save checkbox.
     let result = unsafe {
         CredUIPromptForWindowsCredentialsW(
             Some(&info),
@@ -522,19 +569,31 @@ fn credentials(text: &str, state: &Mutex<State>) -> Outcome {
     check_credentials(&buffer)
 }
 
-pub(super) fn prompt(text: &str, publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>) -> Outcome {
+pub(super) fn prompt(
+    text: &str,
+    parent: Option<u64>,
+    publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
+) -> Outcome {
     if text.is_empty() || text.contains('\0') {
         return Outcome::ProviderError;
     }
     let Ok(precheck) = real_precheck() else {
         return Outcome::ProviderError;
     };
-    after_precheck(precheck, text, publish)
+    let parent = match parent {
+        Some(handle) => match usize::try_from(handle) {
+            Ok(handle) if handle != 0 => Some(handle),
+            _ => return Outcome::ProviderError,
+        },
+        None => None,
+    };
+    after_precheck(precheck, text, parent, publish)
 }
 
 fn after_precheck(
     precheck: Precheck,
     text: &str,
+    parent: Option<usize>,
     publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
 ) -> Outcome {
     if no_presence(precheck.hello, precheck.input_desktop) {
@@ -543,13 +602,21 @@ fn after_precheck(
     let Ok(_apartment) = Apartment::new() else {
         return Outcome::ProviderError;
     };
-    let state = Arc::new(Mutex::new(State::default()));
-    let Ok(owner) = Owner::new(state.clone()) else {
-        return Outcome::ProviderError;
+    let state = Arc::new(Mutex::new(State {
+        window: parent,
+        ..State::default()
+    }));
+    let owner = if parent.is_none() {
+        let Ok(owner) = Owner::new(state.clone()) else {
+            return Outcome::ProviderError;
+        };
+        Some(owner)
+    } else {
+        None
     };
     publish(Arc::new(Handle {
         state: state.clone(),
-        close: owner.close.clone(),
+        close: owner.as_ref().map(|owner| owner.close.clone()),
     }));
     if precheck.hello {
         hello(text, &state)
@@ -562,6 +629,38 @@ fn after_precheck(
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn windows_parses_credential_logon_names() {
+        let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+        let text = |value: &[u16]| {
+            String::from_utf16(&value[..value.iter().position(|&unit| unit == 0).unwrap()]).unwrap()
+        };
+        for (packed_user, packed_domain, user, domain) in [
+            (r"DOMAIN\alice", "", "alice", Some("DOMAIN")),
+            (r"MACHINE\alice", "", "alice", Some("MACHINE")),
+            (
+                "alice@domain.example",
+                "IGNORED",
+                "alice@domain.example",
+                None,
+            ),
+            ("alice", "MACHINE", "alice", Some("MACHINE")),
+            ("alice", "", "alice", Some("")),
+        ] {
+            let mut secrets = Secrets {
+                user: wide(packed_user),
+                domain: wide(packed_domain),
+                password: Vec::new(),
+            };
+            assert!(secrets.parse_user_name(), "{packed_user}");
+            assert_eq!(text(&secrets.user), user);
+            assert_eq!(secrets.logon_domain().is_null(), domain.is_none());
+            if let Some(domain) = domain {
+                assert_eq!(text(&secrets.domain), domain);
+            }
+        }
+    }
 
     #[test]
     fn windows_real_precheck_finishes_within_five_seconds() {
@@ -601,6 +700,7 @@ mod tests {
                     input_desktop: false
                 },
                 "no prompt",
+                None,
                 Box::new(|_| panic!("no_presence must not create a window or withdraw handle"))
             ),
             Outcome::NoPresence
@@ -614,7 +714,7 @@ mod tests {
         let owner = Owner::new(state.clone()).expect("create owner");
         let handle = Handle {
             state: state.clone(),
-            close: owner.close.clone(),
+            close: Some(owner.close.clone()),
         };
         let window = state.lock().unwrap().window.expect("owner has a window");
         handle.withdraw();
@@ -625,6 +725,31 @@ mod tests {
         // SAFETY: IsWindow accepts an opaque, possibly stale HWND and does not
         // dereference it. Check the real OS object, not just our cleared field.
         assert!(!unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(window as *mut _)))
+                .as_bool()
+        });
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn windows_withdraw_leaves_the_borrowed_app_owner_alive() {
+        let state = Arc::new(Mutex::new(State::default()));
+        let _app = Owner::new(state.clone()).expect("create app window");
+        let window = state.lock().unwrap().window.expect("app has a window");
+        assert_eq!(
+            after_precheck(
+                Precheck {
+                    hello: false,
+                    input_desktop: true
+                },
+                "withdraw before showing the dialog",
+                Some(window),
+                Box::new(|handle| handle.withdraw()),
+            ),
+            Outcome::ProviderError
+        );
+        // SAFETY: IsWindow tests an opaque handle without dereferencing it.
+        assert!(unsafe {
             windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(window as *mut _)))
                 .as_bool()
         });

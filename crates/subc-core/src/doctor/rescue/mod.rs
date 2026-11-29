@@ -6,7 +6,13 @@ mod host;
 mod node_zip;
 mod pins;
 mod store;
+mod talk;
 mod tools;
+
+pub use talk::{
+    TalkFiles, TalkSession, TalkSetup, TalkTools, TALK_API_KEY_PROVIDERS, TALK_EVENTS_ENV,
+    TALK_EVENTS_FILE, TALK_PROVIDERS, TALK_TOKEN_ENV, TALK_WINDOW_ENV,
+};
 
 #[cfg(test)]
 mod tests;
@@ -167,38 +173,67 @@ fn absolute_root(path: PathBuf, description: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+struct Roots {
+    install_root: PathBuf,
+    daemon_run_dir: PathBuf,
+    rescue: Directory,
+    profile: Directory,
+    tools: Directory,
+}
+
+impl Roots {
+    fn open(host: &impl Host) -> Result<Self, String> {
+        let data_home = host.data_home()?;
+        let daemon_run_dir = absolute_root(host.daemon_run_dir()?, "daemon run directory")?;
+        let install_root = data_home.join(INSTALL_DIR);
+        let data = Directory::root(&data_home, INSTALL_DIR, true)?
+            .ok_or_else(|| format!("{}: missing install root", install_root.display()))?;
+        let rescue = managed(&data, "rescue")?;
+        let profile = managed(&rescue, PROFILE)?;
+        let tools = managed(&data, "tools")?;
+        Ok(Self {
+            install_root,
+            daemon_run_dir,
+            rescue,
+            profile,
+            tools,
+        })
+    }
+
+    fn context<'a, H: Host>(&'a self, host: &'a H) -> Context<'a, H> {
+        Context {
+            host,
+            profile: &self.profile,
+            tools: self.tools.path(),
+            children: Children::new(host, self.profile.path()),
+        }
+    }
+
+    fn session(&self, host: &impl Host) -> Result<Directory, String> {
+        let sessions = managed(&self.rescue, "sessions")?;
+        create_session(&sessions, &stamp(host.now())?)
+    }
+}
+
 fn prepare_with(host: &impl Host) -> Result<PreparedRescue, String> {
-    let data_home = host.data_home()?;
-    let daemon_run_dir = absolute_root(host.daemon_run_dir()?, "daemon run directory")?;
-    let install_root = data_home.join(INSTALL_DIR);
-    let data = Directory::root(&data_home, INSTALL_DIR, true)?
-        .ok_or_else(|| format!("{}: missing install root", install_root.display()))?;
-    let rescue = managed(&data, "rescue")?;
-    let profile = managed(&rescue, PROFILE)?;
-    let tools_folder = managed(&data, "tools")?;
-    let context = Context {
-        host,
-        profile: &profile,
-        tools: tools_folder.path(),
-        children: Children::new(host, profile.path()),
-    };
+    let roots = Roots::open(host)?;
+    let context = roots.context(host);
     context.check_auth()?;
-    let tools = tools::prepare(&context, &tools_folder)?;
+    let tools = tools::prepare(&context, &roots.tools)?;
     let provider = auth::sign_in(&context, |args| {
         tools.pi_command(
             &context.children,
-            profile.path(),
+            roots.profile.path(),
             args.iter().map(OsString::from),
         )
     })?;
-    let sessions = managed(&rescue, "sessions")?;
-    let session = create_session(&sessions, &stamp(host.now())?)?;
+    let session = roots.session(host)?;
     let children = context.children;
     Ok(PreparedRescue {
-        install_root,
-        daemon_run_dir,
+        install_root: roots.install_root,
+        daemon_run_dir: roots.daemon_run_dir,
         session,
-        profile,
+        profile: roots.profile,
         tools,
         children,
         provider,

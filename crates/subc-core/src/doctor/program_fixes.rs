@@ -252,6 +252,30 @@ mod lifecycle {
         pub recheck: bool,
     }
 
+    pub(in crate::doctor) fn repair_selected(
+        programs: &Programs<'_>,
+        daemon: &mut Daemon<'_>,
+        config: &ProgramConfig,
+        program: &CheckedProgram,
+        finding: &cortexkit_doctor::Finding,
+    ) -> ModuleFix {
+        let mut row = fix_row(program, finding);
+        if programs.interrupt.setup_failed() {
+            row.skip_reason = Some(ModuleFixSkip::SignalSetupFailed);
+            return row;
+        }
+        row.skip_reason = attempt(
+            programs,
+            daemon,
+            config,
+            &config.runner.clone().with_limits(config.limits),
+            (program, finding),
+            &mut row,
+            &mut Vec::new(),
+        );
+        row
+    }
+
     pub(in crate::doctor) fn repair(
         programs: &Programs<'_>,
         host: &Arc<dyn DoctorHost>,
@@ -279,7 +303,7 @@ mod lifecycle {
                 attempt(
                     programs,
                     &mut daemon,
-                    config.limits,
+                    config,
                     &options,
                     (program, finding),
                     &mut row,
@@ -311,7 +335,7 @@ mod lifecycle {
     fn attempt(
         programs: &Programs<'_>,
         daemon: &mut Daemon<'_>,
-        limits: runner::Limits,
+        config: &ProgramConfig,
         options: &runner::Options,
         (program, finding): (&CheckedProgram, &cortexkit_doctor::Finding),
         row: &mut ModuleFix,
@@ -329,7 +353,17 @@ mod lifecycle {
         let plan = fix
             .plan()
             .expect("a validated safe or risky fix has a plan");
-        let entry = fix.needs_stop().then(|| daemon.entry(id)).flatten();
+        let entry = if !fix.needs_stop() {
+            None
+        } else if daemon.require_verified_stop {
+            match daemon.verified_entry(id, config) {
+                Ok(entry) => entry,
+                Err(skip) => return Some(skip),
+            }
+        } else {
+            daemon.entry(id)
+        };
+        let limits = config.limits;
         let (result, restart) = daemon.with_stopped(programs, id, entry.as_ref(), warnings, |_| {
             let deadline = Instant::now()
                 + limits.fix_timeout(plan.timeout_ms(), program.mode)
@@ -418,6 +452,7 @@ mod lifecycle {
         host: &'a Arc<dyn DoctorHost>,
         current: Option<Arc<dyn DoctorDaemon>>,
         rpc_budget: Duration,
+        require_verified_stop: bool,
     }
 
     impl<'a> Daemon<'a> {
@@ -430,6 +465,41 @@ mod lifecycle {
                 host,
                 current,
                 rpc_budget,
+                require_verified_stop: false,
+            }
+        }
+
+        pub(in crate::doctor) fn require_verified_stop(mut self) -> Self {
+            self.require_verified_stop = true;
+            self
+        }
+
+        fn verified_entry(
+            &mut self,
+            id: &str,
+            config: &ProgramConfig,
+        ) -> Result<Option<SupervisorEntry>, ModuleFixSkip> {
+            let entry = self
+                .read_entry(id, Instant::now() + self.rpc_budget, None)
+                .map_err(|_| ModuleFixSkip::StopFailed)?;
+            if entry.is_some() {
+                return Ok(entry);
+            }
+            // An empty supervisor lookup only clears a repair when the module
+            // is configured not to start. An enabled module should have a row.
+            let disabled = subc_daemon::daemon_config::load(&config.path)
+                .ok()
+                .flatten()
+                .is_some_and(|config| {
+                    config
+                        .modules
+                        .iter()
+                        .any(|row| row.module_id == id && !row.enabled)
+                });
+            if disabled {
+                Ok(None)
+            } else {
+                Err(ModuleFixSkip::StopFailed)
             }
         }
 
@@ -444,7 +514,9 @@ mod lifecycle {
         ) -> (Result<T, ModuleFixSkip>, Option<ModuleRestart>) {
             let mut owned = None;
             let mut may_run = true;
-            if let Some(entry) = entry.filter(|entry| entry.enabled) {
+            if let Some(entry) = entry.filter(|entry| {
+                entry.enabled || (self.require_verified_stop && !verified_stopped(entry))
+            }) {
                 let budget = mutation_budget(entry, programs.operator_budget);
                 let deadline = Instant::now() + budget;
                 let Some(guard) = programs
@@ -453,7 +525,11 @@ mod lifecycle {
                 else {
                     return (Err(ModuleFixSkip::Interrupted), None);
                 };
-                let (owns_stop, stopped) = self.stop(id, deadline, &guard, programs);
+                let (owns_stop, stopped) = if entry.enabled {
+                    self.stop(id, deadline, &guard, programs)
+                } else {
+                    (false, self.await_stopped(id, &guard, programs))
+                };
                 may_run = stopped;
                 if owns_stop {
                     owned = Some((guard, budget));
@@ -506,15 +582,27 @@ mod lifecycle {
             deadline: Instant,
             guard: Option<&Guard<'_>>,
         ) -> Option<SupervisorEntry> {
-            let result = self.current.as_ref()?.list(deadline);
+            self.read_entry(id, deadline, guard).ok().flatten()
+        }
+
+        fn read_entry(
+            &mut self,
+            id: &str,
+            deadline: Instant,
+            guard: Option<&Guard<'_>>,
+        ) -> Result<Option<SupervisorEntry>, RpcError> {
+            let result = self
+                .current
+                .as_ref()
+                .ok_or(RpcError::ConnectionLost)?
+                .list(deadline);
             if matches!(result, Err(RpcError::ConnectionLost)) {
                 self.replace(guard, None);
             }
-            result
-                .ok()?
+            Ok(result?
                 .modules
                 .into_iter()
-                .find(|entry| entry.module_id == id)
+                .find(|entry| entry.module_id == id))
         }
 
         pub(in crate::doctor) fn entry(&mut self, id: &str) -> Option<SupervisorEntry> {
@@ -534,7 +622,10 @@ mod lifecycle {
                 .expect("an enabled entry requires a daemon")
                 .set_enabled(id, false, deadline);
             match result {
-                Ok(false) => (false, true),
+                Ok(false) => (
+                    false,
+                    !self.require_verified_stop || self.await_stopped(id, guard, programs),
+                ),
                 Ok(true) => (true, self.await_stopped(id, guard, programs)),
                 Err(SetEnabledError::Reply(code))
                     if matches!(
@@ -573,12 +664,8 @@ mod lifecycle {
                 let deadline = cutoff.min(Instant::now() + self.rpc_budget);
                 if self
                     .list_entry(id, deadline, Some(guard))
-                    .is_some_and(|row| {
-                        !row.enabled
-                            && !row.live
-                            && row.waiting_for_previous_pid.is_none()
-                            && matches!(row.state.as_str(), "stopped" | "disabled")
-                    })
+                    .as_ref()
+                    .is_some_and(verified_stopped)
                 {
                     return true;
                 }
@@ -617,5 +704,12 @@ mod lifecycle {
                 }
             }
         }
+    }
+
+    fn verified_stopped(row: &SupervisorEntry) -> bool {
+        !row.enabled
+            && !row.live
+            && row.waiting_for_previous_pid.is_none()
+            && matches!(row.state.as_str(), "stopped" | "disabled")
     }
 }

@@ -504,3 +504,81 @@ fn rescue_forget_is_local_without_a_terminal_under_ckni() {
     assert!(!auth.exists());
     assert_eq!(fs::read_to_string(transcript).unwrap(), "unchanged");
 }
+
+#[cfg(unix)]
+#[test]
+fn doctor_agent_stream_redacts_all_presaved_keys_from_pi() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::Stdio,
+        sync::mpsc,
+    };
+
+    let rig = RescueRig::new();
+    rig.seed_offline();
+    let profile = rig.install_root().join("rescue/pi-profile");
+    fs::create_dir_all(&profile).unwrap();
+    for dir in [&profile, profile.parent().unwrap()] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let auth = profile.join("auth.json");
+    fs::write(&auth, r#"{"anthropic":{"type":"api_key","key":"presaved-reply-canary"},"another-provider":{"type":"api_key","key":"presaved-command-canary"}}"#).unwrap();
+    fs::set_permissions(&auth, fs::Permissions::from_mode(0o600)).unwrap();
+    let pi = rig
+        .install_root()
+        .join("tools/pi/1.6.0/node_modules/@earendil-works/pi-coding-agent/cli.js");
+    fs::write(&pi, r#"case "$*" in
+  --version) echo 'v1.6.0' ;;
+  'auth check --provider anthropic --json') echo '{"status":"ready","provider":"anthropic"}' ;;
+  '--mode rpc '*)
+    IFS= read -r state || exit 70
+    printf '%s\n' '{"id":"get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"anthropic","id":"model-a"}}}'
+    IFS= read -r prompt || exit 71
+    printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"saved: presaved-reply-canary"}}'
+    printf '%s\n' '{"type":"tool_execution_start","toolCallId":"call-1","toolName":"bash","args":{"command":"echo presaved-command-canary"}}'
+    printf '%s\n' '{"type":"agent_settled"}'
+    IFS= read -r ignored ;;
+  *) exit 99 ;;
+esac
+"#).unwrap();
+
+    let mut child = rig
+        .command(Path::new(CK))
+        .args(["doctor", "--agent", "--stream"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut commands = child.stdin.take().unwrap();
+    let reader = BufReader::new(child.stdout.take().unwrap());
+    let (send, receive) = mpsc::channel();
+    let stream = thread::spawn(move || {
+        for line in reader.lines() {
+            if send.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let expect = |kind| {
+        let line = receive
+            .recv_timeout(Duration::from_secs(10))
+            .expect("doctor stream event");
+        let event: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["type"], kind, "{line}");
+        event
+    };
+    expect("start");
+    expect("consent_needed");
+    writeln!(commands, r#"{{"type":"consent","accept":true}}"#).unwrap();
+    expect("ready");
+    writeln!(commands, r#"{{"type":"ask","text":"What happened?"}}"#).unwrap();
+    assert_eq!(expect("reply_delta")["text"], "saved: [redacted]");
+    expect("reply_end");
+    assert_eq!(expect("command_start")["command"], "echo [redacted]");
+    expect("idle");
+    drop(commands);
+    assert_eq!(expect("end")["exit_code"], 0);
+    stream.join().unwrap();
+    assert_exit(&child.wait_with_output().unwrap(), 0);
+}

@@ -447,9 +447,9 @@ pub(crate) async fn main() {
                 .map_or(1, |()| 0),
         );
     }
-    let ckni = argv
-        .first()
-        .is_some_and(|name| invoked_as_ckni(Path::new(name)));
+    // A doctor stream refusal belongs on stdout, not in generic usage output.
+    doctor_cli::exit_on_stream_invocation(&argv);
+    let ckni = argv.first().map(Path::new).is_some_and(invoked_as_ckni);
     match run(argv).await {
         Ok(()) => process::exit(0),
         Err(err) if ckni => {

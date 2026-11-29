@@ -1,0 +1,22 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","computer":"Example computer","from":{"module":"vault"},"groups":[{"id":"install","title":"Installation"},{"id":"service","title":"Background service"},{"id":"daemon","title":"Daemon"},{"id":"module:vault","title":"vault"},{"id":"disk","title":"Disk"},{"id":"update","title":"Updates"},{"id":"modules","title":"Modules"},{"id":"module:example","title":"example"}],"mode":"check","run_id":"0123456789abcdef0123456789abcdef","started_ms":1784000000000}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"group_start","group":"install"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"group_start","group":"service"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"group_start","group":"daemon"}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"group_start","group":"disk"}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"group_start","group":"update"}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"group_start","group":"modules"}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"group_start","group":"module:vault"}
+{"schema":"ck.doctor.event/v1","seq":9,"type":"group_start","group":"module:example"}
+{"schema":"ck.doctor.event/v1","seq":10,"type":"group_end","group":"install","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":11,"type":"group_end","group":"service","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":12,"type":"summary","group":"daemon","sentence":"Daemon running"}
+{"schema":"ck.doctor.event/v1","seq":13,"type":"group_end","group":"daemon","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":14,"type":"group_end","group":"disk","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":15,"type":"group_end","group":"update","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":16,"type":"summary","group":"modules","sentence":"2 modules running"}
+{"schema":"ck.doctor.event/v1","seq":17,"type":"finding","finding":{"explains_from":true,"fix":null,"id":"cache.bad","key":"vault/cache.bad","next":[],"owner":"vault","section":"attention","sentence":"The cache could not be read.","severity":"error"},"group":"module:vault"}
+{"schema":"ck.doctor.event/v1","seq":18,"type":"group_end","group":"module:vault","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":19,"type":"group_end","group":"module:example","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":20,"type":"summary","group":"modules","sentence":"0 notes"}
+{"schema":"ck.doctor.event/v1","seq":21,"type":"group_end","group":"modules","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":22,"type":"end","counts":{"attention":1,"fine":0,"no_checks":0},"exit_code":1,"from":{"explained":true,"module":"vault"},"ok":false}

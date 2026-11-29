@@ -598,6 +598,22 @@ mod tests {
             variant_count(config_source, "ConfigControlRequest"),
             "unclassified ConfigControlRequest variant"
         );
+        // The doctor stream's records and its --from input are documented beside
+        // the report but are not `ck --json` forms: apps read them from
+        // `ck doctor --json --stream` and its modes, so no command case above
+        // names them.
+        for schema in [
+            "ck.doctor.event/v1",
+            "ck.doctor.from/v1",
+            "ck.doctor.issue_preview/v1",
+        ] {
+            assert_eq!(
+                docs.matches(&format!("### `{schema}`")).count(),
+                1,
+                "{schema}"
+            );
+            schemas.insert(schema);
+        }
         let documented = docs
             .lines()
             .filter_map(|line| {

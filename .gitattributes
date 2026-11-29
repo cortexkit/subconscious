@@ -18,5 +18,6 @@ crates/*/tests/fixtures/** -text
 clients/*/tests/golden/** -text
 # Every top-level vectors folder, including ones added later: the fifth
 # incident was vectors/supervisor-health-v1, whose .jsonl samples got CRLF on
-# Windows because the folder was not listed.
+# Windows because the folder was not listed. This also preserves the published
+# bytes and SHA256SUMS in vectors/ck-doctor-stream-v1.
 vectors/** -text

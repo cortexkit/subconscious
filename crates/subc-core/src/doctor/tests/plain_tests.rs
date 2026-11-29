@@ -1,5 +1,5 @@
-use crate::doctor;
 use crate::doctor::{DoctorReport, Finding, Layer, ModuleCheck, ModuleOutcome, Offer, Severity};
+use crate::{doctor, setup};
 use serde_json::json;
 
 #[path = "../../bin/doctor_cli/plain.rs"]
@@ -173,4 +173,39 @@ fn doctor_plain_degraded_health_names_module_and_detail() {
         "{text}"
     );
     assert!(!text.contains("consecutive_failures"), "{text}");
+}
+
+#[test]
+fn doctor_plain_uses_display_names_but_commands_and_unnamed_modules_keep_ids() {
+    let findings = ["claustrum", "local-checker"]
+        .into_iter()
+        .map(|id| {
+            Finding::new(
+                "module.failed",
+                Layer::Module,
+                Severity::Error,
+                "Check failed",
+                json!({}),
+            )
+            .for_module(id)
+        })
+        .collect();
+    let text = String::from_utf8(render(
+        &report(true, findings, &["claustrum", "local-checker"]),
+        None,
+        false,
+    ))
+    .unwrap();
+    assert!(
+        text.contains("Vault stopped after a failure.\n      Run: ck module stderr claustrum\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("local-checker stopped after a failure.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("No checks yet: Vault, local-checker\n"),
+        "{text}"
+    );
 }

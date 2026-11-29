@@ -1,0 +1,3 @@
+{"accept":true,"type":"consent"}
+{"text":"What does the check say?","type":"ask"}
+{"text":"Are you still checking?","type":"ask"}

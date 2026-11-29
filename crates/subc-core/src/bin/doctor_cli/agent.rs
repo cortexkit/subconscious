@@ -144,6 +144,24 @@ fn render_prompt(
     log_dir: &Path,
     ck: &Path,
 ) -> Result<String, CkError> {
+    render_prompt_from(
+        include_str!("rescue_prompt.md"),
+        install_home,
+        data_home,
+        config_file,
+        log_dir,
+        ck,
+    )
+}
+
+pub(super) fn render_prompt_from(
+    template: &str,
+    install_home: &Path,
+    data_home: &Path,
+    config_file: &Path,
+    log_dir: &Path,
+    ck: &Path,
+) -> Result<String, CkError> {
     let path_text = |path: &Path| {
         path.to_str()
             .filter(|value| {
@@ -162,7 +180,7 @@ fn render_prompt(
     let log_dir = path_text(log_dir)?;
 
     // Fill each slot once, so braces in a path never become another slot.
-    let mut parts = include_str!("rescue_prompt.md").split("{{");
+    let mut parts = template.split("{{");
     let mut prompt = String::from(parts.next().unwrap_or_default());
     for part in parts {
         let (slot, rest) = part.split_once("}}").expect("closed rescue prompt slot");

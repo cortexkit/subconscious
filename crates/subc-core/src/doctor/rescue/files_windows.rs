@@ -101,6 +101,26 @@ impl Directory {
         create_private_file(&self.path.join(name))
     }
 
+    pub fn open_talk(path: &Path) -> io::Result<Self> {
+        let folder = Self::open(path)?;
+        verify_private_dir(path)?;
+        Ok(folder)
+    }
+
+    pub fn talk_file(&self, name: &str, write: bool) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(write)
+            .custom_flags(OPEN_REPARSE_POINT)
+            .open(self.path.join(name))?;
+        regular_handle(&file)?;
+        if retained_file_information(&file)?.link_count() != 1 {
+            return Err(refused("talk file must not have another hard link"));
+        }
+        verify_owner_only(&file)?;
+        Ok(file)
+    }
+
     pub fn open_lock(&self, name: &str) -> io::Result<File> {
         let path = self.path.join(name);
         let file = OpenOptions::new()

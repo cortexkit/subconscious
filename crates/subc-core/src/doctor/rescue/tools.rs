@@ -50,6 +50,39 @@ impl Tools {
     }
 }
 
+pub(super) fn installed(
+    context: &Context<'_, impl Host>,
+    folder: &Directory,
+) -> Result<Option<Tools>, String> {
+    let pi_store = Store::new(super::managed(folder, "pi")?, PI_VERSION);
+    let Some(pi) = pi_store.get(|root| Ok(pi_script(root)))? else {
+        return Ok(None);
+    };
+    let node_store = Store::new(super::managed(folder, "node")?, NODE_VERSION);
+    let node = if let Some(node) = probe_path_node(context) {
+        node
+    } else {
+        let Some(node) = node_store.get(|root| Ok(private_node(context, root, false)))? else {
+            return Ok(None);
+        };
+        let program = node_program(&node_store.path(), context.platform());
+        Node {
+            npm: node
+                .value
+                .then(|| npm_cli(&program, context.platform()))
+                .flatten(),
+            program,
+            lock: Some(node.lock),
+        }
+    };
+    let script = pi_store.path().join(pi.value);
+    Ok(pi_version_valid(context, &node, &script)?.then_some(Tools {
+        node,
+        pi: script,
+        _pi_lock: pi.lock,
+    }))
+}
+
 pub(super) fn prepare(
     context: &Context<'_, impl Host>,
     folder: &Directory,

@@ -108,6 +108,30 @@ impl Directory {
         Ok(File::from(fd))
     }
 
+    pub fn open_talk(path: &Path) -> io::Result<Self> {
+        let fd = open(path, DIRECTORY_FLAGS, Mode::empty())?;
+        let stat = fstat(&fd)?;
+        check_owner(&stat, geteuid().as_raw())?;
+        if stat.st_mode & 0o7777 != 0o700 {
+            return Err(refused("talk folder is not owner-only"));
+        }
+        Ok(Self {
+            path: path.into(),
+            fd,
+        })
+    }
+
+    pub fn talk_file(&self, name: &str, write: bool) -> io::Result<File> {
+        let access = if write { OFlags::RDWR } else { OFlags::RDONLY };
+        let fd = openat(&self.fd, name, LEAF_FLAGS | access, Mode::empty())?;
+        let stat = fstat(&fd)?;
+        check_credential(&stat, geteuid().as_raw())?;
+        if stat.st_mode & 0o7777 != 0o600 {
+            return Err(refused("talk file is not owner-only"));
+        }
+        Ok(File::from(fd))
+    }
+
     pub fn open_lock(&self, name: &str) -> io::Result<File> {
         let fd = openat(
             &self.fd,

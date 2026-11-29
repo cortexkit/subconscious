@@ -1,0 +1,3 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","from":null,"mode":"agent"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"consent_needed","bytes":76,"model":"fixture-model","provider":"openai","text_path":"<text_path>"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"end","exit_code":0}

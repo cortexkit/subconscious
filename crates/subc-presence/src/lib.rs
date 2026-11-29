@@ -92,13 +92,26 @@ pub trait Withdraw: Send + Sync + 'static {
     fn withdraw(&self);
 }
 
-/// Show the exact daemon-constructed sentence and wait for the OS result.
-/// No result is cached. The callback is invoked at most once.
+/// Show the exact sentence and wait for the OS result without an app owner.
+/// Use [`prompt_with_owner`] to associate the prompt with a Windows app window.
 pub fn prompt(text: &str, publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>) -> Outcome {
+    prompt_with_owner(text, None, publish)
+}
+
+/// Show the exact sentence and wait for the OS result. The optional Windows
+/// HWND is borrowed; the caller keeps it alive, and presence never destroys it.
+/// Other platforms ignore it. No result is cached; `publish` runs at most once.
+pub fn prompt_with_owner(
+    text: &str,
+    owner: Option<u64>,
+    publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
+) -> Outcome {
+    #[cfg(not(windows))]
+    let _ = owner;
     #[cfg(target_os = "macos")]
     return macos::prompt(text, publish);
     #[cfg(windows)]
-    return windows::prompt(text, publish);
+    return windows::prompt(text, owner, publish);
     #[cfg(target_os = "linux")]
     return linux::prompt(text, publish);
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]

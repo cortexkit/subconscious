@@ -1,0 +1,4 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","mode":"fix"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"fix_skipped","key":"vault/missing","reason":"gone","sentence":"The finding is no longer present."}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"fix_skipped","key":"vault/first","reason":"changed","sentence":"The fix plan has changed since it was shown."}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"end","exit_code":2}

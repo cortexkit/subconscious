@@ -1,0 +1,16 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","from":null,"mode":"agent"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"consent_needed","bytes":76,"model":"fixture-model","provider":"openai","text_path":"<text_path>"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"ready"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"reply_delta","answer_id":1,"text":"The local check is complete."}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"reply_end","answer_id":1}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"command_start","answer_id":1,"command":"ck module status vault","id":"status-1","is_fix":false}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"command_end","exit_code":0,"id":"status-1"}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"command_start","answer_id":1,"command":"ck doctor --fix --json --stream --only vault/fixture@sha256:1111111111111111111111111111111111111111111111111111111111111111","id":"repair-1","is_fix":true}
+{"schema":"ck.doctor.event/v1","seq":9,"type":"plan","command_id":"repair-1","fixes":[{"class":"safe","key":"vault/fixture","needs_stop":false,"owner":"vault","steps":["Reset the fixture state."]}]}
+{"schema":"ck.doctor.event/v1","seq":10,"type":"confirm_wait","command_id":"repair-1","prompt":"Apply CortexKit doctor fixes: vault/fixture?"}
+{"schema":"ck.doctor.event/v1","seq":11,"type":"confirm_result","command_id":"repair-1","outcome":"approved"}
+{"schema":"ck.doctor.event/v1","seq":12,"type":"fix_started","command_id":"repair-1","key":"vault/fixture"}
+{"schema":"ck.doctor.event/v1","seq":13,"type":"fix_result","command_id":"repair-1","key":"vault/fixture","outcome":"fixed","sentence":"Fixed."}
+{"schema":"ck.doctor.event/v1","seq":14,"type":"command_end","exit_code":0,"id":"repair-1"}
+{"schema":"ck.doctor.event/v1","seq":15,"type":"idle","answer_id":1}
+{"schema":"ck.doctor.event/v1","seq":16,"type":"end","exit_code":0}

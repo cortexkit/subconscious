@@ -1,0 +1,25 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","mode":"fix"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"fix_skipped","key":"vault/first","reason":"changed","sentence":"The fix plan has changed since it was shown."}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"plan","fixes":[{"class":"safe","key":"vault/second","needs_stop":false,"owner":"vault","steps":["Reset the fixture state."]}]}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"confirm_wait","prompt":"Apply CortexKit doctor fixes: vault/second?"}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"confirm_result","outcome":"approved"}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"fix_started","key":"vault/second"}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"fix_result","key":"vault/second","outcome":"fixed","sentence":"The module reported the fix was applied."}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"group_start","group":"install","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":9,"type":"group_start","group":"service","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":10,"type":"group_start","group":"daemon","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":11,"type":"group_start","group":"disk","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":12,"type":"group_start","group":"update","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":13,"type":"group_start","group":"modules","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":14,"type":"group_start","group":"module:vault","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":15,"type":"group_end","group":"install","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":16,"type":"group_end","group":"service","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":17,"type":"summary","group":"daemon","phase":"after","sentence":"Daemon running"}
+{"schema":"ck.doctor.event/v1","seq":18,"type":"group_end","group":"daemon","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":19,"type":"group_end","group":"disk","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":20,"type":"group_end","group":"update","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":21,"type":"summary","group":"modules","phase":"after","sentence":"1 module running"}
+{"schema":"ck.doctor.event/v1","seq":22,"type":"group_end","group":"module:vault","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":23,"type":"summary","group":"modules","phase":"after","sentence":"0 notes"}
+{"schema":"ck.doctor.event/v1","seq":24,"type":"group_end","group":"modules","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":25,"type":"end","exit_code":0}

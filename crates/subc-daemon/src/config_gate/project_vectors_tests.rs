@@ -494,8 +494,6 @@ pub(super) fn assert_watch_samples(samples: impl IntoIterator<Item = Sample>, ri
 }
 
 fn normalize_status(mut reply: Value, rig: &CaptureRig) -> Value {
-    // The test runner can itself be launched with startup environment overrides.
-    reply["status"]["ungated_inputs"] = json!([]);
     // A build with the `dev-desktop-approval` feature lists that switch and can
     // approve on the desktop. The sample shows a release daemon either way.
     if cfg!(feature = "dev-desktop-approval") {

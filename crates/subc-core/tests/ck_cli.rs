@@ -1978,10 +1978,21 @@ impl SetupFixture {
             config_home,
             tools,
         };
+        #[cfg(target_os = "linux")]
+        fixture.stub_loginctl(true);
         if installed {
             fixture.write_runtime_definition(false);
         }
         fixture
+    }
+
+    #[cfg(target_os = "linux")]
+    fn stub_loginctl(&self, linger_enabled: bool) {
+        let linger = if linger_enabled { "yes" } else { "no" };
+        write_executable(
+            &self.tools.join("loginctl"),
+            &format!("#!/bin/sh\necho 'Linger={linger}'\n"),
+        );
     }
 
     fn write_runtime_definition(&self, outdated: bool) {
@@ -3301,6 +3312,31 @@ fn setup_nothing_to_do_never_renders_outcome_no_op() {
     assert_exit(&output, 0);
     assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
     assert_eq!(text(&output.stdout), SETUP_MAINTENANCE_NO_CHANGE);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_prints_the_linger_hint_only_when_loginctl_reports_linger_off() {
+    let fixture = SetupFixture::installed("ck-setup-linger-hint");
+    set_setup_managed_modes(&fixture);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let hint = "The daemon stops at logout; run `loginctl enable-linger $USER` to keep it running.";
+
+    for linger_enabled in [false, true] {
+        fixture.stub_loginctl(linger_enabled);
+        let output = fixture
+            .command(&index, &["setup", "claustrum"])
+            .output()
+            .unwrap();
+
+        assert_exit(&output, 0);
+        let stdout = text(&output.stdout);
+        assert_eq!(
+            stdout.lines().any(|line| line == hint),
+            !linger_enabled,
+            "linger enabled: {linger_enabled}; stdout: {stdout}",
+        );
+    }
 }
 
 #[test]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.12
+
+- Test-only: config status vectors use fixed startup environment inputs instead
+  of reading the test runner's environment.
+
 ## 0.54.11
 
 - `server.describe` lists `hub-commands/v1`: the `ck` installed with this

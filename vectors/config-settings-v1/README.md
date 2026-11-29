@@ -174,8 +174,9 @@ daemon incarnation and file identities are normalized. Registry and edit
 witness digests and project approval digests depend on those paths and
 identities; their hashes are normalized too. Layer content hashes and patch
 preconditions based on file bytes are preserved. The test then recomputes
-the normalized plan digest and uses it in the matching apply sample. The
-status sample clears `ungated_inputs` to exclude the build runner's environment.
+the normalized plan digest and uses it in the matching apply sample. The project
+status samples start with no environment overrides; the settings-card sample
+starts with `INVOCATION_ID` present to exercise how status reports it by name.
 
 Regenerate on Linux from the repository root. Run the writers serially because
 they update the same checksum manifest:

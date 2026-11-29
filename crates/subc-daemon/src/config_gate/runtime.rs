@@ -1051,7 +1051,18 @@ impl RuntimeOwner {
             .insert(connection.get(), (view.digest.clone(), view.base_revision));
         Ok(())
     }
-    pub fn new(incarnation: String, mut store: ConfigStore, capturer: ConfigCapturer) -> Self {
+    pub fn new(incarnation: String, store: ConfigStore, capturer: ConfigCapturer) -> Self {
+        Self::new_with_startup_env(incarnation, store, capturer, |name| {
+            std::env::var_os(name).is_some()
+        })
+    }
+
+    pub(crate) fn new_with_startup_env(
+        incarnation: String,
+        mut store: ConfigStore,
+        capturer: ConfigCapturer,
+        env_present: impl FnMut(&str) -> bool,
+    ) -> Self {
         // Daemon-restart generations newer than the booted one stay deferred.
         let initial_generation = match store.booted_generation() {
             Some(booted) => booted,
@@ -1192,9 +1203,7 @@ impl RuntimeOwner {
             project_write_waiter_done: std::sync::Mutex::new(None),
             #[cfg(test)]
             trusted_review_connection_for_test: std::sync::Mutex::new(None),
-            startup_overrides: status_inputs::present_overrides(|name| {
-                std::env::var_os(name).is_some()
-            }),
+            startup_overrides: status_inputs::present_overrides(env_present),
             module_gates: Mutex::new(HashMap::new()),
             delivery_changed,
             settings_changed: tokio::sync::watch::channel(0).0,

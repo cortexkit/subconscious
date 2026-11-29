@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.25
+
+- Test-only: `ck setup` output tests stub `loginctl` so they do not depend on
+  the host's linger setting, and check that the hint appears only for `Linger=no`.
+
 ## 0.24.24
 
 - Test-only: the doctor program-pool test gives its twelve quick checks

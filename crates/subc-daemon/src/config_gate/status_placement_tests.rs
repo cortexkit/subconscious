@@ -624,31 +624,13 @@ fn config_status_refuses_interpreters_instead_of_reporting_partial_coverage() {
 
 #[test]
 fn config_status_lists_startup_overrides_without_values() {
-    const NAME: &str = "config_gate::runtime::tests::status_placement::config_status_lists_startup_overrides_without_values";
-    if std::env::var("SUBC_PORT").ok().as_deref() != Some("19473") {
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", NAME, "--nocapture"])
-            .env("SUBC_PORT", "19473")
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        return;
-    }
     let rig = Rig::new();
-    let owner = rig.owner("environment-status");
-    // This branch runs alone in a child test process, so changing its environment
-    // cannot race another test. Status must retain the startup fact, not re-read it.
-    std::env::remove_var("SUBC_PORT");
+    let mut environment = std::collections::BTreeMap::from([("SUBC_PORT", "19473")]);
+    let owner =
+        rig.owner_with_startup_env("environment-status", |name| environment.contains_key(name));
+    // Status retains the startup names even after the fixture's inputs disappear.
+    environment.clear();
     let status = owner.status().unwrap();
-    assert!(
-        status.ungated_inputs.contains(&"SUBC_PORT".into()),
-        "{:?}",
-        status.ungated_inputs
-    );
+    assert_eq!(status.ungated_inputs, ["SUBC_PORT"]);
     assert!(!serde_json::to_string(&status).unwrap().contains("19473"));
 }

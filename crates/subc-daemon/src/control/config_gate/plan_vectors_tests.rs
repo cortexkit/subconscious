@@ -110,7 +110,7 @@ async fn config_plan_vectors_match_real_handler_bytes() {
     )
     .unwrap();
     std::fs::write(root.join("subc.jsonc"), serde_json::to_vec(&json!({"version":1,"modules":{"demo":{"program":root.join("program"),"registration_channel":true}}})).unwrap()).unwrap();
-    let owner = Arc::new(RuntimeOwner::new(
+    let owner = Arc::new(RuntimeOwner::new_with_startup_env(
         "vector-daemon".into(),
         crate::config_store::ConfigStore::open_digest_only_for_tests(
             crate::config_store::StoreRoot::from_service_definition(root.join("store")).unwrap(),
@@ -120,6 +120,8 @@ async fn config_plan_vectors_match_real_handler_bytes() {
             config_home: root.to_path_buf(),
             projects: Arc::new(OfflineProjectRegistry),
         },
+        // The status sample includes a startup override even outside systemd.
+        |name| name == "INVOCATION_ID",
     ));
     owner.declare(ConnectionId::new(10), "demo", ConfigDeclareRequest::new(json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","unevaluatedProperties":false,"x-ck-layers":["user"],"x-ck-apply":"live","properties":{"limit":{"type":"integer","description":"Limit","default":1}}}), root.join("cortexkit/demo.jsonc").to_string_lossy(), vec![]), true).unwrap();
     let mut handler = ControlHandler::new(Arc::new(Registry::default())).with_config_runtime(owner);

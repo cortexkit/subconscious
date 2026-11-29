@@ -679,7 +679,15 @@ impl Rig {
     }
 
     fn owner(&self, incarnation: &str) -> RuntimeOwner {
-        RuntimeOwner::new(
+        self.owner_with_startup_env(incarnation, |_| false)
+    }
+
+    fn owner_with_startup_env(
+        &self,
+        incarnation: &str,
+        env_present: impl FnMut(&str) -> bool,
+    ) -> RuntimeOwner {
+        RuntimeOwner::new_with_startup_env(
             incarnation.into(),
             ConfigStore::open_digest_only_for_tests(
                 StoreRoot::from_service_definition(self.path.join("store")).unwrap(),
@@ -689,6 +697,7 @@ impl Rig {
                 config_home: self.path.clone(),
                 projects: std::sync::Arc::new(super::super::capture::OfflineProjectRegistry),
             },
+            env_present,
         )
     }
 

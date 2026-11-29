@@ -5,6 +5,12 @@ pub(super) const CAP_CHANNEL_LIFECYCLE: &str = "channel_lifecycle_v1";
 pub(super) const CAP_PING_PONG: &str = "ping_pong_v1";
 pub(super) const CAP_SESSION_ATTACH: &str = "session_attach_v1";
 pub(super) const CAP_ADMISSION_FACTS_RELAY: &str = "admission_facts_relay_v1";
+/// Announced to clients only. `ck` and this daemon ship together in one core
+/// release (`ck setup`, `ck upgrade` and placement cuts replace both), and that
+/// release's `ck` has `ck hub status`, `ck hub move` and `ck hub join`. An app
+/// that tells the person to run one of those commands checks this first,
+/// because it can't ask the installed `ck` itself.
+pub(super) const CAP_HUB_COMMANDS: &str = "hub-commands/v1";
 
 impl ControlHandler {
     pub(super) fn handle_server_describe(&self, frame: Frame) -> Result<Vec<Frame>, RouterError> {

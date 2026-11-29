@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `FedCallTimings.reply` exposes the terminal frame kind, error code, and body
+  size or omission for logging, without including the body, error message, or
+  error detail. Direct calls to the `FedCallTimings` initializer now require
+  reply facts.
+
 - Recover a possibly delivered mutation across replacement sessions, without
   resending it. Both management call forms wait for the recorded result or
   refusal, `mutationNotSent` with `fed_recovery_not_executed` when the peer

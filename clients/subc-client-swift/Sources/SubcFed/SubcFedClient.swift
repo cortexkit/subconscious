@@ -2055,7 +2055,9 @@ public actor SubcFedClient {
         activeSession = nil
     }
 
-    private func handleInboundFrames(
+    /// Handle decoded frames. Internal so tests can exercise the handler's
+    /// defensive fallback without changing which frames the wire codec accepts.
+    func handleInboundFrames(
         _ frames: [FedFrame],
         session: FedDialedSession,
         receivedAtNs: UInt64
@@ -2094,6 +2096,7 @@ public actor SubcFedClient {
             // every mutation permanently unsettled.
             let kind = frame.terminalKind ?? "error"
             let code = frame.terminalCode
+            let bodyOmitted = frame.body.isEmpty
             let message = frame.terminalMessage
             let hostRefusal = frame.terminalHostRefusal
             let detail = frame.terminalDetail
@@ -2104,7 +2107,13 @@ public actor SubcFedClient {
                         pending,
                         receivedAtNs: receivedAtNs,
                         handlingStartedAtNs: handlingStartedAtNs,
-                        handledAtNs: self.clock.nowNanoseconds()
+                        handledAtNs: self.clock.nowNanoseconds(),
+                        reply: FedReplyFacts(
+                            kind: kind,
+                            errorCode: kind == "error" ? code : nil,
+                            bodyOmitted: bodyOmitted,
+                            bodyBytes: frame.body.count
+                        )
                     )
                 }
                 do {
@@ -2112,7 +2121,7 @@ public actor SubcFedClient {
                         effect: effect,
                         kind: kind,
                         body: frame.body,
-                        bodyOmitted: frame.body.isEmpty,
+                        bodyOmitted: bodyOmitted,
                         errorCode: code,
                         errorMessage: message,
                         hostRefusal: hostRefusal,
@@ -2137,7 +2146,8 @@ public actor SubcFedClient {
         _ pending: PendingCall,
         receivedAtNs: UInt64,
         handlingStartedAtNs: UInt64,
-        handledAtNs: UInt64
+        handledAtNs: UInt64,
+        reply: FedReplyFacts
     ) {
         func ms(_ from: UInt64, _ to: UInt64) -> UInt64 { to >= from ? (to - from) / 1_000_000 : 0 }
         let timings = FedCallTimings(
@@ -2147,7 +2157,8 @@ public actor SubcFedClient {
             roundTripMs: ms(pending.dispatchStartedAtNs, receivedAtNs),
             queuedMs: ms(receivedAtNs, handlingStartedAtNs),
             terminalMs: ms(handlingStartedAtNs, handledAtNs),
-            totalMs: ms(pending.startedAtNs, handledAtNs)
+            totalMs: ms(pending.startedAtNs, handledAtNs),
+            reply: reply
         )
         if pending.isMutation {
             lastMutationTimings = timings

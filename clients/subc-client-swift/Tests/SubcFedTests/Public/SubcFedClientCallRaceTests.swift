@@ -150,7 +150,7 @@ final class SubcFedClientCallRaceTests: XCTestCase {
         try await waitForCondition { await transport.requestSent }
         clock.advance(byMilliseconds: 7_000)
         await transport.enqueueInbound(try await terminalResponseBytes(
-            transport: transport, body: Data("{\"ok\":true}".utf8)
+            transport: transport, body: Data(#"{"code":"✓"}"#.utf8)
         ))
         try await waitForCondition { await transport.deliveredCount >= 1 }
         await transport.releaseGate()
@@ -164,8 +164,33 @@ final class SubcFedClientCallRaceTests: XCTestCase {
         XCTAssertEqual(timings?.queuedMs, 0)
         XCTAssertEqual(timings?.terminalMs, 0)
         XCTAssertEqual(timings?.totalMs, 7_000)
+        XCTAssertEqual(timings?.reply, FedReplyFacts(
+            kind: "response", errorCode: nil, bodyOmitted: false, bodyBytes: 14
+        ))
         let pureBefore = await client.lastPureCallTimings
         XCTAssertNil(pureBefore, "a mutation is not filed as a pure call")
+    }
+
+    func testCallTimingsRecordCodedErrorReplyWithBody() async throws {
+        let body = Data(#"{"code":"denied","message":"Private refusal","detail":{"reason":"Private context"}}"#.utf8)
+        try await assertErrorReplyTimings(
+            kind: "error", body: body,
+            expected: FedReplyFacts(kind: "error", errorCode: "denied", bodyOmitted: false, bodyBytes: body.count)
+        )
+    }
+
+    func testCallTimingsRecordUncodedErrorReplyWithoutBody() async throws {
+        try await assertErrorReplyTimings(
+            kind: "error", body: Data(),
+            expected: FedReplyFacts(kind: "error", errorCode: nil, bodyOmitted: true, bodyBytes: 0)
+        )
+    }
+
+    func testCallTimingsDefaultMissingReplyKindToError() async throws {
+        try await assertErrorReplyTimings(
+            kind: nil, body: Data(),
+            expected: FedReplyFacts(kind: "error", errorCode: nil, bodyOmitted: true, bodyBytes: 0)
+        )
     }
 
     func testFastResponseBeforeRegisterIsMatchedNotDiscarded() async throws {
@@ -569,6 +594,44 @@ final class SubcFedClientCallRaceTests: XCTestCase {
 
     // MARK: - Setup helpers
 
+    private func assertErrorReplyTimings(
+        kind: String?, body: Data, expected: FedReplyFacts,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let transport = GatedMgmtTransport()
+        let engine = try makeEngine(transport: transport)
+        let client = try await makeReadyClient(transport: transport, engine: engine)
+        defer { Task { await client.disconnect() } }
+
+        let catalog = await engine.remoteCatalog
+        let module = try XCTUnwrap(catalog?.modules.first, file: file, line: line)
+        let target = try FedManagementTarget(moduleID: module.moduleID)
+        await transport.armGate()
+        let call = Task {
+            try await client.callManagement(target: target, method: "board.state", params: FedJSONObject())
+        }
+        try await waitForCondition { await transport.requestSent }
+        let frame = try await terminalReplyFrame(transport: transport, kind: kind, body: body)
+        if kind == nil {
+            // The wire codec rejects a missing k, so exercise the handler directly.
+            try await client.handleInboundFrames(
+                [frame], session: FedDialedSession(engine: engine, transport: transport),
+                receivedAtNs: DispatchTime.now().uptimeNanoseconds
+            )
+        } else {
+            try await feed(transport, frame: frame, negotiationComplete: true)
+        }
+        await transport.releaseGate()
+        do {
+            _ = try await withTimeout(3_000_000_000) { try await call.value }
+            XCTFail("Expected a terminal error", file: file, line: line)
+        } catch FedFailure.moduleError(let code, _, _, _) {
+            XCTAssertEqual(code, expected.errorCode ?? "unspecified", file: file, line: line)
+        }
+        let timings = await client.lastPureCallTimings
+        XCTAssertEqual(timings?.reply, expected, file: file, line: line)
+    }
+
     private func makeEngine(transport: GatedMgmtTransport) throws -> FedSessionEngine {
         FedSessionEngine(deps: .init(
             transport: transport,
@@ -662,9 +725,18 @@ final class SubcFedClientCallRaceTests: XCTestCase {
         await transport.enqueueInbound(bytes)
     }
 
+    private func terminalResponseBytes(transport: GatedMgmtTransport, body: Data) async throws -> Data {
+        let response = try await terminalReplyFrame(transport: transport, kind: "response", body: body)
+        return try FedFrameCodec.encode(
+            response,
+            negotiationComplete: true,
+            negotiatedFeatures: ["mgmt-v1", "effects-v1"]
+        )
+    }
+
     /// Builds a terminal call frame echoing the effect id from the outstanding
     /// request frame, as a cooperative peer would.
-    private func terminalResponseBytes(transport: GatedMgmtTransport, body: Data) async throws -> Data {
+    private func terminalReplyFrame(transport: GatedMgmtTransport, kind: String?, body: Data) async throws -> FedFrame {
         guard let requestBytes = await transport.gatedBytes else {
             throw FedFailure.disconnected
         }
@@ -682,21 +754,9 @@ final class SubcFedClientCallRaceTests: XCTestCase {
         else {
             throw FedFailure.disconnected
         }
-        let response = FedFrame(
-            type: FedFrameType.callFrame.rawValue,
-            fields: [
-                "effect": effect,
-                "k": .string("response"),
-                "binary": .boolean(false),
-                "last": .boolean(true),
-            ],
-            body: body
-        )
-        return try FedFrameCodec.encode(
-            response,
-            negotiationComplete: true,
-            negotiatedFeatures: ["mgmt-v1", "effects-v1"]
-        )
+        var fields: [String: FedJSONValue] = ["effect": effect, "binary": .boolean(false), "last": .boolean(true)]
+        if let kind { fields["k"] = .string(kind) }
+        return FedFrame(type: FedFrameType.callFrame.rawValue, fields: fields, body: body)
     }
 
     private func waitForCondition(

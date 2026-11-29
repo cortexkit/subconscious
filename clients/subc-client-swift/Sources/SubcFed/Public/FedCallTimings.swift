@@ -1,5 +1,26 @@
 import Foundation
 
+/// What the reply frame that finished a management call carried, for logging.
+/// Never the body itself: only its size.
+public struct FedReplyFacts: Sendable, Equatable {
+    /// The terminal kind the wire spells `k` (for example `response` or `error`).
+    /// Defaults to `error` when `k` is missing.
+    public let kind: String
+    /// The error code of an error reply, if present. Nil for success replies.
+    public let errorCode: String?
+    /// True when the reply carried no body bytes.
+    public let bodyOmitted: Bool
+    /// The reply body's size in bytes.
+    public let bodyBytes: Int
+
+    public init(kind: String, errorCode: String?, bodyOmitted: Bool, bodyBytes: Int) {
+        self.kind = kind
+        self.errorCode = errorCode
+        self.bodyOmitted = bodyOmitted
+        self.bodyBytes = bodyBytes
+    }
+}
+
 /// Where the time went in one completed management call, in milliseconds.
 ///
 /// The phases are consecutive, so a slow call shows which one was slow:
@@ -14,6 +35,8 @@ import Foundation
 ///   terminal commit.
 /// - `totalMs`: from the call starting to its reply being handled.
 ///
+/// `reply` describes the terminal reply frame without exposing its body.
+///
 /// Measured on the client's monotonic clock. The dispatch runs concurrently
 /// with the reply's arrival, so the local durable "sent" write can overlap
 /// `roundTripMs` rather than add to it.
@@ -25,6 +48,7 @@ public struct FedCallTimings: Sendable, Equatable {
     public let queuedMs: UInt64
     public let terminalMs: UInt64
     public let totalMs: UInt64
+    public let reply: FedReplyFacts
 
     public init(
         method: String,
@@ -33,7 +57,8 @@ public struct FedCallTimings: Sendable, Equatable {
         roundTripMs: UInt64,
         queuedMs: UInt64,
         terminalMs: UInt64,
-        totalMs: UInt64
+        totalMs: UInt64,
+        reply: FedReplyFacts
     ) {
         self.method = method
         self.isMutation = isMutation
@@ -42,5 +67,6 @@ public struct FedCallTimings: Sendable, Equatable {
         self.queuedMs = queuedMs
         self.terminalMs = terminalMs
         self.totalMs = totalMs
+        self.reply = reply
     }
 }

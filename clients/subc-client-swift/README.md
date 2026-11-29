@@ -258,6 +258,18 @@ or empty result backs off before trying again.
 Without a provider, the client still uses the profile's candidates. A relay-only
 profile with no fresh grant source cannot reconnect after its one grant is spent.
 
+## Logging management call timings
+
+Read `lastMutationTimings` or `lastPureCallTimings` on `SubcFedClient` to split
+the latest call in that category into admission, round trip, queueing, and
+terminal handling time. Each property stays nil until a terminal reply frame
+has been handled for a call in its category.
+
+`FedCallTimings.reply` reports the frame's wire kind (`response` on a typical
+success, `error` on an error or when the handler has no `k`), its error code if
+present, whether it contained no body bytes, and its body size in bytes. It
+does not include the error message, error detail, or the body itself.
+
 ## Share sessions beside the app's session
 
 Use `FedShareClient` for share-extension sends to a paired computer advertising

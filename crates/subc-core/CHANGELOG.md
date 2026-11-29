@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.24
+
+- Test-only: the doctor program-pool test gives its twelve quick checks
+  limits that only a hung pool would reach, so a slow runner that takes more
+  than 450 ms to start a check no longer fails it.
+
 ## 0.24.23
 
 - Bundle SQLite 3.54.1 via rusqlite 0.43 to include the WAL-reset fix.

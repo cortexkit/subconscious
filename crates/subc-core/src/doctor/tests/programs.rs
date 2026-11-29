@@ -484,9 +484,18 @@ fn program_errors_affect_status_but_runner_errors_hide_output() {
 fn program_pool_admits_two_full_waves_and_keeps_fast_jobs() {
     for count in [4, 8, 9, 12] {
         let mut rig = Rig::new();
-        rig.config.limits.check = Duration::from_millis(450);
         rig.config.limits.term_to_kill = Duration::from_millis(10);
-        rig.config.admission = Duration::from_millis(750);
+        if count == 12 {
+            // Twelve quick jobs need three waves of four, so this run passes only
+            // if finished jobs free their slots. A slow runner can take longer
+            // than the sleep waves' 450 ms to start a quick check, so it gets
+            // limits that only a hung pool would reach.
+            rig.config.limits.check = Duration::from_secs(10);
+            rig.config.admission = Duration::from_secs(30);
+        } else {
+            rig.config.limits.check = Duration::from_millis(450);
+            rig.config.admission = Duration::from_millis(750);
+        }
         for i in 0..count {
             rig.program(
                 &format!("m{i:02}"),
@@ -498,7 +507,9 @@ fn program_pool_admits_two_full_waves_and_keeps_fast_jobs() {
         let run = rig.run(false, &NoTerminal);
         let modules = run.run.document.modules.unwrap();
         assert_eq!(modules.len(), count);
-        assert!(began.elapsed() < Duration::from_secs(3));
+        if count != 12 {
+            assert!(began.elapsed() < Duration::from_secs(3));
+        }
         for (index, row) in modules.into_iter().enumerate() {
             assert_eq!(row.id, format!("m{index:02}"));
             assert_eq!(

@@ -117,6 +117,10 @@ impl ModuleHandler for Probe {
 
     async fn resume_scope_sync(&self, handle: &ModuleHandle) -> Option<ResumeScopeSync> {
         assert!(handle.daemon_supports("new-capability"));
+        assert!(handle
+            .daemon_ops()
+            .iter()
+            .any(|op| op == "test.generation-2"));
         assert_eq!(handle.storage(), Some(&json!({"generation":2})));
         // The hook can await while building the snapshot; no reader or config
         // work may send around it.
@@ -214,7 +218,12 @@ impl Local {
 fn ack(capability: &str, generation: u64) -> ModuleHelloAckBody {
     ModuleHelloAckBody {
         negotiated_ver: PROTOCOL_VERSION,
-        subc_ops: vec![CATALOG.into(), SCOPE_SYNC_OP.into(), "claim.mint".into()],
+        subc_ops: vec![
+            CATALOG.into(),
+            SCOPE_SYNC_OP.into(),
+            "claim.mint".into(),
+            format!("test.generation-{generation}"),
+        ],
         subc_capabilities: vec![CONFIG_GATE_CAPABILITY.into(), capability.into()],
         storage: Some(json!({"generation":generation})),
         machine_id: None,
@@ -324,6 +333,7 @@ async fn live_upgrade_fences_new_calls_and_resumes_with_scope_first() {
     let old_route = handle.route_handle(1, 1);
     handle.install_route(old_route).unwrap();
     let old_caps = handle.daemon_capabilities();
+    let old_ops = handle.daemon_ops();
     let old_storage = handle.storage();
     let old_closed = handle.closed();
     let options = ServeOptions {
@@ -547,6 +557,14 @@ async fn live_upgrade_fences_new_calls_and_resumes_with_scope_first() {
         ]
     );
     assert_eq!(old_storage, Some(&json!({"generation":1})));
+    assert_eq!(
+        old_ops.last().map(String::as_str),
+        Some("test.generation-1")
+    );
+    assert_eq!(
+        handle.daemon_ops().last().map(String::as_str),
+        Some("test.generation-2")
+    );
     assert!(observed.ends.lock().unwrap().is_empty());
     assert!(!observed.retired_cancelled.load(Ordering::Acquire));
     assert!(matches!(
@@ -760,6 +778,108 @@ async fn live_upgrade_hook_is_not_called_without_notice() {
     timeout(BUDGET, serving).await.unwrap().unwrap().unwrap();
     assert_eq!(*probe.ends.lock().unwrap(), [ConnectionEnd::Eof]);
     assert_eq!(probe.calls.load(Ordering::Relaxed), 0);
+}
+
+/// Refuses the resumed connection after reading the replacement ACK's ops; the
+/// later resume hooks must not run.
+struct RefusingProbe {
+    seen_ops: Mutex<Vec<String>>,
+    ends: Mutex<Vec<ConnectionEnd>>,
+}
+
+#[async_trait]
+impl ModuleHandler for RefusingProbe {
+    async fn handle(&self, _: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+        HandlerOutcome::Response(body)
+    }
+
+    async fn check_resume(&self, handle: &ModuleHandle) -> Result<(), ResumeRefused> {
+        *self.seen_ops.lock().unwrap() = handle.daemon_ops().to_vec();
+        Err(ResumeRefused {
+            reason: "scope.apply is missing".into(),
+        })
+    }
+
+    async fn resume_scope_sync(&self, _: &ModuleHandle) -> Option<ResumeScopeSync> {
+        panic!("resume_scope_sync ran after check_resume refused");
+    }
+
+    async fn on_reconnected(
+        &self,
+        _: &ModuleHandle,
+        _: Option<Result<ScopeSyncReply, ScopeCallError>>,
+    ) {
+        panic!("on_reconnected ran after check_resume refused");
+    }
+
+    async fn on_connection_end(&self, end: ConnectionEnd) {
+        self.ends.lock().unwrap().push(end);
+    }
+}
+
+#[tokio::test]
+async fn check_resume_refusal_closes_the_new_connection_unsent() {
+    let local = Local::new();
+    let (module, mut daemon) = tokio::io::duplex(65536);
+    let (reader, writer) = tokio::io::split(module);
+    let (tx, rx) = mpsc::channel(EGRESS_BUFFER);
+    let initial = ack("old-capability", 1);
+    let handle = ModuleHandle::new(
+        &initial,
+        tx.clone(),
+        u64::MAX - 1,
+        CancellationToken::new(),
+        tokio::runtime::Handle::current(),
+    );
+    let probe = Arc::new(RefusingProbe {
+        seen_ops: Mutex::new(Vec::new()),
+        ends: Mutex::new(Vec::new()),
+    });
+    configure(&handle, &initial, &*probe);
+    let options = ServeOptions {
+        connection_file: Some(local.file.clone()),
+        ..ServeOptions::default().with_live_upgrade(true)
+    };
+    let serving = tokio::spawn(connection_serve_future_with_options(
+        reader,
+        tx,
+        probe.clone(),
+        handle.clone(),
+        tokio::spawn(drain_writer(writer, rx)),
+        options,
+        None,
+    ));
+
+    let reconnect_by_ms =
+        (SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + BUDGET).as_millis() as u64;
+    send(
+        &mut daemon,
+        FrameType::Push,
+        0,
+        json!({"op":"module.upgrading","reconnect_by_ms":reconnect_by_ms}),
+    )
+    .await;
+    send(&mut daemon, FrameType::Goodbye, 0, ()).await;
+    let (mut resumed, _) = local.hello().await;
+    send(
+        &mut resumed,
+        FrameType::HelloAck,
+        HELLO_CORR,
+        ack("new-capability", 2),
+    )
+    .await;
+    // The module closes the new connection without writing a single frame.
+    assert!(matches!(
+        timeout(BUDGET, read_frame(&mut resumed)).await.unwrap(),
+        Ok(None)
+    ));
+    timeout(BUDGET, serving).await.unwrap().unwrap().unwrap();
+    assert_eq!(
+        probe.seen_ops.lock().unwrap().last().map(String::as_str),
+        Some("test.generation-2")
+    );
+    assert_eq!(*probe.ends.lock().unwrap(), [ConnectionEnd::Eof]);
+    assert!(handle.is_closed());
 }
 
 async fn reconnect_without_ack(refusal: Option<&str>) {

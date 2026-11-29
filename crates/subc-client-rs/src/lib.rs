@@ -11,7 +11,7 @@ use live_upgrade::connection_serve_future_with_options;
 use live_upgrade::register_connection;
 #[cfg(test)]
 use live_upgrade::registration_channel_exit_code;
-pub use live_upgrade::{ResumeScopeSync, UpgradeNotice};
+pub use live_upgrade::{ResumeRefused, ResumeScopeSync, UpgradeNotice};
 pub use subc_protocol::session::{AgentCommandFinished, AgentCommandRoot};
 pub mod consumer;
 mod operator_app;
@@ -824,6 +824,17 @@ impl ModuleHandle {
     /// A reference held across a resume remains valid for the earlier connection.
     pub fn daemon_capabilities(&self) -> &[String] {
         &self.generations.metadata().capabilities
+    }
+
+    /// The module-to-daemon control ops delivered in this connection's HELLO_ACK
+    /// (`subc_ops`), in the daemon's order. A prefix registration sees only the
+    /// ops it may use. During a resume this already names the replacement
+    /// daemon's ops in [`ModuleHandler::check_resume`] and
+    /// [`ModuleHandler::resume_scope_sync`], before anything is sent on the new
+    /// connection. A reference held across a resume remains valid for the
+    /// earlier connection.
+    pub fn daemon_ops(&self) -> &[String] {
+        &self.generations.metadata().ops
     }
 
     /// The current connection's storage descriptor, if supplied by HELLO_ACK.
@@ -2209,6 +2220,20 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// and [`Self::on_reconnected`]. If the upgrade does not resume,
     /// [`Self::on_connection_end`] follows instead.
     async fn on_upgrading(&self, _notice: UpgradeNotice) {}
+
+    /// Decide whether to continue on the replacement daemon's connection,
+    /// before anything is sent on it. The handle already reads the new
+    /// HELLO_ACK ([`ModuleHandle::daemon_ops`], [`ModuleHandle::daemon_supports`]),
+    /// but cannot send RPCs here.
+    ///
+    /// Returning [`ResumeRefused`] closes the new connection without sending
+    /// anything and ends the session as a failed resume does:
+    /// [`Self::on_connection_end`] receives [`ConnectionEnd::Eof`], and a module
+    /// using the registration channel exits so its supervisor starts it fresh.
+    /// [`Self::resume_scope_sync`] and [`Self::on_reconnected`] do not run.
+    async fn check_resume(&self, _handle: &ModuleHandle) -> Result<(), ResumeRefused> {
+        Ok(())
+    }
 
     /// Supply a full scope sync to send before dispatching any resumed frames.
     /// The handle exposes the new ACK metadata, but cannot send RPCs in this

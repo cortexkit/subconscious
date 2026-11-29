@@ -22,6 +22,14 @@ pub struct ResumeScopeSync {
     pub scopes: Vec<ScopeRecord>,
 }
 
+/// A module's refusal to continue on a resumed connection, returned from
+/// [`ModuleHandler::check_resume`]. The reason is logged; keep secrets out of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeRefused {
+    /// A short plain-language reason, such as the missing op or capability.
+    pub reason: String,
+}
+
 pub(super) struct Generations {
     current: Mutex<Arc<ModuleHandleShared>>,
     metadata: AckMetadata,
@@ -30,6 +38,7 @@ pub(super) struct Generations {
 pub(super) struct AckMetadata {
     pub(super) machine_id: Option<MachineId>,
     pub(super) capabilities: Vec<String>,
+    pub(super) ops: Vec<String>,
     pub(super) storage: Option<serde_json::Value>,
     next: OnceLock<Box<Self>>,
 }
@@ -42,6 +51,7 @@ impl AckMetadata {
                 .as_deref()
                 .and_then(|id| MachineId::parse(id).ok()),
             capabilities: ack.subc_capabilities.clone(),
+            ops: ack.subc_ops.clone(),
             storage: ack.storage.clone(),
             next: OnceLock::new(),
         }
@@ -457,7 +467,6 @@ async fn serve_generations<H: ModuleHandler>(
                             &options.stop_handle,
                         )
                         .await
-                        .map(Some)
                     } else {
                         Ok(None)
                     }
@@ -954,7 +963,7 @@ async fn install_resumed<H: ModuleHandler>(
     handle: &ModuleHandle,
     handler: &H,
     stop: &ModuleStopHandle,
-) -> Result<(Wire, Resumed), SubcModuleError> {
+) -> Result<Option<(Wire, Resumed)>, SubcModuleError> {
     let token = checked_increment(&NEXT_MODULE_CONNECTION_TOKEN)
         .ok_or(SubcModuleError::ConnectionTokenExhausted)?;
     let (reader, writer) = tokio::io::split(stream);
@@ -992,6 +1001,18 @@ async fn install_resumed<H: ModuleHandler>(
     }
     handle.generations.install(&ack, connection);
     let shared = handle.shared();
+    let checked = tokio::select! {
+        biased;
+        () = stop.token.cancelled() => Ok(()),
+        checked = handler.check_resume(handle) => checked,
+    };
+    if let Err(ResumeRefused { reason }) = checked {
+        // Nothing has been sent on the new connection. Close it as a failed
+        // resume ends: the serve loop reports EOF and returns.
+        tracing::warn!(reason = %reason, "module refused the resumed connection");
+        shared.close_connection();
+        return Ok(None);
+    }
     let request = tokio::select! {
         biased;
         () = stop.token.cancelled() => None,
@@ -1014,7 +1035,7 @@ async fn install_resumed<H: ModuleHandler>(
     });
     let writer = tokio::spawn(drain_writer(writer, rx));
     shared.lock_inner().upgrade.starting = false;
-    Ok((
+    Ok(Some((
         Wire {
             reader: Box::new(reader),
             tx,
@@ -1022,7 +1043,7 @@ async fn install_resumed<H: ModuleHandler>(
             writer_end: None,
         },
         Resumed { ack, sync },
-    ))
+    )))
 }
 
 pub(super) struct UpgradeHook {

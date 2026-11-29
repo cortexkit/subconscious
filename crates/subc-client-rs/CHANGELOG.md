@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.44.3
+
+- Add `ModuleHandle::daemon_ops`, the control ops listed in this connection's
+  HELLO_ACK. During a resume it already names the replacement daemon's ops,
+  before anything is sent on the new connection.
+- Add `ModuleHandler::check_resume`, which runs on a resumed connection before
+  anything is sent. Returning `ResumeRefused` closes the new connection unsent
+  and ends the session as a failed resume does (`on_connection_end` gets
+  `Eof`); `resume_scope_sync` and `on_reconnected` don't run.
+
 ## 0.44.2
 
 - Add `ModuleHandler::on_project_config_state` to distinguish named project

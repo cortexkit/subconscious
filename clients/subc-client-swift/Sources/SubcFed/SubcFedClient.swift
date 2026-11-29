@@ -84,11 +84,14 @@ public actor SubcFedClient {
     public typealias ObservedNetworkProvider = @Sendable () async -> FedObservedNetworkSnapshot
     /// Supplies dial candidates for the trusted peer, including fresh relay grants.
     public typealias DialCandidatesProvider = @Sendable (FedPeerProfile) async throws -> [FedPeerCandidate]
+    /// Supplies a fresh relay grant after the direct attempts in one cycle fail.
+    public typealias RelayCandidateProvider = @Sendable (FedPeerProfile) async throws -> FedPeerCandidate?
 
     private let keyStore: any FedPrivateKeyStore
     private let stateStore: any FedStateStore
     private let observedNetworkProvider: ObservedNetworkProvider
     private let dialCandidatesProvider: DialCandidatesProvider?
+    private let relayCandidateProvider: RelayCandidateProvider?
     private let dialPolicy: FedDialPolicy
     private let clock: any FedMonotonicClock
     private let entropy: any FedNoiseEntropy
@@ -330,7 +333,32 @@ public actor SubcFedClient {
         self.init(profile: profile, dialPolicy: dialPolicy, keyStore: keyStore, stateStore: stateStore,
                   observedNetwork: observedNetwork, managementTarget: managementTarget, clock: clock,
                   entropy: entropy, dialFactory: dialFactory, pairingDialFactory: pairingDialFactory,
-                  appAttestProvider: appAttestProvider, dialCandidates: dialCandidates,
+                  appAttestProvider: appAttestProvider, dialCandidates: dialCandidates, relayCandidate: nil)
+    }
+
+    /// `relayCandidate` is called at most once per cycle, only after direct
+    /// attempts fail with candidate-local errors and no relay has been tried.
+    /// Return a fresh `.relay` or `nil`. The callback gets a carrier-connect
+    /// budget starting at invocation, capped by any earlier recovery deadline.
+    public init(
+        profile: FedPeerProfile,
+        dialPolicy: FedDialPolicy = FedDialPolicy(),
+        keyStore: any FedPrivateKeyStore,
+        stateStore: any FedStateStore,
+        observedNetwork: @escaping ObservedNetworkProvider,
+        managementTarget: FedManagementTarget? = nil,
+        clock: any FedMonotonicClock = SystemFedMonotonicClock(),
+        entropy: any FedNoiseEntropy = SystemFedNoiseEntropy(),
+        dialFactory: any FedCandidateDialFactory = FedUnimplementedDialFactory(),
+        pairingDialFactory: FedNetworkDialFactory = FedNetworkDialFactory(),
+        appAttestProvider: (any FedAppAttestProvider)? = nil,
+        dialCandidates: DialCandidatesProvider? = nil,
+        relayCandidate: RelayCandidateProvider?
+    ) {
+        self.init(profile: profile, dialPolicy: dialPolicy, keyStore: keyStore, stateStore: stateStore,
+                  observedNetwork: observedNetwork, managementTarget: managementTarget, clock: clock,
+                  entropy: entropy, dialFactory: dialFactory, pairingDialFactory: pairingDialFactory,
+                  appAttestProvider: appAttestProvider, dialCandidates: dialCandidates, relayCandidate: relayCandidate,
                   remotePairingStore: FedKeychainRemotePairingStore())
     }
 
@@ -347,6 +375,7 @@ public actor SubcFedClient {
         pairingDialFactory: FedNetworkDialFactory = FedNetworkDialFactory(),
         appAttestProvider: (any FedAppAttestProvider)? = nil,
         dialCandidates: DialCandidatesProvider? = nil,
+        relayCandidate: RelayCandidateProvider? = nil,
         remotePairingStore: any FedRemotePairingStore
     ) {
         self.activeProfile = profile
@@ -355,6 +384,7 @@ public actor SubcFedClient {
         self.stateStore = stateStore
         self.observedNetworkProvider = observedNetwork
         self.dialCandidatesProvider = dialCandidates
+        self.relayCandidateProvider = relayCandidate
         self.defaultManagementTarget = managementTarget
         self.clock = clock
         self.entropy = entropy
@@ -1533,6 +1563,7 @@ public actor SubcFedClient {
         let generation = dialGeneration
         guard activeDialGeneration != generation else { return }
         activeDialGeneration = generation
+        let recoveryDeadline = automaticRecovery?.deadline
         defer {
             if activeDialGeneration == generation { activeDialGeneration = nil }
         }
@@ -1598,18 +1629,21 @@ public actor SubcFedClient {
                 eligible: eligible,
                 localPublicKey: localPublicKey,
                 snapshot: snapshot,
-                generation: generation
+                generation: generation,
+                recoveryDeadline: recoveryDeadline
             )
         }
     }
 
     private func acquireDialCandidates(
-        from provider: @escaping DialCandidatesProvider, profile: FedPeerProfile, generation: UInt64
+        from provider: @escaping DialCandidatesProvider, profile: FedPeerProfile, generation: UInt64,
+        recoveryDeadline: UInt64? = nil
     ) async throws -> [FedPeerCandidate] {
         let clock = self.clock
         let deadline = min(
             Self.deadline(from: clock.nowNanoseconds(), adding: fedDurationNanoseconds(dialPolicy.carrierConnect)),
-            automaticRecovery?.deadline ?? UInt64.max
+            automaticRecovery?.deadline ?? UInt64.max,
+            recoveryDeadline ?? UInt64.max
         )
         let task = Task {
             try await FedStageDeadlineRunner(clock: clock).runCancellable(stage: .carrierConnect, deadline: deadline) {
@@ -1751,7 +1785,8 @@ public actor SubcFedClient {
         eligible: [FedEligibleCandidate],
         localPublicKey: Data,
         snapshot: FedObservedNetworkSnapshot,
-        generation: UInt64
+        generation: UInt64,
+        recoveryDeadline: UInt64?
     ) async throws {
         if isDialStale(generation) { throw FedFailure.cancelled }
         let attemptEntropy = try entropy.randomBytes(count: 16)
@@ -1772,16 +1807,54 @@ public actor SubcFedClient {
             }
         }
         let dialOrder = remaining.map { $0.0.candidateID }
+        var relayProvider = relayCandidateProvider
+        var dialingLazyRelay = false
+        var lazyRelayFailures: [CandidateFailure] = []
 
         func recordFailure(_ failure: CandidateFailure, for candidate: FedPeerCandidate) {
+            if dialingLazyRelay {
+                // A fresh grant has no retained failure, and a spent pipe cannot
+                // be tried again. Do not let its ID overwrite a direct failure.
+                lazyRelayFailures.append(failure)
+                return
+            }
+            if !failure.reason.permitsCandidateFallback { relayProvider = nil }
             failures[failure.candidateID] = failure
             planner.noteFailure(candidateID: failure.candidateID, candidateClass: candidate.candidateClass,
                 failure: failure, facts: suppressionFacts(for: candidate, snapshot: snapshot, profile: activeProfile))
         }
 
-        while let first = remaining.first {
+        while !remaining.isEmpty || (relayProvider != nil && !failures.isEmpty) {
             if isDialStale(generation) {
                 throw FedFailure.cancelled
+            }
+            guard let first = remaining.first else {
+                guard let provider = relayProvider else { break }
+                relayProvider = nil
+                let profile = activeProfile
+                let offered: [FedPeerCandidate]
+                do {
+                    offered = try await acquireDialCandidates(from: { profile in
+                        if let relay = try await provider(profile) { return [relay] }
+                        return []
+                    }, profile: profile, generation: generation, recoveryDeadline: recoveryDeadline)
+                } catch {
+                    if isDialStale(generation) || error is CancellationError || (error as? FedFailure) == .cancelled {
+                        throw FedFailure.cancelled
+                    }
+                    lazyRelayFailures.append(candidateAcquisitionFailure(error))
+                    break
+                }
+                if isDialStale(generation) { throw FedFailure.cancelled }
+                guard let candidate = offered.first, case .relay = candidate, isUnusedRelayPipe(candidate) else { break }
+
+                let role = FedDialOwnership.initiationRole(
+                    for: .relay, localPublicKey: localPublicKey,
+                    responderPublicKey: profile.responderStaticPublicKey, facts: profile.dialOwnership
+                )
+                dialingLazyRelay = true
+                remaining = [(candidate, role)]
+                continue
             }
             let (candidate, role): (FedPeerCandidate, FedDialInitiationRole)
             let directCarrier: FedTCPRecordCarrier?
@@ -1820,7 +1893,10 @@ public actor SubcFedClient {
                 // Reserve it before handing it over, including on cancellation.
                 guard isUnusedRelayPipe(candidate) else { continue }
                 try startCarrier(candidate, attemptID: attemptID, generation: generation)
-                if case .relay(let relay) = candidate { attemptedRelayPipes.insert(relay.pipeID) }
+                if case .relay(let relay) = candidate {
+                    attemptedRelayPipes.insert(relay.pipeID)
+                    relayProvider = nil
+                }
             }
             let context = FedDialAttemptContext(
                 attemptID: attemptID,
@@ -1945,17 +2021,21 @@ public actor SubcFedClient {
                     candidateID: candidate.candidateID,
                     stage: .carrierConnect,
                     error: error
-                ) ?? .transport(.otherTransport)
+                )
+                // An unmapped FedFailure still gets the legacy aggregate reason,
+                // but it must not authorize opening a new relay grant.
+                if reason == nil { relayProvider = nil }
+                let recordedReason = reason ?? .transport(.otherTransport)
                 let recorded = CandidateFailure(
                     candidateID: candidate.candidateID,
-                    stage: failureStage(reason),
-                    reason: reason
+                    stage: failureStage(recordedReason),
+                    reason: recordedReason
                 )
                 recordFailure(recorded, for: candidate)
             }
         }
 
-        let orderedFailures = dialOrder.compactMap { failures[$0] }
+        let orderedFailures = dialOrder.compactMap { failures[$0] } + lazyRelayFailures
         let aggregate: FedFailure = orderedFailures.isEmpty ? .disconnected : .allCandidatesFailed(orderedFailures)
         throw finishAttempt(with: aggregate, attemptID: attemptID, scheduleReconnect: !orderedFailures.isEmpty)
     }
@@ -2334,12 +2414,14 @@ public actor SubcFedClient {
         return failure
     }
 
-    private func finishCandidateAcquisition(with error: Error? = nil) -> FedFailure {
+    private func candidateAcquisitionFailure(_ error: Error?) -> CandidateFailure {
         let reason: CandidateFailureReason = error is FedDeadlineError
             ? .timedOut(.carrierConnect) : .transport(.otherTransport)
-        let failure = FedFailure.allCandidatesFailed([
-            CandidateFailure(candidateID: "candidate-provider", stage: .carrierConnect, reason: reason)
-        ])
+        return CandidateFailure(candidateID: "candidate-provider", stage: .carrierConnect, reason: reason)
+    }
+
+    private func finishCandidateAcquisition(with error: Error? = nil) -> FedFailure {
+        let failure = FedFailure.allCandidatesFailed([candidateAcquisitionFailure(error)])
         lastAttemptID = nil
         activatePendingProfileIfNeeded()
         scheduleReconnectIfNeeded(after: failure, retryCandidateLookup: true)

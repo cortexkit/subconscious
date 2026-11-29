@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An optional `relayCandidate` provider can open a fresh relay in the same
+  dial cycle after direct candidates fail, including during lost-answer recovery.
+  A successful direct connection does not request a relay grant.
+
 - `FedCallTimings.reply` exposes the terminal frame kind, error code, and body
   size or omission for logging, without including the body, error message, or
   error detail. Direct calls to the `FedCallTimings` initializer now require

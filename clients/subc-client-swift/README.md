@@ -212,12 +212,21 @@ do {
 
 ### Supply fresh candidates for relay reconnects
 
-Pass `dialCandidates:` when constructing `SubcFedClient` for a relay-backed
-peer. The provider gets the trusted profile and supplies the full candidate list
-for each new dial cycle, including ordinary reconnect and lost-answer recovery.
-Use the pinned responder key to look up current rendezvous candidates with
-`candidates(forPubkey:)`. If you include relay, request a new grant for that
-dial; do not return `lastRelayGrant` or a token from the cached profile.
+Pass `dialCandidates:` to supply a fresh candidate list for each dial cycle,
+including ordinary reconnect and lost-answer recovery. The provider gets the
+trusted profile. Use its pinned responder key to look up current rendezvous
+candidates with `candidates(forPubkey:)`. A failed or empty lookup backs off
+before retrying. Without `dialCandidates:`, the client uses the profile's
+candidates.
+
+Pass `relayCandidate:` to request a grant only after all direct candidates in
+that cycle fail with errors that allow trying another candidate, such as a
+dropped handshake. A successful direct connection, an account authentication or
+pairing refusal, or an earlier relay attempt does not invoke this provider. The
+client calls it at most once per cycle; return `nil` if no relay is available. For a
+relay-only peer or a dial with no direct candidates, `dialCandidates:` can still
+supply a relay up front. In either provider, request a fresh grant: do not return
+`lastRelayGrant` or a token from the cached profile.
 
 For the initiating side, this example assumes an already connected
 `FedRendezvousClient` and the app's established account ID, token version,
@@ -226,7 +235,7 @@ uses to validate grants. The client skips reused pipes even if their candidate
 IDs change.
 
 ```swift
-let dialCandidates: SubcFedClient.DialCandidatesProvider = { trusted in
+let relayCandidate: SubcFedClient.RelayCandidateProvider = { trusted in
     let peer = trusted.responderStaticPublicKey.map { String(format: "%02x", $0) }.joined()
     let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     let grant = try await rendezvous.openRelayAndAwaitGrant(to: peer, nonce: nonce)
@@ -241,22 +250,22 @@ let dialCandidates: SubcFedClient.DialCandidatesProvider = { trusted in
         accountKeyID: accountKeyID, peerBarrierTimeout: grant.barrierTimeout(nowMs: now),
         peerBarrierDeadlineEpochMs: UInt64(grant.expiresAtMs))
     try await rendezvous.redeemRelayGrant(grant, nowMs: now)
-    return [.relay(candidate)]
+    return .relay(candidate)
 }
-// Supply dialCandidates to the initializer, along with FedNetworkDialFactory().
+// Supply relayCandidate to the initializer, along with FedNetworkDialFactory().
 ```
 
 Only the initiating side opens the relay. If your app redeems a grant opened by
 the remote peer instead, use the new grant delivered to that side for the
 current dial. You can include direct candidates alongside relay candidates; a
-reused relay pipe does not block the direct candidates. The provider call is
-bounded by the carrier-connect budget and any earlier recovery deadline. When the
-dial ends, the client stops waiting and cancels the provider's task; as with any
-Swift task, the provider stops only where it checks for cancellation. A failure
-or empty result backs off before trying again.
+reused relay pipe does not block the direct candidates. Each provider gets a
+carrier-connect budget starting when it is called, capped by any earlier
+recovery deadline. When the dial ends, the client stops waiting and cancels the
+provider's task; as with any Swift task, the provider stops only where it checks
+for cancellation.
 
-Without a provider, the client still uses the profile's candidates. A relay-only
-profile with no fresh grant source cannot reconnect after its one grant is spent.
+A relay-only profile with no fresh grant source cannot reconnect after its one
+grant is spent.
 
 ## Logging management call timings
 

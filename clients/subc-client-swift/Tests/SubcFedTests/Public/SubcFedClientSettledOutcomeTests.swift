@@ -264,6 +264,210 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         XCTAssertEqual(result, FedTrackedCallResult(body: body, effect: effect))
     }
 
+    func testLazyRelayDialFallsBackAfterDirectHandshakeFailureInTheSameCycle() async throws {
+        let direct = try XCTUnwrap(FedPublicTestSupport.humanProfile().candidates.first)
+        let relay = try relayCandidate(id: "relay", pipe: "a")
+        let offered = CandidateOffers([[relay]])
+        let attempted = DialAttempts(failures: [1], failure: FedFailure.noiseAuthenticationFailed)
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try makeClient(store: FedMemoryStateStore(), peer: peer,
+            relayCandidate: { try await offered.next(for: $0).first }, beforeDial: { try await attempted.record($0) })
+        addTeardownBlock { await client.disconnect() }
+
+        try await withTimeout { try await client.connect() }
+
+        _ = try await readySessionID(of: client)
+        await client.disconnect()
+        do {
+            try await withTimeout { try await client.connect() }
+            XCTFail("dialing a fresh relay must not clear the direct candidate's retained failure")
+        } catch let failure as FedFailure {
+            XCTAssertEqual(failure, .noEligibleCandidates([
+                CandidateFailure(candidateID: direct.candidateID, stage: .noiseHandshake, reason: .noiseAuthenticationFailed)
+            ]))
+        }
+        let candidates = await attempted.candidates
+        XCTAssertEqual(candidates, [direct, relay])
+        let peers = await offered.peers
+        XCTAssertEqual(peers, [try FedPublicTestSupport.humanProfile().responderStaticPublicKey])
+    }
+
+    func testLazyRelayDialDoesNotRequestGrantAfterDirectSucceeds() async throws {
+        let direct = try XCTUnwrap(FedPublicTestSupport.humanProfile().candidates.first)
+        let relay = try relayCandidate(id: "relay", pipe: "a")
+        let offered = CandidateOffers([[relay]])
+        let attempted = DialAttempts()
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try makeClient(store: FedMemoryStateStore(), peer: peer,
+            relayCandidate: { try await offered.next(for: $0).first }, beforeDial: { try await attempted.record($0) })
+        addTeardownBlock { await client.disconnect() }
+
+        try await withTimeout { try await client.connect() }
+
+        _ = try await readySessionID(of: client)
+        let candidates = await attempted.candidates
+        XCTAssertEqual(candidates, [direct])
+        let peers = await offered.peers
+        XCTAssertTrue(peers.isEmpty)
+    }
+
+    func testLazyRelayDialDoesNotRequestGrantAfterAccountAuthenticationFailure() async throws {
+        let relay = try relayCandidate(id: "relay", pipe: "a")
+        let offered = CandidateOffers([[relay]])
+        let attempted = DialAttempts(failures: [1], failure: FedFailure.accountKeyMismatch)
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try makeClient(store: FedMemoryStateStore(), peer: peer,
+            relayCandidate: { try await offered.next(for: $0).first }, beforeDial: { try await attempted.record($0) })
+        addTeardownBlock { await client.disconnect() }
+
+        do {
+            try await withTimeout { try await client.connect() }
+            XCTFail("a failed account check must end the dial")
+        } catch let failure as FedFailure {
+            XCTAssertEqual(failure, .accountKeyMismatch)
+        }
+        let peers = await offered.peers
+        XCTAssertTrue(peers.isEmpty)
+    }
+
+    func testLazyRelayDialWithoutOfferPreservesDirectFailure() async throws {
+        let direct = try XCTUnwrap(FedPublicTestSupport.humanProfile().candidates.first)
+        let offered = CandidateOffers([[]])
+        let attempted = DialAttempts(failures: [1], failure: FedFailure.noiseAuthenticationFailed)
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try makeClient(store: FedMemoryStateStore(), peer: peer,
+            relayCandidate: { try await offered.next(for: $0).first }, beforeDial: { try await attempted.record($0) })
+        addTeardownBlock { await client.disconnect() }
+
+        do {
+            try await withTimeout { try await client.connect() }
+            XCTFail("the cycle must fail without a working candidate")
+        } catch let failure as FedFailure {
+            XCTAssertEqual(failure, .allCandidatesFailed([
+                CandidateFailure(candidateID: direct.candidateID, stage: .noiseHandshake, reason: .noiseAuthenticationFailed)
+            ]))
+        }
+        let candidates = await attempted.candidates
+        XCTAssertEqual(candidates, [direct])
+        let peers = await offered.peers
+        XCTAssertEqual(peers.count, 1)
+    }
+
+    func testLazyRelayDialDoesNotRequestGrantAfterAnUpFrontRelayAttempt() async throws {
+        let direct = try XCTUnwrap(FedPublicTestSupport.humanProfile().candidates.first)
+        let relay = try relayCandidate(id: "relay", pipe: "a")
+        let offered = CandidateOffers([[try relayCandidate(id: "fresh", pipe: "b")]])
+        let attempted = DialAttempts(failures: [1, 2], failure: FedFailure.noiseAuthenticationFailed)
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try makeClient(store: FedMemoryStateStore(), peer: peer,
+            dialCandidates: { _ in [direct, relay] }, relayCandidate: { try await offered.next(for: $0).first },
+            beforeDial: { try await attempted.record($0) })
+        addTeardownBlock { await client.disconnect() }
+
+        do {
+            try await withTimeout { try await client.connect() }
+            XCTFail("the cycle must fail without a working candidate")
+        } catch let failure as FedFailure {
+            guard case .allCandidatesFailed(let failures) = failure else { throw failure }
+            XCTAssertEqual(failures.map(\.candidateID), [direct.candidateID, relay.candidateID])
+        }
+        let candidates = await attempted.candidates
+        XCTAssertEqual(candidates, [direct, relay])
+        let peers = await offered.peers
+        XCTAssertTrue(peers.isEmpty)
+    }
+
+    func testLazyRelayDialDoesNotReuseAnAttemptedPipe() async throws {
+        let direct = try XCTUnwrap(FedPublicTestSupport.humanProfile().candidates.first)
+        let relay = try relayCandidate(id: "relay", pipe: "a")
+        let offered = CandidateOffers([[try relayCandidate(id: "renamed", pipe: "a")]])
+        let initial = CandidateOffers([[relay], [direct]])
+        let attempted = DialAttempts(failures: [2], failure: FedFailure.noiseAuthenticationFailed)
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer,
+            dialCandidates: { try await initial.next(for: $0) }, relayCandidate: { try await offered.next(for: $0).first },
+            beforeDial: { try await attempted.record($0) })
+        addTeardownBlock { await client.disconnect() }
+
+        do {
+            try await withTimeout { try await client.connect() }
+            XCTFail("a spent relay pipe must not be dialed again")
+        } catch let failure as FedFailure {
+            guard case .allCandidatesFailed(let failures) = failure else { throw failure }
+            XCTAssertEqual(failures.map(\.candidateID), [direct.candidateID])
+        }
+        let candidates = await attempted.candidates
+        XCTAssertEqual(candidates, [relay, direct])
+        let peers = await offered.peers
+        XCTAssertEqual(peers.count, 1)
+    }
+
+    func testLazyRelayDialCancelsPendingProviderAtItsCarrierConnectDeadline() async throws {
+        let clock = FedFakeClock()
+        let policy = FedDialPolicy(carrierConnect: .milliseconds(20))
+        let direct = try XCTUnwrap(FedPublicTestSupport.humanProfile().candidates.first)
+        let relay = try relayCandidate(id: "relay", pipe: "a")
+        let blocked = BlockedCandidateProvider()
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try makeClient(store: FedMemoryStateStore(), peer: peer, clock: clock, dialPolicy: policy,
+            relayCandidate: { _ in await blocked.get(relay) }, beforeDial: { candidate in
+                if candidate == direct {
+                    clock.advance(byMilliseconds: 50)
+                    throw FedFailure.candidateTimedOut(stage: .noiseHandshake)
+                }
+            })
+        addTeardownBlock {
+            await client.disconnect()
+            await blocked.release()
+        }
+        let returned = FinishFlag()
+        let connect = startConnect(client, finished: returned)
+        try await waitUntil { await blocked.isSuspended }
+        clock.advance(byMilliseconds: 19)
+        let early = await returned.isSet
+        XCTAssertFalse(early)
+        clock.advance(byMilliseconds: 1)
+        try await waitUntil { await returned.isSet }
+        try await waitUntil { await blocked.wasCancelled }
+        guard case .failure(let error) = await connect.value else {
+            return XCTFail("the dial must report a timeout without waiting for the provider to return")
+        }
+        XCTAssertEqual(error as? FedFailure, .allCandidatesFailed([
+            CandidateFailure(candidateID: direct.candidateID, stage: .noiseHandshake, reason: .timedOut(.noiseHandshake)),
+            CandidateFailure(candidateID: "candidate-provider", stage: .carrierConnect, reason: .timedOut(.carrierConnect))
+        ]))
+        let dials = await peer.dialCount
+        XCTAssertEqual(dials, 0)
+    }
+
+    func testLazyRelayDialAlsoRunsInTheAutomaticRecoveryReconnect() async throws {
+        let direct = try XCTUnwrap(FedPublicTestSupport.humanProfile().candidates.first)
+        let relay = try relayCandidate(id: "relay", pipe: "a")
+        let offered = CandidateOffers([[relay]])
+        let attempted = DialAttempts(failures: [2], failure: FedFailure.noiseAuthenticationFailed)
+        let body = Data(#"{"recorded":true}"#.utf8)
+        let peer = PeerScript(liveEpoch: liveEpoch) { dial in
+            dial == 0 ? .dropCalls : .answerStatus(.recorded(kind: "response", body: body), hold: false)
+        }
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer,
+            dialCandidates: { _ in [direct] }, relayCandidate: { try await offered.next(for: $0).first },
+            beforeDial: { try await attempted.record($0) })
+        addTeardownBlock { await client.disconnect() }
+        let initialSessionID = try await readySessionID(of: client)
+
+        let (call, finished, effect) = try await startAdvisoryRecovery(client: client, peer: peer)
+        try await waitUntil { await finished.isSet }
+
+        let result = try await call.value.get()
+        XCTAssertEqual(result, FedTrackedCallResult(body: body, effect: effect))
+        let replacementSessionID = try await readySessionID(of: client)
+        XCTAssertNotEqual(replacementSessionID, initialSessionID)
+        let candidates = await attempted.candidates
+        XCTAssertEqual(candidates, [direct, direct, relay])
+        let peers = await offered.peers
+        XCTAssertEqual(peers.count, 1)
+    }
+
     func testStaticRelayPipeIsNotReusedAfterProfileUpdate() async throws {
         let clock = FedFakeClock()
         let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
@@ -1511,6 +1715,7 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         clock: FedFakeClock = FedFakeClock(), dialPolicy: FedDialPolicy = FedDialPolicy(),
         deadlineMs: UInt64 = FedAdmissionPolicySnapshot.defaultDeadlineMs,
         candidates: [FedPeerCandidate]? = nil, dialCandidates: SubcFedClient.DialCandidatesProvider? = nil,
+        relayCandidate: SubcFedClient.RelayCandidateProvider? = nil,
         beforeDial: @escaping @Sendable (FedPeerCandidate) async throws -> Void = { _ in }
     ) throws -> SubcFedClient {
         let catalog = catalogJSON
@@ -1544,7 +1749,8 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
             observedNetwork: { try! FedPublicTestSupport.observedHomeLAN() },
             clock: clock,
             dialFactory: factory,
-            dialCandidates: dialCandidates
+            dialCandidates: dialCandidates,
+            relayCandidate: relayCandidate
         )
     }
 
@@ -1553,12 +1759,13 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         clock: FedFakeClock = FedFakeClock(), dialPolicy: FedDialPolicy = FedDialPolicy(),
         deadlineMs: UInt64 = FedAdmissionPolicySnapshot.defaultDeadlineMs,
         candidates: [FedPeerCandidate]? = nil, dialCandidates: SubcFedClient.DialCandidatesProvider? = nil,
+        relayCandidate: SubcFedClient.RelayCandidateProvider? = nil,
         beforeDial: @escaping @Sendable (FedPeerCandidate) async throws -> Void = { _ in }
     ) async throws -> SubcFedClient {
         let client = try makeClient(
             store: store, peer: peer, sharedEffectLog: sharedEffectLog,
             clock: clock, dialPolicy: dialPolicy, deadlineMs: deadlineMs,
-            candidates: candidates, dialCandidates: dialCandidates, beforeDial: beforeDial
+            candidates: candidates, dialCandidates: dialCandidates, relayCandidate: relayCandidate, beforeDial: beforeDial
         )
         try await withTimeout { try await client.connect() }
         guard case .ready = await client.state else {
@@ -1652,13 +1859,17 @@ private actor FinishFlag {
 
 private actor DialAttempts {
     private let failures: Set<Int>
+    private let failure: any Error
     private(set) var candidates: [FedPeerCandidate] = []
 
-    init(failures: Set<Int> = []) { self.failures = failures }
+    init(failures: Set<Int> = [], failure: any Error = URLError(.networkConnectionLost)) {
+        self.failures = failures
+        self.failure = failure
+    }
 
     func record(_ candidate: FedPeerCandidate) throws {
         candidates.append(candidate)
-        if failures.contains(candidates.count) { throw URLError(.networkConnectionLost) }
+        if failures.contains(candidates.count) { throw failure }
     }
 }
 
@@ -1680,13 +1891,13 @@ private actor BlockedCandidateProvider {
     private(set) var wasCancelled = false
     var isSuspended: Bool { continuation != nil }
 
-    func get(_ candidates: [FedPeerCandidate]) async -> [FedPeerCandidate] {
+    func get<Value: Sendable>(_ value: Value) async -> Value {
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation = $0 }
         } onCancel: {
             Task { await self.markCancelled() }
         }
-        return candidates
+        return value
     }
 
     private func markCancelled() { wasCancelled = true }

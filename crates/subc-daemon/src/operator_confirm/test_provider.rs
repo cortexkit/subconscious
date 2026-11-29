@@ -23,6 +23,13 @@ pub(super) fn current_executable() -> Option<std::path::PathBuf> {
     std::env::current_exe().ok()
 }
 
+pub(crate) fn is_ckdev_executable(executable: &Path) -> bool {
+    executable
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("ckdev-"))
+}
+
 pub(super) fn select(
     os: Arc<dyn OperatorProvider>,
     script: Option<&Path>,
@@ -32,11 +39,7 @@ pub(super) fn select(
     let Some(script) = script else {
         return os;
     };
-    if !executable
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("ckdev-"))
-    {
+    if !executable.is_some_and(is_ckdev_executable) {
         tracing::warn!(
             "operator confirm test provider refused: executable name must start with ckdev-"
         );

@@ -400,3 +400,16 @@ Each supervised module, including `protocol: "none"` programs, is launched as
 its own responsible process, so privacy prompts (Screen Recording, Files and
 Folders, Full Disk Access and others) name the module rather than the daemon.
 See [`macos-privacy-identity.md`](macos-privacy-identity.md).
+
+## 9. Testing operator-app routes
+
+For wire tests, build `ck-subc-under-test`, copy it to a filename starting with
+`ckdev-` (keep the `.exe` suffix on Windows), and set
+`SUBC_TEST_OPERATOR_APP_HARNESS=<name>` in its environment before starting it.
+The test daemon logs a warning naming the harness at startup. When a local
+`route.open` uses that exact `identity.harness`, the daemon sends an
+`alfonso-desktop` `operator_app` stamp in `route.bind` to a target that advertises
+`operator-app/v1`. Use a different harness to exercise the unstamped path.
+
+This is a test-build-only facility. The normal `ck-subc` build does not read
+the variable, and the test daemon ignores it unless run as a `ckdev-` executable.

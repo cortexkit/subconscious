@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.18
+
+- Let `ckdev-` test daemons stamp routes from one named harness as
+  `alfonso-desktop` for modules that advertise `operator-app/v1`.
+
 ## 0.54.17
 
 - Publish byte-checked samples for the macOS desktop development build trust

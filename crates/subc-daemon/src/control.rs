@@ -316,6 +316,8 @@ pub struct ControlHandler {
         Arc<Mutex<HashMap<ConnectionId, crate::operator_apps::OperatorAppStamp>>>,
     local_connections: Arc<Mutex<HashSet<ConnectionId>>>,
     pub(crate) operator_app_policy: crate::operator_apps::OperatorAppPolicy,
+    #[cfg(feature = "test-support")]
+    pub(crate) test_operator_app_harness: Option<Arc<str>>,
     pub(crate) operator_apps:
         Arc<Mutex<HashMap<ConnectionId, crate::operator_apps::OperatorAppStamp>>>,
     /// One launch entry per app, behind a leaf lock: no other lock is taken
@@ -550,6 +552,8 @@ impl ControlHandler {
             config_desktop_stamps: Arc::new(Mutex::new(HashMap::new())),
             local_connections: Arc::new(Mutex::new(HashSet::new())),
             operator_app_policy: Default::default(),
+            #[cfg(feature = "test-support")]
+            test_operator_app_harness: None,
             operator_apps: Arc::new(Mutex::new(HashMap::new())),
             launch_table: std::sync::Arc::new(crate::app_open::LaunchTable::new()),
             app_open_launch_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),

@@ -1954,7 +1954,7 @@ impl ControlHandler {
         // The same captured endpoint governs stamp verification and wire
         // delivery. The opener's earlier by-id registration can be stale.
         let operator_app = self
-            .route_operator_app(ctx.connection_id, relay_capabilities)
+            .route_operator_app(ctx.connection_id, relay_capabilities, &identity.harness)
             .await;
         if let Some(selector) = &scope {
             // Egress reservation may wait across a scope update. Recheck the

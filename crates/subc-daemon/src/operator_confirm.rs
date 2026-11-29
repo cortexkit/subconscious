@@ -1319,6 +1319,6 @@ impl OperatorConfirms {
 }
 
 #[cfg(feature = "test-support")]
-mod test_provider;
+pub(crate) mod test_provider;
 #[cfg(test)]
 mod tests;

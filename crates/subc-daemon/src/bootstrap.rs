@@ -126,6 +126,8 @@ pub struct BootstrapConfig {
     pub operator_script: Option<PathBuf>,
     #[cfg(feature = "test-support")]
     pub operator_events: Option<PathBuf>,
+    #[cfg(feature = "test-support")]
+    test_operator_app_harness: Option<Arc<str>>,
     pub connection_file_path: PathBuf,
     pub port: u16,
     pub daemon_ver: String,
@@ -284,6 +286,8 @@ impl BootstrapConfig {
             operator_script: None,
             #[cfg(feature = "test-support")]
             operator_events: None,
+            #[cfg(feature = "test-support")]
+            test_operator_app_harness: None,
             port,
             daemon_ver: DAEMON_VERSION.to_owned(),
             configured_modules: Vec::new(),
@@ -442,6 +446,22 @@ impl BootstrapConfig {
             config
         };
         Ok(config)
+    }
+
+    /// Only the `ck-subc-under-test` entry point opts in, and only a `ckdev-`
+    /// copy of that executable can read the startup switch.
+    #[doc(hidden)]
+    #[cfg(feature = "test-support")]
+    pub fn with_test_operator_app_harness_from_env(mut self) -> Self {
+        use crate::operator_confirm::test_provider::is_ckdev_executable;
+
+        if std::env::current_exe().is_ok_and(|exe| is_ckdev_executable(&exe)) {
+            self.test_operator_app_harness = std::env::var("SUBC_TEST_OPERATOR_APP_HARNESS")
+                .ok()
+                .filter(|harness| !harness.is_empty())
+                .map(Arc::from);
+        }
+        self
     }
 
     /// Load live-file values for an unstamped embedder. If a store root is
@@ -957,6 +977,8 @@ async fn run_with_config_inner(
     .map_err(|e| BootstrapError::ConfigStore(e.to_string()))??;
     #[cfg(feature = "test-support")]
     let shutdown_intent_window = config.shutdown_intent_window;
+    #[cfg(feature = "test-support")]
+    let test_operator_app_harness = config.test_operator_app_harness.clone();
     let forwarding = Arc::new(ForwardingTable::default());
     forwarding.operator_confirms().configure_bootstrap(&config);
     let configured_modules = config.configured_modules.clone();
@@ -1079,6 +1101,8 @@ async fn run_with_config_inner(
                 test_control,
                 #[cfg(feature = "test-support")]
                 shutdown_intent_window,
+                #[cfg(feature = "test-support")]
+                test_operator_app_harness,
                 #[cfg(target_os = "linux")]
                 cgroup_placement,
             )
@@ -1153,6 +1177,8 @@ fn load_bootstrap_authority(
         operator_script: config.operator_script,
         #[cfg(feature = "test-support")]
         operator_events: config.operator_events,
+        #[cfg(feature = "test-support")]
+        test_operator_app_harness: config.test_operator_app_harness,
         #[cfg(all(test, windows))]
         profile_override: config.profile_override,
         #[cfg(all(test, feature = "test-support"))]
@@ -1355,6 +1381,7 @@ async fn serve_bound_daemon(
         fn(ControlHandler) -> ControlHandler,
     >,
     #[cfg(feature = "test-support")] shutdown_intent_window: Duration,
+    #[cfg(feature = "test-support")] test_operator_app_harness: Option<Arc<str>>,
     #[cfg(target_os = "linux")] cgroup_placement: Option<subc_cgroup::Placement>,
 ) -> Result<(), BootstrapError> {
     let _stall_witness = crate::stall_witness::Witness::start_if_daemon_logging();
@@ -1650,6 +1677,11 @@ async fn serve_bound_daemon(
     #[cfg(feature = "test-support")]
     if config_test_seam::enabled() {
         control = control.with_config_os_prompt_policy_for_tests();
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(harness) = test_operator_app_harness {
+        warn!(%harness, "test operator-app route stamp active");
+        control.test_operator_app_harness = Some(harness);
     }
     if let Some(ms) = route_bind_relay_default_ms {
         // A daemon-wide config value overrides the built-in default; a

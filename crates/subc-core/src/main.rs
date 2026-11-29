@@ -222,6 +222,12 @@ fn startup(args: &[OsString], resume_requested: bool) {
                 )),
             _ => config,
         };
+        #[cfg(feature = "test-support")]
+        let config = if env!("CARGO_BIN_NAME") == "ck-subc-under-test" {
+            config.with_test_operator_app_harness_from_env()
+        } else {
+            config
+        };
         Ok::<_, subc_daemon::bootstrap::BootstrapError>(config)
     })()
     .unwrap_or_else(|error| refuse_start(error));

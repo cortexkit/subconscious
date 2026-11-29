@@ -340,14 +340,31 @@ impl ControlHandler {
         &self,
         connection: ConnectionId,
         capabilities: Option<&CapabilityDeclarations>,
+        harness: &str,
     ) -> Option<OperatorAppStamp> {
+        #[cfg(not(feature = "test-support"))]
+        let _ = harness;
         if capabilities.is_some_and(|caps| {
             caps.provides
                 .iter()
                 .any(|cap| cap == OPERATOR_APP_CAPABILITY)
         }) {
             let fresh = self.recognize_operator_peer(connection).await.fresh;
-            return self.deliverable_stamp(connection, fresh).await;
+            let stamp = self.deliverable_stamp(connection, fresh).await;
+            #[cfg(feature = "test-support")]
+            if stamp.is_none() && self.test_operator_app_harness.as_deref() == Some(harness) {
+                // Keep the fixture on this bind only, out of the connection's
+                // recognition cache and operator confirmation shortcuts.
+                let pid = self
+                    .captured_peers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&connection)
+                    .and_then(|capture| capture.observed_pid())
+                    .unwrap_or(0);
+                return Some(OperatorAppStamp::fixture("alfonso-desktop", pid));
+            }
+            return stamp;
         }
         None
     }

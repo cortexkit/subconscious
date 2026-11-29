@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.36
+
+- Allow only the `ck-subc-under-test` target to opt in to test operator-app
+  route stamping.
+
 ## 0.24.35
 
 - Build against subc-transport 0.18.3 (a test-only change there).

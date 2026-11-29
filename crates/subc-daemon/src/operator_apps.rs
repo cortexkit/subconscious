@@ -143,7 +143,7 @@ enum MacStampRule {
 }
 
 impl OperatorAppStamp {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fixture(app: &str, pid: u32) -> Self {
         Self {
             app: OperatorApp::new(app, pid),
@@ -155,7 +155,7 @@ impl OperatorAppStamp {
                 floor: RELEASE_FLOOR,
             },
             generation: Default::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(all(test, target_os = "macos"))]
             delivery_fixture: false,
             launch_incarnation: None,
         }

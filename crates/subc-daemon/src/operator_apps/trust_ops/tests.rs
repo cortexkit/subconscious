@@ -204,7 +204,7 @@ async fn app_trust_recognizes_only_the_approved_build_and_revokes_new_stamps() {
     assert!(facts.get("dev_build").is_none());
     let caps = serde_json::from_value(json!({"provides":["operator-app/v1"]})).unwrap();
     let bind_stamp = handler
-        .route_operator_app(approved.connection_id, Some(&caps))
+        .route_operator_app(approved.connection_id, Some(&caps), "test")
         .await
         .unwrap();
     assert_eq!(
@@ -253,7 +253,7 @@ async fn app_trust_recognizes_only_the_approved_build_and_revokes_new_stamps() {
         false
     );
     assert!(handler
-        .route_operator_app(approved.connection_id, Some(&caps))
+        .route_operator_app(approved.connection_id, Some(&caps), "test")
         .await
         .is_none());
     assert!(closed

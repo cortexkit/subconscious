@@ -51,6 +51,8 @@ mod tests {
 
     #[test]
     fn config_status_startup_environment_reads_are_classified() {
+        // Even diagnostics must not look up this fixture on other executables.
+        const TEST_FIXTURE_ENV: &str = "SUBC_TEST_OPERATOR_APP_HARNESS";
         const PATH_ENV: &[&str] = &[
             "HOME",
             "USERPROFILE",
@@ -89,6 +91,7 @@ mod tests {
                     assert!(
                         STARTUP_BEHAVIOR_ENV.contains(&name)
                             || PATH_ENV.contains(&name)
+                            || name == TEST_FIXTURE_ENV
                             || (name == "SUBC_TEST_CONFIG_GATE" && !cfg!(feature = "test-support")),
                         "classify startup environment variable {name}"
                     );
@@ -101,7 +104,7 @@ mod tests {
                 .filter(|name| name.starts_with("SUBC_TEST_OPERATOR_") || *name == "SUBC_PORT")
             {
                 assert!(
-                    STARTUP_BEHAVIOR_ENV.contains(&literal),
+                    STARTUP_BEHAVIOR_ENV.contains(&literal) || literal == TEST_FIXTURE_ENV,
                     "classify startup override {literal}"
                 );
             }
@@ -149,7 +152,8 @@ mod tests {
             ("app_open.rs", 2),
             // Resource-accounting helper inputs, never daemon startup overrides.
             ("bin/ckdev-resource-helper.rs", 2),
-            ("bootstrap.rs", 11),
+            // The named operator-app harness is read only by a ckdev test daemon.
+            ("bootstrap.rs", 12),
             // Only the daemon fixture can pause an adoption during resume.
             ("bootstrap/resume.rs", 1),
             // The isolated process CPU/memory reader fixture is test-only.

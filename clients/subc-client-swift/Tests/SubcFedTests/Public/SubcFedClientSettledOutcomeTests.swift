@@ -9,9 +9,9 @@ import XCTest
 /// reaches when the module recorded nothing it can report.
 ///
 /// Each test drives a real client, session engine and store against a
-/// scripted computer (`ScriptedPeerTransport`). A reply is "lost" by closing
-/// the transport after the computer received the call and before it answered;
-/// the next session reconciles the unsettled mutation over `effect_status`.
+/// scripted computer (`ScriptedPeerTransport`). If the transport closes before
+/// a reply, or a reply does not settle the mutation, the next session reconciles
+/// the unsettled mutation over `effect_status`.
 final class SubcFedClientSettledOutcomeTests: XCTestCase {
     private let peerIncarnation = "00000000-0000-4000-8000-0000000000aa"
     private let liveEpoch = "00000000-0000-4000-8000-0000000000bb"
@@ -371,6 +371,265 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         await client.disconnect()
     }
 
+    // MARK: - Terminal replies
+
+    func testAdvisoryTerminalReleasesMutationLaneWithoutSettling() async throws {
+        try await checkUnsettledTerminal(
+            kind: "error", body: Data(#"{"code":"fed_dispatch_ambiguous"}"#.utf8)
+        )
+    }
+
+    func testEmptyUnflaggedSuccessReleasesMutationLaneWithoutSettling() async throws {
+        try await checkUnsettledTerminal(kind: "response", body: Data())
+    }
+
+    func testTerminalCommitFaultReleasesMutationLaneWithoutSettling() async throws {
+        try await checkUnsettledTerminal(
+            kind: "response", body: Data(#"{"ok":true}"#.utf8), faultCommit: true
+        )
+    }
+
+    private func checkUnsettledTerminal(kind: String, body: Data, faultCommit: Bool = false) async throws {
+        let directory = try FedStoreUnderTest.temporaryDirectory(removedAfter: self)
+        let store = FedSQLiteStateStore(directoryURL: directory)
+        let faulting = FedFaultInjectingStateStore(wrapping: store)
+        let recovered = Data(#"{"recovered":true}"#.utf8)
+        let peer = PeerScript(liveEpoch: liveEpoch) { dial in
+            if dial == 0 { return .dropCalls }
+            return .answerStatus(.recorded(kind: "response", body: recovered), hold: true)
+        }
+        let client = try await makeConnectedClient(store: faulting, peer: peer)
+        addTeardownBlock { await client.disconnect() }
+        let transport = try await peer.transport(at: 0)
+        let lane = await peer.latestEngine?.originEffectLog
+        let log = try XCTUnwrap(lane)
+        let target = try FedManagementTarget(moduleID: "example-module")
+        let responder = try FedPublicTestSupport.responderPublicKey()
+
+        let (first, firstFinished) = startTrackedMutation(client: client, target: target)
+        let effect = try await waitForCall(on: transport, mutating: true)
+        let (second, secondFinished) = startTrackedMutation(client: client, target: target)
+        try await waitUntil { await log.mutationLaneWaiterCount == 1 }
+
+        if faultCommit { await faulting.fail(.commitTerminal) }
+        try await transport.reply(to: effect, kind: kind, body: body)
+        try await waitUntil { await firstFinished.isSet }
+        let firstResult = await first.value
+        guard case .failure(let firstError as FedTrackedCallError) = firstResult else {
+            return XCTFail("an unsettled terminal must fail the tracked call")
+        }
+        XCTAssertEqual(firstError.effect, effect)
+        XCTAssertEqual(firstError.failure, faultCommit ? .persistenceFailed : .indeterminateMutation)
+        try await checkQuery(client: client, transport: transport, target: target)
+
+        try await waitUntil("the waiting mutation must reach the durable fence after the first call ends") {
+            await secondFinished.isSet
+        }
+        let secondResult = await second.value
+        guard case .failure(let secondError as FedTrackedCallError) = secondResult else {
+            return XCTFail("the waiting mutation must be refused locally")
+        }
+        XCTAssertNil(secondError.effect)
+        XCTAssertEqual(secondError.failure, .indeterminateMutation)
+        let sentCalls = await transport.sentFrames.filter { $0.knownType == .call }
+        XCTAssertEqual(sentCalls.count, 2, "only the first mutation and the query may be sent")
+        let unsettled = try await store.unsettledEffects(forResponderPublicKey: responder)
+        XCTAssertEqual(unsettled.map(\.effect), [effect])
+        let pending = try await store.retainedOutcome(of: effect)
+        XCTAssertEqual(pending?.isSettled, false)
+        XCTAssertEqual(pending?.disposition, .unknown)
+
+        await faulting.clearFaults()
+        await client.disconnect()
+        try await withTimeout { try await client.connect() }
+        let replacement = try await peer.transport(at: 1)
+        try await waitUntil {
+            await replacement.sentFrames.contains {
+                $0.knownType == .effectStatus && $0.header["effect"].flatMap(FedEffectID.fromJSON) == effect
+            }
+        }
+        let beforeStatusReply = try await store.retainedOutcome(of: effect)
+        XCTAssertEqual(beforeStatusReply?.isSettled, false)
+        await replacement.releaseHeld()
+        let outcome = try await withTimeout { try await client.settledOutcome(of: effect) }
+        XCTAssertEqual(outcome, recovered)
+        let remaining = try await store.unsettledEffects(forResponderPublicKey: responder)
+        XCTAssertTrue(remaining.isEmpty)
+        let replayedCalls = await replacement.sentFrames.filter { $0.knownType == .call }
+        XCTAssertTrue(replayedCalls.isEmpty, "reconciliation must not replay the mutation")
+    }
+
+    func testWrongIncarnationTerminalDoesNotConsumeOrSettlePendingMutation() async throws {
+        let directory = try FedStoreUnderTest.temporaryDirectory(removedAfter: self)
+        let store = FedSQLiteStateStore(directoryURL: directory)
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try await makeConnectedClient(store: store, peer: peer)
+        addTeardownBlock { await client.disconnect() }
+        let transport = try await peer.transport(at: 0)
+        let target = try FedManagementTarget(moduleID: "example-module")
+        let (call, finished) = startTrackedMutation(client: client, target: target)
+        let effect = try await waitForCall(on: transport, mutating: true)
+        let wrongEffect = FedEffectID(incarnation: peerIncarnation, seq: effect.seq)
+        XCTAssertNotEqual(wrongEffect, effect)
+        try await transport.reply(to: wrongEffect, body: Data(#"{"wrong":true}"#.utf8))
+
+        // The receive loop handles the query reply after the wrong reply, so
+        // this round trip proves the wrong terminal has already been processed.
+        try await checkQuery(client: client, transport: transport, target: target)
+        let finishedEarly = await finished.isSet
+        XCTAssertFalse(finishedEarly, "a different incarnation cannot consume the waiter")
+        let pending = try await store.retainedOutcome(of: effect)
+        XCTAssertEqual(pending?.isSettled, false)
+        let wrongOutcome = try await store.retainedOutcome(of: wrongEffect)
+        XCTAssertNil(wrongOutcome)
+
+        let correct = Data(#"{"correct":true}"#.utf8)
+        try await transport.reply(to: effect, body: correct)
+        try await waitUntil { await finished.isSet }
+        let result = try await call.value.get()
+        XCTAssertEqual(result, FedTrackedCallResult(body: correct, effect: effect))
+        let persisted = try await withTimeout { try await client.settledOutcome(of: effect) }
+        XCTAssertEqual(persisted, correct)
+    }
+
+    // MARK: - Queued mutations
+
+    func testCancellingQueuedMutationLeavesNoIntentAndPreservesFIFO() async throws {
+        let store = FedMemoryStateStore()
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try await makeConnectedClient(store: store, peer: peer)
+        addTeardownBlock { await client.disconnect() }
+        let transport = try await peer.transport(at: 0)
+        let lane = await peer.latestEngine?.originEffectLog
+        let log = try XCTUnwrap(lane)
+        let target = try FedManagementTarget(moduleID: "example-module")
+
+        let (_, firstFinished) = startTrackedMutation(client: client, target: target)
+        let effect = try await waitForCall(on: transport, mutating: true)
+        let (cancelled, cancelledFinished) = startTrackedMutation(client: client, target: target)
+        try await waitUntil { await log.mutationLaneWaiterCount == 1 }
+        let (next, nextFinished) = startTrackedMutation(client: client, target: target)
+        try await waitUntil { await log.mutationLaneWaiterCount == 2 }
+        let (last, lastFinished) = startTrackedMutation(client: client, target: target)
+        try await waitUntil { await log.mutationLaneWaiterCount == 3 }
+
+        cancelled.cancel()
+        try await waitUntil("a cancelled lane waiter must finish while the lane is held") {
+            await cancelledFinished.isSet
+        }
+        let error = try await trackedFailure(from: cancelled)
+        XCTAssertTrue(error.underlying is CancellationError)
+        XCTAssertNil(error.effect)
+        let queued = await log.mutationLaneWaiterCount
+        XCTAssertEqual(queued, 2)
+        try await assertOnlyMutation(effect, on: transport, store: store)
+
+        let body = Data(#"{"ok":true}"#.utf8)
+        try await transport.reply(to: effect, body: body)
+        try await waitUntil { await firstFinished.isSet }
+        let nextEffect = try await waitForCall(on: transport, mutating: true, index: 1)
+        try await transport.reply(to: nextEffect, body: body)
+        try await waitUntil("the earliest remaining waiter must get the next turn") { await nextFinished.isSet }
+        let nextResult = try await next.value.get()
+        XCTAssertEqual(nextResult.effect, nextEffect)
+        let lastEffect = try await waitForCall(on: transport, mutating: true, index: 2)
+        try await transport.reply(to: lastEffect, body: body)
+        try await waitUntil { await lastFinished.isSet }
+        let lastResult = try await last.value.get()
+        XCTAssertEqual(lastResult.effect, lastEffect)
+    }
+
+    func testDisconnectRefusesEveryQueuedMutationWithoutAnEffect() async throws {
+        let store = FedMemoryStateStore()
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let client = try await makeConnectedClient(store: store, peer: peer)
+        addTeardownBlock { await client.disconnect() }
+        let transport = try await peer.transport(at: 0)
+        let lane = await peer.latestEngine?.originEffectLog
+        let log = try XCTUnwrap(lane)
+        let target = try FedManagementTarget(moduleID: "example-module")
+
+        _ = startTrackedMutation(client: client, target: target)
+        let effect = try await waitForCall(on: transport, mutating: true)
+        let (second, secondFinished) = startTrackedMutation(client: client, target: target)
+        try await waitUntil { await log.mutationLaneWaiterCount == 1 }
+        let (third, thirdFinished) = startTrackedMutation(client: client, target: target)
+        try await waitUntil { await log.mutationLaneWaiterCount == 2 }
+
+        await client.disconnect()
+        try await waitUntil("disconnect must finish every queued mutation") {
+            let secondDone = await secondFinished.isSet
+            let thirdDone = await thirdFinished.isSet
+            return secondDone && thirdDone
+        }
+        for call in [second, third] {
+            let error = try await trackedFailure(from: call)
+            XCTAssertNil(error.effect)
+            XCTAssertEqual(error.failure, .mutationNotSent(code: "session_lost_before_write"))
+        }
+        try await assertOnlyMutation(effect, on: transport, store: store)
+    }
+
+    func testEndingDrainingSessionRetiresOnlyItsOwnSharedLaneWaiter() async throws {
+        for oldOwnsLog in [false, true] {
+            try await checkEndingDrainingSession(oldOwnsLog: oldOwnsLog)
+        }
+    }
+
+    private func checkEndingDrainingSession(oldOwnsLog: Bool) async throws {
+        let store = FedMemoryStateStore()
+        let responder = try FedPublicTestSupport.responderPublicKey()
+        let providedLog = oldOwnsLog ? nil : FedOriginEffectLog(store: store, responderStaticPublicKey: responder)
+        let oldPeer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let newPeer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let old = try await makeConnectedClient(store: store, peer: oldPeer, sharedEffectLog: providedLog)
+        let oldEngine = await oldPeer.latestEngine
+        let draining = try XCTUnwrap(oldEngine)
+        let oldLog = await draining.originEffectLog
+        let log = try XCTUnwrap(oldLog)
+        let replacement = try await makeConnectedClient(store: store, peer: newPeer, sharedEffectLog: log)
+        addTeardownBlock {
+            await old.disconnect()
+            await replacement.disconnect()
+            await log.shutdown()
+        }
+        let oldTransport = try await oldPeer.transport(at: 0)
+        let newTransport = try await newPeer.transport(at: 0)
+        let target = try FedManagementTarget(moduleID: "example-module")
+
+        // A durable claim keeps the lane held until both waiters are queued.
+        let held = try await log.beginMutation(peerIncarnation: peerIncarnation, peerLedgerEpoch: liveEpoch)
+        let (oldCall, oldFinished) = startTrackedMutation(client: old, target: target)
+        try await waitUntil { await log.mutationLaneWaiterCount == 1 }
+        let (newCall, newFinished) = startTrackedMutation(client: replacement, target: target)
+        try await waitUntil { await log.mutationLaneWaiterCount == 2 }
+
+        await draining.beginDrain()
+        await old.disconnect()
+        try await waitUntil("the draining session must retire its own shared lane waiter") {
+            await oldFinished.isSet
+        }
+        let error = try await trackedFailure(from: oldCall)
+        XCTAssertNil(error.effect)
+        XCTAssertEqual(error.failure, .mutationNotSent(code: "session_lost_before_write"))
+        let oldCalls = await oldTransport.sentFrames.filter { $0.knownType == .call }
+        XCTAssertTrue(oldCalls.isEmpty)
+        let replacementFinishedEarly = await newFinished.isSet
+        XCTAssertFalse(replacementFinishedEarly)
+        let outstanding = await log.mutationLaneWaiterCount
+        XCTAssertEqual(outstanding, 1)
+        let unsettled = try await store.unsettledEffects(forResponderPublicKey: responder)
+        XCTAssertEqual(unsettled.map(\.effect), [held])
+
+        try await log.commitTerminal(held, disposition: .notSent)
+        let effect = try await waitForCall(on: newTransport, mutating: true)
+        let body = Data(#"{"ok":true}"#.utf8)
+        try await newTransport.reply(to: effect, body: body)
+        try await waitUntil { await newFinished.isSet }
+        let result = try await newCall.value.get()
+        XCTAssertEqual(result, FedTrackedCallResult(body: body, effect: effect))
+    }
+
     // MARK: - Across relaunch
 
     /// The app saves the effect id before showing "couldn't confirm", and asks
@@ -495,6 +754,64 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
 
     // MARK: - Helpers
 
+    private func startTrackedMutation(client: SubcFedClient, target: FedManagementTarget)
+        -> (Task<Result<FedTrackedCallResult, Error>, Never>, FinishFlag)
+    {
+        let finished = FinishFlag()
+        let task = Task { () -> Result<FedTrackedCallResult, Error> in
+            let result: Result<FedTrackedCallResult, Error>
+            do {
+                result = .success(try await client.callManagementTracked(target: target, method: "item.update", params: [:]))
+            } catch {
+                result = .failure(error)
+            }
+            await finished.mark()
+            return result
+        }
+        return (task, finished)
+    }
+
+    private func trackedFailure(
+        from task: Task<Result<FedTrackedCallResult, Error>, Never>
+    ) async throws -> FedTrackedCallError {
+        switch await task.value {
+        case .failure(let error):
+            return try XCTUnwrap(error as? FedTrackedCallError)
+        case .success:
+            XCTFail("expected a tracked mutation failure")
+            throw FedFailure.disconnected
+        }
+    }
+
+    private func assertOnlyMutation(_ effect: FedEffectID, on transport: ScriptedPeerTransport, store: FedMemoryStateStore) async throws {
+        let sent = await transport.sentFrames.filter { $0.knownType == .call }
+        XCTAssertEqual(sent.count, 1)
+        let unsettled = try await store.unsettledEffects(forResponderPublicKey: FedPublicTestSupport.responderPublicKey())
+        XCTAssertEqual(unsettled.map(\.effect), [effect])
+    }
+
+    private func waitForCall(on transport: ScriptedPeerTransport, mutating: Bool, index: Int = 0) async throws -> FedEffectID {
+        let matches: @Sendable (FedFrame) -> Bool = {
+            $0.knownType == .call && $0.header["mutating"] == .boolean(mutating)
+        }
+        try await waitUntil { await transport.sentFrames.filter(matches).count > index }
+        let calls = await transport.sentFrames.filter(matches)
+        return try XCTUnwrap(calls[index].header["effect"].flatMap(FedEffectID.fromJSON))
+    }
+
+    private func checkQuery(client: SubcFedClient, transport: ScriptedPeerTransport, target: FedManagementTarget) async throws {
+        let query = Task {
+            try await withTimeout {
+                try await client.callManagement(target: target, method: "item.list", params: [:])
+            }
+        }
+        let effect = try await waitForCall(on: transport, mutating: false)
+        let items = Data(#"{"items":[]}"#.utf8)
+        try await transport.reply(to: effect, body: items)
+        let body = try await query.value
+        XCTAssertEqual(body, items)
+    }
+
     /// Sends a tracked module mutation that the computer receives but never
     /// answers, then drops the session. Returns the effect id the failure
     /// carried.
@@ -526,7 +843,9 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         }
     }
 
-    private func makeClient(store: any FedStateStore, peer: PeerScript) throws -> SubcFedClient {
+    private func makeClient(
+        store: any FedStateStore, peer: PeerScript, sharedEffectLog: FedOriginEffectLog? = nil
+    ) throws -> SubcFedClient {
         let catalog = catalogJSON
         let factory = RecordingDialFactory { _, context in
             let transport = await peer.nextTransport(catalogJSON: catalog)
@@ -537,8 +856,10 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
                 localPublicKey: context.localPublicKey,
                 responderStaticPublicKey: context.responderStaticPublicKey,
                 helloPolicy: try FedHelloPolicy(),
-                connectionAttemptID: context.attemptID
+                connectionAttemptID: context.attemptID,
+                sharedEffectLog: sharedEffectLog
             ))
+            await peer.recordEngine(engine)
             return FedDialedSession(engine: engine, transport: transport)
         }
         return SubcFedClient(
@@ -553,8 +874,10 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         )
     }
 
-    private func makeConnectedClient(store: any FedStateStore, peer: PeerScript) async throws -> SubcFedClient {
-        let client = try makeClient(store: store, peer: peer)
+    private func makeConnectedClient(
+        store: any FedStateStore, peer: PeerScript, sharedEffectLog: FedOriginEffectLog? = nil
+    ) async throws -> SubcFedClient {
+        let client = try makeClient(store: store, peer: peer, sharedEffectLog: sharedEffectLog)
         try await withTimeout { try await client.connect() }
         guard case .ready = await client.state else {
             XCTFail("the client did not become ready")
@@ -564,6 +887,7 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
     }
 
     private func waitUntil(
+        _ failureMessage: String = "timed out waiting for a condition",
         timeoutNanoseconds: UInt64 = 5_000_000_000,
         _ predicate: @escaping () async throws -> Bool
     ) async throws {
@@ -571,7 +895,7 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         while true {
             if try await predicate() { return }
             if DispatchTime.now().uptimeNanoseconds &- start > timeoutNanoseconds {
-                XCTFail("timed out waiting for a condition")
+                XCTFail(failureMessage)
                 throw FedFailure.disconnected
             }
             try await Task.sleep(nanoseconds: 2_000_000)
@@ -641,6 +965,7 @@ private actor PeerScript {
     private let liveEpoch: String
     private let behaviour: @Sendable (Int) -> PeerBehaviour
     private var transports: [ScriptedPeerTransport] = []
+    private(set) var latestEngine: FedSessionEngine?
 
     init(liveEpoch: String, behaviour: @escaping @Sendable (Int) -> PeerBehaviour) {
         self.liveEpoch = liveEpoch
@@ -648,6 +973,8 @@ private actor PeerScript {
     }
 
     var dialCount: Int { transports.count }
+
+    func recordEngine(_ engine: FedSessionEngine) { latestEngine = engine }
 
     func nextTransport(catalogJSON: String) -> ScriptedPeerTransport {
         let transport = ScriptedPeerTransport(
@@ -720,6 +1047,14 @@ private actor ScriptedPeerTransport: FedSessionByteTransport {
         let pending = held
         held.removeAll()
         for bytes in pending { enqueue(bytes) }
+    }
+
+    func reply(to effect: FedEffectID, kind: String = "response", body: Data) throws {
+        try enqueue(FedFrame(
+            type: FedFrameType.callFrame.rawValue,
+            fields: ["effect": .object(effect.asJSONObject), "k": .string(kind), "binary": .boolean(false), "last": .boolean(true)],
+            body: body
+        ), negotiationComplete: true)
     }
 
     private func answer(_ frame: FedFrame) throws {

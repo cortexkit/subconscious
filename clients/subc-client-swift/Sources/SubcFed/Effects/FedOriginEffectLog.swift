@@ -126,12 +126,34 @@ public actor FedOriginEffectLog {
 
     private let store: any FedStateStore
     private let responderStaticPublicKey: Data
-    /// Single ordered mutating lane claim. Set synchronously before any await
-    /// that could re-enter the actor, and held until durable settle or loss.
-    private var laneClaimed = false
-    private var laneWaiters: [CheckedContinuation<Void, Error>] = []
+    // An engine marks its scope ended before awaiting any teardown work. A
+    // shared log can reject that engine's waiters without closing other engines.
+    final class LaneSession: @unchecked Sendable {
+        static let endedFailure = FedFailure.mutationNotSent(code: FedSessionEngine.sessionLostBeforeWriteCode)
+
+        private let lock = NSLock()
+        private var ended = false
+
+        var isEnded: Bool { lock.withLock { ended } }
+        func end() { lock.withLock { ended = true } }
+    }
+
+    private struct LaneTurn {
+        let id = UUID()
+        let session: LaneSession?
+    }
+
+    private struct LaneWaiter {
+        let turn: LaneTurn
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private var laneClaim: UUID?
+    private var nextLaneTurn: LaneTurn?
+    private var laneWaiters: [LaneWaiter] = []
     private var openMutatingSequences: Set<UInt64> = []
     private var cancelled = false
+    private var sharedAcrossSessions = false
     /// Reconciliation barrier: while a reconnect reconciliation is in flight, new
     /// mutating admissions wait on it. Pure queries never touch this barrier.
     private var reconciliationInProgress = false
@@ -173,19 +195,28 @@ public actor FedOriginEffectLog {
         peerLedgerEpoch: String?,
         retainingOutcome: Bool = false
     ) async throws -> FedMutationSendCapability {
-        try await acquireLane()
+        try await claimMutationAndCommitIntent(
+            peerIncarnation: peerIncarnation,
+            peerLedgerEpoch: peerLedgerEpoch,
+            retainingOutcome: retainingOutcome,
+            laneSession: nil
+        )
+    }
+
+    func claimMutationAndCommitIntent(
+        peerIncarnation: String?,
+        peerLedgerEpoch: String?,
+        retainingOutcome: Bool,
+        laneSession: LaneSession?
+    ) async throws -> FedMutationSendCapability {
+        let claim = try await acquireLane(session: laneSession)
         do {
-            if cancelled {
-                releaseLane()
-                throw FedFailure.cancelled
-            }
             let unsettled = try await store.unsettledEffects(
                 forResponderPublicKey: responderStaticPublicKey
             )
-            if !unsettled.isEmpty {
-                releaseLane()
-                throw FedFailure.indeterminateMutation
-            }
+            try checkLaneAvailability(for: laneSession)
+            guard laneClaim == claim else { throw FedFailure.cancelled }
+            guard unsettled.isEmpty else { throw FedFailure.indeterminateMutation }
 
             // One call, so a store that can reserve and commit the intent in
             // a single durable write does (the SQLite store does).
@@ -204,12 +235,10 @@ public actor FedOriginEffectLog {
                     peerIncarnation: peerIncarnation
                 )
             }
-            openMutatingSequences.insert(effect.seq)
+            if laneClaim == claim { openMutatingSequences.insert(effect.seq) }
             return FedMutationSendCapability(effect: effect)
         } catch {
-            if laneClaimed && openMutatingSequences.isEmpty {
-                releaseLane()
-            }
+            releaseLane(claim: claim)
             throw error
         }
     }
@@ -263,10 +292,7 @@ public actor FedOriginEffectLog {
         // Anyone waiting in `SubcFedClient.settledOutcome(of:)` reads the
         // store again; the outcome is durable by now.
         FedOutcomeSettlementSignal.shared.notify()
-        openMutatingSequences.remove(effect.seq)
-        if openMutatingSequences.isEmpty {
-            releaseLane()
-        }
+        releaseLane(for: effect)
     }
 
     /// Classifies a terminal call_frame for a ledgered mutation.
@@ -385,15 +411,11 @@ public actor FedOriginEffectLog {
         )
     }
 
-    /// Session loss for a ledgered mutation: fail the caller-facing wait, but
-    /// leave the durable row unknown for reconciliation. Never blind-replays.
-    /// Releases the ordered lane so recovery can admit status queries and later
-    /// mutations after reconciliation completes.
+    /// Ends the in-memory wait for a ledgered mutation without changing its
+    /// durable row. Releasing the ordered lane lets queued mutations reach the
+    /// durable fence, which refuses them until reconciliation settles the row.
     public func noteIndeterminateLoss(_ effect: FedEffectID) {
-        openMutatingSequences.remove(effect.seq)
-        if openMutatingSequences.isEmpty {
-            releaseLane()
-        }
+        releaseLane(for: effect)
     }
 
     /// Pure query loss: no durable row; caller receives disconnected/indeterminate.
@@ -401,7 +423,8 @@ public actor FedOriginEffectLog {
         _ = effect
     }
 
-    public var hasOpenMutatingLane: Bool { laneClaimed || !openMutatingSequences.isEmpty }
+    public var hasOpenMutatingLane: Bool { laneClaim != nil || nextLaneTurn != nil || !openMutatingSequences.isEmpty }
+    var mutationLaneWaiterCount: Int { laneWaiters.count }
 
     public func lowestOpenMutatingSequence() -> UInt64? {
         openMutatingSequences.min()
@@ -409,7 +432,7 @@ public actor FedOriginEffectLog {
 
     /// Whether a new mutation may enter the network toward this peer.
     public func canAdmitNewMutation() -> Bool {
-        !laneClaimed && openMutatingSequences.isEmpty
+        !hasOpenMutatingLane
     }
 
     /// Confirmed watermark that is already durably committed, if any.
@@ -595,11 +618,12 @@ public actor FedOriginEffectLog {
     public func shutdown() {
         cancelled = true
         openMutatingSequences.removeAll()
-        releaseLane()
+        laneClaim = nil
+        nextLaneTurn = nil
         let waiters = laneWaiters
         laneWaiters.removeAll()
         for waiter in waiters {
-            waiter.resume(throwing: FedFailure.cancelled)
+            waiter.continuation.resume(throwing: FedFailure.cancelled)
         }
         // Release any mutations waiting on reconciliation so they proceed to the
         // cancelled lane check instead of stranding on a dead session.
@@ -613,28 +637,106 @@ public actor FedOriginEffectLog {
         finishReconciliationBarrier()
     }
 
+    func attachSharedSession() {
+        sharedAcrossSessions = true
+        resetForReconnect()
+    }
+
+    func shutdownIfUnshared() {
+        if !sharedAcrossSessions { shutdown() }
+    }
+
     // MARK: - Ordered lane
 
-    /// Claims the lane with no await between the free-check and the claim bit.
-    /// Contended callers suspend on a waiter list and retry the claim after wake.
-    private func acquireLane() async throws {
-        while true {
-            if cancelled { throw FedFailure.cancelled }
-            if !laneClaimed {
-                laneClaimed = true
-                return
-            }
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                laneWaiters.append(continuation)
-            }
+    func retireLaneWaiters(for session: LaneSession) {
+        let retired = laneWaiters.filter { $0.turn.session === session }
+        laneWaiters.removeAll { $0.turn.session === session }
+        for waiter in retired {
+            waiter.continuation.resume(throwing: LaneSession.endedFailure)
+        }
+        if nextLaneTurn?.session === session {
+            nextLaneTurn = nil
+            offerNextLaneTurn()
         }
     }
 
-    private func releaseLane() {
-        laneClaimed = false
-        guard !laneWaiters.isEmpty else { return }
-        let next = laneWaiters.removeFirst()
-        next.resume()
+    private func checkLaneAvailability(for session: LaneSession?) throws {
+        try Task.checkCancellation()
+        if session?.isEnded == true { throw LaneSession.endedFailure }
+        if cancelled { throw FedFailure.cancelled }
+    }
+
+    private func acquireLane(session: LaneSession?) async throws -> UUID {
+        try checkLaneAvailability(for: session)
+        let turn = LaneTurn(session: session)
+        if hasOpenMutatingLane {
+            do {
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        do {
+                            try checkLaneAvailability(for: session)
+                            laneWaiters.append(LaneWaiter(turn: turn, continuation: continuation))
+                            offerNextLaneTurn()
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                } onCancel: {
+                    Task { await self.cancelLaneWaiter(turn.id) }
+                }
+                try checkLaneAvailability(for: session)
+                guard nextLaneTurn?.id == turn.id else { throw FedFailure.cancelled }
+            } catch {
+                abandonLaneTurn(turn.id)
+                try Task.checkCancellation()
+                throw error
+            }
+            nextLaneTurn = nil
+        }
+        laneClaim = turn.id
+        return turn.id
+    }
+
+    private func cancelLaneWaiter(_ id: UUID) {
+        if let index = laneWaiters.firstIndex(where: { $0.turn.id == id }) {
+            laneWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
+        } else {
+            abandonLaneTurn(id)
+        }
+    }
+
+    private func abandonLaneTurn(_ id: UUID) {
+        guard nextLaneTurn?.id == id else { return }
+        nextLaneTurn = nil
+        offerNextLaneTurn()
+    }
+
+    private func releaseLane(for effect: FedEffectID) {
+        guard openMutatingSequences.remove(effect.seq) != nil, openMutatingSequences.isEmpty,
+              let laneClaim else { return }
+        releaseLane(claim: laneClaim)
+    }
+
+    private func releaseLane(claim: UUID) {
+        guard laneClaim == claim else { return }
+        laneClaim = nil
+        offerNextLaneTurn()
+    }
+
+    private func offerNextLaneTurn() {
+        guard !hasOpenMutatingLane else { return }
+        // Reserve the next turn for the oldest waiter so a new caller cannot
+        // overtake it. Only the waiter can claim after checking its cancellation.
+        while !laneWaiters.isEmpty {
+            let waiter = laneWaiters.removeFirst()
+            if waiter.turn.session?.isEnded == true {
+                waiter.continuation.resume(throwing: LaneSession.endedFailure)
+                continue
+            }
+            nextLaneTurn = waiter.turn
+            waiter.continuation.resume()
+            return
+        }
     }
 }
 

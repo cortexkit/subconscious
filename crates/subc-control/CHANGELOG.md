@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.44.1
+
+- Define `app.trust`, `app.trusted`, and `app.untrust`, and add an optional
+  `dev_build` diagnostic to `connection.describe`, including an `unavailable`
+  status when the daemon cannot read its trusted-build store.
+
 ## 0.44.0
 
 - Report live module-entry changes in rescan replies, and the answering

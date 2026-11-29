@@ -276,6 +276,14 @@ impl Api {
     }
 
     fn data<'a>(&self, object: &'a Owned) -> Result<&'a [u8], KeychainError> {
+        self.data_with_limit(object, 4096)
+    }
+
+    fn data_with_limit<'a>(
+        &self,
+        object: &'a Owned,
+        limit: isize,
+    ) -> Result<&'a [u8], KeychainError> {
         // SAFETY: validate CFData, length and pointer before borrowing its bytes;
         // the returned slice cannot outlive the owning reference.
         unsafe {
@@ -284,7 +292,7 @@ impl Api {
             }
             let length = (self.data_len)(object.value);
             let bytes = (self.data_ptr)(object.value);
-            if !(1..=4096).contains(&length) || bytes.is_null() {
+            if !(1..=limit).contains(&length) || bytes.is_null() {
                 return Err(KeychainError::InvalidData);
             }
             Ok(std::slice::from_raw_parts(bytes, length as usize))
@@ -375,6 +383,11 @@ pub(super) struct Store {
     account: Owned,
 }
 
+const CONFIG_ACCOUNT: &str = "config-gate-v1";
+const TRUSTED_BUILDS_SERVICE: &str = "com.cortexkit.subc.trusted-builds";
+const TRUSTED_BUILDS_ACCOUNT: &str = "trusted-builds-v1";
+const TRUSTED_BUILDS_MAX_BYTES: isize = 32 * 1024;
+
 // SAFETY: the retained strings are immutable, SecItem supports concurrent calls,
 // and the loaded API lives for the process lifetime.
 // Logical read/modify/write serialization remains the caller's responsibility.
@@ -383,6 +396,14 @@ unsafe impl Sync for Store {}
 
 impl Store {
     pub(super) fn open(service: &str) -> Result<Self, KeychainError> {
+        Self::open_item(service, CONFIG_ACCOUNT)
+    }
+
+    pub(super) fn open_trusted_builds() -> Result<Self, KeychainError> {
+        Self::open_item(TRUSTED_BUILDS_SERVICE, TRUSTED_BUILDS_ACCOUNT)
+    }
+
+    fn open_item(service: &str, account: &str) -> Result<Self, KeychainError> {
         let api = api()?;
         api.signing_identity()?;
         if service.is_empty() || service.len() > 1024 || service.contains('\0') {
@@ -391,7 +412,7 @@ impl Store {
         Ok(Self {
             api,
             service: api.string(service)?,
-            account: api.string("config-gate-v1")?,
+            account: api.string(account)?,
         })
     }
 
@@ -401,6 +422,22 @@ impl Store {
     }
 
     pub(super) fn load(&self) -> Result<Option<KeychainState>, KeychainError> {
+        self.load_data()?
+            .map(|data| KeychainState::decode(self.api.data(&data)?))
+            .transpose()
+    }
+
+    pub(super) fn load_trusted_builds(&self) -> Result<Option<Vec<u8>>, KeychainError> {
+        self.load_data()?
+            .map(|data| {
+                self.api
+                    .data_with_limit(&data, TRUSTED_BUILDS_MAX_BYTES)
+                    .map(<[u8]>::to_vec)
+            })
+            .transpose()
+    }
+
+    fn load_data(&self) -> Result<Option<Owned>, KeychainError> {
         let query = self.query(true, false, &[])?;
         // SAFETY: query is a retained dictionary; copied owns the result.
         match self
@@ -408,16 +445,20 @@ impl Store {
             .copied(|out| unsafe { (self.api.item_copy)(query.value, out) })
         {
             Err(KeychainError::Missing) => Ok(None),
-            Ok(data) => KeychainState::decode(self.api.data(&data)?).map(Some),
-            Err(error) => Err(error),
+            other => other.map(Some),
         }
     }
 
     fn encoded(&self, state: &KeychainState) -> Result<Owned, KeychainError> {
         let bytes = state.encode();
-        // SAFETY: the zeroizing buffer is live throughout the copying call.
+        self.encode_data(&bytes)
+    }
+
+    fn encode_data(&self, bytes: &[u8]) -> Result<Owned, KeychainError> {
+        let length = isize::try_from(bytes.len()).map_err(|_| KeychainError::InvalidData)?;
+        // SAFETY: bytes is live throughout the copying call.
         Owned::new(self.api, unsafe {
-            (self.api.data_create)(null(), bytes.as_ptr(), bytes.len() as isize)
+            (self.api.data_create)(null(), bytes.as_ptr(), length)
         })
     }
 
@@ -428,6 +469,10 @@ impl Store {
             key,
             anchor: AnchorState::default(),
         })?;
+        self.add_data(&data)
+    }
+
+    fn add_data(&self, data: &Owned) -> Result<(), KeychainError> {
         let query = self.query(false, true, &[(self.api.value_data, data.value)])?;
         // SAFETY: all inputs remain live and no result is requested.
         status(unsafe { (self.api.item_add)(query.value, null_mut()) })
@@ -435,6 +480,22 @@ impl Store {
 
     pub(super) fn replace(&self, state: &KeychainState) -> Result<(), KeychainError> {
         let data = self.encoded(state)?;
+        self.replace_data(&data)
+    }
+
+    pub(super) fn save_trusted_builds(&self, bytes: &[u8]) -> Result<(), KeychainError> {
+        if bytes.is_empty() || bytes.len() > TRUSTED_BUILDS_MAX_BYTES as usize {
+            return Err(KeychainError::InvalidData);
+        }
+        self.api.signing_identity()?;
+        let data = self.encode_data(bytes)?;
+        match self.replace_data(&data) {
+            Err(KeychainError::Missing) => self.add_data(&data),
+            result => result,
+        }
+    }
+
+    fn replace_data(&self, data: &Owned) -> Result<(), KeychainError> {
         let query = self.query(false, false, &[])?;
         let attributes = self.api.dictionary(&[(self.api.value_data, data.value)])?;
         // SAFETY: live dictionaries; data-only update preserves access attributes.
@@ -451,6 +512,32 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trusted_builds_keychain_item_is_distinct_from_config_gate() {
+        let a = api().expect("public Security and CoreFoundation APIs");
+        let service = a.string(TRUSTED_BUILDS_SERVICE).unwrap();
+        let account = a.string(TRUSTED_BUILDS_ACCOUNT).unwrap();
+        let query = a
+            .query(service.value, account.value, false, true, &[])
+            .unwrap();
+        assert_ne!(
+            a.text(a.dict_value(&query, a.service)).unwrap(),
+            "com.cortexkit.subc.config-gate"
+        );
+        assert_ne!(
+            a.text(a.dict_value(&query, a.account)).unwrap(),
+            CONFIG_ACCOUNT
+        );
+        assert_eq!(
+            a.dict_value(&query, a.use_data_protection_keychain),
+            a.true_value
+        );
+        assert_eq!(
+            a.text(a.dict_value(&query, a.access_group)).unwrap(),
+            "5R5846NBPW.io.cortexkit.daemon"
+        );
+    }
 
     #[test]
     fn queries_use_daemon_data_protection_access_group() {

@@ -822,6 +822,30 @@ impl OperatorConfirms {
             .await
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn approve_app_trust(
+        self: &Arc<Self>,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        text: String,
+        caller: String,
+        key: DeclineKey,
+    ) -> Outcome {
+        // A previously trusted app cannot approve a different build, nor can
+        // an OS authorization that did not prompt the person.
+        self.approve_client(
+            ctx,
+            frame,
+            subc_control::ops::APP_TRUST,
+            text,
+            caller,
+            key,
+            None,
+            true,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn approve_client(
         self: &Arc<Self>,

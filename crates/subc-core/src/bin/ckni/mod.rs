@@ -45,6 +45,7 @@ pub(super) fn plain_output(command: &Command) -> PlainOutput {
         },
         Command::Setup(_)
         | Command::Config(_)
+        | Command::App(_)
         | Command::PolicyRoot(_)
         | Command::Stack(_)
         | Command::Window(_)

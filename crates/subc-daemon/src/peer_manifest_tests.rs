@@ -300,10 +300,18 @@ async fn operator_app_bind_is_gated_independently_and_the_stamp_survives_route_c
                     let (client, _client_rx) = route_ctx(ConnectionId::new(2));
                     handler.record_local_connection(client.connection_id);
                     if stamped {
-                        handler.operator_apps.lock().unwrap().insert(
-                            client.connection_id,
-                            crate::operator_apps::OperatorAppStamp::fixture("fixture", 42),
-                        );
+                        let stamp = crate::operator_apps::OperatorAppStamp::fixture("fixture", 42);
+                        #[cfg(target_os = "macos")]
+                        let stamp = {
+                            let mut stamp = stamp;
+                            stamp.delivery_fixture = true;
+                            stamp
+                        };
+                        handler
+                            .operator_apps
+                            .lock()
+                            .unwrap()
+                            .insert(client.connection_id, stamp);
                     }
                     let identity = BindIdentity::new("unit", "s");
                     let (bind, binding) =
@@ -354,7 +362,10 @@ async fn operator_app_bind_is_gated_independently_and_the_stamp_survives_route_c
                     );
                     assert!(raw.get("build_class").is_none());
                     assert_eq!(binding.principal, Principal::Direct);
-                    assert_eq!(binding.operator_app.is_some(), stamped);
+                    assert_eq!(
+                        binding.operator_app.is_some(),
+                        operator && enabled && stamped
+                    );
                     if !observed && !(operator && enabled && stamped) {
                         let legacy: LegacyBind =
                             serde_json::from_slice(&bind.body).unwrap();
@@ -379,10 +390,159 @@ async fn operator_app_bind_is_gated_independently_and_the_stamp_survives_route_c
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn operator_app_bind_uses_the_relay_registration_and_revalidates_disk_seals() {
+    use crate::operator_apps::dev_builds::{self, TrustedBuilds};
+    use subc_os::local_peer::fixture::SignedAppFixture;
+    const RELEASE_ID: &str = "net.example.release-app-fixture";
+    let root = cortexkit_test_support::ScratchDir::new("operator-app-cutover");
+    for (dev, invalidate) in [(false, false), (false, true), (true, false), (true, true)] {
+        let id = if dev {
+            dev_builds::IDENTIFIER
+        } else {
+            RELEASE_ID
+        };
+        let app = SignedAppFixture::new(
+            &root.join(format!("dev-{dev}-changed-{invalidate}")),
+            id,
+            Some("1.0.0"),
+            true,
+            None,
+        );
+        let mut process = app.launch();
+        let (_socket, peer) = process.connect();
+        let mut handler = ControlHandler::default().with_test_operator_app_policy(
+            crate::operator_apps::TestOperatorAppPolicy {
+                macos_enabled: true,
+                windows_enabled: false,
+                linux_enabled: false,
+                app: "fixture",
+                requirement: "identifier \"net.example.release-app-fixture\"",
+                floor: semver::Version::new(1, 0, 0),
+                windows_publisher: None,
+                windows_path: None,
+                linux_path: None,
+                windows_breakaway: true,
+                linux_force_direct: false,
+            },
+        );
+        if dev {
+            let code = subc_os::local_peer::check_dev_app_bundle(app.bundle(), id).unwrap();
+            let store = TrustedBuilds::memory_for_tests();
+            store
+                .add(subc_control::TrustedAppBuild::new(
+                    id.into(),
+                    dev_builds::format_hash(code.cdhash),
+                    "1.0.0".into(),
+                    None,
+                    0,
+                ))
+                .unwrap();
+            handler.operator_app_policy.trusted_builds = Arc::new(store);
+        }
+        let (client, _client_rx) = route_ctx(ConnectionId::new(1));
+        handler.record_captured_peer(client.connection_id, peer);
+        if invalidate {
+            let describe = Frame::build(
+                FrameType::Request,
+                control_flags(),
+                0,
+                0,
+                2,
+                br#"{"op":"connection.describe"}"#.to_vec(),
+            )
+            .unwrap();
+            let frames = handler
+                .handle_control_frame(&client, describe)
+                .await
+                .unwrap();
+            let raw: Value = serde_json::from_slice(&frames[0].body).unwrap();
+            assert_eq!(
+                raw["operator_app"],
+                json!({"app":"fixture", "pid":process.pid()})
+            );
+        }
+        let (incumbent, mut incumbent_rx) = route_ctx(ConnectionId::new(2));
+        hello_via_sink(
+            &handler,
+            &incumbent,
+            &mut incumbent_rx,
+            hello_frame("target", PROTOCOL_VERSION, 1),
+        )
+        .await;
+        let (candidate, mut candidate_rx) = route_ctx(ConnectionId::new(3));
+        let mut manifest = manifest("target", PROTOCOL_VERSION);
+        manifest.capabilities =
+            Some(serde_json::from_value(json!({"provides":["operator-app/v1"]})).unwrap());
+        let registration = handler
+            .registry
+            .register_candidate_with_control_ops(
+                manifest,
+                PROTOCOL_VERSION,
+                candidate.connection_id,
+                module_baseline_control_ops(),
+            )
+            .unwrap();
+        handler
+            .forwarding
+            .register_candidate_module_connection(
+                candidate.connection_id,
+                "target".into(),
+                PROTOCOL_VERSION,
+                manifest_concurrency(&registration.manifest),
+                candidate.egress.clone(),
+            )
+            .unwrap();
+        let hold = Arc::new(tokio::sync::Barrier::new(2));
+        handler.route_bind_before_reservation_hold = Some(hold.clone());
+        let (result, ()) = tokio::join!(
+            bind_route(
+                &handler,
+                &candidate,
+                &mut candidate_rx,
+                &client,
+                BindIdentity::new("unit", "cutover"),
+                None
+            ),
+            async {
+                hold.wait().await;
+                if invalidate {
+                    std::fs::write(
+                        app.bundle().join("Contents/Resources/index.html"),
+                        "changed after recognition",
+                    )
+                    .unwrap();
+                }
+                handler
+                    .forwarding
+                    .cutover_candidate("target")
+                    .unwrap()
+                    .unwrap();
+                handler
+                    .registry
+                    .promote_candidate("target")
+                    .unwrap()
+                    .unwrap();
+                hold.wait().await;
+            }
+        );
+        let (bind, binding) = result;
+        let raw: Value = serde_json::from_slice(&bind.body).unwrap();
+        assert_eq!(
+            raw.get("operator_app"),
+            (!invalidate)
+                .then(|| json!({"app":"fixture", "pid":process.pid()}))
+                .as_ref()
+        );
+        assert_eq!(binding.operator_app.is_some(), !invalidate);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn operator_app_native_connection_is_stamped_again_by_a_restarted_daemon() {
     use subc_os::local_peer::fixture::SignedPeerFixture;
     let root = cortexkit_test_support::ScratchDir::new("operator-restart");
-    let mut fixture = SignedPeerFixture::new(
+    let mut fixture = SignedPeerFixture::app(
         &root,
         "io.cortexkit.alfonso.fixture",
         Some("1.2.10"),

@@ -170,6 +170,102 @@ impl CapturedPeer {
             CodeRequirementOutcome::Unverifiable(CodeVerificationError::UnsupportedPlatform)
         }
     }
+
+    /// Proves that the process named by the captured audit token satisfies the
+    /// requirement and runtime rules, and that its matching on-disk app bundle
+    /// passes strict resource and nested-code validation at the time of check.
+    #[cfg(target_os = "macos")]
+    pub fn check_sealed_app(&self, requirement: &str) -> Result<SignedAppBundle, AppBundleError> {
+        macos::check_sealed_app(self.token, requirement)
+    }
+
+    /// Checks the running process named by the captured audit token, not the
+    /// current occupant of a PID. A successful result pins its running slice
+    /// and verifies the runtime rules and matching on-disk bundle seal.
+    /// `None` means the verifier did not identify the process as this dev app.
+    #[cfg(target_os = "macos")]
+    pub fn check_dev_app(
+        &self,
+        identifier: &str,
+    ) -> Option<Result<SignedAppBundle, AppBundleError>> {
+        macos::check_dev_app(self.token, identifier)
+    }
+
+    /// Resolve the executable of the process named by the captured audit
+    /// token. This is descriptive prompt text, not an authorization decision.
+    #[cfg(target_os = "macos")]
+    pub fn running_executable(&self) -> Option<std::path::PathBuf> {
+        macos::running_executable(self.token?)
+    }
+}
+
+/// Signing metadata copied from the verified app, not from a separately
+/// opened Info.plist. A cdhash identifies one architecture's CodeDirectory.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SignedAppBundle {
+    pub cdhash: [u8; 20],
+    pub short_version: Option<String>,
+    pub build_time: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AppBundleError {
+    VerifierUnavailable,
+    NotAppBundle,
+    WrongIdentifier,
+    InvalidSignature,
+    HardenedRuntimeRequired,
+    ForbiddenEntitlement(&'static str),
+    InvalidBundleSeal,
+    InvalidNestedSeal,
+    UnpinnedNestedLayout {
+        item: String,
+        count: usize,
+        kind: &'static str,
+    },
+}
+
+#[cfg(target_os = "macos")]
+impl AppBundleError {
+    pub fn message(self) -> String {
+        match self {
+            Self::VerifierUnavailable => "macOS could not verify the code signature.".into(),
+            Self::NotAppBundle => "Select a macOS .app bundle.".into(),
+            Self::WrongIdentifier => "The code signature has the wrong signing identifier.".into(),
+            Self::InvalidSignature => "The app does not have a valid code signature.".into(),
+            Self::HardenedRuntimeRequired => "The app must be signed with hardened runtime.".into(),
+            Self::ForbiddenEntitlement(name) => {
+                format!("The app's signature must not include {name}.")
+            }
+            Self::InvalidBundleSeal => {
+                "The app's signed bundle seal is invalid; check its resources and nested code."
+                    .into()
+            }
+            Self::InvalidNestedSeal => {
+                "Nested code does not match the exact hash recorded in the signed bundle seal."
+                    .into()
+            }
+            Self::UnpinnedNestedLayout { item, count, kind } => {
+                format!("Nested code {item} has {count} {kind}; the seal pins only one.")
+            }
+        }
+    }
+}
+
+/// Proves the current on-disk .app has a valid signature for `identifier`,
+/// meets the runtime rules, and matches its resource and nested-code seal.
+/// This checks no running process; callers must pin the returned hash, not
+/// authorize whatever happens to occupy the path later.
+#[cfg(target_os = "macos")]
+pub fn check_dev_app_bundle(
+    path: &std::path::Path,
+    identifier: &str,
+) -> Result<SignedAppBundle, AppBundleError> {
+    macos::check_dev_app_bundle(path, identifier)
 }
 
 /// Capture peer facts at accept and, on macOS, retain the private audit token

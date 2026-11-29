@@ -487,8 +487,24 @@ Test: `app_open_vectors_match_real_handler_bytes` (`crates/subc-daemon/src/app_o
 `"operator_app":{"app":"<id>","pid":4242}`. That value is computed by the
 same function as `route.bind`'s operator-app delivery decision; bind delivery
 additionally requires the target's `operator-app/v1` capability. The field is
-omitted when no app would be stamped. The production app floor currently
-admits no build, so every production connection omits it.
+omitted when no app would be stamped. The release version floor currently
+admits no release build; a development build can be stamped after explicit
+approval on macOS.
+
+When an unstamped macOS connection identifies a development build with signing
+identifier `dev.cortexkit.alfonso`, it can also report one of these diagnostics:
+
+- `"dev_build":{"status":"untrusted","cdhash":"<40 lowercase hex characters>"}`
+  means the app meets the build rules but has not received a stamp.
+- `"dev_build":{"status":"ineligible","reason":"<plain sentence>"}`
+  means the app breaks a signing, runtime, or bundle rule.
+- `"dev_build":{"status":"unavailable","reason":"<plain sentence>"}`
+  means the daemon could not read its trusted-build keychain item. Later calls
+  retry the check without prompting.
+
+The field is absent for other connections and for stamped builds. It is not
+proof of operator identity and never appears on `route.bind`. Recognition
+never prompts; reconnect after trusting a build.
 
 These are facts at the call, not a lifetime promise. Revalidation can withdraw
 recognition, and a reconnect establishes a different connection. No request
@@ -500,6 +516,48 @@ Tests: `connection_describe_wire_shapes` (`crates/subc-control/src/connection_de
 `operator_app_bind_is_gated_independently_and_the_stamp_survives_route_commit` (`crates/subc-daemon/src/peer_manifest_tests.rs`),
 `describe_connection_decodes_facts_and_only_unknown_control_op_is_older` (`crates/subc-client-rs/src/consumer/connection_ops_tests.rs`), and
 `describe_connection_reports_tcp_and_local_listener_on_real_daemon` (`crates/subc-client-rs/tests/real_daemon.rs`).
+
+### `app.trust`, `app.trusted`, and `app.untrust` (macOS)
+
+These channel-0 operations require a local Unix socket connection whose
+observed uid matches the daemon owner. They are advertised in `subc_ops` on
+macOS only. Use `ck app trust <path to .app>`, `ck app trusted`, and
+`ck app untrust <cdhash>`; add `--json` for the raw reply.
+
+| Request | Response |
+| --- | --- |
+| `{"op":"app.trust","path":"/absolute/path/Alfonso.app"}` | `{"op":"app.trust","entry":{...}}` |
+| `{"op":"app.trusted"}` | `{"op":"app.trusted","entries":[...]}` |
+| `{"op":"app.untrust","cdhash":"<40 hex characters>"}` | `{"op":"app.untrust","removed":true}` (false if absent) |
+
+Each entry has `identifier` (`dev.cortexkit.alfonso`), `cdhash` (40 lowercase
+hex characters), `version`, `build_time` (string or null), and `added_ms`
+(Unix epoch milliseconds). The version comes from the signed
+`CFBundleShortVersionString`. Set `CortexKitBuildTime` in the signed
+`Info.plist` to a UTC ISO 8601 string, e.g. `2026-11-29T12:00:00Z`; an absent
+or invalid value is shown as `unknown` and stored as null.
+
+Trust validates the app's ad-hoc or real signature, hardened runtime, and
+sealed bundle. It refuses `get-task-allow`, `disable-library-validation`, and
+`allow-dyld-environment-variables` entitlements even when set to false. Nested
+code must match the cdhash in its parent's seal. Use single-architecture nested
+executables and frameworks with one version so the seal can pin all of them.
+Only a new eligible build requests OS presence. Approval pins the cdhash, not
+the path. The build at `path` need not be the caller: the CLI can request
+trust too. The presence prompt names the app bundle path, requesting program
+and executable path, version, build time and first 16 hex digits of the code
+hash. It says "Only approve a build you just built or installed."
+An approval does not upgrade already-open connections. Their
+`connection.describe` still reports `dev_build.status: "untrusted"`; reconnect
+to receive the stamp. Any owner-local program can untrust a build without a
+prompt: removal can deny access, never grant it. The daemon closes all open
+connections stamped for the removed cdhash, ending their routes. When the
+build reconnects, `connection.describe` reports it as untrusted.
+
+The daemon stores up to 64 builds in its own data-protection keychain access
+group. One entitled daemon per user writes the list. An unsigned daemon, or
+one without access to that group, cannot grant
+or recognize trusted dev builds. There is no file fallback.
 
 Phone build attestation is a separate bind-only peer fact: a target declaring
 `peer-build/v1` receives `peer_build: "production"` only for an opener attested

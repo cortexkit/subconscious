@@ -173,7 +173,7 @@ impl fmt::Display for KeychainError {
 impl std::error::Error for KeychainError {}
 
 /// A generic-password item, scoped by service and the fixed `config-gate-v1`
-/// account in the user's default file keychain. Use a stable service across
+/// account in the daemon's data-protection keychain group. Use a stable service across
 /// upgrades. `open` does not read or create the item or enable interaction UI.
 pub struct KeychainStore {
     #[cfg(target_os = "macos")]
@@ -262,6 +262,35 @@ impl KeychainStore {
         {
             Err(KeychainError::Unsupported)
         }
+    }
+}
+
+/// Trusted desktop builds live in their own data-protection keychain item.
+/// They never use the config gate's unstamped digest-only file mode.
+#[cfg(target_os = "macos")]
+pub struct TrustedBuildKeychain {
+    inner: macos::Store,
+}
+
+#[cfg(target_os = "macos")]
+impl TrustedBuildKeychain {
+    /// Checks the running daemon's signing identity. Keychain access still
+    /// requires the daemon's provisioned access group on every operation.
+    pub fn open() -> Result<Self, KeychainError> {
+        Ok(Self {
+            inner: macos::Store::open_trusted_builds()?,
+        })
+    }
+
+    /// Absence is an empty list; any access error must fail closed.
+    pub fn load(&self) -> Result<Option<Vec<u8>>, KeychainError> {
+        self.inner.load_trusted_builds()
+    }
+
+    /// Replaces the item data, or creates it if missing. The caller must
+    /// serialize the enclosing read/modify/write and authorize each addition.
+    pub fn save(&self, data: &[u8]) -> Result<(), KeychainError> {
+        self.inner.save_trusted_builds(data)
     }
 }
 

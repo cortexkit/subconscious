@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.58
+
+- Verify macOS desktop bundle seals and bind them to captured process identity.
+- Resolve a local caller's executable from its captured macOS audit token.
+- Provide a dedicated trusted-build item in the daemon's data-protection
+  keychain access group.
+
 ## 0.1.57
 
 - Add a Windows directory creator that applies a protected, owner-only DACL

@@ -7,15 +7,22 @@ impl CkClient {
     pub(super) async fn connect_config_local(
         resolved: ResolvedConnection,
     ) -> Result<Self, CkError> {
+        Self::connect_owner_local(resolved, "config").await
+    }
+
+    pub(super) async fn connect_owner_local(
+        resolved: ResolvedConnection,
+        domain: &str,
+    ) -> Result<Self, CkError> {
         let failure = |source: String| CkError::Connection {
             path: resolved.path.clone(),
             source,
         };
         // Read the endpoint and key from one owner-checked file. TCP possession of
-        // that key is not the kernel-observed owner identity config operations need.
+        // that key is not the kernel-observed identity owner-local operations need.
         let read = connection_file::read_for_client_with_local_endpoint(&resolved.path)
             .map_err(|error| failure(error.to_string()))?;
-        let endpoint = read.local_endpoint.ok_or_else(|| failure("the daemon published no local endpoint (its local listener may have failed); config commands need it; check `ck daemon` and the daemon log, then retry".into()))?;
+        let endpoint = read.local_endpoint.ok_or_else(|| failure(format!("the daemon published no local endpoint (its local listener may have failed); {domain} commands need it; check `ck daemon` and the daemon log, then retry")))?;
         let mut stream = time::timeout(CONNECT_TIMEOUT, connect_local(&endpoint)).await
             .map_err(|_| failure(format!("local connect {endpoint:?}: timed out after {CONNECT_TIMEOUT:?}")))?
             .map_err(|error| failure(format!("local connect {endpoint:?}: {error}; check `ck daemon` and the daemon log, then retry")))?;

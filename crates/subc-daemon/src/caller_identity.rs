@@ -38,7 +38,7 @@ impl CallerIdentity {
         )
     }
 
-    fn from_lookup_result(resolved: Option<SocketPeer>) -> Self {
+    pub(crate) fn from_lookup_result(resolved: Option<SocketPeer>) -> Self {
         Self {
             resolved,
             daemon_settings: false,

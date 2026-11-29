@@ -11,7 +11,12 @@ use std::path::{Path, PathBuf};
 
 use subc_transport::connection_file;
 
-use super::{CkError, ResolvedConnection};
+use super::{
+    authenticate_client, time, CkClient, CkError, ResolvedConnection, AUTH_DEADLINE,
+    CONNECT_TIMEOUT,
+};
+use std::net::{IpAddr, SocketAddr};
+use tokio::net::TcpStream;
 
 pub(super) fn discover_connection_file(
     override_path: Option<&Path>,
@@ -29,6 +34,52 @@ pub(super) fn discover_connection_file(
         info: found.discovered.info,
         others: found.others,
     })
+}
+
+impl CkClient {
+    pub(super) async fn connect(resolved: ResolvedConnection) -> Result<Self, CkError> {
+        let endpoint = resolved
+            .info
+            .endpoints
+            .first()
+            .ok_or_else(|| CkError::Connection {
+                path: resolved.path.clone(),
+                source: "connection file has no endpoints".to_string(),
+            })?;
+        let ip: IpAddr = endpoint.host.parse().map_err(|_| CkError::Connection {
+            path: resolved.path.clone(),
+            source: format!("endpoint host is not an IP: {}", endpoint.host),
+        })?;
+        let addr = SocketAddr::new(ip, endpoint.port);
+        let mut stream = match time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(source)) => {
+                return Err(CkError::Connection {
+                    path: resolved.path,
+                    source: format!("connect {addr}: {source}"),
+                })
+            }
+            Err(_) => {
+                return Err(CkError::Connection {
+                    path: resolved.path,
+                    source: format!("connect {addr}: timed out after {CONNECT_TIMEOUT:?}"),
+                })
+            }
+        };
+        authenticate_client(&mut stream, &resolved.info, AUTH_DEADLINE)
+            .await
+            .map_err(|source| CkError::Connection {
+                path: resolved.path.clone(),
+                source: tcp_authentication_failure(source, &resolved.others),
+            })?;
+
+        Ok(Self {
+            path: resolved.path,
+            info: resolved.info,
+            stream: Box::new(stream),
+            next_corr: 1,
+        })
+    }
 }
 
 /// [`authentication_failure`] for the TCP handshake most commands use.

@@ -65,6 +65,7 @@ fn advisory_peer_facts_cannot_produce_a_stamp() {
 mod macos {
     use super::*;
     use subc_os::local_peer::fixture::SignedPeerFixture;
+    use subc_os::local_peer::CodeRequirementOutcome;
 
     pub(super) const REQUIREMENT: &str = concat!(
         "identifier \"io.cortexkit.alfonso.fixture\" ",
@@ -94,7 +95,7 @@ mod macos {
     #[test]
     fn release_sentinel_skips_native_requirement_check() {
         let root = cortexkit_test_support::ScratchDir::new("operator-app-sentinel");
-        let mut fixture = SignedPeerFixture::new(
+        let mut fixture = SignedPeerFixture::app(
             &root.join("good"),
             "io.cortexkit.alfonso.fixture",
             Some("0.1.0"),
@@ -125,7 +126,7 @@ mod macos {
     #[test]
     fn production_table_at_development_floor_stamps_cross_platform_id() {
         let root = cortexkit_test_support::ScratchDir::new("operator-app-production-id");
-        let mut fixture = SignedPeerFixture::new(
+        let mut fixture = SignedPeerFixture::app(
             &root.join("good"),
             "io.cortexkit.alfonso.fixture",
             Some("0.1.0"),
@@ -155,7 +156,7 @@ mod macos {
             ("wrong", "io.cortexkit.other.fixture", "0.1.0", false),
         ] {
             let mut fixture =
-                SignedPeerFixture::new(&root.join(label), identifier, Some(version), true, None);
+                SignedPeerFixture::app(&root.join(label), identifier, Some(version), true, None);
             let (_stream, peer) = fixture.connect();
             assert_eq!(development.stamp(peer).is_some(), accepted, "{label}");
         }
@@ -172,7 +173,7 @@ mod macos {
             ("wrong", "io.cortexkit.other.fixture", "1.2.10", false),
         ] {
             let mut fixture =
-                SignedPeerFixture::new(&root.join(label), identifier, Some(version), true, None);
+                SignedPeerFixture::app(&root.join(label), identifier, Some(version), true, None);
             let (_stream, peer) = fixture.connect();
             assert!(identity.stamp(peer.clone()).is_none());
             assert!(OperatorAppPolicy::default()
@@ -191,7 +192,7 @@ mod macos {
     #[test]
     fn macos_native_requirement_floor_and_restart() {
         let root = cortexkit_test_support::ScratchDir::new("operator-app");
-        let mut fixture = SignedPeerFixture::new(
+        let mut fixture = SignedPeerFixture::app(
             &root.join("good"),
             "io.cortexkit.alfonso.fixture",
             Some("1.2.10"),
@@ -292,7 +293,7 @@ mod macos {
                 )),
             ),
         ] {
-            let mut fixture = SignedPeerFixture::new(
+            let mut fixture = SignedPeerFixture::app(
                 &root.join(label),
                 identifier,
                 version,
@@ -314,7 +315,7 @@ mod macos {
                 "com.apple.security.cs.allow-dyld-environment-variables",
             ),
         ] {
-            let mut fixture = SignedPeerFixture::new(
+            let mut fixture = SignedPeerFixture::app(
                 &root.join(label),
                 "io.cortexkit.alfonso.fixture",
                 Some("1.2.10"),

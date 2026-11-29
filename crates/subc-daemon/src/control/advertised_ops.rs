@@ -34,6 +34,12 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     subc_control::policy_root::SET_OP,
     subc_control::policy_root::RECOVER_OP,
     "config.revert",
+    #[cfg(target_os = "macos")]
+    ops::APP_TRUST,
+    #[cfg(target_os = "macos")]
+    ops::APP_TRUSTED,
+    #[cfg(target_os = "macos")]
+    ops::APP_UNTRUST,
 ];
 
 /// Client ops omitted from `subc_ops` advertise via their own capability.

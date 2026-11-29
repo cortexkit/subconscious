@@ -1,11 +1,12 @@
 use super::{
-    activity, ck_hub, config_cli, discover_external_domains, doctor_cli, policy_root_cli,
+    activity, app_cli, ck_hub, config_cli, discover_external_domains, doctor_cli, policy_root_cli,
     stack_cli, window_cli, CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP,
     PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP, SETUP_HELP, UPGRADE_HELP,
 };
 
 pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "activity",
+    "app",
     "catalog",
     "config",
     "daemon",
@@ -31,6 +32,7 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
   machine   this machine's id: show it, or adopt a restored one
   hub       move or inspect the message-bus hub
   activity  consequential agent and module events
+  app       trust, list, or untrust macOS desktop development builds
   stack     stop, start, and check the stack
   window    record, keep, revert, or abandon placement changes";
 
@@ -57,6 +59,7 @@ pub(super) fn topic_help(topic: Option<&str>) -> String {
         Some("doctor") => doctor_cli::HELP,
         Some("machine") => MACHINE_HELP,
         Some("activity") => activity::HELP,
+        Some("app") => app_cli::HELP,
         Some("stack") => stack_cli::HELP,
         Some("window") => window_cli::HELP,
         _ => return top_help(),

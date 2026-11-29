@@ -16,6 +16,11 @@ use std::{
     sync::OnceLock,
 };
 
+mod bundle;
+pub(super) use bundle::{
+    check_dev_app, check_dev_app_bundle, check_sealed_app, running_executable,
+};
+
 type CFTypeRef = *const c_void;
 type CFIndex = isize;
 type OSStatus = i32;
@@ -45,6 +50,9 @@ extern "C" {
 /// process environment, which then reaches every child it starts.
 struct Api {
     cf_data_create: unsafe extern "C" fn(CFTypeRef, *const u8, CFIndex) -> CFTypeRef,
+    cf_data_get_type_id: unsafe extern "C" fn() -> usize,
+    cf_data_get_length: unsafe extern "C" fn(CFTypeRef) -> CFIndex,
+    cf_data_get_byte_ptr: unsafe extern "C" fn(CFTypeRef) -> *const u8,
     cf_dictionary_create: unsafe extern "C" fn(
         CFTypeRef,
         *const CFTypeRef,
@@ -54,6 +62,9 @@ struct Api {
         *const c_void,
     ) -> CFTypeRef,
     cf_dictionary_get_value: unsafe extern "C" fn(CFTypeRef, CFTypeRef) -> CFTypeRef,
+    cf_dictionary_get_count: unsafe extern "C" fn(CFTypeRef) -> CFIndex,
+    cf_dictionary_get_keys_and_values:
+        unsafe extern "C" fn(CFTypeRef, *mut CFTypeRef, *mut CFTypeRef),
     cf_get_type_id: unsafe extern "C" fn(CFTypeRef) -> usize,
     cf_string_get_type_id: unsafe extern "C" fn() -> usize,
     cf_dictionary_get_type_id: unsafe extern "C" fn() -> usize,
@@ -66,6 +77,8 @@ struct Api {
     cf_string_get_c_string: unsafe extern "C" fn(CFTypeRef, *mut c_char, CFIndex, u32) -> u8,
     cf_url_get_file_system_representation:
         unsafe extern "C" fn(CFTypeRef, u8, *mut u8, CFIndex) -> u8,
+    cf_url_create_from_file_system_representation:
+        unsafe extern "C" fn(CFTypeRef, *const u8, CFIndex, u8) -> CFTypeRef,
     cf_release: unsafe extern "C" fn(CFTypeRef),
     /// `&kCFTypeDictionaryKeyCallBacks` and `&kCFTypeDictionaryValueCallBacks`.
     dictionary_key_callbacks: *const c_void,
@@ -74,6 +87,10 @@ struct Api {
         unsafe extern "C" fn(CFTypeRef, CFTypeRef, u32, *mut CFTypeRef) -> OSStatus,
     sec_code_copy_path: unsafe extern "C" fn(CFTypeRef, u32, *mut CFTypeRef) -> OSStatus,
     sec_code_check_validity: unsafe extern "C" fn(CFTypeRef, u32, CFTypeRef) -> OSStatus,
+    sec_code_copy_static_code: unsafe extern "C" fn(CFTypeRef, u32, *mut CFTypeRef) -> OSStatus,
+    sec_static_code_create_with_path:
+        unsafe extern "C" fn(CFTypeRef, u32, *mut CFTypeRef) -> OSStatus,
+    sec_static_code_check_validity: unsafe extern "C" fn(CFTypeRef, u32, CFTypeRef) -> OSStatus,
     sec_requirement_create_with_string:
         unsafe extern "C" fn(CFTypeRef, u32, *mut CFTypeRef, *mut CFTypeRef) -> OSStatus,
     sec_code_copy_signing_information:
@@ -83,6 +100,9 @@ struct Api {
     code_info_identifier: CFTypeRef,
     code_info_plist: CFTypeRef,
     code_info_flags: CFTypeRef,
+    code_info_unique: CFTypeRef,
+    code_info_resource_directory: CFTypeRef,
+    code_info_main_executable: CFTypeRef,
 }
 
 // SAFETY: the fields are function pointers and pointers to immutable framework
@@ -105,8 +125,13 @@ fn load() -> Option<Api> {
     unsafe {
         Some(Api {
             cf_data_create: function(cf, c"CFDataCreate")?,
+            cf_data_get_type_id: function(cf, c"CFDataGetTypeID")?,
+            cf_data_get_length: function(cf, c"CFDataGetLength")?,
+            cf_data_get_byte_ptr: function(cf, c"CFDataGetBytePtr")?,
             cf_dictionary_create: function(cf, c"CFDictionaryCreate")?,
             cf_dictionary_get_value: function(cf, c"CFDictionaryGetValue")?,
+            cf_dictionary_get_count: function(cf, c"CFDictionaryGetCount")?,
+            cf_dictionary_get_keys_and_values: function(cf, c"CFDictionaryGetKeysAndValues")?,
             cf_get_type_id: function(cf, c"CFGetTypeID")?,
             cf_string_get_type_id: function(cf, c"CFStringGetTypeID")?,
             cf_dictionary_get_type_id: function(cf, c"CFDictionaryGetTypeID")?,
@@ -123,6 +148,10 @@ fn load() -> Option<Api> {
                 cf,
                 c"CFURLGetFileSystemRepresentation",
             )?,
+            cf_url_create_from_file_system_representation: function(
+                cf,
+                c"CFURLCreateFromFileSystemRepresentation",
+            )?,
             cf_release: function(cf, c"CFRelease")?,
             dictionary_key_callbacks: symbol(cf, c"kCFTypeDictionaryKeyCallBacks")?,
             dictionary_value_callbacks: symbol(cf, c"kCFTypeDictionaryValueCallBacks")?,
@@ -132,6 +161,9 @@ fn load() -> Option<Api> {
             )?,
             sec_code_copy_path: function(security, c"SecCodeCopyPath")?,
             sec_code_check_validity: function(security, c"SecCodeCheckValidity")?,
+            sec_code_copy_static_code: function(security, c"SecCodeCopyStaticCode")?,
+            sec_static_code_create_with_path: function(security, c"SecStaticCodeCreateWithPath")?,
+            sec_static_code_check_validity: function(security, c"SecStaticCodeCheckValidity")?,
             sec_requirement_create_with_string: function(
                 security,
                 c"SecRequirementCreateWithStringAndErrors",
@@ -144,6 +176,9 @@ fn load() -> Option<Api> {
             code_info_identifier: constant(security, c"kSecCodeInfoIdentifier")?,
             code_info_plist: constant(security, c"kSecCodeInfoPList")?,
             code_info_flags: constant(security, c"kSecCodeInfoFlags")?,
+            code_info_unique: constant(security, c"kSecCodeInfoUnique")?,
+            code_info_resource_directory: constant(security, c"kSecCodeInfoResourceDirectory")?,
+            code_info_main_executable: constant(security, c"kSecCodeInfoMainExecutable")?,
         })
     }
 }
@@ -334,11 +369,18 @@ fn code_path(code: &Owned) -> Option<PathBuf> {
     let status = unsafe { (api.sec_code_copy_path)(code.value, SEC_CS_DEFAULT_FLAGS, &mut url) };
     let url = Owned::new(api, url);
     let url = (status == ERR_SEC_SUCCESS).then_some(url).flatten()?;
+    path_from_url(api, url.value)
+}
+
+fn path_from_url(api: &Api, url: CFTypeRef) -> Option<PathBuf> {
+    if url.is_null() {
+        return None;
+    }
     let mut buffer = vec![0u8; libc::PATH_MAX as usize + 1];
     // SAFETY: url is a live CFURL and buffer is writable for its length.
     let converted = unsafe {
         (api.cf_url_get_file_system_representation)(
-            url.value,
+            url,
             1,
             buffer.as_mut_ptr(),
             buffer.len() as CFIndex,
@@ -361,6 +403,19 @@ fn valid(code: &Owned) -> bool {
     }
 }
 
+fn make_requirement(api: &'static Api, requirement: &str) -> Option<Owned> {
+    let text = make_string(api, requirement)?;
+    let mut requirement = null();
+    let mut errors = null();
+    // SAFETY: text is a live CFString; both outputs are writable and any
+    // returned Create references are released below, including on parse errors.
+    let status = unsafe {
+        (api.sec_requirement_create_with_string)(text.value, 0, &mut errors, &mut requirement)
+    };
+    let _errors = Owned::new(api, errors);
+    Owned::new(api, requirement).filter(|_| status == ERR_SEC_SUCCESS)
+}
+
 pub(super) fn check_requirement(
     token: Option<AuditToken>,
     requirement: &str,
@@ -373,19 +428,7 @@ pub(super) fn check_requirement(
     let Some(api) = api() else {
         return Unverifiable(FrameworkUnavailable);
     };
-    let Some(text) = make_string(api, requirement) else {
-        return Unverifiable(InvalidRequirement);
-    };
-    let mut requirement = null();
-    // SAFETY: text is a live CFString; both outputs are writable and any
-    // returned Create references are released below, including on parse errors.
-    let mut errors = null();
-    let status = unsafe {
-        (api.sec_requirement_create_with_string)(text.value, 0, &mut errors, &mut requirement)
-    };
-    let _errors = Owned::new(api, errors);
-    let requirement = Owned::new(api, requirement);
-    let Some(requirement) = requirement.filter(|_| status == ERR_SEC_SUCCESS) else {
+    let Some(requirement) = make_requirement(api, requirement) else {
         return Unverifiable(InvalidRequirement);
     };
     let Some(code) = guest_code(token) else {

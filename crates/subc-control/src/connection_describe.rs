@@ -38,6 +38,27 @@ pub struct ConnectionDescribeReply {
     /// `route.bind` sends it only to targets that advertise `operator-app/v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_app: Option<OperatorApp>,
+    /// A development build that has not received an operator-app stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_build: Option<ConnectionDevBuild>,
+}
+
+/// Diagnostic only: neither variant establishes operator-app identity.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ConnectionDevBuild {
+    Untrusted {
+        cdhash: String,
+    },
+    Ineligible {
+        reason: String,
+    },
+    Unavailable {
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 impl ConnectionDescribeReply {
@@ -46,6 +67,7 @@ impl ConnectionDescribeReply {
             op: ConnectionDescribeOp::Describe,
             local,
             operator_app,
+            dev_build: None,
         }
     }
 }
@@ -92,6 +114,37 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<ConnectionDescribeReply>(wire).unwrap(),
             reply
+        );
+    }
+
+    #[test]
+    fn connection_describe_reports_dev_build_without_changing_stamp_shape() {
+        let wire = json!({"op":"connection.describe", "local":true, "dev_build":{"status":"untrusted", "cdhash":"abc"}, "future_field":42});
+        let reply: ConnectionDescribeReply = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            reply.dev_build,
+            Some(ConnectionDevBuild::Untrusted {
+                cdhash: "abc".into()
+            })
+        );
+        assert_eq!(reply.operator_app, None);
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({"op":"connection.describe", "local":true, "dev_build":{"status":"untrusted", "cdhash":"abc"}})
+        );
+        let ineligible = ConnectionDevBuild::Ineligible {
+            reason: "Hardened runtime is required.".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(ineligible).unwrap(),
+            json!({"status":"ineligible", "reason":"Hardened runtime is required."})
+        );
+        let unavailable = ConnectionDevBuild::Unavailable {
+            reason: "The keychain could not be read.".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(unavailable).unwrap(),
+            json!({"status":"unavailable", "reason":"The keychain could not be read."})
         );
     }
 }

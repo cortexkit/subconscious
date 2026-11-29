@@ -1868,9 +1868,6 @@ impl ControlHandler {
             }
         };
 
-        let operator_app = self
-            .route_operator_app(ctx.connection_id, registration.capabilities.as_ref())
-            .await;
         // Resolve the per-module budget here so the wait matches the operator's
         // intent for this specific target. A per-module override in
         // `subc.jsonc` (or `with_route_bind_relay_timeouts` for embedded
@@ -1879,6 +1876,11 @@ impl ControlHandler {
         let relay_deadline = Instant::now() + route_bind_relay_timeout;
         let production_peer_build =
             build_class.as_deref() == Some(subc_protocol::BUILD_CLASS_PRODUCTION);
+        #[cfg(all(test, target_os = "macos"))]
+        if let Some(hold) = &self.route_bind_before_reservation_hold {
+            hold.wait().await;
+            hold.wait().await;
+        }
         timings.enter(RouteOpenPhase::EgressReservation);
         let pending = match self
             .forwarding
@@ -1893,7 +1895,7 @@ impl ControlHandler {
                 project_root,
                 identity.harness.clone(),
                 build_class,
-                operator_app.clone(),
+                None,
                 crate::forwarding::RouteAuthority {
                     incarnation: self.supervisor.daemon_incarnation(),
                     caller: caller_capture
@@ -1949,6 +1951,11 @@ impl ControlHandler {
         let relay_capabilities = relay_registration
             .as_ref()
             .and_then(|registration| registration.capabilities.as_ref());
+        // The same captured endpoint governs stamp verification and wire
+        // delivery. The opener's earlier by-id registration can be stale.
+        let operator_app = self
+            .route_operator_app(ctx.connection_id, relay_capabilities)
+            .await;
         if let Some(selector) = &scope {
             // Egress reservation may wait across a scope update. Recheck the
             // proof against the current record before sending the captured bind.
@@ -2102,6 +2109,24 @@ impl ControlHandler {
             scope: scope_stamp,
             call_mode,
         };
+        if let Some(stamp) = &operator_app {
+            if !self
+                .forwarding
+                .set_pending_operator_app(endpoint, relay_corr, stamp.clone())
+                .map_err(RouterError::Forwarding)?
+            {
+                reservation.release_and_disarm();
+                return Ok(vec![self.route_open_refusal_frame(
+                    ctx,
+                    &caller,
+                    &frame,
+                    &target_module_id,
+                    "relay_reservation_lost",
+                    "target_unavailable",
+                    "route.bind reservation no longer exists",
+                )?]);
+            }
+        }
         let peer = RouteBindPeer::new()
             .with_observed_peer(
                 relay_capabilities
@@ -2119,16 +2144,7 @@ impl ControlHandler {
                             .unwrap_or_else(ObservedPeer::unobserved)
                     }),
             )
-            .with_operator_app(
-                self.connection_operator_app(operator_app.as_ref())
-                    .filter(|_| {
-                        relay_capabilities.is_some_and(|caps| {
-                            caps.provides
-                                .iter()
-                                .any(|cap| cap == OPERATOR_APP_CAPABILITY)
-                        })
-                    }),
-            )
+            .with_operator_app(self.connection_operator_app(operator_app.as_ref()))
             .with_caller(caller_attestation)
             .with_peer_build(
                 (production_peer_build

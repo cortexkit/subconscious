@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.54.14
+
+- On macOS, let the owner approve individual signed desktop development builds
+  with an OS presence prompt. Pin each approved build in the daemon's keychain
+  access group, and check the resource and nested-code seal before recognition.
+- Name the requesting program and bundle path in trust prompts. Revalidate
+  stamps against the receiving registration at route bind, and end affected
+  connections when a build is untrusted.
+
 ## 0.54.13
 
 - Report health and drain timeout changes in rescan results. Serve the daemon

@@ -2,10 +2,11 @@
 //! cannot enable shortcuts or establish an app's identity.
 
 use semver::Version;
-#[cfg(target_os = "macos")]
-use subc_os::local_peer::CodeRequirementOutcome;
 use subc_os::local_peer::{CapturedPeer, ObservedPeer};
 use subc_protocol::peer::OperatorApp;
+
+#[cfg(target_os = "macos")]
+pub(crate) mod dev_builds;
 
 pub const MACOS_OPERATOR_APP_ENABLED: bool = true;
 pub const WINDOWS_OPERATOR_APP_ENABLED: bool = false;
@@ -117,14 +118,28 @@ pub(crate) struct OperatorAppStamp {
     #[cfg(target_os = "macos")]
     peer: CapturedPeer,
     #[cfg(target_os = "macos")]
-    requirement: &'static str,
-    #[cfg(target_os = "macos")]
-    floor: Version,
+    macos_rule: MacStampRule,
     generation: std::sync::Arc<()>,
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) delivery_fixture: bool,
     /// The launch entry incarnation this stamp matched, present only for
     /// stamps derived from a live Windows launch entry. macOS stamps carry
     /// `None` and check the captured audit token instead.
     pub(crate) launch_incarnation: Option<u64>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug)]
+enum MacStampRule {
+    Release {
+        requirement: &'static str,
+        floor: Version,
+    },
+    Dev {
+        cdhash: [u8; 20],
+        opened: dev_builds::ConnectionOpened,
+        trusted_builds: std::sync::Arc<dev_builds::TrustedBuilds>,
+    },
 }
 
 impl OperatorAppStamp {
@@ -135,10 +150,13 @@ impl OperatorAppStamp {
             #[cfg(target_os = "macos")]
             peer: ObservedPeer::Unobserved.into(),
             #[cfg(target_os = "macos")]
-            requirement: MACOS_REQUIREMENT,
-            #[cfg(target_os = "macos")]
-            floor: RELEASE_FLOOR,
+            macos_rule: MacStampRule::Release {
+                requirement: MACOS_REQUIREMENT,
+                floor: RELEASE_FLOOR,
+            },
             generation: Default::default(),
+            #[cfg(target_os = "macos")]
+            delivery_fixture: false,
             launch_incarnation: None,
         }
     }
@@ -187,6 +205,41 @@ impl OperatorAppStamp {
         std::sync::Arc::ptr_eq(&self.generation, &other.generation)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_dev_build(&self) -> bool {
+        matches!(self.macos_rule, MacStampRule::Dev { .. })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn dev_hash(&self) -> Option<String> {
+        match self.macos_rule {
+            MacStampRule::Dev { cdhash, .. } => Some(dev_builds::format_hash(cdhash)),
+            MacStampRule::Release { .. } => None,
+        }
+    }
+
+    /// A previously verified build can lose keychain access. Report that as
+    /// unavailable instead of treating the failed read as absence of trust.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn dev_store_diagnostic(&self) -> Option<subc_control::ConnectionDevBuild> {
+        let MacStampRule::Dev {
+            cdhash,
+            opened,
+            trusted_builds,
+        } = &self.macos_rule
+        else {
+            return None;
+        };
+        let cdhash = dev_builds::format_hash(*cdhash);
+        match trusted_builds.was_trusted_at(&cdhash, *opened) {
+            Err(reason) => Some(subc_control::ConnectionDevBuild::Unavailable {
+                reason: reason.into(),
+            }),
+            Ok(false) => Some(subc_control::ConnectionDevBuild::Untrusted { cdhash }),
+            Ok(true) => None,
+        }
+    }
+
     async fn revalidate_native(&self) -> bool {
         #[cfg(target_os = "macos")]
         if self.peer.has_audit_token() {
@@ -201,10 +254,31 @@ impl OperatorAppStamp {
 
     #[cfg(target_os = "macos")]
     fn check_requirement(&self) -> bool {
-        matches!(self.peer.check_code_requirement(self.requirement),
-            CodeRequirementOutcome::Satisfied(code)
-                if meets_release_floor(code.short_version.as_deref(), &self.floor))
+        match &self.macos_rule {
+            MacStampRule::Release { requirement, floor } => self
+                .peer
+                .check_sealed_app(requirement)
+                .is_ok_and(|code| meets_release_floor(code.short_version.as_deref(), floor)),
+            MacStampRule::Dev {
+                cdhash,
+                opened,
+                trusted_builds,
+            } => {
+                self.peer
+                    .check_dev_app(dev_builds::IDENTIFIER)
+                    .and_then(Result::ok)
+                    .is_some_and(|code| code.cdhash == *cdhash)
+                    && trusted_builds.was_trusted_at(&dev_builds::format_hash(*cdhash), *opened)
+                        == Ok(true)
+            }
+        }
     }
+}
+
+#[derive(Default)]
+pub(crate) struct RecognitionEvidence {
+    pub stamp: Option<(OperatorAppStamp, ObservedPeer)>,
+    pub dev_build: Option<subc_control::ConnectionDevBuild>,
 }
 
 #[derive(Clone, Debug)]
@@ -216,6 +290,8 @@ pub(crate) struct OperatorAppPolicy {
     app: CompiledApp,
     #[cfg(target_os = "macos")]
     requirement: &'static str,
+    #[cfg(target_os = "macos")]
+    pub(crate) trusted_builds: std::sync::Arc<dev_builds::TrustedBuilds>,
     floor: Version,
     #[cfg(all(test, target_os = "macos"))]
     requirement_checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -251,6 +327,8 @@ impl Default for OperatorAppPolicy {
             app: COMPILED_APP,
             #[cfg(target_os = "macos")]
             requirement: MACOS_REQUIREMENT,
+            #[cfg(target_os = "macos")]
+            trusted_builds: Default::default(),
             floor: effective_release_floor(),
             #[cfg(all(test, target_os = "macos"))]
             requirement_checks: Default::default(),
@@ -333,19 +411,20 @@ impl OperatorAppPolicy {
         #[cfg(test)]
         self.requirement_checks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let CodeRequirementOutcome::Satisfied(code) = peer.check_code_requirement(self.requirement)
-        else {
-            return None;
-        };
+        let code = peer.check_sealed_app(self.requirement).ok()?;
         if !meets_release_floor(code.short_version.as_deref(), &self.floor) {
             return None;
         }
         Some(OperatorAppStamp {
             app: OperatorApp::new(app, pid),
             peer,
-            requirement: self.requirement,
-            floor: self.floor.clone(),
+            macos_rule: MacStampRule::Release {
+                requirement: self.requirement,
+                floor: self.floor.clone(),
+            },
             generation: Default::default(),
+            #[cfg(test)]
+            delivery_fixture: false,
             launch_incarnation: None,
         })
     }
@@ -355,28 +434,95 @@ impl OperatorAppPolicy {
         if self.test_lane.is_some() {
             return true;
         }
-        self.floor != RELEASE_FLOOR && self.app.id.is_some() && peer.has_audit_token()
+        (self.macos_enabled || self.floor != RELEASE_FLOOR)
+            && self.app.id.is_some()
+            && peer.has_audit_token()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn recognize_code(
+        &self,
+        peer: CapturedPeer,
+        opened: dev_builds::ConnectionOpened,
+    ) -> Option<RecognitionEvidence> {
+        use subc_control::ConnectionDevBuild;
+
+        if let Some(stamp) = self.config_identity(peer.clone()) {
+            return Some(RecognitionEvidence {
+                stamp: Some((stamp, peer.observe_code())),
+                dev_build: None,
+            });
+        }
+        if !self.macos_enabled {
+            return None;
+        }
+        let app = self.app.id?;
+        let ObservedPeer::Observed(observation) = peer.observation() else {
+            return None;
+        };
+        let dev_build = match peer.check_dev_app(dev_builds::IDENTIFIER)? {
+            Err(error) => ConnectionDevBuild::Ineligible {
+                reason: error.message(),
+            },
+            Ok(code) => {
+                let cdhash = dev_builds::format_hash(code.cdhash);
+                if let Err(reason) = dev_builds::version(&code) {
+                    ConnectionDevBuild::Ineligible {
+                        reason: reason.into(),
+                    }
+                } else {
+                    match self.trusted_builds.was_trusted_at(&cdhash, opened) {
+                        Err(reason) => ConnectionDevBuild::Unavailable {
+                            reason: reason.into(),
+                        },
+                        Ok(false) => ConnectionDevBuild::Untrusted { cdhash },
+                        Ok(true) => {
+                            let stamp = OperatorAppStamp {
+                                app: OperatorApp::new(app, observation.pid),
+                                peer: peer.clone(),
+                                macos_rule: MacStampRule::Dev {
+                                    cdhash: code.cdhash,
+                                    opened,
+                                    trusted_builds: self.trusted_builds.clone(),
+                                },
+                                generation: Default::default(),
+                                #[cfg(test)]
+                                delivery_fixture: false,
+                                launch_incarnation: None,
+                            };
+                            return Some(RecognitionEvidence {
+                                stamp: Some((stamp, peer.observe_code())),
+                                dev_build: None,
+                            });
+                        }
+                    }
+                }
+            }
+        };
+        Some(RecognitionEvidence {
+            stamp: None,
+            dev_build: Some(dev_build),
+        })
     }
 
     pub(crate) async fn recognize(
         &self,
         peer: CapturedPeer,
         deadline: std::time::Instant,
-    ) -> Option<(OperatorAppStamp, ObservedPeer)> {
+        #[cfg(target_os = "macos")] opened: dev_builds::ConnectionOpened,
+    ) -> Option<RecognitionEvidence> {
         #[cfg(test)]
         if let Some(lane) = &self.test_lane {
-            lane.run_until(deadline, || ()).await;
-            return None;
+            return lane.run_until(deadline, RecognitionEvidence::default).await;
         }
         #[cfg(target_os = "macos")]
         {
             let policy = self.clone();
             crate::peer_identity_lane::PeerIdentityLane::native()
                 .run_until(deadline, move || {
-                    let stamp = policy.config_identity(peer.clone())?;
-                    Some((stamp, peer.observe_code()))
+                    policy.recognize_code(peer, opened).unwrap_or_default()
                 })
-                .await?
+                .await
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -420,6 +566,8 @@ impl From<TestOperatorAppPolicy> for OperatorAppPolicy {
             },
             #[cfg(target_os = "macos")]
             requirement: test.requirement,
+            #[cfg(target_os = "macos")]
+            trusted_builds: Default::default(),
             floor: test.floor,
             #[cfg(all(test, target_os = "macos"))]
             requirement_checks: Default::default(),

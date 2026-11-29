@@ -9,7 +9,11 @@ use tokio::sync::watch;
 #[derive(Debug)]
 pub(super) struct PeerCapture {
     peer: CapturedPeer,
-    recognized: std::sync::OnceLock<Recognition>,
+    #[cfg(target_os = "macos")]
+    opened: crate::operator_apps::dev_builds::ConnectionOpened,
+    recognized: Mutex<Option<Recognition>>,
+    #[cfg(target_os = "macos")]
+    revoked: std::sync::OnceLock<String>,
 }
 
 impl PeerCapture {
@@ -19,9 +23,17 @@ impl PeerCapture {
             subc_os::local_peer::ObservedPeer::Unobserved => None,
         }
     }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn local_caller(&self) -> Option<subc_os::socket_peer::SocketPeer> {
+        Some(subc_os::socket_peer::SocketPeer {
+            pid: self.observed_pid()?,
+            executable: self.peer.running_executable()?,
+        })
+    }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Recognition {
     deadline: std::time::Instant,
     verdict: watch::Receiver<RecognitionVerdict>,
@@ -30,14 +42,28 @@ struct Recognition {
 #[derive(Debug)]
 enum RecognitionVerdict {
     Pending,
-    Complete(Option<OperatorAppStamp>),
+    Retry(Option<subc_control::ConnectionDevBuild>),
+    Complete {
+        stamp: Option<OperatorAppStamp>,
+        dev_build: Option<subc_control::ConnectionDevBuild>,
+    },
+}
+
+#[derive(Default)]
+struct RecognizedPeer {
+    fresh: Option<OperatorAppStamp>,
+    dev_build: Option<subc_control::ConnectionDevBuild>,
 }
 
 impl From<CapturedPeer> for PeerCapture {
     fn from(peer: CapturedPeer) -> Self {
         Self {
             peer,
+            #[cfg(target_os = "macos")]
+            opened: crate::operator_apps::dev_builds::ConnectionOpened::now(),
             recognized: Default::default(),
+            #[cfg(target_os = "macos")]
+            revoked: Default::default(),
         }
     }
 }
@@ -72,84 +98,175 @@ impl ControlHandler {
 
     /// A caller joining the initial verification can use that fresh verdict
     /// without submitting a second native check.
-    async fn recognize_peer(&self, connection: ConnectionId) -> Option<OperatorAppStamp> {
+    async fn recognize_peer(&self, connection: ConnectionId) -> RecognizedPeer {
         let capture = self
             .captured_peers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(&connection)
             .cloned();
-        let capture =
-            capture.filter(|capture| self.operator_app_policy.may_recognize(&capture.peer))?;
-        let mut started = false;
-        let recognition = capture.recognized.get_or_init(|| {
-            started = true;
-            let deadline = std::time::Instant::now() + EVIDENCE_BUDGET;
-            let (tx, verdict) = watch::channel(RecognitionVerdict::Pending);
-            let handler = self.clone();
-            let capture = capture.clone();
-            // A cancelled caller must not allow the next caller to resubmit
-            // the same native job. The single attempt owns its publication.
-            tokio::spawn(async move {
-                let mut verified = None;
-                if let Some((stamp, observed)) = handler
-                    .operator_app_policy
-                    .recognize(capture.peer.clone(), deadline)
-                    .await
-                {
-                    let captures = handler
-                        .captured_peers
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    if std::time::Instant::now() < deadline
-                        && captures
-                            .get(&connection)
-                            .is_some_and(|live| Arc::ptr_eq(live, &capture))
+        let Some(capture) =
+            capture.filter(|capture| self.operator_app_policy.may_recognize(&capture.peer))
+        else {
+            return RecognizedPeer::default();
+        };
+        let recognition = {
+            let mut slot = capture.recognized.lock().unwrap_or_else(|p| p.into_inner());
+            let restart = slot
+                .as_ref()
+                .is_some_and(|active| match &*active.verdict.borrow() {
+                    RecognitionVerdict::Complete { .. } => false,
+                    RecognitionVerdict::Pending => std::time::Instant::now() >= active.deadline,
+                    RecognitionVerdict::Retry(_) => true,
+                });
+            if restart {
+                *slot = None;
+            }
+            if let Some(active) = slot.as_ref() {
+                if let RecognitionVerdict::Complete { dev_build, .. } = &*active.verdict.borrow() {
+                    return RecognizedPeer {
+                        fresh: None,
+                        dev_build: dev_build.clone(),
+                    };
+                }
+                active.clone()
+            } else {
+                let deadline = std::time::Instant::now() + EVIDENCE_BUDGET;
+                let (tx, verdict) = watch::channel(RecognitionVerdict::Pending);
+                let handler = self.clone();
+                let capture = capture.clone();
+                // A cancelled caller must not allow the next caller to resubmit
+                // the same native job. The single attempt owns its publication.
+                tokio::spawn(async move {
+                    #[cfg(target_os = "macos")]
+                    let revision = handler
+                        .operator_app_policy
+                        .trusted_builds
+                        .revocation_revision();
+                    let mut verified = None;
+                    let mut dev_build = None;
+                    let mut complete = false;
+                    if let Some(evidence) = handler
+                        .operator_app_policy
+                        .recognize(
+                            capture.peer.clone(),
+                            deadline,
+                            #[cfg(target_os = "macos")]
+                            capture.opened,
+                        )
+                        .await
                     {
-                        handler.record_observed_peer(connection, observed);
-                        verified = Some(stamp.clone());
-                        handler
-                            .config_desktop_stamps
+                        let captures = handler
+                            .captured_peers
                             .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .insert(connection, stamp.clone());
-                        if stamp.delivery_enabled(&handler.operator_app_policy) {
-                            handler
-                                .operator_apps
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .insert(connection, stamp);
+                            .unwrap_or_else(|p| p.into_inner());
+                        if std::time::Instant::now() < deadline
+                            && captures
+                                .get(&connection)
+                                .is_some_and(|live| Arc::ptr_eq(live, &capture))
+                        {
+                            #[cfg(target_os = "macos")]
+                            if evidence
+                                .stamp
+                                .as_ref()
+                                .is_some_and(|(stamp, _)| stamp.is_dev_build())
+                                && revision
+                                    != handler
+                                        .operator_app_policy
+                                        .trusted_builds
+                                        .revocation_revision()
+                            {
+                                tx.send_replace(RecognitionVerdict::Retry(None));
+                                return;
+                            }
+                            dev_build = evidence.dev_build;
+                            complete = !matches!(
+                                dev_build,
+                                Some(subc_control::ConnectionDevBuild::Unavailable { .. })
+                            );
+                            if let Some((stamp, observed)) = evidence.stamp {
+                                handler.record_observed_peer(connection, observed);
+                                verified = Some(stamp.clone());
+                                // Only a release build may review daemon settings
+                                // through the trusted desktop approval channel.
+                                #[cfg(target_os = "macos")]
+                                if !stamp.is_dev_build() {
+                                    handler
+                                        .config_desktop_stamps
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .insert(connection, stamp.clone());
+                                }
+                                if stamp.delivery_enabled(&handler.operator_app_policy) {
+                                    handler
+                                        .operator_apps
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .insert(connection, stamp);
+                                }
+                            }
                         }
                     }
-                }
-                tx.send_replace(RecognitionVerdict::Complete(verified));
-            });
-            Recognition { deadline, verdict }
-        });
+                    tx.send_replace(if complete {
+                        RecognitionVerdict::Complete {
+                            stamp: verified,
+                            dev_build,
+                        }
+                    } else {
+                        RecognitionVerdict::Retry(dev_build)
+                    });
+                });
+                let active = Recognition { deadline, verdict };
+                *slot = Some(active.clone());
+                active
+            }
+        };
         let mut verdict = recognition.verdict.clone();
         let waiting = matches!(*verdict.borrow_and_update(), RecognitionVerdict::Pending);
-        if waiting {
-            tokio::time::timeout_at(recognition.deadline.into(), verdict.changed())
-                .await
-                .ok()?
-                .ok()?;
-        }
-        if !started && !waiting {
-            return None;
+        if waiting
+            && !matches!(
+                tokio::time::timeout_at(recognition.deadline.into(), verdict.changed()).await,
+                Ok(Ok(()))
+            )
+        {
+            return RecognizedPeer::default();
         }
         let result = match &*verdict.borrow() {
-            RecognitionVerdict::Complete(stamp) => stamp.clone(),
-            RecognitionVerdict::Pending => None,
+            RecognitionVerdict::Complete { stamp, dev_build } => RecognizedPeer {
+                fresh: stamp.clone(),
+                dev_build: dev_build.clone(),
+            },
+            RecognitionVerdict::Retry(dev_build) => RecognizedPeer {
+                fresh: None,
+                dev_build: dev_build.clone(),
+            },
+            RecognitionVerdict::Pending => RecognizedPeer::default(),
         };
         result
     }
 
-    async fn recognize_operator_peer(&self, connection: ConnectionId) -> Option<OperatorAppStamp> {
+    async fn recognize_operator_peer(&self, connection: ConnectionId) -> RecognizedPeer {
         if self.operator_app_policy.macos_enabled {
             self.recognize_peer(connection).await
         } else {
-            None
+            RecognizedPeer::default()
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn revoked_build_diagnostic(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<subc_control::ConnectionDevBuild> {
+        let capture = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&connection)
+            .cloned()?;
+        Some(subc_control::ConnectionDevBuild::Untrusted {
+            cdhash: capture.revoked.get()?.clone(),
+        })
     }
 
     fn cached_stamp(stamps: &StampMap, connection: ConnectionId) -> Option<OperatorAppStamp> {
@@ -160,6 +277,28 @@ impl ControlHandler {
             .cloned()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn close_revoked_app_connections(&self, cdhash: &str) {
+        let captures = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut stamps = self.operator_apps.lock().unwrap_or_else(|p| p.into_inner());
+        stamps.retain(|connection, stamp| {
+            if stamp.dev_hash().as_deref() != Some(cdhash) {
+                return true;
+            }
+            if let Some(capture) = captures.get(connection) {
+                let _ = capture.revoked.set(cdhash.into());
+            }
+            self.forwarding.request_connection_close(
+                *connection,
+                CloseReason::new("app_untrusted", "The desktop build's trust was removed."),
+            );
+            false
+        });
+    }
+
     async fn current_stamp(
         &self,
         stamps: &StampMap,
@@ -167,9 +306,9 @@ impl ControlHandler {
         delivery_required: bool,
     ) -> Option<OperatorAppStamp> {
         let fresh = if delivery_required {
-            self.recognize_operator_peer(connection).await
+            self.recognize_operator_peer(connection).await.fresh
         } else {
-            self.recognize_peer(connection).await
+            self.recognize_peer(connection).await.fresh
         };
         let stamp = Self::cached_stamp(stamps, connection)?;
         if delivery_required && !stamp.delivery_enabled(&self.operator_app_policy) {
@@ -207,9 +346,39 @@ impl ControlHandler {
                 .iter()
                 .any(|cap| cap == OPERATOR_APP_CAPABILITY)
         }) {
-            self.recognize_operator_peer(connection).await;
+            let fresh = self.recognize_operator_peer(connection).await.fresh;
+            return self.deliverable_stamp(connection, fresh).await;
         }
-        Self::cached_stamp(&self.operator_apps, connection)
+        None
+    }
+
+    async fn deliverable_stamp(
+        &self,
+        connection: ConnectionId,
+        fresh: Option<OperatorAppStamp>,
+    ) -> Option<OperatorAppStamp> {
+        let stamp = Self::cached_stamp(&self.operator_apps, connection)?;
+        if !stamp.delivery_enabled(&self.operator_app_policy) {
+            return None;
+        }
+        #[cfg(all(test, target_os = "macos"))]
+        if stamp.delivery_fixture {
+            return Some(stamp);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = fresh;
+        #[cfg(target_os = "macos")]
+        {
+            if !fresh.is_some_and(|fresh| fresh.same_generation(&stamp))
+                && !stamp.revalidate_with_launches(&self.launch_table).await
+            {
+                return None;
+            }
+            return Self::cached_stamp(&self.operator_apps, connection)
+                .filter(|current| stamp.same_generation(current));
+        }
+        #[cfg(not(target_os = "macos"))]
+        Some(stamp)
     }
 
     pub(super) async fn handle_connection_describe(
@@ -229,12 +398,34 @@ impl ControlHandler {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .contains(&ctx.connection_id);
-        self.recognize_operator_peer(ctx.connection_id).await;
-        let stamp = Self::cached_stamp(&self.operator_apps, ctx.connection_id);
+        let recognized = self.recognize_operator_peer(ctx.connection_id).await;
+        let stamp = self
+            .deliverable_stamp(ctx.connection_id, recognized.fresh)
+            .await;
         let operator_app = self.connection_operator_app(stamp.as_ref());
+        let mut reply = subc_control::ConnectionDescribeReply::new(local, operator_app);
+        if reply.operator_app.is_none() {
+            reply.dev_build = recognized.dev_build;
+            #[cfg(target_os = "macos")]
+            {
+                if reply.dev_build.is_none() {
+                    if let Some(stamp) = Self::cached_stamp(&self.operator_apps, ctx.connection_id)
+                        .filter(OperatorAppStamp::is_dev_build)
+                    {
+                        reply.dev_build = crate::peer_identity_lane::PeerIdentityLane::native()
+                            .run(move || stamp.dev_store_diagnostic())
+                            .await
+                            .flatten();
+                    }
+                }
+                if let Some(revoked) = self.revoked_build_diagnostic(ctx.connection_id) {
+                    reply.dev_build = Some(revoked);
+                }
+            }
+        }
         Ok(vec![control_response_body_frame(
             &frame,
-            &subc_control::ConnectionDescribeReply::new(local, operator_app),
+            &reply,
             ops::CONNECTION_DESCRIBE,
         )?])
     }

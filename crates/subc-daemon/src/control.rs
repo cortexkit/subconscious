@@ -148,6 +148,9 @@ use module_operations::parse_module_control_request_from_module;
 use module_operations::MODULE_TO_SUBC_UNADVERTISED_OPS;
 mod advertised_ops;
 use advertised_ops::*;
+#[cfg(target_os = "macos")]
+#[path = "operator_apps/trust_ops.rs"]
+mod app_trust_ops;
 mod caller_attestation;
 mod channel_operations;
 #[cfg(all(test, unix, feature = "test-support"))]
@@ -406,6 +409,8 @@ pub struct ControlHandler {
     /// a client teardown) land exactly inside that window.
     #[cfg(test)]
     route_bind_relay_sent_hold: Option<Arc<tokio::sync::Barrier>>,
+    #[cfg(all(test, target_os = "macos"))]
+    route_bind_before_reservation_hold: Option<Arc<tokio::sync::Barrier>>,
     /// Holds a HELLO after its registry entry is reserved and before its
     /// forwarding endpoint is installed, so a test can read the catalog and
     /// open routes while the module is registered but not yet routable. A
@@ -601,6 +606,8 @@ impl ControlHandler {
             provenance_probe_override: None,
             #[cfg(test)]
             route_bind_relay_sent_hold: None,
+            #[cfg(all(test, target_os = "macos"))]
+            route_bind_before_reservation_hold: None,
             #[cfg(test)]
             hello_registry_to_forwarding_hold: None,
             #[cfg(test)]
@@ -1306,6 +1313,15 @@ impl ControlHandler {
                             self.handle_app_open(ctx, frame),
                         )
                         .await;
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(probe) = op.as_ref().filter(|p| {
+                    matches!(
+                        p.op.as_str(),
+                        ops::APP_TRUST | ops::APP_TRUSTED | ops::APP_UNTRUST
+                    )
+                }) {
+                    return self.handle_app_trust_ops(ctx, frame, &probe.op).await;
                 }
                 if op
                     .as_ref()

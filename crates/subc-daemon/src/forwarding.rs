@@ -2049,6 +2049,22 @@ impl ForwardingTable {
         })
     }
 
+    /// Attach the stamp chosen for the reserved endpoint's actual registration,
+    /// before the module can reply and commit the pending route.
+    pub(crate) fn set_pending_operator_app(
+        &self,
+        endpoint: ModuleEndpointId,
+        corr: u64,
+        stamp: crate::operator_apps::OperatorAppStamp,
+    ) -> Result<bool, ForwardingError> {
+        let mut inner = self.write_inner()?;
+        let Some(pending) = inner.pending_relays.get_mut(&(endpoint, corr)) else {
+            return Ok(false);
+        };
+        pending.operator_app = Some(stamp);
+        Ok(true)
+    }
+
     /// Called by `route.open` right after the route.bind entered the module's
     /// egress queue.
     ///

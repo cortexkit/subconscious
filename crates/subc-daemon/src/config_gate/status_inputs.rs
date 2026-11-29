@@ -159,6 +159,8 @@ mod tests {
             ("config_store/writer_lock.rs", 1),
             ("daemon_config.rs", 4),
             ("live_children.rs", 1),
+            // The trust prompt shows the home folder as `~`; display only.
+            ("operator_apps/trust_ops.rs", 1),
             ("privileged_prompt.rs", 1),
             // Ignored benchmark inputs, not startup overrides.
             ("resource_totals/latency_bench.rs", 2),

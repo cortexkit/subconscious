@@ -104,8 +104,8 @@ async fn blocked_peer_evidence_does_not_stall_local_accept() {
         let response = crate::read_frame(&mut operator).await.unwrap().unwrap();
         let elapsed = started.elapsed();
         crate::write_frame(&mut operator, &frame).await.unwrap();
-        let cached = crate::read_frame(&mut operator).await.unwrap().unwrap();
-        (response, cached, elapsed)
+        let retry = crate::read_frame(&mut operator).await.unwrap().unwrap();
+        (response, retry, elapsed)
     });
     tokio::time::timeout(budget, probe.entered.notified())
         .await
@@ -156,7 +156,7 @@ async fn blocked_peer_evidence_does_not_stall_local_accept() {
         b"through the already connected route"
     );
     ticked.unwrap();
-    let (response, cached, elapsed) = tokio::time::timeout(budget, operator_task)
+    let (response, retry, elapsed) = tokio::time::timeout(budget, operator_task)
         .await
         .unwrap()
         .unwrap();
@@ -165,12 +165,16 @@ async fn blocked_peer_evidence_does_not_stall_local_accept() {
         "operator evidence took {elapsed:?}"
     );
     assert_eq!(response.header.ty, FrameType::Response);
-    assert_eq!(response.body, cached.body);
+    assert_eq!(response.body, retry.body);
     let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
     assert_eq!(body["local"], true);
     assert!(body["operator_app"].is_null());
-    assert_eq!(probe.calls.load(Ordering::Relaxed), 1);
-    assert_eq!(lane.stuck_slots(), 1);
+    assert_eq!(
+        probe.calls.load(Ordering::Relaxed),
+        2,
+        "the first timeout must not settle recognition"
+    );
+    assert_eq!(lane.stuck_slots(), 2);
     unix_task.abort();
     tcp_task.abort();
 }

@@ -23,6 +23,7 @@ macro_rules! println {
 
 #[path = "activity/mod.rs"]
 mod activity;
+mod app_cli;
 mod ck_help;
 mod ck_hub;
 mod ck_hub_setup;
@@ -64,7 +65,6 @@ use std::{
     ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, IsTerminal},
-    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     process,
     sync::Arc,
@@ -101,7 +101,9 @@ use subc_protocol::{BindIdentity, Flags, FrameType, Priority, RouteTarget};
 use subc_transport::{
     authenticate_client, connection_file, ConnectionInfo, DiscoveryError, TriedCandidate,
 };
-use tokio::{net::TcpStream, time};
+#[cfg(test)]
+use tokio::net::TcpStream;
+use tokio::time;
 
 const AUTH_DEADLINE: Duration = Duration::from_secs(2);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -584,7 +586,9 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
 
     let resolved = discover_connection_file(args.subc.as_deref())
         .map_err(|error| decorate_error(error, args.json, args.subc.as_deref()))?;
-    let connected = if matches!(args.command, Command::Config(_) | Command::PolicyRoot(_)) {
+    let connected = if matches!(args.command, Command::App(_)) {
+        CkClient::connect_owner_local(resolved, "app").await
+    } else if matches!(args.command, Command::Config(_) | Command::PolicyRoot(_)) {
         CkClient::connect_config_local(resolved).await
     } else {
         CkClient::connect(resolved).await
@@ -635,6 +639,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
 
     let result = match args.command {
         Command::Config(request) => config_cli::run(&mut client, request, json_output).await,
+        Command::App(action) => app_cli::run(&mut client, action, json_output).await,
         Command::PolicyRoot(action) => policy_root_cli::run(&mut client, action, json_output).await,
         Command::Dashboard => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::CheckScript { .. }) => unreachable!("handled before connecting"),
@@ -1515,6 +1520,7 @@ enum Command {
     },
     Module(ModuleCommand),
     Config(subc_control::config::ConfigControlRequest),
+    App(app_cli::Action),
     PolicyRoot(policy_root_cli::Action),
     Stack(stack_cli::Action),
     Window(window_cli::Action),
@@ -1649,50 +1655,6 @@ struct CkClient {
 }
 
 impl CkClient {
-    async fn connect(resolved: ResolvedConnection) -> Result<Self, CkError> {
-        let endpoint = resolved
-            .info
-            .endpoints
-            .first()
-            .ok_or_else(|| CkError::Connection {
-                path: resolved.path.clone(),
-                source: "connection file has no endpoints".to_string(),
-            })?;
-        let ip: IpAddr = endpoint.host.parse().map_err(|_| CkError::Connection {
-            path: resolved.path.clone(),
-            source: format!("endpoint host is not an IP: {}", endpoint.host),
-        })?;
-        let addr = SocketAddr::new(ip, endpoint.port);
-        let mut stream = match time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(source)) => {
-                return Err(CkError::Connection {
-                    path: resolved.path,
-                    source: format!("connect {addr}: {source}"),
-                })
-            }
-            Err(_) => {
-                return Err(CkError::Connection {
-                    path: resolved.path,
-                    source: format!("connect {addr}: timed out after {CONNECT_TIMEOUT:?}"),
-                })
-            }
-        };
-        authenticate_client(&mut stream, &resolved.info, AUTH_DEADLINE)
-            .await
-            .map_err(|source| CkError::Connection {
-                path: resolved.path.clone(),
-                source: connection_choice::tcp_authentication_failure(source, &resolved.others),
-            })?;
-
-        Ok(Self {
-            path: resolved.path,
-            info: resolved.info,
-            stream: Box::new(stream),
-            next_corr: 1,
-        })
-    }
-
     async fn rpc_value(&mut self, request: ClientControlRequest) -> Result<Value, CkError> {
         self.rpc_value_with_timeout(request, CONTROL_RESPONSE_TIMEOUT)
             .await
@@ -6918,6 +6880,7 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
             tail.first().and_then(|topic| topic.to_str()),
         ))),
         "activity" => activity::parse(tail),
+        "app" => app_cli::parse(tail),
         "hub" => ck_hub::parse(tail),
         "config" => config_cli::parse(tail),
         "policy-root" => policy_root_cli::parse(tail),

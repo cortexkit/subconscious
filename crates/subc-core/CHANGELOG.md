@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.32
+
+- Add `ck app trust`, `ck app trusted`, and `ck app untrust` for managing
+  macOS desktop development builds over the local daemon connection.
+
 ## 0.24.31
 
 - Test-only: the in-place upgrade tests connect clients with the long wait

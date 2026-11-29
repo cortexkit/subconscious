@@ -576,7 +576,9 @@ mod unix {
         child_roster::RetainedView,
         forwarding::CloseReason,
         supervise::{
-            handover::{self, Handover, HexBytes, LockRole, LockWitness, VerifiedImage},
+            handover::{
+                self, Handover, HexBytes, ListenerWitness, LockRole, LockWitness, VerifiedImage,
+            },
             live_upgrade::{ParkedChild, UpgradeAttempt, UpgradeBusy},
         },
     };
@@ -597,10 +599,12 @@ mod unix {
         },
         path::{Path, PathBuf},
         process::{Output, Stdio},
+        sync::Weak,
     };
     use subc_os::child_spawn::{self, ExecImage, ExecImageError, ExecTarget};
     use tokio::{
         io::AsyncReadExt,
+        net::TcpListener,
         sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock},
     };
 
@@ -636,6 +640,8 @@ mod unix {
         #[cfg(feature = "test-support")]
         pub(crate) pause_local_listener: bool,
         #[cfg(feature = "test-support")]
+        pub(crate) resume_bind_gate: Option<PathBuf>,
+        #[cfg(feature = "test-support")]
         boot_hash_gate: Option<PathBuf>,
     }
 
@@ -654,6 +660,7 @@ mod unix {
         shutdown: tokio::sync::watch::Sender<bool>,
         running: tokio::sync::watch::Sender<Option<Arc<()>>>,
         last_failure: std::sync::Mutex<Option<serde_json::Value>>,
+        listeners: Vec<Weak<TcpListener>>,
         hooks: Hooks,
     }
 
@@ -699,8 +706,14 @@ mod unix {
                 shutdown: Default::default(),
                 running: Default::default(),
                 last_failure: Default::default(),
+                listeners: Vec::new(),
                 hooks,
             }
+        }
+
+        pub(crate) fn with_listeners(mut self, listeners: &[Arc<TcpListener>]) -> Self {
+            self.listeners = listeners.iter().map(Arc::downgrade).collect();
+            self
         }
 
         pub(crate) fn retain_publication(&self, lock: StartLock) {
@@ -1129,6 +1142,32 @@ mod unix {
                         Ok(exited) => remove_exited(&mut cohort, exited),
                         Err(error) => return (Stage::HandoverWrite, error),
                     }
+                    // Keep the descriptors owned until exec returns or replaces
+                    // us, without extending the accept loops' lifetime on shutdown.
+                    let Some(listeners) = self
+                        .listeners
+                        .iter()
+                        .map(Weak::upgrade)
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        return (
+                            Stage::FdFlags,
+                            io::Error::other("loopback listener closed before handover"),
+                        );
+                    };
+                    let witnesses = match listeners
+                        .iter()
+                        .map(|listener| {
+                            Ok(ListenerWitness {
+                                fd: listener.as_raw_fd(),
+                                address: listener.local_addr()?,
+                            })
+                        })
+                        .collect::<io::Result<Vec<_>>>()
+                    {
+                        Ok(witnesses) => witnesses,
+                        Err(error) => return (Stage::FdFlags, error),
+                    };
                     let document = Handover {
                         format: handover::FORMAT,
                         old_image_sha256: self
@@ -1142,6 +1181,7 @@ mod unix {
                         monotonic_ns: 0,
                         cohort,
                         locks,
+                        listeners: Some(witnesses),
                         children: progress
                             .parked
                             .iter()
@@ -1849,17 +1889,7 @@ mod unix {
                 Err(error) => return (Stage::HandoverWrite, error),
             };
             let mut fds = BTreeSet::from([self.key_read.as_raw_fd()]);
-            let members = document.locks.iter().map(|lock| lock.fd).chain(
-                document
-                    .children
-                    .iter()
-                    .flat_map(|child| [&child.stdout, &child.stderr])
-                    .filter_map(|stream| match stream {
-                        handover::StreamWitness::Open { fd, .. } => Some(*fd),
-                        handover::StreamWitness::Ended {} => None,
-                    }),
-            );
-            for fd in members {
+            for fd in document.descriptor_numbers() {
                 if !fds.insert(fd) {
                     return (
                         Stage::FdFlags,

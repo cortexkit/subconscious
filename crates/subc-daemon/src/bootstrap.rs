@@ -28,7 +28,7 @@ use tracing::{error, info, warn};
 use crate::{
     daemon_config::{self, ConfiguredModule, DaemonConfigError},
     local_listener::{self, BoundLocalListener, LocalListenerConfig},
-    server::{serve_listeners, serve_local_listener, ServerAuth, ServerError},
+    server::{serve_local_listener, serve_shared_listeners, ServerAuth, ServerError},
     supervise::HealthConfig,
     ConnectedClients, ControlHandler, DaemonSelfWatchdog, DaemonSelfWatchdogConfig,
     ForwardingTable, Registry, RestartPolicy, Router, Supervisor, SupervisorHandle,
@@ -891,12 +891,13 @@ async fn run_with_config_inner(
     // A resumed upgrade starts a new daemon image, even though exec keeps the pid.
     let daemon_start_clock = crate::clock::StartClock::capture();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let (inherited_start, inherited_run, inherited_store, resume) = inherited
+    let (inherited_start, inherited_run, inherited_store, inherited_tcp, resume) = inherited
         .map(|boot| {
             (
                 Some(boot.start),
                 Some(boot.run),
                 boot.store,
+                boot.tcp_listeners,
                 Some(boot.resume),
             )
         })
@@ -1013,8 +1014,30 @@ async fn run_with_config_inner(
         };
     #[cfg(all(test, feature = "test-support"))]
     let test_control = config.test_control;
+    #[cfg(all(
+        feature = "test-support",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    if let Some(gate) = upgrade.as_ref().and_then(|startup| {
+        inherited_run.as_ref()?;
+        startup.hooks.resume_bind_gate.as_deref()
+    }) {
+        crate::control::upgrade_in_place::wait_at_gate(gate, 1)
+            .await
+            .map_err(BootstrapError::Resume)?;
+    }
     let outcome = match inherited_run {
-        Some(run_dir) => bind_under_locks(config, false, start_lock, Some(run_dir)).await?,
+        Some(run_dir) => {
+            bind_under_locks(
+                config,
+                false,
+                start_lock,
+                Some(run_dir),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                inherited_tcp,
+            )
+            .await?
+        }
         None => ensure_singleton_with_start_lock(config, false, start_lock).await?,
     };
     match outcome {
@@ -1654,18 +1677,22 @@ async fn serve_bound_daemon(
     } else {
         control
     };
+    let tcp_listeners: Vec<_> = bound.listeners.into_iter().map(Arc::new).collect();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (control, upgrade_runtime, _run_dir_lock) = match (upgrade, run_dir_lock) {
         (Some(startup), Some(run_dir)) if bound.local_listener.is_some() => {
             let mut control = control;
-            let runtime = Arc::new(crate::control::upgrade_in_place::Runtime::new(
-                startup.boot,
-                startup.required,
-                run_dir,
-                store_writer,
-                supervisor.retained_children(),
-                startup.hooks,
-            ));
+            let runtime = Arc::new(
+                crate::control::upgrade_in_place::Runtime::new(
+                    startup.boot,
+                    startup.required,
+                    run_dir,
+                    store_writer,
+                    supervisor.retained_children(),
+                    startup.hooks,
+                )
+                .with_listeners(&tcp_listeners),
+            );
             control.upgrade = Some(runtime.clone());
             (control, Some(runtime), None)
         }
@@ -1785,8 +1812,11 @@ async fn serve_bound_daemon(
             serve_local_listener(listener, router, auth).await
         }))
     });
-    let mut serve_task =
-        AbortOnDrop::new(tokio::spawn(serve_listeners(bound.listeners, router, auth)));
+    let mut serve_task = AbortOnDrop::new(tokio::spawn(serve_shared_listeners(
+        tcp_listeners,
+        router,
+        auth,
+    )));
     // On Unix the task is dropped below to stop accepting at shutdown. Windows
     // leaves it to the process exit; naming it keeps the binding uniform.
     #[cfg(windows)]
@@ -2057,7 +2087,15 @@ async fn ensure_singleton_with_start_lock(
     if let Some(owner) = &run_dir_lock {
         resume::discard_leftover(owner);
     }
-    bind_under_locks(config, publish, lock, run_dir_lock).await
+    bind_under_locks(
+        config,
+        publish,
+        lock,
+        run_dir_lock,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        None,
+    )
+    .await
 }
 
 async fn bind_under_locks(
@@ -2065,6 +2103,9 @@ async fn bind_under_locks(
     publish: bool,
     lock: StartLock,
     run_dir_lock: Option<crate::run_dir_lock::RunDirLock>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] inherited_tcp: Option<
+        Vec<std::net::TcpListener>,
+    >,
 ) -> Result<Outcome, BootstrapError> {
     #[cfg(windows)]
     let copy_path = windows_connection_copy::resolve(&config);
@@ -2114,7 +2155,25 @@ async fn bind_under_locks(
         }
     };
 
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let (listeners, endpoints) = bind_loopback(config.port).await?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let (listeners, endpoints) = match inherited_tcp {
+        None => bind_loopback(config.port).await?,
+        Some(inherited) => {
+            let mut listeners = Vec::with_capacity(inherited.len());
+            let mut endpoints = Vec::with_capacity(inherited.len());
+            for listener in inherited {
+                let address = listener.local_addr().map_err(BootstrapError::Resume)?;
+                listeners.push(TcpListener::from_std(listener).map_err(BootstrapError::Resume)?);
+                endpoints.push(Endpoint {
+                    host: address.ip().to_string(),
+                    port: address.port(),
+                });
+            }
+            (listeners, endpoints)
+        }
+    };
     // The local endpoint is an addition to the daemon, not a condition for it:
     // a bind failure leaves clients on TCP only, with the connection file naming
     // no local endpoint, and the reason reported by `server.describe`. A daemon
@@ -3307,7 +3366,7 @@ mod tests {
 
     fn start_server(bound: BoundDaemon) -> JoinHandle<Result<(), ServerError>> {
         let auth = auth_for(&bound.connection_info);
-        tokio::spawn(serve_listeners(
+        tokio::spawn(crate::server::serve_listeners(
             bound.listeners,
             Arc::new(Router::with_default_self_handler()),
             auth,

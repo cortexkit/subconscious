@@ -336,6 +336,14 @@ pub async fn serve_listener(
     router: Arc<Router>,
     auth: ServerAuth,
 ) -> Result<(), ServerError> {
+    serve_listener_on(&listener, router, auth).await
+}
+
+async fn serve_listener_on(
+    listener: &TcpListener,
+    router: Arc<Router>,
+    auth: ServerAuth,
+) -> Result<(), ServerError> {
     serve_listener_with_accept(listener.local_addr().ok(), router, auth, || {
         listener.accept()
     })
@@ -655,6 +663,14 @@ pub async fn serve_listeners(
     router: Arc<Router>,
     auth: ServerAuth,
 ) -> Result<(), ServerError> {
+    serve_shared_listeners(listeners.into_iter().map(Arc::new).collect(), router, auth).await
+}
+
+pub(crate) async fn serve_shared_listeners(
+    listeners: Vec<Arc<TcpListener>>,
+    router: Arc<Router>,
+    auth: ServerAuth,
+) -> Result<(), ServerError> {
     if listeners.is_empty() {
         return Err(ServerError::NoListeners);
     }
@@ -667,7 +683,7 @@ pub async fn serve_listeners(
         let auth = auth.clone();
         let tx = tx.clone();
         accept_tasks.push(tokio::spawn(async move {
-            let result = serve_listener(listener, router, auth).await;
+            let result = serve_listener_on(&listener, router, auth).await;
             let _ = tx.send(result).await;
         }));
     }

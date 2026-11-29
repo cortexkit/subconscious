@@ -23,6 +23,7 @@ impl Hooks {
             freeze_gate,
             pause_local_listener: std::env::var_os("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER")
                 .is_some(),
+            resume_bind_gate: std::env::var_os("SUBC_TEST_RESUME_BIND_GATE").map(PathBuf::from),
             boot_hash_gate: std::env::var_os("SUBC_TEST_UPGRADE_BOOT_HASH_GATE").map(PathBuf::from),
         }
     }

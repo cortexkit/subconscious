@@ -56,6 +56,10 @@ struct Rig {
 
 impl Rig {
     async fn start() -> Self {
+        Self::start_with_resume_bind_gate(false).await
+    }
+
+    async fn start_with_resume_bind_gate(pause_at_bind: bool) -> Self {
         let root = ShortRoot::create_short_socket_root();
         let executable = root.join("ckdev-subc-upgrade-fixture");
         let connection = root
@@ -75,14 +79,24 @@ impl Rig {
                 },
             })
         };
-        fs::write(root.join("config/cortexkit/subc.jsonc"), json!({
-            "version":1,"privileged_operator_prompt":"log",
-            "modules": { CARRY:module("e2e-carry", true), AUTO:module("slow-stop", true), MANUAL:module("plain", false) },
-        }).to_string()).unwrap();
+        let modules = if pause_at_bind {
+            json!({})
+        } else {
+            json!({ CARRY:module("e2e-carry", true), AUTO:module("slow-stop", true), MANUAL:module("plain", false) })
+        };
+        fs::write(
+            root.join("config/cortexkit/subc.jsonc"),
+            json!({
+                "version":1,"privileged_operator_prompt":"log",
+                "modules": modules,
+            })
+            .to_string(),
+        )
+        .unwrap();
         let approval = root.join("approvals");
         fs::write(&approval, "approve\n".repeat(12)).unwrap();
         let log = fs::File::create(root.join("launch.log")).unwrap();
-        // A fixed port makes the rebind assertion cover an existing TCP client.
+        // Use a fixed port so the old and new images serve the same endpoint.
         let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .unwrap()
             .local_addr()
@@ -95,10 +109,16 @@ impl Rig {
             .await
             .unwrap()
             .success());
-        let process = isolated(&executable, root.path())
+        let mut command = isolated(&executable, root.path());
+        if pause_at_bind {
+            command.env("SUBC_TEST_RESUME_BIND_GATE", root.join("bind.sock"));
+        } else {
+            command
+                .env("SUBC_TEST_RESUME_PAUSE_MODULE", CARRY)
+                .env("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER", "1");
+        }
+        let process = command
             .env("SUBC_TEST_OPERATOR_SCRIPT", approval)
-            .env("SUBC_TEST_RESUME_PAUSE_MODULE", CARRY)
-            .env("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER", "1")
             .env("SUBC_CGROUP_PLACEMENT", "disabled")
             .env("SUBC_PORT", port.to_string())
             .env_remove("SUBC_TEST_UPGRADE_TEAM_ID")
@@ -319,6 +339,75 @@ async fn control(
         .ok_or(io::ErrorKind::UnexpectedEof)?;
     assert_eq!(frame.header.corr, 1);
     Ok((frame.header.ty, serde_json::from_slice(&frame.body)?))
+}
+
+#[tokio::test]
+async fn live_upgrade_keeps_loopback_ports_reserved_across_exec() {
+    let mut rig = Rig::start_with_resume_bind_gate(true).await;
+    let gate = UnixListener::bind(rig.root.join("bind.sock")).unwrap();
+    let old = subc_transport::read_for_client(&rig.connection).unwrap();
+    let described = rig.describe().await.unwrap();
+    let mut requester = connect_authed_client(&rig.connection).await.unwrap();
+    let request = ClientControlRequest::DaemonUpgradeInPlace {
+        executable_sha256: described["counters"]["daemon_identity"]["executable_sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    };
+    let (kind, receipt) = timeout(WAIT, control(&mut requester, &request))
+        .await
+        .unwrap_or_else(|_| panic!("upgrade returned no receipt: {}", rig.logs()))
+        .unwrap();
+    assert_eq!(kind, FrameType::Response, "{receipt}");
+    assert_eq!(receipt["outcome"], "exec_started");
+    let (mut resume, _) = timeout(WAIT, gate.accept())
+        .await
+        .unwrap_or_else(|_| panic!("replacement did not reach its bind gate: {}", rig.logs()))
+        .unwrap();
+    assert_eq!(timeout(WAIT, resume.read_u8()).await.unwrap().unwrap(), 1);
+
+    // The old image is gone and the replacement has not started serving yet.
+    // Try the same bind the replacement would make at this exact point.
+    for endpoint in &old.endpoints {
+        match tokio::net::TcpListener::bind((endpoint.host.as_str(), endpoint.port)).await {
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::AddrInUse),
+            Ok(competing) => {
+                resume.write_u8(1).await.unwrap();
+                let exit = timeout(WAIT, rig.process.wait()).await;
+                drop(competing);
+                panic!("competing listener took {endpoint:?} during exec; replacement exit: {exit:?}\n{}", rig.logs());
+            }
+        }
+    }
+    resume.write_u8(1).await.unwrap();
+
+    let current = timeout(WAIT, async {
+        loop {
+            if let Ok(info) = subc_transport::read_for_client(&rig.connection) {
+                if info.daemon_id != old.daemon_id {
+                    break info;
+                }
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "replacement did not publish its connection file: {}",
+            rig.logs()
+        )
+    });
+    assert_eq!(current.pid, old.pid);
+    assert_eq!(current.endpoints, old.endpoints);
+    for endpoint in &current.endpoints {
+        let mut tcp = TcpStream::connect((endpoint.host.as_str(), endpoint.port))
+            .await
+            .unwrap();
+        subc_transport::authenticate_client(&mut tcp, &current, WAIT)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

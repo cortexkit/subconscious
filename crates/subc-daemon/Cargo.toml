@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.54.14"
+version = "0.54.15"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -83,8 +83,9 @@ subc-presence = { path = "../subc-presence", version = "0.2.1" }
 # SIGTERM for `protocol: "none"` teardown, and poll(2) so a module's output
 # pipes can be read with a stop signal. This crate forbids unsafe code, so libc
 # is not reachable from here; rustix wraps the same syscalls safely and is
-# already in the tree via subc-transport.
-rustix = { version = "1", default-features = false, features = ["event", "process", "fs"] }
+# already in the tree via subc-transport. The net feature checks inherited
+# TCP listeners before resuming an in-place upgrade.
+rustix = { version = "1", default-features = false, features = ["event", "process", "fs", "net"] }
 
 [dev-dependencies]
 subc-os = { path = "../subc-os", version = "0.1.58", features = ["test-support"] }
@@ -92,9 +93,6 @@ cortexkit-test-support = "0.1.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 loom = "0.7"
 tokio = { version = "1", features = ["test-util"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix = { version = "1", default-features = false, features = ["net"] }
 
 [lints.rust]
 unsafe_code = "forbid"

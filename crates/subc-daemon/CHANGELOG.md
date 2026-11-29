@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.15
+
+- Keep the loopback TCP listeners bound across in-place daemon upgrades on
+  Linux and macOS, so another socket cannot take the port between images.
+
 ## 0.54.14
 
 - On macOS, let the owner approve individual signed desktop development builds

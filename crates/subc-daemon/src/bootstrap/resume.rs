@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read},
+    net::TcpListener,
     os::{
         fd::{AsFd, RawFd},
         unix::fs::MetadataExt,
@@ -78,6 +79,7 @@ pub(super) struct Inherited {
     pub(super) start: StartLock,
     pub(super) run: RunDirLock,
     pub(super) store: Option<(StoreRoot, StoreWriterLock)>,
+    pub(super) tcp_listeners: Option<Vec<TcpListener>>,
     pub(super) resume: Resume,
 }
 
@@ -148,21 +150,7 @@ fn validate(
         publication: &publication,
         store_writer: store.as_ref().map(|(_, lock)| lock.as_path()),
     };
-    let expected_fds = handover
-        .locks
-        .iter()
-        .map(|lock| lock.fd)
-        .chain(
-            handover
-                .children
-                .iter()
-                .flat_map(|child| [&child.stdout, &child.stderr])
-                .filter_map(|stream| match stream {
-                    StreamWitness::Open { fd, .. } => Some(*fd),
-                    StreamWitness::Ended {} => None,
-                }),
-        )
-        .collect();
+    let expected_fds = handover.descriptor_numbers().collect();
     let mut descriptors = inherited.into_named(&expected_fds).map_err(refused)?;
     handover::validate_inherited_fds(&handover, config, &paths, |fd| {
         descriptors.get(&fd).map(AsFd::as_fd)
@@ -217,10 +205,23 @@ fn validate(
             ),
         )
     });
+    let tcp_listeners = handover.listeners.take().map(|listeners| {
+        listeners
+            .iter()
+            .map(|listener| {
+                TcpListener::from(
+                    descriptors
+                        .remove(&listener.fd)
+                        .expect("validated listener descriptor"),
+                )
+            })
+            .collect()
+    });
     Ok(Ok(Inherited {
         start,
         run,
         store,
+        tcp_listeners,
         resume: Resume {
             handover,
             streams: descriptors,

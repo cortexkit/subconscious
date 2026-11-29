@@ -1,11 +1,11 @@
-//! Format 2 is read only by the next image of the same daemon. The file is
+//! The handover is read only by the next image of the same daemon. The file is
 //! exactly one JSON document line (UTF-8), LF, the 64 lowercase hex characters
 //! of HMAC-SHA256 over the exact JSON bytes with the 32-byte key, then LF and
 //! EOF. The key is passed separately; no JSON is read before authentication.
 //!
 //! The JSON object has these members:
 //!
-//! - `format`: unsigned integer, exactly 2.
+//! - `format`: unsigned integer, 3 for the writer.
 //! - `old_image_sha256`: string, 64 lowercase hex characters of the old image's digest.
 //! - `verified_image`: object with `sha256` (64 lowercase hex characters), and on
 //!   macOS `cdhash` (40 lowercase hex characters), of the verified replacement.
@@ -18,6 +18,9 @@
 //! - `locks`: array of objects with `role` (string: `run_dir`, `publication` or
 //!   `store_writer`), `fd` (i32), `device` (u64) and `inode` (u64). Each object
 //!   names an inherited lock fd and pins its file identity.
+//! - `listeners`: array of objects with `fd` (i32) and `address` (socket address
+//!   string). Names the inherited IPv4 loopback listener, followed by the IPv6
+//!   loopback listener if present. Both use the same port. Format 2 omits this.
 //! - `children`: array of carried child witnesses, each with:
 //!   - `module_id`: string, the configured module id.
 //!   - `pid`: u32, the child process id.
@@ -65,6 +68,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -73,13 +77,17 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use fs4::{FileExt, TryLockError};
 use hmac::{Hmac, Mac as _};
 use rustix::fs::{fcntl_getfl, fstat, open, FileType, Mode, OFlags};
+use rustix::net::{getsockname, sockopt, SocketType};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use crate::bootstrap::BootstrapConfig;
 
-pub(crate) const FORMAT: u32 = 2;
-pub(crate) const HANDOVER_VERSIONS: &[u32] = &[FORMAT];
+pub(crate) const FORMAT: u32 = 3;
+// Keep reading format 2 for upgrades from daemons that predate listener handover.
+// Remove that reader once no such daemons are running.
+const PRE_LISTENER_FORMAT: u32 = 2;
+pub(crate) const HANDOVER_VERSIONS: &[u32] = &[PRE_LISTENER_FORMAT, FORMAT];
 pub(crate) const HANDOVER_FILE_NAME: &str = "daemon-upgrade.handover";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,8 +111,65 @@ pub(crate) struct Handover {
     pub(crate) cohort: Cohort,
     #[serde(rename = "locks")]
     pub(crate) locks: Vec<LockWitness>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_listeners"
+    )]
+    pub(crate) listeners: Option<Vec<ListenerWitness>>,
     #[serde(rename = "children")]
     pub(crate) children: Vec<ChildWitness>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListenerWitness {
+    pub(crate) fd: RawFd,
+    pub(crate) address: SocketAddr,
+}
+
+fn present_listeners<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<ListenerWitness>>, D::Error> {
+    Vec::deserialize(deserializer).map(Some)
+}
+
+impl Handover {
+    pub(crate) fn descriptor_numbers(&self) -> impl Iterator<Item = RawFd> + '_ {
+        self.locks
+            .iter()
+            .map(|lock| lock.fd)
+            .chain(self.listeners.iter().flatten().map(|listener| listener.fd))
+            .chain(self.stream_descriptors())
+    }
+
+    fn stream_descriptors(&self) -> impl Iterator<Item = RawFd> + '_ {
+        self.children
+            .iter()
+            .flat_map(|child| [&child.stdout, &child.stderr])
+            .filter_map(|stream| match stream {
+                StreamWitness::Open { fd, .. } => Some(*fd),
+                StreamWitness::Ended {} => None,
+            })
+    }
+
+    fn check_schema(&self) -> Result<(), HandoverError> {
+        match (self.format, self.listeners.as_deref()) {
+            (PRE_LISTENER_FORMAT, None) => {}
+            (FORMAT, Some([v4, rest @ ..]))
+                if v4.address.ip() == Ipv4Addr::LOCALHOST && v4.address.port() != 0 =>
+            {
+                let expected = SocketAddrV6::new(Ipv6Addr::LOCALHOST, v4.address.port(), 0, 0);
+                match rest {
+                    [] => {}
+                    [v6] if v6.address == SocketAddr::V6(expected) => {}
+                    _ => return Err(HandoverError::Payload),
+                }
+            }
+            _ => return Err(HandoverError::Payload),
+        }
+        check_declarations(self)
+    }
 }
 
 /// Compare this witness with the running image before adopting any child.
@@ -383,6 +448,7 @@ pub(crate) enum HandoverError {
     DuplicateFd(RawFd),
     LockIdentity(LockRole),
     LockNotHeld(LockRole),
+    InvalidListener(RawFd),
     StreamNotReadPipe(RawFd),
 }
 
@@ -398,6 +464,9 @@ impl fmt::Display for HandoverError {
             Self::DuplicateFd(fd) => write!(f, "handover lists fd {fd} more than once"),
             Self::LockIdentity(role) => write!(f, "handover {role:?} lock identity mismatch"),
             Self::LockNotHeld(role) => write!(f, "handover {role:?} lock not held"),
+            Self::InvalidListener(fd) => {
+                write!(f, "handover fd {fd} is not the named loopback listener")
+            }
             Self::StreamNotReadPipe(fd) => write!(f, "handover fd {fd} is not a pipe read end"),
         }
     }
@@ -430,12 +499,12 @@ fn check_declarations(handover: &Handover) -> Result<(), HandoverError> {
     Ok(())
 }
 
-/// Encode a complete format-1 envelope. The caller owns the file and key pipe.
+/// Encode a complete handover envelope. The caller owns the file and key pipe.
 pub(crate) fn encode(handover: &Handover, key: &[u8; 32]) -> Result<Vec<u8>, HandoverError> {
     if handover.format != FORMAT {
         return Err(HandoverError::Format(handover.format));
     }
-    check_declarations(handover)?;
+    handover.check_schema()?;
     let mut bytes = serde_json::to_vec(handover).map_err(|_| HandoverError::Payload)?;
     let tag = HexBytes(<[u8; 32]>::from(hmac(key, &bytes).finalize().into_bytes()));
     bytes.push(b'\n');
@@ -468,11 +537,11 @@ pub(crate) fn decode(bytes: &[u8], key: &[u8; 32]) -> Result<Handover, HandoverE
     }
     let FormatHeader { format } =
         serde_json::from_slice(json).map_err(|_| HandoverError::Payload)?;
-    if format != FORMAT {
+    if !HANDOVER_VERSIONS.contains(&format) {
         return Err(HandoverError::Format(format));
     }
-    let handover = serde_json::from_slice(json).map_err(|_| HandoverError::Payload)?;
-    check_declarations(&handover)?;
+    let handover: Handover = serde_json::from_slice(json).map_err(|_| HandoverError::Payload)?;
+    handover.check_schema()?;
     Ok(handover)
 }
 
@@ -522,22 +591,8 @@ pub(crate) fn validate_inherited_fds<'fd>(
     {
         return Err(HandoverError::LockRoles);
     }
-    let streams: Vec<_> = handover
-        .children
-        .iter()
-        .flat_map(|child| [&child.stdout, &child.stderr])
-        .filter_map(|stream| match stream {
-            StreamWitness::Open { fd, .. } => Some(*fd),
-            StreamWitness::Ended {} => None,
-        })
-        .collect();
     let mut seen = BTreeSet::new();
-    for fd in handover
-        .locks
-        .iter()
-        .map(|lock| lock.fd)
-        .chain(streams.iter().copied())
-    {
+    for fd in handover.descriptor_numbers() {
         if fd < 3 {
             return Err(HandoverError::InvalidFd(fd));
         }
@@ -557,12 +612,36 @@ pub(crate) fn validate_inherited_fds<'fd>(
             borrow(lock.fd)?,
         )?;
     }
-    for fd in streams {
+    for listener in handover.listeners.iter().flatten() {
+        if !is_listener(borrow(listener.fd)?, listener.address) {
+            return Err(HandoverError::InvalidListener(listener.fd));
+        }
+    }
+    for fd in handover.stream_descriptors() {
         if !is_pipe_reader(borrow(fd)?) {
             return Err(HandoverError::StreamNotReadPipe(fd));
         }
     }
     Ok(())
+}
+
+fn is_listener(fd: BorrowedFd<'_>, address: SocketAddr) -> bool {
+    if !fcntl_getfl(fd).is_ok_and(|flags| flags.contains(OFlags::NONBLOCK))
+        || sockopt::socket_type(fd) != Ok(SocketType::STREAM)
+        || sockopt::tcp_nodelay(fd).is_err()
+        || getsockname(fd).and_then(SocketAddr::try_from) != Ok(address)
+    {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    return sockopt::socket_acceptconn(fd) == Ok(true);
+    // Darwin doesn't expose SO_ACCEPTCONN through getsockopt. Reject an
+    // accepted stream; the authenticated writer names only its listen sockets.
+    #[cfg(target_os = "macos")]
+    matches!(
+        rustix::net::getpeername(fd),
+        Ok(None) | Err(rustix::io::Errno::NOTCONN)
+    )
 }
 
 fn check_lock(witness: &LockWitness, path: &Path, fd: BorrowedFd<'_>) -> Result<(), HandoverError> {
@@ -622,7 +701,8 @@ mod tests {
     use std::io::{self, PipeReader, PipeWriter};
     use std::os::fd::AsFd;
 
-    const GOLDEN: &[u8] = include_bytes!("../../tests/fixtures/handover-format-2.txt");
+    const GOLDEN: &[u8] = include_bytes!("../../tests/fixtures/handover-format-3.txt");
+    const PRE_LISTENERS: &[u8] = include_bytes!("../../tests/fixtures/handover-format-2.txt");
     const LEGACY: &[u8] = include_bytes!("../../tests/fixtures/handover-format-1.txt");
     const CHANGED_AUTHORITY: &[u8] =
         include_bytes!("../../tests/fixtures/handover-format-1-changed-authority.txt");
@@ -706,6 +786,16 @@ mod tests {
                     inode: 13,
                 },
             ],
+            listeners: Some(vec![
+                ListenerWitness {
+                    fd: 6,
+                    address: "127.0.0.1:43567".parse().unwrap(),
+                },
+                ListenerWitness {
+                    fd: 7,
+                    address: "[::1]:43567".parse().unwrap(),
+                },
+            ]),
             children: vec![
                 ChildWitness {
                     module_id: "sample".into(),
@@ -785,6 +875,51 @@ mod tests {
     }
 
     #[test]
+    fn only_format_three_has_listener_witnesses() {
+        let mut old = sample();
+        old.format = PRE_LISTENER_FORMAT;
+        old.listeners = None;
+        assert_eq!(decode(PRE_LISTENERS, KEY).unwrap(), old);
+        assert_eq!(encode(&old, KEY), Err(HandoverError::Format(2)));
+
+        let mut body = serde_json::to_value(sample()).unwrap();
+        let listeners = body.as_object_mut().unwrap().remove("listeners").unwrap();
+        assert_eq!(
+            decode(&signed(&body.to_string()), KEY),
+            Err(HandoverError::Payload)
+        );
+        body["listeners"] = serde_json::Value::Null;
+        assert_eq!(
+            decode(&signed(&body.to_string()), KEY),
+            Err(HandoverError::Payload)
+        );
+        body["listeners"] = listeners;
+        body["format"] = PRE_LISTENER_FORMAT.into();
+        assert_eq!(
+            decode(&signed(&body.to_string()), KEY),
+            Err(HandoverError::Payload)
+        );
+    }
+
+    #[test]
+    fn listener_witnesses_must_name_the_bound_loopback_set() {
+        let mut handover = sample();
+        for (v4, v6) in [
+            ("0.0.0.0:43567", "[::1]:43567"),
+            ("127.0.0.1:0", "[::1]:0"),
+            ("127.0.0.1:43567", "[::]:43567"),
+            ("127.0.0.1:43567", "[::1]:43568"),
+        ] {
+            let listeners = handover.listeners.as_mut().unwrap();
+            listeners[0].address = v4.parse().unwrap();
+            listeners[1].address = v6.parse().unwrap();
+            assert_eq!(encode(&handover, KEY), Err(HandoverError::Payload));
+        }
+        handover.listeners = Some(vec![]);
+        assert_eq!(encode(&handover, KEY), Err(HandoverError::Payload));
+    }
+
+    #[test]
     fn changed_authority_and_bad_hmac_fixtures_are_refused() {
         for fixture in [CHANGED_AUTHORITY, BAD_HMAC] {
             assert_eq!(fixture.len(), LEGACY.len());
@@ -826,13 +961,13 @@ mod tests {
     fn version_is_checked_after_authentication_before_schema() {
         assert_eq!(decode(LEGACY, KEY), Err(HandoverError::Format(1)));
         assert_eq!(
-            decode(&signed(r#"{"format":3,"future_member":true}"#), KEY),
-            Err(HandoverError::Format(3)),
+            decode(&signed(r#"{"format":4,"future_member":true}"#), KEY),
+            Err(HandoverError::Format(4)),
         );
         let false_version =
             std::str::from_utf8(GOLDEN)
                 .unwrap()
-                .replacen("\"format\":2", "\"format\":3", 1);
+                .replacen("\"format\":3", "\"format\":4", 1);
         assert_eq!(
             decode(false_version.as_bytes(), KEY),
             Err(HandoverError::Authentication)
@@ -841,7 +976,7 @@ mod tests {
 
     #[test]
     fn format_two_rejects_unknown_members_at_every_schema_level() {
-        let json = std::str::from_utf8(GOLDEN)
+        let json = std::str::from_utf8(PRE_LISTENERS)
             .unwrap()
             .split_once('\n')
             .unwrap()
@@ -947,6 +1082,7 @@ mod tests {
     struct FdFixture {
         dir: ScratchDir,
         locks: [File; 3],
+        listener: std::net::TcpListener,
         readers: [PipeReader; 2],
         writers: [PipeWriter; 2],
     }
@@ -963,9 +1099,12 @@ mod tests {
             });
             let (r1, w1) = io::pipe().unwrap();
             let (r2, w2) = io::pipe().unwrap();
+            let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
             Self {
                 dir,
                 locks,
+                listener,
                 readers: [r1, r2],
                 writers: [w1, w2],
             }
@@ -998,6 +1137,10 @@ mod tests {
                     }
                 })
                 .collect();
+            handover.listeners = Some(vec![ListenerWitness {
+                fd: self.listener.as_raw_fd(),
+                address: self.listener.local_addr().unwrap(),
+            }]);
             handover.children[0].stdout = StreamWitness::Open {
                 fd: self.readers[0].as_raw_fd(),
                 tail: vec![],
@@ -1029,6 +1172,7 @@ mod tests {
                     self.locks
                         .iter()
                         .map(AsFd::as_fd)
+                        .chain(std::iter::once(self.listener.as_fd()))
                         .chain(self.readers.iter().map(AsFd::as_fd))
                         .chain(self.writers.iter().map(AsFd::as_fd))
                         .chain(extra.iter().copied())
@@ -1036,6 +1180,41 @@ mod tests {
                 },
             )
         }
+    }
+
+    #[test]
+    fn listener_descriptor_must_match_the_witness_and_not_alias_other_roles() {
+        let fixture = FdFixture::new();
+        let config = fixture.config(false);
+        let mut handover = fixture.handover(&config);
+        assert_eq!(fixture.validate(&handover, &config, &[]), Ok(()));
+
+        let lock_fd = handover.locks[0].fd;
+        handover.listeners.as_mut().unwrap()[0].fd = lock_fd;
+        assert_eq!(
+            fixture.validate(&handover, &config, &[]),
+            Err(HandoverError::DuplicateFd(lock_fd))
+        );
+
+        let mut handover = fixture.handover(&config);
+        let listener = &mut handover.listeners.as_mut().unwrap()[0];
+        let fd = listener.fd;
+        listener.address = "127.0.0.1:0".parse().unwrap();
+        assert_eq!(
+            fixture.validate(&handover, &config, &[]),
+            Err(HandoverError::InvalidListener(fd))
+        );
+
+        let mut handover = fixture.handover(&config);
+        let _client = std::net::TcpStream::connect(fixture.listener.local_addr().unwrap()).unwrap();
+        let (accepted, _) = fixture.listener.accept().unwrap();
+        accepted.set_nonblocking(true).unwrap();
+        let fd = accepted.as_raw_fd();
+        handover.listeners.as_mut().unwrap()[0].fd = fd;
+        assert_eq!(
+            fixture.validate(&handover, &config, &[accepted.as_fd()]),
+            Err(HandoverError::InvalidListener(fd))
+        );
     }
 
     #[test]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.33
+
+- Keep the daemon's loopback TCP port reserved through an in-place upgrade on
+  Linux and macOS.
+
 ## 0.24.32
 
 - Add `ck app trust`, `ck app trusted`, and `ck app untrust` for managing

@@ -26,7 +26,7 @@ fn bound(outcome: Outcome) -> BoundDaemon {
 fn serve(bound: BoundDaemon) -> JoinHandle<Result<(), ServerError>> {
     let info = &bound.connection_info;
     let auth = ServerAuth::new(info.key.clone(), info.daemon_id, info.daemon_ver.clone());
-    tokio::spawn(serve_listeners(
+    tokio::spawn(crate::server::serve_listeners(
         bound.listeners,
         Arc::new(Router::with_default_self_handler()),
         auth,

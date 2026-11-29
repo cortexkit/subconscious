@@ -9,7 +9,11 @@ pub(crate) fn run(args: &[OsString]) -> bool {
     if args == ["--build-info"] {
         println!(
             "{}",
-            serde_json::json!({"core_version":"1.2.3", "build_git_sha":null, "handover_versions":[2]})
+            serde_json::json!({
+                "core_version":"1.2.3",
+                "build_git_sha":null,
+                "handover_versions":subc_daemon::bootstrap::HANDOVER_VERSIONS,
+            })
         );
         return true;
     }

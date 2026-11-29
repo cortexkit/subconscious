@@ -148,6 +148,7 @@ pub(super) fn entry_pending_fields(
     current: &ConfiguredModule,
     next: &ConfiguredModule,
     applies_configuration: bool,
+    default_drain_timeout: Duration,
 ) -> Vec<subc_control::SupervisorPendingField> {
     use subc_control::{PendingModuleApply as Apply, SupervisorPendingField};
     let mut fields = Vec::new();
@@ -198,19 +199,36 @@ pub(super) fn entry_pending_fields(
         );
     }
     if !applies_configuration {
-        let default = crate::supervise::DEFAULT_DRAIN_TIMEOUT;
         fields.extend(pending_drain_timeout(
-            configured_drain_timeout(current, default),
-            configured_drain_timeout(next, default),
+            configured_drain_timeout(current, default_drain_timeout),
+            configured_drain_timeout(next, default_drain_timeout),
         ));
     }
     fields
 }
 
-fn configured_drain_timeout(entry: &ConfiguredModule, default: Duration) -> Duration {
+pub(super) fn configured_drain_timeout(entry: &ConfiguredModule, default: Duration) -> Duration {
     entry
         .drain_timeout_ms
         .map_or(default, Duration::from_millis)
+}
+
+pub(super) fn live_change(
+    module_id: &str,
+    health_changed: bool,
+    drain_changed: bool,
+) -> Option<subc_control::SupervisorLiveChange> {
+    (health_changed || drain_changed).then(|| subc_control::SupervisorLiveChange {
+        module_id: module_id.to_string(),
+        fields: [
+            ("health", health_changed),
+            ("drain_timeout_ms", drain_changed),
+        ]
+        .into_iter()
+        .filter(|(_, changed)| *changed)
+        .map(|(field, _)| field.to_string())
+        .collect(),
+    })
 }
 
 fn pending_drain_timeout(
@@ -265,15 +283,15 @@ impl ControlHandler {
                 )
             })
             .unwrap_or_default();
-        let Some(mut next) = proposed.cloned().or(recorded) else {
+        let Some(next) = proposed.cloned().or(recorded) else {
             return Ok(Vec::new());
         };
-        if let Some(context) = &self.rescan {
-            next.drain_timeout_ms = Some(duration_ms(configured_drain_timeout(
-                &next,
-                context.supervisor.default_drain_timeout(),
-            )));
-        }
+        let default_drain_timeout = self
+            .rescan
+            .as_ref()
+            .map_or(crate::supervise::DEFAULT_DRAIN_TIMEOUT, |context| {
+                context.supervisor.default_drain_timeout()
+            });
         let status = module.status().map_err(|e| e.to_string())?;
         let mut current = next.clone();
         current.register_timeout = module
@@ -290,7 +308,12 @@ impl ControlHandler {
             Some(self.route_bind_relay_timeout_for(id).as_millis() as u64);
         current.registration_channel =
             approved_registration_channel.unwrap_or(registration_channel);
-        let mut fields = entry_pending_fields(&current, &next, applies_configuration);
+        let mut fields = entry_pending_fields(
+            &current,
+            &next,
+            applies_configuration,
+            default_drain_timeout,
+        );
         // The caller passes the publication it already read for the whole
         // list, so a status of many modules reads it once. With no settings
         // owner, or one reporting an unstamped install, nothing is pending.
@@ -322,6 +345,7 @@ pub(super) struct RescanPlan {
     /// one until it restarts.
     pub(super) changed_pending_reload: Vec<String>,
     pub(super) changed_pending: Vec<subc_control::SupervisorPendingModule>,
+    pub(super) changed_live: Vec<subc_control::SupervisorLiveChange>,
     /// Modules whose launch spec, health policy, or drain budget changes.
     pub(super) configuration_changes: BTreeSet<String>,
     pub(super) enabled_changes: BTreeSet<String>,
@@ -335,6 +359,7 @@ impl RescanPlan {
             removed: self.removed.clone(),
             changed_pending_reload: self.changed_pending_reload.clone(),
             changed_pending: self.changed_pending.clone(),
+            changed_live: self.changed_live.clone(),
             enabled_changes: self.enabled_changes.iter().cloned().collect(),
             unchanged: self.unchanged,
             preview: true,
@@ -1122,7 +1147,11 @@ impl ControlHandler {
         };
         let reconciled = match (&mode, approved_preview.as_ref()) {
             (RescanMode::Preview, Some(approved)) => Ok((
-                config_gate::preview_approved_daemon(approved, &modules),
+                config_gate::preview_approved_daemon(
+                    approved,
+                    &modules,
+                    context.supervisor.default_drain_timeout(),
+                ),
                 Vec::new(),
             )),
             (RescanMode::Candidate(candidate), _) => self
@@ -1244,6 +1273,7 @@ impl ControlHandler {
             .collect::<Vec<_>>();
         let mut changed_pending_reload = Vec::new();
         let mut changed_pending = Vec::new();
+        let mut changed_live = Vec::new();
         let mut configuration_changes = BTreeSet::new();
         let mut enabled_changes = BTreeSet::new();
         let mut unchanged = 0_u32;
@@ -1262,8 +1292,8 @@ impl ControlHandler {
             let launch_changed = current.spec != configured_module.module_spec();
             let drain_timeout = configured_drain_timeout(configured_module, default_drain_timeout);
             let drain_changed = current.drain_changed(drain_timeout);
-            let configuration_changed =
-                launch_changed || current.health != configured_module.health || drain_changed;
+            let health_changed = current.health != configured_module.health;
+            let configuration_changed = launch_changed || health_changed || drain_changed;
             let pending = self.pending_module_fields(
                 &current.module,
                 Some(configured_module),
@@ -1312,6 +1342,7 @@ impl ControlHandler {
             if configuration_changed {
                 configuration_changes.insert(module_id.clone());
             }
+            changed_live.extend(live_change(module_id, health_changed, drain_changed));
             if launch_changed {
                 changed_pending_reload.push(module_id.clone());
             }
@@ -1329,6 +1360,7 @@ impl ControlHandler {
             removed,
             changed_pending_reload,
             changed_pending,
+            changed_live,
             configuration_changes,
             enabled_changes,
             unchanged,
@@ -1373,6 +1405,7 @@ impl ControlHandler {
             removed,
             changed_pending_reload,
             mut changed_pending,
+            changed_live,
             configuration_changes,
             enabled_changes,
             unchanged,
@@ -1538,6 +1571,7 @@ impl ControlHandler {
                 removed,
                 changed_pending_reload,
                 changed_pending,
+                changed_live,
                 enabled_changes: enabled_changes.iter().cloned().collect(),
                 unchanged,
                 preview: false,

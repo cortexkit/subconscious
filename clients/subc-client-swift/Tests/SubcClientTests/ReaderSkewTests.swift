@@ -206,7 +206,9 @@ final class ReaderSkewTests: XCTestCase {
 
     func testReaderSkewCloseReasonsSentOnEveryNegotiatedOpen() throws {
         let transport = negotiatedTransport { frame, transport in
-            try transport.enqueue(frame, json: ["capabilities": [ROUTE_CLOSE_REASONS_CAPABILITY]])
+            try transport.enqueue(frame, json: [
+                "capabilities": [ROUTE_CLOSE_REASONS_CAPABILITY], "pid": 4242, "uptime_ms": 90_123,
+            ])
         }
         let client = SubcClient.connected(transport: transport)
         _ = try open(client)

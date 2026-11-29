@@ -8,8 +8,9 @@ use cortexkit_test_support::ScratchDir;
 use serde_json::{json, Value};
 use subc_control::{
     ActivityActor, ActivityQueryRequest, ActivityRecordRequest, ClientControlRequest,
-    ClientControlResponse, RescanExpect, RescanModuleActionKind, SupervisorRescanResult,
-    CONFIG_CHANGED_SINCE_PREVIEW, RESCAN_CANDIDATE_MAX_BYTES, RESCAN_CANDIDATE_PREVIEW_CAPABILITY,
+    ClientControlResponse, RescanExpect, RescanModuleActionKind, SupervisorLiveChange,
+    SupervisorRescanResult, CONFIG_CHANGED_SINCE_PREVIEW, RESCAN_CANDIDATE_MAX_BYTES,
+    RESCAN_CANDIDATE_PREVIEW_CAPABILITY,
 };
 use subc_protocol::{
     manifest::{CapabilityDeclarations, CapabilityNeed, CapabilityRequirement, ModuleManifest},
@@ -211,6 +212,67 @@ fn doc(modules: Value) -> String {
 /// and enabled.
 fn entry(enabled: bool) -> Value {
     json!({"program": "subc-rescan-checked-test-missing-program", "protocol": "none", "enabled": enabled})
+}
+
+async fn assert_rescan_reports_live_change(field: &str, value: Value, launch_change: bool) {
+    let dir = ScratchDir::new("rescan-live-change");
+    let rig = Rig::new(&dir.join("subc.jsonc"), "live-change");
+    let mut a = entry(false);
+    let mut b = entry(false);
+    b["drain_timeout_ms"] = json!(11_000);
+    rig.write(&doc(json!({"a": a, "b": b})));
+    assert_eq!(rig.apply_file().await.added, ["a", "b"]);
+
+    if launch_change {
+        a["program"] = json!("subc-rescan-checked-test-replacement-program");
+    }
+    b[field] = value;
+    let candidate = doc(json!({"a": a, "b": b}));
+    rig.write(&candidate);
+
+    let checked = rig.preview(&candidate).await.unwrap();
+    let action = checked
+        .module_actions
+        .iter()
+        .find(|a| a.module_id == "b")
+        .unwrap();
+    assert_eq!(action.action, RescanModuleActionKind::Reload);
+    assert_eq!(action.changed, [field]);
+
+    let pending_reload = if launch_change { vec!["a"] } else { vec![] };
+    let live = [SupervisorLiveChange {
+        module_id: "b".to_string(),
+        fields: vec![field.to_string()],
+    }];
+    for preview in [true, false] {
+        let result = rig
+            .rescan(ClientControlRequest::SupervisorRescan { preview })
+            .await
+            .unwrap();
+        assert_eq!(result.preview, preview);
+        assert_eq!(result.changed_pending_reload, pending_reload);
+        assert_eq!(result.changed_live, live);
+        assert_eq!(result.unchanged, u32::from(!launch_change));
+    }
+    assert_eq!(checked.changed_live, live);
+    let unchanged = rig.apply_file().await;
+    assert!(unchanged.changed_live.is_empty(), "{unchanged:?}");
+    assert_eq!(unchanged.unchanged, 2);
+}
+
+#[tokio::test]
+async fn rescan_reports_live_drain_only_in_preview_and_apply() {
+    assert_rescan_reports_live_change("drain_timeout_ms", json!(12_000), false).await;
+}
+
+#[tokio::test]
+async fn rescan_reports_live_health_only_in_preview_and_apply() {
+    assert_rescan_reports_live_change("health", json!({"cadence_ms": 60_000}), false).await;
+}
+
+#[tokio::test]
+async fn rescan_reports_live_drain_alongside_another_modules_launch_change() {
+    assert_rescan_reports_live_change("drain_timeout_ms", json!(12_000), true).await;
 }
 
 #[tokio::test]

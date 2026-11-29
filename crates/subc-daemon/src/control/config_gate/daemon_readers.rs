@@ -1,3 +1,4 @@
+use super::super::rescan_checked::{configured_drain_timeout, entry_pending_fields, live_change};
 use super::*;
 use crate::daemon_config::{ConfiguredModule, DaemonConfig};
 
@@ -6,12 +7,14 @@ type Differences = Vec<serde_json::Value>;
 pub(in crate::control) fn preview_approved_daemon(
     current: &DaemonConfig,
     proposed: &[ConfiguredModule],
+    default_drain_timeout: std::time::Duration,
 ) -> SupervisorRescanResult {
     let mut result = SupervisorRescanResult {
         added: vec![],
         removed: vec![],
         changed_pending_reload: vec![],
         changed_pending: vec![],
+        changed_live: vec![],
         enabled_changes: vec![],
         unchanged: 0,
         preview: true,
@@ -32,11 +35,11 @@ pub(in crate::control) fn preview_approved_daemon(
         };
         let launch_changed = old.module_spec() != next.module_spec();
         let enabled_changed = old.enabled != next.enabled;
-        let fields = super::super::rescan_checked::entry_pending_fields(
-            old,
-            next,
-            launch_changed || old.health != next.health,
-        );
+        let health_changed = old.health != next.health;
+        let drain_changed = configured_drain_timeout(old, default_drain_timeout)
+            != configured_drain_timeout(next, default_drain_timeout);
+        let configuration_changed = launch_changed || health_changed || drain_changed;
+        let fields = entry_pending_fields(old, next, configuration_changed, default_drain_timeout);
         let has_pending = !fields.is_empty();
         if has_pending {
             result
@@ -55,10 +58,13 @@ pub(in crate::control) fn preview_approved_daemon(
         if launch_changed {
             result.changed_pending_reload.push(next.module_id.clone());
         }
+        result
+            .changed_live
+            .extend(live_change(&next.module_id, health_changed, drain_changed));
         if enabled_changed {
             result.enabled_changes.push(next.module_id.clone());
         }
-        if !launch_changed && !enabled_changed && old.health == next.health && !has_pending {
+        if !configuration_changed && !enabled_changed && !has_pending {
             result.unchanged += 1;
         }
     }
@@ -68,6 +74,9 @@ pub(in crate::control) fn preview_approved_daemon(
         .filter(|old| !proposed.iter().any(|next| old.module_id == next.module_id))
         .map(|old| old.module_id.clone())
         .collect();
+    result
+        .changed_live
+        .sort_by(|a, b| a.module_id.cmp(&b.module_id));
     result
 }
 

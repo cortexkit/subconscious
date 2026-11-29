@@ -267,19 +267,16 @@ async fn daemon_reports_and_renders_route_counters() {
     // The `ck daemon --json` above has exited, but its connection counts until
     // the daemon reads the close. The line below prints the count.
     wait_for_connected_clients(&server, 0).await;
-    let uptime_before = connection_file_elapsed(&server.connection_file_path);
     let output = ck_with_subc(&server.connection_file_path, ["daemon"]);
     assert_exit(&output, 0);
-    let uptime_after = connection_file_elapsed(&server.connection_file_path);
-    assert_rendered_with_uptime(&output, &uptime_before, &uptime_after, |uptime| {
+    assert_eq!(
+        text(&output.stdout),
         format!(
-            // The in-process test daemon is built without a machine id, so the
-            // line says the id is not reported rather than omitting it.
-            "daemon {} · pid {} · up {uptime} · 1 clients · no frame drops in the last 10 minutes\nmachine id: not reported by this daemon\n",
+            "daemon {} · pid {} · up unknown · 1 clients · no frame drops in the last 10 minutes\nmachine id: not reported by this daemon\n",
             common::TEST_DAEMON_VER,
             std::process::id()
         )
-    });
+    );
 
     let verbose = ck_with_subc(&server.connection_file_path, ["daemon", "--verbose"]);
     assert_exit(&verbose, 0);
@@ -291,11 +288,117 @@ async fn daemon_reports_and_renders_route_counters() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn describe_status_prefers_reply_pid_and_uptime() {
+    let daemon = common::scripted_daemon::ScriptedDescribeDaemon::start(
+        "ck-describe-current",
+        "test-daemon",
+        json!({"op": "server.describe", "pid": u32::MAX, "uptime_ms": 90_123, "connected_clients": 1}),
+    )
+    .await;
+    let output = ck_with_subc(&daemon.connection_file_path, ["daemon"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.starts_with("daemon test-daemon · pid 4294967295 · up 1m · "),
+        "{stdout}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn describe_status_labels_connection_file_fallback() {
+    let daemon = common::scripted_daemon::ScriptedDescribeDaemon::start(
+        "ck-describe-legacy",
+        "test-daemon",
+        json!({"op": "server.describe", "connected_clients": 1}),
+    )
+    .await;
+    let output = ck_with_subc(&daemon.connection_file_path, ["daemon"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.starts_with(&format!(
+            "daemon test-daemon · pid {} (from connection file) · up unknown · ",
+            std::process::id(),
+        )),
+        "{stdout}"
+    );
+}
+
 /// The dashboard's production deadline is two seconds. On a loaded 2-vCPU CI
 /// runner a healthy test daemon has taken longer to answer, and `ck` then
 /// rendered it as stopped. The tests below prove what a live daemon renders, not
 /// the deadline, so they give the probe more time.
 const LIVE_DASHBOARD_PROBE_TIMEOUT_MS: &str = "20000";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn describe_status_dashboard_uses_reply_pid_and_uptime() {
+    let replies = [
+        (
+            ClientControlRequest::ServerDescribe {},
+            ClientControlResponse::ServerDescribe {
+                protocol_ver: PROTOCOL_VERSION,
+                subc_ops: vec![],
+                capabilities: vec![],
+                connected_clients: 1,
+                counters: None,
+                build_git_sha: None,
+                build_lock_digest: None,
+                capability_requirements: vec![],
+                machine_id: None,
+                config_path: None,
+                pid: Some(u32::MAX),
+                uptime_ms: Some(90_123),
+            },
+        ),
+        (
+            ClientControlRequest::SupervisorList {},
+            ClientControlResponse::SupervisorList {
+                generation: 0,
+                modules: vec![],
+                daemon: None,
+                agent_commands: None,
+            },
+        ),
+        (
+            ClientControlRequest::SupervisorHealth {},
+            ClientControlResponse::SupervisorHealth {
+                generation: 0,
+                modules: vec![],
+            },
+        ),
+    ];
+    let mut daemon = ScriptedDaemon::start(
+        "ck-describe-dashboard",
+        replies
+            .into_iter()
+            .map(|(expected, reply)| ScriptedControlStep {
+                expected,
+                action: ScriptedControlAction::Reply(Box::new(reply)),
+            })
+            .collect(),
+    )
+    .await;
+    let output = ck_command()
+        .env(
+            "CK_TEST_DASHBOARD_PROBE_TIMEOUT_MS",
+            LIVE_DASHBOARD_PROBE_TIMEOUT_MS,
+        )
+        .arg("--subc")
+        .arg(&daemon.connection_file_path)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.starts_with(&format!(
+            "ck {} · daemon running (pid 4294967295, up 1m, 1 clients)\n",
+            env!("CARGO_PKG_VERSION"),
+        )),
+        "{stdout}"
+    );
+    daemon.assert_complete().await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bare_ck_renders_live_dashboard_and_commands() {
@@ -1566,7 +1669,6 @@ async fn bare_ck_renders_degraded_module_and_no_updates_byte_for_byte() {
         ),
     )
     .unwrap();
-    let uptime_before = connection_file_elapsed(&server.connection_file_path);
     let output = ck_command()
         .args(["--subc"])
         .arg(&server.connection_file_path)
@@ -1578,14 +1680,14 @@ async fn bare_ck_renders_degraded_module_and_no_updates_byte_for_byte() {
         .output()
         .unwrap();
     assert_exit(&output, 0);
-    let uptime_after = connection_file_elapsed(&server.connection_file_path);
-    assert_rendered_with_uptime(&output, &uptime_before, &uptime_after, |uptime| {
+    assert_eq!(
+        text(&output.stdout),
         format!(
-            "ck {} · daemon running (pid {}, up {uptime}, 2 clients)\nmodules: insula degraded (1 provider failing)\nupdates: none\n\ncommands: setup · upgrade · module · health · routes · quota · daemon · doctor\nrun `ck <command>` for its verbs, `ck --help` for everything\n",
+            "ck {} · daemon running (pid {}, up unknown, 2 clients)\nmodules: insula degraded (1 provider failing)\nupdates: none\n\ncommands: setup · upgrade · module · health · routes · quota · daemon · doctor\nrun `ck <command>` for its verbs, `ck --help` for everything\n",
             env!("CARGO_PKG_VERSION"),
             std::process::id()
         )
-    });
+    );
 
     module.stop().await.unwrap();
 }
@@ -2665,40 +2767,6 @@ fn single_row_table<const N: usize>(headers: [&str; N], row: [&str; N]) -> Strin
             + "\n"
     };
     format!("{}{}", render(headers), render(row))
-}
-
-/// Asserts `output` renders the daemon uptime taken at some instant while the
-/// command ran. The CLI reads the uptime mid-run, so a test that samples it
-/// once, before or after, fails whenever a whole second ticks over in
-/// between. Sampling both sides bounds the value the CLI can have printed.
-fn assert_rendered_with_uptime(
-    output: &Output,
-    before: &str,
-    after: &str,
-    render: impl Fn(&str) -> String,
-) {
-    let actual = text(&output.stdout);
-    assert!(
-        actual == render(before) || actual == render(after),
-        "rendered output matched neither uptime sample ({before}, {after}):\n{actual}"
-    );
-}
-
-fn connection_file_elapsed(path: &Path) -> String {
-    let seconds = fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .and_then(|modified| modified.elapsed().map_err(std::io::Error::other))
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3_600 {
-        format!("{}m", seconds / 60)
-    } else if seconds < 86_400 {
-        format!("{}h", seconds / 3_600)
-    } else {
-        format!("{}d", seconds / 86_400)
-    }
 }
 
 fn age_from_ms(timestamp_ms: u64) -> String {

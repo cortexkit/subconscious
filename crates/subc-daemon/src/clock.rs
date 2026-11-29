@@ -36,9 +36,20 @@ impl StartClock {
         self.derive(wall_now_ms(), monotonic_now())
     }
 
+    pub(crate) fn uptime_ms(self) -> u64 {
+        self.elapsed_ms(monotonic_now())
+    }
+
     fn derive(self, wall_ms: u64, monotonic: Duration) -> u64 {
-        let elapsed_ms = monotonic.saturating_sub(self.started_monotonic).as_millis();
-        wall_ms.saturating_sub(elapsed_ms.try_into().unwrap_or(u64::MAX))
+        wall_ms.saturating_sub(self.elapsed_ms(monotonic))
+    }
+
+    fn elapsed_ms(self, monotonic: Duration) -> u64 {
+        monotonic
+            .saturating_sub(self.started_monotonic)
+            .as_millis()
+            .try_into()
+            .unwrap_or(u64::MAX)
     }
 }
 

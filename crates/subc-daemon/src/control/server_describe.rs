@@ -104,6 +104,11 @@ impl ControlHandler {
                 .rescan
                 .as_ref()
                 .and_then(|context| rescan_checked::reported_config_path(&context.config_path)),
+            pid: Some(std::process::id()),
+            uptime_ms: self
+                .daemon_provenance
+                .start_clock
+                .map(crate::clock::StartClock::uptime_ms),
         };
         Ok(vec![control_response_body_frame(
             &frame,

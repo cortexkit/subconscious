@@ -174,6 +174,47 @@ async fn config_readers_preview_records_files_candidate_records_nothing() {
     module.stop().await.unwrap();
 }
 
+async fn assert_stamped_rescan_reports_live_field(field: &str, value: serde_json::Value) {
+    let rig = Rig::new();
+    let owner = Arc::new(rig.owner("reader-preview-live"));
+    rig.stamp(&owner);
+    assert!(owner.approved_daemon_configuration().unwrap().is_some());
+    let (handler, module, _) = handler(&rig, owner.clone()).await;
+    let configuration = module.configuration().unwrap();
+    let drain_timeout = module.status().unwrap().drain_timeout;
+    let path = rig.path.join("subc.jsonc");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["modules"]["a"][field] = value;
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+
+    let reply = request(&handler, json!({"op":"supervisor.rescan","preview":true})).await;
+    assert_eq!(reply["op"], "supervisor.rescan", "{reply}");
+    assert_eq!(reply["preview"], true, "{reply}");
+    assert_eq!(
+        reply["changed_live"],
+        json!([{"module_id":"a","fields":[field]}]),
+        "{reply}"
+    );
+    assert_eq!(reply["changed_pending_reload"], json!([]), "{reply}");
+    assert!(reply.get("changed_pending").is_none(), "{reply}");
+    assert_eq!(reply["unchanged"], 0, "{reply}");
+    assert_eq!(owner.status().unwrap().pending_proposals, 1);
+    assert_eq!(module.configuration().unwrap(), configuration);
+    assert_eq!(module.status().unwrap().drain_timeout, drain_timeout);
+    module.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn config_readers_stamped_preview_reports_live_drain_only() {
+    assert_stamped_rescan_reports_live_field("drain_timeout_ms", json!(12_000)).await;
+}
+
+#[tokio::test]
+async fn config_readers_stamped_preview_reports_live_health_only() {
+    assert_stamped_rescan_reports_live_field("health", json!({"cadence_ms":60_000})).await;
+}
+
 #[tokio::test]
 async fn config_readers_execute_and_checked_refuse_before_legacy_prompt() {
     struct NoPrompt;

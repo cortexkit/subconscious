@@ -40,6 +40,7 @@ exit: Some(0)
   },
   "machine_id": "<machine_ids>",
   "op": "server.describe",
+  "pid": "<pids>",
   "protocol_ver": 2,
   "subc_ops": [
     "claim.mint",
@@ -75,6 +76,7 @@ exit: Some(0)
     "policy_root.set",
     "policy_root.recover",
     "config.revert"
-  ]
+  ],
+  "uptime_ms": "<uptimes>"
 }
 --- stderr ---

@@ -251,7 +251,9 @@ describe("reader skew", () => {
     h.setHandler((frame) => {
       const body = JSON.parse(new TextDecoder().decode(frame.body));
       if (body.op === "server.describe") describes++;
-      h.reply(frame, body.op === "server.describe" ? { op: body.op, capabilities: ["route-close-reasons/v1"] } : {
+      h.reply(frame, body.op === "server.describe" ? {
+        op: body.op, capabilities: ["route-close-reasons/v1"], pid: 4242, uptime_ms: 90_123,
+      } : {
         op: body.op, route_channel: h.requests.length, route_epoch: 1,
       });
     });

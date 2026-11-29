@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.44.4
+
+- Require subc-control 0.44.0 and accept additional daemon description
+  metadata.
+
 ## 0.44.3
 
 - Add `ModuleHandle::daemon_ops`, the control ops listed in this connection's

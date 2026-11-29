@@ -25,6 +25,7 @@
   },
   "machine_id": "fedcba9876543210fedcba9876543210",
   "op": "server.describe",
+  "pid": 4242,
   "protocol_ver": 2,
   "subc_ops": [
     "server.describe",
@@ -45,5 +46,6 @@
     "supervisor.terminals",
     "supervisor.routes",
     "supervisor.provenance"
-  ]
+  ],
+  "uptime_ms": 90123
 }

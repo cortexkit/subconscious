@@ -26,6 +26,7 @@ mod activity;
 mod ck_help;
 mod ck_hub;
 mod ck_hub_setup;
+mod ck_rescan_text;
 mod ck_setup_cli;
 mod ck_upgrade_cli;
 use ck_upgrade_cli::upgrade_command;
@@ -763,8 +764,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
 /// `ck health`.
 struct DashboardSnapshot {
     daemon_ver: String,
-    pid: u32,
-    path: PathBuf,
+    connection_file_pid: u32,
     describe: Value,
     modules: Value,
     health: Value,
@@ -1056,8 +1056,7 @@ async fn dashboard_probe(resolved: ResolvedConnection) -> Result<DashboardSnapsh
         .map_err(|error| dashboard_connection_error(&path, error))?;
     Ok(DashboardSnapshot {
         daemon_ver: client.info.daemon_ver.clone(),
-        pid: client.info.pid,
-        path: client.path.clone(),
+        connection_file_pid: client.info.pid,
         describe,
         modules,
         health,
@@ -1071,13 +1070,10 @@ fn print_dashboard(
     verbose: bool,
 ) {
     let clients = display_field(&snapshot.describe, "connected_clients");
-    let uptime = connection_file_age(&snapshot.path)
-        .map(format_duration)
-        .unwrap_or_else(|| "-".to_string());
+    let (pid, uptime) = daemon_pid_and_uptime(&snapshot.describe, snapshot.connection_file_pid);
     println!(
-        "ck {} · daemon running (pid {}, up {uptime}, {clients} clients)",
-        env!("CARGO_PKG_VERSION"),
-        snapshot.pid
+        "ck {} · daemon running (pid {pid}, up {uptime}, {clients} clients)",
+        env!("CARGO_PKG_VERSION")
     );
     print_dashboard_module_summary(&snapshot.modules, &snapshot.health);
     if let Some(alerts) = dashboard_alerts_line(&snapshot.describe) {
@@ -3310,7 +3306,7 @@ async fn module_rescan(
     if json_output.enabled {
         json_output.print(&result)?;
     } else {
-        print_rescan_table(&result);
+        ck_rescan_text::print_rescan_table(&result);
     }
     Ok(())
 }
@@ -3893,14 +3889,11 @@ async fn daemon(
         return Ok(());
     }
 
-    let uptime = connection_file_age(&client.path)
-        .map(format_duration)
-        .unwrap_or_else(|| "-".to_string());
+    let (pid, uptime) = daemon_pid_and_uptime(&describe, client.info.pid);
     let clients = display_field(&describe, "connected_clients");
     println!(
-        "daemon {} · pid {} · up {uptime} · {clients} clients · {}",
+        "daemon {} · pid {pid} · up {uptime} · {clients} clients · {}",
         client.info.daemon_ver,
-        client.info.pid,
         daemon_frame_drop_summary(&describe)
     );
     match describe.get("machine_id").and_then(Value::as_str) {
@@ -5510,10 +5503,6 @@ fn image_reload_sentence(image: Option<&Value>) -> String {
     }
 }
 
-fn preview_rescan_changed_label() -> &'static str {
-    "would change (pending reload)"
-}
-
 fn pending_apply_text(applies: &str) -> &'static str {
     match applies {
         "next_supervision" => "when supervision next starts (daemon restart, or remove and re-add)",
@@ -5568,177 +5557,6 @@ fn pending_field_lines(fields: Option<&Vec<Value>>, values: bool) -> Vec<String>
             terminal_safe_string(&format!("{label}{value} pending: applies {applies}"))
         })
         .collect()
-}
-
-fn rescan_pending_lines(result: &Value) -> Vec<String> {
-    result
-        .get("changed_pending")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|module| {
-            format!(
-                "{} ({})",
-                terminal_safe_string(
-                    module
-                        .get("module_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                ),
-                pending_field_lines(module.get("fields").and_then(Value::as_array), false)
-                    .join("; ")
-            )
-        })
-        .collect()
-}
-
-fn print_rescan_table(result: &Value) {
-    let preview = result
-        .get("preview")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !preview {
-        print_applied_rescan_table(result);
-        return;
-    }
-
-    let module_ids = |field: &str| {
-        result
-            .get(field)
-            .and_then(Value::as_array)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(Value::as_str)
-                    .map(terminal_safe_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .filter(|ids| !ids.is_empty())
-    };
-    let added = module_ids("added");
-    let removed = module_ids("removed");
-    let changed = module_ids("changed_pending_reload");
-    let pending = rescan_pending_lines(result);
-    let enabled = module_ids("enabled_changes");
-    let restart_required = module_ids("restart_required");
-    let warnings = result
-        .get("capability_warnings")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(terminal_safe_string)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    if added.is_none()
-        && removed.is_none()
-        && changed.is_none()
-        && pending.is_empty()
-        && enabled.is_none()
-        && restart_required.is_none()
-        && warnings.is_empty()
-    {
-        let unchanged = result.get("unchanged").and_then(Value::as_u64).unwrap_or(0);
-        println!("no changes: {unchanged} modules match subc.jsonc");
-        return;
-    }
-
-    if let Some(ids) = added {
-        println!("{}: {ids}", if preview { "would add" } else { "added" });
-    }
-    if let Some(ids) = removed {
-        println!(
-            "{}: {ids}",
-            if preview { "would remove" } else { "removed" }
-        );
-    }
-    if let Some(ids) = changed {
-        println!("{}: {ids}", preview_rescan_changed_label());
-    }
-    for line in pending {
-        println!("would change, pending: {line}");
-    }
-    if let Some(ids) = enabled {
-        println!(
-            "{}: {ids}",
-            if preview {
-                "would change enabled state"
-            } else {
-                "changed enabled state"
-            }
-        );
-    }
-    if let Some(sections) = restart_required {
-        println!("needs daemon restart: {sections}");
-        println!("ignored sections: {sections}");
-    }
-    for warning in warnings {
-        println!("warning: {warning}");
-    }
-}
-
-fn print_applied_rescan_table(result: &Value) {
-    let module_ids = |field: &str| {
-        result
-            .get(field)
-            .and_then(Value::as_array)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(Value::as_str)
-                    .map(terminal_safe_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .filter(|ids| !ids.is_empty())
-            .unwrap_or_else(|| "-".to_string())
-    };
-    let mut rows = vec![
-        vec!["added".to_string(), module_ids("added")],
-        vec!["removed".to_string(), module_ids("removed")],
-        vec![
-            "changed-pending-reload".to_string(),
-            module_ids("changed_pending_reload"),
-        ],
-        vec!["enabled-changed".to_string(), module_ids("enabled_changes")],
-        vec![
-            "unchanged".to_string(),
-            result
-                .get("unchanged")
-                .and_then(Value::as_u64)
-                .map(|count| count.to_string())
-                .unwrap_or_else(|| "-".to_string()),
-        ],
-    ];
-    let pending = rescan_pending_lines(result);
-    if !pending.is_empty() {
-        rows.insert(
-            rows.len() - 1,
-            vec!["changed, pending".to_string(), pending.join(", ")],
-        );
-    }
-    print_table(&["change", "modules / count"], rows);
-    if let Some(changed) = result
-        .get("changed_pending_reload")
-        .and_then(Value::as_array)
-    {
-        if !changed.is_empty() {
-            println!(
-                "restart deferred; apply with `ck module restart <id>` for each changed module"
-            );
-        }
-    }
-    if let Some(warnings) = result.get("capability_warnings").and_then(Value::as_array) {
-        for warning in warnings.iter().filter_map(Value::as_str) {
-            println!("warning: {}", terminal_safe_string(warning));
-        }
-    }
-    let restart_required = module_ids("restart_required");
-    if restart_required != "-" {
-        println!("needs daemon restart: {restart_required}");
-    }
 }
 
 fn print_status_table(
@@ -6612,9 +6430,19 @@ fn terminal_safe_json(value: &Value) -> Value {
     }
 }
 
-fn connection_file_age(path: &Path) -> Option<Duration> {
-    let modified = fs::metadata(path).ok()?.modified().ok()?;
-    SystemTime::now().duration_since(modified).ok()
+fn daemon_pid_and_uptime(describe: &Value, connection_file_pid: u32) -> (String, String) {
+    let pid = describe
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .map(|pid| pid.to_string())
+        .unwrap_or_else(|| format!("{connection_file_pid} (from connection file)"));
+    let uptime = describe
+        .get("uptime_ms")
+        .and_then(Value::as_u64)
+        .map(|ms| format_duration(Duration::from_millis(ms)))
+        .unwrap_or_else(|| "unknown".to_string());
+    (pid, uptime)
 }
 
 /// How long ago the daemon collected a health entry, in seconds.
@@ -8412,7 +8240,7 @@ mod tests {
 
     #[test]
     fn rescan_preview_changed_label_pairs_with_deferred_apply_label() {
-        let preview = preview_rescan_changed_label();
+        let preview = ck_rescan_text::preview_rescan_changed_label();
         assert_eq!(preview, "would change (pending reload)");
         assert!(!preview.contains("restart"));
         let applied = "changed-pending-reload";
@@ -10066,7 +9894,7 @@ mod tests {
         ]);
         assert!(pending_field_lines(None, true).is_empty());
         let result = json!({"changed_pending":[{"module_id":"worker","fields":fields}]});
-        let rows = rescan_pending_lines(&result);
+        let rows = ck_rescan_text::rescan_pending_lines(&result);
         assert!(rows[0]
             .starts_with("worker (register timeout pending: applies when supervision next starts"));
     }

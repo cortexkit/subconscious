@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.23
+
+- Require subc-client-rs 0.44.4. Test against subc-control 0.44.0, subc-core
+  0.24.25 and subc-daemon 0.54.12.
+
 ## 0.13.22
 
 - Bundle SQLite 3.54.1 via rusqlite 0.43 to include the WAL-reset fix.

@@ -12,11 +12,11 @@ use subc_control::{
     RescanModuleActionKind, RouteCloseReason, RunningImageAgreement, RunningImageEvidence,
     RunningImageUnavailableReason, SpawnCursor, SpawnEvent, SpawnEventKind, SpawnSnapshot,
     StagedGeneration, StderrCaptureState, StderrTail, StderrTailEntry, SupervisorDaemonProvenance,
-    SupervisorEntry, SupervisorHealthEntry, SupervisorHealthStatus, SupervisorModuleProvenance,
-    SupervisorObservedProcess, SupervisorRescanResult, SupervisorRoute, SupervisorRouteConsumer,
-    SupervisorRouteModule, SupervisorRouteOpener, SupervisorRouteTransport, APP_NOT_INSTALLED,
-    APP_OPEN_DISABLED, APP_OPEN_ERROR_CODES, APP_OPEN_NOT_USED, APP_UNKNOWN,
-    APP_VERIFICATION_FAILED,
+    SupervisorEntry, SupervisorHealthEntry, SupervisorHealthStatus, SupervisorLiveChange,
+    SupervisorModuleProvenance, SupervisorObservedProcess, SupervisorRescanResult, SupervisorRoute,
+    SupervisorRouteConsumer, SupervisorRouteModule, SupervisorRouteOpener,
+    SupervisorRouteTransport, APP_NOT_INSTALLED, APP_OPEN_DISABLED, APP_OPEN_ERROR_CODES,
+    APP_OPEN_NOT_USED, APP_UNKNOWN, APP_VERIFICATION_FAILED,
 };
 use subc_protocol::{
     manifest::{
@@ -699,6 +699,8 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 // Absent for the same reason: a daemon predating the config
                 // path sends no key.
                 config_path: None,
+                pid: None,
+                uptime_ms: None,
             },
         ),
         (
@@ -731,6 +733,8 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 capability_requirements: Vec::new(),
                 machine_id: Some("fedcba9876543210fedcba9876543210".to_string()),
                 config_path: None,
+                pid: Some(4242),
+                uptime_ms: Some(90_123),
             },
         ),
         (
@@ -749,6 +753,8 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 capability_requirements: Vec::new(),
                 machine_id: None,
                 config_path: Some("/Users/alex/.config/cortexkit/subc.jsonc".into()),
+                pid: None,
+                uptime_ms: None,
             },
         ),
         (
@@ -816,6 +822,10 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                     removed: vec!["old-tools".to_string()],
                     changed_pending_reload: vec!["aft-tools".to_string()],
                     changed_pending: vec![],
+                    changed_live: vec![SupervisorLiveChange {
+                        module_id: "live-tools".to_string(),
+                        fields: vec!["drain_timeout_ms".to_string()],
+                    }],
                     enabled_changes: vec!["paused-tools".to_string()],
                     unchanged: 3,
                     preview: false,
@@ -837,6 +847,16 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                     removed: Vec::new(),
                     changed_pending_reload: vec!["aft-tools".to_string()],
                     changed_pending: vec![],
+                    changed_live: vec![
+                        SupervisorLiveChange {
+                            module_id: "aft-tools".to_string(),
+                            fields: vec!["health".to_string(), "drain_timeout_ms".to_string()],
+                        },
+                        SupervisorLiveChange {
+                            module_id: "probe-tools".to_string(),
+                            fields: vec!["health".to_string()],
+                        },
+                    ],
                     enabled_changes: vec!["paused-tools".to_string()],
                     unchanged: 2,
                     preview: true,
@@ -849,7 +869,11 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                         RescanModuleAction {
                             module_id: "aft-tools".to_string(),
                             action: RescanModuleActionKind::Restart,
-                            changed: vec!["environment".to_string()],
+                            changed: vec![
+                                "environment".to_string(),
+                                "health".to_string(),
+                                "drain_timeout_ms".to_string(),
+                            ],
                             drain_timeout_ms: Some(30_000),
                             busy_gauges: vec![
                                 BusyGaugeReading {

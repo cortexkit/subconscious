@@ -511,6 +511,14 @@ pub enum ClientControlResponse {
         /// config file.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config_path: Option<PathBuf>,
+        /// The answering daemon's own process ID. Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
+        /// Milliseconds since the answering daemon started, measured on the
+        /// suspend-inclusive clock so uptime keeps counting through sleep.
+        /// Absent from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uptime_ms: Option<u64>,
     },
     #[serde(rename = "catalog.list")]
     CatalogList {
@@ -2832,6 +2840,16 @@ pub struct SupervisorPendingModule {
     pub fields: Vec<SupervisorPendingField>,
 }
 
+/// Module-entry fields rescan applies without restarting the module.
+///
+/// A launch-spec change is reported in `changed_pending_reload` instead.
+/// The same module can appear in both lists.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SupervisorLiveChange {
+    pub module_id: String,
+    pub fields: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SupervisorRescanResult {
     pub added: Vec<String>,
@@ -2840,6 +2858,9 @@ pub struct SupervisorRescanResult {
     /// Module-entry edits rescan cannot apply, with their activation boundaries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_pending: Vec<SupervisorPendingModule>,
+    /// Module-entry edits rescan applies without restarting the module, in module id order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_live: Vec<SupervisorLiveChange>,
     /// Modules whose enabled flag differs between config and running state.
     ///
     /// Rescan calls `set_enabled` for these, so omitting them made the preview
@@ -2890,10 +2911,9 @@ pub struct SupervisorRescanResult {
     pub capability_warnings: Vec<String>,
     /// What applying the previewed candidate would do to each module, in
     /// module id order. Filled only by a `supervisor.rescan_checked` preview;
-    /// a module whose launch spec, health policy and enabled flag all stay as
-    /// staged has no entry, and neither has a disabled module that is added
-    /// or removed. Empty is skipped, so `supervisor.rescan` replies keep their
-    /// shape.
+    /// a module whose launch spec, health policy, drain timeout and enabled flag
+    /// all stay as staged has no entry, and neither has a disabled module that
+    /// is added or removed. Empty is skipped in `supervisor.rescan` replies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_actions: Vec<RescanModuleAction>,
     /// Modules whose running process still uses launch inputs from an earlier

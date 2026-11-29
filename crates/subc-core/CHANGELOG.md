@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.27
+
+- Show live module-entry changes in `ck module rescan`. Use the daemon’s own
+  PID and uptime in CLI status headers.
+
 ## 0.24.26
 
 - Let `ck window revert` and `ck stack stop`/`start` use a customized daemon

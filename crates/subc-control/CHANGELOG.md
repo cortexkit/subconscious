@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.44.0
+
+- Report live module-entry changes in rescan replies, and the answering
+  daemon’s PID and suspend-inclusive uptime in `server.describe`.
+
 ## 0.43.1
 
 - Add optional `waiting_for_previous_detail` to supervisor listing and module

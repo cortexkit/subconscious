@@ -888,6 +888,8 @@ async fn run_with_config_inner(
     config: BootstrapConfig,
     #[cfg(any(target_os = "linux", target_os = "macos"))] inherited: Option<resume::Inherited>,
 ) -> Result<(), BootstrapError> {
+    // A resumed upgrade starts a new daemon image, even though exec keeps the pid.
+    let daemon_start_clock = crate::clock::StartClock::capture();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (inherited_start, inherited_run, inherited_store, resume) = inherited
         .map(|boot| {
@@ -1027,6 +1029,7 @@ async fn run_with_config_inner(
             let _ = cgroup_placement_config;
             serve_bound_daemon(
                 bound,
+                daemon_start_clock,
                 forwarding,
                 configured_modules,
                 storage_config,
@@ -1301,6 +1304,7 @@ pub async fn run_with_daemon_config_path(
 #[allow(clippy::too_many_arguments)]
 async fn serve_bound_daemon(
     mut bound: BoundDaemon,
+    daemon_start_clock: crate::clock::StartClock,
     forwarding: Arc<ForwardingTable>,
     configured_modules: Vec<ConfiguredModule>,
     storage_config: Option<daemon_config::StorageConfig>,
@@ -1581,7 +1585,6 @@ async fn serve_bound_daemon(
                 .map(|ms| (module.module_id.clone(), Duration::from_millis(ms)))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
-    let control_start_clock = crate::clock::StartClock::capture();
     let mut control = ControlHandler::with_forwarding(Arc::clone(&registry), forwarding)
         .with_daemon_version(bound.connection_info.daemon_ver.clone())
         .with_process_liveness(process_liveness)
@@ -1601,12 +1604,12 @@ async fn serve_bound_daemon(
         .with_route_bind_relay_timeouts(route_bind_relay_timeouts)
         .with_daemon_provenance(
             bound.connection_info.pid,
-            control_start_clock.started_at_ms(),
+            daemon_start_clock.started_at_ms(),
             std::env::current_exe().ok(),
             normalized_build_provenance(env!("SUBC_BUILD_GIT_SHA")),
             normalized_build_provenance(env!("SUBC_BUILD_LOCK_DIGEST")),
         )
-        .with_daemon_start_clock(control_start_clock)
+        .with_daemon_start_clock(daemon_start_clock)
         .with_capability_config(
             configured_modules
                 .iter()

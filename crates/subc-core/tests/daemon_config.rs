@@ -100,6 +100,26 @@ impl RunningDaemon {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_describe_reports_answering_pid_and_growing_uptime() {
+    let daemon = RunningDaemon::start("describe-uptime", None).await;
+    let mut client = wait_for_client(&daemon.connection_file_path, START_TIMEOUT).await;
+    let mut uptimes = Vec::new();
+    for corr in [1, 2] {
+        let reply =
+            control_rpc_on_stream(&mut client, corr, ClientControlRequest::ServerDescribe {}).await;
+        let ClientControlResponse::ServerDescribe { pid, uptime_ms, .. } = reply else {
+            panic!("expected server.describe, got {reply:?}");
+        };
+        assert_eq!(pid, Some(std::process::id()));
+        uptimes.push(uptime_ms.expect("a bootstrapped daemon reports uptime"));
+        if corr == 1 {
+            sleep(Duration::from_millis(40)).await;
+        }
+    }
+    assert!(uptimes[1] > uptimes[0], "uptime did not grow: {uptimes:?}");
+}
+
 impl Drop for RunningDaemon {
     fn drop(&mut self) {
         self.task.abort();
@@ -733,6 +753,71 @@ async fn retained_reserved_gate_refuses_hello_until_explicit_release_after_resca
         hello_on_stream(&mut released_client, untrusted_hello_frame(module_id, 425)).await;
     assert_eq!(accepted.header.ty, FrameType::HelloAck);
     wait_for_catalog_module(&daemon.connection_file_path, module_id, STATE_TIMEOUT).await;
+}
+
+async fn assert_rescan_cli_reports_live_drain(launch_change: bool) {
+    let mut a = stub_module("a", false, []);
+    let mut b = stub_module("b", false, []);
+    b["drain_timeout_ms"] = json!(11_000);
+    let daemon = RunningDaemon::start(
+        "daemon-rescan-live-drain",
+        Some(config_doc([a.clone(), b.clone()])),
+    )
+    .await;
+    if launch_change {
+        let replacement = daemon.temp_dir.join("replacement-fake-aft-stub");
+        common::copy_executable(Path::new(env!("CARGO_BIN_EXE_fake-aft-stub")), &replacement);
+        a["program"] = json!(replacement);
+    }
+    b["drain_timeout_ms"] = json!(12_000);
+    fs::write(&daemon.config_path, config_doc([a, b])).unwrap();
+
+    let rescan_text = |preview| {
+        let mut command = ck_under_test_command();
+        common::kit::isolate_client_fully(&mut command, daemon.temp_dir.path());
+        command
+            .args(["module", "rescan", "--subc"])
+            .arg(&daemon.connection_file_path);
+        if preview {
+            command.arg("--dry-run");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let preview = rescan_text(true);
+    assert!(!preview.contains("no changes"), "{preview}");
+    assert!(
+        preview.contains("would change now: b (drain_timeout_ms)"),
+        "{preview}"
+    );
+    assert_eq!(
+        preview.contains("would change (pending reload): a"),
+        launch_change,
+        "{preview}"
+    );
+
+    let applied = rescan_text(false);
+    assert!(
+        applied
+            .lines()
+            .any(|line| line.contains("changed now") && line.contains("b (drain_timeout_ms)")),
+        "{applied}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rescan_cli_reports_live_drain_only_in_preview_and_apply() {
+    assert_rescan_cli_reports_live_drain(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rescan_cli_reports_live_drain_alongside_another_modules_launch_change() {
+    assert_rescan_cli_reports_live_drain(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

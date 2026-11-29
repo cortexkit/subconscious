@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.22"
+version = "0.13.23"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.9.9"
+version = "0.9.10"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.44.3"
+version = "0.44.4"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.43.1"
+version = "0.44.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.26"
+version = "0.24.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.54.12"
+version = "0.54.13"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
@@ -3411,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "async-trait",
  "cortexkit-log",

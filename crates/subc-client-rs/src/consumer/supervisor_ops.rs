@@ -297,6 +297,7 @@ impl SubcConsumer {
                 capability_requirements,
                 machine_id,
                 config_path,
+                ..
             } => Ok(ServerDescription {
                 protocol_ver,
                 subc_ops,

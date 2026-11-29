@@ -1438,6 +1438,8 @@ impl WireDaemon {
                     capability_requirements: vec![],
                     machine_id: None,
                     config_path: None,
+                    pid: None,
+                    uptime_ms: None,
                 },
                 Request::SupervisorList {} => Response::SupervisorList {
                     generation: 1,

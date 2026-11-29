@@ -272,7 +272,7 @@ const RULES: &[Rule] = &[
         json_kind: any,
         pins: &[],
     },
-    // The daemon's process id, in plain `ck daemon`.
+    // The daemon's process id, including the one reported by `server.describe`.
     Rule {
         name: "pids",
         text: |text, _| mask_between(text, " · pid ", " · ", "pids"),
@@ -280,12 +280,12 @@ const RULES: &[Rule] = &[
         json_kind: number,
         pins: &[],
     },
-    // How long the daemon has run, in plain `ck daemon`.
+    // How long the daemon has run, as text and in the `server.describe` reply.
     Rule {
         name: "uptimes",
         text: |text, _| mask_between(text, " · up ", " · ", "uptimes"),
-        json_keys: &[],
-        json_kind: any,
+        json_keys: &["uptime_ms"],
+        json_kind: number,
         pins: &[],
     },
     // Clients connected to the daemon, which counts `ck`'s own connections

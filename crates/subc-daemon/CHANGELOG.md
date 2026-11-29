@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.13
+
+- Report health and drain timeout changes in rescan results. Serve the daemon
+  PID and uptime from daemon startup.
+
 ## 0.54.12
 
 - Test-only: config status vectors use fixed startup environment inputs instead

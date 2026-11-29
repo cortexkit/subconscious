@@ -349,12 +349,18 @@ journal_write_failures?:number}`. Zero counters are omitted. Entries carry
 
 `module rescan [--dry-run]`: `{schema, op:"supervisor.rescan", added:[string],
 removed:[string], changed_pending_reload:[string], unchanged:number,
-enabled_changes?:[string], changed_pending?:[{module_id:string,fields:[{field:string,applies:string}]}],
+ enabled_changes?:[string], changed_pending?:[{module_id:string,fields:[{field:string,applies:string}]}],
+ changed_live?:[{module_id:string,fields:[string]}],
 preview?:true, restart_required?:[string],
 capability_warnings?:[string]}`. Empty optional arrays and false `preview` are
 omitted. `unchanged` is a count, not a list. `--dry-run` previews what a rescan
 would change and applies nothing. Extra result fields from a newer daemon are
 retained without changing this envelope.
+
+`changed_live` names health and drain timeout edits that rescan applies without
+restarting the module. A module can appear in both `changed_live` and
+`changed_pending_reload` if it also has a launch-spec edit. Neither is counted
+as unchanged.
 
 `changed_pending` names module-entry values read but not applied by rescan.
 Such entries are not counted as unchanged. `supervisor.list` entries (also

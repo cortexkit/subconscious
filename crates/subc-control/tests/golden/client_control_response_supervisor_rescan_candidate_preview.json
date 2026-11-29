@@ -5,6 +5,21 @@
   "capability_warnings": [
     "disabling vault leaves aft-tools requires:credentials-provider/v1 unprovided"
   ],
+  "changed_live": [
+    {
+      "fields": [
+        "health",
+        "drain_timeout_ms"
+      ],
+      "module_id": "aft-tools"
+    },
+    {
+      "fields": [
+        "health"
+      ],
+      "module_id": "probe-tools"
+    }
+  ],
   "changed_pending_reload": [
     "aft-tools"
   ],
@@ -34,7 +49,9 @@
         }
       ],
       "changed": [
-        "environment"
+        "environment",
+        "health",
+        "drain_timeout_ms"
       ],
       "drain_timeout_ms": 30000,
       "module_id": "aft-tools"

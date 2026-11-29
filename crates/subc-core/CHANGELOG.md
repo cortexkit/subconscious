@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.35
+
+- Build against subc-transport 0.18.3 (a test-only change there).
+
 ## 0.24.34
 
 - Add live JSON Lines output to `ck doctor --json --stream`, with optional

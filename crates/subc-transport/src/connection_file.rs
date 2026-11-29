@@ -1368,9 +1368,12 @@ mod tests {
         }
         drop(gone);
 
+        // Decide reachability by port rather than probing the network: on a
+        // busy machine another process can take the freed port before the
+        // probe runs, which made the stale file look live.
         let found = discover_reachable_candidates(
             vec![stale_path.clone(), live_path.clone()],
-            nothing_listening,
+            |info: &ConnectionInfo| info.endpoints[0].port == gone_port,
         )
         .unwrap();
 

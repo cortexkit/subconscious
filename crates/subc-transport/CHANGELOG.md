@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.3
+
+- Test only: the stale-file discovery test decides reachability by port, so a
+  freed port taken by another process can no longer fail it.
+
 ## 0.18.2
 
 - Add `connection_file::discover_reachable` and `ReachableDiscovery` so implicit

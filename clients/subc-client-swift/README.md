@@ -103,19 +103,39 @@ Omitting the check preserves existing behavior.
 
 ## Recovering a mutation whose reply was lost
 
-A mutating `callManagement` call whose reply is lost (the session drops after
-the request went out) fails with `FedFailure.indeterminateMutation`: the phone
-cannot tell whether the module applied it, so never treat it as a network
-failure that is safe to send again. The library does not resend it. If the
-session drops before the request reached the transport at all, the call
-instead fails with
+A mutation whose request may have reached the computer but whose answer is lost
+or inconclusive waits for one automatic recovery. The library replaces the
+session or joins its existing reconnect and asks the computer's ledger about
+the effect. It never resends the mutation. This applies to both `callManagement`
+and `callManagementTracked`.
+
+- A recorded answer returns the original body or throws the original module error.
+- Proof that the mutation never executed throws
+  `FedFailure.mutationNotSent(code: "fed_recovery_not_executed", message: nil, detail: nil)`.
+  Only then is it safe to send the mutation again as a new call.
+- If recovery cannot determine or retrieve the outcome, including when its
+  wait expires, the call throws `FedFailure.indeterminateMutation`. Do not
+  treat that as a safe-to-retry network error.
+
+New writes wait within their own deadline while recovery runs. If an earlier
+effect is still unresolved, a new write refused by the local fence throws
+`FedFailure.mutationNotSent(code: "fenced_by_unknown_effect")` with no effect id:
+the new write never went out. Queries are not held by the fence. Cancelling the
+calling task does not start recovery, and an explicit `disconnect()` ends the
+recovery wait with an indeterminate outcome.
+
+The same `SubcFedClient` returns to `.ready(sessionID:)` if its background
+reconnect or automatic replacement establishes a session. Observe `states()`
+or read `state` and compare the ready session ID with the one that served the
+write. A different ID marks a replacement, not proof that the write settled;
+reconciliation may still be running on that session.
+
+If the session drops before the request reached the transport, the call fails with
 `FedFailure.mutationNotSent(code: "session_lost_before_write", message: nil, detail: nil)`:
-it provably never left the phone and is safe to send again as a new call. That
-code is local to this library and never appears on the wire. If recording that
+it provably never left the device and is safe to send again as a new call. These
+codes are local to this library and never appear on the wire. If recording that
 not-sent outcome fails, the call throws the store's error instead, and the
-mutation stays undecided until reconciliation. On the next
-session, reconciliation asks the computer what its ledger recorded for an
-undecided mutation and settles it from the answer. To get that answer back,
+mutation stays undecided until reconciliation. To look up an outcome later,
 send the mutation with `callManagementTracked` and keep its effect id:
 
 ```swift
@@ -140,7 +160,7 @@ do {
   `failure` when it is a `FedFailure`) and the effect id. `effect` is nil for
   a read-only query and for a call refused before an effect id was assigned;
   such a call left nothing to recover.
-- `settledOutcome(of:)` returns the outcome as the original call would have:
+- `settledOutcome(of:)` reads the retained disposition and outcome:
   the body for a result the module recorded, `FedFailure.moduleError` with the
   module's code, message and detail for a refusal the module recorded (only
   the code when the refusal body was over 64 KiB, so the message and detail

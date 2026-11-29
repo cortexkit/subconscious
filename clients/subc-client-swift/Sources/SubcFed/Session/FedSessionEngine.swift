@@ -1,5 +1,9 @@
 import Foundation
 
+struct FedUnsettledMutationTerminal: Error {
+    let underlying: any Error
+}
+
 /// Byte-level duplex used by the session engine. Production wires this to a
 /// Noise record session; tests inject a scripted peer.
 public protocol FedSessionByteTransport: Sendable {
@@ -370,6 +374,14 @@ public actor FedSessionEngine {
 
     /// Runs hello exchange and initial catalog exchange until ready or failure.
     public func establish() async throws {
+        try await establish(reconciliationCompleted: nil)
+    }
+
+    typealias ReconciliationReport = [FedEffectID: FedSettledMutationOutcome]
+    private var reconciliationCompleted: (@Sendable (ReconciliationReport) async -> Void)?
+
+    func establish(reconciliationCompleted: (@Sendable (ReconciliationReport) async -> Void)?) async throws {
+        self.reconciliationCompleted = reconciliationCompleted
         _ = try await deps.store.open(localPublicKey: deps.localPublicKey)
         let snapshot = try await deps.store.snapshot()
         localIncarnation = snapshot.global.localIncarnation
@@ -482,6 +494,13 @@ public actor FedSessionEngine {
             throw FedFailure.catalogTargetUnavailable
         }
         return operation
+    }
+
+    // The retiring session's catalog still identifies mutations while no
+    // replacement session is ready. Admission revalidates on the new catalog.
+    func wasMutation(moduleID: String, method: String) -> Bool {
+        guard let kind = catalogTracker.applied?.lookup(moduleID: moduleID, operation: method)?.kind else { return false }
+        return FedOriginEffectLog.classify(operationKind: kind, peerFeatures: negotiation?.features ?? []).isMutation
     }
 
     /// Admits a management call under the peer-scoped budget and dispatches it.
@@ -815,6 +834,30 @@ public actor FedSessionEngine {
         permit: FedAdmissionPermit,
         provenance: FedDispatchProvenance = .afterDispatchOrUnknown
     ) async throws -> Data {
+        do {
+            return try await resolveInboundTerminal(
+                effect: effect, kind: kind, body: body, bodyOmitted: bodyOmitted,
+                errorCode: errorCode, errorMessage: errorMessage, hostRefusal: hostRefusal,
+                errorDetail: errorDetail, isMutation: isMutation, permit: permit, provenance: provenance
+            )
+        } catch let unsettled as FedUnsettledMutationTerminal {
+            throw unsettled.underlying
+        }
+    }
+
+    func resolveInboundTerminal(
+        effect: FedEffectID,
+        kind: String,
+        body: Data,
+        bodyOmitted: Bool,
+        errorCode: String?,
+        errorMessage: String?,
+        hostRefusal: FedHostRefusalHint?,
+        errorDetail: FedJSONValue?,
+        isMutation: Bool,
+        permit: FedAdmissionPermit,
+        provenance: FedDispatchProvenance = .afterDispatchOrUnknown
+    ) async throws -> Data {
         if isMutation, let effectLog {
             let settlement: FedSettledMutationOutcome?
             do {
@@ -828,7 +871,7 @@ public actor FedSessionEngine {
                 )
             } catch {
                 await retainMutationForRecovery(effect, permit: permit)
-                throw error
+                throw FedUnsettledMutationTerminal(underlying: error)
             }
             if let settled = settlement {
                 admittedEffectSequences.remove(effect.seq)
@@ -852,7 +895,7 @@ public actor FedSessionEngine {
             // The reply ended the call, but only reconciliation can settle it.
             // Release the lane so the next mutation sees the durable fence.
             await retainMutationForRecovery(effect, permit: permit)
-            throw FedFailure.indeterminateMutation
+            throw FedUnsettledMutationTerminal(underlying: FedFailure.indeterminateMutation)
         }
         openPureQuerySequences.remove(effect.seq)
         await admission?.release(permit)
@@ -889,7 +932,10 @@ public actor FedSessionEngine {
     private func startReconciliation() async throws {
         guard let effectLog, let negotiation else { return }
         let unsettled = try await effectLog.unsettled()
-        guard !unsettled.isEmpty else { return }
+        guard !unsettled.isEmpty else {
+            await deliverReconciliationReport([:])
+            return
+        }
         let liveEpoch = negotiation.peerLedgerEpoch
         let sentinel = try await effectLog.regressionSentinel(liveEpoch: liveEpoch)
 
@@ -1067,9 +1113,10 @@ public actor FedSessionEngine {
         // Then settle each unsettled miss from the peer's authoritative answer.
         // applyStatusResult preserves the epoch-mismatch and poisoned-epoch guards
         // and never blind-replays a call.
+        var report = ReconciliationReport()
         for record in pending.unsettled {
             guard let answer = pending.answers[record.effect.seq] else { continue }
-            _ = try await effectLog.applyStatusResult(
+            let disposition = try await effectLog.applyStatusResult(
                 effect: record.effect,
                 status: answer.status,
                 ledgerComplete: answer.ledgerComplete,
@@ -1079,8 +1126,23 @@ public actor FedSessionEngine {
                 body: answer.body,
                 bodyOmitted: answer.bodyOmitted
             )
+            if reconciliationCompleted != nil {
+                // The send log can prune an outcome in the terminal commit,
+                // and an untracked call has no separate retained outcome.
+                report[record.effect] = FedSettledMutationOutcome(
+                    disposition: disposition ?? .unknown,
+                    kind: answer.kind, code: nil, body: answer.status == "recorded" ? answer.body : nil
+                )
+            }
         }
         await effectLog.finishReconciliationBarrier()
+        await deliverReconciliationReport(report)
+    }
+
+    private func deliverReconciliationReport(_ report: ReconciliationReport) async {
+        let completed = reconciliationCompleted
+        reconciliationCompleted = nil
+        await completed?(report)
     }
 
     /// Begins effects-only drain after a replacement becomes primary.
@@ -1116,6 +1178,7 @@ public actor FedSessionEngine {
     public func disconnect(reason: FedFailure = .disconnected) async {
         guard !cancelledActivities else { return }
         cancelledActivities = true
+        reconciliationCompleted = nil
         catalogApplied = nil
         timerDeadlineChanged = nil
         lastFailure = reason

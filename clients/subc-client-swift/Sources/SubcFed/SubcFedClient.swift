@@ -123,6 +123,52 @@ public actor SubcFedClient {
             .error("Session lost: \(cause, privacy: .public)")
     }
     private var pendingCalls: [UInt64: PendingCall] = [:]
+    private var automaticRecovery: MutationRecovery?
+    private var recoveryLifetime: UInt64 = 0
+    private weak var lostRecoverySource: FedSessionEngine?
+    private var handlingRecoverableLoss = false
+    private var lossScheduledReconnect = false
+    private weak var timedOutReconciliation: FedSessionEngine?
+
+    private struct MutationNeedsRecovery: Error {}
+
+    private struct MutationRecoveryWait: Error {
+        let recoveryID: UUID
+        let waiterID: UUID
+        let reports: AsyncThrowingStream<MutationRecovery.Report, Error>
+    }
+
+    private final class CallCancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        var isCancelled: Bool { lock.withLock { cancelled } }
+        func cancel() { lock.withLock { cancelled = true } }
+    }
+
+    private final class MutationRecovery {
+        typealias Report = FedSessionEngine.ReconciliationReport
+        let id = UUID()
+        let source: FedSessionEngine
+        let peer: String
+        var effects = Set<FedEffectID>()
+        weak var replacement: FedSessionEngine?
+        var report: Report?
+        var dialTask: Task<Void, Never>?
+        var timeoutTask: Task<Void, Never>?
+        var waiters: [UUID: AsyncThrowingStream<Report, Error>.Continuation] = [:]
+
+        init(source: FedSessionEngine, peer: String) {
+            self.source = source
+            self.peer = peer
+        }
+
+        func addWaiter() -> MutationRecoveryWait {
+            let waiterID = UUID()
+            let (stream, continuation) = AsyncThrowingStream<Report, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            waiters[waiterID] = continuation
+            return MutationRecoveryWait(recoveryID: id, waiterID: waiterID, reports: stream)
+        }
+    }
     private var subscriptions: [UInt64: SubscriptionRecord] = [:]
     private var subscriptionGeneration = UUID()
     private var nextSubscriptionID: UInt64 = 1
@@ -188,6 +234,8 @@ public actor SubcFedClient {
         /// that session ends with no answer.
         let engine: FedSessionEngine
         let prepared: FedPreparedManagementCall
+        let cancellation: CallCancellation
+        let recoveryLifetime: UInt64
         let continuation: CheckedContinuation<Data, Error>
         let method: String
         let startedAtNs: UInt64
@@ -197,6 +245,7 @@ public actor SubcFedClient {
     }
 
     var pendingCallCount: Int { pendingCalls.count }
+    var mutationRecoveryWaiterCount: Int { automaticRecovery?.waiters.count ?? 0 }
 
     public init(
         profile: FedPeerProfile,
@@ -558,20 +607,22 @@ public actor SubcFedClient {
     }
 
     public func disconnect() async {
-        await cancelPairing()
         explicitlyDisconnected = true
         dialGeneration &+= 1
+        cancelMutationRecovery()
         cancelBackgroundWork()
         await tearDownSession(reason: .disconnected)
+        await cancelPairing()
         publish(.idle)
     }
 
     public func suspend() async {
-        await cancelPairing()
         explicitlyDisconnected = false
         dialGeneration &+= 1
+        cancelMutationRecovery()
         cancelBackgroundWork()
         await tearDownSession(reason: .suspended)
+        await cancelPairing()
         publish(.dormant)
     }
 
@@ -624,19 +675,18 @@ public actor SubcFedClient {
     /// A veto throws `FedPreSendVetoed` before any write, or
     /// `FedFailure.indeterminateMutation` after a possibly delivered write.
     ///
-    /// When the session ends before a mutation is answered, the call throws
-    /// `FedFailure.indeterminateMutation` if its request reached the
-    /// transport (the computer may have received and run it), or
-    /// `FedFailure.mutationNotSent(code: "session_lost_before_write")` if it
-    /// provably never did, which is safe to send again. That code is local
-    /// to this library and never appears on the wire. If recording that
-    /// not-sent outcome fails, the call throws the store's error instead and
-    /// the mutation stays undecided. A read-only call throws
-    /// `FedFailure.disconnected` as before.
-    /// After admission, the local reply wait is bounded by the wire deadline
-    /// plus five seconds. On a healthy session a read-only call then throws
-    /// `FedFailure.callTimedOut`; a mutation reports `indeterminateMutation`
-    /// and remains available for reconciliation, without closing the session.
+    /// If a possibly delivered mutation loses its answer, the client waits for
+    /// one bounded session replacement to recover the outcome, without resending
+    /// the mutation. The call returns the recorded result or throws the recorded
+    /// module error, `mutationNotSent(code: "fed_recovery_not_executed")` when
+    /// reconciliation proves non-execution, or `indeterminateMutation` otherwise.
+    /// A write stopped by the local fence instead throws `mutationNotSent(code:
+    /// "fenced_by_unknown_effect")`; nothing was sent for that call.
+    ///
+    /// Session loss before the first write still throws `mutationNotSent(code:
+    /// "session_lost_before_write")`, or the store's error if the outcome could
+    /// not be recorded. A read-only call throws `disconnected` on session loss or
+    /// `callTimedOut` after its wire deadline plus five seconds of reply grace.
     public func callManagement(
         method: String,
         params: FedJSONObject,
@@ -882,16 +932,41 @@ public actor SubcFedClient {
         onEffectAssigned: (FedEffectID) -> Void
     ) async throws -> Data {
         try await checkStateStoreLifetime()
+        var policy = activeProfile.admissionPolicy
+        let startedAtNs = clock.nowNanoseconds()
+        let lifetime = recoveryLifetime
+        let recoveryAdmissionDeadline = Self.deadline(from: startedAtNs, adding: policy.defaultDeadlineMs * 1_000_000)
+        var waitedForRecovery = false
+        while let recovery = automaticRecovery {
+            let wait = recovery.addWaiter()
+            defer { recovery.waiters.removeValue(forKey: wait.waiterID) }
+            let catalogSession = activeSession?.engine ?? recovery.source
+            guard await catalogSession.wasMutation(moduleID: target.moduleID, method: method) else { break }
+            try await waitForMutationRecovery(wait, until: recoveryAdmissionDeadline)
+            guard lifetime == recoveryLifetime else { throw FedFailure.disconnected }
+            waitedForRecovery = true
+        }
+        if waitedForRecovery {
+            let now = clock.nowNanoseconds()
+            guard now < recoveryAdmissionDeadline else { throw FedFailure.callTimedOut }
+            policy = try FedAdmissionPolicySnapshot(
+                queueCapacity: policy.queueCapacity,
+                queueWaitTimeoutMs: policy.queueWaitTimeoutMs,
+                defaultDeadlineMs: max(1, (recoveryAdmissionDeadline - now) / 1_000_000)
+            )
+        }
         guard let session = activeSession else { throw FedFailure.disconnected }
         guard case .ready = connectionState else { throw FedFailure.disconnected }
-
-        let policy = activeProfile.admissionPolicy
+        if session.engine === timedOutReconciliation,
+           await session.engine.wasMutation(moduleID: target.moduleID, method: method),
+           try await !stateStore.unsettledEffects(forResponderPublicKey: activeProfile.responderStaticPublicKey).isEmpty {
+            throw FedOriginEffectLog.mutationFenceFailure
+        }
 
         // First admit (acquire permit, mint effect, encode the request frame) but
         // do NOT write it to the wire yet. On admission failure this throws and
         // the engine has already released/retained the permit, so nothing leaks
         // and no continuation is created.
-        let startedAtNs = clock.nowNanoseconds()
         let prepared: FedPreparedManagementCall
         do {
             prepared = try await session.engine.prepareManagementCall(
@@ -921,6 +996,22 @@ public actor SubcFedClient {
         // pure / retain ledgered), and abortInstalledCall is idempotent with a
         // concurrent drain, so the continuation resumes exactly once with no leak.
         let effect = prepared.effect
+        do {
+            return try await awaitManagementReply(
+                prepared, on: session, method: method, startedAtNs: startedAtNs,
+                admittedAtNs: admittedAtNs, recoveryLifetime: lifetime
+            )
+        } catch let wait as MutationRecoveryWait {
+            return try await recoveredResult(for: effect, wait: wait, lifetime: lifetime)
+        }
+    }
+
+    private func awaitManagementReply(
+        _ prepared: FedPreparedManagementCall, on session: FedDialedSession, method: String,
+        startedAtNs: UInt64, admittedAtNs: UInt64, recoveryLifetime: UInt64
+    ) async throws -> Data {
+        let effect = prepared.effect
+        let cancellation = CallCancellation()
         return try await withTaskCancellationHandler(
             operation: {
                 try await withCheckedThrowingContinuation { continuation in
@@ -934,7 +1025,8 @@ public actor SubcFedClient {
                             try await clock.sleep(untilNanoseconds: deadline)
                             try Task.checkCancellation()
                             await self?.resolvePendingCall(effect: effect) { pending in
-                                .failure(await pending.engine.expireManagementCall(pending.prepared))
+                                let error = await pending.engine.expireManagementCall(pending.prepared)
+                                return .failure(Self.sessionLossResult(for: pending, error: error))
                             }
                         } catch {
                             // Reply, cancellation, or teardown removed the call.
@@ -946,6 +1038,8 @@ public actor SubcFedClient {
                         permit: prepared.permit,
                         engine: session.engine,
                         prepared: prepared,
+                        cancellation: cancellation,
+                        recoveryLifetime: recoveryLifetime,
                         continuation: continuation,
                         method: method,
                         startedAtNs: startedAtNs,
@@ -963,6 +1057,7 @@ public actor SubcFedClient {
                 }
             },
             onCancel: { [weak self] in
+                cancellation.cancel()
                 Task { [weak self] in
                     await self?.resolvePendingCall(effect: effect) { pending in
                         if pending.isMutation {
@@ -1118,6 +1213,182 @@ public actor SubcFedClient {
     var subscriptionWaiterCount: Int { subscriptions.values.reduce(0) { $0 + $1.storage.waitingConsumers } }
     func waitForSubscriptionWriter() async { await subscriptionWriter?.value }
 
+    // MARK: - Automatic mutation recovery
+
+    private static func deadline(from now: UInt64, adding duration: UInt64) -> UInt64 {
+        let sum = now.addingReportingOverflow(duration)
+        return sum.overflow ? UInt64.max : sum.partialValue
+    }
+
+    private var mutationRecoveryBudget: UInt64 {
+        // Combine the configured dial stages with one extra negotiation budget
+        // for asking the peer about unresolved effects and committing its answers.
+        // Traffic on the new session cannot extend this deadline.
+        [dialPolicy.carrierConnect, dialPolicy.webSocketUpgrade, dialPolicy.relayAuthentication,
+         dialPolicy.noiseHandshake, dialPolicy.fedNegotiation, dialPolicy.fedNegotiation]
+            .reduce(0) { Self.deadline(from: $0, adding: fedDurationNanoseconds($1)) }
+    }
+
+    private func waitForMutationRecovery(_ wait: MutationRecoveryWait, until deadline: UInt64) async throws {
+        let (recoveryID, waiterID) = (wait.recoveryID, wait.waiterID)
+        // Do not await a cancelled clock sleep: a clock can remain parked
+        // until its deadline even after the recovery has finished.
+        let timer = Task { [weak self, clock] in
+            do {
+                try await clock.sleep(untilNanoseconds: deadline)
+                try Task.checkCancellation()
+                await self?.expireMutationRecoveryWaiter(waiterID, recoveryID: recoveryID)
+            } catch {
+                // Recovery finished or the caller left before the deadline.
+            }
+        }
+        defer { timer.cancel() }
+        var iterator = wait.reports.makeAsyncIterator()
+        _ = try await iterator.next()
+        try Task.checkCancellation()
+    }
+
+    private func expireMutationRecoveryWaiter(_ waiterID: UUID, recoveryID: UUID) {
+        guard automaticRecovery?.id == recoveryID else { return }
+        automaticRecovery?.waiters.removeValue(forKey: waiterID)?.finish(throwing: FedFailure.callTimedOut)
+    }
+
+    private func registerMutationRecovery(for call: PendingCall) -> MutationRecoveryWait? {
+        guard call.recoveryLifetime == recoveryLifetime, !explicitlyDisconnected else { return nil }
+        let source = call.engine
+        let recovery: MutationRecovery
+        if let running = automaticRecovery {
+            guard running.source === source else { return nil }
+            recovery = running
+        } else {
+            guard activeSession?.engine === source || lostRecoverySource === source else {
+                return nil
+            }
+            recovery = MutationRecovery(source: source, peer: activeProfile.peerIdentity)
+            automaticRecovery = recovery
+            recovery.replacement = establishingSession?.engine
+            let id = recovery.id
+            let clock = self.clock
+            let deadline = Self.deadline(from: clock.nowNanoseconds(), adding: mutationRecoveryBudget)
+            recovery.timeoutTask = Task { [weak self] in
+                do {
+                    try await clock.sleep(untilNanoseconds: deadline)
+                    try Task.checkCancellation()
+                    await self?.expireMutationRecovery(id)
+                } catch {
+                    // Completion or explicit disconnect cancelled the timer.
+                }
+            }
+            startRecoveryDialIfNeeded(recovery)
+        }
+
+        recovery.effects.insert(call.effect)
+        return recovery.addWaiter()
+    }
+
+    private func recoveredResult(for effect: FedEffectID, wait: MutationRecoveryWait, lifetime: UInt64) async throws -> Data {
+        defer {
+            if automaticRecovery?.id == wait.recoveryID {
+                automaticRecovery?.waiters.removeValue(forKey: wait.waiterID)
+            }
+        }
+        var iterator = wait.reports.makeAsyncIterator()
+        let report = try await iterator.next()
+        try Task.checkCancellation()
+        guard lifetime == recoveryLifetime, let outcome = report?[effect] else { throw FedFailure.indeterminateMutation }
+        switch outcome.disposition {
+        case .notSent:
+            throw FedFailure.mutationNotSent(code: "fed_recovery_not_executed")
+        case .recorded where outcome.body != nil:
+            // A retained error envelope throws the same module error as a
+            // live reply; without the envelope we cannot reproduce the error.
+            return try outcome.callerResult()
+        default:
+            throw FedFailure.indeterminateMutation
+        }
+    }
+
+    private func startRecoveryDialIfNeeded(_ recovery: MutationRecovery) {
+        // Session loss already owns carrier teardown and may schedule the
+        // ordinary reconnect. Don't replace that attempt with another dial.
+        guard !handlingRecoverableLoss, !lossScheduledReconnect,
+              activeDialGeneration != dialGeneration, recovery.dialTask == nil else { return }
+        let id = recovery.id
+        recovery.dialTask = Task { [weak self] in await self?.runRecoveryDial(id) }
+    }
+
+    private func runRecoveryDial(_ id: UUID) async {
+        guard let recovery = automaticRecovery, recovery.id == id else { return }
+        guard !handlingRecoverableLoss, !lossScheduledReconnect else {
+            // The carrier failed before this task could replace it. Let
+            // session-loss handling choose the reconnect now.
+            recovery.dialTask = nil
+            return
+        }
+        if activeSession?.engine === recovery.source {
+            dialGeneration &+= 1
+            cancelBackgroundWork()
+            let generation = dialGeneration
+            await tearDownSession(reason: .disconnected, recoverMutations: true)
+            guard !isDialStale(generation), automaticRecovery?.id == id else { return }
+            publish(.disconnected(reason: .disconnected))
+        }
+        do {
+            try await beginDialCycle(reason: .mutationRecovery)
+        } catch {
+            if automaticRecovery?.id == id { finishMutationRecovery() }
+        }
+    }
+
+    private func reconciliationCompleted(on engine: FedSessionEngine, report: MutationRecovery.Report) {
+        guard let recovery = automaticRecovery, recovery.replacement === engine else { return }
+        recovery.report = report
+        if activeSession?.engine === engine { finishMutationRecovery(with: report) }
+    }
+
+    private func expireMutationRecovery(_ id: UUID) async {
+        guard let recovery = automaticRecovery, recovery.id == id else { return }
+        let retireDial = recovery.dialTask != nil && activeSession == nil && !lossScheduledReconnect
+        timedOutReconciliation = recovery.replacement
+        finishMutationRecovery()
+        if retireDial {
+            dialGeneration &+= 1
+            let generation = dialGeneration
+            await tearDownSession(reason: .disconnected)
+            if generation == dialGeneration, !explicitlyDisconnected, activeSession == nil {
+                publish(.disconnected(reason: .disconnected))
+            }
+        }
+    }
+
+    private func finishMutationRecovery(with report: MutationRecovery.Report? = nil) {
+        guard let recovery = automaticRecovery else { return }
+        automaticRecovery = nil
+        if lostRecoverySource === recovery.source { lostRecoverySource = nil }
+        recovery.timeoutTask?.cancel()
+        recovery.dialTask?.cancel()
+        let outcomes = report ?? [:]
+        let effects = recovery.effects.union(outcomes.keys)
+        let recorded = outcomes.values.count { $0.disposition == .recorded && $0.body != nil }
+        let notSent = outcomes.values.count { $0.disposition == .notSent }
+        Logger(subsystem: "io.cortexkit.subcfed", category: "session")
+            .info("Mutation recovery for \(recovery.peer, privacy: .private(mask: .hash)): effects=\(effects.count), recorded=\(recorded), not_sent=\(notSent), indeterminate=\(effects.count - recorded - notSent)")
+        for waiter in recovery.waiters.values {
+            if let report { waiter.yield(report) }
+            waiter.finish()
+        }
+        recovery.waiters.removeAll()
+    }
+
+    private func cancelMutationRecovery() {
+        recoveryLifetime &+= 1
+        lostRecoverySource = nil
+        handlingRecoverableLoss = false
+        lossScheduledReconnect = false
+        timedOutReconciliation = nil
+        finishMutationRecovery()
+    }
+
     // MARK: - Dial cycle
 
     private enum DialStartReason {
@@ -1125,6 +1396,7 @@ public actor SubcFedClient {
         case resume
         case reconnect
         case profileActivation
+        case mutationRecovery
     }
 
     private var isDialCycleActive: Bool {
@@ -1156,12 +1428,12 @@ public actor SubcFedClient {
         // Serialize dial cycles: only one per generation. A concurrent connect for
         // an already-active generation joins the running cycle instead of minting
         // a second attempt ID.
-        guard activeDialGeneration != dialGeneration else { return }
-        activeDialGeneration = dialGeneration
-        defer {
-            if activeDialGeneration == dialGeneration { activeDialGeneration = nil }
-        }
         let generation = dialGeneration
+        guard activeDialGeneration != generation else { return }
+        activeDialGeneration = generation
+        defer {
+            if activeDialGeneration == generation { activeDialGeneration = nil }
+        }
 
         // Ownership and enrollment use the live key-store public key and the
         // profile-pinned responder key before any attempt identifier is minted
@@ -1430,11 +1702,22 @@ public actor SubcFedClient {
                     throw FedFailure.cancelled
                 }
                 establishingSession = dialed
+                if let recovery = automaticRecovery {
+                    recovery.replacement = dialed.engine
+                    recovery.report = nil
+                }
                 defer {
                     if establishingSession?.engine === dialed.engine { establishingSession = nil }
                 }
                 do {
-                    try await dialed.engine.establish()
+                    if automaticRecovery != nil || lostRecoverySource != nil {
+                        try await dialed.engine.establish { [weak self, weak engine = dialed.engine] report in
+                            guard let engine else { return }
+                            await self?.reconciliationCompleted(on: engine, report: report)
+                        }
+                    } else {
+                        try await dialed.engine.establish()
+                    }
                 } catch {
                     await dialed.transport.close()
                     await dialed.engine.disconnect()
@@ -1468,6 +1751,8 @@ public actor SubcFedClient {
                 }
                 if establishingSession?.engine === dialed.engine { establishingSession = nil }
                 activeSession = dialed
+                handlingRecoverableLoss = false
+                lossScheduledReconnect = false
                 negotiatedFeatures = features
                 peerAdvertisedFeatures = advertisedFeatures
                 peerMachineID = machineID
@@ -1477,6 +1762,10 @@ public actor SubcFedClient {
                 publish(.ready(sessionID: sessionID))
                 publishCatalogUpdate()
                 activatePendingProfileIfNeeded()
+                if let recovery = automaticRecovery, recovery.replacement === dialed.engine, let report = recovery.report {
+                    finishMutationRecovery(with: report)
+                }
+                if automaticRecovery == nil { lostRecoverySource = nil }
                 return
             } catch is CancellationError {
                 throw FedFailure.cancelled
@@ -1511,7 +1800,7 @@ public actor SubcFedClient {
         let orderedFailures = dialOrder.compactMap { failures[$0] }
         let aggregate: FedFailure = orderedFailures.isEmpty ? .disconnected : .allCandidatesFailed(orderedFailures)
         throw finishAttempt(with: aggregate, attemptID: attemptID,
-            scheduleReconnect: orderedFailures.contains { $0.reason.permitsAutomaticReconnect })
+            scheduleReconnect: reason != .mutationRecovery && orderedFailures.contains { $0.reason.permitsAutomaticReconnect })
     }
 
     private func startCarrier(_ candidate: FedPeerCandidate, attemptID: String, generation: UInt64) throws {
@@ -1662,7 +1951,7 @@ public actor SubcFedClient {
                     )
                 }
                 do {
-                    let body = try await session.engine.handleInboundTerminal(
+                    let body = try await session.engine.resolveInboundTerminal(
                         effect: effect,
                         kind: kind,
                         body: frame.body,
@@ -1675,6 +1964,11 @@ public actor SubcFedClient {
                         permit: pending.permit
                     )
                     return .success(body)
+                } catch let unsettled as FedUnsettledMutationTerminal {
+                    if pending.prepared.writeRecord.reachedTransport, !(unsettled.underlying is FedStateStoreClosed) {
+                        return .failure(MutationNeedsRecovery())
+                    }
+                    return .failure(unsettled.underlying)
                 } catch {
                     return .failure(error)
                 }
@@ -1768,12 +2062,20 @@ public actor SubcFedClient {
         dialGeneration &+= 1
         let generation = dialGeneration
         let failure = (error as? FedFailure) ?? .disconnected
-        await tearDownSession(reason: failure, pendingError: error is FedStateStoreClosed ? error : nil)
+        let canRecover = !explicitlyDisconnected && failure != .suspended && !(error is FedStateStoreClosed)
+        if let recovery = automaticRecovery, let lost = lostSession?.engine, recovery.source !== lost {
+            finishMutationRecovery()
+        }
+        lostRecoverySource = canRecover ? lostSession?.engine : nil
+        handlingRecoverableLoss = lostRecoverySource != nil
+        lossScheduledReconnect = false
+        await tearDownSession(reason: failure, pendingError: error is FedStateStoreClosed ? error : nil, recoverMutations: canRecover)
         if let transport = lostSession?.transport as? FedNoiseSessionByteTransport {
             rawCause += " " + (await transport.nonceSummary)
         }
         sessionLossLogger("\(context): \(rawCause)")
         guard generation == dialGeneration, activeSession == nil else { return }
+        handlingRecoverableLoss = false
         if error is FedStateStoreClosed {
             // Store closure is a local lifetime boundary, not a retryable network
             // loss. Preserve the typed error for calls already awaiting replies.
@@ -1789,7 +2091,8 @@ public actor SubcFedClient {
             return
         }
         publish(.disconnected(reason: failure))
-        scheduleReconnectIfNeeded(after: failure)
+        lossScheduledReconnect = scheduleReconnectIfNeeded(after: failure)
+        if let recovery = automaticRecovery { startRecoveryDialIfNeeded(recovery) }
     }
 
     private func completePendingCalls(with failure: FedFailure) async {
@@ -1819,14 +2122,36 @@ public actor SubcFedClient {
         for call in pending {
             call.deadlineTask.cancel()
             let result = await result(call)
+            complete(call, with: result)
+        }
+    }
+
+    private func complete(_ call: PendingCall, with result: Result<Data, Error>) {
+        guard case .failure(is MutationNeedsRecovery) = result else {
             call.continuation.resume(with: result)
+            return
+        }
+        if call.cancellation.isCancelled {
+            call.continuation.resume(throwing: CancellationError())
+        } else if let wait = registerMutationRecovery(for: call) {
+            call.continuation.resume(throwing: wait)
+        } else {
+            call.continuation.resume(throwing: FedFailure.indeterminateMutation)
         }
     }
 
     /// Resumes a registered call after dispatch failure. dispatchPreparedCall has
     /// already released a pure permit or retained a mutation for recovery.
     private func abortInstalledCall(effect: FedEffectID, error: Error) async {
-        await resolvePendingCall(effect: effect) { _ in .failure(error) }
+        await resolvePendingCall(effect: effect) { pending in
+            .failure(Self.sessionLossResult(for: pending, error: error))
+        }
+    }
+
+    private static func sessionLossResult(for call: PendingCall, error: Error) -> Error {
+        guard call.isMutation, call.prepared.writeRecord.reachedTransport,
+              error as? FedFailure == .indeterminateMutation else { return error }
+        return MutationNeedsRecovery()
     }
 
     // MARK: - State helpers
@@ -1851,9 +2176,10 @@ public actor SubcFedClient {
         return failure
     }
 
-    private func scheduleReconnectIfNeeded(after failure: FedFailure) {
-        guard !explicitlyDisconnected else { return }
-        if case .dormant = connectionState { return }
+    @discardableResult
+    private func scheduleReconnectIfNeeded(after failure: FedFailure) -> Bool {
+        guard !explicitlyDisconnected else { return false }
+        if case .dormant = connectionState { return false }
         // Only an allCandidatesFailed error containing at least one retryable
         // candidate failure, or a plain disconnected error, schedules automatic retry.
         let retryable: Bool
@@ -1865,7 +2191,7 @@ public actor SubcFedClient {
         default:
             retryable = false
         }
-        guard retryable else { return }
+        guard retryable else { return false }
 
         // Capture the generation this reconnect belongs to. A concurrent
         // disconnect/suspend/profile-change bumps it; the task body re-checks it
@@ -1895,8 +2221,17 @@ public actor SubcFedClient {
                 try await self.beginDialCycle(reason: .reconnect)
             } catch {
                 // Terminal failure already published by beginDialCycle.
+                await self.reconnectFailed(generation: generation)
             }
         }
+        return true
+    }
+
+    private func reconnectFailed(generation: UInt64) {
+        guard generation == dialGeneration, lossScheduledReconnect else { return }
+        if automaticRecovery?.source === lostRecoverySource { finishMutationRecovery() }
+        lostRecoverySource = nil
+        lossScheduledReconnect = false
     }
 
     private func nextReconnectDelay() -> UInt64 {
@@ -1956,7 +2291,8 @@ public actor SubcFedClient {
     private func tearDownSession(
         reason: FedFailure,
         pendingError: Error? = nil,
-        preservingEstablishing: FedSessionEngine? = nil
+        preservingEstablishing: FedSessionEngine? = nil,
+        recoverMutations: Bool = false
     ) async {
         let session = activeSession
         let establishing = establishingSession?.engine === preservingEstablishing ? nil : establishingSession
@@ -2016,7 +2352,7 @@ public actor SubcFedClient {
         // and mutationNotSent only for a request that provably never left.
         for call in lostMutations {
             let error = await call.engine.resolveMutationLostWithSession(call.prepared)
-            call.continuation.resume(throwing: error)
+            complete(call, with: .failure(recoverMutations ? Self.sessionLossResult(for: call, error: error) : error))
         }
     }
 

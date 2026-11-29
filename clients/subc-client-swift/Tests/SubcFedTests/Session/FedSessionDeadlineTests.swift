@@ -41,6 +41,14 @@ final class FedSessionDeadlineTests: XCTestCase {
       let earlyPhase = await h.engine.currentPhase
       XCTAssertEqual(earlyPhase, .ready)
       h.clock.advance(seconds: 1)
+      if mutationEntersWrite {
+        // A written mutation waits for the reconnect, which the harness fails.
+        try await require {
+          if case .reconnectWaiting = await h.client.state { return true }
+          return await first.finished
+        }
+        h.clock.advance(seconds: 1)
+      }
       let completed = await eventually {
         let a = await first.finished
         let b = await second.finished
@@ -174,7 +182,7 @@ final class FedSessionDeadlineTests: XCTestCase {
     await h.client.disconnect()
   }
 
-  func testLocalMutationDeadlineIsIndeterminateAndRetainedForRecovery() async throws {
+  func testLocalMutationDeadlineIsIndeterminateWhenReplacementCannotConnect() async throws {
     for tracked in [false, true] {
       let h = try await harness(deadlineMs: 2_000)
       let (task, result) = observe {
@@ -189,7 +197,7 @@ final class FedSessionDeadlineTests: XCTestCase {
       try await require { try await h.transport.sentFrames().contains { $0.knownType == .call } }
       h.clock.advance(seconds: 7)
       let finished = await eventually { await result.finished }
-      XCTAssertTrue(finished, "a lost mutation reply must become uncertain at its local deadline")
+      XCTAssertTrue(finished, "a lost mutation reply must not hang after its replacement fails")
       if !finished { await h.client.disconnect() }
       await task.value
       let error = failure(await result.result)
@@ -197,7 +205,7 @@ final class FedSessionDeadlineTests: XCTestCase {
       XCTAssertEqual(
         trackedError?.underlying as? FedFailure ?? error as? FedFailure, .indeterminateMutation)
       let state = await h.client.state
-      if case .ready = state {} else { XCTFail("mutation deadline must keep the session usable") }
+      if case .disconnected = state {} else { XCTFail("a failed recovery must retire the old session") }
       let unsettled = try await h.store.unsettledEffects(
         forResponderPublicKey: FedPublicTestSupport.responderPublicKey())
       XCTAssertEqual(unsettled.count, 1)
@@ -280,7 +288,8 @@ final class FedSessionDeadlineTests: XCTestCase {
       profile: profile, keyStore: try FedPublicTestSupport.keyStore(), stateStore: store,
       observedNetwork: { network }, clock: clock,
       dialFactory: RecordingDialFactory { _, _ in
-        FedDialedSession(engine: engine, transport: transport)
+        guard await engine.currentPhase != .closed else { throw FedFailure.disconnected }
+        return FedDialedSession(engine: engine, transport: transport)
       }
     )
     let hello = FedHelloCodec.buildLocalHello(

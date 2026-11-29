@@ -40,6 +40,7 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
         let peer = SessionResetPeer(liveEpoch: liveEpoch, catalogJSON: catalogJSON)
         let clock = FedFakeClock()
         let client = try await makeConnectedClient(store: store, peer: peer, clock: clock)
+        addTeardownBlock { await client.disconnect() }
         let negotiated = await client.negotiatedFeatures
         XCTAssertTrue(negotiated.contains(FedEffectsV2Codec.feature), "the session must negotiate effects-v2")
 
@@ -53,13 +54,6 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
         }
         let effect = try await writtenMutation(on: first)
         await first.reset()
-        do {
-            _ = try await withTimeout { try await call.value }
-            XCTFail("a call whose session reset must fail")
-        } catch is TimeoutFailure {
-            XCTFail("the call must not hang after the reset")
-        } catch {}
-
         try await reconnectAutomatically(client: client, clock: clock)
         let second = try await peer.transport(at: 1)
         let queries = await second.listQueries
@@ -76,6 +70,12 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
         await second.answerList(queryID: query.queryID, items: query.effects.map {
             .init(effect: $0, status: "not_found", ledgerComplete: false)
         })
+        do {
+            _ = try await withTimeout { try await call.value }
+            XCTFail("an incomplete ledger cannot settle the call as recorded or not sent")
+        } catch {
+            XCTAssertEqual(error as? FedFailure, .indeterminateMutation)
+        }
         try await waitUntil { await store.committedTerminal(for: effect) != nil }
         let settled = await store.committedTerminal(for: effect)
         XCTAssertEqual(settled?.disposition, .ambiguous)
@@ -89,7 +89,9 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
     func testUntrackedMutationWrittenBeforeAResetThrowsIndeterminateMutation() async throws {
         let store = FedTerminalCommitRecorder(wrapping: FedMemoryStateStore())
         let peer = SessionResetPeer(liveEpoch: liveEpoch, catalogJSON: catalogJSON)
-        let client = try await makeConnectedClient(store: store, peer: peer)
+        let clock = FedFakeClock()
+        let client = try await makeConnectedClient(store: store, peer: peer, clock: clock)
+        addTeardownBlock { await client.disconnect() }
         let first = try await peer.transport(at: 0)
         let call = Task {
             try await client.callManagement(
@@ -100,6 +102,8 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
         }
         let effect = try await writtenMutation(on: first)
         await first.reset()
+        try await reconnectAutomatically(client: client, clock: clock)
+        clock.advance(byNanoseconds: 39_000_000_000)
         do {
             _ = try await withTimeout { try await call.value }
             XCTFail("a call whose session reset must fail")
@@ -114,13 +118,14 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
         await client.disconnect()
     }
 
-    /// A tracked mutation on the same path still reports its effect id, and
-    /// the outcome reconciliation later finds is readable through it.
-    func testTrackedMutationWrittenBeforeAResetKeepsItsEffectIDAndResolvesLater() async throws {
+    /// A tracked mutation reports the effect id with the recovered result;
+    /// the same outcome is readable later through the tracked id.
+    func testTrackedMutationWrittenBeforeAResetReturnsRecordedBodyWithItsEffectID() async throws {
         let store = FedMemoryStateStore()
         let peer = SessionResetPeer(liveEpoch: liveEpoch, catalogJSON: catalogJSON)
         let clock = FedFakeClock()
         let client = try await makeConnectedClient(store: store, peer: peer, clock: clock)
+        addTeardownBlock { await client.disconnect() }
         let first = try await peer.transport(at: 0)
         let call = Task {
             try await client.callManagementTracked(
@@ -131,17 +136,6 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
         }
         let sent = try await writtenMutation(on: first)
         await first.reset()
-        let effect: FedEffectID
-        do {
-            _ = try await withTimeout { try await call.value }
-            XCTFail("a call whose session reset must fail")
-            return
-        } catch let error as FedTrackedCallError {
-            XCTAssertEqual(error.failure, .indeterminateMutation)
-            effect = try XCTUnwrap(error.effect, "the effect id is handed back on this path")
-        }
-        XCTAssertEqual(effect, sent)
-
         try await reconnectAutomatically(client: client, clock: clock)
         let second = try await peer.transport(at: 1)
         let queries = await second.listQueries
@@ -150,7 +144,9 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
         await second.answerList(queryID: query.queryID, items: query.effects.map {
             .init(effect: $0, status: "recorded", ledgerComplete: true, kind: "response", body: recorded)
         })
-        let body = try await withTimeout { try await client.settledOutcome(of: effect) }
+        let result = try await withTimeout { try await call.value }
+        XCTAssertEqual(result, FedTrackedCallResult(body: recorded, effect: sent))
+        let body = try await withTimeout { try await client.settledOutcome(of: sent) }
         XCTAssertEqual(body, recorded)
         await client.disconnect()
     }
@@ -160,23 +156,31 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
     func testMutationWhoseWriteFailedPartwayThrowsIndeterminateMutation() async throws {
         let store = FedTerminalCommitRecorder(wrapping: FedMemoryStateStore())
         let peer = SessionResetPeer(liveEpoch: liveEpoch, catalogJSON: catalogJSON)
-        let client = try await makeConnectedClient(store: store, peer: peer)
+        let clock = FedFakeClock()
+        let client = try await makeConnectedClient(store: store, peer: peer, clock: clock)
+        addTeardownBlock { await client.disconnect() }
         let first = try await peer.transport(at: 0)
         await first.failNextCallWriteAfterRecording()
+        let call = Task {
+            try await client.callManagement(
+                target: try FedManagementTarget(moduleID: "example-module"),
+                method: "item.update", params: FedJSONObject()
+            )
+        }
+        let effect = try await writtenMutation(on: first)
+        try await waitUntil {
+            if case .reconnectWaiting = await client.state { clock.advance(byNanoseconds: 1_000_000_000) }
+            return await peer.dialCount == 2
+        }
+        let second = try await peer.transport(at: 1)
+        try await waitUntil { await second.listQueries.count == 1 }
+        clock.advance(byNanoseconds: 39_000_000_000)
         do {
-            _ = try await withTimeout {
-                try await client.callManagement(
-                    target: try FedManagementTarget(moduleID: "example-module"),
-                    method: "item.update",
-                    params: FedJSONObject()
-                )
-            }
-            XCTFail("a failed write must fail the call")
+            _ = try await withTimeout { try await call.value }
+            XCTFail("a possibly delivered write with no status must remain unknown")
         } catch {
             XCTAssertEqual(error as? FedFailure, .indeterminateMutation)
         }
-        let calls = await first.calls
-        let effect = try XCTUnwrap(calls.first?.header["effect"].flatMap(FedEffectID.fromJSON))
         let committed = await store.committedTerminal(for: effect)
         XCTAssertNil(committed, "a possibly delivered call is left for reconciliation")
         await client.disconnect()
@@ -333,7 +337,7 @@ final class SubcFedClientMutationSessionLossTests: XCTestCase {
             if case .reconnectWaiting = await client.state { return true }
             return false
         }
-        clock.advance(byNanoseconds: 3_600 * 1_000_000_000)
+        clock.advance(byNanoseconds: 1_000_000_000)
         try await waitUntil {
             if case .ready = await client.state { return true }
             return false
@@ -421,6 +425,7 @@ private actor SessionResetPeer {
     private let liveEpoch: String
     private let catalogJSON: String
     private var transports: [SessionResetPeerTransport] = []
+    var dialCount: Int { transports.count }
 
     init(liveEpoch: String, catalogJSON: String) {
         self.liveEpoch = liveEpoch

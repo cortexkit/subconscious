@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Recover a possibly delivered mutation with one session replacement, without
+  resending it. Both management call forms wait for the recorded result or
+  refusal, `mutationNotSent` with `fed_recovery_not_executed` when the peer
+  proves non-execution, or `indeterminateMutation` if recovery cannot decide.
+  During recovery, new writes wait within their deadline; queries skip the fence.
+  A local fence refusal now reports `mutationNotSent` with `fenced_by_unknown_effect`.
+
 - Cancelling a mutation waiting for the ordered lane removes it from the queue
   without sending it. Session teardown refuses that session's queued mutations
   as not sent, without interrupting the replacement session's queue.

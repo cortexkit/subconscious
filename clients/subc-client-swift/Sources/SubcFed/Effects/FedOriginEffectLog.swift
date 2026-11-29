@@ -26,6 +26,7 @@ public struct FedMutationSendCapability: Sendable, Equatable {
 /// commit intent before the first network write, commit terminal disposition
 /// before surfacing, and reconcile without blind replay after loss.
 public actor FedOriginEffectLog {
+    static let mutationFenceFailure = FedFailure.mutationNotSent(code: "fenced_by_unknown_effect")
     public struct CallClassification: Sendable, Equatable {
         public let isMutation: Bool
         public let refusal: FedFailure?
@@ -216,7 +217,7 @@ public actor FedOriginEffectLog {
             )
             try checkLaneAvailability(for: laneSession)
             guard laneClaim == claim else { throw FedFailure.cancelled }
-            guard unsettled.isEmpty else { throw FedFailure.indeterminateMutation }
+            guard unsettled.isEmpty else { throw Self.mutationFenceFailure }
 
             // One call, so a store that can reserve and commit the intent in
             // a single durable write does (the SQLite store does).

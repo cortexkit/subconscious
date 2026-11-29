@@ -457,9 +457,13 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     and `box_id` (the local machine's 32-character lowercase hex id), with `acct: "fed_{box_id}"`
     and `inbox_prefix: "ckdel.{box_id}.{module}"`. This user can access only its assigned
     hub streams: `magic-context` uses HUB_MEMORY, `prefrontal` uses HUB_ROOMS,
-    `entorhinal` uses HUB_IDLOG and KV_residence, and `engram` uses OBJ_cuts. The legacy
-    `prefrontal-core` id could also use the room grant, with its own inbox prefix. These
-    users cannot publish or subscribe on per-machine federation subjects.
+    `entorhinal` uses HUB_IDLOG and KV_residence, and `engram` uses OBJ_cuts. The vault,
+    `claustrum`, reads the `vault-shared-logins` and `vault-manifest-active` KV buckets. It
+    writes only keys under its own box id in `vault-shared-logins` and the one key equal to
+    its box id in `vault-manifest-active`. `plexus` reads `vault-manifest-active` and has no
+    KV write grant; creating a consumer to read the bucket's stream is not a KV write. The
+    legacy `prefrontal-core` id could also use the room grant, with its own inbox prefix.
+    These users cannot publish or subscribe on per-machine federation subjects.
   - `ckbus.hub_credential_renew` takes `credential_public`, like `ckbus.credential_renew`.
     Both hub credential answers include `hub: {"id": "<64 lowercase hex>", "generation": "<decimal string>"}`
     when the remote has a pin and Callosum supplied a hub-row generation. The ID is the

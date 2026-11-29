@@ -292,8 +292,12 @@ public struct BoardHealth: Codable, Equatable {
 /// `folded()` exists for snapshots containing multiple revisions and preserves the
 /// snapshot's other fields verbatim.
 public struct BoardState: Codable, Equatable {
-    public var roomId: String
-    public var sessionId: String
+    /// Present on room-addressed boards; absent on the board service's native
+    /// v3 replies, which key boards by agent instead. Absent stays nil so a
+    /// v3 board round-trips without inventing keys.
+    public var roomId: String?
+    /// Present on room-addressed boards; absent on native v3 replies. See `roomId`.
+    public var sessionId: String?
     public var vocabulary: String
     public var servedSeq: Int64
     /// The block-lane NAMES (`status`, `artifacts`, ...). Elements that are not
@@ -301,6 +305,7 @@ public struct BoardState: Codable, Equatable {
     /// failing the whole snapshot: a producer once put a new object shape under
     /// this key and every phone read failed at `lanes[0]`, showing a cached
     /// board under an error banner. One unreadable field must cost one field.
+    /// Native v3 replies omit this key entirely, which reads as `[]`.
     public var lanes: [String]
     /// Entries under `lanes` that were not strings. Zero on a conforming
     /// producer; non-zero is a wire disagreement the UI should surface, not
@@ -362,11 +367,11 @@ public struct BoardState: Codable, Equatable {
     }
 
     public init(
-        roomId: String,
-        sessionId: String,
+        roomId: String? = nil,
+        sessionId: String? = nil,
         vocabulary: String,
         servedSeq: Int64,
-        lanes: [String],
+        lanes: [String] = [],
         unreadableLaneCount: Int = 0,
         laneBlocks: [BoardLaneEntry]? = nil,
         blocks: [BoardBlock],
@@ -389,21 +394,27 @@ public struct BoardState: Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        roomId = try container.decode(String.self, forKey: .roomId)
-        sessionId = try container.decode(String.self, forKey: .sessionId)
+        roomId = try container.decodeIfPresent(String.self, forKey: .roomId)
+        sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId)
         vocabulary = try container.decode(String.self, forKey: .vocabulary)
         servedSeq = try container.decode(Int64.self, forKey: .servedSeq)
         var laneNames: [String] = []
         var unreadable = 0
-        var laneContainer = try container.nestedUnkeyedContainer(forKey: .lanes)
-        while !laneContainer.isAtEnd {
-            if let name = try? laneContainer.decode(String.self) {
-                laneNames.append(name)
-            } else {
-                // Consume the element so the container advances; its shape is
-                // whatever the producer put there and is not ours to interpret.
-                _ = try laneContainer.decode(OpaqueJSONValue.self)
-                unreadable += 1
+        // Native v3 replies omit `lanes` entirely; absent (or null) reads as no
+        // lane names. A present list keeps the per-element tolerance below.
+        // `contains` first: `decodeNil` throws when the key is absent, and
+        // `nestedUnkeyedContainer` does the same, so both need the guard.
+        if container.contains(.lanes), try !container.decodeNil(forKey: .lanes) {
+            var laneContainer = try container.nestedUnkeyedContainer(forKey: .lanes)
+            while !laneContainer.isAtEnd {
+                if let name = try? laneContainer.decode(String.self) {
+                    laneNames.append(name)
+                } else {
+                    // Consume the element so the container advances; its shape is
+                    // whatever the producer put there and is not ours to interpret.
+                    _ = try laneContainer.decode(OpaqueJSONValue.self)
+                    unreadable += 1
+                }
             }
         }
         lanes = laneNames
@@ -417,8 +428,8 @@ public struct BoardState: Codable, Equatable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(roomId, forKey: .roomId)
-        try container.encode(sessionId, forKey: .sessionId)
+        try container.encodeIfPresent(roomId, forKey: .roomId)
+        try container.encodeIfPresent(sessionId, forKey: .sessionId)
         try container.encode(vocabulary, forKey: .vocabulary)
         try container.encode(servedSeq, forKey: .servedSeq)
         try container.encode(lanes, forKey: .lanes)

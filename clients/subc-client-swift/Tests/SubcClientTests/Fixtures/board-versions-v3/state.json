@@ -1,0 +1,23 @@
+{
+  "agentId": "ag_unwritten_head",
+  "blocks": [],
+  "health": {
+    "kind": "health",
+    "props": {
+      "rung2Counters": {
+        "turnFinalQuestionsWithoutAsk": 0
+      },
+      "rung3Counters": {
+        "nudges": 0,
+        "staleChipShown": false
+      },
+      "statusTruncations": 0
+    }
+  },
+  "laneBlocks": [],
+  "servedBlocks": 0,
+  "servedSeq": 0,
+  "totalBlocks": 0,
+  "version": "bv2-332310d21663b0f814c6f7c4a792a1f6",
+  "vocabulary": "board-wire-v1"
+}

@@ -302,6 +302,129 @@ final class BoardModelsTests: XCTestCase {
         XCTAssertEqual(state.degradedLaneBlockCount, 0)
     }
 
+    // MARK: - Native board v3 (roomId/sessionId/lanes omitted)
+
+    /// The board service's native v3 replies key boards by agent and omit
+    /// `roomId`, `sessionId` and `lanes`. Every vendored v3 file must still
+    /// match the producer's manifest, so a drifted copy fails here rather
+    /// than decoding as a silently different board.
+    func testVendoredBoardV3SamplesMatchProducerManifest() throws {
+        let directory = try boardV3Directory()
+        let manifest = try String(
+            contentsOf: directory.appendingPathComponent("SHA256SUMS"), encoding: .utf8)
+        let lines = manifest.split(separator: "\n").filter { !$0.isEmpty }
+        XCTAssertEqual(lines.count, 5, "the producer manifest lists the five samples")
+        for line in lines {
+            let parts = line.split(separator: " ")
+            XCTAssertEqual(parts.count, 2, "manifest line is '<digest> <file>': \(line)")
+            let data = try Data(contentsOf: directory.appendingPathComponent(String(parts[1])))
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            XCTAssertEqual(digest, String(parts[0]), "\(parts[1]) differs from the producer's copy")
+        }
+    }
+
+    /// Each v3 sample carrying a board state decodes through `BoardState` with
+    /// no room or session and no lane names. The phone keys these boards by
+    /// the agent and version it reads beside the state, so those are asserted
+    /// from the raw sample while the state facts come from the decoder.
+    ///
+    /// The samples are the board service's v3 set, kept byte for byte under
+    /// `Fixtures/board-versions-v3` (see its README).
+    func testNativeV3StatesDecodeWithoutRoomSessionOrLanes() throws {
+        let empty = try boardV3State(named: "state")
+        XCTAssertNil(empty.state.roomId)
+        XCTAssertNil(empty.state.sessionId)
+        XCTAssertEqual(empty.state.lanes, [])
+        XCTAssertEqual(empty.state.unreadableLaneCount, 0)
+        XCTAssertEqual(empty.raw["agentId"] as? String, "ag_unwritten_head")
+        XCTAssertEqual(empty.raw["version"] as? String, "bv2-332310d21663b0f814c6f7c4a792a1f6")
+        XCTAssertEqual(empty.state.vocabulary, "board-wire-v1")
+        XCTAssertEqual(empty.state.servedSeq, 0)
+        XCTAssertEqual(empty.state.blocks, [])
+        XCTAssertEqual(empty.state.laneBlocks, [])
+        XCTAssertEqual(empty.state.servedBlocks, 0)
+        XCTAssertEqual(empty.state.totalBlocks, 0)
+
+        let runner = try boardV3State(named: "state-runner")
+        XCTAssertNil(runner.state.roomId)
+        XCTAssertNil(runner.state.sessionId)
+        XCTAssertEqual(runner.state.lanes, [])
+        XCTAssertEqual(runner.raw["agentId"] as? String, "ag_unwritten_runner")
+        XCTAssertEqual(runner.raw["version"] as? String, "bv2-5953b1f24e6ba1aaabfe4bd52ca3701e")
+        XCTAssertEqual(runner.state.servedSeq, 0)
+        XCTAssertEqual(runner.state.laneBlocks, [])
+
+        let waits = try boardV3State(named: "state-rotten-wait")
+        XCTAssertNil(waits.state.roomId)
+        XCTAssertNil(waits.state.sessionId)
+        XCTAssertEqual(waits.state.lanes, [])
+        XCTAssertEqual(waits.raw["agentId"] as? String, "ag_terminal_waits")
+        XCTAssertEqual(waits.raw["version"] as? String, "bv2-8d7eb58d8cb0df85b8268081eaf4fbaf")
+        XCTAssertEqual(waits.state.servedSeq, 1)
+        let entries = try XCTUnwrap(waits.state.laneBlocks)
+        XCTAssertEqual(entries.count, 1)
+        guard case .lane(let lane) = entries[0] else {
+            return XCTFail("the v3 lane must decode typed")
+        }
+        XCTAssertEqual(lane.id, "ln_0000000000000003")
+        XCTAssertEqual(lane.items.map(\.state), ["blocked", "blocked"])
+        XCTAssertEqual(lane.items[0].wait?.rotten, true)
+        XCTAssertNil(lane.items[1].wait?.rotten, "absent rotten stays absent, never coerced to false")
+    }
+
+    /// The v3 replies that carry no board state still parse and still name the
+    /// agent and version the phone keys on.
+    func testNativeV3NonStateRepliesCarryAgentAndVersion() throws {
+        let unchanged = try boardV3Raw(named: "unchanged")
+        XCTAssertEqual(unchanged["agentId"] as? String, "ag_unwritten_head")
+        XCTAssertEqual(unchanged["version"] as? String, "bv2-332310d21663b0f814c6f7c4a792a1f6")
+        XCTAssertEqual(unchanged["unchanged"] as? Bool, true)
+
+        let versions = try boardV3Raw(named: "versions")
+        let boards = try XCTUnwrap(versions["boards"] as? [[String: Any]])
+        XCTAssertEqual(boards.count, 3)
+        XCTAssertEqual(boards[0]["agentId"] as? String, "ag_unwritten_head")
+        XCTAssertEqual(boards[0]["version"] as? String, "bv2-332310d21663b0f814c6f7c4a792a1f6")
+        XCTAssertEqual(boards[1]["agentId"] as? String, "ag_unwritten_runner")
+        let missing = try XCTUnwrap(boards[2]["error"] as? [String: Any])
+        XCTAssertEqual(missing["code"] as? String, "not_found")
+    }
+
+    /// Encoding a v3 board must not invent `roomId` or `sessionId` keys, and
+    /// the bytes must decode back to the same state.
+    func testNativeV3StateRoundTripAddsNoRoomOrSessionKeys() throws {
+        for name in ["state", "state-runner", "state-rotten-wait"] {
+            let state = try boardV3State(named: name).state
+            let encoded = try JSONEncoder().encode(state)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            XCTAssertNil(object["roomId"], "\(name): encoding must not invent roomId")
+            XCTAssertNil(object["sessionId"], "\(name): encoding must not invent sessionId")
+            XCTAssertEqual(
+                try JSONDecoder().decode(BoardState.self, from: encoded), state,
+                "\(name): a v3 board round-trips")
+        }
+    }
+
+    private func boardV3Directory() throws -> URL {
+        guard let directory = Bundle.module.resourceURL?
+            .appendingPathComponent("board-versions-v3", isDirectory: true)
+        else { throw FixtureError.missingResource }
+        return directory
+    }
+
+    private func boardV3Raw(named name: String) throws -> [String: Any] {
+        let url = try boardV3Directory().appendingPathComponent("\(name).json")
+        guard let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        else { throw FixtureError.invalidShape }
+        return object
+    }
+
+    private func boardV3State(named name: String) throws -> (state: BoardState, raw: [String: Any]) {
+        let raw = try boardV3Raw(named: name)
+        let data = try JSONSerialization.data(withJSONObject: raw)
+        return (try JSONDecoder().decode(BoardState.self, from: data), raw)
+    }
+
     func testVendoredV3FixtureMatchesTheProducerDigest() throws {
         guard let url = Bundle.module.url(forResource: "board-wire-v3", withExtension: "json") else {
             throw FixtureError.missingResource

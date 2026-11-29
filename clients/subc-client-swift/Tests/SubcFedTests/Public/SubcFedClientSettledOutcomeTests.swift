@@ -24,6 +24,360 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
 
     // MARK: - Lost reply, recovered
 
+    func testConnectionObserverKeepsRecoveringClientAndGetsRecordedResult() async throws {
+        let clock = FedFakeClock()
+        let body = Data(#"{"recovered":true}"#.utf8)
+        let peer = PeerScript(liveEpoch: liveEpoch) { dial in
+            dial == 0 ? .dropCalls : .answerStatus(.recorded(kind: "response", body: body), hold: true)
+        }
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer, clock: clock)
+        addTeardownBlock { await client.disconnect() }
+        let originalSession = try await readySessionID(of: client)
+        let states = await client.states()
+        let observedNonReady = FinishFlag()
+        let observerFinished = FinishFlag()
+        let observer = Task {
+            var events: [FedConnectionState] = []
+            for await state in states {
+                events.append(state)
+                let snapshot = await client.connection
+                if case .ready = snapshot.state {
+                    // Keep consuming the state stream through the actual ready publication.
+                    if case .ready(let id) = state, id != originalSession { break }
+                } else {
+                    if snapshot.recovery == nil {
+                        await client.disconnect()
+                        await observerFinished.mark()
+                        return (events, true)
+                    }
+                    await observedNonReady.mark()
+                }
+            }
+            await observerFinished.mark()
+            return (events, false)
+        }
+        defer { observer.cancel() }
+
+        let target = try FedManagementTarget(moduleID: "example-module")
+        let first = try await peer.transport(at: 0)
+        let (call, finished) = startTrackedMutation(client: client, target: target)
+        let effect = try await waitForCall(on: first, mutating: true)
+        await first.close()
+        try await waitUntil {
+            if case .reconnectWaiting = await client.state { return true }
+            return await observerFinished.isSet
+        }
+        if await observerFinished.isSet {
+            return XCTFail("the app disconnected a client whose write was still recovering")
+        }
+        try await waitUntil { await observedNonReady.isSet }
+        let waiting = await client.connection
+        let recovery = try XCTUnwrap(waiting.recovery)
+        XCTAssertEqual(recovery.effects, 1)
+
+        let read = Task { try await client.callManagement(target: target, method: "item.list", params: [:]) }
+        defer { read.cancel() }
+        try await waitUntil("a query must wait for a replacement instead of failing disconnected") {
+            await client.mutationRecoveryWaiterCount == 2
+        }
+        clock.advance(byMilliseconds: 1_000)
+        let replacement = try await waitForRecovery(on: peer, client: client)
+        let readEffect = try await waitForCall(on: replacement, mutating: false)
+        try await replacement.reply(to: readEffect, body: body)
+        let readBody = try await read.value
+        XCTAssertEqual(readBody, body)
+        let ready = await client.connection
+        XCTAssertEqual(ready.recovery, recovery, "ready alone does not finish recovery")
+        try await waitUntil { await observerFinished.isSet }
+        let (events, disconnected) = await observer.value
+        XCTAssertFalse(disconnected)
+        XCTAssertTrue(events.contains(.disconnected(reason: .disconnected)))
+        XCTAssertTrue(events.contains { if case .dialing = $0 { return true }; return false })
+        await replacement.releaseHeld()
+        try await waitUntil { await finished.isSet }
+        let result = try await call.value.get()
+        XCTAssertEqual(result, FedTrackedCallResult(body: body, effect: effect))
+        let settled = await client.connection
+        XCTAssertEqual(settled.state, ready.state)
+        XCTAssertNil(settled.recovery)
+    }
+
+    func testRecoveryUpdatesReplayCurrentValueAndYieldSetAndClear() async throws {
+        let body = Data(#"{"recorded":true}"#.utf8)
+        let peer = PeerScript(liveEpoch: liveEpoch) { dial in
+            dial == 0 ? .dropCalls : .answerStatus(.recorded(kind: "response", body: body), hold: true)
+        }
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer)
+        addTeardownBlock { await client.disconnect() }
+        let updates = await client.recoveryUpdates()
+        let (call, finished, _) = try await startAdvisoryRecovery(client: client, peer: peer)
+        let replacement = try await waitForRecovery(on: peer, client: client)
+        let visible = await client.recovery
+        XCTAssertEqual(visible?.effects, 1)
+        let late = await client.recoveryUpdates()
+        await replacement.releaseHeld()
+        try await waitUntil { await finished.isSet }
+        _ = try await call.value.get()
+        let history = try await withTimeout {
+            var iterator = updates.makeAsyncIterator()
+            return [await iterator.next(), await iterator.next(), await iterator.next()]
+        }
+        let lateHistory = try await withTimeout {
+            var iterator = late.makeAsyncIterator()
+            return [await iterator.next(), await iterator.next()]
+        }
+        XCTAssertEqual(history, [.some(nil), .some(visible), .some(nil)])
+        XCTAssertEqual(lateHistory, [.some(visible), .some(nil)])
+    }
+
+    func testRecoveryRetriesFailedReplacementDialWithinOriginalDeadline() async throws {
+        let clock = FedFakeClock()
+        let body = Data(#"{"recorded":true}"#.utf8)
+        let peer = PeerScript(liveEpoch: liveEpoch) { dial in
+            dial == 0 ? .dropCalls : .answerStatus(.recorded(kind: "response", body: body), hold: true)
+        }
+        let dials = DialAttempts(failures: [2])
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer, clock: clock,
+                                                   beforeDial: { try await dials.record($0) })
+        addTeardownBlock { await client.disconnect() }
+        let (call, finished, effect) = try await startAdvisoryRecovery(client: client, peer: peer)
+        let retry = try await waitForReconnect(client)
+        XCTAssertEqual(retry.recovery.effects, 1)
+        XCTAssertLessThan(retry.deadline, retry.recovery.deadlineNanoseconds)
+        clock.advance(byNanoseconds: retry.deadline - clock.nowNanoseconds())
+        let replacement = try await waitForRecovery(on: peer, client: client)
+        let visible = await client.recovery
+        XCTAssertEqual(visible, retry.recovery)
+        await replacement.releaseHeld()
+        try await waitUntil { await finished.isSet }
+        let result = try await call.value.get()
+        XCTAssertEqual(result, FedTrackedCallResult(body: body, effect: effect))
+        let attempted = await dials.candidates
+        XCTAssertEqual(attempted.count, 3)
+    }
+
+    func testRecoveryQueriesAgainIfReadyReplacementLosesStatusAnswers() async throws {
+        let clock = FedFakeClock()
+        let body = Data(#"{"recorded":true}"#.utf8)
+        let peer = PeerScript(liveEpoch: liveEpoch) { dial in
+            dial == 0 ? .dropCalls : .answerStatus(.recorded(kind: "response", body: body), hold: true)
+        }
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer, clock: clock)
+        addTeardownBlock { await client.disconnect() }
+        let (call, finished, effect) = try await startAdvisoryRecovery(client: client, peer: peer)
+        let replacement = try await waitForRecovery(on: peer, client: client)
+        let originalRecovery = await client.recovery
+        let replacementID = try await readySessionID(of: client)
+        await replacement.close()
+        let retry = try await waitForReconnect(client)
+        XCTAssertEqual(originalRecovery, retry.recovery)
+        clock.advance(byNanoseconds: retry.deadline - clock.nowNanoseconds())
+        try await waitUntil { await peer.dialCount == 3 }
+        let next = try await peer.transport(at: 2)
+        try await waitUntil { await next.sentFrames.contains { $0.knownType == .effectStatus } }
+        let sent = await next.sentFrames
+        XCTAssertEqual(sent.filter { $0.knownType == .effectStatus }.map { $0.header["effect"] }, [.object(effect.asJSONObject)])
+        XCTAssertFalse(sent.contains { $0.knownType == .call })
+        await next.releaseHeld()
+        try await waitUntil { await finished.isSet }
+        let result = try await call.value.get()
+        XCTAssertEqual(result, FedTrackedCallResult(body: body, effect: effect))
+        let nextID = try await readySessionID(of: client)
+        XCTAssertNotEqual(nextID, replacementID)
+    }
+
+    func testRecoveryDeadlineClearsEvenWhenNoReplacementSessionIsReady() async throws {
+        let clock = FedFakeClock()
+        let policy = FedDialPolicy(carrierConnect: .milliseconds(20), webSocketUpgrade: .milliseconds(20),
+                                   relayAuthentication: .milliseconds(20), noiseHandshake: .milliseconds(20),
+                                   fedNegotiation: .milliseconds(20))
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let dials = DialAttempts(failures: [2])
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer, clock: clock, dialPolicy: policy,
+                                                   beforeDial: { try await dials.record($0) })
+        addTeardownBlock { await client.disconnect() }
+        let (call, finished, effect) = try await startAdvisoryRecovery(client: client, peer: peer)
+        let retry = try await waitForReconnect(client)
+        XCTAssertEqual(retry.recovery.deadlineNanoseconds, 120_000_000)
+        XCTAssertLessThan(retry.recovery.deadlineNanoseconds, retry.deadline)
+        clock.advance(byMilliseconds: 119)
+        let before = await client.recovery
+        let finishedEarly = await finished.isSet
+        XCTAssertEqual(before, retry.recovery)
+        XCTAssertFalse(finishedEarly)
+        clock.advance(byMilliseconds: 1)
+        try await waitUntil { await finished.isSet }
+        let error = try await trackedFailure(from: call)
+        XCTAssertEqual(error.effect, effect)
+        XCTAssertEqual(error.failure, .indeterminateMutation)
+        let after = await client.connection
+        XCTAssertNil(after.recovery)
+        XCTAssertEqual(after.state, .reconnectWaiting(deadlineNanoseconds: retry.deadline, lastFailure: retry.failure))
+    }
+
+    func testDialCandidateProviderRefreshesRelayForOrdinaryReconnectAndRecovery() async throws {
+        let clock = FedFakeClock()
+        let body = Data(#"{"recorded":true}"#.utf8)
+        let peer = PeerScript(liveEpoch: liveEpoch) { dial in
+            dial < 2 ? .dropCalls : .answerStatus(.recorded(kind: "response", body: body), hold: true)
+        }
+        let initial = try relayCandidate(id: "relay", pipe: "a")
+        let second = try relayCandidate(id: "relay", pipe: "b")
+        let third = try relayCandidate(id: "relay", pipe: "c")
+        let reusedInitial = try relayCandidate(id: "reused-initial", pipe: "a")
+        let reusedSecond = try relayCandidate(id: "reused-second", pipe: "b")
+        let offered = CandidateOffers([[initial], [reusedInitial, second], [reusedSecond, third]])
+        let attempted = DialAttempts()
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer, clock: clock,
+            dialCandidates: { try await offered.next(for: $0) }, beforeDial: { try await attempted.record($0) })
+        addTeardownBlock { await client.disconnect() }
+
+        let first = try await peer.transport(at: 0)
+        await first.close()
+        try await waitUntil {
+            if case .reconnectWaiting = await client.state { return true }
+            return false
+        }
+        clock.advance(byMilliseconds: 1_000)
+        try await waitUntil { await peer.dialCount == 2 }
+        try await waitUntil {
+            if case .ready = await client.state { return true }
+            return false
+        }
+
+        let target = try FedManagementTarget(moduleID: "example-module")
+        let connected = try await peer.transport(at: 1)
+        let (call, finished) = startTrackedMutation(client: client, target: target)
+        let effect = try await waitForCall(on: connected, mutating: true)
+        try await sendAdvisory(to: effect, on: connected)
+        try await waitUntil { await peer.dialCount == 3 }
+        let replacement = try await peer.transport(at: 2)
+        try await waitUntil { await replacement.sentFrames.contains { $0.knownType == .effectStatus } }
+        let candidates = await attempted.candidates
+        XCTAssertEqual(candidates, [initial, second, third], "a new candidate ID must not let a spent pipe through")
+        let peers = await offered.peers
+        let pinnedPeer = try FedPublicTestSupport.humanProfile().responderStaticPublicKey
+        XCTAssertEqual(peers, [pinnedPeer, pinnedPeer, pinnedPeer])
+        await replacement.releaseHeld()
+        try await waitUntil { await finished.isSet }
+        let result = try await call.value.get()
+        XCTAssertEqual(result, FedTrackedCallResult(body: body, effect: effect))
+    }
+
+    func testStaticRelayPipeIsNotReusedAfterProfileUpdate() async throws {
+        let clock = FedFakeClock()
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let relay = try relayCandidate(id: "relay", pipe: "a")
+        let aliased = try relayCandidate(id: "relay-renamed", pipe: "a")
+        let direct = try XCTUnwrap(FedPublicTestSupport.humanProfile().candidates.first)
+        let attempted = DialAttempts()
+        let client = try await makeConnectedClient(store: FedMemoryStateStore(), peer: peer, clock: clock,
+            candidates: [relay], beforeDial: { try await attempted.record($0) })
+        addTeardownBlock { await client.disconnect() }
+        let first = try await peer.transport(at: 0)
+        await first.close()
+        try await waitUntil {
+            if case .reconnectWaiting = await client.state { return true }
+            return false
+        }
+        try await client.updateProfile(FedPublicTestSupport.humanProfile(candidates: [aliased, direct]))
+        _ = try await readySessionID(of: client)
+        let candidates = await attempted.candidates
+        XCTAssertEqual(candidates, [relay, direct])
+    }
+
+    func testCandidateProviderFailureAndEmptyResultBackOffWithoutDisconnecting() async throws {
+        let clock = FedFakeClock()
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let direct = try XCTUnwrap(FedPublicTestSupport.humanProfile().candidates.first)
+        let offered = CandidateOffers([nil, [], [direct]])
+        let client = try makeClient(store: FedMemoryStateStore(), peer: peer, clock: clock,
+                                    dialCandidates: { try await offered.next(for: $0) })
+        addTeardownBlock { await client.disconnect() }
+        let states = await client.states()
+        do {
+            try await client.connect()
+            XCTFail("the initial candidate lookup must fail")
+        } catch let failure as FedFailure {
+            guard case .allCandidatesFailed = failure else { throw failure }
+        }
+        let initial = try await withTimeout {
+            var iterator = states.makeAsyncIterator()
+            let initial = await iterator.next()
+            for _ in 0..<2 {
+                guard case .reconnectWaiting(let deadline, _) = await iterator.next() else {
+                    throw FedFailure.disconnected
+                }
+                clock.advance(byNanoseconds: deadline - clock.nowNanoseconds())
+            }
+            return initial
+        }
+        XCTAssertEqual(initial, .idle)
+        try await waitUntil {
+            if case .ready = await client.state { return true }
+            return false
+        }
+        let dials = await peer.dialCount
+        XCTAssertEqual(dials, 1, "neither failed lookup should reach a carrier")
+    }
+
+    func testDisconnectCancelsProviderAndReturnsBeforeProviderUnblocks() async throws {
+        let clock = FedFakeClock()
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let blocked = BlockedCandidateProvider()
+        let client = try makeClient(store: FedMemoryStateStore(), peer: peer, clock: clock,
+                                    dialCandidates: { await blocked.get($0.candidates) })
+        addTeardownBlock {
+            await client.disconnect()
+            await blocked.release()
+        }
+        let returned = FinishFlag()
+        let connect = startConnect(client, finished: returned)
+        try await waitUntil { await blocked.isSuspended }
+        await client.disconnect()
+        try await waitUntil { await blocked.wasCancelled }
+        try await waitUntil("dial must return even though the cancelled provider has not returned") { await returned.isSet }
+        guard case .failure(let error) = await connect.value else { return XCTFail("the dial succeeded after disconnect") }
+        XCTAssertEqual(error as? FedFailure, .cancelled)
+        let idle = await client.state
+        XCTAssertEqual(idle, .idle)
+        let dials = await peer.dialCount
+        XCTAssertEqual(dials, 0)
+    }
+
+    func testProviderDeadlineFiresEvenIfProviderIgnoresCancellation() async throws {
+        let clock = FedFakeClock()
+        let policy = FedDialPolicy(carrierConnect: .milliseconds(20))
+        let peer = PeerScript(liveEpoch: liveEpoch) { _ in .dropCalls }
+        let blocked = BlockedCandidateProvider()
+        let client = try makeClient(store: FedMemoryStateStore(), peer: peer, clock: clock, dialPolicy: policy,
+                                    dialCandidates: { await blocked.get($0.candidates) })
+        addTeardownBlock {
+            await client.disconnect()
+            await blocked.release()
+        }
+        let returned = FinishFlag()
+        let connect = startConnect(client, finished: returned)
+        try await waitUntil { await blocked.isSuspended }
+        clock.advance(byMilliseconds: 19)
+        let early = await returned.isSet
+        XCTAssertFalse(early)
+        clock.advance(byMilliseconds: 1)
+        try await waitUntil { await returned.isSet }
+        try await waitUntil { await blocked.wasCancelled }
+        guard case .failure(let error) = await connect.value,
+              case .allCandidatesFailed(let failures) = error as? FedFailure else {
+            return XCTFail("the failed provider must report a dial attempt failure")
+        }
+        XCTAssertEqual(failures.map(\.reason), [.timedOut(.carrierConnect)])
+        try await waitUntil {
+            if case .reconnectWaiting = await client.state { return true }
+            return false
+        }
+        let dials = await peer.dialCount
+        XCTAssertEqual(dials, 0)
+    }
+
     func testAutomaticRecoveryReturnsRecordedBodyForUntrackedAdvisory() async throws {
         let body = Data(#"{"recovered":true}"#.utf8)
         let peer = PeerScript(liveEpoch: liveEpoch) { dial in
@@ -1155,10 +1509,13 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
     private func makeClient(
         store: any FedStateStore, peer: PeerScript, sharedEffectLog: FedOriginEffectLog? = nil,
         clock: FedFakeClock = FedFakeClock(), dialPolicy: FedDialPolicy = FedDialPolicy(),
-        deadlineMs: UInt64 = FedAdmissionPolicySnapshot.defaultDeadlineMs
+        deadlineMs: UInt64 = FedAdmissionPolicySnapshot.defaultDeadlineMs,
+        candidates: [FedPeerCandidate]? = nil, dialCandidates: SubcFedClient.DialCandidatesProvider? = nil,
+        beforeDial: @escaping @Sendable (FedPeerCandidate) async throws -> Void = { _ in }
     ) throws -> SubcFedClient {
         let catalog = catalogJSON
-        let factory = RecordingDialFactory { _, context in
+        let factory = RecordingDialFactory { candidate, context in
+            try await beforeDial(candidate)
             let transport = await peer.nextTransport(catalogJSON: catalog)
             let engine = FedSessionEngine(deps: .init(
                 transport: transport,
@@ -1173,7 +1530,7 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
             await peer.recordEngine(engine)
             return FedDialedSession(engine: engine, transport: transport)
         }
-        let base = try FedPublicTestSupport.humanProfile()
+        let base = try FedPublicTestSupport.humanProfile(candidates: candidates)
         let profile = try FedPeerProfile(
             peerIdentity: base.peerIdentity, responderStaticPublicKey: base.responderStaticPublicKey,
             enrollmentClass: base.enrollmentClass, isVerified: base.isVerified,
@@ -1186,18 +1543,22 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
             stateStore: store,
             observedNetwork: { try! FedPublicTestSupport.observedHomeLAN() },
             clock: clock,
-            dialFactory: factory
+            dialFactory: factory,
+            dialCandidates: dialCandidates
         )
     }
 
     private func makeConnectedClient(
         store: any FedStateStore, peer: PeerScript, sharedEffectLog: FedOriginEffectLog? = nil,
         clock: FedFakeClock = FedFakeClock(), dialPolicy: FedDialPolicy = FedDialPolicy(),
-        deadlineMs: UInt64 = FedAdmissionPolicySnapshot.defaultDeadlineMs
+        deadlineMs: UInt64 = FedAdmissionPolicySnapshot.defaultDeadlineMs,
+        candidates: [FedPeerCandidate]? = nil, dialCandidates: SubcFedClient.DialCandidatesProvider? = nil,
+        beforeDial: @escaping @Sendable (FedPeerCandidate) async throws -> Void = { _ in }
     ) async throws -> SubcFedClient {
         let client = try makeClient(
             store: store, peer: peer, sharedEffectLog: sharedEffectLog,
-            clock: clock, dialPolicy: dialPolicy, deadlineMs: deadlineMs
+            clock: clock, dialPolicy: dialPolicy, deadlineMs: deadlineMs,
+            candidates: candidates, dialCandidates: dialCandidates, beforeDial: beforeDial
         )
         try await withTimeout { try await client.connect() }
         guard case .ready = await client.state else {
@@ -1205,6 +1566,44 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
             throw FedFailure.disconnected
         }
         return client
+    }
+
+    private func startConnect(_ client: SubcFedClient, finished: FinishFlag) -> Task<Result<Void, Error>, Never> {
+        Task {
+            let result: Result<Void, Error>
+            do {
+                try await client.connect()
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+            await finished.mark()
+            return result
+        }
+    }
+
+    private func waitForReconnect(_ client: SubcFedClient) async throws
+        -> (deadline: UInt64, failure: FedFailure, recovery: FedRecovery)
+    {
+        try await waitUntil {
+            if case .reconnectWaiting = await client.state { return true }
+            return false
+        }
+        let snapshot = await client.connection
+        guard case .reconnectWaiting(let deadline, let failure) = snapshot.state else { throw FedFailure.disconnected }
+        return (deadline, failure, try XCTUnwrap(snapshot.recovery))
+    }
+
+    private func relayCandidate(id: String, pipe: String) throws -> FedPeerCandidate {
+        let pipeID = String(repeating: pipe, count: 26)
+        let token = FedPublicTestSupport.pipeTokenWireText(
+            pipeID: pipeID, side: .a, deviceX25519PublicKey: try FedPublicTestSupport.localPublicKey(), tokenVersion: 1
+        )
+        return .relay(try FedRelayCandidate(
+            candidateID: id, relayURL: URL(string: "wss://relay.example.com")!, pipeToken: Data(token.utf8),
+            accountID: "acct", pipeID: pipeID, side: .a, tokenVersion: 1,
+            accountSigningPublicKey: Data(repeating: 0x33, count: 32), accountKeyID: "key-1"
+        ))
     }
 
     private func waitUntil(
@@ -1249,6 +1648,53 @@ private func withTimeout<T: Sendable>(
 private actor FinishFlag {
     private(set) var isSet = false
     func mark() { isSet = true }
+}
+
+private actor DialAttempts {
+    private let failures: Set<Int>
+    private(set) var candidates: [FedPeerCandidate] = []
+
+    init(failures: Set<Int> = []) { self.failures = failures }
+
+    func record(_ candidate: FedPeerCandidate) throws {
+        candidates.append(candidate)
+        if failures.contains(candidates.count) { throw URLError(.networkConnectionLost) }
+    }
+}
+
+private actor CandidateOffers {
+    private var remaining: ArraySlice<[FedPeerCandidate]?>
+    private(set) var peers: [Data] = []
+
+    init(_ offers: [[FedPeerCandidate]?]) { remaining = offers[...] }
+
+    func next(for profile: FedPeerProfile) throws -> [FedPeerCandidate] {
+        peers.append(profile.responderStaticPublicKey)
+        guard let offer = remaining.popFirst(), let offer else { throw URLError(.networkConnectionLost) }
+        return offer
+    }
+}
+
+private actor BlockedCandidateProvider {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private(set) var wasCancelled = false
+    var isSuspended: Bool { continuation != nil }
+
+    func get(_ candidates: [FedPeerCandidate]) async -> [FedPeerCandidate] {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation = $0 }
+        } onCancel: {
+            Task { await self.markCancelled() }
+        }
+        return candidates
+    }
+
+    private func markCancelled() { wasCancelled = true }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
 }
 
 /// How the scripted computer treats one session.

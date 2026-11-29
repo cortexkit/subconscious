@@ -90,8 +90,31 @@ public struct FedStageDeadlineRunner: Sendable {
         let sum = now.addingReportingOverflow(delta)
         deadline = sum.overflow ? UInt64.max : sum.partialValue
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let race = FedDeadlineRace<Value>(continuation: continuation)
+        return try await run(stage: stage, deadline: deadline, race: FedDeadlineRace(), operation: operation)
+    }
+
+    /// Bounds an operation without waiting for it to cooperate with cancellation.
+    func runCancellable<Value: Sendable>(
+        stage: FedCandidateStage,
+        deadline: UInt64,
+        operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        let race = FedDeadlineRace<Value>()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await run(stage: stage, deadline: deadline, race: race, operation: operation)
+        } onCancel: {
+            Task { await race.finish(.failure(CancellationError())) }
+        }
+    }
+
+    private func run<Value: Sendable>(
+        stage: FedCandidateStage,
+        deadline: UInt64,
+        race: FedDeadlineRace<Value>,
+        operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
 
             // These are intentionally unstructured. A task group waits for every
             // child after cancellation, but carrier I/O is not required to honor
@@ -99,6 +122,7 @@ public struct FedStageDeadlineRunner: Sendable {
             // an operation that remains suspended after this deadline returns.
             let operationTask = Task {
                 do {
+                    try Task.checkCancellation()
                     await race.finish(.success(try await operation()))
                 } catch {
                     await race.finish(.failure(error))
@@ -115,8 +139,7 @@ public struct FedStageDeadlineRunner: Sendable {
                 }
             }
             Task {
-                await race.attach(operationTask)
-                await race.attach(timeoutTask)
+                await race.install(continuation, tasks: [operationTask, timeoutTask])
             }
         }
     }
@@ -132,29 +155,33 @@ public struct FedStageDeadlineRunner: Sendable {
 
 private actor FedDeadlineRace<Value: Sendable> {
     private var continuation: CheckedContinuation<Value, Error>?
+    private var earlyResult: Result<Value, Error>?
     private var didFinish = false
     private var tasks: [Task<Void, Never>] = []
 
-    init(continuation: CheckedContinuation<Value, Error>) {
-        self.continuation = continuation
-    }
-
-    func attach(_ task: Task<Void, Never>) {
-        if didFinish {
-            task.cancel()
+    func install(_ continuation: CheckedContinuation<Value, Error>, tasks: [Task<Void, Never>]) {
+        if let earlyResult {
+            self.earlyResult = nil
+            tasks.forEach { $0.cancel() }
+            continuation.resume(with: earlyResult)
         } else {
-            tasks.append(task)
+            self.continuation = continuation
+            self.tasks = tasks
         }
     }
 
     func finish(_ result: Result<Value, Error>) {
-        guard !didFinish, let continuation else { return }
+        guard !didFinish else { return }
         didFinish = true
+        guard let continuation else {
+            earlyResult = result
+            return
+        }
         self.continuation = nil
         let tasks = tasks
         self.tasks.removeAll()
-        continuation.resume(with: result)
         tasks.forEach { $0.cancel() }
+        continuation.resume(with: result)
     }
 }
 

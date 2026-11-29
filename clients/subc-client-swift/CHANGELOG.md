@@ -2,12 +2,18 @@
 
 ## Unreleased
 
-- Recover a possibly delivered mutation with one session replacement, without
+- Recover a possibly delivered mutation across replacement sessions, without
   resending it. Both management call forms wait for the recorded result or
   refusal, `mutationNotSent` with `fed_recovery_not_executed` when the peer
   proves non-execution, or `indeterminateMutation` if recovery cannot decide.
   During recovery, new writes wait within their deadline; queries skip the fence.
   A local fence refusal now reports `mutationNotSent` with `fenced_by_unknown_effect`.
+
+- Expose lost-answer recovery through `connection`, `recovery` and
+  `recoveryUpdates()` so apps can keep a recovering client even when it isn't
+  ready. Retry replacement dials and interrupted status queries within one
+  recovery deadline. An optional `dialCandidates` provider can supply a fresh
+  grant for each dial; a relay pipe is never tried twice by the same client.
 
 - Cancelling a mutation waiting for the ordered lane removes it from the queue
   without sending it. Session teardown refuses that session's queued mutations

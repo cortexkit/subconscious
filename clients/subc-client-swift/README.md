@@ -106,8 +106,9 @@ Omitting the check preserves existing behavior.
 A mutation whose request may have reached the computer but whose answer is lost
 or inconclusive waits for one automatic recovery. The library replaces the
 session or joins its existing reconnect and asks the computer's ledger about
-the effect. It never resends the mutation. This applies to both `callManagement`
-and `callManagementTracked`.
+the effect. Retryable dial failures and interrupted status queries can be retried
+within the same recovery deadline. It never resends the mutation. This applies to
+both `callManagement` and `callManagementTracked`.
 
 - A recorded answer returns the original body or throws the original module error.
 - Proof that the mutation never executed throws
@@ -117,18 +118,30 @@ and `callManagementTracked`.
   wait expires, the call throws `FedFailure.indeterminateMutation`. Do not
   treat that as a safe-to-retry network error.
 
-New writes wait within their own deadline while recovery runs. If an earlier
-effect is still unresolved, a new write refused by the local fence throws
+New management calls wait within their own deadline while the replacement is
+not ready. Once it is ready, queries can run, but writes still wait for
+reconciliation. If an earlier effect is still unresolved, a new write refused
+by the local fence throws
 `FedFailure.mutationNotSent(code: "fenced_by_unknown_effect")` with no effect id:
-the new write never went out. Queries are not held by the fence. Cancelling the
-calling task does not start recovery, and an explicit `disconnect()` ends the
+the new write never went out. Cancelling the calling task does not start
+recovery, and an explicit `disconnect()` ends the
 recovery wait with an indeterminate outcome.
 
-The same `SubcFedClient` returns to `.ready(sessionID:)` if its background
-reconnect or automatic replacement establishes a session. Observe `states()`
-or read `state` and compare the ready session ID with the one that served the
-write. A different ID marks a replacement, not proof that the write settled;
-reconciliation may still be running on that session.
+### Keep the recovering client
+
+When deciding whether to discard a cached client, read `await client.connection`
+on each `states()` update. It contains `state` and `recovery` from the same actor
+turn. If `recovery` is non-nil, keep the client even when `state` is not `.ready`.
+Reading the properties separately can straddle a transition. The state enum is
+unchanged.
+
+Recovery is set before the first non-ready state is published, and stays visible
+until the replacement is ready **and** its status queries finish, the recovery
+deadline expires, or the client is explicitly stopped. `recovery` reports the
+number of effects awaiting an outcome and its deadline on the same monotonic
+clock as `.reconnectWaiting`. `recoveryUpdates()` yields the current value
+(including `nil`) first and then each change. A new session ID alone does not
+mean reconciliation has finished.
 
 If the session drops before the request reached the transport, the call fails with
 `FedFailure.mutationNotSent(code: "session_lost_before_write", message: nil, detail: nil)`:
@@ -196,6 +209,54 @@ do {
 - A custom `FedStateStore` gets default implementations of the two new
   requirements that keep nothing, so its outcomes always read as
   `unknownEffect`.
+
+### Supply fresh candidates for relay reconnects
+
+Pass `dialCandidates:` when constructing `SubcFedClient` for a relay-backed
+peer. The provider gets the trusted profile and supplies the full candidate list
+for each new dial cycle, including ordinary reconnect and lost-answer recovery.
+Use the pinned responder key to look up current rendezvous candidates with
+`candidates(forPubkey:)`. If you include relay, request a new grant for that
+dial; do not return `lastRelayGrant` or a token from the cached profile.
+
+For the initiating side, this example assumes an already connected
+`FedRendezvousClient` and the app's established account ID, token version,
+account signing key and key ID. `nowMs` reads the same wall-clock time the app
+uses to validate grants. The client skips reused pipes even if their candidate
+IDs change.
+
+```swift
+let dialCandidates: SubcFedClient.DialCandidatesProvider = { trusted in
+    let peer = trusted.responderStaticPublicKey.map { String(format: "%02x", $0) }.joined()
+    let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    let grant = try await rendezvous.openRelayAndAwaitGrant(to: peer, nonce: nonce)
+    let now = nowMs()
+    guard let url = URL(string: grant.relayURL) else {
+        throw FedFailure.invalidProfile(field: "relayURL")
+    }
+    let candidate = try FedRelayCandidate(
+        candidateID: "relay", relayURL: url, pipeToken: Data(grant.pipeToken.utf8),
+        accountID: accountID, pipeID: grant.pipeID, side: grant.side,
+        tokenVersion: tokenVersion, accountSigningPublicKey: accountSigningPublicKey,
+        accountKeyID: accountKeyID, peerBarrierTimeout: grant.barrierTimeout(nowMs: now),
+        peerBarrierDeadlineEpochMs: UInt64(grant.expiresAtMs))
+    try await rendezvous.redeemRelayGrant(grant, nowMs: now)
+    return [.relay(candidate)]
+}
+// Supply dialCandidates to the initializer, along with FedNetworkDialFactory().
+```
+
+Only the initiating side opens the relay. If your app redeems a grant opened by
+the remote peer instead, use the new grant delivered to that side for the
+current dial. You can include direct candidates alongside relay candidates; a
+reused relay pipe does not block the direct candidates. The provider call is
+bounded by the carrier-connect budget and any earlier recovery deadline. When the
+dial ends, the client stops waiting and cancels the provider's task; as with any
+Swift task, the provider stops only where it checks for cancellation. A failure
+or empty result backs off before trying again.
+
+Without a provider, the client still uses the profile's candidates. A relay-only
+profile with no fresh grant source cannot reconnect after its one grant is spent.
 
 ## Share sessions beside the app's session
 

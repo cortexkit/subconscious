@@ -293,10 +293,20 @@ final class SubcFedClientsSharedSQLiteStoreTests: XCTestCase {
         let requestB = try await clientB.transport.nextOutboundFrame(features: features)
         let effectB = try effect(in: requestB)
         await clientB.transport.enqueueInbound(try terminalResponse(for: requestB, body: "healthy"))
-        let failedCallWasReported = await failedCall.value
         let healthyReply = try await healthyCall.value
-        XCTAssertTrue(failedCallWasReported, "the failed peer's call must not be reported as successful")
         XCTAssertEqual(healthyReply, Data("healthy".utf8))
+        // B can finish while A is still recovering. Finish A through its own
+        // monotonic deadline even though this fixture never provides a new carrier.
+        var recovery: FedRecovery?
+        for _ in 0..<20_000 {
+            recovery = await clientA.client.recovery
+            if recovery != nil { break }
+            await Task.yield()
+        }
+        let deadline = try XCTUnwrap(recovery).deadlineNanoseconds
+        clientA.clock.advance(byNanoseconds: deadline - clientA.clock.nowNanoseconds())
+        let failedCallWasReported = await failedCall.value
+        XCTAssertTrue(failedCallWasReported, "the failed peer's call must not be reported as successful")
 
         let destinationA = try await store.destination(forResponderPublicKey: clientA.responderPublicKey)
         let destinationB = try await store.destination(forResponderPublicKey: clientB.responderPublicKey)
@@ -339,15 +349,16 @@ final class SubcFedClientsSharedSQLiteStoreTests: XCTestCase {
             return FedDialedSession(engine: engine, transport: transport)
         }
         let observedNetwork = try FedPublicTestSupport.observedHomeLAN()
+        let clock = FedFakeClock()
         let client = SubcFedClient(
             profile: profile,
             keyStore: try FedPublicTestSupport.keyStore(),
             stateStore: store,
             observedNetwork: { observedNetwork },
-            clock: FedFakeClock(),
+            clock: clock,
             dialFactory: factory
         )
-        return ClientFixture(client: client, transport: transport, responderPublicKey: responderPublicKey)
+        return ClientFixture(client: client, transport: transport, responderPublicKey: responderPublicKey, clock: clock)
     }
 
     private func driveHandshake(_ client: ClientFixture, peer: Peer) async throws {
@@ -444,6 +455,7 @@ final class SubcFedClientsSharedSQLiteStoreTests: XCTestCase {
         let client: SubcFedClient
         let transport: SharedStoreScriptedTransport
         let responderPublicKey: Data
+        let clock: FedFakeClock
     }
 
     private struct Peer: Sendable {

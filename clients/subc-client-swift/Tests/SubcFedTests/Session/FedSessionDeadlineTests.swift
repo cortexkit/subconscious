@@ -42,12 +42,21 @@ final class FedSessionDeadlineTests: XCTestCase {
       XCTAssertEqual(earlyPhase, .ready)
       h.clock.advance(seconds: 1)
       if mutationEntersWrite {
-        // A written mutation waits for the reconnect, which the harness fails.
+        // A written mutation remains recoverable after the first failed dial.
+        // The queued query does not wait for the recovery deadline.
         try await require {
           if case .reconnectWaiting = await h.client.state { return true }
-          return await first.finished
+          return false
         }
         h.clock.advance(seconds: 1)
+        try await require {
+          if case .reconnectWaiting(_, .allCandidatesFailed) = await h.client.state { return true }
+          return false
+        }
+        try await require { await second.finished }
+        let mutationFinishedEarly = await first.finished
+        XCTAssertFalse(mutationFinishedEarly)
+        try await advanceToRecoveryDeadline(h)
       }
       let completed = await eventually {
         let a = await first.finished
@@ -196,8 +205,15 @@ final class FedSessionDeadlineTests: XCTestCase {
       }
       try await require { try await h.transport.sentFrames().contains { $0.knownType == .call } }
       h.clock.advance(seconds: 7)
+      try await require {
+        if case .reconnectWaiting(_, .allCandidatesFailed) = await h.client.state { return true }
+        return false
+      }
+      let finishedEarly = await result.finished
+      XCTAssertFalse(finishedEarly, "a failed dial does not decide the lost write's result")
+      try await advanceToRecoveryDeadline(h)
       let finished = await eventually { await result.finished }
-      XCTAssertTrue(finished, "a lost mutation reply must not hang after its replacement fails")
+      XCTAssertTrue(finished, "a lost mutation reply must not hang past the recovery deadline")
       if !finished { await h.client.disconnect() }
       await task.value
       let error = failure(await result.result)
@@ -205,7 +221,7 @@ final class FedSessionDeadlineTests: XCTestCase {
       XCTAssertEqual(
         trackedError?.underlying as? FedFailure ?? error as? FedFailure, .indeterminateMutation)
       let state = await h.client.state
-      if case .disconnected = state {} else { XCTFail("a failed recovery must retire the old session") }
+      if case .ready = state { XCTFail("a failed recovery must retire the old session") }
       let unsettled = try await h.store.unsettledEffects(
         forResponderPublicKey: FedPublicTestSupport.responderPublicKey())
       XCTAssertEqual(unsettled.count, 1)
@@ -263,6 +279,12 @@ final class FedSessionDeadlineTests: XCTestCase {
     let transport: FedLoopbackByteTransport
     let clock: SessionTimerClock
     let store: FedMemoryStateStore
+  }
+
+  private func advanceToRecoveryDeadline(_ harness: Harness) async throws {
+    let snapshot = await harness.client.connection
+    let recovery = try XCTUnwrap(snapshot.recovery)
+    harness.clock.advance(seconds: (recovery.deadlineNanoseconds - harness.clock.nowNanoseconds()) / 1_000_000_000)
   }
 
   private func harness(deadlineMs: UInt64, connectClient: Bool = true) async throws -> Harness {

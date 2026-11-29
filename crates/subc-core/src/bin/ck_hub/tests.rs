@@ -631,6 +631,31 @@ fn hub_move_samples(file: &str) -> Vec<Value> {
     serde_json::from_str(&text).expect("hub-move vectors must be a JSON array")
 }
 
+fn hub_join_vectors_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/entorhinal-hub-join-v1")
+}
+
+fn hub_join_samples(file: &str) -> Vec<Value> {
+    let path = hub_join_vectors_dir().join(file);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!("vendored Entorhinal hub-join vectors unreadable at {path:?}: {error}")
+    });
+    serde_json::from_str(&text).expect("hub-join vectors must be a JSON array")
+}
+
+/// Split a recorded Entorhinal reply into the shapes the double returns: a
+/// `result` body succeeds, while a `code` body arrives as a refusal.
+fn hub_join_reply(entry: &Value) -> Result<Value, CallFailure> {
+    let reply = entry["reply"].clone();
+    if reply.get("result").is_some() {
+        Ok(reply)
+    } else {
+        Err(CallFailure::Refused(
+            serde_json::from_value(reply).expect("recorded refusal must match ErrorBody"),
+        ))
+    }
+}
+
 /// Split a recorded Entorhinal reply into the shapes the double returns: a
 /// `result` body succeeds, while a `code` body arrives as a refusal.
 fn hub_move_reply(entry: &Value) -> Result<Value, CallFailure> {

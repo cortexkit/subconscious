@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.22
+
+- Pin Entorhinal's tagged `hub-join-v1` wire samples beside the hub-move
+  vectors and replay them in the `ck hub join` tests, so a change on
+  Entorhinal's side breaks the tests instead of a live join.
+
 ## 0.24.21
 
 - Use `ck hub join` on the computer giving up its hub to review and confirm

@@ -414,6 +414,308 @@ async fn join_json_prints_only_one_final_object_with_the_structured_report() {
     );
 }
 
+const JOIN_HUB: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+fn join_review_report() -> Value {
+    hub_join_samples("join-report.json")
+        .into_iter()
+        .find(|entry| entry["reply"]["result"]["state"] == "review")
+        .expect("join-report.json records a review report")
+}
+
+fn join_sample(file: &str, state: &str) -> Value {
+    hub_join_samples(file)
+        .into_iter()
+        .find(|entry| entry["reply"]["result"]["state"] == state)
+        .unwrap_or_else(|| panic!("{file} records a {state} reply"))
+}
+
+fn join_apply_success() -> Value {
+    hub_join_samples("join-apply.json")
+        .into_iter()
+        .find(|entry| entry["reply"].get("result").is_some())
+        .expect("join-apply.json records a confirmed apply")
+}
+
+fn join_apply_refusal(code: &str) -> Value {
+    hub_join_samples("join-apply.json")
+        .into_iter()
+        .find(|entry| entry["reply"]["code"] == code)
+        .unwrap_or_else(|| panic!("join-apply.json records a {code} refusal"))
+}
+
+impl Calls {
+    fn join_linked_to(&mut self, hub_id: &str) {
+        self.join_switch(Ok(json!({})));
+        self.join_bus(bus(Some(hub_id), "ok"));
+    }
+
+    fn join_report_sample(&mut self, entry: &Value) {
+        self.expect(
+            "entorhinal",
+            "hub.join_report",
+            json!({}),
+            hub_join_reply(entry),
+        );
+    }
+
+    fn join_apply_sample(&mut self, digest: &str, entry: &Value) {
+        // The recorded refusal replies were captured with a zero request
+        // digest; the command always sends the digest of the report it just
+        // reviewed, so the caller supplies the reviewed digest and the
+        // sample only provides the reply body.
+        self.expect(
+            "entorhinal",
+            "hub.join_apply",
+            json!({"report_digest": digest}),
+            hub_join_reply(entry),
+        );
+    }
+
+    fn join_status_sample(&mut self, entry: &Value) {
+        self.expect(
+            "entorhinal",
+            "hub.join_status",
+            json!({}),
+            hub_join_reply(entry),
+        );
+    }
+
+    fn join_resume_sample(&mut self, hub_id: &str, entry: &Value) {
+        self.roster(peer_hub(), "established");
+        self.join_bus(bus(Some(hub_id), "ok"));
+        self.join_status_sample(entry);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
+    let review = join_review_report();
+    let report = &review["reply"]["result"];
+    assert_eq!(report["hub_id"], JOIN_HUB);
+    let digest = report["report_digest"]
+        .as_str()
+        .expect("recorded report carries its digest");
+    let summary = report["summary"]
+        .as_array()
+        .expect("recorded report carries its summary");
+    assert_eq!(summary.len(), 9);
+    let renamed = report["agents"]
+        .as_array()
+        .expect("recorded report lists its agents")
+        .iter()
+        .find(|agent| agent["name"] == "Robin")
+        .expect("recorded report renames Robin");
+    assert_eq!(renamed["renamed_to"], "Robin-Workshop-2");
+    assert!(report["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|agent| agent["merged_into"] == "agent_0000000000000014"));
+    // The apply the command sends must echo the digest of the report it
+    // reviewed, not a fresh value.
+    let applied = join_apply_success();
+    assert_eq!(applied["request"]["report_digest"], digest);
+    let changes = applied["reply"]["result"]["id_changes"].clone();
+    assert!(changes.as_array().unwrap().iter().any(|change| {
+        change["kind"] == "project"
+            && change["old_id"] == "pj-0000000000000001"
+            && change["new_id"] == "pj-0000000000000002"
+    }));
+    assert!(changes.as_array().unwrap().iter().any(|change| {
+        change["kind"] == "agent"
+            && change["old_id"] == "agent_000000000000000a"
+            && change["new_id"] == "agent_0000000000000014"
+    }));
+    let done = join_sample("join-status.json", "done");
+    assert_eq!(done["reply"]["result"]["hub_id"], JOIN_HUB);
+    assert_eq!(done["reply"]["result"]["id_changes"], changes);
+
+    let mut calls = Calls::default();
+    calls.join_linked_to(JOIN_HUB);
+    calls.join_report_sample(&review);
+    calls.join_apply_sample(digest, &applied);
+    calls.join_status_sample(&done);
+    let (result, out, err) = calls.run(join_target("Studio"), false).await;
+    result.unwrap();
+    assert!(err.is_empty());
+    assert_eq!(
+        out,
+        concat!(
+            "Joining the hub on Studio:\n",
+            "Add this computer's 3 agents and 2 projects to the fleet with Studio?\n",
+            "Merge workspace Work; keep the fleet's document\n",
+            "Match project Local project (pj-0000000000000001) to pj-0000000000000002 in the fleet's workspace\n",
+            "Add project Side project (pj-0000000000000003)\n",
+            "Merge head Local head into Fleet head\n",
+            "1 packages of Local head aren't carried over; install them on Fleet head if they're needed\n",
+            "Rename agent Robin to Robin-Workshop-2\n",
+            "Carry retired agent Retired\n",
+            "Keep the fleet's profile\n",
+            "Project ID changes: 1; agent ID changes: 1.\n",
+            "done\n",
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_join_vectors_empty_report_finishes_without_a_review() {
+    let samples = hub_join_samples("join-report-empty.json");
+    assert_eq!(samples.len(), 1);
+    let empty = &samples[0]["reply"]["result"];
+    assert_eq!(empty["state"], "done");
+    assert_eq!(empty["hub_id"], JOIN_HUB);
+    assert_eq!(empty["summary"].as_array().unwrap().len(), 0);
+    assert_eq!(empty["agents"].as_array().unwrap().len(), 0);
+    assert_eq!(empty["projects"].as_array().unwrap().len(), 0);
+    assert_eq!(empty["profile_differs"], false);
+
+    let mut calls = Calls::default();
+    calls.join_linked_to(JOIN_HUB);
+    calls.join_report_sample(&samples[0]);
+    // No apply is queued: a report already at done must not ask for
+    // confirmation, so any apply call fails the double here. The empty id
+    // changes come from the follow-up status read, whose durable done shape
+    // is pinned by the join-status test below.
+    calls.join_status("done", Some(JOIN_HUB), json!([]));
+    let (result, out, err) = calls.run(join_target("Studio"), false).await;
+    result.unwrap();
+    assert!(err.is_empty());
+    assert_eq!(
+        out,
+        "Joining the hub on Studio:\nProject ID changes: 0; agent ID changes: 0.\ndone\n"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_join_vectors_apply_refusals_stop_with_advice() {
+    let review = join_review_report();
+    let digest = review["reply"]["result"]["report_digest"]
+        .as_str()
+        .expect("recorded report carries its digest")
+        .to_owned();
+    // The recorded refusal replies were captured with a zero request digest;
+    // the pending writes refusal still names its unsettled count.
+    assert_eq!(
+        join_apply_refusal("pending_writes")["reply"]["detail"]["count"],
+        1
+    );
+    for (code, line) in [
+        (
+            "no_join_pending",
+            "No join is waiting for confirmation. Run `ck hub status` to check the hub.",
+        ),
+        (
+            "pending_writes",
+            "This computer has 1 changes its previous hub hasn't confirmed yet. Switch back to it with `ck callosum hub set Desk`, wait a moment, then run `ck hub join` again.",
+        ),
+        (
+            "operator_declined",
+            "Not joined. This computer is on the fleet's hub, but its shared records wait until you run `ck hub join` again.",
+        ),
+        (
+            "operator_presence_unavailable",
+            "The join confirmation prompt couldn't be shown. Try again when you can confirm the join on this computer.",
+        ),
+    ] {
+        let entry = join_apply_refusal(code);
+        let mut calls = Calls::default();
+        calls.join_linked_to(JOIN_HUB);
+        calls.join_report_sample(&review);
+        calls.join_apply_sample(&digest, &entry);
+        let (result, out, _) = calls.run(join_target("Studio"), false).await;
+        assert_eq!(result.unwrap_err().to_string(), line, "{code}");
+        assert!(out.starts_with("Joining the hub on Studio:\n"), "{code}");
+    }
+    let changed = join_apply_refusal("join_report_changed");
+    let mut calls = Calls::default();
+    calls.join_linked_to(JOIN_HUB);
+    calls.join_report_sample(&review);
+    calls.join_apply_sample(&digest, &changed);
+    calls.join_report_sample(&review);
+    calls.join_apply_sample(&digest, &changed);
+    let (result, out, _) = calls.run(join_target("Studio"), false).await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "The join report changed again. Run `ck hub join` again to review it."
+    );
+    assert_eq!(out.matches("Joining the hub on Studio:").count(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_join_vectors_status_states_gate_resume() {
+    let pending = join_sample("join-status.json", "join_pending");
+    assert_eq!(pending["reply"]["result"]["hub_id"], JOIN_HUB);
+    assert_eq!(
+        pending["reply"]["result"]["id_changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    // A settled join has nothing to resume: the command stops without
+    // switching or reading a report.
+    for state in ["none", "done"] {
+        let entry = join_sample("join-status.json", state);
+        let mut calls = Calls::default();
+        calls.join_resume_sample(JOIN_HUB, &entry);
+        let (result, out, _) = calls.run(join_target("Studio"), false).await;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Not joined: already on the same hub.",
+            "{state}"
+        );
+        assert!(out.is_empty(), "{state}");
+    }
+    // A pending join resumes without a second switch and follows the
+    // recorded review to the recorded done state.
+    let review = join_review_report();
+    let digest = review["reply"]["result"]["report_digest"]
+        .as_str()
+        .expect("recorded report carries its digest")
+        .to_owned();
+    let applied = join_apply_success();
+    let done = join_sample("join-status.json", "done");
+    let mut calls = Calls::default();
+    calls.join_resume_sample(JOIN_HUB, &pending);
+    calls.join_report_sample(&review);
+    calls.join_apply_sample(&digest, &applied);
+    calls.join_status_sample(&done);
+    let (result, out, err) = calls.run(join_target("Studio"), false).await;
+    result.unwrap();
+    assert!(err.is_empty());
+    assert!(out.contains("Rename agent Robin to Robin-Workshop-2\n"));
+    assert!(out.ends_with("Project ID changes: 1; agent ID changes: 1.\ndone\n"));
+}
+
+#[tokio::test]
+async fn entorhinal_join_vectors_move_status_join_pending_waits_for_confirmation() {
+    // hub-join-v1 ships no move_status sample; Entorhinal documents that
+    // hub.move_status reads join_pending while a join waits. The reply body
+    // follows the hub-move-v1 move-status.json shape, with the hub id taken
+    // from the vendored join_pending status entry. The applying report state
+    // and the applying join status stay covered by the existing synthetic
+    // resume test, which needs no recorded sample.
+    let pending = join_sample("join-status.json", "join_pending");
+    let hub_id = pending["reply"]["result"]["hub_id"]
+        .as_str()
+        .expect("recorded pending join carries its hub id");
+    let mut calls = Calls::default();
+    calls.roster(peer_hub(), "away");
+    calls.sample(
+        false,
+        bus(Some(JOIN_HUB), "ok"),
+        json!({"result":{"installed_hub_id":hub_id,"state":"join_pending"}}),
+    );
+    let (result, out, err) = calls.run(Action::Status, true).await;
+    result.unwrap();
+    assert!(err.is_empty());
+    let progress: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(progress["computers"][0]["state"], "join_pending");
+    assert_eq!(progress["computers"][0]["entorhinal_state"], "join_pending");
+    assert_eq!(progress["computers"][0]["hub_id"], hub_id);
+}
+
 #[tokio::test]
 async fn hub_status_shows_a_pending_join_as_waiting_for_confirmation() {
     for json in [false, true] {

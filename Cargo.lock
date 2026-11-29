@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.30"
+version = "0.24.31"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

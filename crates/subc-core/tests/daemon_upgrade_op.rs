@@ -26,6 +26,28 @@ const WAIT: Duration = Duration::from_secs(15);
 // don't use this budget for a handshake or an already-established route.
 const UPGRADE_WAIT: Duration = Duration::from_secs(40);
 
+/// Connect and authenticate with the long `WAIT` budget. The daemon under test
+/// may be hashing a debug candidate image while other cases do the same, and on
+/// a loaded two-CPU runner its server proof can take longer than the shared
+/// two-second test handshake. Use this for clients that must connect while an
+/// upgrade is in progress; keep the short shared helper for readiness polls and
+/// for checks that the daemon answers promptly.
+async fn connect_during_upgrade(path: &Path) -> io::Result<tokio::net::TcpStream> {
+    let info = subc_transport::read_for_client(path).map_err(io::Error::other)?;
+    let endpoint = info.endpoints.first().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "connection file has no endpoint",
+        )
+    })?;
+    let mut stream =
+        tokio::net::TcpStream::connect((endpoint.host.as_str(), endpoint.port)).await?;
+    subc_transport::authenticate_client(&mut stream, &info, WAIT)
+        .await
+        .map_err(io::Error::other)?;
+    Ok(stream)
+}
+
 struct Daemon {
     root: ShortRoot,
     executable: PathBuf,
@@ -277,7 +299,7 @@ impl Daemon {
     }
 
     async fn issue(&self, body: Value) -> io::Result<tokio::net::TcpStream> {
-        let mut stream = connect_authed_client(&self.connection).await?;
+        let mut stream = connect_during_upgrade(&self.connection).await?;
         let frame = Frame::build(
             FrameType::Request,
             Flags::new(false, Priority::Passive, false),
@@ -511,9 +533,9 @@ async fn exec_receipt_counts_blocked_refusal_and_ignores_input_after_freeze() {
 
     let mut daemon = Daemon::boot(Some(("SUBC_TEST_UPGRADE_FREEZE_GATE", "freeze-gate"))).await;
     let checkpoint = UnixListener::bind(daemon.root.join("freeze-gate")).unwrap();
-    let mut first = connect_authed_client(&daemon.connection).await.unwrap();
-    let mut second = connect_authed_client(&daemon.connection).await.unwrap();
-    let mut late = connect_authed_client(&daemon.connection).await.unwrap();
+    let mut first = connect_during_upgrade(&daemon.connection).await.unwrap();
+    let mut second = connect_during_upgrade(&daemon.connection).await.unwrap();
+    let mut late = connect_during_upgrade(&daemon.connection).await.unwrap();
     let checksum = daemon.stage_compatible();
     let mut issuer = daemon
         .issue(json!({"op":"daemon.upgrade_in_place", "executable_sha256": checksum}))
@@ -585,8 +607,8 @@ async fn idle_and_split_frame_readers_acknowledge_cutover_without_more_input() {
 
     let mut daemon = Daemon::boot(Some(("SUBC_TEST_UPGRADE_FREEZE_GATE", "freeze-gate"))).await;
     let checkpoint = UnixListener::bind(daemon.root.join("freeze-gate")).unwrap();
-    let mut idle = connect_authed_client(&daemon.connection).await.unwrap();
-    let mut split = connect_authed_client(&daemon.connection).await.unwrap();
+    let mut idle = connect_during_upgrade(&daemon.connection).await.unwrap();
+    let mut split = connect_during_upgrade(&daemon.connection).await.unwrap();
     let ping = Frame::build(
         FrameType::Ping,
         Flags::new(false, Priority::Passive, false),
@@ -825,7 +847,7 @@ async fn assert_real_resume(module_config: Value) {
     let module_pid = daemon.module_pid(None).await;
     let module_starts = daemon.module_start_count().await;
     let old = subc_transport::read_for_client(&daemon.connection).unwrap();
-    let _old_tcp_client = connect_authed_client(&daemon.connection).await.unwrap();
+    let _old_tcp_client = connect_during_upgrade(&daemon.connection).await.unwrap();
 
     let (ty, receipt) = daemon.request_upgrade(daemon.stage_compatible()).await;
     assert_eq!(ty, FrameType::Response, "{receipt}");
@@ -1386,7 +1408,7 @@ async fn retry_after_unwind_gets_a_fresh_attempt_and_execs() {
 async fn registered_module_cannot_request_upgrade_in_either_prompt_mode() {
     for prompt in ["log", "enforce"] {
         let daemon = Daemon::boot_with_prompt(None, prompt).await;
-        let mut module = connect_authed_client(&daemon.connection).await.unwrap();
+        let mut module = connect_during_upgrade(&daemon.connection).await.unwrap();
         let flags = Flags::new(false, Priority::Passive, false);
         let body = subc_protocol::ModuleHelloBody {
             manifest: subc_protocol::manifest::ModuleManifest::builder(

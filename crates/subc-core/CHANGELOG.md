@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.31
+
+- Test-only: the in-place upgrade tests connect clients with the long wait
+  budget while the daemon under test hashes a candidate image, so a loaded
+  CI runner doesn't time out the two-second test handshake.
+
 ## 0.24.30
 
 - Name what `ck setup` and `ck upgrade` found when they leave a hand-made

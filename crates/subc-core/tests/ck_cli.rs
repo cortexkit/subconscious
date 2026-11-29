@@ -4910,7 +4910,11 @@ impl UpgradeFixture {
 }
 
 fn upgrade_hand_made_bus_output() -> String {
-    format!("{UPGRADE_MAINTENANCE_PREFIX}message bus installed outside setup; left as is\nNothing changed.\n")
+    format!("{UPGRADE_MAINTENANCE_PREFIX}message bus installed outside setup; left as is. the NATS directory has \"server.conf\" that setup didn't write.\nNothing changed.\n")
+}
+
+fn upgrade_hand_made_ckbus_output() -> String {
+    format!("{UPGRADE_MAINTENANCE_PREFIX}message bus installed outside setup; left as is. subc.jsonc has a \"ckbus\" entry that setup didn't write. If it only reserves the name, remove it and run ck setup again; setup then installs the bus and writes its own reserved entry.\nNothing changed.\n")
 }
 
 fn current_upgrade_index(base: &str) -> (Value, BTreeMap<String, Vec<u8>>) {
@@ -5409,6 +5413,35 @@ fn upgrade_previews_and_adds_a_missing_registration_channel_without_replacing_th
     assert_exit(&again, 0);
     assert_eq!(text(&again.stdout), upgrade_hand_made_bus_output());
     assert_eq!(fs::read_to_string(&config).unwrap(), after_bytes);
+}
+
+#[test]
+fn upgrade_leaves_a_reserved_ckbus_placeholder_alone_with_its_fix() {
+    let fixture = UpgradeFixture::new("ck-upgrade-hand-made-placeholder");
+    let config = fixture.home.join(".config/cortexkit/subc.jsonc");
+    // No bus-trust row and no NATS install files: the only hand-made marker is
+    // the exact placeholder from the issue.
+    fs::remove_file(fixture.home.join(".local/share/cortexkit/nats/server.conf")).unwrap();
+    let (_, mut document) = subc_jsonc::read_document(&config).unwrap();
+    document["modules"]["ckbus"] =
+        json!({"reserved": true, "program": "/usr/bin/false", "enabled": false});
+    let before = serde_json::to_vec_pretty(&document).unwrap();
+    fs::write(&config, &before).unwrap();
+    let index = serve_signed_index(|base| {
+        upgrade_index(
+            base,
+            "0.55.1",
+            &"22".repeat(32),
+            "0.17.9",
+            &"44".repeat(32),
+            "0.8.0",
+            &"55".repeat(32),
+        )
+    });
+    let output = fixture.command(&index, &["upgrade"]).output().unwrap();
+    assert_exit(&output, 0);
+    assert_eq!(text(&output.stdout), upgrade_hand_made_ckbus_output());
+    assert_eq!(fs::read(&config).unwrap(), before);
 }
 
 // These byte pins protect redirected output as the terminal UI evolves. The

@@ -825,13 +825,16 @@ impl SetupBackend {
             &mut *self.bus_control,
             std::thread::sleep,
         )?;
-        if let Some(changed) = changed {
-            self.component_steps
-                .entry(Component::Core)
-                .or_default()
-                .message_bus_changed |= changed;
-        } else {
-            println!("  {}", bus::HAND_MADE);
+        match changed {
+            bus::BusOutcome::Configured(changed) => {
+                self.component_steps
+                    .entry(Component::Core)
+                    .or_default()
+                    .message_bus_changed |= changed;
+            }
+            bus::BusOutcome::HandMade(message) => {
+                println!("  {message}");
+            }
         }
         Ok(())
     }

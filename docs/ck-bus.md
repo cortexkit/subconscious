@@ -575,7 +575,11 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
 - Setup records ownership of the bus in its `bus-trust` inventory row. If there
   is no row and the bus step finds an existing bus module entry, NATS install
   file or the legacy vault-held operator root, it reports
-  `message bus installed outside setup; left as is` and does not take over.
+  `message bus installed outside setup; left as is` followed by what it found
+  and how to fix it, and does not take over. A `ckbus` or `nats-server` entry
+  names the entry and says to remove it and run `ck setup` again when it only
+  reserves the name; a NATS install file or the legacy vault-held operator
+  root names what was found and is left alone.
   An unowned `ck-bus` in setup's binary home blocks both `ck setup` and
   `ck upgrade` until moved aside, even with a hand-made bus. Neither command
   runs that binary.

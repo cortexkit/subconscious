@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.30
+
+- Name what `ck setup` and `ck upgrade` found when they leave a hand-made
+  message bus alone: the `ckbus` or `nats-server` entry names its fix, and a
+  NATS install file or the legacy vault-held operator root is named as found.
+
 ## 0.24.29
 
 - Summarize `ck doctor` checks in plain language with next commands. Use

@@ -34,11 +34,8 @@ mod tests_preflight;
 pub use seeds::seed_detector_test_vectors;
 
 pub(super) const BUS_TRUST: &str = "bus-trust";
-#[allow(
-    dead_code,
-    reason = "the caller reports a hand-made bus without activating it"
-)]
 pub(super) const HAND_MADE: &str = "message bus installed outside setup; left as is";
+const LEGACY_OPERATOR_ROOT: &str = "signing:ck-bus-operator-root:1";
 const MALFORMED_ROW: &str = "setup's message-bus record is malformed; nothing was changed";
 const UNEXPECTED_PLAN: &str = "ck-bus install-plan returned an unexpected plan; nothing was signed";
 const TRUST_FILES: [&str; 3] = ["server.conf", "operator.jwt", "system_account"];
@@ -139,6 +136,25 @@ fn valid_half(half: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// What `configure` found: either a hand-made bus it left alone (carrying
+/// the message setup and upgrade report) or a bus step it ran.
+#[derive(Debug)]
+pub(super) enum BusOutcome {
+    HandMade(String),
+    Configured(bool),
+}
+
+enum PreflightOutcome {
+    HandMade(String),
+    Ready(Preflight),
+}
+
+#[derive(Debug)]
+enum PrepareOutcome {
+    HandMade(String),
+    Prepared(BusPrepared),
+}
+
 pub(super) struct BusPaths<'a> {
     pub nats_dir: &'a Path,
     pub config_path: &'a Path,
@@ -155,11 +171,11 @@ pub(super) struct BusPrepared {
     pub record: BusTrust,
 }
 
-/// `None` leaves a hand-made bus alone: setup and upgrade report `HAND_MADE`
-/// and count no change. Setup counts `Some(true)` toward `Done.` and lets
-/// `Some(false)` keep an otherwise unchanged run at `Nothing changed.`.
-/// Upgrade counts `Some(true)` in its changed report; `Some(false)` adds no change.
-#[allow(dead_code, reason = "shared entry point for setup and upgrade")]
+/// `HandMade` leaves a hand-made bus alone: setup and upgrade report the
+/// message and count no change. Setup counts `Configured(true)` toward `Done.`
+/// and lets `Configured(false)` keep an otherwise unchanged run at
+/// `Nothing changed.`. Upgrade counts `Configured(true)` in its changed report;
+/// `Configured(false)` adds no change.
 pub(super) fn configure(
     paths: &BusPaths<'_>,
     ck_nats_server: &Path,
@@ -168,9 +184,10 @@ pub(super) fn configure(
     runner: &mut dyn CommandRunner,
     control: &mut dyn BusControl,
     wait_for_lease: fn(Duration),
-) -> Result<Option<bool>, String> {
-    let Some(prepared) = prepare(paths, inventory, runner, control, wait_for_lease)? else {
-        return Ok(None);
+) -> Result<BusOutcome, String> {
+    let prepared = match prepare(paths, inventory, runner, control, wait_for_lease)? {
+        PrepareOutcome::Prepared(prepared) => prepared,
+        PrepareOutcome::HandMade(message) => return Ok(BusOutcome::HandMade(message)),
     };
     activation::activate(
         paths,
@@ -180,7 +197,7 @@ pub(super) fn configure(
         control,
         prepared,
     )
-    .map(Some)
+    .map(BusOutcome::Configured)
 }
 
 fn owned_binary(inventory: &Inventory, path: &Path) -> bool {
@@ -197,24 +214,65 @@ fn path_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn hand_made(paths: &BusPaths<'_>, listed: &[Credential]) -> Result<bool, String> {
-    if listed
-        .iter()
-        .any(|key| key.id == "signing:ck-bus-operator-root:1")
-    {
-        return Ok(true);
+fn hand_made_message(
+    paths: &BusPaths<'_>,
+    listed: &[Credential],
+) -> Result<Option<String>, String> {
+    let mut causes = Vec::new();
+    if listed.iter().any(|key| key.id == LEGACY_OPERATOR_ROOT) {
+        causes.push(format!(
+            "the vault holds \"{LEGACY_OPERATOR_ROOT}\" from an earlier install."
+        ));
     }
+    let mut present = Vec::new();
     for file in TRUST_FILES {
         if path_exists(&paths.nats_dir.join(file))? {
-            return Ok(true);
+            present.push(file);
         }
     }
-    Ok(
-        config::read_registration_config(paths.config_path)?.is_some_and(|(_, config)| {
-            let modules = &config["modules"];
-            modules.get(CKBUS_MODULE).is_some() || modules.get(NATS_SERVER_MODULE).is_some()
-        }),
-    )
+    if !present.is_empty() {
+        let names = present
+            .iter()
+            .map(|name| format!("\"{name}\""))
+            .collect::<Vec<_>>();
+        let list = match names.as_slice() {
+            [single] => single.clone(),
+            [first, second] => format!("{first} and {second}"),
+            _ => {
+                let (last, rest) = names.split_last().expect("a non-empty list has a last");
+                format!("{} and {last}", rest.join(", "))
+            }
+        };
+        causes.push(format!(
+            "the NATS directory has {list} that setup didn't write."
+        ));
+    }
+    if let Some((_, config)) = config::read_registration_config(paths.config_path)? {
+        let modules = &config["modules"];
+        let has_ckbus = modules.get(CKBUS_MODULE).is_some();
+        let has_nats = modules.get(NATS_SERVER_MODULE).is_some();
+        if has_ckbus && has_nats {
+            causes.push(
+                "subc.jsonc has \"ckbus\" and \"nats-server\" entries that setup didn't write. If they only reserve the names, remove them and run ck setup again; setup then installs the bus and writes its own reserved entries."
+                    .to_string(),
+            );
+        } else if has_ckbus {
+            causes.push(
+                "subc.jsonc has a \"ckbus\" entry that setup didn't write. If it only reserves the name, remove it and run ck setup again; setup then installs the bus and writes its own reserved entry."
+                    .to_string(),
+            );
+        } else if has_nats {
+            causes.push(
+                "subc.jsonc has a \"nats-server\" entry that setup didn't write. If it only reserves the name, remove it and run ck setup again; setup then installs the bus and writes its own reserved entry."
+                    .to_string(),
+            );
+        }
+    }
+    if causes.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(format!("{HAND_MADE}. {}", causes.join(" "))))
+    }
 }
 
 struct Preflight {
@@ -227,7 +285,7 @@ fn preflight(
     inventory: &Inventory,
     auth: &mut Auth<'_>,
     control: &mut dyn BusControl,
-) -> Result<Option<Preflight>, String> {
+) -> Result<PreflightOutcome, String> {
     let record = BusTrust::read(inventory, paths.nats_dir)?;
     if !owned_binary(inventory, paths.ck_auth) {
         return Err(format!(
@@ -241,8 +299,10 @@ fn preflight(
             error.reason()
         )
     })?;
-    if record.is_none() && hand_made(paths, &listed)? {
-        return Ok(None);
+    if record.is_none() {
+        if let Some(message) = hand_made_message(paths, &listed)? {
+            return Ok(PreflightOutcome::HandMade(message));
+        }
     }
 
     let ck_bus = paths.ck_bus;
@@ -264,7 +324,7 @@ fn preflight(
             }
         }
     }
-    Ok(Some(Preflight { record, listed }))
+    Ok(PreflightOutcome::Ready(Preflight { record, listed }))
 }
 
 /// Prepare and persist trust before changing the daemon configuration.
@@ -274,7 +334,7 @@ fn prepare(
     runner: &mut dyn CommandRunner,
     control: &mut dyn BusControl,
     wait_for_lease: fn(Duration),
-) -> Result<Option<BusPrepared>, String> {
+) -> Result<PrepareOutcome, String> {
     if inventory.transaction_is_open() {
         return Err("cannot prepare the message bus during an open install transaction".into());
     }
@@ -283,12 +343,11 @@ fn prepare(
         runner,
         wait: wait_for_lease,
     };
-    let Some(Preflight {
-        record: previous,
-        listed,
-    }) = preflight(paths, inventory, &mut auth, control)?
-    else {
-        return Ok(None);
+    let (previous, listed) = match preflight(paths, inventory, &mut auth, control)? {
+        PreflightOutcome::Ready(Preflight { record, listed }) => (record, listed),
+        PreflightOutcome::HandMade(message) => {
+            return Ok(PrepareOutcome::HandMade(message));
+        }
     };
     let nats_dir = paths.nats_dir;
     let absolute = std::path::absolute(nats_dir)
@@ -319,7 +378,7 @@ fn prepare(
                 record.persist(inventory, nats_dir)?;
                 let env = bus.apply(&record.root_pub, &[])?;
                 let after = trust_snapshot(nats_dir)?;
-                return Ok(Some(BusPrepared {
+                return Ok(PrepareOutcome::Prepared(BusPrepared {
                     changed: keys.changed || before[..2] != after[..2],
                     prior,
                     trust_changed: before != after,
@@ -352,7 +411,7 @@ fn prepare(
         activation_pending: true,
     };
     record.persist(inventory, nats_dir)?;
-    Ok(Some(BusPrepared {
+    Ok(PrepareOutcome::Prepared(BusPrepared {
         changed: true,
         prior,
         trust_changed: true,

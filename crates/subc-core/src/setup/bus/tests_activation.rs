@@ -386,7 +386,10 @@ impl Fixture {
 
     fn ready() -> Self {
         let mut fixture = Self::new();
-        assert_eq!(fixture.run().unwrap(), Some(true));
+        assert!(matches!(
+            fixture.run().unwrap(),
+            BusOutcome::Configured(true)
+        ));
         fixture.clear_calls();
         fixture
     }
@@ -397,7 +400,7 @@ impl Fixture {
         self.tools.commands.clear();
     }
 
-    fn run(&mut self) -> Result<Option<bool>, String> {
+    fn run(&mut self) -> Result<BusOutcome, String> {
         let mut inventory = self.files.lock();
         let result = self.run_with(&mut inventory);
         assert!(!inventory.transaction_is_open());
@@ -405,7 +408,7 @@ impl Fixture {
         result
     }
 
-    fn run_with(&mut self, inventory: &mut Inventory) -> Result<Option<bool>, String> {
+    fn run_with(&mut self, inventory: &mut Inventory) -> Result<BusOutcome, String> {
         let files = &self.files;
         take_ceremony_signature_count();
         let prior = USE_FIXED_ROOT.replace(true);
@@ -440,8 +443,24 @@ impl Fixture {
         config.into_bytes()
     }
 
+    fn run_configured(&mut self) -> bool {
+        match self.run().unwrap() {
+            BusOutcome::Configured(changed) => changed,
+            BusOutcome::HandMade(message) => {
+                panic!("expected a configured bus, got hand-made: {message}")
+            }
+        }
+    }
+
+    fn run_hand_made(&mut self) -> String {
+        match self.run().unwrap() {
+            BusOutcome::HandMade(message) => message,
+            BusOutcome::Configured(_) => panic!("expected a hand-made bus"),
+        }
+    }
+
     fn expect_repair(&mut self, rescans: usize, restarted: &[&str]) {
-        assert_eq!(self.run().unwrap(), Some(true));
+        assert!(self.run_configured());
         assert_eq!(self.daemon.rescans(), rescans);
         assert_eq!(self.daemon.restarts(), restarted);
         assert!(!self.files.pending());
@@ -452,7 +471,7 @@ impl Fixture {
 #[test]
 fn fresh_activation_is_one_committed_rescan_and_settled_rerun_is_byte_identical() {
     let mut fixture = Fixture::new();
-    assert_eq!(fixture.run().unwrap(), Some(true));
+    assert!(fixture.run_configured());
     assert_eq!(fixture.daemon.config_at_status[..2], [None, None]);
     assert_eq!(
         fixture.daemon.calls[..3],
@@ -518,7 +537,10 @@ fn fresh_activation_is_one_committed_rescan_and_settled_rerun_is_byte_identical(
     ];
     let before = paths.clone().map(|path| fs::read(path).unwrap());
     let mut inventory = fixture.files.lock();
-    assert_eq!(fixture.run_with(&mut inventory).unwrap(), Some(false));
+    assert!(matches!(
+        fixture.run_with(&mut inventory).unwrap(),
+        BusOutcome::Configured(false)
+    ));
     inventory.save().unwrap(); // A settled run must not even open a transaction.
     assert_eq!(paths.map(|path| fs::read(path).unwrap()), before);
     assert_eq!(fixture.daemon.rescans(), 0);
@@ -653,7 +675,7 @@ fn prior_bit_recovers_a_rerender_before_activation() {
     fixture.tools.re_render = true;
     {
         let files = &fixture.files;
-        prepare(
+        match prepare(
             &BusPaths {
                 nats_dir: &files.nats,
                 config_path: &files.config,
@@ -670,7 +692,10 @@ fn prior_bit_recovers_a_rerender_before_activation() {
             |_| {},
         )
         .unwrap()
-        .unwrap();
+        {
+            PrepareOutcome::Prepared(_) => {}
+            PrepareOutcome::HandMade(message) => panic!("expected a prepared bus: {message}"),
+        }
     }
     assert!(fixture.files.pending());
     fixture.expect_repair(1, &[NATS, BUS]);
@@ -730,7 +755,13 @@ fn hand_made_entries_do_not_activate() {
     let config = b"{\"modules\":{\"ckbus\":{\"reserved\":true}}}\n";
     fs::write(&fixture.files.config, config).unwrap();
     let manifest = fs::read(&fixture.files.manifest).unwrap();
-    assert_eq!(fixture.run().unwrap(), None);
+    let message = fixture.run_hand_made();
+    assert_eq!(
+        message,
+        format!(
+            "{HAND_MADE}. subc.jsonc has a \"ckbus\" entry that setup didn't write. If it only reserves the name, remove it and run ck setup again; setup then installs the bus and writes its own reserved entry."
+        )
+    );
     assert!(fixture.daemon.calls.is_empty());
     assert_eq!(fs::read(&fixture.files.manifest).unwrap(), manifest);
     assert_eq!(fs::read(&fixture.files.config).unwrap(), config);

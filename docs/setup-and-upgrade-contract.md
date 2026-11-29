@@ -417,7 +417,11 @@ and, when either install-time JWT is missing or needs replacement, signs both
 with a fresh in-memory root. The [NATS install trust chain](nats-install-trust-chain.md)
 describes the trust record and activation rules. Without a row, an existing
 bus module entry, NATS install file or legacy vault-held root makes the step report
-`message bus installed outside setup; left as is` rather than take over.
+`message bus installed outside setup; left as is` followed by what it found
+and how to fix it, rather than take over. A `ckbus` or `nats-server` entry
+names the entry and says to remove it and run `ck setup` again when it only
+reserves the name; a NATS install file or the legacy vault-held operator root
+names what was found and is left alone. `ck upgrade` reports the same message.
 Separate legacy NATS monitoring is not planned for a setup-managed bus.
 
 For a setup-managed bus, the bus step writes or repairs `modules.nats-server`

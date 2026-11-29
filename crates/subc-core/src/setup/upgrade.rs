@@ -1371,13 +1371,15 @@ impl SystemUpgradeBackend {
             control,
             thread::sleep,
         )?;
-        let detail = match result {
-            Some(true) => "Configured the message bus",
-            Some(false) => "Message bus: nothing changed",
-            None => bus::HAND_MADE,
+        let (changed, detail) = match result {
+            bus::BusOutcome::Configured(true) => (true, "Configured the message bus".to_string()),
+            bus::BusOutcome::Configured(false) => {
+                (false, "Message bus: nothing changed".to_string())
+            }
+            bus::BusOutcome::HandMade(message) => (false, message),
         };
-        self.lines.completed(detail.into());
-        Ok((result == Some(true), detail.into()))
+        self.lines.completed(detail.clone());
+        Ok((changed, detail))
     }
 }
 

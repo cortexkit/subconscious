@@ -472,7 +472,7 @@ impl Scenario {
         }
     }
 
-    fn run(&mut self) -> Result<Option<BusPrepared>, String> {
+    fn run(&mut self) -> Result<PrepareOutcome, String> {
         take_ceremony_signature_count();
         let prior = USE_FIXED_ROOT.replace(true);
         let result = prepare(
@@ -545,6 +545,22 @@ impl Scenario {
         );
     }
 
+    fn run_prepared(&mut self) -> BusPrepared {
+        match self.run().unwrap() {
+            PrepareOutcome::Prepared(prepared) => prepared,
+            PrepareOutcome::HandMade(message) => {
+                panic!("expected a prepared bus, got hand-made: {message}")
+            }
+        }
+    }
+
+    fn run_hand_made(&mut self) -> String {
+        match self.run().unwrap() {
+            PrepareOutcome::HandMade(message) => message,
+            PrepareOutcome::Prepared(_) => panic!("expected a hand-made bus"),
+        }
+    }
+
     fn preflight_stop(&mut self, expected: &str, verbs: &[&str], ports: &[u16]) {
         let before = fs::read(&self.manifest).unwrap();
         assert_eq!(self.run().unwrap_err(), expected);
@@ -574,7 +590,7 @@ fn fresh_install_writes_ahead_and_keeps_private_forms_in_memory() {
         .runner
         .lists
         .push_back(listing(&[("signing:bus-leaf:1", "retired")]));
-    let prepared = scenario.run().unwrap().unwrap();
+    let prepared = scenario.run_prepared();
     assert!(prepared.changed && !prepared.prior && prepared.trust_changed);
     assert_eq!(prepared.env["CKBUS_NATS_URL"], "nats://127.0.0.1:14222");
     assert_eq!(prepared.record.state, State::Applied);
@@ -724,7 +740,28 @@ fn every_hand_made_marker_skips_before_binary_state_keys_and_ports() {
             }
             scenario.runner.lists.push_back(listing(&listed));
             let before = fs::read(&scenario.manifest).unwrap();
-            assert!(scenario.run().unwrap().is_none(), "{marker}");
+            let message = scenario.run_hand_made();
+            assert!(message.starts_with(HAND_MADE), "{marker}: {message}");
+            match marker {
+                "ckbus" => assert!(
+                    message.contains("subc.jsonc has a \"ckbus\" entry")
+                        && message.contains("If it only reserves the name"),
+                    "{marker}: {message}"
+                ),
+                "nats-server" => assert!(
+                    message.contains("subc.jsonc has a \"nats-server\" entry")
+                        && message.contains("If it only reserves the name"),
+                    "{marker}: {message}"
+                ),
+                "vault" => assert!(
+                    message.contains("signing:ck-bus-operator-root:1"),
+                    "{marker}: {message}"
+                ),
+                file => assert!(
+                    message.contains(&format!("\"{file}\"")) && message.contains("NATS directory"),
+                    "{marker}: {message}"
+                ),
+            }
             assert_eq!(fs::read(&scenario.manifest).unwrap(), before);
             if let Some((path, bytes)) = file {
                 assert_eq!(fs::read(path).unwrap(), bytes.as_bytes());
@@ -817,7 +854,7 @@ fn mint_recovers_existing_and_active_unknown_keys_and_retries_a_held_lease() {
         if let Some(relist) = relist {
             scenario.runner.lists.extend([listing(&[]), relist]);
         }
-        scenario.run().unwrap().unwrap();
+        scenario.run_prepared();
         let verbs = scenario.verbs();
         assert_eq!(verbs[0], "list");
         for verb in &verbs[1..=tries] {
@@ -976,7 +1013,7 @@ fn one_payload_check_replans_for_a_fresh_root_and_ignores_leftover_inputs() {
         .runner
         .plans
         .extend([PlanReply::CheckNeedsOne, PlanReply::Full]);
-    let prepared = scenario.run().unwrap().unwrap();
+    let prepared = scenario.run_prepared();
     assert!(prepared.changed && prepared.prior && prepared.trust_changed);
     let args = scenario.process_args();
     let [check, fresh, apply] = &args[args.len() - 3..] else {
@@ -1008,7 +1045,7 @@ fn recorded_root_applies_without_signatures_and_writes_ahead_before_rendering() 
         scenario.applied(false);
         scenario.runner.plans.push_back(PlanReply::NoCeremony);
         scenario.runner.re_render = re_render;
-        let prepared = scenario.run().unwrap().unwrap();
+        let prepared = scenario.run_prepared();
         assert_eq!(prepared.changed, re_render);
         assert_eq!(prepared.trust_changed, re_render);
         assert!(!prepared.prior);
@@ -1079,6 +1116,100 @@ fn invalid_apply_response_retains_the_write_ahead_state_for_the_phase() {
                 if recorded { 0 } else { 2 }
             );
         }
+    }
+}
+
+#[test]
+fn hand_made_placeholder_entry_names_the_ckbus_fix() {
+    let mut scenario = Scenario::new();
+    let config = "{\n// kept\n\"modules\":{\"ckbus\":{\"reserved\": true, \"program\": \"/usr/bin/false\", \"enabled\": false}}}\n";
+    fs::write(&scenario.config, config).unwrap();
+    scenario
+        .runner
+        .lists
+        .push_back(listing(&[(keys::SIGNER, "retired")]));
+    let before_manifest = fs::read(&scenario.manifest).unwrap();
+    let message = scenario.run_hand_made();
+    assert_eq!(
+        message,
+        format!(
+            "{HAND_MADE}. subc.jsonc has a \"ckbus\" entry that setup didn't write. If it only reserves the name, remove it and run ck setup again; setup then installs the bus and writes its own reserved entry."
+        )
+    );
+    assert_eq!(fs::read(&scenario.manifest).unwrap(), before_manifest);
+    assert_eq!(fs::read_to_string(&scenario.config).unwrap(), config);
+    assert_eq!(scenario.verbs(), ["list"]);
+    assert!(scenario.ports().is_empty());
+}
+
+#[test]
+fn hand_made_nats_server_entry_names_the_nats_server_fix() {
+    let mut scenario = Scenario::new();
+    let config = "{\n// kept\n\"modules\":{\"nats-server\":{}}}\n";
+    fs::write(&scenario.config, config).unwrap();
+    scenario
+        .runner
+        .lists
+        .push_back(listing(&[(keys::SIGNER, "retired")]));
+    let message = scenario.run_hand_made();
+    assert_eq!(
+        message,
+        format!(
+            "{HAND_MADE}. subc.jsonc has a \"nats-server\" entry that setup didn't write. If it only reserves the name, remove it and run ck setup again; setup then installs the bus and writes its own reserved entry."
+        )
+    );
+}
+
+#[test]
+fn hand_made_both_entries_name_both() {
+    let mut scenario = Scenario::new();
+    let config = "{\n// kept\n\"modules\":{\"ckbus\":{}, \"nats-server\":{}}}\n";
+    fs::write(&scenario.config, config).unwrap();
+    scenario
+        .runner
+        .lists
+        .push_back(listing(&[(keys::SIGNER, "retired")]));
+    let message = scenario.run_hand_made();
+    assert_eq!(
+        message,
+        format!(
+            "{HAND_MADE}. subc.jsonc has \"ckbus\" and \"nats-server\" entries that setup didn't write. If they only reserve the names, remove them and run ck setup again; setup then installs the bus and writes its own reserved entries."
+        )
+    );
+}
+
+#[test]
+fn hand_made_legacy_vault_key_names_the_key() {
+    let mut scenario = Scenario::new();
+    scenario.runner.lists.push_back(listing(&[
+        (keys::SIGNER, "retired"),
+        ("signing:ck-bus-operator-root:1", "retired"),
+    ]));
+    let message = scenario.run_hand_made();
+    assert_eq!(
+        message,
+        format!(
+            "{HAND_MADE}. the vault holds \"signing:ck-bus-operator-root:1\" from an earlier install."
+        )
+    );
+}
+
+#[test]
+fn hand_made_nats_trust_files_name_each_file() {
+    for file in ["server.conf", "operator.jwt", "system_account"] {
+        let mut scenario = Scenario::new();
+        fs::create_dir_all(&scenario.nats).unwrap();
+        fs::write(scenario.nats.join(file), "hand-made bytes\n").unwrap();
+        scenario
+            .runner
+            .lists
+            .push_back(listing(&[(keys::SIGNER, "retired")]));
+        let message = scenario.run_hand_made();
+        assert_eq!(
+            message,
+            format!("{HAND_MADE}. the NATS directory has \"{file}\" that setup didn't write."),
+            "{file}"
+        );
     }
 }
 

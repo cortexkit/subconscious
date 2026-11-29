@@ -2573,6 +2573,37 @@ fn server_describe_default_build_advertises_no_config_capability() {
 }
 
 #[test]
+fn server_describe_announces_hub_commands_to_clients_only() {
+    // The capability describes the `ck` installed with this daemon, which apps
+    // check before naming a `ck hub` command; modules have no use for it.
+    let handler = ControlHandler::new(Arc::new(Registry::default()));
+    let request = Frame::build(
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        79,
+        serde_json::to_vec(&ClientControlRequest::ServerDescribe {}).unwrap(),
+    )
+    .unwrap();
+    let responses = handler.handle_server_describe(request).unwrap();
+    let response: Value = serde_json::from_slice(&responses[0].body).unwrap();
+    let capabilities = response["capabilities"]
+        .as_array()
+        .expect("capability array");
+    assert!(
+        capabilities
+            .iter()
+            .any(|capability| capability == "hub-commands/v1"),
+        "{capabilities:?}"
+    );
+    assert!(!handler
+        .subc_capabilities
+        .iter()
+        .any(|capability| capability == "hub-commands/v1"));
+}
+
+#[test]
 fn server_describe_surfaces_required_capability_verdict_fields() {
     let registry = Arc::new(Registry::default());
     let handler = ControlHandler::new(Arc::clone(&registry)).with_capability_config(

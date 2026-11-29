@@ -406,12 +406,14 @@ fn changed_parts(
 impl ControlHandler {
     /// The capabilities `server.describe` lists. `supervisor.rescan_checked`
     /// is announced only by a daemon that has a config file to rescan; any
-    /// other daemon refuses the op as `rescan_unavailable`.
+    /// other daemon refuses the op as `rescan_unavailable`. `hub-commands/v1`
+    /// describes the `ck` shipped with this daemon, so modules never see it.
     pub(super) fn describe_capabilities(&self) -> Vec<String> {
         let mut capabilities = self.capabilities_with_settings();
         if self.rescan.is_some() {
             capabilities.push(RESCAN_CANDIDATE_PREVIEW_CAPABILITY.to_string());
         }
+        capabilities.push(super::server_describe::CAP_HUB_COMMANDS.to_string());
         capabilities
     }
 

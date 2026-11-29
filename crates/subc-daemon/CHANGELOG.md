@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.54.11
+
+- `server.describe` lists `hub-commands/v1`: the `ck` installed with this
+  daemon has `ck hub status`, `ck hub move` and `ck hub join`. Apps check it
+  before telling the person to run one of them. `HELLO_ACK` doesn't carry it.
+
 ## 0.54.10
 
 - Test-only: supervision tests check the original child rather than mistaking

@@ -31,10 +31,14 @@ use crate::{
         runtime::{self, RuntimePlatform, SystemCommandRunner},
     },
     stack::{self, manager::Job, MarkerState},
-    window::{RevertResult, Windows},
+    window::{journal, sweep::PROBE_BUDGET, update::UpdateMetadata, RevertResult, Windows},
 };
 
-use super::{stack_checks::Binary, window_checks::WindowRow, ProcessEntry};
+use super::{
+    stack_checks::Binary,
+    window_checks::{WindowRow, WindowScan},
+    ProcessEntry,
+};
 
 #[derive(Default)]
 pub(crate) struct DescribeOutcome {
@@ -59,7 +63,7 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn settings_directory(&self) -> Option<PathBuf>;
     fn local_connection_file(&self) -> Result<Option<PathBuf>, String>;
     fn disk_space(&self, path: &Path) -> Option<DiskSpace>;
-    fn windows(&self) -> Vec<WindowRow>;
+    fn windows(&self) -> WindowScan;
     fn configured_modules(&self) -> Result<Vec<String>, String>;
     fn describe(
         &self,
@@ -67,7 +71,7 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
         deadline: Instant,
         hint: &dyn Fn(u32),
     ) -> RpcResult<Arc<dyn DoctorDaemon>>;
-    fn revert(&self, id: &str) -> RevertResult;
+    fn undo_update(&self, id: &str) -> RevertResult;
 }
 
 pub(crate) type RpcResult<T> = Result<T, RpcError>;
@@ -212,15 +216,38 @@ impl DoctorHost for SystemHost {
         subc_os::host::disk_space(path)
     }
 
-    fn windows(&self) -> Vec<WindowRow> {
-        read_windows(self.data_directory(), || {
-            Ok(Windows::discover(None)
-                .map_err(|error| error.message)?
+    fn windows(&self) -> WindowScan {
+        let mut scan = WindowScan::default();
+        scan.rows = read_windows(self.data_directory(), || {
+            let windows = Windows::discover(None).map_err(|error| error.message)?;
+            scan.intentionally_stopped = windows.root().join("stack-stopped").exists();
+            match windows.sweep(PROBE_BUDGET) {
+                Ok(report) => scan.sweep = report,
+                Err(error) => scan.sweep_error = Some(error),
+            }
+            Ok(windows
                 .disk_rows()
                 .into_iter()
-                .map(|row| (row.row, row.owner_liveness))
+                .map(|row| {
+                    let mut liveness = row.owner_liveness;
+                    let snapshot = row.row.and_then(|snapshot| {
+                        let id = &snapshot.id;
+                        let sidecar = journal::dir(windows.root(), id)
+                            .and_then(|directory| UpdateMetadata::read(&directory))
+                            .map_err(|error| (id.clone(), error))?;
+                        if let Some(meta) = sidecar {
+                            if liveness.is_none() && meta.finished_ms.is_none() {
+                                liveness = meta.owner.as_ref().map(journal::Owner::liveness);
+                            }
+                            scan.metadata.insert(id.clone(), meta);
+                        }
+                        Ok(snapshot)
+                    });
+                    (snapshot, liveness)
+                })
                 .collect())
-        })
+        });
+        scan
     }
 
     fn configured_modules(&self) -> Result<Vec<String>, String> {
@@ -260,15 +287,17 @@ impl DoctorHost for SystemHost {
         }
     }
 
-    fn revert(&self, id: &str) -> RevertResult {
-        match Windows::discover(None) {
-            Ok(windows) => windows.revert(Some(id)),
-            Err(error) => {
-                let mut result = RevertResult::default();
-                result.report.message = Some(error.message);
-                result
-            }
-        }
+    fn undo_update(&self, id: &str) -> RevertResult {
+        // Undo makes synchronous daemon queries that run their own Tokio runtime.
+        thread::scope(|scope| {
+            scope
+                .spawn(|| match Windows::discover(None) {
+                    Ok(windows) => windows.undo_offered_update(id),
+                    Err(error) => RevertResult::undo_refusal(error.message),
+                })
+                .join()
+                .expect("update undo worker panicked")
+        })
     }
 }
 

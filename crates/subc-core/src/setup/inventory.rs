@@ -258,6 +258,8 @@ impl Inventory {
         };
 
         let publication = if apply(&mut disk) {
+            // Retained rows describe progress and files left in place by rollback.
+            // Rewinding just the row would leave those files without an owner.
             let bytes = serialize_document(&disk);
             file_modes::SyncedTemporary::write(&self.path, bytes.as_bytes(), mode)?
                 .replace(&self.path)
@@ -325,24 +327,7 @@ impl Inventory {
         key: &str,
         value: String,
     ) -> Result<(), String> {
-        let path_text = path.to_string_lossy();
-        let windows_separators = self.windows_separators;
-        let entry = self.mutations_mut().iter_mut().find(|entry| {
-            entry.get("kind").and_then(Value::as_str) == Some(kind)
-                && entry_has_path(entry, path_text.as_ref(), windows_separators)
-        });
-        let Some(entry) = entry else {
-            return Err(format!(
-                "inventory has no {kind} entry for managed path {}",
-                path.display()
-            ));
-        };
-        let object = entry
-            .as_object_mut()
-            .expect("inventory mutation entries are objects written by record");
-        object.insert(key.to_string(), Value::String(value));
-        self.changed = true;
-        Ok(())
+        self.update_owned_field(kind, path, key, Some(Value::String(value)))
     }
 
     /// Drop a field from an owned entry. Used when a rollback restores a row
@@ -352,6 +337,16 @@ impl Inventory {
         kind: &str,
         path: &Path,
         key: &str,
+    ) -> Result<(), String> {
+        self.update_owned_field(kind, path, key, None)
+    }
+
+    pub(super) fn update_owned_field(
+        &mut self,
+        kind: &str,
+        path: &Path,
+        key: &str,
+        value: Option<Value>,
     ) -> Result<(), String> {
         let path_text = path.to_string_lossy();
         let windows_separators = self.windows_separators;
@@ -368,9 +363,13 @@ impl Inventory {
         let object = entry
             .as_object_mut()
             .expect("inventory mutation entries are objects written by record");
-        if object.remove(key).is_some() {
-            self.changed = true;
-        }
+        self.changed |= match value {
+            Some(value) => {
+                object.insert(key.to_string(), value);
+                true
+            }
+            None => object.remove(key).is_some(),
+        };
         Ok(())
     }
 
@@ -454,6 +453,7 @@ impl Inventory {
         &mut self,
         recovery: &mut impl Recovery,
     ) -> Result<(), String> {
+        self.record_upgrade_inventory()?;
         if let Some((transaction, _)) = self.active.take() {
             transaction.commit(self, recovery)?;
             self.changed = false;
@@ -471,6 +471,7 @@ impl Inventory {
     }
 
     pub(super) fn leave_transaction_unconfirmed(&mut self) -> Result<(), String> {
+        self.record_upgrade_inventory()?;
         if let Some((transaction, prior)) = self.active.take() {
             let result = transaction.leave_unconfirmed(self);
             self.document = prior;
@@ -478,6 +479,54 @@ impl Inventory {
             result?;
         }
         Ok(())
+    }
+
+    fn record_upgrade_inventory(&self) -> Result<(), String> {
+        use crate::window::{update::ChangeAction, upgrade_recording};
+        upgrade_recording::record(|recording| {
+            let Some((transaction, prior)) = &self.active else {
+                return Ok(());
+            };
+            let rows = |document: &Value| {
+                document["mutations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| {
+                        Some((
+                            (
+                                row.get("kind")?.as_str()?.to_owned(),
+                                row.get("path")?.as_str()?.to_owned(),
+                            ),
+                            row.clone(),
+                        ))
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            };
+            let before = rows(prior);
+            let after = rows(&self.document);
+            let keys = before
+                .keys()
+                .chain(after.keys())
+                .collect::<std::collections::BTreeSet<_>>();
+            for (kind, path) in keys {
+                let key = (kind.clone(), path.clone());
+                let before = before.get(&key);
+                let after = after.get(&key);
+                if before != after {
+                    recording.add(
+                        Some(transaction.id()),
+                        ChangeAction::Inventory {
+                            row_kind: kind.clone(),
+                            path: path.into(),
+                            before: before.cloned(),
+                            after: after.cloned(),
+                        },
+                    )?;
+                }
+            }
+            Ok(())
+        })
     }
 
     fn mutations(&self) -> impl Iterator<Item = &Value> {
@@ -496,6 +545,83 @@ impl Inventory {
 fn serialize_document(document: &Value) -> String {
     // Sorted keys, so the build's serde_json features do not affect the bytes.
     format!("{}\n", subc_jsonc::to_string_pretty_sorted(document))
+}
+
+pub(crate) struct UndoRow<'a> {
+    pub kind: &'a str,
+    pub path: &'a Path,
+    pub before: Option<&'a Value>,
+    pub after: Option<&'a Value>,
+}
+
+/// Publish only the rows changed by this update. The stack guard holds the
+/// install lock, so no installer can race the read, check and publication.
+pub(crate) fn undo_rows(
+    manifest: &Path,
+    rows: &[UndoRow<'_>],
+    allow_restored: bool,
+    publish: bool,
+) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let platform = if cfg!(windows) {
+        "windows-x64"
+    } else {
+        "native"
+    };
+    let inventory = Inventory::load_snapshot(manifest, platform)?;
+    let (mut disk, mode) = inventory.read_for_retained_update()?;
+    let mut changed = false;
+    for row in rows {
+        let current = disk["mutations"]
+            .as_array()
+            .expect("validated rows")
+            .iter()
+            .find(|value| {
+                value.get("kind").and_then(Value::as_str) == Some(row.kind)
+                    && entry_has_path(
+                        value,
+                        &row.path.to_string_lossy(),
+                        inventory.windows_separators,
+                    )
+            });
+        if current != row.after && !(allow_restored && current == row.before) {
+            return Err(format!(
+                "{}: inventory row {} changed since the update",
+                row.path.display(),
+                row.kind
+            ));
+        }
+        if current != row.before {
+            changed |= update_rows(
+                &mut disk,
+                row.kind,
+                &row.path.to_string_lossy(),
+                inventory.windows_separators,
+                row.before.cloned(),
+            );
+        }
+    }
+    if publish {
+        if changed {
+            file_modes::SyncedTemporary::write(
+                manifest,
+                serialize_document(&disk).as_bytes(),
+                mode,
+            )?
+            .replace(manifest)
+            .map_err(|error| {
+                format!(
+                    "could not publish inventory {}: {error}",
+                    manifest.display()
+                )
+            })?;
+        } else {
+            super::install_journal::sync_parent(manifest)?;
+        }
+    }
+    Ok(())
 }
 
 fn mutations_mut(document: &mut Value) -> &mut Vec<Value> {
@@ -574,6 +700,90 @@ mod tests {
 
     fn fixture_path(name: &str) -> ScratchDir {
         ScratchDir::new(name)
+    }
+
+    #[test]
+    fn pre_upgrade_readers_accept_a_backed_upgrade_and_its_inventory() {
+        use crate::window::{journal::State, update::UpdateMetadata, upgrade_recording, Windows};
+        use sha2::{Digest, Sha256};
+
+        let root = fixture_path("backed-upgrade-read-compat");
+        let windows = Windows::at(&root, None).unwrap();
+        let root = windows.root();
+        let binary = root.join("worker");
+        let manifest = root.join("installer-manifest.json");
+        let mut inventory =
+            Inventory::load_locked(&manifest, PLATFORM, "test", Duration::ZERO).unwrap();
+        fs::write(&binary, b"version one").unwrap();
+        let before = format!("{:x}", Sha256::digest(b"version one"));
+        let after = format!("{:x}", Sha256::digest(b"version two"));
+        inventory.record(
+            "managed-binary",
+            &binary,
+            json_fields(json!({"version": "1", "sha256": before})),
+        );
+        inventory.save().unwrap();
+
+        let set = windows.clone().lock_updates().unwrap();
+        let staging = set
+            .stage("Updated Worker".into(), 1_700_000_000_000)
+            .unwrap();
+        let recording = staging.publish().unwrap();
+        inventory.start_transaction().unwrap();
+        let transaction = inventory.transaction().unwrap().id().to_owned();
+        let ((), mut recording) = upgrade_recording::record_during(recording, || {
+            upgrade_recording::record(|recording| {
+                recording.begin_transaction(&transaction)?;
+                recording.prepare_file(&transaction, &binary, Some(&before), Some(&after), false)
+            })
+            .unwrap();
+            fs::write(&binary, b"version two").unwrap();
+            inventory
+                .update_owned_string("managed-binary", &binary, "version", "2".into())
+                .unwrap();
+            inventory
+                .update_owned_string("managed-binary", &binary, "sha256", after.clone())
+                .unwrap();
+            inventory
+                .update_owned_field(
+                    "managed-binary",
+                    &binary,
+                    "stores",
+                    Some(json!({"state.db": 2})),
+                )
+                .unwrap();
+            inventory.commit_transaction(&mut FileRecovery).unwrap();
+        });
+        recording
+            .complete_transaction(&transaction, true, true)
+            .unwrap();
+        assert_eq!(
+            recording.finish(1_700_000_000_001).unwrap(),
+            Some(1_700_000_000_001)
+        );
+        assert!(!Journal::exists(&manifest).unwrap());
+
+        // The old list and snapshot readers look at the JSONL journal, not the sidecar.
+        let list = windows.list().unwrap();
+        let [row] = list.windows.as_slice() else {
+            panic!("expected one window: {list:?}");
+        };
+        assert_eq!(row.state, State::Open);
+        assert_eq!(row.error, None);
+        let dir = root.join("windows").join(&row.id);
+        let metadata = UpdateMetadata::read(&dir).unwrap().unwrap();
+        assert_eq!(metadata.finished_ms, Some(1_700_000_000_001));
+        assert_eq!(fs::read(dir.join("saved/1")).unwrap(), b"version one");
+        let snapshot = windows.snapshot(&row.id).unwrap();
+        assert_eq!(snapshot.steps.len(), 1);
+        assert!(snapshot.steps[0].done);
+        assert_eq!(snapshot.steps[0].step.target, binary);
+
+        let read = Inventory::load_snapshot(&manifest, PLATFORM).unwrap();
+        let row = read.entry_for_path("managed-binary", &binary).unwrap();
+        assert_eq!(row["version"], "2");
+        assert_eq!(row["sha256"], after);
+        assert_eq!(row["stores"], json!({"state.db": 2}));
     }
 
     #[test]

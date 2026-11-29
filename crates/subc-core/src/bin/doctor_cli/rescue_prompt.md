@@ -39,7 +39,7 @@ Use the absolute `ck` path in these commands; it may not be on PATH. Replace
 - `{{ck}} doctor` checks the install, service, daemon, disk, recovery windows,
   and module health. It can still check local evidence when the daemon is down.
 - `{{ck}} stack status` checks whether the local stack is running.
-- `{{ck}} window list` shows recorded placement changes and recoverable windows.
+- `{{ck}} upgrade --undo --list` shows the saved updates.
 - `{{ck}} module list` shows the supervisor roster and module state.
 - `{{ck}} module logs MODULE_ID` reads logs for one module.
 
@@ -49,11 +49,12 @@ the evidence points to a stopped service or a daemon that needs restarting,
 explain why and propose `{{ck}} stack stop` or `{{ck}} stack start` as needed.
 If the daemon answers but one module is unhealthy, inspect its logs before
 proposing `{{ck}} module restart MODULE_ID`; do not repeatedly restart a crash
-loop. For a failure after an update, inspect the window list and the doctor's
-revert offer. Propose `{{ck}} window revert` and let the person approve it
-instead of trying to reconstruct the previous installation by hand.
+loop. For a failure after an update, inspect the saved updates and the doctor's
+findings. Propose `{{ck}} upgrade --undo` only if doctor offers it, for the
+update doctor names. Let the person approve it instead of trying to
+reconstruct the previous installation by hand.
 
-`{{ck}} doctor --fix`, `{{ck}} window revert`, `{{ck}} stack stop`, and
+`{{ck}} doctor --fix`, `{{ck}} upgrade --undo`, `{{ck}} stack stop`, and
 `{{ck}} stack start` stop for the person's system approval when they make a
 change. That is expected. Do not try to bypass approval.
 

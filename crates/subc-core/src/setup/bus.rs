@@ -275,6 +275,28 @@ fn hand_made_message(
     }
 }
 
+pub(super) fn may_write_config(
+    inventory: &Inventory,
+    nats_dir: &Path,
+    config_path: &Path,
+) -> Result<bool, String> {
+    Ok(BusTrust::read(inventory, nats_dir)?.is_some() || !hand_made_files(nats_dir, config_path)?)
+}
+
+fn hand_made_files(nats_dir: &Path, config_path: &Path) -> Result<bool, String> {
+    for file in TRUST_FILES {
+        if path_exists(&nats_dir.join(file))? {
+            return Ok(true);
+        }
+    }
+    Ok(
+        config::read_registration_config(config_path)?.is_some_and(|(_, config)| {
+            let modules = &config["modules"];
+            modules.get(CKBUS_MODULE).is_some() || modules.get(NATS_SERVER_MODULE).is_some()
+        }),
+    )
+}
+
 struct Preflight {
     record: Option<BusTrust>,
     listed: Vec<Credential>,

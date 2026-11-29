@@ -161,13 +161,18 @@ impl SetupBackend {
                 "ck setup",
                 super::install_lock::WAIT,
             )?;
-            super::install_journal::system::recover_locked(
-                &manifest,
-                &executable,
-                || None,
-                &runtime_paths,
-                &mut SystemCommandRunner,
-            )?;
+            let root = manifest
+                .parent()
+                .ok_or("installer manifest has no parent")?;
+            super::upgrade_backup::recover(root, || {
+                super::install_journal::system::recover_locked(
+                    &manifest,
+                    &executable,
+                    || None,
+                    &runtime_paths,
+                    &mut SystemCommandRunner,
+                )
+            })?;
             let current = Inventory::read(manifest.clone(), &platform_label)?;
             super::install_journal::bootstrap::refuse_legacy(&manifest, &current)?;
             #[cfg(unix)]
@@ -438,6 +443,7 @@ impl SetupBackend {
             }
         }
         observed.requires_core = requires_core;
+        observed.stores = release_index.store_formats();
         observed.core_binary_present =
             self.paths.runtime_paths.daemon.is_file() || self.runtime_status.live;
         if observed.core_binary_present && !request.uninstall {

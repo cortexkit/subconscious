@@ -46,6 +46,8 @@ pub struct RevertResult {
     pub degraded: Vec<DegradedModule>,
     #[serde(skip)]
     stack_human: Option<String>,
+    #[serde(skip)]
+    undo_title: Option<String>,
 }
 
 impl Default for RevertResult {
@@ -59,11 +61,23 @@ impl Default for RevertResult {
             steps_undone: None,
             degraded: Vec::new(),
             stack_human: None,
+            undo_title: None,
         }
     }
 }
 
 impl RevertResult {
+    pub(crate) fn undo_refusal(message: String) -> Self {
+        let mut result = Self::default();
+        result.report.message = Some(message);
+        result.set_undo_title("Undo update".into());
+        result
+    }
+
+    pub(in crate::window) fn set_undo_title(&mut self, title: String) {
+        self.undo_title = Some(title);
+    }
+
     pub const fn exit(&self) -> i32 {
         self.outcome.exit()
     }
@@ -71,7 +85,10 @@ impl RevertResult {
     pub fn human(&self) -> String {
         let mut lines = vec![format!(
             "{}: {}",
-            self.report.window.as_deref().unwrap_or("Window revert"),
+            self.undo_title
+                .as_deref()
+                .or(self.report.window.as_deref())
+                .unwrap_or("Window revert"),
             self.outcome.label()
         )];
         if let (Some(undone), Some(total)) = (self.steps_undone, self.steps_total) {

@@ -263,6 +263,12 @@ fn disk_rows_keeps_revert_interrupted_behind_closed_newest() {
     let target = rig.file("target", "old");
     rig.record(&older, file_request(&target, None)).unwrap();
     let newer = seed_disk_window(&rig, NOW + 1_000);
+    {
+        let _lock = rig.windows.update_lock().unwrap();
+        rig.windows
+            .reserve_update_sequence(&rig.path(&newer, ""))
+            .unwrap();
+    }
     for (id, pid) in [(&older, 41), (&newer, 42)] {
         let mut locked = Locked::open(rig.windows.root(), id).unwrap();
         locked
@@ -1106,7 +1112,7 @@ fn unreadable_or_dead_owners_drive_interruption_and_abandon_preserves_artifacts(
         .begin_with(None, &mut rig.host, NOW, || 2, || Ok(()))
         .unwrap_err()
         .message
-        .contains("open"));
+        .contains("being recorded"));
     rig.host.liveness = Liveness::Unreadable;
     assert!(rig
         .close(Some(&id), Closing::Abandon)
@@ -1128,7 +1134,7 @@ fn unreadable_or_dead_owners_drive_interruption_and_abandon_preserves_artifacts(
         .close(Some(&id), Closing::Keep)
         .unwrap_err()
         .message
-        .contains("ck window revert"));
+        .contains("ck upgrade --undo"));
     let mut locked = rig.windows.lock(&id, 2).unwrap();
     locked
         .append(Record::RevertStart {

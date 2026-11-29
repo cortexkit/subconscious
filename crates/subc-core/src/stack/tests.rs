@@ -912,7 +912,7 @@ fn start_refusal_order_protects_the_marker_until_the_job_is_stale() {
                 WindowCheck::RevertInterrupted { id: "held".into() },
                 true,
                 false,
-                "window held has an interrupted revert",
+                "window held has an interrupted revert; run `ck upgrade --undo` to finish it",
             ),
             (
                 Seen::Live(None),
@@ -1026,6 +1026,7 @@ fn start_deadline_distinguishes_manager_failure_unreachable_and_empty() {
                     .as_ref()
                     .unwrap()
                     .contains("cannot start"));
+                assert!(result.human(false).contains("cannot start"));
             }
             let json = serde_json::to_value(result).unwrap();
             assert_eq!(json["schema"], "ck.stack.result/v1");

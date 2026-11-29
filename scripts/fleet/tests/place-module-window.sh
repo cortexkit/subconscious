@@ -15,7 +15,7 @@ finish() {
   exit "$rc"
 }
 trap finish EXIT
-WINDOW_ID=20260102-030405-ab12
+UPDATE_ID=20260102-030405-ab12
 STAMP=20200101T000000Z
 
 fail() { printf 'FAIL: %s: %s\n%s\n' "$name" "$*" "${output:-}" >&2; exit 1; }
@@ -29,7 +29,7 @@ events() {
 }
 unplaced() { check cmp -s "$dest" "$case_dir/original"; }
 scratch_removed() {
-  if compgen -G "$stage/.window-placement.*" >/dev/null; then fail 'store staging directory was retained'; fi
+  if compgen -G "$stage/.update-placement.*" >/dev/null; then fail 'store staging directory was retained'; fi
 }
 
 stubs="$TEST_ROOT/stubs"
@@ -39,10 +39,11 @@ cat >"$stubs/ck" <<'EOF'
 set -euo pipefail
 note() { echo "$*" >>"$CASE_DIR/events"; }
 case "$*" in
-  'window current')
+  'upgrade --record-current')
     note current
     if [ "$CURRENT_RC" -ne 0 ]; then exit "$CURRENT_RC"; fi
-    echo "$TEST_WINDOW" ;;
+    echo "$TEST_UPDATE" ;;
+  config\ place-program\ demo\ *) note config-placement ;;
   'module status demo') ;;
   '--json config status') printf '{"status":{"state":"%s","development_switches":["dev-placement"]}}\n' "$GATE_STATE" ;;
   '--ck-cli-face-reserved-names') echo module ;;
@@ -50,8 +51,8 @@ case "$*" in
   'module stop demo') note stop; touch "$CASE_DIR/stopped" ;;
   'module restart demo') note restart; echo restarted ;;
   'module start demo') note start; echo started ;;
-  window\ record\ *)
-    [ "$4 $5 $6 $7 $8 $9" = "--window $TEST_WINDOW --owner-pid $TEST_OWNER --module demo" ]
+  upgrade\ --record-step\ *)
+    [ "$4 $5 $6 $7 $8 $9" = "--update $TEST_UPDATE --owner-pid $TEST_OWNER --module demo" ]
     kind=$3
     shift 9
     case "$kind $*" in
@@ -79,8 +80,8 @@ case "$*" in
     printf '%s\n' "$index" >"$CASE_DIR/index"
     printf '%s\n' "$kind" >"$CASE_DIR/step-$index"
     echo "$index" ;;
-  window\ done\ *)
-    [ "$4 $5 $6 $7" = "--window $TEST_WINDOW --owner-pid $TEST_OWNER" ]
+  upgrade\ --record-done\ *)
+    [ "$4 $5 $6 $7" = "--update $TEST_UPDATE --owner-pid $TEST_OWNER" ]
     [ "$#" -eq 7 ]
     case "$(<"$CASE_DIR/step-$3")" in
       store) ;;
@@ -136,7 +137,7 @@ invoke() {
   output=$(HOME="$case_dir" TMPDIR="$case_dir/tmp" PATH="$command_path" \
     XDG_DATA_HOME="$case_dir/data" XDG_RUNTIME_DIR="$case_dir/run" XDG_CONFIG_HOME="$case_dir/config" \
     CK_STAGING="$stage" CK_BIN_DIR="$case_dir/bin" \
-    CASE_DIR="$case_dir" DEST="$dest" STAGED="$staged" TEST_WINDOW="$WINDOW_ID" \
+    CASE_DIR="$case_dir" DEST="$dest" STAGED="$staged" TEST_UPDATE="$UPDATE_ID" \
     CURRENT_RC="${CURRENT_RC:-0}" GATE_STATE="${GATE_STATE:-unstamped}" \
     FAIL_RECORD="${FAIL_RECORD:-}" FAIL_DONE="${FAIL_DONE:-}" MANIFEST="${MANIFEST:-}" \
     /bin/bash -c 'export TEST_OWNER=$$; exec /bin/bash "$@"' _ "$ROOT/scripts/fleet/place-module.sh" \
@@ -152,7 +153,7 @@ printf '{ }\n' >"$staged.format-versions.json"
 invoke --place --terminal --migrates "$case_dir/store.db"
 events current 'record store' 'done 1' 'record binary' stop 'done 2' 'record replace-map' start 'done 3'
 scratch_removed
-contains "store snapshot is held by window $WINDOW_ID"
+contains "store snapshot is held by update $UPDATE_ID"
 check cmp -s "$dest" "$staged"
 check cmp -s "$dest.format-versions.json" "$staged.format-versions.json"
 pass 0
@@ -173,14 +174,14 @@ new_case first-record-refusal-precedes-terminal-stop
 FAIL_RECORD=binary invoke --place --terminal
 unplaced
 events current 'record binary'
-contains "window $WINDOW_ID (steps recorded: none)"
+contains "update $UPDATE_ID (steps recorded: none)"
 pass 2
 
 new_case later-record-refusal-preserves-completed-binary
 printf '{}\n' >"$dest.format-versions.json"
 FAIL_RECORD=remove-map invoke --place
 events current 'record binary' 'done 1' 'record remove-map'
-contains "window $WINDOW_ID (steps recorded: 1)"
+contains "update $UPDATE_ID (steps recorded: 1)"
 check cmp -s "$dest" "$staged"
 check test -f "$dest.format-versions.json"
 pass 2
@@ -189,7 +190,7 @@ new_case done-refusal-names-index-after-restart
 FAIL_DONE=1 invoke --place
 events current 'record binary' restart 'done 1'
 check cmp -s "$dest" "$staged"
-contains "window $WINDOW_ID step 1"
+contains "update $UPDATE_ID step 1"
 pass 1
 
 for current_rc in 1 2; do
@@ -197,7 +198,7 @@ for current_rc in 1 2; do
   CURRENT_RC=$current_rc invoke --place --terminal
   unplaced
   events current
-  contains "ck window current failed (exit $current_rc)"
+  contains "ck upgrade --record-current failed (exit $current_rc)"
   pass 2
 done
 
@@ -219,7 +220,7 @@ new_case stamped-install-is-refused-even-with-dev-placement
 GATE_STATE=stamped invoke --place --no-restart
 unplaced
 events current
-contains "stamped install is not supported in window $WINDOW_ID"
+contains "stamped install is not supported in update $UPDATE_ID"
 pass 2
 
 new_case face-creation-is-refused
@@ -227,7 +228,7 @@ MANIFEST='{"cli_faces":[{"name":"demo-face","binary":"ck-demo"}]}' invoke --plac
 unplaced
 events current
 check test ! -L "$case_dir/bin/ck-demo-face"
-contains "creating or removing CLI faces is not supported in window $WINDOW_ID"
+contains "creating or removing CLI faces is not supported in update $UPDATE_ID"
 pass 2
 
 new_case face-removal-is-refused
@@ -236,7 +237,7 @@ MANIFEST='{"cli_faces":[]}' invoke --place --no-restart
 unplaced
 events current
 check test -L "$case_dir/bin/ck-demo-face"
-contains "creating or removing CLI faces is not supported in window $WINDOW_ID"
+contains "creating or removing CLI faces is not supported in update $UPDATE_ID"
 pass 2
 
 new_case install-is-refused
@@ -244,19 +245,32 @@ rm "$dest"
 invoke --place --install
 events current
 check test ! -e "$dest"
-contains "--install is not supported in window $WINDOW_ID"
+contains "--install is not supported in update $UPDATE_ID"
 pass 2
 
 new_case rollback-is-refused
 invoke --place --rollback "$STAMP" --no-restart
 unplaced
 events current
-contains "--rollback is not supported in window $WINDOW_ID"
+contains "--rollback is not supported in update $UPDATE_ID"
 pass 2
 
-new_case no-window-keeps-legacy-rollback
-CURRENT_RC=3 invoke --place --no-restart
+new_case standalone-placement-takes-named-binary-and-store-copies-without-recording
+sqlite3 "$case_dir/store.db" "CREATE TABLE demo(value); INSERT INTO demo VALUES ('original');"
+CURRENT_RC=3 invoke --place --no-restart --migrates "$case_dir/store.db"
 events current
+check cmp -s "$dest" "$staged"
+contains 'matches live'
+binary_copy=$(compgen -G "$stage/ck-demo.rollback-*Z")
+store_copy=$(compgen -G "$stage/demo.store.db.rollback-*Z")
+check cmp -s "$binary_copy" "$case_dir/original"
+check test "$(sqlite3 "$store_copy" 'SELECT value FROM demo')" = original
+(cd "$stage" && check shasum -a 256 -c "${binary_copy##*/}.sha256" "${store_copy##*/}.sha256")
+pass 0
+
+new_case standalone-stamped-placement-keeps-legacy-rollback
+CURRENT_RC=3 GATE_STATE=stamped invoke --place --no-restart
+events current config-placement
 check cmp -s "$dest" "$staged"
 contains 'matches live'
 legacy_copy=$(compgen -G "$stage/ck-demo.rollback-*Z")

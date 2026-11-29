@@ -2431,7 +2431,7 @@ fn doctor_interrupt_during_stop_skips_fix_and_during_start_overrides_failure() {
 }
 
 #[test]
-fn doctor_interrupt_during_first_pass_does_not_revert_an_offered_window() {
+fn doctor_interrupt_during_first_pass_does_not_undo_an_offered_update() {
     use ck_ui::time::{Timestamp, UtcOffset};
     use subc_core::window::journal::{Action, Owner, Record, Step};
 
@@ -2490,7 +2490,7 @@ fn doctor_interrupt_during_first_pass_does_not_revert_an_offered_window() {
                 config_generation: None,
             }),
         };
-        for record in [begin, step, Record::Done { index: 1 }] {
+        for record in [begin, step] {
             writeln!(file, "{}", serde_json::to_string(&record).unwrap()).unwrap();
         }
     }
@@ -2502,6 +2502,7 @@ fn doctor_interrupt_during_first_pass_does_not_revert_an_offered_window() {
     let (stdout, dialogue) = tty.finish(SECONDARY_EXIT);
     let result: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(result["offer"]["window_id"], id, "{result}");
+    assert_eq!(result["offer"]["command"], "ck upgrade --undo");
     assert_eq!(result["fix"]["skipped"], "interrupted", "{result}");
     assert_eq!(
         result["fix"]["module_fixes"][0]["skip_reason"],

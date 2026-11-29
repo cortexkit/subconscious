@@ -9,9 +9,10 @@ use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
 use hex_literal::hex;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
-use super::file_modes;
+use super::{file_modes, model::Component, release_stores};
 
 /// Generation 1 verifying key for the CortexKit release index.
 ///
@@ -42,6 +43,34 @@ pub struct ReleaseIndex {
     pub components: BTreeMap<String, IndexComponent>,
 }
 
+impl ReleaseIndex {
+    pub(super) fn store_formats(
+        &self,
+    ) -> BTreeMap<Component, Result<release_stores::StoreFormats, String>> {
+        Component::ALL
+            .into_iter()
+            .filter_map(|component| {
+                self.store_formats_for(component)
+                    .map(|formats| (component, formats))
+            })
+            .collect()
+    }
+
+    pub(super) fn store_formats_for(
+        &self,
+        component: Component,
+    ) -> Option<Result<release_stores::StoreFormats, String>> {
+        if component == Component::Core {
+            return None;
+        }
+        let raw = self.components.get(component.label())?.stores.as_deref()?;
+        Some(
+            release_stores::decode(raw)
+                .map_err(|_| format!("{component} declares malformed stores `{}`", raw.get())),
+        )
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct IndexComponent {
     pub release: String,
@@ -49,6 +78,9 @@ pub struct IndexComponent {
     pub version: Option<String>,
     #[serde(default)]
     pub requires_core: Option<String>,
+    /// Check this at planning time so a malformed declaration only refuses its module.
+    #[serde(default)]
+    pub stores: Option<Box<RawValue>>,
     #[serde(default)]
     pub assets: BTreeMap<String, BTreeMap<String, IndexAsset>>,
 }
@@ -610,6 +642,97 @@ mod tests {
         .expect("older signed index");
 
         assert_eq!(index.components["core"].requires_core, None);
+    }
+
+    #[test]
+    fn older_and_newer_signed_indexes_decode_with_stores() {
+        let key = test_signing_key();
+        let mut document = core_index(fresh_ms());
+        document["components"]["aft"] = json!({ "release": "v1.0.0" });
+        let parse = |document: &serde_json::Value| {
+            let bytes = serde_json::to_vec(document).unwrap();
+            parse_with(
+                &bytes,
+                &sign_b64(&key, &bytes),
+                &test_pubkey(&key),
+                fresh_ms(),
+            )
+            .unwrap()
+        };
+        let older = parse(&document);
+        assert!(older.components.contains_key("aft"));
+        assert!(older.store_formats().is_empty());
+
+        document["future_index_field"] = json!({"enabled": true});
+        document["components"]["aft"]["future_component_field"] = json!([1, 2]);
+        document["components"]["aft"]["stores"] = json!({"db/index.sqlite": 2147483647});
+        document["components"]["core"]["stores"] = json!(false);
+        document["components"]["core"]["assets"]["linux-x64"]["ck"]["future_asset_field"] =
+            json!("unknown");
+        let newer = parse(&document);
+        assert_eq!(newer.components["core"].assets["linux-x64"]["ck"].bytes, 1);
+        assert_eq!(
+            newer.store_formats(),
+            BTreeMap::from([(
+                Component::Aft,
+                Ok(BTreeMap::from([("db/index.sqlite".into(), 2147483647)]))
+            )])
+        );
+    }
+
+    #[test]
+    fn index_decodes_stores_raw_and_validates_each_module_independently() {
+        let index_with = |declaration: &str| {
+            serde_json::from_str::<ReleaseIndex>(&format!(
+                r#"{{"schema":1,"channel":"alpha","generated_at_ms":1,"components":{{
+                    "aft":{{"release":"v1.0.0"{declaration}}},
+                    "insula":{{"release":"v1.0.0","stores":{{"db":1e0}}}}
+                }}}}"#
+            ))
+            .unwrap()
+        };
+        for declaration in ["", r#","stores":null"#, r#","stores":{}"#] {
+            let formats = index_with(declaration).store_formats();
+            assert!(
+                formats
+                    .get(&Component::Aft)
+                    .is_none_or(|stores| { stores.as_ref().is_ok_and(BTreeMap::is_empty) }),
+                "{declaration}"
+            );
+        }
+        for value in [
+            "42",
+            "[]",
+            r#"{"db":0}"#,
+            r#"{"db":-1}"#,
+            r#"{"db":1.5}"#,
+            r#"{"db":2147483648}"#,
+            r#"{"db":"1"}"#,
+            r#"{"":1}"#,
+            r#"{"data/./db":1}"#,
+            r#"{"data/../db":1}"#,
+            r#"{"data//db":1}"#,
+            r#"{"/db":1}"#,
+            r#"{"data\\db":1}"#,
+            r#"{"C:db":1}"#,
+            r#"{"db":1,"db":2}"#,
+            r#"{"db":1,"\u0064b":2}"#,
+        ] {
+            let index = index_with(&format!(r#","stores":{value}"#));
+            assert_eq!(
+                index.components["aft"].stores.as_ref().unwrap().get(),
+                value
+            );
+            let formats = index.store_formats();
+            assert_eq!(
+                formats[&Component::Aft],
+                Err(format!("aft declares malformed stores `{value}`"))
+            );
+            assert_eq!(
+                formats[&Component::Insula],
+                Ok(BTreeMap::from([("db".into(), 1)]))
+            );
+        }
     }
 
     #[test]

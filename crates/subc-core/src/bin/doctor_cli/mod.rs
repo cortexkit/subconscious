@@ -45,7 +45,7 @@ usage:
   --json           print one JSON document; for a completed run, stderr is used only if the report cannot be written
   --report <file>  save a private, unsanitized report with bounded log tails
   --full           run deep checks one module at a time (up to 30 minutes each)
-  --fix            attempt an offered window revert or ask to apply module fixes
+  --fix            attempt to undo an update when offered, or ask to apply module fixes
   --issue          save sanitized module reports and ask before filing publicly
   --preview        save and print the sanitized issue send set without filing
   --submit         ask for approval and file a saved send set by digest
@@ -554,7 +554,7 @@ fn write_human(
         writeln!(out, "Report at {} is incomplete.", path.display())?;
     }
     if report.connection_override.is_some() {
-        writeln!(out, "Revert offer withheld: rerun without --subc or SUBC_CONNECTION_FILE to check the local stack.")?;
+        writeln!(out, "Undo offer withheld: rerun without --subc or SUBC_CONNECTION_FILE to check the local stack.")?;
     }
     plain::write_footer(out)
 }

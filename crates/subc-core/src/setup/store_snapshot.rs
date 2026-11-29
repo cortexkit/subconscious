@@ -1,0 +1,352 @@
+use std::{
+    fmt::Write as _,
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+};
+
+use rusqlite::{Connection, ErrorCode, OpenFlags};
+use serde_json::{value::to_raw_value, Value};
+
+use super::{
+    install_journal::is_reparse_point,
+    release_stores::{decode, resolve_store_path, StoreFormats},
+};
+use crate::window::update::StoreAnchor;
+
+#[derive(Debug)]
+pub(super) struct StorePlan {
+    data_folder: PathBuf,
+    candidates: Vec<Candidate>,
+    pub(super) backup_bytes: u64,
+}
+
+#[derive(Debug)]
+struct Candidate {
+    relative: String,
+    format_unchanged: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct CapturedStore {
+    pub(super) target: PathBuf,
+    pub(super) relative: String,
+    pub(super) captured_ms: u64,
+    /// `None` means the declared store did not exist at capture time.
+    pub(super) snapshot: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub(super) struct CapturedStores {
+    staging: Option<PathBuf>,
+    pub(super) stores: Vec<CapturedStore>,
+}
+
+impl Drop for CapturedStores {
+    fn drop(&mut self) {
+        if let Some(staging) = &self.staging {
+            let _ = fs::remove_dir_all(staging);
+        }
+    }
+}
+
+/// Missing or unreadable formats in the installed row are not evidence of a
+/// match with the new release.
+pub(super) fn installed_formats(row: &Value) -> StoreFormats {
+    row.get("stores")
+        .and_then(|value| to_raw_value(value).ok())
+        .and_then(|raw| decode(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Estimate snapshot bytes without opening SQLite or writing to disk.
+pub(super) fn plan(
+    data_folder: &Path,
+    installed: &StoreFormats,
+    declared: &StoreFormats,
+) -> Result<StorePlan, String> {
+    let mut plan = StorePlan {
+        data_folder: data_folder.to_path_buf(),
+        candidates: Vec::new(),
+        backup_bytes: 0,
+    };
+    for (relative, format) in declared {
+        let candidate = Candidate {
+            relative: relative.clone(),
+            format_unchanged: installed.get(relative) == Some(format),
+        };
+        let store = inspect_store(data_folder, relative)?;
+        if !candidate.format_unchanged {
+            plan.backup_bytes = plan.backup_bytes.saturating_add(store.bytes.unwrap_or(0));
+        }
+        plan.candidates.push(candidate);
+    }
+    Ok(plan)
+}
+
+impl StorePlan {
+    pub(super) fn data_folder(&self) -> &Path {
+        &self.data_folder
+    }
+
+    /// Capture after backup is accepted and before changing the install. Pass
+    /// an unused staging path on the journal's filesystem so the copies can
+    /// be moved into the journal. Dropping the result removes any copies not moved.
+    pub(super) fn capture(&self, staging: &Path) -> Result<CapturedStores, String> {
+        let staging = std::path::absolute(staging).map_err(|error| at(staging, error))?;
+        let mut preparations = Vec::new();
+        for candidate in &self.candidates {
+            let captured_ms = super::upgrade_backup::now_ms();
+            let store = inspect_store(&self.data_folder, &candidate.relative)?;
+            if store.bytes.is_none() {
+                preparations.push((candidate.relative.clone(), store.path, None, captured_ms));
+                continue;
+            }
+            // An unchanged format skips the copy, not the SQLite validation.
+            let db = store.open()?;
+            if !candidate.format_unchanged {
+                preparations.push((
+                    candidate.relative.clone(),
+                    store.path,
+                    Some(db),
+                    captured_ms,
+                ));
+            }
+        }
+
+        let mut captured = CapturedStores {
+            staging: None,
+            stores: Vec::new(),
+        };
+        for (index, (relative, target, reader, captured_ms)) in preparations.into_iter().enumerate()
+        {
+            let snapshot = if let Some(reader) = reader {
+                let directory = match &captured.staging {
+                    Some(directory) => directory,
+                    None => {
+                        // The SQLite connection rejects symlinks, including
+                        // ancestors of a VACUUM INTO destination. Resolve the
+                        // staging parent, then create the output privately.
+                        let directory = canonical_store_file(&staging)?;
+                        subc_os::create_private_directory_exclusive(&directory)
+                            .map_err(|error| at(&directory, error))?;
+                        captured.staging.insert(directory)
+                    }
+                };
+                let output = directory.join(format!("{index}.db"));
+                vacuum_into(&target, &reader, &output)?;
+                Some(output)
+            } else {
+                None
+            };
+            captured.stores.push(CapturedStore {
+                target,
+                relative,
+                snapshot,
+                captured_ms,
+            });
+        }
+        Ok(captured)
+    }
+}
+
+struct Store {
+    path: PathBuf,
+    /// Main file plus WAL, if the main file exists.
+    bytes: Option<u64>,
+}
+
+fn inspect_store(data_folder: &Path, relative: &str) -> Result<Store, String> {
+    let path = resolve_store_path(data_folder, relative)?;
+    let wal = file_size(&sidecar(&path, "-wal"))?;
+    let journal = file_size(&sidecar(&path, "-journal"))?;
+    // SQLite's read-only WAL reader can open the shared-memory sidecar too.
+    let shm = file_size(&sidecar(&path, "-shm"))?;
+    let bytes = file_size(&path)?.map(|bytes| bytes.saturating_add(wal.unwrap_or(0)));
+    if bytes.is_none() && (wal.is_some() || journal.is_some() || shm.is_some()) {
+        return Err(at(&path, "SQLite sidecar exists without the main database"));
+    }
+    Ok(Store { path, bytes })
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn file_size(path: &Path) -> Result<Option<u64>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !is_reparse_point(&meta) => Ok(Some(meta.len())),
+        Ok(_) => Err(at(
+            path,
+            "expected a regular file, not a link or reparse point",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(at(path, error)),
+    }
+}
+
+impl Store {
+    fn open(&self) -> Result<Connection, String> {
+        let db = open_store_reader(&self.path)?;
+        let pages = db
+            .query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))
+            .map_err(|error| at(&self.path, error))?;
+        // SQLite treats a zero-length file as a new database. It is not a
+        // store we can restore, and must not be turned into one by VACUUM.
+        if pages == 0 {
+            return Err(at(&self.path, "not a SQLite database"));
+        }
+        Ok(db)
+    }
+}
+
+pub(crate) fn canonical_store_file(path: &Path) -> Result<PathBuf, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| at(path, "store has no parent"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| at(path, "store has no name"))?;
+    let parent = fs::canonicalize(parent).map_err(|error| at(parent, error))?;
+    Ok(parent.join(name))
+}
+
+pub(crate) fn open_store_reader(path: &Path) -> Result<Connection, String> {
+    let target = canonical_store_file(path)?;
+    let anchor = StoreAnchor::capture(&target)?;
+    let mut uri = String::from("file:");
+    for byte in path_text(&target)?.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.') {
+            uri.push(char::from(byte));
+        } else {
+            write!(&mut uri, "%{byte:02X}").expect("write to String");
+        }
+    }
+    let open_and_probe = |mode, flags| {
+        let reader = Connection::open_with_flags(
+            format!("{uri}?mode={mode}"),
+            flags
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        // SQLite can defer opening the WAL until the first read transaction.
+        reader.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+            row.get::<_, i64>(0)
+        })?;
+        Ok::<_, rusqlite::Error>(reader)
+    };
+    anchor.verify(&canonical_store_file(path)?)?;
+    match open_and_probe("ro", OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(reader) => Ok(reader),
+        Err(error) => {
+            let could_not_open_wal = matches!(&error, rusqlite::Error::SqliteFailure(failure, _)
+                if matches!(failure.code, ErrorCode::CannotOpen | ErrorCode::ReadOnly));
+            if !could_not_open_wal || !has_wal_header(&target)? {
+                return Err(at(path, format!("mode=ro: {error}")));
+            }
+            anchor.verify(&canonical_store_file(path)?)?;
+            for suffix in ["-wal", "-shm", "-journal"] {
+                file_size(&sidecar(&target, suffix))?;
+            }
+            // A stopped WAL store may have no shared-memory file. Opening the
+            // existing DB read-write lets SQLite manage its WAL and locks. The
+            // reader is used only for reads or VACUUM INTO a private destination,
+            // not to write application data or remove the source's sidecars.
+            open_and_probe("rw", OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .map_err(|error| at(path, format!("mode=rw: {error}")))
+        }
+    }
+}
+
+fn has_wal_header(path: &Path) -> Result<bool, String> {
+    use std::io::Read;
+    let mut file = subc_os::open_regular_nofollow_all(path).map_err(|error| at(path, error))?;
+    let mut header = [0_u8; 20];
+    match file.read_exact(&mut header) {
+        // SQLite file format read/write version bytes are both 2 for WAL.
+        Ok(()) => Ok(&header[..16] == b"SQLite format 3\0" && header[18..] == [2, 2]),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(at(path, error)),
+    }
+}
+
+fn path_text(path: &Path) -> Result<&str, String> {
+    path.to_str()
+        .ok_or_else(|| at(path, "expected a UTF-8 path"))
+}
+
+fn vacuum_into(source: &Path, reader: &Connection, output: &Path) -> Result<(), String> {
+    // SQLite accepts a pre-created empty output, preserving its permissions.
+    let file = create_private_file(output).map_err(|error| at(output, error))?;
+    // The Windows creation handle has DELETE access, which SQLite's open
+    // does not share. Closing the handle leaves the owner's DACL in place.
+    #[cfg(windows)]
+    drop(file);
+    reader
+        .execute("VACUUM INTO ?1", [path_text(output)?])
+        .map_err(|error| {
+            at(
+                source,
+                format!("could not snapshot to {}: {error}", output.display()),
+            )
+        })?;
+    #[cfg(windows)]
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(output)
+        .map_err(|error| at(output, error))?;
+    if file.metadata().map_err(|error| at(output, error))?.len() == 0 {
+        return Err(at(output, "VACUUM INTO left the output empty"));
+    }
+    quick_check(output)?;
+    file.sync_all().map_err(|error| at(output, error))
+}
+
+fn quick_check(path: &Path) -> Result<(), String> {
+    let db = open_store_reader(path)?;
+    let check_error = |error: rusqlite::Error| at(path, format!("quick_check: {error}"));
+    let mut check = db.prepare("PRAGMA quick_check").map_err(check_error)?;
+    let mut rows = check.query([]).map_err(check_error)?;
+    let first = rows
+        .next()
+        .map_err(check_error)?
+        .ok_or_else(|| at(path, "quick_check returned no result"))?;
+    let value: String = first.get(0).map_err(check_error)?;
+    if value != "ok" || rows.next().map_err(check_error)?.is_some() {
+        return Err(at(path, format!("quick_check: {value}")));
+    }
+    Ok(())
+}
+
+fn create_private_file(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        subc_os::windows_acl::create_private_file(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+fn at(path: &Path, error: impl std::fmt::Display) -> String {
+    format!("{}: {error}", path.display())
+}
+
+#[cfg(test)]
+mod tests;

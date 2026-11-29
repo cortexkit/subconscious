@@ -34,7 +34,7 @@ pub const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 pub const STOP_DURATION: &str = "A stop holds until `ck stack start`, logout or reboot.";
 pub const STOP_HELP: &str = "A stop holds until `ck stack start`, logout or reboot.\n\
 Standalone stop tells modules to stop and give up long-running work.\n\
-`ck setup`, `ck upgrade` (including app upgrade), window revert and fleet placement tools can also start the stack.\n\
+`ck setup`, `ck upgrade` (including app upgrade and undo), and fleet placement tools can also start the stack.\n\
 A service manager call already in progress cannot be interrupted and can run past the timeout.";
 pub const START_HELP: &str = "Start the stack and wait for the daemon and configured modules.\n\
 A service manager call already in progress cannot be interrupted and can run past the timeout.";
@@ -184,6 +184,10 @@ impl Stack {
             _installer: installer,
             command: command.into(),
         })
+    }
+
+    pub(crate) fn definition_path(&self) -> &Path {
+        &self.paths.definition
     }
 
     fn confirm_and_lock(
@@ -604,7 +608,9 @@ impl LockedStack<'_> {
                 return StackResult::refused(format!("window {id} is reverting"))
             }
             WindowCheck::RevertInterrupted { id } => {
-                return StackResult::refused(format!("window {id} has an interrupted revert"))
+                return StackResult::refused(format!(
+                    "window {id} has an interrupted revert; run `ck upgrade --undo` to finish it"
+                ))
             }
             WindowCheck::Unreadable { id, error } => {
                 return StackResult::refused(format!("window {id} is unreadable: {error}"))

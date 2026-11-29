@@ -229,6 +229,9 @@ impl SystemUpgradeBackend {
             .inventory
             .transaction()
             .ok_or("upgrade target has no install transaction")?;
+        if let Some(module) = target.component.module_id() {
+            crate::window::upgrade_recording::record(|recording| recording.stores_in_use(module))?;
+        }
         if let Some(step) = prepared.replacement_step {
             transaction.apply_replacement(step, &prepared.candidate)?;
         } else if cfg!(unix) && target.is_daemon() && self.platform == AlphaTarget::DarwinArm64 {

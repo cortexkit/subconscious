@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.24.38
+
+- Read module store formats from the signed release index. A malformed
+  declaration refuses the affected module without rejecting the index.
+- Record declared store formats during setup and upgrade, and prepare checked
+  SQLite snapshots for store format changes.
+- Back up managed upgrades before applying them. `ck upgrade --backup` and
+  `--no-backup` answer the backup question, and previews report the backup size.
+- Undo the newest backed upgrade with `ck upgrade --undo`, or use `--list`
+  to see saved updates and `--forget` to close them without restoring files.
+- Expire saved upgrades after a healthy day or after seven days, and reclaim
+  older backups when disk space is low. Doctor reports unhealthy updates and
+  backups closed early for space.
+- Doctor no longer asks you to keep updates. It points to `ck upgrade --undo`
+  when the affected update can be undone next, or names the newer updates first.
+- Let fleet drivers record cuts and placements in one saved update, and remove
+  the `ck window` commands in favor of `ck upgrade --undo`.
+- Document the JSON reports for upgrade and undo. Older `ck` versions can still
+  read the journals and inventory written by a backed upgrade.
+
 ## 0.24.37
 
 - `ck upgrade` extracts release archives itself instead of running PowerShell or unzip.

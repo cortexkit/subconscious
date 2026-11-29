@@ -1,0 +1,737 @@
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+};
+
+use super::{
+    journal::{
+        self, content, durable, id, paths, Action, Floor, Locked, Owner, Record, Snapshot,
+        SnapshotTransfer, State, Step, WindowLock,
+    },
+    update::{Change, ChangeAction, ChangeState, NativeStores, StoreAnchor, UpdateMetadata},
+    Windows,
+};
+
+pub(crate) struct UpdateSet {
+    windows: Windows,
+    _lock: WindowLock,
+}
+
+impl Windows {
+    pub(crate) fn backup_protection(&self) -> Result<(), String> {
+        self.check_protection(true).map_err(|error| error.message)
+    }
+
+    pub(crate) fn open_upgrade_updates(
+        &self,
+    ) -> Result<Vec<(Snapshot, Option<UpdateMetadata>)>, String> {
+        self.open_update_rows(Owner::liveness)
+            .map_err(|error| error.message)
+    }
+
+    pub(crate) fn lock_updates(self) -> Result<UpdateSet, String> {
+        let lock = self.update_lock()?;
+        Ok(UpdateSet {
+            windows: self,
+            _lock: lock,
+        })
+    }
+
+    pub(super) fn update_lock(&self) -> Result<WindowLock, String> {
+        let windows = self.root.join("windows");
+        durable::ensure_dir(&self.root, &windows)?;
+        journal::lock_file(&windows.join(".lock"))
+    }
+}
+
+type OpenUpdate = (Snapshot, Option<UpdateMetadata>);
+
+pub(crate) fn require_idle(updates: &[OpenUpdate]) -> Result<(), String> {
+    for (snapshot, metadata) in updates {
+        super::commands::refuse_unfinished(snapshot, metadata.as_ref(), Owner::liveness)
+            .map_err(|error| error.message)?;
+    }
+    Ok(())
+}
+
+impl UpdateSet {
+    pub(crate) fn open(&self) -> Result<Vec<OpenUpdate>, String> {
+        self.windows.open_upgrade_updates()
+    }
+
+    fn close_without_backup(&self, id: &str) -> Result<(), String> {
+        let mut open = self.open()?.into_iter();
+        if open.next().is_none_or(|(head, _)| head.id != id) {
+            return Err("the unbacked update is no longer the newest update".into());
+        }
+        let updates: Vec<_> = open.collect();
+        require_idle(&updates)?;
+        for (snapshot, metadata) in updates.into_iter().rev() {
+            let mut locked = self
+                .windows
+                .lock(&snapshot.id, snapshot.record_count)
+                .map_err(|error| error.message)?;
+            let mut metadata = metadata.unwrap_or_else(|| {
+                UpdateMetadata::new(
+                    snapshot.note.unwrap_or_else(|| "Restart window".into()),
+                    None,
+                )
+            });
+            metadata.close_reason = Some("no-backup".into());
+            metadata.closed_ms = Some(id::now_ms());
+            metadata.write(locked.directory())?;
+            warn(locked.append(Record::Kept)?);
+            durable::remove_artifact(&locked.directory().join("saved"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stage(&self, title: String, now: u64) -> Result<Staging<'_>, String> {
+        require_idle(&self.open()?)?;
+        let owner = journal::owner::capture(std::process::id())?;
+        let windows = self.windows.root.join("windows");
+        for path in journal::entries(&windows)? {
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".tmp-update-"))
+                && paths::plain_dir(&path)?
+            {
+                durable::remove_artifact(&path)?;
+            }
+        }
+        let id = id::candidate(now, id::suffix());
+        let temp = windows.join(format!(".tmp-update-{id}"));
+        let final_path = journal::dir(&self.windows.root, &id)?;
+        if paths::info(&final_path)?.is_some() {
+            return Err("could not reserve an update id; rerun ck upgrade".into());
+        }
+        subc_os::create_private_directory_exclusive(&temp)
+            .map_err(|error| paths::error_at(&temp, error))?;
+        let stage = Staging {
+            set: self,
+            id,
+            temp,
+            final_path,
+            metadata: UpdateMetadata::new(title, Some(owner)),
+            before: BTreeMap::new(),
+            binaries: BTreeSet::new(),
+            module_binaries: BTreeMap::new(),
+        };
+        durable::parent(&stage.temp)?;
+        warn(journal::create(
+            &stage.temp,
+            &stage.id,
+            now,
+            Some(stage.metadata.title.clone()),
+        )?);
+        self.windows.reserve_update_sequence(&stage.temp)?;
+        Ok(stage)
+    }
+
+    pub(crate) fn resume(&self, transaction: &str) -> Result<Option<Recording>, String> {
+        for (snapshot, metadata) in self.open()? {
+            let Some(metadata) = metadata else { continue };
+            if metadata.install_transaction.as_deref() == Some(transaction)
+                && metadata.finished_ms.is_none()
+            {
+                if !metadata
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.liveness() == journal::Liveness::Gone)
+                    || snapshot.state(Owner::liveness) == State::Reverting
+                    || snapshot.revert_owner.is_some()
+                {
+                    return Err(format!(
+                        "Cannot recover installer transaction {transaction} while update {} may be active.",
+                        snapshot.id
+                    ));
+                }
+                let locked = self
+                    .windows
+                    .lock(&snapshot.id, snapshot.record_count)
+                    .map_err(|error| error.message)?;
+                return Ok(Some(Recording {
+                    locked,
+                    root: self.windows.root.clone(),
+                    metadata,
+                    before: BTreeMap::new(),
+                    binaries: BTreeSet::new(),
+                    module_binaries: BTreeMap::new(),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn finish(&self, recording: Recording, now: u64) -> Result<Option<u64>, String> {
+        if !recording.metadata.unbacked {
+            return recording.finish(now);
+        }
+        if !recording.metadata.unbacked_committed {
+            return recording.finish(now);
+        }
+        self.close_without_backup(&recording.locked.snapshot().id)?;
+        let mut recording = recording;
+        recording.metadata.finished_ms = Some(now);
+        recording.metadata.closed_ms = Some(now);
+        recording.metadata.close_reason = Some("no-backup".into());
+        recording.save()?;
+        warn(recording.locked.append(Record::Kept)?);
+        Ok(None)
+    }
+
+    pub(crate) fn finish_unbacked_after_recovery(&self, now: u64) -> Result<(), String> {
+        let Some((snapshot, Some(metadata))) = self.open()?.into_iter().next() else {
+            return Ok(());
+        };
+        if !metadata.unbacked {
+            return Ok(());
+        }
+        let locked = self
+            .windows
+            .lock(&snapshot.id, snapshot.record_count)
+            .map_err(|error| error.message)?;
+        self.finish(
+            Recording {
+                locked,
+                root: self.windows.root.clone(),
+                metadata,
+                before: BTreeMap::new(),
+                binaries: BTreeSet::new(),
+                module_binaries: BTreeMap::new(),
+            },
+            now,
+        )?;
+        Ok(())
+    }
+}
+
+pub(crate) struct Staging<'a> {
+    set: &'a UpdateSet,
+    id: String,
+    temp: PathBuf,
+    final_path: PathBuf,
+    metadata: UpdateMetadata,
+    before: BTreeMap<PathBuf, SavedBefore>,
+    binaries: BTreeSet<PathBuf>,
+    module_binaries: BTreeMap<PathBuf, String>,
+}
+
+struct SavedBefore {
+    copy: PathBuf,
+    digest: String,
+    mode: Option<u32>,
+}
+
+impl Drop for Staging<'_> {
+    fn drop(&mut self) {
+        if self.temp.as_os_str().is_empty() {
+            return;
+        }
+        if let Err(error) = durable::remove_artifact(&self.temp) {
+            eprintln!("Could not clean up update capture: {error}");
+        }
+    }
+}
+
+impl Staging<'_> {
+    pub(crate) fn native_stores(&mut self, stores: BTreeMap<String, NativeStores>) {
+        self.metadata.native_stores = stores;
+    }
+
+    pub(crate) fn module_binary(&mut self, target: &Path, module: &str) -> Result<(), String> {
+        let target = paths::placement(&self.set.windows.root, target)?;
+        self.module_binaries.insert(target, module.into());
+        Ok(())
+    }
+
+    pub(crate) fn without_backup(&mut self) {
+        self.metadata.unbacked = true;
+    }
+
+    pub(crate) fn directory(&self) -> &Path {
+        &self.temp
+    }
+
+    pub(crate) fn capture_file(
+        &mut self,
+        target: &Path,
+        bundle: bool,
+        binary: bool,
+    ) -> Result<(), String> {
+        let target = paths::placement(&self.set.windows.root, target)?;
+        if binary {
+            self.binaries.insert(target.clone());
+        }
+        let Some(info) = paths::info(&target)? else {
+            return Ok(());
+        };
+        if self.before.contains_key(&target) {
+            return Ok(());
+        }
+        durable::ensure_dir(&self.temp, &self.temp.join("saved"))?;
+        let name = format!("saved/.before-{}", self.before.len());
+        let copy = self.temp.join(&name);
+        let digest = if bundle {
+            content::bundle_copy_checked(&target, &copy)?
+        } else {
+            content::copy_checked(&target, &copy)?
+        };
+        self.before.insert(
+            target,
+            SavedBefore {
+                copy: self.final_path.join(name),
+                digest,
+                mode: content::mode(&info),
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn snapshot(
+        &mut self,
+        module: &str,
+        target: PathBuf,
+        copy: &Path,
+        captured_ms: u64,
+    ) -> Result<(), String> {
+        let mut locked = Locked::open_at(&self.set.windows.root, &self.temp, &self.id)?;
+        let index = locked.snapshot().steps.len() + 1;
+        let target = paths::placement(&self.set.windows.root, &target)?;
+        let saved = self.temp.join("saved").join(index.to_string());
+        durable::ensure_dir(&self.temp, &saved)?;
+        let tree = target.parent().ok_or("store has no parent directory")?;
+        let mut floors = Vec::new();
+        for path in content::floor_paths(tree)? {
+            let saved_floor = saved.join("floors").join(&path);
+            durable::ensure_dir(
+                &self.temp,
+                saved_floor.parent().expect("saved floor parent"),
+            )?;
+            let sha256 = content::copy_checked(&tree.join(&path), &saved_floor)?;
+            floors.push(Floor { path, sha256 });
+        }
+        let digest = content::move_snapshot(copy, &saved.join("snapshot"))
+            .map_err(|error| error.message)?
+            .ok_or("snapshot and update journal are on different filesystems")?;
+        append_step(
+            &mut locked,
+            Step {
+                target,
+                action: Action::Store {
+                    snapshot_sha256: digest,
+                    snapshot_transfer: SnapshotTransfer::Moved,
+                    floors,
+                },
+                module: Some(module.into()),
+                role: None,
+                config_generation: None,
+                owner: self.metadata.owner.clone().expect("recording owner"),
+            },
+        )?;
+        self.metadata.changes.push(Change {
+            transaction: None,
+            state: ChangeState::Planned,
+            action: ChangeAction::Snapshot {
+                index,
+                captured_ms,
+                module: module.into(),
+            },
+        });
+        Ok(())
+    }
+
+    pub(crate) fn absent_store(
+        &mut self,
+        module: &str,
+        data_folder: PathBuf,
+        relative: String,
+        captured_ms: u64,
+        anchor: StoreAnchor,
+    ) {
+        self.metadata.changes.push(Change {
+            transaction: None,
+            state: ChangeState::Planned,
+            action: ChangeAction::AbsentStore {
+                module: module.into(),
+                data_folder,
+                relative,
+                captured_ms,
+                anchor: Some(anchor),
+            },
+        });
+    }
+
+    pub(crate) fn publish(mut self) -> Result<Recording, String> {
+        self.metadata.write(&self.temp)?;
+        match durable::try_rename_new(&self.temp, &self.final_path) {
+            Ok(true) => self.temp.clear(),
+            Ok(false) => {
+                return Err("update staging and journal are on different filesystems".into())
+            }
+            Err(error) => {
+                if error.renamed {
+                    self.temp.clear();
+                }
+                return Err(error.message);
+            }
+        }
+        let root = self.set.windows.root.clone();
+        let locked = Locked::open(&root, &self.id)?;
+        Ok(Recording {
+            root,
+            locked,
+            metadata: self.metadata.clone(),
+            before: std::mem::take(&mut self.before),
+            binaries: std::mem::take(&mut self.binaries),
+            module_binaries: std::mem::take(&mut self.module_binaries),
+        })
+    }
+}
+
+pub(crate) struct Recording {
+    root: PathBuf,
+    locked: Locked,
+    metadata: UpdateMetadata,
+    before: BTreeMap<PathBuf, SavedBefore>,
+    binaries: BTreeSet<PathBuf>,
+    module_binaries: BTreeMap<PathBuf, String>,
+}
+
+impl Recording {
+    pub(crate) fn prepare_directory(
+        &mut self,
+        transaction: &str,
+        target: &Path,
+        staged: &Path,
+    ) -> Result<(), String> {
+        if self.metadata.unbacked {
+            return Ok(());
+        }
+        let before = content::bundle_digest(target)?;
+        let after = content::bundle_digest(staged)?.ok_or("missing staged directory")?;
+        self.prepare_file(transaction, target, before.as_deref(), Some(&after), true)
+    }
+
+    fn save(&self) -> Result<(), String> {
+        self.metadata.write(self.locked.directory())
+    }
+
+    pub(crate) fn begin_transaction(&mut self, transaction: &str) -> Result<(), String> {
+        self.metadata.install_transaction = Some(transaction.into());
+        self.save()
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        transaction: Option<&str>,
+        action: ChangeAction,
+    ) -> Result<(), String> {
+        if self.metadata.unbacked {
+            return Ok(());
+        }
+        self.metadata.changes.push(Change {
+            transaction: transaction.map(str::to_owned),
+            state: if transaction.is_some() {
+                ChangeState::Planned
+            } else {
+                ChangeState::Done
+            },
+            action,
+        });
+        self.save()
+    }
+
+    pub(crate) fn prepare_file(
+        &mut self,
+        transaction: &str,
+        target: &Path,
+        before: Option<&str>,
+        after: Option<&str>,
+        bundle: bool,
+    ) -> Result<(), String> {
+        if self.metadata.unbacked || (before.is_none() && after.is_none()) {
+            return Ok(());
+        }
+        let target = paths::placement(&self.root, target)?;
+        if before.is_none() && self.before.contains_key(&target) {
+            return Err(paths::error_at(&target, "disappeared after backup capture"));
+        }
+        if !self.binaries.contains(&target) && before.is_none() && !bundle {
+            return self.add(
+                Some(transaction),
+                ChangeAction::AbsentFile {
+                    path: target,
+                    after_sha256: after.expect("new file").into(),
+                },
+            );
+        }
+        let index = self.locked.snapshot().steps.len() + 1;
+        let mut mode = None;
+        if let Some(before) = before {
+            let directory = self.locked.directory();
+            let saved = directory.join("saved");
+            durable::ensure_dir(directory, &saved)?;
+            let copy = saved.join(index.to_string());
+            if let Some(staged) = self.before.remove(&target) {
+                if before != staged.digest {
+                    return Err(paths::error_at(&target, "changed after backup capture"));
+                }
+                durable::rename_new(&staged.copy, &copy)?;
+                mode = staged.mode;
+            } else {
+                let digest = if bundle {
+                    content::bundle_copy_checked(&target, &copy)?
+                } else {
+                    content::copy_checked(&target, &copy)?
+                };
+                if before != digest {
+                    return Err(paths::error_at(&target, "changed during backup capture"));
+                }
+                mode = paths::info(&target)?.as_ref().and_then(content::mode);
+            }
+        }
+        let action = if bundle {
+            Action::Bundle {
+                before: before.map(str::to_owned),
+                after: after.ok_or("cannot record removal of a bundle")?.into(),
+            }
+        } else {
+            Action::File {
+                before: before.map(str::to_owned),
+                after: after.map(str::to_owned),
+                mode,
+            }
+        };
+        self.add(Some(transaction), ChangeAction::Journal { index })?;
+        let module = self.module_binaries.get(&target).cloned();
+        let role = module.as_ref().map(|_| journal::Role::Binary);
+        append_step(
+            &mut self.locked,
+            Step {
+                target,
+                action,
+                owner: self.metadata.owner.clone().expect("recording owner"),
+                module,
+                role,
+                config_generation: None,
+            },
+        )
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn prepare_symlink(
+        &mut self,
+        transaction: &str,
+        target: &Path,
+        before: Option<PathBuf>,
+        after: Option<PathBuf>,
+    ) -> Result<(), String> {
+        if self.metadata.unbacked {
+            return Ok(());
+        }
+        let parent = target.parent().ok_or("link has no parent")?;
+        let parent = paths::canonical(parent)?;
+        let path = parent.join(target.file_name().ok_or("link has no name")?);
+        paths::in_domain(&self.root, &path)?;
+        self.add(
+            Some(transaction),
+            ChangeAction::Symlink {
+                path,
+                before,
+                after,
+            },
+        )
+    }
+
+    pub(crate) fn complete_transaction(
+        &mut self,
+        transaction: &str,
+        committed: bool,
+        changed: bool,
+    ) -> Result<(), String> {
+        if self.metadata.unbacked && committed && changed {
+            self.metadata.unbacked_committed = true;
+        }
+        for item in &mut self.metadata.changes {
+            if item.transaction.as_deref() == Some(transaction) {
+                item.state = if committed {
+                    ChangeState::Done
+                } else {
+                    ChangeState::Undone
+                };
+            }
+        }
+        self.save()
+    }
+
+    pub(crate) fn stores_in_use(&mut self, module: &str) -> Result<(), String> {
+        for item in &mut self.metadata.changes {
+            if matches!(&item.action, ChangeAction::Snapshot { module: id, .. } | ChangeAction::AbsentStore { module: id, .. } if id == module)
+            {
+                item.state = ChangeState::Done;
+            }
+        }
+        self.save()
+    }
+
+    pub(crate) fn has_armed_store(&self, module: &str) -> Result<bool, String> {
+        for change in &self.metadata.changes {
+            if let ChangeAction::Snapshot {
+                index, module: id, ..
+            } = &change.action
+            {
+                if id == module && change.state == ChangeState::Done {
+                    let copy = self
+                        .locked
+                        .directory()
+                        .join("saved")
+                        .join(index.to_string())
+                        .join("snapshot");
+                    if content::file_info(&copy)?.is_some() {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn latch_failed_reactivation(&mut self, module: &str) -> Result<(), String> {
+        let now = id::now_ms();
+        self.metadata.health.insert(
+            module.into(),
+            super::update::Observation {
+                status: super::update::Health::Unhealthy,
+                sampled_ms: now,
+                healthy_since_ms: None,
+                first_unhealthy_ms: Some(now),
+            },
+        );
+        self.save()
+    }
+
+    pub(crate) fn finish(mut self, now: u64) -> Result<Option<u64>, String> {
+        if self
+            .metadata
+            .changes
+            .iter()
+            .any(|item| item.transaction.is_some() && item.state == ChangeState::Planned)
+        {
+            return Err("the update still has a pending install transaction".into());
+        }
+        if let Some((index, _)) = self.locked.snapshot().unfinished() {
+            // The install journal could not have acted before the backup step was written.
+            warn(self.locked.append(Record::Done { index })?);
+        }
+        for item in &mut self.metadata.changes {
+            if item.state == ChangeState::Planned {
+                item.state = ChangeState::Undone;
+            }
+            if item.state == ChangeState::Done {
+                let module = match &item.action {
+                    ChangeAction::Restart { module } | ChangeAction::Snapshot { module, .. } => {
+                        Some(module)
+                    }
+                    ChangeAction::Journal { index } => self
+                        .locked
+                        .snapshot()
+                        .steps
+                        .get(index - 1)
+                        .and_then(|entry| entry.step.module.as_ref()),
+                    _ => None,
+                };
+                if let Some(module) =
+                    module.filter(|module| !self.metadata.modules.contains(module))
+                {
+                    self.metadata.modules.push(module.clone());
+                }
+            }
+        }
+        let saved = self.locked.directory().join("saved");
+        if paths::plain_dir(&saved)? {
+            for path in journal::entries(&saved)? {
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(".before-"))
+                {
+                    durable::remove_artifact(&path)?;
+                }
+            }
+        }
+        if !self
+            .metadata
+            .changes
+            .iter()
+            .any(|item| item.state == ChangeState::Done)
+        {
+            let directory = self.locked.directory().to_owned();
+            let retired =
+                directory.with_file_name(format!(".tmp-update-{}", self.locked.snapshot().id));
+            drop(self.locked);
+            durable::rename_new(&directory, &retired)?;
+            durable::remove_artifact(&retired)?;
+            return Ok(None);
+        }
+        self.metadata.finished_ms = Some(now);
+        self.save()?;
+        Ok(Some(now))
+    }
+}
+
+fn append_step(locked: &mut Locked, step: Step) -> Result<(), String> {
+    let index = locked.snapshot().steps.len() + 1;
+    warn(locked.append(Record::Step {
+        step: Box::new(step),
+    })?);
+    // The legacy mark describes a captured copy. Upgrade execution is tracked
+    // in update.json so an older ck can continue to read the journal format.
+    warn(locked.append(Record::Done { index })?);
+    Ok(())
+}
+
+fn warn(warning: Option<String>) {
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
+}
+
+thread_local! {
+    static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
+}
+
+/// Scope the hook to synchronous, locked upgrade work. Setup transactions and
+/// their recovery do not capture copies unless invoked inside this scope.
+pub(crate) fn record_during<T>(recording: Recording, f: impl FnOnce() -> T) -> (T, Recording) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RECORDING.with(|slot| {
+                slot.take();
+            });
+        }
+    }
+    RECORDING.with(|slot| assert!(slot.replace(Some(recording)).is_none()));
+    let _reset = Reset;
+    let result = f();
+    (
+        result,
+        RECORDING.with(|slot| slot.take().expect("recording scope")),
+    )
+}
+
+pub(crate) fn record(f: impl FnOnce(&mut Recording) -> Result<(), String>) -> Result<(), String> {
+    RECORDING.with(|slot| slot.borrow_mut().as_mut().map_or(Ok(()), f))
+}
+
+pub(crate) fn backup_file_bytes(path: &Path) -> Result<u64, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => content::tree_size(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(paths::error_at(path, error)),
+    }
+}

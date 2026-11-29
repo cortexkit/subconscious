@@ -1,4 +1,6 @@
+mod fleet;
 mod host;
+pub(super) use host::PROTECTION_TIMEOUT;
 mod placement;
 mod report;
 
@@ -12,6 +14,7 @@ use std::{cell::Cell, ffi::OsStr, io, path::Path};
 
 use super::{
     journal::{self, durable, id, paths, Action, Liveness, Locked, Owner, Record, Snapshot, State},
+    update::UpdateMetadata,
     WindowError, Windows,
 };
 use crate::{
@@ -20,10 +23,10 @@ use crate::{
 };
 use host::{Host, SystemHost};
 
-const PROTECTED: &str = "protected installs are not covered by restart windows yet";
+const PROTECTED: &str = "protected installs are not covered by saved updates";
 const UNCONFIRMED: &str =
     "the daemon is not answering, so the install can't be confirmed unprotected";
-const MANUAL: &str = "recover this window by hand";
+const MANUAL: &str = "recover this update by hand";
 
 impl Windows {
     pub fn begin(&self, note: Option<&str>) -> Result<String, WindowError> {
@@ -41,18 +44,30 @@ impl Windows {
         note: Option<&str>,
         host: &mut impl Host,
         now: u64,
-        mut suffix: impl FnMut() -> u16,
+        suffix: impl FnMut() -> u16,
         before_publish: impl FnOnce() -> Result<(), String>,
     ) -> Result<String, WindowError> {
         id::validate_note(note)?;
         self.installer_absent()?;
-        refuse_begin(&self.ensure_readable()?, host)?;
+        self.refuse_begin(host)?;
         check_stamped(host, true)?;
         let windows = self.root.join("windows");
         durable::ensure_dir(&self.root, &windows)?;
         let _lock = journal::lock_file(&windows.join(".lock"))?;
         self.installer_absent()?;
-        refuse_begin(&self.ensure_readable()?, host)?;
+        self.refuse_begin(host)?;
+        self.publish_begin(note, now, suffix, |_| before_publish())
+    }
+
+    // The caller keeps the update lock until the journal and any sidecar are published together.
+    fn publish_begin(
+        &self,
+        note: Option<&str>,
+        now: u64,
+        mut suffix: impl FnMut() -> u16,
+        before_publish: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<String, WindowError> {
+        let windows = self.root.join("windows");
         for path in journal::entries(&windows)? {
             if path
                 .file_name()
@@ -82,11 +97,12 @@ impl Windows {
                     .map(|created| created.then_some((id, temporary, destination)))
                     .transpose()
             })
-            .ok_or("could not allocate a window id")??;
+            .ok_or("could not allocate an update id")??;
         durable::parent(&temporary).map_err(WindowError::failed)?;
         let warning = journal::create(&temporary, &id, now, note.map(str::to_owned))
             .map_err(WindowError::failed)?;
-        before_publish().map_err(WindowError::failed)?;
+        before_publish(&temporary).map_err(WindowError::failed)?;
+        self.reserve_update_sequence(&temporary)?;
         durable::rename_new(&temporary, &destination).map_err(WindowError::failed)?;
         emit_warning(warning);
         Ok(id)
@@ -148,11 +164,22 @@ impl Windows {
         host: &mut impl Host,
     ) -> Result<usize, WindowError> {
         let mut locked = self.open_command(id, host)?;
+        self.record_locked(&mut locked, owner_pid, request, host)
+    }
+
+    fn record_locked(
+        &self,
+        locked: &mut Locked,
+        owner_pid: u32,
+        request: RecordRequest,
+        host: &mut impl Host,
+    ) -> Result<usize, WindowError> {
         let snapshot = locked.snapshot();
         require_idle(snapshot, host)?;
         let owner = host.owner(owner_pid)?;
         check_stamped(host, false)?;
         let index = snapshot.steps.len() + 1;
+        let id = snapshot.id.clone();
         let prepare = placement::prepare(&self.root, snapshot, request)?;
         let step =
             placement::materialize(prepare, locked.directory(), snapshot, index, owner, host)?;
@@ -170,7 +197,7 @@ impl Windows {
                 .map_err(WindowError::failed)?,
         );
         if let Some(transfer) = transfer {
-            eprintln!("window {id} step {index}: {}", transfer.message());
+            eprintln!("update {id} step {index}: {}", transfer.message());
         }
         Ok(index)
     }
@@ -187,7 +214,18 @@ impl Windows {
         host: &mut impl Host,
     ) -> Result<(), WindowError> {
         let mut locked = self.open_command(id, host)?;
+        self.done_locked(&mut locked, owner_pid, index, host)
+    }
+
+    fn done_locked(
+        &self,
+        locked: &mut Locked,
+        owner_pid: u32,
+        index: usize,
+        host: &mut impl Host,
+    ) -> Result<(), WindowError> {
         let snapshot = locked.snapshot();
+        let id = &snapshot.id;
         let state = snapshot.state(|owner| host.liveness(owner));
         if state != State::Open {
             return Err(state_error(snapshot, state, host));
@@ -195,11 +233,11 @@ impl Windows {
         let entry = index
             .checked_sub(1)
             .and_then(|index| snapshot.steps.get(index))
-            .ok_or_else(|| format!("window {id} has no step {index}"))?;
+            .ok_or_else(|| format!("update {id} has no step {index}"))?;
         let owner = host.owner(owner_pid)?;
         if !entry.step.owner.same_process(&owner) {
             return Err(format!(
-                "window {id} step {index} belongs to {}",
+                "update {id} step {index} belongs to {}",
                 entry.step.owner.describe()
             )
             .into());
@@ -342,7 +380,7 @@ impl Windows {
     pub(super) fn ensure_readable(&self) -> Result<Vec<Row>, WindowError> {
         let rows = self.scan()?;
         if let Some(Err((id, error))) = rows.iter().find(|row| row.is_err()) {
-            return Err(format!("window {id} is unreadable: {error}; {MANUAL}").into());
+            return Err(format!("update {id} is unreadable: {error}; {MANUAL}").into());
         }
         Ok(rows)
     }
@@ -359,11 +397,42 @@ impl Windows {
                 if !id::valid(id) {
                     return None;
                 }
-                Some(journal::snapshot(&self.root, id).map_err(|error| (id.to_string(), error)))
+                let row = journal::snapshot(&self.root, id).and_then(|snapshot| {
+                    Ok((
+                        read_sequence(&path.join("sequence"))?.unwrap_or(0),
+                        snapshot,
+                    ))
+                });
+                Some(row.map_err(|error| (id.to_string(), error)))
             })
             .collect();
-        rows.sort_by_cached_key(|row| std::cmp::Reverse(row_key(row)));
-        Ok(rows)
+        rows.sort_by_cached_key(|row| {
+            std::cmp::Reverse(match row {
+                Ok((sequence, snapshot)) => (
+                    *sequence,
+                    snapshot.id[..15].to_owned(),
+                    snapshot.began_ms % 1000,
+                    snapshot.id.clone(),
+                ),
+                Err((id, _)) => (0, id[..15].to_owned(), 0, id.clone()),
+            })
+        });
+        Ok(rows
+            .into_iter()
+            .map(|row| row.map(|(_, snapshot)| snapshot))
+            .collect())
+    }
+
+    // Callers must hold windows/.lock from reservation through publication.
+    pub(super) fn reserve_update_sequence(&self, staging: &Path) -> Result<(), String> {
+        let counter = self.root.join("windows/.sequence");
+        let sequence = read_sequence(&counter)?
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("update sequence exhausted")?;
+        let encoded = sequence.to_string();
+        crate::setup::write_update_metadata(&counter, encoded.as_bytes())?;
+        crate::setup::write_update_metadata(&staging.join("sequence"), encoded.as_bytes())
     }
 
     /// Read every journal, newest first, without probing the daemon.
@@ -440,15 +509,21 @@ pub(crate) struct DiskRow {
     pub(crate) owner_liveness: Option<Liveness>,
 }
 
-fn row_key(row: &Row) -> (String, u64, String) {
-    match row {
-        Ok(snapshot) => (
-            snapshot.id[..15].into(),
-            snapshot.began_ms % 1000,
-            snapshot.id.clone(),
-        ),
-        Err((id, _)) => (id[..15].into(), 0, id.clone()),
-    }
+fn read_sequence(path: &Path) -> Result<Option<u64>, String> {
+    use std::io::Read;
+    let mut file = match subc_os::open_regular_nofollow(path) {
+        Ok(file) => file,
+        Err(subc_os::OpenRegularError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(None)
+        }
+        Err(error) => return Err(paths::error_at(path, error)),
+    };
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|error| paths::error_at(path, error))?;
+    text.parse()
+        .map(Some)
+        .map_err(|error| paths::error_at(path, error))
 }
 
 fn check_stamped(host: &mut impl Host, required: bool) -> Result<(), WindowError> {
@@ -459,19 +534,84 @@ fn check_stamped(host: &mut impl Host, required: bool) -> Result<(), WindowError
     }
 }
 
-fn refuse_begin(rows: &[Row], host: &impl Host) -> Result<(), WindowError> {
-    for snapshot in rows.iter().filter_map(|row| row.as_ref().ok()) {
-        let state = snapshot.state(|owner| host.liveness(owner));
-        if !state.terminal() {
-            return Err(state_error(snapshot, state, host));
-        }
+impl Windows {
+    pub(super) fn open_update_rows(
+        &self,
+        liveness: impl Fn(&Owner) -> Liveness,
+    ) -> Result<Vec<(Snapshot, Option<UpdateMetadata>)>, WindowError> {
+        self.ensure_readable()?
+            .into_iter()
+            .flatten()
+            .filter(|snapshot| !snapshot.state(&liveness).terminal())
+            .map(|snapshot| {
+                let metadata = read_metadata(&journal::dir(&self.root, &snapshot.id)?, &snapshot)?;
+                Ok((snapshot, metadata))
+            })
+            .collect()
     }
-    Ok(())
+
+    fn refuse_begin(&self, host: &impl Host) -> Result<(), WindowError> {
+        for (snapshot, metadata) in self.open_update_rows(|owner| host.liveness(owner))? {
+            refuse_unfinished(&snapshot, metadata.as_ref(), |owner| host.liveness(owner))?;
+        }
+        Ok(())
+    }
+}
+
+fn read_metadata(
+    directory: &Path,
+    snapshot: &Snapshot,
+) -> Result<Option<UpdateMetadata>, WindowError> {
+    UpdateMetadata::read(directory)
+        .map_err(|error| format!("update {} is unreadable: {error}; {MANUAL}", snapshot.id).into())
+}
+
+pub(super) fn refuse_unfinished(
+    snapshot: &Snapshot,
+    metadata: Option<&UpdateMetadata>,
+    liveness: impl Fn(&Owner) -> Liveness,
+) -> Result<(), WindowError> {
+    let title = metadata
+        .map(|item| item.title.as_str())
+        .or(snapshot.note.as_deref())
+        .unwrap_or(&snapshot.id)
+        .escape_debug();
+    let message = match snapshot.state(&liveness) {
+        state if state.terminal() => return Ok(()),
+        _ if metadata.is_some_and(|item| item.unbacked) => {
+            "An upgrade without a backup was interrupted; run `ck upgrade` to finish recovery.".into()
+        }
+        State::Reverting => format!("update {title} is reverting; wait for `ck upgrade --undo` to finish"),
+        State::RevertInterrupted => format!("update {title} is revert-interrupted; run `ck upgrade --undo` or `ck upgrade --undo --forget`"),
+        State::Interrupted => interrupted(&title),
+        _ if metadata.is_some_and(|item| {
+            item.finished_ms.is_none()
+                && item.owner.as_ref().is_none_or(|owner| liveness(owner) == Liveness::Gone)
+        }) && snapshot.unfinished().is_none() => interrupted(&title),
+        _ if snapshot.unfinished().is_some() || metadata.is_some_and(|item| item.finished_ms.is_none()) => {
+            format!("update {title} is being recorded; wait for it to finish")
+        }
+        _ => return Ok(()),
+    };
+    Err(message.into())
+}
+
+fn interrupted(title: &impl std::fmt::Display) -> String {
+    format!(
+        "update {title} was interrupted; run `ck upgrade --undo` or `ck upgrade --undo --forget`"
+    )
 }
 
 fn state_error(snapshot: &Snapshot, state: State, host: &impl Host) -> WindowError {
+    let title = snapshot
+        .note
+        .as_deref()
+        .unwrap_or(&snapshot.id)
+        .escape_debug();
+    if state == State::Interrupted {
+        return interrupted(&title).into();
+    }
     let detail = match state {
-        State::Interrupted => "; run `ck window revert` or `ck window abandon`".into(),
         State::Reverting => snapshot
             .revert_owner
             .as_ref()
@@ -480,7 +620,7 @@ fn state_error(snapshot: &Snapshot, state: State, host: &impl Host) -> WindowErr
             }),
         _ => String::new(),
     };
-    format!("window {} is {state}{detail}", snapshot.id).into()
+    format!("update {title} is {state}{detail}").into()
 }
 
 fn describe_owner(owner: &Owner, host: &impl Host) -> String {
@@ -499,7 +639,7 @@ fn require_idle(snapshot: &Snapshot, host: &impl Host) -> Result<(), WindowError
     }
     if let Some((index, owner)) = snapshot.unfinished() {
         return Err(format!(
-            "window {} step {index} is busy: {}",
+            "update {} step {index} is busy: {}",
             snapshot.id,
             describe_owner(owner, host)
         )

@@ -48,12 +48,12 @@ pub struct ReportFile {
     pub sanitized: bool,
 }
 
-/// Suggested recovery of a local restart window.
+/// An offer to undo an update on the local stack.
 #[derive(Debug, Serialize)]
 pub struct Offer {
-    /// Window that can be reverted.
+    /// Update that can be undone.
     pub window_id: String,
-    /// The command that applies the revert.
+    /// The command that undoes the update.
     pub command: String,
 }
 

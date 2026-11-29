@@ -3,6 +3,7 @@ mod floors;
 mod placement;
 mod report;
 mod store;
+mod update;
 
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     journal::{self, paths, Action, Liveness, Locked, Owner, Record, Snapshot, State},
+    undo::{require_installer_idle, UndoCandidate},
     Windows,
 };
 use crate::{
@@ -44,7 +46,7 @@ impl Windows {
             }
         };
         result.read_snapshot(&plan);
-        if let Err(error) = self.execute(&plan, env, &mut result) {
+        if let Err(error) = self.execute(&plan, None, env, &mut result) {
             result.report.message = Some(error);
         }
         if let Ok(snapshot) = journal::snapshot(&self.root, &plan.id) {
@@ -53,15 +55,72 @@ impl Windows {
         result
     }
 
+    pub(super) fn undo_revert(
+        &self,
+        plan: &UndoCandidate,
+        restored: &mut Vec<PathBuf>,
+    ) -> RevertResult {
+        self.undo_revert_with(
+            plan,
+            &System {
+                windows: self,
+                stack: Stack::current(self.connection.as_deref()),
+            },
+            restored,
+        )
+    }
+
+    fn undo_revert_with(
+        &self,
+        plan: &UndoCandidate,
+        env: &impl Environment,
+        restored: &mut Vec<PathBuf>,
+    ) -> RevertResult {
+        let mut result = RevertResult::default();
+        if let Err(error) = self.execute(&plan.snapshot, Some(plan), env, &mut result) {
+            result.report.message = Some(error);
+        }
+        if let Ok(snapshot) = journal::snapshot(&self.root, &plan.snapshot.id) {
+            result.read_snapshot(&snapshot);
+            let metadata = journal::dir(&self.root, &snapshot.id)
+                .ok()
+                .and_then(|dir| super::update::UpdateMetadata::read(&dir).ok().flatten());
+            *restored = match metadata {
+                Some(metadata) if !metadata.changes.is_empty() => {
+                    update::restored_paths(&snapshot, &metadata)
+                }
+                _ => result.report.restored.clone(),
+            };
+        }
+        result
+    }
+
     fn execute(
         &self,
         plan: &Snapshot,
+        update: Option<&UndoCandidate>,
         env: &impl Environment,
         result: &mut RevertResult,
     ) -> Result<(), String> {
         let platform = env.platform();
-        env.confirm(&prompt(plan, platform))?;
-        let stack = env.lock()?;
+        if let Some(update) = update {
+            update.require_idle(|owner| env.liveness(owner))?;
+            require_installer_idle(&self.root)?;
+            env.confirm_undo(&update.prompt(platform == RuntimePlatform::Windows))?;
+        } else {
+            env.confirm(&prompt(plan, platform))?;
+        }
+        let stack = env.lock_for(update.is_some())?;
+        let _update_lock = if let Some(update) = update {
+            let lock = self.update_lock()?;
+            let candidates = self.undo_candidates()?;
+            update.require_same(candidates.first())?;
+            candidates[0].require_idle(|owner| env.liveness(owner))?;
+            require_installer_idle(&self.root)?;
+            Some(lock)
+        } else {
+            None
+        };
         let locked = self
             .lock(&plan.id, plan.record_count)
             .map_err(|error| error.message)?;
@@ -83,21 +142,37 @@ impl Windows {
         })?;
         // Every decoded window began on an unprotected install. If the bound
         // daemon now reports protection, stop before appending anything.
-        env.recheck_protection()?;
+        if let Err(error) = env.recheck_protection() {
+            // Only a timeout on the bound owner connection can use the recorded
+            // protection state. Nothing is restored until stack stop succeeds.
+            if update.is_none() || error != super::commands::PROTECTION_TIMEOUT {
+                return Err(error);
+            }
+        }
         let mut placements = Vec::new();
+        let metadata = update.and_then(|plan| plan.metadata.as_ref());
+        let mut native = update
+            .and_then(|plan| plan.metadata.as_ref())
+            .filter(|metadata| !metadata.changes.is_empty())
+            .map(|metadata| {
+                update::Restore::plan(&self.root, &dir, &current, metadata, env.definition_path())
+            })
+            .transpose()?;
         if current.restored.is_none() {
-            placements = placement::plan(&dir, &current)?;
-            for (i, entry) in current
-                .steps
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| !entry.undone)
-            {
-                if let Some(store) = store_step(&dir, i, &entry.step) {
-                    store.preflight()?;
+            if native.is_none() {
+                placements = placement::plan(&dir, &current)?;
+                for (i, entry) in current
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| !entry.undone)
+                {
+                    if let Some(store) = store_step(&dir, i, &entry.step) {
+                        store.preflight()?;
+                    }
                 }
             }
-            floors::check(&data, &dir, &current)?;
+            floors::check(&data, &dir, &current, metadata)?;
         }
         env.checkpoint("before-revert-start")?;
         let owner = env.owner()?;
@@ -117,28 +192,33 @@ impl Windows {
                 if failed {
                     return Err(result.stack_message("could not stop the stack"));
                 }
-                floors::check(&data, &dir, &current)?;
-                let mut placements = placements.into_iter().peekable();
-                for (i, entry) in current
-                    .steps
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .filter(|(_, entry)| !entry.undone)
-                {
-                    if let Some(undo) = placements.next_if(|undo| undo.index == i + 1) {
-                        undo.apply(&dir)?;
-                    } else if let Some(store) = store_step(&dir, i, &entry.step) {
-                        store.undo(|path| env.integrity(path), |point| env.checkpoint(point))?;
-                    } else {
-                        continue;
+                floors::check(&data, &dir, &current, metadata)?;
+                if let Some(native) = &mut native {
+                    native.restore(&mut locked, env, result)?;
+                } else {
+                    let mut placements = placements.into_iter().peekable();
+                    for (i, entry) in current
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .filter(|(_, entry)| !entry.undone)
+                    {
+                        if let Some(undo) = placements.next_if(|undo| undo.index == i + 1) {
+                            undo.apply(&dir)?;
+                        } else if let Some(store) = store_step(&dir, i, &entry.step) {
+                            store
+                                .undo(|path| env.integrity(path), |point| env.checkpoint(point))?;
+                        } else {
+                            continue;
+                        }
+                        env.checkpoint("before-undo-mark")?;
+                        append(&mut locked, Record::Undone { index: i + 1 }, result)?;
+                        env.checkpoint("after-undo-mark")?;
                     }
-                    env.checkpoint("before-undo-mark")?;
-                    append(&mut locked, Record::Undone { index: i + 1 }, result)?;
-                    env.checkpoint("after-undo-mark")?;
                 }
                 let targets = placement::final_targets(&current);
-                placement::check_restored(&current, &targets)?;
+                check_restored(native.as_ref(), &current, &targets)?;
                 append(
                     &mut locked,
                     Record::Restored {
@@ -150,12 +230,12 @@ impl Windows {
             }
         };
 
-        placement::check_restored(&current, &restored)?;
+        check_restored(native.as_ref(), &current, &restored)?;
         let live = stack.daemon_live().map_err(|report| {
             result.read_stack(*report, false);
             result.stack_message("could not check the running daemon image")
         })?;
-        let started = if live && platform == RuntimePlatform::Linux {
+        let started = if live && platform == RuntimePlatform::Linux && update.is_none() {
             stack.running_health()
         } else {
             if live {
@@ -165,7 +245,7 @@ impl Windows {
                 if failed {
                     return Err(result.stack_message("could not stop the running daemon"));
                 }
-                placement::check_restored(&current, &restored)?;
+                check_restored(native.as_ref(), &current, &restored)?;
             }
             stack.start(&|| self.stack_check(Some(&plan.id)))
         };
@@ -176,6 +256,22 @@ impl Windows {
                 || started.manager_error.is_some());
         result.read_stack(started, false);
         if failed {
+            if update.is_some() {
+                let reason = result
+                    .report
+                    .manager_error
+                    .as_deref()
+                    .or(result.report.message.as_deref())
+                    .or(result
+                        .report
+                        .daemon_unreachable
+                        .then_some("the daemon did not answer health checks"))
+                    .map(|reason| format!(": {reason}"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "Undo put the previous files back, but the daemon didn't start{reason}\nRun: ck upgrade --undo (only retries starting the stack)"
+                ));
+            }
             return Err(result.stack_message("could not start the stack"));
         }
         env.checkpoint("after-start")?;
@@ -187,6 +283,18 @@ impl Windows {
         append(&mut locked, Record::RevertEnd, result)?;
         result.set_outcome(Outcome::Reverted);
         Ok(())
+    }
+}
+
+fn check_restored(
+    native: Option<&update::Restore<'_>>,
+    snapshot: &Snapshot,
+    targets: &[journal::RestoredTarget],
+) -> Result<(), String> {
+    if let Some(native) = native {
+        native.check_restored()
+    } else {
+        placement::check_restored(snapshot, targets)
     }
 }
 
@@ -270,6 +378,15 @@ trait Environment {
     fn platform(&self) -> RuntimePlatform;
     fn confirm(&self, text: &str) -> Result<(), String>;
     fn lock(&self) -> Result<Box<dyn StackOps + '_>, String>;
+    fn lock_for(&self, _upgrade: bool) -> Result<Box<dyn StackOps + '_>, String> {
+        self.lock()
+    }
+    fn confirm_undo(&self, text: &str) -> Result<(), String> {
+        self.confirm(text)
+    }
+    fn definition_path(&self) -> Option<&Path> {
+        None
+    }
     fn owner(&self) -> Result<Owner, String>;
     fn liveness(&self, owner: &Owner) -> Liveness;
     fn recheck_protection(&self) -> Result<(), String>;
@@ -303,17 +420,49 @@ impl Environment for System<'_> {
         stack::confirm(text)
     }
     fn lock(&self) -> Result<Box<dyn StackOps + '_>, String> {
+        self.lock_for(false)
+    }
+    fn lock_for(&self, upgrade: bool) -> Result<Box<dyn StackOps + '_>, String> {
         let stack = self.stack.as_ref().map_err(Clone::clone)?;
         if !paths::same_path(&paths::canonical(stack.root())?, self.windows.root()) {
             return Err("the stack install home does not match the window install home".into());
         }
-        Ok(Box::new(stack.lock("ck window revert")?))
+        let locked = stack.lock(if upgrade {
+            "ck upgrade --undo"
+        } else {
+            "ck window revert"
+        })?;
+        #[cfg(feature = "test-support")]
+        if upgrade && std::env::var_os("CK_TEST_UPGRADE_UNDO_STACK_OK").is_some() {
+            return Ok(Box::new(FixtureStack { _lock: locked }));
+        }
+        Ok(Box::new(locked))
+    }
+    fn confirm_undo(&self, text: &str) -> Result<(), String> {
+        #[cfg(feature = "test-support")]
+        if std::env::var_os("CK_TEST_UPGRADE_UNDO_PRESENCE").is_some() {
+            eprintln!("{text}");
+            return Ok(());
+        }
+        self.confirm(text)
     }
     fn owner(&self) -> Result<Owner, String> {
         Owner::current()
     }
+    fn definition_path(&self) -> Option<&Path> {
+        self.stack.as_ref().ok().map(Stack::definition_path)
+    }
     fn liveness(&self, owner: &Owner) -> Liveness {
         owner.liveness()
+    }
+    #[cfg(feature = "test-support")]
+    fn checkpoint(&self, point: &str) -> Result<(), String> {
+        if std::env::var("CK_TEST_UPGRADE_UNDO_EXIT_AT").as_deref() == Ok(point) {
+            // Leave the journal and locks as a killed process would, without
+            // running Rust destructors that could hide restart problems.
+            std::process::exit(86);
+        }
+        Ok(())
     }
     fn recheck_protection(&self) -> Result<(), String> {
         self.windows
@@ -328,6 +477,33 @@ impl Environment for System<'_> {
         })?;
         subc_daemon::read_live_children_roster(&run.join("live-children.json"))?;
         Ok(run.parent().expect("daemon data directory").to_owned())
+    }
+}
+
+#[cfg(feature = "test-support")]
+struct FixtureStack<'a> {
+    _lock: LockedStack<'a>,
+}
+
+#[cfg(feature = "test-support")]
+impl StackOps for FixtureStack<'_> {
+    fn stop(&self, _: StopIntent) -> StackResult {
+        StackResult::default()
+    }
+
+    fn daemon_live(&self) -> Result<bool, Box<StackResult>> {
+        Ok(false)
+    }
+
+    fn running_health(&self) -> StackResult {
+        StackResult::default()
+    }
+
+    fn start(&self, window: &dyn Fn() -> WindowCheck) -> StackResult {
+        match window() {
+            WindowCheck::NoWindow | WindowCheck::Open => StackResult::default(),
+            value => StackResult::refused(format!("Stack start blocked: {value:?}")),
+        }
     }
 }
 

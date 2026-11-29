@@ -3,11 +3,16 @@
 mod commands;
 pub mod journal;
 mod revert;
+pub(crate) mod sweep;
+mod undo;
+pub mod update;
+pub(crate) mod upgrade_recording;
 
 pub use commands::{
     Close, CurrentStep, List, RecordRequest, StepSummary, Summary, WindowResult, RECORD_HELP,
 };
 pub use revert::{Outcome as RevertOutcome, RevertResult};
+pub use undo::{UndoAction, UndoReport};
 
 use std::{
     fmt,

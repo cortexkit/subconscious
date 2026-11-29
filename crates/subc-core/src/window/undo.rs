@@ -1,0 +1,498 @@
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Local};
+use serde::Serialize;
+
+use super::{
+    journal::{durable, id, Action, Liveness, Owner, Record, Snapshot, State},
+    update::{ChangeAction, ChangeState, UpdateMetadata},
+    RevertResult, Windows,
+};
+use crate::setup::{self, install_journal::Journal};
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UndoAction {
+    Undo,
+    List,
+    Forget,
+}
+
+#[derive(Serialize)]
+pub struct UndoReport {
+    schema: &'static str,
+    action: UndoAction,
+    updates: Vec<Update>,
+    pub(super) restored: Vec<PathBuf>,
+    error: Option<UndoError>,
+    #[serde(skip)]
+    abandoned: bool,
+    #[serde(skip)]
+    exit: i32,
+}
+
+#[derive(Serialize)]
+struct UndoError {
+    code: &'static str,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct Update {
+    id: String,
+    title: String,
+    finished: Option<u64>,
+    state: String,
+    modules: Vec<String>,
+    stores: Vec<SavedStore>,
+}
+
+#[derive(Serialize)]
+struct SavedStore {
+    path: PathBuf,
+    snapshot_time: u64,
+}
+
+pub(super) struct UndoCandidate {
+    pub snapshot: Snapshot,
+    pub metadata: Option<UpdateMetadata>,
+}
+
+impl UndoCandidate {
+    pub fn state(&self, liveness: impl Fn(&Owner) -> Liveness) -> &'static str {
+        match self.snapshot.state(&liveness) {
+            State::Reverting => "reverting",
+            State::RevertInterrupted => "revert-interrupted",
+            State::Interrupted => "interrupted",
+            _ if self.snapshot.unfinished().is_some() => "recording",
+            _ if self
+                .metadata
+                .as_ref()
+                .is_some_and(|m| m.finished_ms.is_none()) =>
+            {
+                if self
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.owner.as_ref())
+                    .is_some_and(|o| liveness(o) != Liveness::Gone)
+                {
+                    "recording"
+                } else {
+                    "interrupted"
+                }
+            }
+            _ => "open",
+        }
+    }
+
+    pub fn require_idle(&self, liveness: impl Fn(&Owner) -> Liveness) -> Result<(), String> {
+        if self.metadata.as_ref().is_some_and(|meta| meta.unbacked) {
+            return Err(
+                "An upgrade without a backup was interrupted; run `ck upgrade` to finish recovery."
+                    .into(),
+            );
+        }
+        match self.state(liveness) {
+            "recording" => Err("Another upgrade is running; try again after it finishes.".into()),
+            "reverting" => Err("Another undo is running; try again after it finishes.".into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn title(&self) -> String {
+        self.metadata.as_ref().map_or_else(
+            || format!("Restart window from {}", local_time(self.snapshot.began_ms)),
+            |item| item.title.clone(),
+        )
+    }
+
+    pub fn prompt(&self, windows: bool) -> String {
+        let intent = if windows {
+            "Modules will be told to stop and give up long-running work."
+        } else {
+            "Modules will be told the stack is restarting and may keep long-running work."
+        };
+        let mut text = format!(
+            "Undo {} and restart the stack? {intent}",
+            self.title().escape_debug()
+        );
+        let stores = self.stores();
+        if !stores.is_empty() {
+            text.push_str("\nWrites since these store snapshots will be discarded:");
+            append_stores(&mut text, &stores);
+        }
+        text
+    }
+
+    fn stores(&self) -> Vec<SavedStore> {
+        self.snapshot
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| {
+                if !matches!(entry.step.action, Action::Store { .. }) {
+                    return None;
+                }
+                let captured = self.metadata.as_ref().and_then(|m| {
+                    m.changes.iter().find_map(|change| match change.action {
+                        ChangeAction::Snapshot {
+                            index, captured_ms, ..
+                        } if index == i + 1 => Some((change.state, captured_ms)),
+                        _ => None,
+                    })
+                });
+                match captured {
+                    Some((ChangeState::Done, snapshot_time)) => Some(SavedStore {
+                        path: entry.step.target.clone(),
+                        snapshot_time,
+                    }),
+                    Some(_) => None,
+                    None => Some(SavedStore {
+                        path: entry.step.target.clone(),
+                        snapshot_time: self.snapshot.began_ms,
+                    }),
+                }
+            })
+            .chain(
+                self.metadata
+                    .iter()
+                    .flat_map(|m| &m.changes)
+                    .filter_map(|change| match &change.action {
+                        ChangeAction::AbsentStore {
+                            data_folder,
+                            relative,
+                            captured_ms,
+                            ..
+                        } if change.state == ChangeState::Done => Some(SavedStore {
+                            path: data_folder.join(relative),
+                            snapshot_time: *captured_ms,
+                        }),
+                        _ => None,
+                    }),
+            )
+            .collect()
+    }
+
+    fn summary(&self) -> Update {
+        Update {
+            id: self.snapshot.id.clone(),
+            title: self.title(),
+            finished: self.metadata.as_ref().and_then(|item| item.finished_ms),
+            state: self.state(Owner::liveness).into(),
+            modules: self.metadata.as_ref().map_or_else(
+                || {
+                    self.snapshot
+                        .steps
+                        .iter()
+                        .filter_map(|entry| entry.step.module.clone())
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect()
+                },
+                |item| item.modules.clone(),
+            ),
+            stores: self.stores(),
+        }
+    }
+
+    pub fn require_same(&self, current: Option<&Self>) -> Result<(), String> {
+        let plan_metadata = |candidate: &Self| {
+            let mut metadata = candidate.metadata.clone();
+            if let Some(item) = &mut metadata {
+                // Sampling a still-open update doesn't change what undo will restore.
+                item.health.clear();
+            }
+            serde_json::to_value(metadata).ok()
+        };
+        if current.is_some_and(|current| {
+            self.snapshot.id == current.snapshot.id
+                && self.snapshot.record_count == current.snapshot.record_count
+                && plan_metadata(self) == plan_metadata(current)
+        }) {
+            Ok(())
+        } else {
+            Err("The newest update changed while waiting for confirmation; run `ck upgrade --undo` again.".into())
+        }
+    }
+}
+
+impl Windows {
+    pub(super) fn undo_candidates(&self) -> Result<Vec<UndoCandidate>, String> {
+        self.open_upgrade_updates().map(|items| {
+            items
+                .into_iter()
+                .map(|(snapshot, metadata)| UndoCandidate { snapshot, metadata })
+                .collect()
+        })
+    }
+
+    pub(crate) fn undo_offered_update(&self, id: &str) -> RevertResult {
+        let candidate = self.undo_candidates().and_then(|candidates| {
+            candidates
+                .into_iter()
+                .next()
+                .filter(|candidate| candidate.snapshot.id == id)
+                .ok_or_else(|| "The newest update changed; run `ck doctor` again.".to_owned())
+        });
+        match candidate {
+            Ok(candidate) => {
+                let mut restored = Vec::new();
+                let mut result = self.undo_revert(&candidate, &mut restored);
+                result.set_undo_title(candidate.title());
+                for path in restored {
+                    if !result.report.restored.contains(&path) {
+                        result.report.restored.push(path);
+                    }
+                }
+                result
+            }
+            Err(message) => RevertResult::undo_refusal(message),
+        }
+    }
+}
+
+impl UndoReport {
+    fn new(action: UndoAction) -> Self {
+        Self {
+            schema: "ck.upgrade.undo/v1",
+            action,
+            updates: Vec::new(),
+            restored: Vec::new(),
+            error: None,
+            abandoned: false,
+            exit: 0,
+        }
+    }
+
+    pub fn run(connection: Option<&Path>, action: UndoAction) -> Self {
+        let mut report = Self::new(action);
+        if let Err(error) = report.execute(connection) {
+            report.refuse("refused", error);
+        }
+        report
+    }
+
+    fn execute(&mut self, connection: Option<&Path>) -> Result<(), String> {
+        let root = setup::data_directory()?;
+        let candidates;
+        let windows = match root.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                candidates = Vec::new();
+                None
+            }
+            _ => {
+                let windows = Windows::at(&root, connection).map_err(|error| error.message)?;
+                candidates = windows.undo_candidates()?;
+                Some(windows)
+            }
+        };
+        if matches!(self.action, UndoAction::List) {
+            self.updates = candidates.iter().map(UndoCandidate::summary).collect();
+            return Ok(());
+        }
+        let (Some(windows), Some(newest)) = (windows, candidates.first()) else {
+            self.refuse("none_open", "No open update.".into());
+            return Ok(());
+        };
+        self.updates.push(newest.summary());
+        newest.require_idle(Owner::liveness)?;
+        match self.action {
+            UndoAction::Undo => {
+                require_installer_idle(windows.root())?;
+                let result = windows.undo_revert(newest, &mut self.restored);
+                if result.exit() != 0 {
+                    self.refuse(
+                        "refused",
+                        result
+                            .report
+                            .message
+                            .unwrap_or_else(|| "Could not undo the update.".into()),
+                    );
+                }
+            }
+            UndoAction::Forget => self.forget(&windows, newest, confirm_forget)?,
+            UndoAction::List => unreachable!(),
+        }
+        Ok(())
+    }
+
+    fn forget(
+        &mut self,
+        windows: &Windows,
+        newest: &UndoCandidate,
+        confirm: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        windows
+            .recheck_protection()
+            .map_err(|error| error.message)?;
+        let abandoned = newest.state(Owner::liveness) != "open";
+        let copies = if abandoned {
+            "Its saved copies stay on disk."
+        } else {
+            "Its saved copies will be deleted."
+        };
+        confirm(&format!("Forget {} without restoring anything? {copies} Older open updates will close too. [y/N]", newest.title().escape_debug()))?;
+        let _lock = windows.update_lock()?;
+        let candidates = windows.undo_candidates()?;
+        newest.require_same(candidates.first())?;
+        for candidate in &candidates {
+            candidate.require_idle(Owner::liveness)?;
+        }
+        let current = candidates.first().expect("confirmed newest update");
+        if abandoned != (current.state(Owner::liveness) != "open") {
+            return Err("The newest update changed while waiting for confirmation.".into());
+        }
+        windows
+            .recheck_protection()
+            .map_err(|error| error.message)?;
+        self.updates.extend(
+            candidates
+                .iter()
+                .skip(1)
+                .filter(|update| update.state(Owner::liveness) == "open")
+                .map(UndoCandidate::summary),
+        );
+        let now = id::now_ms();
+        for (i, candidate) in candidates.into_iter().enumerate().rev() {
+            let abandon = i == 0 && abandoned;
+            if !abandon && candidate.state(Owner::liveness) != "open" {
+                continue;
+            }
+            let mut locked = windows
+                .lock(&candidate.snapshot.id, candidate.snapshot.record_count)
+                .map_err(|error| error.message)?;
+            let title = candidate.title();
+            let mut metadata = candidate
+                .metadata
+                .unwrap_or_else(|| UpdateMetadata::new(title, None));
+            metadata.close_reason = Some(
+                if abandon {
+                    "abandoned"
+                } else if i == 0 {
+                    "forgotten"
+                } else {
+                    "cascade"
+                }
+                .into(),
+            );
+            metadata.closed_ms = Some(now);
+            metadata.write(locked.directory())?;
+            if let Some(warning) = locked.append(if abandon {
+                Record::Abandoned
+            } else {
+                Record::Kept
+            })? {
+                eprintln!("{warning}");
+            }
+            if !abandon {
+                durable::remove_artifact(&locked.directory().join("saved"))?;
+            }
+        }
+        self.abandoned = abandoned;
+        Ok(())
+    }
+
+    fn refuse(&mut self, code: &'static str, message: String) {
+        self.error = Some(UndoError { code, message });
+        self.exit = 2;
+    }
+
+    pub fn exit(&self) -> i32 {
+        self.exit
+    }
+
+    pub fn human(&self) -> String {
+        if let Some(error) = &self.error {
+            return error.message.clone();
+        }
+        let mut text = String::new();
+        match self.action {
+            UndoAction::List if self.updates.is_empty() => text.push_str("No open updates."),
+            UndoAction::List => {
+                for item in &self.updates {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&format!("{} ({})", item.title.escape_debug(), item.state));
+                    append_stores(&mut text, &item.stores);
+                }
+            }
+            UndoAction::Undo => {
+                let item = &self.updates[0];
+                text.push_str(&format!("Undid {}.", item.title.escape_debug()));
+                for path in &self.restored {
+                    if !item.stores.iter().any(|store| store.path == *path) {
+                        text.push_str(&format!("\nRestored {}", path.display()));
+                    }
+                }
+                if !item.stores.is_empty() {
+                    text.push_str("\nStores rolled back:");
+                }
+                append_stores(&mut text, &item.stores);
+            }
+            UndoAction::Forget => {
+                text.push_str(&format!(
+                    "Forgot {}. Older open updates were also closed.",
+                    self.updates[0].title.escape_debug()
+                ));
+                if self.abandoned {
+                    text.push_str(" The interrupted update’s saved copies remain on disk.");
+                }
+            }
+        }
+        text
+    }
+}
+
+pub(super) fn require_installer_idle(root: &Path) -> Result<(), String> {
+    let manifest = root.join("installer-manifest.json");
+    if Journal::exists(&manifest)? {
+        return Err(setup::unfinished_install(&manifest));
+    }
+    Ok(())
+}
+
+fn confirm_forget(prompt: &str) -> Result<(), String> {
+    if !io::stdin().is_terminal() {
+        return Err("Forgetting an update requires confirmation in a terminal.".into());
+    }
+    eprint!("{prompt} ");
+    io::stderr().flush().map_err(|error| error.to_string())?;
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| error.to_string())?;
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        Err("Did not forget the update.".into())
+    }
+}
+
+pub(super) fn local_time(ms: u64) -> String {
+    i64::try_from(ms)
+        .ok()
+        .and_then(DateTime::from_timestamp_millis)
+        .map_or_else(
+            || format!("{ms} ms since Unix epoch"),
+            |time| {
+                time.with_timezone(&Local)
+                    .format("%Y-%m-%d %H:%M:%S %:z")
+                    .to_string()
+            },
+        )
+}
+
+fn append_stores(text: &mut String, stores: &[SavedStore]) {
+    for store in stores {
+        text.push_str(&format!(
+            "\n  {} (snapshot: {})",
+            store.path.display().to_string().escape_debug(),
+            local_time(store.snapshot_time)
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests;

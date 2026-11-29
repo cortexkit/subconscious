@@ -295,7 +295,7 @@ pub(super) fn disk(host: &dyn DoctorHost) -> Vec<Finding> {
         Err(error) => findings.push(check_failed(Layer::Disk, "disk_space", error)),
         Ok(path) => match host.disk_space(&path) {
             None => findings.push(check_failed(Layer::Disk, "disk_space", format!("Could not read the free space at {}", path.display()))),
-            Some(space) if space.free_bytes < 5 << 30 => findings.push(Finding::new(
+            Some(space) if space.free_bytes < crate::window::sweep::LOW_SPACE_BYTES => findings.push(Finding::new(
                 "disk.low_space", Layer::Disk,
                 if space.free_bytes < 1 << 30 { Severity::Error } else { Severity::Warning },
                 format!("Only {} bytes remain on the volume holding {}", space.free_bytes, path.display()),

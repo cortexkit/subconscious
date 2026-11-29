@@ -49,6 +49,17 @@ mod install_crashes;
 mod message_bus;
 #[path = "ck_cli/policy_root.rs"]
 mod policy_root;
+#[cfg(unix)]
+#[path = "ck_cli/store_formats.rs"]
+mod store_formats;
+#[path = "ck_cli/upgrade_backup.rs"]
+mod upgrade_backup;
+#[path = "ck_cli/upgrade_contract.rs"]
+mod upgrade_contract;
+#[path = "ck_cli/upgrade_record.rs"]
+mod upgrade_record;
+#[path = "ck_cli/upgrade_undo.rs"]
+mod upgrade_undo;
 use message_bus::{bus_env, public_half, BUS_VERSION, SIGNER_ID, SYSACCOUNT_ID, VAULT_VERSION};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -447,7 +458,7 @@ fn bare_json_prints_the_one_top_help() {
     assert_exit(&output, 0);
     assert_eq!(
         text(&output.stdout),
-        "ck — CortexKit operator CLI\n\nusage:\n  ck [--subc <connection-file>] [--json] <domain> [<verb>] [<args>]\n\ndomains:\n  setup     plan and apply the managed CortexKit installation\n  upgrade   plan managed component upgrades\n  config    status, plan, apply, stamp, unstamp, history, rollback, place-program\n  module    supervised modules: list, status, resources, profile, stderr, terminals, restart, stop, start, rescan, release\n  catalog   what is registered on the wire (not the supervised roster)\n  routes    live consumers for one module or the whole daemon\n  provenance daemon-attested and module-declared build/process facts\n  health    one-line health for every supervised module\n  quota     AI-provider quota and usage windows\n  daemon    inspect, triage, lint, or upgrade the daemon in place\n  doctor    diagnose the stack and modules; --issue saves or files sanitized reports\n  machine   this machine's id: show it, or adopt a restored one\n  hub       move or inspect the message-bus hub\n  activity  consequential agent and module events\n  app       trust, list, or untrust macOS desktop development builds\n  stack     stop, start, and check the stack\n  window    record, keep, revert, or abandon placement changes\n\nflags:\n  --subc <file>   use a specific connection file (default: auto-discover)\n  --json          raw JSON output instead of tables\n  --verbose       include diagnostic detail and complete metrics\n\nrun 'ck <domain>' with no verb to see that domain's commands\n"
+        "ck — CortexKit operator CLI\n\nusage:\n  ck [--subc <connection-file>] [--json] <domain> [<verb>] [<args>]\n\ndomains:\n  setup     plan and apply the managed CortexKit installation\n  upgrade   plan managed component upgrades\n  config    status, plan, apply, stamp, unstamp, history, rollback, place-program\n  module    supervised modules: list, status, resources, profile, stderr, terminals, restart, stop, start, rescan, release\n  catalog   what is registered on the wire (not the supervised roster)\n  routes    live consumers for one module or the whole daemon\n  provenance daemon-attested and module-declared build/process facts\n  health    one-line health for every supervised module\n  quota     AI-provider quota and usage windows\n  daemon    inspect, triage, lint, or upgrade the daemon in place\n  doctor    diagnose the stack and modules; --issue saves or files sanitized reports\n  machine   this machine's id: show it, or adopt a restored one\n  hub       move or inspect the message-bus hub\n  activity  consequential agent and module events\n  app       trust, list, or untrust macOS desktop development builds\n  stack     stop, start, and check the stack\n\nflags:\n  --subc <file>   use a specific connection file (default: auto-discover)\n  --json          raw JSON output instead of tables\n  --verbose       include diagnostic detail and complete metrics\n\nrun 'ck <domain>' with no verb to see that domain's commands\n"
     );
 }
 
@@ -468,96 +479,28 @@ fn ckni_command(name: &str) -> (TempDir, Command) {
 }
 
 #[test]
-fn stack_window_help_explains_wait_and_recording_without_running_a_command() {
-    for (args, required) in [
-        (
-            &["stack", "stop", "--help"][..],
-            &[
-                "A stop holds until `ck stack start`, logout or reboot.",
-                "Standalone stop tells modules to stop",
-                "default: 70 s",
-            ][..],
-        ),
-        (
-            &["help", "window"][..],
-            &[
-                "ck window current",
-                "ck window keep",
-                "ck window revert",
-                "ck window abandon",
-            ][..],
-        ),
-        (
-            &["window", "record", "--help"][..],
-            &[
-                "--owner-pid",
-                "Record the daemon placement by hand",
-                "format floors did not change",
-            ][..],
-        ),
+fn stack_help_explains_wait_without_running_a_command() {
+    let output = ck_command()
+        .args(["stack", "stop", "--help"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty());
+    let stdout = text(&output.stdout);
+    for fragment in [
+        "A stop holds until `ck stack start`, logout or reboot.",
+        "Standalone stop tells modules to stop",
+        "default: 70 s",
     ] {
-        let output = ck_command().args(args).output().unwrap();
-        assert_exit(&output, 0);
-        assert!(output.stderr.is_empty());
-        let stdout = text(&output.stdout);
-        for fragment in required {
-            assert!(
-                stdout.contains(fragment),
-                "missing {fragment:?} in {stdout}"
-            );
-        }
+        assert!(
+            stdout.contains(fragment),
+            "missing {fragment:?} in {stdout}"
+        );
     }
 }
 
 #[test]
-fn stack_window_json_refuses_unsupported_forms_before_execution() {
-    let name = if cfg!(windows) { "ckni.exe" } else { "ckni" };
-    for (verb, args) in [
-        ("begin", &["begin"][..]),
-        ("current", &["current"][..]),
-        (
-            "record",
-            &[
-                "record",
-                "file",
-                "--window",
-                "20261123-010203-abcd",
-                "--owner-pid",
-                "1",
-                "--target",
-                "target",
-                "--remove",
-            ][..],
-        ),
-        (
-            "done",
-            &[
-                "done",
-                "--window",
-                "20261123-010203-abcd",
-                "1",
-                "--owner-pid",
-                "1",
-            ][..],
-        ),
-    ] {
-        let (_link, ckni) = ckni_command(name);
-        for mut command in [ck_command(), ckni] {
-            let output = command
-                .arg("window")
-                .args(args)
-                .arg("--json")
-                .output()
-                .unwrap();
-            assert_exit(&output, 2);
-            assert!(output.stdout.is_empty());
-            assert!(text(&output.stderr).contains(&format!("window {verb} has no JSON form")));
-        }
-    }
-}
-
-#[test]
-fn stack_window_json_completion_reports_preserve_the_refusal_exit_code() {
+fn stack_json_completion_reports_preserve_the_refusal_exit_code() {
     let data = TempDir::new("ck-stack-window-missing-install");
     let missing = data.join("missing");
     let name = if cfg!(windows) { "ckni.exe" } else { "ckni" };
@@ -567,12 +510,6 @@ fn stack_window_json_completion_reports_preserve_the_refusal_exit_code() {
             &["stack", "start", "--timeout", "1"][..],
             "ck.stack.result/v1",
         ),
-        (&["window", "keep"][..], "ck.window.result/v1"),
-        (
-            &["window", "abandon", "20261123-010203-abcd"][..],
-            "ck.window.result/v1",
-        ),
-        (&["window", "revert"][..], "ck.window.result/v1"),
     ] {
         let (_link, ckni) = ckni_command(name);
         for mut command in [ck_command(), ckni] {
@@ -598,47 +535,6 @@ fn stack_window_json_completion_reports_preserve_the_refusal_exit_code() {
             }
             for key in ["relaunched_pid", "manager_error", "roster_error"] {
                 assert_eq!(report.get(key), Some(&Value::Null), "{args:?}: {key}");
-            }
-            if args[0] == "window" {
-                assert_eq!(report.get("window"), Some(&Value::Null));
-                assert_eq!(report["outstanding"], json!([]));
-            }
-            if args[1] == "revert" {
-                assert_eq!(report["outcome"], "refused_before_change");
-                assert!(report.get("steps_total").is_none());
-                assert!(report.get("steps_undone").is_none());
-            }
-        }
-    }
-}
-
-#[test]
-fn stack_window_current_and_list_work_with_no_daemon() {
-    let data = TempDir::new("ck-window-empty-install");
-    fs::create_dir(data.join("cortexkit")).unwrap();
-    let missing = data.join("no-daemon.json");
-    let name = if cfg!(windows) { "ckni.exe" } else { "ckni" };
-    for (args, expected_exit) in [
-        (&["window", "current"][..], 3),
-        (&["window", "list", "--json"][..], 0),
-    ] {
-        let (_link, ckni) = ckni_command(name);
-        for mut command in [ck_command(), ckni] {
-            let output = command
-                .args(args)
-                .arg("--subc")
-                .arg(&missing)
-                .env("XDG_DATA_HOME", data.path())
-                .env("LOCALAPPDATA", data.path())
-                .output()
-                .unwrap();
-            assert_exit(&output, expected_exit);
-            assert!(output.stderr.is_empty());
-            if expected_exit == 3 {
-                assert!(output.stdout.is_empty());
-            } else {
-                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-                assert_eq!(report, json!({"schema":"ck.window.list/v1","windows":[]}));
             }
         }
     }
@@ -1000,28 +896,6 @@ async fn doctor_connection_environment_override_has_no_offer_or_local_log_previe
     );
     let module = only_doctor_finding(&document, &["module.daemon_unavailable"]);
     assert_eq!(module["evidence"]["tails"], json!([]));
-}
-
-#[test]
-fn window_current_and_list_work_with_unstamped_daemon() {
-    let kit = common::kit::Kit::boot_with_config_gate("ck-window-unstamped", &[]);
-    let config = kit.ck(&["config", "status"]);
-    assert_exit(&config, 0);
-    let status: Value = serde_json::from_slice(&config.stdout).unwrap();
-    assert_eq!(status["status"]["state"], "unstamped");
-    assert_eq!(status["status"]["anchor_pending"], false);
-    fs::create_dir(kit.client_root().join("data/cortexkit")).unwrap();
-
-    let current = kit.ck(&["window", "current"]);
-    assert_exit(&current, 3);
-    assert!(current.stdout.is_empty());
-    assert!(current.stderr.is_empty());
-
-    let list = kit.ck(&["window", "list", "--json"]);
-    assert_exit(&list, 0);
-    assert!(list.stderr.is_empty());
-    let report: Value = serde_json::from_slice(&list.stdout).unwrap();
-    assert_eq!(report, json!({"schema":"ck.window.list/v1","windows":[]}));
 }
 
 #[test]
@@ -2123,6 +1997,8 @@ impl SetupFixture {
         let xml = escape_xml(&raw);
         // Setup pins the daemon's config store beside bin/ in every definition.
         let store = cortexkit.join("config-store");
+        #[cfg(windows)]
+        let store = std::path::absolute(store).unwrap();
         let raw_store = store.to_string_lossy();
         let store_xml = escape_xml(&raw_store);
         let definition = if cfg!(target_os = "macos") {
@@ -2658,6 +2534,31 @@ fn platform_binary(name: &str) -> String {
     } else {
         name.to_string()
     }
+}
+
+fn create_private_journal(path: &Path) -> fs::File {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+    }
+    #[cfg(windows)]
+    {
+        subc_os::windows_acl::create_private_file(path).unwrap()
+    }
+}
+
+#[cfg(windows)]
+fn tagged_vault_fixture(tag: &str) -> Vec<u8> {
+    // A PE image can carry a trailer without changing how Windows loads it.
+    let mut image = fs::read(env!("CARGO_BIN_EXE_vault-cli-fixture")).unwrap();
+    image.extend_from_slice(format!("\nck-test-release:{tag}").as_bytes());
+    image
 }
 
 fn fixture_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
@@ -4751,6 +4652,10 @@ impl UpgradeFixture {
     fn new(name: &str) -> Self {
         let root = TempDir::new(name);
         let home = root.path().join("home");
+        Self::with_home(root, home)
+    }
+
+    fn with_home(root: TempDir, home: PathBuf) -> Self {
         let cortexkit = home.join(".local/share/cortexkit");
         let bin = cortexkit.join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -4923,11 +4828,11 @@ impl UpgradeFixture {
 }
 
 fn upgrade_hand_made_bus_output() -> String {
-    format!("{UPGRADE_MAINTENANCE_PREFIX}message bus installed outside setup; left as is. the NATS directory has \"server.conf\" that setup didn't write.\nNothing changed.\n")
+    format!("{UPGRADE_MAINTENANCE_PREFIX}message bus installed outside setup; left as is. the NATS directory has \"server.conf\" that setup didn't write.\nNothing changed.\nBackup size: 0 bytes.\n")
 }
 
 fn upgrade_hand_made_ckbus_output() -> String {
-    format!("{UPGRADE_MAINTENANCE_PREFIX}message bus installed outside setup; left as is. subc.jsonc has a \"ckbus\" entry that setup didn't write. If it only reserves the name, remove it and run ck setup again; setup then installs the bus and writes its own reserved entry.\nNothing changed.\n")
+    format!("{UPGRADE_MAINTENANCE_PREFIX}message bus installed outside setup; left as is. subc.jsonc has a \"ckbus\" entry that setup didn't write. If it only reserves the name, remove it and run ck setup again; setup then installs the bus and writes its own reserved entry.\nNothing changed.\nBackup size: 0 bytes.\n")
 }
 
 fn current_upgrade_index(base: &str) -> (Value, BTreeMap<String, Vec<u8>>) {
@@ -5027,20 +4932,25 @@ fn upgrade_runs_message_maintenance_while_check_only_reports_binary_currency() {
     );
 
     for (args, expected) in [
-        (&["upgrade", "--check"][..], expected),
+        (&["upgrade", "--check"][..], format!("{expected}Backup size: {} bytes.\n", fs::metadata(&config).unwrap().len())),
         (
-            &["upgrade"][..],
-            format!("{UPGRADE_MAINTENANCE_PREFIX}Configured the message bus\nDone.\n"),
+            &["upgrade", "--no-backup"][..],
+            format!("{UPGRADE_MAINTENANCE_PREFIX}Configured the message bus\nDone.\nNo backup was taken, so this upgrade can't be undone.\n"),
         ),
         (
-            &["upgrade"][..],
+            &["upgrade", "--no-backup"][..],
             format!("{UPGRADE_MAINTENANCE_PREFIX}Message bus: nothing changed\nNothing changed.\n"),
         ),
     ] {
-        let output = fixture.command(&index, args).output().unwrap();
+        let output = fixture.command(&index, args).env("CK_TEST_UPGRADE_PROTECTION", "unstamped").output().unwrap();
         assert_exit(&output, 0);
         assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
-        assert_eq!(text(&output.stdout), expected);
+        let stdout = text(&output.stdout);
+        if expected.ends_with("Nothing changed.\n") {
+            assert_eq!(stdout, format!("{expected}Backup size: {} bytes.\n", fs::metadata(&config).unwrap().len()));
+        } else {
+            assert_eq!(stdout, expected);
+        }
         assert_eq!(
             data.join("nats/server.conf").exists(),
             !args.contains(&"--check")
@@ -5283,7 +5193,7 @@ fn upgrade_without_a_vault_prints_the_handoff_and_does_not_install_one() {
 
     let output = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&output, 0);
-    assert_eq!(text(&output.stdout), "the vault and message bus are not installed yet; run ck setup\nMessage hub entry: nothing changed (existing entry kept)\nNothing changed.\n");
+    assert_eq!(text(&output.stdout), "the vault and message bus are not installed yet; run ck setup\nMessage hub entry: nothing changed (existing entry kept)\nNothing changed.\nBackup size: 0 bytes.\n");
     assert!(vault.iter().all(|binary| !binary.exists()));
     assert_eq!(fs::read(&manifest).unwrap(), before);
 }
@@ -5354,7 +5264,8 @@ fn upgrade_adds_the_missing_hub_once_and_then_reports_no_changes() {
     let first = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&first, 0);
     assert!(text(&first.stdout).contains("Installed idle nats-hub entry"));
-    assert!(text(&first.stdout).ends_with("Done.\n"));
+    assert!(text(&first.stdout)
+        .ends_with("Done.\nNo backup was taken, so this upgrade can't be undone.\n"));
     let saved = fs::read(&config).unwrap();
     let entry = subc_jsonc::read_document(&config).unwrap().1["modules"]["nats-hub"].clone();
     assert_eq!(entry["enabled"], true);
@@ -5861,7 +5772,17 @@ fn upgrade_check_names_a_version_exempt_release_without_a_double_space() {
     assert_exit(&output, 0);
     assert_eq!(
         text(&output.stdout),
-        "ck-subc-mcp → release 0.17.9. Run ck upgrade.\n"
+        format!(
+            "ck-subc-mcp → release 0.17.9. Run ck upgrade.\nBackup size: {} bytes.\n",
+            fs::metadata(
+                fixture
+                    .home
+                    .join(".local/share/cortexkit/bin")
+                    .join(platform_binary("ck-subc-mcp"))
+            )
+            .unwrap()
+            .len()
+        )
     );
 }
 
@@ -5887,7 +5808,17 @@ fn upgrade_check_reports_updates_when_the_daemon_is_down() {
     assert_exit(&output, 0);
     assert_eq!(
         text(&output.stdout),
-        "ck-aft 0.55.1 → 0.55.2. Run ck upgrade.\n"
+        format!(
+            "ck-aft 0.55.1 → 0.55.2. Run ck upgrade.\nBackup size: {} bytes.\n",
+            fs::metadata(
+                fixture
+                    .home
+                    .join(".local/share/cortexkit/bin")
+                    .join(platform_binary("ck-aft"))
+            )
+            .unwrap()
+            .len()
+        )
     );
 }
 
@@ -5937,7 +5868,17 @@ fn upgrade_check_names_the_one_available_update_and_command() {
     assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
-        "ck-aft 0.55.1 → 0.55.2. Run ck upgrade.\n"
+        format!(
+            "ck-aft 0.55.1 → 0.55.2. Run ck upgrade.\nBackup size: {} bytes.\n",
+            fs::metadata(
+                fixture
+                    .home
+                    .join(".local/share/cortexkit/bin")
+                    .join(platform_binary("ck-aft"))
+            )
+            .unwrap()
+            .len()
+        )
     );
 }
 

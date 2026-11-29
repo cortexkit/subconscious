@@ -12,4 +12,5 @@ Everything is up to date (ck 0.17.9 · ck-nats-engine 0.1.1 · ck-nats-server 0.
   outcome: no-op: ck-claustrum is already current
   outcome: no-op: ck-auth is already current
   outcome: no-op: ck is already current
+Backup size: 0 bytes.
 stderr:

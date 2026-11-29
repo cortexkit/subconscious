@@ -295,7 +295,7 @@ pub(super) fn restore_copy(
     result
 }
 
-fn scratch_directory(parent: &Path) -> Result<PathBuf, String> {
+pub(super) fn scratch_directory(parent: &Path) -> Result<PathBuf, String> {
     for _ in 0..=u16::MAX {
         let name = format!(".ck-window-{:04x}", super::journal::id::suffix());
         let path = parent.join(name);

@@ -70,7 +70,7 @@ if [ "${1:-}" = "--ck-cli-face-reserved-names" ]; then
   exit 0
 fi
 if [ "${1:-}" = module ] && [ "${2:-}" = status ]; then exit 0; fi
-if [ "$*" = 'window current' ]; then exit 3; fi
+if [ "$*" = 'upgrade --record-current' ]; then exit 3; fi
 if [ "$*" = '--json config status' ]; then
   case "${CK_CONFIG_STATE:-unstamped}" in
     older) printf 'unknown_control_op — config.status\n' >&2; exit 1 ;;
@@ -345,7 +345,7 @@ PY
     output=$(CK_CONFIG_STATE=stamped CK_CONFIG_SWITCHES='["dev-placement"]' \
       CK_CALLS="$CASE_DIR/ck-calls" PATH="$STUBS:$PATH" INSTALL="$install" \
       MODULE=demo DEST="$DEST" STAGED="$STAGING/staged" STAGING="$STAGING" \
-      MIGRATES='' PATH_FACE='' WINDOW='' bash "$CASE_DIR/tail.sh" 2>&1) \
+      MIGRATES='' PATH_FACE='' UPDATE='' bash "$CASE_DIR/tail.sh" 2>&1) \
       || fail "forward placement failed: $output"
     assert_contains "$output" 'equals staged'
     if [ "$install" -eq 1 ]; then

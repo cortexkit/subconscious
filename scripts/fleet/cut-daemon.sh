@@ -13,6 +13,9 @@
 # So this script waits for the old job to be gone, retries bootstrap and checks
 # for a fresh daemon start line before it reports success.
 # Usage: cut-daemon.sh [--dry-run]  (preview without calling ck or changing launchd)
+# A cut joins an update opened by `ck upgrade --record-begin <title> --owner-pid <pid>`.
+# That driver closes it with `ck upgrade --record-end --update <id>` after the cut
+# and all its placements succeed. A standalone cut is not recorded.
 # Run it detached (it cuts the lanes an agent's shell may depend on) and read its
 # log afterwards:  nohup scripts/fleet/cut-daemon.sh >/tmp/cut.log 2>&1 &
 set -u
@@ -32,7 +35,7 @@ if [ "${1:-}" = --dry-run ]; then
   exit 0
 fi
 
-command -v ck >/dev/null || refuse "ck is required to check stack status and the current window"
+command -v ck >/dev/null || refuse "ck is required to check stack status and the current update"
 if status=$(ck stack status --json); then
   marker=$(printf '%s' "$status" | python3 -c '
 import json, sys
@@ -59,17 +62,17 @@ case "$marker" in
   *) refuse "ck stack status --json reports stopped_marker=$marker; not cutting the daemon" ;;
 esac
 
-if window=$(ck window current); then
-  [[ "$window" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-fA-F]{4}$ ]] \
-    || refuse "ck window current did not return a window id"
-  if ! step=$(ck window record activation --target daemon --window "$window" --owner-pid "$$") \
+if update=$(ck upgrade --record-current); then
+  [[ "$update" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-fA-F]{4}$ ]] \
+    || refuse "ck upgrade --record-current did not return an update id"
+  if ! step=$(ck upgrade --record-step activation --target daemon --update "$update" --owner-pid "$$") \
     || ! [[ "$step" =~ ^[1-9][0-9]*$ ]]; then
-    refuse "could not record daemon activation in window $window (steps recorded: none)"
+    refuse "could not record daemon activation in update $update (steps recorded: none)"
   fi
 else
-  window_status=$?
-  [ "$window_status" -eq 3 ] || refuse "ck window current failed (exit $window_status)"
-  window=""
+  record_status=$?
+  [ "$record_status" -eq 3 ] || refuse "ck upgrade --record-current failed (exit $record_status)"
+  update=""
 fi
 
 old_pid=$(job_pid)
@@ -90,15 +93,15 @@ for _ in $(seq 1 120); do
   if [ $alive = 0 ] && ! job_loaded; then break; fi
   sleep 0.5
 done
-if [ -z "$window" ]; then
+if [ -z "$update" ]; then
   echo "$(stamp) outgoing daemon gone (pid alive: $alive, job loaded: $(job_loaded && echo yes || echo no))"
 else
   echo "$(stamp) outgoing job loaded: $(job_loaded && echo yes || echo no)"
 fi
 
 # A pid alone cannot distinguish a reused pid from the previous daemon. When
-# the restart is journaled, ck window done verifies that the daemon is new.
-pid_ready() { [ -n "${new_pid:-}" ] && { [ -n "$window" ] || [ "$new_pid" != "${old_pid:-}" ]; }; }
+# the restart is journaled, --record-done verifies that the daemon is new.
+pid_ready() { [ -n "${new_pid:-}" ] && { [ -n "$update" ] || [ "$new_pid" != "${old_pid:-}" ]; }; }
 
 ok=0
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -127,8 +130,8 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 [ -n "$started" ] || { echo "$(stamp) FAILED: pid $new_pid is running but no 'subc daemon starting' line after $cut_at in $log"; exit 1; }
-if [ -n "$window" ] && ! ck window 'done' "$step" --window "$window" --owner-pid "$$" >/dev/null; then
-  echo "$(stamp) FAILED: could not mark window $window step $step done" >&2
+if [ -n "$update" ] && ! ck upgrade --record-done "$step" --update "$update" --owner-pid "$$" >/dev/null; then
+  echo "$(stamp) FAILED: could not mark update $update step $step done" >&2
   exit 1
 fi
 echo "$(stamp) NEW daemon pid $new_pid: ${started:0:24}"

@@ -14,6 +14,7 @@ struct Runtime {
     installed: Build,
     calls: Vec<&'static str>,
     fail_after_stop: bool,
+    fail_start: bool,
 }
 
 impl Control for Runtime {
@@ -32,6 +33,9 @@ impl Control for Runtime {
 
     fn start(&mut self, _: Option<&str>) -> Result<(), String> {
         self.calls.push("start");
+        if self.fail_start {
+            return Err("the previous build cannot open the migrated store".into());
+        }
         self.live = Some(live("new process", &self.installed));
         Ok(())
     }
@@ -68,7 +72,7 @@ impl Recovery for Runtime {
         if step.action.file().is_some() {
             FileRecovery.undo(id, phase, step)
         } else {
-            undo(step, phase, self)
+            undo_with_store_fallback(step, phase, self)
         }
     }
     fn prepare_discard(
@@ -268,6 +272,7 @@ fn reactivation_mismatch_names_the_module_and_its_stop_command() {
         installed: build("previous"),
         calls: vec![],
         fail_after_stop: false,
+        fail_start: false,
     };
     let step = Step {
         target: PathBuf::from("module-program"),
@@ -284,6 +289,93 @@ fn reactivation_mismatch_names_the_module_and_its_stop_command() {
 }
 
 #[test]
+fn backed_rollback_can_close_the_installer_after_the_old_module_fails_to_start() {
+    use crate::window::{update::UpdateMetadata, upgrade_recording, Windows};
+    let scratch = cortexkit_test_support::ScratchDir::new("journal-deferred-reactivation");
+    let root = scratch.path().canonicalize().unwrap();
+    let manifest = root.join("installer-manifest.json");
+    let module = root.join("module");
+    let store = root.join("data/store.db");
+    // An elevated Windows token can default to Administrators as owner, and
+    // undo refuses a store whose folder the current user doesn't own.
+    subc_os::create_private_directory_exclusive(store.parent().unwrap()).unwrap();
+    std::fs::write(&module, b"old binary").unwrap();
+    let create_store = |path: &Path, version| {
+        // An elevated Windows token can default to Administrators as owner.
+        // Close the private creation handle before SQLite reopens the file.
+        drop(crate::setup::install_journal::open_journal(path, true).unwrap());
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .unwrap()
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+    };
+    let store_version = |path: &Path| {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+            .unwrap()
+    };
+    create_store(&store, 2);
+    let windows = Windows::at(&root, None).unwrap();
+    let set = windows.lock_updates().unwrap();
+    let mut staging = set
+        .stage("Upgraded module".into(), 1_700_000_000_000)
+        .unwrap();
+    let copy = staging.directory().join("copy");
+    create_store(&copy, 1);
+    staging
+        .snapshot("worker", store.clone(), &copy, 1_700_000_000_000)
+        .unwrap();
+    let prior = build("prior");
+    let next = build("next");
+    let mut runtime = Runtime {
+        live: Some(live("prior process", &prior)),
+        installed: prior,
+        calls: Vec::new(),
+        fail_after_stop: false,
+        fail_start: true,
+    };
+    let (outcome, recording) = upgrade_recording::record_during(staging.publish().unwrap(), || {
+        let mut journal = Journal::create(&manifest).unwrap();
+        prepare(
+            &mut journal,
+            &module,
+            Some("worker"),
+            Some(next.clone()),
+            &mut runtime,
+        )
+        .unwrap();
+        upgrade_recording::record(|rec| rec.stores_in_use("worker")).unwrap();
+        files::place(
+            &mut journal,
+            &module,
+            files::Kind::File,
+            files::Content::Bytes(b"new binary", 0o700),
+        )
+        .unwrap();
+        runtime.live = Some(live("replacement process", &next));
+        journal.recover(&mut runtime).unwrap()
+    });
+    assert_eq!(outcome, Outcome::Undone);
+    assert!(!Journal::exists(&manifest).unwrap());
+    assert!(runtime.live.is_none());
+    assert_eq!(runtime.calls, ["stop", "start", "stop"]);
+    assert_eq!(std::fs::read(&module).unwrap(), b"old binary");
+    assert_eq!(store_version(&store), 2);
+    assert!(set.finish(recording, 1_700_000_010_000).unwrap().is_some());
+    let (snapshot, metadata) = set.open().unwrap().pop().unwrap();
+    let directory = root.join("windows").join(snapshot.id);
+    let metadata = metadata.unwrap();
+    assert!(metadata.health["worker"].first_unhealthy_ms.is_some());
+    assert_eq!(store_version(&directory.join("saved/1/snapshot")), 1);
+    assert!(UpdateMetadata::read(&directory).unwrap().is_some());
+    drop(set);
+    let result = Windows::at(&root, None).unwrap().undo_with_test_stack();
+    assert_eq!(result.exit(), 0, "{:?}", result.report.message);
+    assert_eq!(store_version(&store), 1);
+}
+
+#[test]
 fn an_unconfirmed_sealed_activation_commits_only_after_the_new_build_is_live() {
     for already_running in [false, true] {
         let scratch = cortexkit_test_support::ScratchDir::new("journal-late-activation");
@@ -296,6 +388,7 @@ fn an_unconfirmed_sealed_activation_commits_only_after_the_new_build_is_live() {
             installed: new.clone(),
             calls: vec![],
             fail_after_stop: false,
+            fail_start: false,
         };
         let mut journal = Journal::create(&manifest).unwrap();
         prepare(
@@ -347,6 +440,7 @@ fn restart_needs_a_new_identity_even_when_the_expected_build_is_unchanged() {
         installed: image.clone(),
         calls: vec![],
         fail_after_stop: false,
+        fail_start: false,
     };
     let mut journal = Journal::create(&manifest).unwrap();
     let index = prepare(
@@ -375,6 +469,7 @@ fn interrupted_activation_undo_resumes_after_stopping_the_candidate() {
         installed: new.clone(),
         calls: vec![],
         fail_after_stop: false,
+        fail_start: false,
     };
     let mut journal = Journal::create(&manifest).unwrap();
     let index = prepare(

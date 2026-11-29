@@ -42,7 +42,7 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
     Ok(path.components().collect())
 }
 
-pub(in crate::window) fn canonical(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical(path: &Path) -> Result<PathBuf, String> {
     let mut cursor = path;
     let mut missing = Vec::new();
     loop {

@@ -22,7 +22,7 @@ pub(super) fn attempt(
         return (first, fix, Some(1));
     }
 
-    let result = host.revert(&offer.window_id);
+    let result = host.undo_update(&offer.window_id);
     let outcome = result.outcome;
     fix.result = Some(result);
     match outcome {

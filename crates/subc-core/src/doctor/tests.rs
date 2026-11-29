@@ -35,7 +35,7 @@ use super::{
     module_checks,
     run::{now_ms, run_with, Budget, Limits, Pass},
     stack_checks::{cpu_delta, resources, Binary},
-    window_checks::WindowRow,
+    window_checks::{WindowRow, WindowScan},
 };
 
 mod plain_tests;
@@ -271,11 +271,14 @@ impl DoctorHost for Fixture {
         })
     }
 
-    fn windows(&self) -> Vec<WindowRow> {
+    fn windows(&self) -> WindowScan {
         if let Some(gate) = &self.window_gate {
             gate.wait();
         }
-        self.windows.lock().unwrap().clone()
+        WindowScan {
+            rows: self.windows.lock().unwrap().clone(),
+            ..WindowScan::default()
+        }
     }
 
     fn configured_modules(&self) -> Result<Vec<String>, String> {
@@ -305,7 +308,7 @@ impl DoctorHost for Fixture {
         }
     }
 
-    fn revert(&self, id: &str) -> RevertResult {
+    fn undo_update(&self, id: &str) -> RevertResult {
         self.reverts.lock().unwrap().push(id.into());
         if self.outcome != RevertOutcome::RefusedBeforeChange {
             self.windows.lock().unwrap().clear();
@@ -1138,7 +1141,91 @@ fn windows_permissions_find_broad_grants_without_repairing() {
 }
 
 #[test]
-fn newest_readable_window_follows_every_table_row() {
+fn sweep_findings_report_latched_health_for_older_updates_and_expire_space_notes() {
+    use crate::window::{
+        journal,
+        sweep::DAY_MS,
+        update::{Health, Observation, UpdateMetadata},
+    };
+
+    let host = Fixture::new("doctor-swept-updates");
+    let now = now_ms();
+    let newest = host.add_window(0, 1, WindowPhase::Idle);
+    let next = host.add_window(1000, 2, WindowPhase::Idle);
+    let older = host.add_window(2000, 3, WindowPhase::Idle);
+    let closed = host.add_window(0, 4, WindowPhase::Empty);
+    let id = |row: &WindowRow| row.0.as_ref().unwrap().id.clone();
+    let root = host.data.canonicalize().unwrap();
+    let mut record = Locked::open(&root, &id(&closed)).unwrap();
+    record.append(journal::Record::Kept).unwrap();
+    let closed = (Ok(record.snapshot().clone()), None);
+    let mut a = UpdateMetadata::new("An older upgrade".into(), None);
+    a.finished_ms = Some(now - DAY_MS);
+    a.health.insert(
+        "provider".into(),
+        Observation {
+            status: Health::Healthy,
+            sampled_ms: now,
+            first_unhealthy_ms: Some(now - 1000),
+            healthy_since_ms: None,
+        },
+    );
+    let mut b = UpdateMetadata::new("Latest upgrade".into(), None);
+    b.finished_ms = Some(now);
+    let mut next_meta = UpdateMetadata::new("Middle upgrade".into(), None);
+    next_meta.finished_ms = Some(now - 1000);
+    let mut c = UpdateMetadata::new("Space-saving upgrade".into(), None);
+    c.close_reason = Some("low-space".into());
+    c.closed_ms = Some(now);
+    let make_scan = |rows| WindowScan {
+        metadata: BTreeMap::from([
+            (id(&newest), b.clone()),
+            (id(&next), next_meta.clone()),
+            (id(&older), a.clone()),
+            (id(&closed), c.clone()),
+        ]),
+        rows,
+        ..WindowScan::default()
+    };
+    let all_rows = || vec![closed.clone(), newest.clone(), next.clone(), older.clone()];
+    let found = super::window_checks::classify(make_scan(all_rows()), now + DAY_MS - 1);
+    assert!(
+        found.offer.is_none(),
+        "undo must not target an older update"
+    );
+    assert_eq!(found.findings.len(), 2, "{:?}", found.findings);
+    let warning = found
+        .findings
+        .iter()
+        .find(|item| item.id == "window.unhealthy_update")
+        .unwrap();
+    assert_eq!(warning.severity, Severity::Warning);
+    assert_eq!(warning.evidence["window_id"], id(&older));
+    assert_eq!(warning.evidence["first_unhealthy_ms"], now - 1000);
+    assert!(warning.summary.contains("provider"));
+    assert!(warning.summary.contains("An older upgrade"));
+    assert!(warning.summary.ends_with("Latest upgrade, Middle upgrade"));
+    assert!(!warning.summary.contains("Space-saving upgrade"));
+    let note = found
+        .findings
+        .iter()
+        .find(|item| item.id == "window.closed_low_space")
+        .unwrap();
+    assert_eq!(note.severity, Severity::Info);
+    assert_eq!(note.evidence["window_id"], id(&closed));
+    let later = super::window_checks::classify(make_scan(all_rows()), now + DAY_MS);
+    assert_eq!(later.findings.len(), 1);
+    assert_eq!(later.findings[0].id, "window.unhealthy_update");
+
+    let only_open_id = id(&older);
+    let found = super::window_checks::classify(make_scan(vec![closed.clone(), older.clone()]), now);
+    let offer = found.offer.expect("the newest open update can be undone");
+    assert_eq!(offer.window_id, only_open_id);
+    assert_eq!(offer.command, "ck upgrade --undo");
+}
+
+#[test]
+fn update_findings_report_each_interrupted_or_running_state() {
     for (phase, age, id, severity, liveness, offer) in [
         (
             WindowPhase::Update(Liveness::Gone),
@@ -1188,30 +1275,6 @@ fn newest_readable_window_follows_every_table_row() {
             Some("unreadable"),
             false,
         ),
-        (
-            WindowPhase::Empty,
-            0,
-            "window.empty",
-            Severity::Info,
-            None,
-            false,
-        ),
-        (
-            WindowPhase::Idle,
-            0,
-            "window.not_kept",
-            Severity::Warning,
-            None,
-            true,
-        ),
-        (
-            WindowPhase::Idle,
-            24 * 60 * 60 * 1000,
-            "window.not_kept",
-            Severity::Info,
-            None,
-            false,
-        ),
     ] {
         let host = Fixture::new("doctor-window-state");
         let row = host.add_window(age, 1, phase);
@@ -1224,8 +1287,8 @@ fn newest_readable_window_follows_every_table_row() {
         assert_eq!(finding.evidence["owner_liveness"], json!(liveness));
         assert_eq!(finding.evidence["window_id"], window_id);
         assert_eq!(
-            result.document.offer.as_ref().map(|o| o.command.clone()),
-            offer.then(|| format!("ck window revert {window_id}"))
+            result.document.offer.as_ref().map(|o| o.command.as_str()),
+            offer.then_some("ck upgrade --undo")
         );
         if id == "window.interrupted" {
             assert!(finding.summary.contains("step 1 of 1"));
@@ -1233,12 +1296,29 @@ fn newest_readable_window_follows_every_table_row() {
             assert_eq!(finding.evidence["steps"][0]["action"], "file");
         }
         if id == "window.revert_interrupted" {
+            assert!(finding.summary.starts_with("Undoing the update"));
             assert_eq!(finding.evidence["state"], "revert_interrupted");
         }
-        if id == "window.empty" {
-            assert_eq!(finding.evidence["step_count"], 0);
-            assert_eq!(finding.evidence["unfinished_index"], Value::Null);
-        }
+    }
+}
+
+#[test]
+fn legacy_finished_updates_have_no_keep_findings_or_offer() {
+    for (age, phase) in [
+        (0, WindowPhase::Empty),
+        (0, WindowPhase::Idle),
+        (crate::window::sweep::DAY_MS, WindowPhase::Idle),
+    ] {
+        let host = Fixture::new("doctor-finished-legacy-update");
+        let row = host.add_window(age, 1, phase);
+        host.windows.lock().unwrap().push(row);
+        let result = execute(host);
+        assert!(!result
+            .document
+            .findings
+            .iter()
+            .any(|f| f.layer == Layer::Window));
+        assert!(result.document.offer.is_none());
     }
 }
 
@@ -1246,7 +1326,7 @@ fn newest_readable_window_follows_every_table_row() {
 fn unreadable_windows_anywhere_block_start_and_withhold_offer_without_hiding_readable_rows() {
     let mut host = Fixture::new("doctor-unreadable-windows");
     host.set_manager(ManagerState::Loaded, MarkerState::Present, None);
-    let candidate = host.add_window(0, 1, WindowPhase::Idle);
+    let candidate = host.add_window(0, 1, WindowPhase::Update(Liveness::Gone));
     *host.windows.get_mut().unwrap() = vec![
         (Err(("newest".into(), "truncated".into())), None),
         candidate,
@@ -1255,8 +1335,8 @@ fn unreadable_windows_anywhere_block_start_and_withhold_offer_without_hiding_rea
     let result = execute(host);
     assert!(result.document.offer.is_none());
     assert_eq!(
-        finding(&result, "window.not_kept").severity,
-        Severity::Warning
+        finding(&result, "window.interrupted").severity,
+        Severity::Error
     );
     assert_eq!(
         finding(&result, "service.stopped").evidence["start_blocked_by"],
@@ -1309,7 +1389,10 @@ fn stopped_service_points_to_revert_blockers_but_not_interrupted_updates() {
         let older = host.add_window(1000, 2, phase);
         *host.windows.get_mut().unwrap() = vec![newer, older];
         let result = execute(host);
-        assert!(result.document.offer.is_none());
+        assert_eq!(
+            result.document.offer.is_some(),
+            id == "window.revert_interrupted"
+        );
         assert!(ids(&result).contains(&id));
         assert_eq!(
             finding(&result, "service.stopped").evidence["start_blocked_by"]["id"],

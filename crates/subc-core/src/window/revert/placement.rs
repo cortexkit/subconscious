@@ -20,7 +20,7 @@ pub(super) struct Undo {
     placed: Option<String>,
 }
 
-fn placement(step: &Step) -> Option<(Kind, Reading, Option<&str>)> {
+pub(super) fn placement(step: &Step) -> Option<(Kind, Reading, Option<&str>)> {
     let (prior, placed) = step.action.placement()?;
     let (kind, mode) = match step.action {
         Action::File { mode, .. } => (Kind::File, mode),
@@ -41,6 +41,20 @@ pub(super) fn saved(dir: &Path, index: usize) -> PathBuf {
     dir.join("saved").join(index.to_string())
 }
 
+pub(super) fn verify_copy(
+    dir: &Path,
+    index: usize,
+    kind: Kind,
+    prior: &Reading,
+) -> Result<(), String> {
+    if let Some(sha) = &prior.digest {
+        let source = saved(dir, index);
+        files::check_parent(&source)?;
+        kind.verify(&source, sha)?;
+    }
+    Ok(())
+}
+
 fn aside(dir: &Path, index: usize) -> PathBuf {
     dir.join("aside").join(index.to_string())
 }
@@ -54,39 +68,51 @@ pub(super) fn plan(dir: &Path, snapshot: &Snapshot) -> Result<Vec<Undo>, String>
         .rev()
         .filter(|(_, entry)| !entry.undone)
     {
-        let Some((kind, prior, placed)) = placement(&entry.step) else {
+        let Some((kind, _, _)) = placement(&entry.step) else {
             continue;
         };
-        let index = i + 1;
         let target = &entry.step.target;
-        if let Some(sha) = &prior.digest {
-            let source = saved(dir, index);
-            files::check_parent(&source)?;
-            kind.verify(&source, sha)?;
-        }
         let newer = plan
             .iter()
             .rev()
             .find(|undo| paths::same_path(&undo.target, target));
-        let expected = if let Some(newer) = newer {
-            newer.prior.clone()
-        } else {
-            kind.snapshot(target)?
-        };
+        plan.push(Undo::prepare(
+            dir,
+            i + 1,
+            &entry.step,
+            newer.map_or_else(|| kind.snapshot(target), |newer| Ok(newer.prior.clone()))?,
+            newer.is_none() && (!entry.done || snapshot.revert_owner.is_some()),
+            snapshot.revert_owner.is_some(),
+        )?);
+    }
+    Ok(plan)
+}
+
+impl Undo {
+    pub(super) fn prepare(
+        dir: &Path,
+        index: usize,
+        step: &Step,
+        expected: Reading,
+        allow_prior: bool,
+        resume: bool,
+    ) -> Result<Self, String> {
+        let (kind, prior, placed) = placement(step).expect("placement step");
+        let target = &step.target;
+        verify_copy(dir, index, kind, &prior)?;
         let live = expected.digest.as_deref();
         let previous = prior.digest.as_deref();
         if previous.is_none() || kind == Kind::Bundle && live != previous {
             files::check_absent_parent(target)?;
         }
-        let resume = snapshot.revert_owner.is_some();
-        let placed_or_prior =
-            live == placed || (newer.is_none() && (!entry.done || resume) && live == previous);
+        let placed_or_prior = live == placed || (allow_prior && live == previous);
         if !placed_or_prior {
             let aside = aside(dir, index);
-            let was_moved = newer.is_none()
+            let was_moved = allow_prior
                 && resume
-                && kind == Kind::Bundle
+                && (kind == Kind::Bundle || crate::setup::moves_mapped_image(target))
                 && live.is_none()
+                && placed.is_some()
                 && paths::info(&aside)?.is_some();
             if !was_moved {
                 return Err(error_at(
@@ -99,9 +125,9 @@ pub(super) fn plan(dir: &Path, snapshot: &Snapshot) -> Result<Vec<Undo>, String>
                 ));
             }
             files::check_parent(&aside)?;
-            kind.verify(&aside, placed.expect("bundles are placed"))?;
+            kind.verify(&aside, placed.expect("checked placed digest"))?;
         }
-        plan.push(Undo {
+        Ok(Self {
             index,
             target: target.clone(),
             kind,
@@ -109,12 +135,9 @@ pub(super) fn plan(dir: &Path, snapshot: &Snapshot) -> Result<Vec<Undo>, String>
             expected,
             parent: files::parent_identity(target)?,
             placed: placed.map(str::to_owned),
-        });
+        })
     }
-    Ok(plan)
-}
 
-impl Undo {
     pub(super) fn apply(&self, dir: &Path) -> Result<(), String> {
         let Self {
             index,
@@ -127,22 +150,32 @@ impl Undo {
         } = self;
         files::require_parent(target, parent)?;
         files::require_reading(*kind, target, expected)?;
-        if *kind == Kind::Bundle {
+        let mapped = *kind == Kind::File && crate::setup::moves_mapped_image(target);
+        if *kind == Kind::Bundle || mapped {
             let aside = aside(dir, *index);
             if paths::info(&aside)?.is_some() {
                 files::check_parent(&aside)?;
-                kind.verify(&aside, placed.as_deref().expect("bundles are placed"))?;
+                kind.verify(
+                    &aside,
+                    placed.as_deref().ok_or("unexpected set-aside copy")?,
+                )?;
                 durable::parent(&aside)?;
             }
         }
         if expected != prior {
             let mut current = expected.clone();
             if let Some(sha) = &current.digest {
-                if *kind == Kind::Bundle {
+                if *kind == Kind::Bundle || mapped {
                     let dest = aside(dir, *index);
                     durable::ensure_dir(dir, dest.parent().expect("aside parent"))?;
                     files::require_reading(*kind, target, expected)?;
-                    files::set_aside(*kind, target, &dest, sha)?;
+                    if mapped {
+                        crate::setup::move_install_image(target, &dest, &expected.digest)?;
+                        durable::parent(target)?;
+                        durable::parent(&dest)?;
+                    } else {
+                        files::set_aside(*kind, target, &dest, sha)?;
+                    }
                     current = Reading::default();
                 }
             }

@@ -33,8 +33,21 @@ fn main() {
             match path.file_stem().and_then(|stem| stem.to_str()) {
                 Some("ck-bus") => println!("ck-bus {BUS_VERSION}"),
                 Some("ck-claustrum") => println!("ck-claustrum {VAULT_VERSION}"),
+                Some("ck-mc") => {
+                    let image = fs::read(&path).unwrap();
+                    let tag = image
+                        .rsplit(|byte| *byte == b'\n')
+                        .next()
+                        .unwrap()
+                        .strip_prefix(b"ck-test-release:")
+                        .expect("ck-mc fixture release tag");
+                    println!("ck-mc {}", std::str::from_utf8(tag).unwrap());
+                }
                 _ => println!("ck-auth {VAULT_VERSION}"),
             }
+        }
+        Some("open-store") => {
+            fs::File::open(&args[1]).unwrap();
         }
         Some("bootstrap") => {
             if let Some(path) = flag("--key-path") {

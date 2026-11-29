@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     bus_monitoring::BusMonitoring,
@@ -426,6 +426,15 @@ fn component_refusal(
                 reason: message.into(),
             }
         });
+    }
+
+    if needs_placement {
+        if let Some(Err(reason)) = observed.stores.get(&component) {
+            return Some(PlanOutcome::TargetRefused {
+                component,
+                reason: reason.clone(),
+            });
+        }
     }
 
     let release_block = match release {
@@ -893,9 +902,34 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
         return plan;
     };
 
+    // Skip the entire malformed release, including its companions. A missing
+    // asset on a release we already refuse must not block unrelated upgrades.
+    let mut malformed_stores = BTreeSet::new();
+    for &target in &observed.roster {
+        let component = target.component;
+        if let Some(Err(reason)) = observed.stores.get(&component) {
+            if (matches!(
+                observed.target_state(target),
+                UpgradeState::UpdateAvailable { .. }
+            ) || matches!(
+                observed.release(target),
+                ReleaseAvailability::NotYetPublished { .. }
+            )) && malformed_stores.insert(component)
+            {
+                plan.outcomes.push(PlanOutcome::TargetRefused {
+                    component,
+                    reason: reason.clone(),
+                });
+            }
+        }
+    }
+
     // A missing program has no release digest, so it may look current.
     // Refuse incomplete indexed releases before planning any writes.
     for &target in &observed.roster {
+        if malformed_stores.contains(&target.component) {
+            continue;
+        }
         if let ReleaseAvailability::NotYetPublished {
             release_tag,
             missing_asset,
@@ -921,6 +955,9 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
             .push(UpgradeOperation::ConfigureMessageHub { target });
     }
     for &target in &observed.roster {
+        if malformed_stores.contains(&target.component) {
+            continue;
+        }
         if target.component.stops_before_upgrade() {
             if target.module_id().is_some() {
                 plan_stopped_module_upgrade(&mut plan, observed, target);
@@ -933,7 +970,7 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
             }
             continue;
         }
-        if target.is_self_replacing() {
+        if target.is_self_replacing() && !malformed_stores.contains(&Component::Claustrum) {
             append_message_grants(observed, &mut plan);
         }
         match observed.target_state(target) {
@@ -1509,6 +1546,7 @@ mod tests {
             owned_auth_version: None,
             permissions_need_tightening: false,
             requires_core: BTreeMap::new(),
+            stores: BTreeMap::new(),
             installed_core_version: None,
             core_binary_present: false,
             runtime: RuntimeState::Missing,
@@ -2179,6 +2217,46 @@ mod tests {
             );
         }
         observed
+    }
+
+    fn stores_with_malformed_aft(
+    ) -> BTreeMap<Component, Result<super::super::release_stores::StoreFormats, String>> {
+        let index: super::super::release_index::ReleaseIndex = serde_json::from_str(
+            r#"{"schema":1,"channel":"alpha","generated_at_ms":1,"components":{
+                "aft":{"release":"v1.0.0","stores":{"db":0}},
+                "insula":{"release":"v1.0.0","stores":{"db":1}}
+            }}"#,
+        )
+        .unwrap();
+        index.store_formats()
+    }
+
+    #[test]
+    fn setup_refuses_malformed_stores_with_normal_explicit_and_bare_authorization() {
+        let mut observed = observed_setup();
+        observed
+            .components
+            .insert(Component::Aft, ComponentState::Missing);
+        observed.stores = stores_with_malformed_aft();
+
+        for (picks, authorized) in [
+            (vec![], true),
+            (vec![Component::Aft, Component::Insula], false),
+        ] {
+            let plan = plan_setup(&observed, &SetupRequest::install(picks));
+            assert_eq!(plan.is_authorized(), authorized, "{}", plan.render());
+            assert!(
+                !plan.operations.contains(&SetupOperation::InstallComponent {
+                    component: Component::Aft
+                })
+            );
+            assert!(plan.operations.contains(&SetupOperation::InstallComponent {
+                component: Component::Insula
+            }));
+            assert!(plan
+                .render()
+                .contains(r#"aft declares malformed stores `{"db":0}`"#));
+        }
     }
 
     #[test]
@@ -3021,6 +3099,33 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_refuses_only_the_module_with_malformed_stores() {
+        let mut observed = floor_upgrade_observed("0.17.20", Some("0.18.0"), Some("0.17.20"));
+        observed.stores = stores_with_malformed_aft();
+        let aft = upgrade_target("ck-aft");
+        observed.registration_channels_to_add.insert(aft);
+        observed.releases.insert(
+            aft.label().into(),
+            ReleaseAvailability::NotYetPublished {
+                release_tag: "v1.0.0".into(),
+                missing_asset: "ck-aft-linux-x64.zip".into(),
+            },
+        );
+        let plan = plan_upgrade(&observed);
+        assert!(plan.is_authorized(), "{}", plan.render());
+        assert!(updates_target(&plan, upgrade_target("ck-subc")));
+        assert!(updates_target(&plan, upgrade_target("ck-insula")));
+        assert!(!updates_target(&plan, aft));
+        assert!(!plan
+            .operations
+            .contains(&UpgradeOperation::AddRegistrationChannel { target: aft }));
+        assert!(plan.outcomes.iter().any(|outcome| matches!(outcome,
+            PlanOutcome::TargetRefused { component: Component::Aft, reason }
+                if reason == r#"aft declares malformed stores `{"db":0}`"#
+        )));
+    }
+
+    #[test]
     fn upgrade_orders_daemon_service_then_module_ack_poll_then_ck_without_mc() {
         let roster = upgrade_roster([Component::Core, Component::Aft]);
         let mut targets = BTreeMap::new();
@@ -3046,6 +3151,7 @@ mod tests {
             targets,
             releases,
             requires_core: BTreeMap::new(),
+            stores: BTreeMap::new(),
             available_core_version: None,
             installed_core_version: Some("1.0.0".to_string()),
             registration_channels_to_add: [aft].into_iter().collect(),

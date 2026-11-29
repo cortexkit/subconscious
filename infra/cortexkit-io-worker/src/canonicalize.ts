@@ -11,7 +11,8 @@ function sortKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (value !== null && typeof value === "object") {
     const input = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
+    // A JSON key such as "__proto__" is data, not an object prototype setter.
+    const out: Record<string, unknown> = Object.create(null);
     for (const key of Object.keys(input).sort()) {
       out[key] = sortKeys(input[key]);
     }

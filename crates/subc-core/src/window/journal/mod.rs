@@ -302,12 +302,22 @@ pub struct Locked {
 impl Locked {
     pub(crate) fn open(root: &Path, id: &str) -> Result<Self, String> {
         snapshot(root, id)?;
-        let dir = dir(root, id)?;
+        Self::open_at(root, &dir(root, id)?, id)
+    }
+
+    pub(crate) fn open_at(root: &Path, dir: &Path, id: &str) -> Result<Self, String> {
         let lock = lock_file(&dir.join(".lock"))?;
-        let snapshot = snapshot(root, id)?;
+        if !plain_dir(&root.join("windows"))? || !plain_dir(dir)? {
+            return Err(format!("window {id} does not exist"));
+        }
+        let path = dir.join("journal");
+        let mut file =
+            subc_os::open_regular_nofollow(&path).map_err(|error| error_at(&path, error))?;
+        verify_journal_owner(&file).map_err(|error| error_at(&path, error))?;
+        let (snapshot, _) = read(root, &mut file, id).map_err(|error| error_at(&path, error))?;
         Ok(Self {
             _lock: lock,
-            dir,
+            dir: dir.into(),
             root: root.into(),
             snapshot,
             failed_append: false,

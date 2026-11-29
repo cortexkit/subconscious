@@ -16,6 +16,8 @@ use crate::{
     },
 };
 
+mod upgrade_undo;
+
 const ID: &str = "19700101-000000-0001";
 
 struct Rig {
@@ -53,6 +55,18 @@ struct Fake {
 }
 
 type Change = RefCell<Option<Box<dyn FnOnce()>>>;
+
+impl Windows {
+    pub(crate) fn undo_with_test_stack(&self) -> super::RevertResult {
+        let plan = self.undo_candidates().unwrap().remove(0);
+        let env = Fake {
+            roster: self.root().join("live-children.json"),
+            data: self.root().to_owned(),
+            ..Fake::default()
+        };
+        self.undo_revert_with(&plan, &env, &mut Vec::new())
+    }
+}
 
 impl Fake {
     fn event(&self, name: &str) {
@@ -95,6 +109,9 @@ impl Environment for Fake {
         // Model a revert process that has exited before the next invocation.
         owner.start_time += 1;
         Ok(owner)
+    }
+    fn definition_path(&self) -> Option<&Path> {
+        self.real_stack.as_ref().map(Stack::definition_path)
     }
     fn liveness(&self, _owner: &Owner) -> Liveness {
         self.liveness.get().unwrap_or(Liveness::Gone)
@@ -194,7 +211,10 @@ impl StackOps for FakeStack<'_> {
         report
     }
     fn start(&self, window: &dyn Fn() -> WindowCheck) -> StackResult {
-        assert_eq!(window(), WindowCheck::NoWindow);
+        assert!(matches!(
+            window(),
+            WindowCheck::NoWindow | WindowCheck::Open
+        ));
         self.env.event("start");
         let report = self.env.start_reply.take().unwrap_or_default();
         self.env

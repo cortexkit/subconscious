@@ -453,7 +453,7 @@ impl<'a, W: Write> Check<'a, W> {
                     ))
         });
         self.explained |= explains_from;
-        let plain::Presentation { message, commands } = plain::present(report, row, None);
+        let plain::Presentation { message, commands } = plain::present(report, row);
         let next: Vec<_> = commands
             .into_iter()
             .map(|(label, command)| json!({"label":label,"command":command}))
@@ -559,6 +559,57 @@ fn module_outcome(outcome: ModuleOutcome) -> (Outcome, Option<&'static str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_stream_offers_undo_only_for_the_matching_update() {
+        let report = DoctorReport {
+            schema: "ck.doctor.report/v1",
+            ok: true,
+            daemon_answered: true,
+            connection_override: None,
+            findings: ["newest", "older"]
+                .into_iter()
+                .map(|id| {
+                    Finding::sample_observation(
+                        "window.unhealthy_update",
+                        Layer::Window,
+                        Severity::Warning,
+                        "ck",
+                        &format!("Indexer was unhealthy after {id}"),
+                        json!({"window_id": id}),
+                    )
+                })
+                .collect(),
+            offer: Some(doctor::Offer {
+                window_id: "newest".into(),
+                command: "ck upgrade --undo".into(),
+            }),
+            report: None,
+            fix: None,
+            modules: None,
+        };
+        let mut bytes = Vec::new();
+        let mut events = Events::new(&mut bytes);
+        Check::new(&mut events, None, false, false)
+            .stack(&report, None)
+            .unwrap();
+        let findings: Vec<_> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|frame| frame["type"] == "finding")
+            .collect();
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0]["group"], "update");
+        assert_eq!(
+            findings[0]["finding"]["next"],
+            json!([{"label": "Undo it", "command": "ck upgrade --undo"}])
+        );
+        assert_eq!(findings[1]["finding"]["next"], json!([]));
+        assert!(findings
+            .iter()
+            .all(|frame| frame["finding"]["fix"].is_null()));
+    }
 
     #[test]
     fn doctor_stream_fix_check_after_uses_the_existing_stream() {

@@ -1,4 +1,5 @@
 exit: 0
 stdout:
 ck-aft 0.55.1 → 0.55.2. Run ck upgrade.
+Backup size: 31 bytes.
 stderr:

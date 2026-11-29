@@ -20,7 +20,7 @@ finish() {
   exit "$rc"
 }
 trap finish EXIT
-WINDOW_ID=20260102-030405-ab12
+UPDATE_ID=20260102-030405-ab12
 REAL_AWK=$(command -v awk)
 
 fail() { printf 'FAIL: %s: %s\n%s\n' "$name" "$*" "${output:-}" >&2; exit 1; }
@@ -51,16 +51,16 @@ case "$*" in
       source=manager+roster; manager=not_loaded
     fi
     printf '{"schema":"ck.stack.status/v1","source":"%s","manager":"%s","stopped_marker":"%s"}\n' "$source" "$manager" "$MARKER" ;;
-  'window current')
+  'upgrade --record-current')
     note current
     if [ "$CURRENT_RC" -ne 0 ]; then exit "$CURRENT_RC"; fi
-    echo "$TEST_WINDOW" ;;
-  "window record activation --target daemon --window $TEST_WINDOW --owner-pid $TEST_OWNER")
+    echo "$TEST_UPDATE" ;;
+  "upgrade --record-step activation --target daemon --update $TEST_UPDATE --owner-pid $TEST_OWNER")
     note record
     if [ "$RECORD_RC" -ne 0 ]; then exit "$RECORD_RC"; fi
     echo 7 ;;
   'daemon announce-restart') note announce ;;
-  "window done 7 --window $TEST_WINDOW --owner-pid $TEST_OWNER")
+  "upgrade --record-done 7 --update $TEST_UPDATE --owner-pid $TEST_OWNER")
     note done
     exit "$DONE_RC" ;;
   *) echo "unexpected ck: $*" >&2; exit 64 ;;
@@ -134,9 +134,10 @@ invoke() {
   rc=0
   output=$(HOME="$case_dir" PATH="$stubs:$PATH" BASH_ENV="$bash_env" WAIT_FOR_OLD="${WAIT_FOR_OLD:-0}" \
     XDG_DATA_HOME="$case_dir/data" XDG_RUNTIME_DIR="$case_dir/run" XDG_CONFIG_HOME="$case_dir/config" \
-    CASE_DIR="$case_dir" TEST_WINDOW="$WINDOW_ID" REAL_AWK="$REAL_AWK" LOG_FILE="$log_dir/subc.2026-01-02.log" \
+    CASE_DIR="$case_dir" TEST_UPDATE="$UPDATE_ID" REAL_AWK="$REAL_AWK" LOG_FILE="$log_dir/subc.2026-01-02.log" \
     MARKER="${MARKER:-absent}" STATUS_RC="${STATUS_RC:-0}" STATUS_OVERRIDE="${STATUS_OVERRIDE:-}" \
-    CURRENT_RC="${CURRENT_RC:-0}" RECORD_RC="${RECORD_RC:-0}" DONE_RC="${DONE_RC:-0}" NEW_PID="${NEW_PID:-999999998}" \
+    CURRENT_RC="${CURRENT_RC:-0}" RECORD_RC="${RECORD_RC:-0}" \
+    DONE_RC="${DONE_RC:-0}" NEW_PID="${NEW_PID:-999999998}" \
     /bin/bash -c 'export TEST_OWNER=$$; exec /bin/bash "$@"' _ "$ROOT/scripts/fleet/cut-daemon.sh" "$@" 2>&1) || rc=$?
 }
 
@@ -212,7 +213,7 @@ contains 'outgoing daemon pid: none'
 contains 'NEW daemon pid 999999998'
 pass 0
 
-new_case stale-marker-keeps-legacy-output
+new_case standalone-cut-never-records-with-stale-marker
 MARKER=stale CURRENT_RC=3 invoke
 events status current print announce bootout print print print bootstrap print check-log
 expected='03:04:05Z outgoing daemon pid: 999999999
@@ -234,20 +235,20 @@ case_wait_for_old_pid
 new_case done-refusal-is-a-failed-cut
 DONE_RC=2 invoke
 events status current record print announce bootout print print print bootstrap print check-log 'done'
-contains "could not mark window $WINDOW_ID step 7 done"
+contains "could not mark update $UPDATE_ID step 7 done"
 if [[ "$output" == *'NEW daemon pid'* ]]; then fail 'reported success after refused done'; fi
 pass 1
 
 new_case first-record-refusal-precedes-announce
 RECORD_RC=2 invoke
 events status current record
-contains "could not record daemon activation in window $WINDOW_ID"
+contains "could not record daemon activation in update $UPDATE_ID"
 pass 2
 
 new_case window-current-failure-precedes-announce
 CURRENT_RC=2 invoke
 events status current
-contains 'ck window current failed (exit 2)'
+contains 'ck upgrade --record-current failed (exit 2)'
 pass 2
 
 new_case dry-run-does-not-call-ck-or-mutate-launchd

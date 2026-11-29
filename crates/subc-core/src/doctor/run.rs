@@ -730,7 +730,7 @@ fn pass(
         offer,
         blocker,
     } = match windows.receive() {
-        Check::Finished(rows) => window_checks::classify(rows, now_ms()),
+        Check::Finished(scan) => window_checks::classify(scan, crate::window::sweep::sweep_time()),
         check => WindowFindings {
             findings: local_findings(check.map(|_| Vec::new()), Layer::Window, "window read"),
             ..WindowFindings::default()

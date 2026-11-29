@@ -50,7 +50,6 @@ mod response_budget;
 mod routes_cli;
 use routes_cli::supervisor_routes;
 mod stack_cli;
-mod window_cli;
 use ck_help::{is_builtin_domain, top_help, BUILTIN_DOMAINS};
 use ck_setup_cli::SETUP_HELP;
 #[cfg(test)]
@@ -417,7 +416,7 @@ const HEALTH_HELP: &str = "ck health — module health\n\nusage: ck [--json] [--
 
 const MACHINE_HELP: &str = "ck machine — this machine's id, the name the daemon gives every module\n\nusage:\n  ck [--json] machine show\n  ck [--json] machine adopt <id> [--force]\n\n  show prints the id stored in <data home>/cortexkit/machine-id and the id the\n  running daemon serves, and says when they differ.\n  adopt replaces the stored id with <id> (32 lowercase hex characters), for\n  restoring a machine's identity. It takes effect at the next daemon start, and\n  every module on this machine then reports the new id. It refuses while the\n  daemon is running unless --force is given; even then the running daemon keeps\n  serving its current id until it restarts.";
 
-const UPGRADE_HELP: &str = "ck upgrade — plan managed component upgrades\n\nusage:\n  ck upgrade [--dry-run] [--verbose]\n  ck upgrade --check [--verbose]\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --check exits 0 for current binaries or available\n  updates, and 1 when ownership is missing or an unowned destination is found.";
+const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --undo [--list | --forget]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
 
 /// Test builds append one line to the file named by `CK_TEST_INVOCATION_LOG`
 /// for every domain probe this process launches, written by the parent at
@@ -536,16 +535,26 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         check,
         verbose,
         dry_run,
+        backup,
+        undo,
     } = &args.command
     {
         return upgrade_command(
             &running_executable()?,
             args.subc.as_deref(),
-            *check,
-            *verbose,
-            *dry_run,
+            ck_upgrade_cli::Options {
+                check: *check,
+                verbose: *verbose,
+                dry_run: *dry_run,
+                backup: *backup,
+                json: args.json,
+            },
+            *undo,
         )
         .await;
+    }
+    if let Command::UpgradeRecord(action) = args.command {
+        return ck_upgrade_cli::record::run(action, args.subc).await;
     }
     if matches!(&args.command, Command::DaemonTriage) {
         return daemon_triage(args.subc.as_deref(), json_output);
@@ -563,9 +572,6 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
     }
     if let Command::Stack(action) = args.command {
         return stack_cli::run(action, args.subc, json_output).await;
-    }
-    if let Command::Window(action) = args.command {
-        return window_cli::run(action, args.subc, json_output).await;
     }
     if let Command::Hub(action) = args.command {
         return ck_hub::run(action, args.subc.as_deref(), json_output)
@@ -731,10 +737,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         | Command::Doctor(_)
         | Command::MachineShow
         | Command::MachineAdopt { .. }
-        | Command::Stack(_)
-        | Command::Window(_) => {
-            unreachable!("handled before connecting")
-        }
+        | Command::Stack(_) => unreachable!("handled before connecting"),
         Command::Quota {
             provider_id,
             verbose,
@@ -755,6 +758,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         | Command::SetupExtra(_)
         | Command::Hub(_)
         | Command::Upgrade { .. }
+        | Command::UpgradeRecord(_)
         | Command::Help(_)
         | Command::External { .. }
         | Command::Activity(_)
@@ -1517,13 +1521,15 @@ enum Command {
         check: bool,
         verbose: bool,
         dry_run: bool,
+        backup: Option<bool>,
+        undo: Option<ck_upgrade_cli::Undo>,
     },
     Module(ModuleCommand),
     Config(subc_control::config::ConfigControlRequest),
     App(app_cli::Action),
     PolicyRoot(policy_root_cli::Action),
     Stack(stack_cli::Action),
-    Window(window_cli::Action),
+    UpgradeRecord(ck_upgrade_cli::record::Action),
     Activity(activity::Options),
     Routes {
         module_id: Option<String>,
@@ -6662,31 +6668,7 @@ async fn fetch_supervised_roster(subc: Option<&Path>) -> Result<BTreeSet<String>
 }
 
 fn parse_upgrade_command(tail: &[OsString]) -> Result<Command, CkError> {
-    let mut check = false;
-    let mut verbose = false;
-    let mut dry_run = false;
-    for argument in tail {
-        match argument.to_string_lossy().as_ref() {
-            "--check" if !check => check = true,
-            "--verbose" if !verbose => verbose = true,
-            "--dry-run" if !dry_run => dry_run = true,
-            value => {
-                return Err(CkError::Usage(format!(
-                    "unknown or repeated upgrade flag '{value}'\n\n{UPGRADE_HELP}"
-                )))
-            }
-        }
-    }
-    if check && dry_run {
-        return Err(CkError::Usage(format!(
-            "cannot combine --check and --dry-run\n\n{UPGRADE_HELP}"
-        )));
-    }
-    Ok(Command::Upgrade {
-        check,
-        verbose,
-        dry_run,
-    })
+    ck_upgrade_cli::parse(tail)
 }
 
 fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<CkArgs, CkError> {
@@ -6810,7 +6792,7 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<CkArgs, CkErro
     // Built-in domains accept the dispatcher flags anywhere (`ck module list
     // --subc <file>` is long-standing usage); an external domain's tail is
     // forwarded verbatim so the ck-<domain> tool parses its own flags.
-    let tail = if is_builtin_domain(&domain) && domain != "doctor" {
+    let tail = if is_builtin_domain(&domain) && !matches!(domain.as_str(), "doctor" | "window") {
         let mut positionals = Vec::new();
         let mut iter = raw_tail.into_iter();
         while let Some(arg) = iter.next() {
@@ -6885,7 +6867,10 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
         "config" => config_cli::parse(tail),
         "policy-root" => policy_root_cli::parse(tail),
         "stack" => stack_cli::parse(tail),
-        "window" => window_cli::parse(tail),
+        // Reject the retired domain here rather than searching PATH for ck-window.
+        "window" => Err(CkError::Usage(
+            "unknown command 'window'. Run ck --help.".into(),
+        )),
         "setup" => ck_setup_cli::parse(tail),
         "upgrade"
             if tail
@@ -10789,6 +10774,7 @@ mod tests {
                 check: false,
                 verbose: false,
                 dry_run: false,
+                ..
             }
         ));
         assert!(matches!(
@@ -10797,6 +10783,7 @@ mod tests {
                 check: true,
                 verbose: false,
                 dry_run: false,
+                ..
             }
         ));
         assert!(matches!(
@@ -10805,6 +10792,7 @@ mod tests {
                 check: true,
                 verbose: true,
                 dry_run: false,
+                ..
             }
         ));
         assert!(matches!(
@@ -10813,6 +10801,7 @@ mod tests {
                 check: false,
                 verbose: false,
                 dry_run: true,
+                ..
             }
         ));
         assert!(SETUP_HELP.contains("without changing anything"));

@@ -1,0 +1,375 @@
+use super::*;
+use crate::window::update::{Change, ChangeAction, ChangeState, UpdateMetadata};
+use serde_json::{json, Value};
+
+const NEWER: &str = "19700101-000001-0001";
+
+fn change(action: ChangeAction, state: ChangeState) -> Change {
+    Change {
+        action,
+        state,
+        transaction: None,
+    }
+}
+
+fn journaled(index: usize, state: ChangeState) -> Change {
+    change(ChangeAction::Journal { index }, state)
+}
+
+fn update(rig: &Rig, changes: Vec<Change>) {
+    let mut metadata = UpdateMetadata::new("Updated Worker".into(), None);
+    metadata.finished_ms = Some(100);
+    metadata.changes = changes;
+    metadata.write(&rig.dir).unwrap();
+}
+
+fn run(rig: &Rig) -> super::super::RevertResult {
+    let plan = rig.windows.undo_candidates().unwrap().remove(0);
+    rig.windows
+        .undo_revert_with(&plan, &rig.env, &mut Vec::new())
+}
+
+fn inventory_rows(rig: &Rig, rows: &[Value]) {
+    fs::write(
+        rig.windows.root().join("installer-manifest.json"),
+        json!({"schema_version": 1, "mutations": rows, "extra": "keep"}).to_string(),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_undo_cannot_delete_an_absent_store_through_a_redirected_ancestor() {
+    let rig = Rig::new();
+    let original = rig.work.join("original/module");
+    let elsewhere = rig.work.join("elsewhere/module");
+    fs::create_dir_all(&original).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    let folder_alias = rig.work.join("alias");
+    std::os::unix::fs::symlink(original.parent().unwrap(), &folder_alias).unwrap();
+    let anchor = crate::window::update::StoreAnchor::capture(&original.join("store.db")).unwrap();
+    update(
+        &rig,
+        vec![change(
+            ChangeAction::AbsentStore {
+                data_folder: folder_alias.join("module"),
+                relative: "store.db".into(),
+                module: "worker".into(),
+                captured_ms: 100,
+                anchor: Some(anchor),
+            },
+            ChangeState::Done,
+        )],
+    );
+    fs::remove_file(&folder_alias).unwrap();
+    std::os::unix::fs::symlink(elsewhere.parent().unwrap(), &folder_alias).unwrap();
+    let untouched = elsewhere.join("store.db");
+    fs::write(&untouched, "unrelated store").unwrap();
+    let result = run(&rig);
+    assert_ne!(result.exit(), 0);
+    assert!(result
+        .report
+        .message
+        .unwrap()
+        .contains("Store location changed since capture"));
+    assert_eq!(fs::read(&untouched).unwrap(), b"unrelated store");
+}
+
+#[test]
+fn upgrade_undo_preserves_other_rows_and_resumes_after_each_native_step() {
+    for stop_at in [
+        None,
+        Some("before-undo-mark"),
+        Some("after-undo-mark"),
+        Some("after-undo-inventory-write"),
+        Some("after-undo-inventory-mark"),
+        Some("after-undo-self-mark"),
+        Some("after-start"),
+    ] {
+        let rig = Rig::new();
+        let worker = rig.work.join("worker");
+        let ck = rig.work.join(if cfg!(windows) { "ck.exe" } else { "ck" });
+        let absent = rig.work.join("new.db");
+        let worker_step = rig.file(&worker, Some(b"worker N"), Some(b"worker N+1"), None, None);
+        let self_step = rig.file(&ck, Some(b"ck N"), Some(b"ck N+1"), None, None);
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            fs::write(rig.work.join(format!("new.db{suffix}")), b"new store").unwrap();
+        }
+        let before =
+            json!({"kind":"managed-binary", "path": worker, "version":"1", "stores":{"new.db":1}});
+        let after =
+            json!({"kind":"managed-binary", "path": worker, "version":"2", "stores":{"new.db":2}});
+        let unrelated = json!({"kind":"unrelated", "path":worker, "version":"other"});
+        inventory_rows(&rig, &[after.clone(), unrelated.clone()]);
+        let changes = vec![
+            change(
+                ChangeAction::AbsentStore {
+                    data_folder: rig.work.clone(),
+                    relative: "new.db".into(),
+                    module: "worker".into(),
+                    captured_ms: 100,
+                    anchor: Some(crate::window::update::StoreAnchor::capture(&absent).unwrap()),
+                },
+                ChangeState::Done,
+            ),
+            journaled(worker_step, ChangeState::Done),
+            journaled(self_step, ChangeState::Done),
+            change(
+                ChangeAction::Inventory {
+                    row_kind: "managed-binary".into(),
+                    path: worker.clone(),
+                    before: Some(before.clone()),
+                    after: Some(after),
+                },
+                ChangeState::Done,
+            ),
+        ];
+        update(&rig, changes);
+        rig.env.fail_store_at.set(stop_at);
+        let result = run(&rig);
+        if let Some(point) = stop_at {
+            assert_eq!(
+                result.outcome,
+                Outcome::StoppedPartWay,
+                "{point}: {}",
+                result.human()
+            );
+            if matches!(
+                point,
+                "after-undo-inventory-write" | "after-undo-inventory-mark"
+            ) {
+                assert_eq!(fs::read(&worker).unwrap(), b"worker N");
+                assert!(!absent.exists());
+                assert_eq!(
+                    fs::read(&ck).unwrap(),
+                    b"ck N+1",
+                    "ck must be restored last"
+                );
+            }
+            let resumed = run(&rig);
+            assert_eq!(
+                resumed.outcome,
+                Outcome::Reverted,
+                "{point}: {}",
+                resumed.human()
+            );
+        } else {
+            assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+        }
+        assert_eq!(fs::read(&ck).unwrap(), b"ck N");
+        assert_eq!(fs::read(&worker).unwrap(), b"worker N");
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            assert!(!rig.work.join(format!("new.db{suffix}")).exists());
+        }
+        let disk: Value = serde_json::from_slice(
+            &fs::read(rig.windows.root().join("installer-manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(disk["mutations"], json!([before, unrelated]));
+        assert_eq!(disk["extra"], "keep");
+    }
+}
+
+#[test]
+fn upgrade_undo_checks_the_after_state_and_refuses_install_recovery() {
+    let rig = Rig::new();
+    let target = rig.work.join("changed-by-setup");
+    let index = rig.file(&target, Some(b"old"), Some(b"updated"), None, None);
+    update(&rig, vec![journaled(index, ChangeState::Done)]);
+    fs::write(&target, b"setup changed the target").unwrap();
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
+    assert!(result.human().contains("changed-by-setup"));
+    assert!(result.human().contains("expected placed sha256"));
+    assert!(!rig.env.happened("stop/restart"));
+    let manifest = rig.windows.root().join("installer-manifest.json");
+    let journal = crate::setup::install_journal::Journal::create(&manifest).unwrap();
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
+    assert!(result
+        .human()
+        .contains("An install transaction needs recovery"));
+    assert_eq!(fs::read(&target).unwrap(), b"setup changed the target");
+    drop(journal);
+}
+
+#[test]
+fn upgrade_undo_checks_for_install_recovery_again_after_confirmation() {
+    let rig = Rig::new();
+    let target = rig.work.join("worker");
+    let index = rig.file(&target, Some(b"old"), Some(b"new"), None, None);
+    update(&rig, vec![journaled(index, ChangeState::Done)]);
+    let manifest = rig.windows.root().join("installer-manifest.json");
+    rig.env.change_on_prompt.replace(Some(Box::new(move || {
+        crate::setup::install_journal::Journal::create(&manifest).unwrap();
+    })));
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
+    assert!(result
+        .human()
+        .contains("An install transaction needs recovery"));
+    assert!(!rig.env.happened("stop/restart"));
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+}
+
+#[test]
+fn upgrade_undo_preserves_custom_definition_but_refuses_a_changed_program() {
+    for platform in [
+        RuntimePlatform::Macos,
+        RuntimePlatform::Linux,
+        RuntimePlatform::Windows,
+    ] {
+        check_custom_definition(platform);
+    }
+}
+
+fn check_custom_definition(platform: RuntimePlatform) {
+    for tamper in [false, true] {
+        let mut rig = Rig::new();
+        let root = rig.windows.root();
+        let paths = runtime::runtime_paths(platform, &root.join("bin"), &rig.work);
+        let path = paths.definition.clone();
+        let after = runtime::desired_definition_checked(platform, &paths).unwrap();
+        let (before, custom) = match platform {
+            RuntimePlatform::Macos => (
+                after.replace("<integer>10</integer>", "<integer>11</integer>"),
+                after.replace(
+                    "<key>ThrottleInterval</key><integer>10</integer>",
+                    "<key>ProcessType</key><string>Interactive</string>",
+                ),
+            ),
+            RuntimePlatform::Linux => (
+                after.replace("TimeoutStopSec=35", "TimeoutStopSec=34"),
+                after.replace("KillMode=mixed", "KillMode=mixed\nNice=5"),
+            ),
+            RuntimePlatform::Windows => (
+                after.replace("<Count>255</Count>", "<Count>10</Count>"),
+                after.replace(
+                    "<RegistrationInfo>",
+                    "<RegistrationInfo><Description>Operator task notes</Description>",
+                ),
+            ),
+        };
+        assert_ne!(before, after, "{platform:?}");
+        assert_ne!(custom, after, "{platform:?}");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let index = rig.file(
+            &path,
+            Some(before.as_bytes()),
+            Some(after.as_bytes()),
+            None,
+            None,
+        );
+        update(&rig, vec![journaled(index, ChangeState::Done)]);
+        let custom = if tamper {
+            let changed = custom.replace("ck-subc", "other-program");
+            assert_ne!(changed, custom, "{platform:?}");
+            changed
+        } else {
+            custom
+        };
+        fs::write(&path, &custom).unwrap();
+        rig.env.platform.set(Some(platform));
+        rig.env.real_stack = Some(Stack::with_test_paths(root, platform, paths));
+        let result = run(&rig);
+        let expected = if tamper {
+            Outcome::RefusedBeforeChange
+        } else {
+            Outcome::Reverted
+        };
+        assert_eq!(result.outcome, expected, "{platform:?}: {}", result.human());
+        assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+        assert_eq!(rig.env.happened("stop/restart"), !tamper);
+    }
+}
+
+#[test]
+fn upgrade_undo_skips_inline_rollback_and_marks_the_legacy_step() {
+    let rig = Rig::new();
+    let failed = rig.work.join("crashed-module");
+    let other = rig.work.join("other-module");
+    let failed_step = rig.file(
+        &failed,
+        Some(b"old failed"),
+        Some(b"new failed"),
+        None,
+        None,
+    );
+    let other_step = rig.file(&other, Some(b"old other"), Some(b"new other"), None, None);
+    fs::write(&failed, b"old failed").unwrap();
+    update(
+        &rig,
+        vec![
+            journaled(failed_step, ChangeState::Undone),
+            journaled(other_step, ChangeState::Done),
+        ],
+    );
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    assert_eq!(fs::read(&failed).unwrap(), b"old failed");
+    assert_eq!(fs::read(&other).unwrap(), b"old other");
+    assert_eq!(rig.edit().snapshot().steps_undone(), 2);
+}
+
+#[test]
+fn upgrade_undo_revalidates_newest_after_confirmation_and_resumes_newer_first() {
+    let rig = Rig::new();
+    let target = rig.work.join("target");
+    rig.file(&target, Some(b"old"), Some(b"new"), None, None);
+    let newer = rig.windows.root().join("windows").join(NEWER);
+    let dir = newer.clone();
+    rig.env.change_on_prompt.replace(Some(Box::new(move || {
+        fs::create_dir(&dir).unwrap();
+        journal::create(&dir, NEWER, 1_000, Some("newer".into())).unwrap();
+    })));
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
+    assert!(result.human().contains("newest update changed"));
+    assert!(!rig.env.happened("stop/restart"));
+
+    let mut locked = Locked::open(rig.windows.root(), NEWER).unwrap();
+    locked
+        .append(Record::RevertStart {
+            owner: rig.env.owner().unwrap(),
+        })
+        .unwrap();
+    drop(locked);
+    assert_eq!(
+        rig.windows.snapshot(NEWER).unwrap().state(Owner::liveness),
+        State::RevertInterrupted
+    );
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    assert_eq!(
+        rig.windows.snapshot(NEWER).unwrap().state(Owner::liveness),
+        State::Reverted
+    );
+    assert_eq!(rig.edit().snapshot().state(Owner::liveness), State::Open);
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_undo_restores_a_symlink_removed_before_a_binary_placement() {
+    let rig = Rig::new();
+    let target = rig.work.join("shared");
+    let index = rig.file(&target, None, Some(b"new regular file"), None, None);
+    let prior = PathBuf::from("local-target");
+    update(
+        &rig,
+        vec![
+            change(
+                ChangeAction::Symlink {
+                    path: target.clone(),
+                    before: Some(prior.clone()),
+                    after: None,
+                },
+                ChangeState::Done,
+            ),
+            journaled(index, ChangeState::Done),
+        ],
+    );
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    assert_eq!(fs::read_link(target).unwrap(), prior);
+}

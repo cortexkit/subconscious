@@ -120,7 +120,8 @@ key before the worker switches to signing with it.
         "linux-x64": { … }, "linux-arm64": { … }, "windows-x64": { … }
       }
     },
-    "aft": { … }, "mc": { … }, "insula": { … }, "claustrum": { … }, "synapse": { … }
+    "aft": { …, "stores": { "db/index.sqlite": 2 } },
+    "mc": { … }, "insula": { … }, "claustrum": { … }, "synapse": { … }
   }
 }
 ```
@@ -155,6 +156,21 @@ Rules:
   subc-protocol ≥ 0.19 sends a HELLO that ck-subc < 0.17.20 refuses
   ("missing field `consumes`"), so placing such a module beside an old
   daemon fails at registration — a fact no release stated until now.
+- **`stores`** declares the module's SQLite stores and their format numbers.
+  The owner publishes it in `release-manifest.json` (`{"stores":{"db/index.sqlite":2}}`)
+  and the ingester copies the object into the component entry. An absent field,
+  `null`, or `{}` declares no stores; the ingester leaves the index field out
+  for an absent or `null` declaration. Core's declaration is ignored.
+  Both the ingester and `ck` require an object with unique keys and integer
+  values from 1 to 2147483647. Keys are relative to the module's data folder,
+  use `/` separators, and may not contain empty, `.` or `..` segments,
+  backslashes, or colons. Keys that differ only in JSON escaping are duplicates.
+  The ingester refuses a violation as `stores_malformed`. `ck` names and refuses
+  the malformed declaration for that module, not the index. An explicitly
+  requested setup still fails if any of its requested targets is refused.
+  At use time `ck` refuses store paths that traverse a symlink or reparse point
+  in the module folder. The field is additive: older `ck` versions ignore it,
+  and newer `ck` versions accept indexes with or without it.
 - **Digests are verified at ingest.** The ingester downloads every listed
   archive once, computes sha256, and compares it to the sidecar; a mismatch
   refuses the whole release. `ck` still verifies the sidecar-equal digest
@@ -686,6 +702,9 @@ Restart semantics are target-specific:
 - `ck` self-update has no runtime restart. It is always the final selected
   target, after the daemon and all modules have completed, so its failure
   cannot undo or strand their completed sequence.
+
+Upgrade undo stops the managed stack before replacing its stores; processes
+outside the managed stack must not write to those stores during undo.
 
 On Unix, self-update atomically publishes the replacement while the running
 process retains its previous inode. On Windows it moves the mapped `ck.exe`

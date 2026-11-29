@@ -362,6 +362,38 @@ pub(in crate::setup) fn undo(
     Ok(())
 }
 
+pub(super) fn undo_with_store_fallback(
+    step: &Step,
+    phase: Undo,
+    control: &mut impl Control,
+) -> Result<(), String> {
+    use crate::window::upgrade_recording::record;
+    let result = undo(step, phase, control);
+    if let (
+        Err(_),
+        Undo::Reactivate,
+        Action::Activation {
+            module: Some(module),
+            ..
+        },
+    ) = (&result, phase, &step.action)
+    {
+        let mut has_copy = false;
+        record(|recording| {
+            has_copy = recording.has_armed_store(module)?;
+            Ok(())
+        })?;
+        if has_copy {
+            control.stop(Some(module))?;
+            wait_for_build(step, control, Some(module), None, "the module did not stop")?;
+            record(|recording| recording.latch_failed_reactivation(module))?;
+            eprintln!("{module} could not start on its older version because its data was already updated. Run `ck upgrade --undo` to put its data back.");
+            return Ok(());
+        }
+    }
+    result
+}
+
 fn daemon_needed(step: &Step, reason: &str) -> String {
     refusal(
         step,

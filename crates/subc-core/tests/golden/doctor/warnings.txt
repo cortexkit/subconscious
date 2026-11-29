@@ -3,9 +3,8 @@ ck doctor · this Mac · 10:24
 3 things need attention
   ! vault: The Anthropic account "work" needs signing in again.
       Run: ck doctor --fix
-  ! Window 20261128-232029-9f13 is still waiting for you to keep or undo its update (5 changes).
-      Keep it: ck window keep 20261128-232029-9f13
-      Undo it: ck window revert 20261128-232029-9f13
+  ! indexer was unhealthy after Updated Indexer at 10:24.
+      Undo it: ck upgrade --undo
   ! search's check exited without a report.
       Run: ck upgrade
 

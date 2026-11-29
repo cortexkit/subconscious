@@ -1,3 +1,5 @@
+import type { StoreFormats } from "./stores";
+
 export type ComponentId =
   | "core"
   | "aft"
@@ -68,6 +70,7 @@ export interface ComponentEntry {
   version: string | null;
   train: string | null;
   requires_core: string | null;
+  stores?: StoreFormats;
   assets: Record<string, Record<string, AssetEntry>>;
 }
 

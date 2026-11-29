@@ -453,7 +453,26 @@ impl Journal {
             version: VERSION,
             id: format!("{:x}-{timestamp:x}", std::process::id()),
         })?;
+        crate::window::upgrade_recording::record(|recording| {
+            recording.begin_transaction(journal.id())
+        })?;
         Ok(journal)
+    }
+
+    pub(super) fn active_id(manifest: &Path) -> Result<Option<String>, String> {
+        let path = Self::path(manifest);
+        let mut file = match subc_os::open_regular_nofollow(&path) {
+            Ok(file) => file,
+            Err(subc_os::OpenRegularError::Io(error))
+                if error.kind() == io::ErrorKind::NotFound =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(journal_error(&path, error)),
+        };
+        verify_journal_owner(&file).map_err(|error| journal_error(&path, error))?;
+        let (state, _) = read_state(&mut file, &path)?;
+        Ok(state.id)
     }
 
     pub fn open(manifest: &Path) -> Result<Option<Self>, String> {
@@ -531,6 +550,22 @@ impl Journal {
 
     pub(super) fn prepare(&mut self, step: Step) -> Result<usize, String> {
         let index = self.state.steps.len();
+        crate::window::upgrade_recording::record(|recording| match &step.action {
+            Action::File(file) | Action::Bundle(file) => recording.prepare_file(
+                self.id(),
+                &step.target,
+                file.before.as_deref(),
+                file.after.as_deref(),
+                matches!(step.action, Action::Bundle(_)),
+            ),
+            Action::Activation { module, .. } => recording.add(
+                Some(self.id()),
+                crate::window::update::ChangeAction::Restart {
+                    module: module.clone().unwrap_or_else(|| "daemon".into()),
+                },
+            ),
+            _ => Ok(()),
+        })?;
         let record = match step.action {
             Action::Bootstrap { .. } => Record::Handover {
                 seal: make_seal(&self.state.steps, Some(&step))?,
@@ -729,6 +764,16 @@ impl Journal {
                     identity,
                 )?);
             }
+        }
+        if let Some(id) = self.state.id.as_deref() {
+            crate::window::upgrade_recording::record(|recording| {
+                recording.complete_transaction(
+                    id,
+                    outcome == Outcome::Committed,
+                    !self.state.steps.is_empty(),
+                )
+            })
+            .map_err(|error| CleanupRefusal::at(&self.path, error))?;
         }
         if !busy.is_empty() {
             let path = self.path.clone();
@@ -936,6 +981,7 @@ pub(super) mod bootstrap;
 pub(crate) mod bundle;
 pub(super) mod directory;
 pub(super) mod files;
+pub(crate) use files::{move_install_image, moves_mapped_image};
 mod legacy;
 #[cfg(unix)]
 pub(super) mod profile;

@@ -18,6 +18,122 @@ use super::{
 
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
+pub(super) fn owner_lease(
+    target: &Path,
+    snapshot: Option<&Path>,
+) -> Result<Option<std::fs::File>, String> {
+    let (module, lock) = if target
+        .file_name()
+        .is_some_and(|name| name == "fed-state.sqlite")
+    {
+        (
+            "federated client".into(),
+            target.with_file_name("fed-state.lock"),
+        )
+    } else {
+        let live = paths::info(target)?.is_some();
+        if !live && snapshot.is_none() {
+            return Ok(None);
+        }
+        let target = crate::setup::canonical_store_file(target)?;
+        let source = if live {
+            Some(target.as_path())
+        } else {
+            snapshot
+        };
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let Some((module, namespace)) = store_owner(source)? else {
+            return Ok(None);
+        };
+        let lock = target.with_file_name(lease_filename(&module, &namespace));
+        (module, lock)
+    };
+    let file = match crate::setup::install_journal::open_journal(&lock, false) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error_at(&lock, error)),
+    };
+    file.try_lock().map_err(|error| {
+        format!("Cannot undo while {module} holds the store owner lease: {error}.")
+    })?;
+    Ok(Some(file))
+}
+
+fn lease_filename(module: &str, namespace: &str) -> String {
+    let identity = format!("{module}\x1fsqlite\x1f{namespace}");
+    let hash = identity
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{hash:016x}.lease")
+}
+
+fn store_owner(path: &Path) -> Result<Option<(String, String)>, String> {
+    use rusqlite::OptionalExtension;
+    let canonical = crate::setup::canonical_store_file(path)?;
+    let mut file =
+        subc_os::open_regular_nofollow_all(&canonical).map_err(|error| error_at(path, error))?;
+    let mut header = [0; 16];
+    match file.read_exact(&mut header) {
+        Ok(()) if &header == b"SQLite format 3\0" => (),
+        Ok(()) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error_at(path, error)),
+    }
+    drop(file);
+    let db = crate::setup::open_store_reader(&canonical)?;
+    let owner_exists = db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cortexkit_owner')", [], |row| row.get::<_, bool>(0))
+        .map_err(|error| error_at(path, error))?;
+    if !owner_exists {
+        return Ok(None);
+    }
+    db.query_row(
+        "SELECT module_id, storage_namespace FROM cortexkit_owner WHERE id = 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(|error| error_at(path, error))
+}
+
+#[cfg(test)]
+#[test]
+fn store_owner_lease_matches_writer_and_refuses_a_held_lock() {
+    let root = cortexkit_test_support::ScratchDir::new("undo-store-owner-lease");
+    let db = root.join("records.db");
+    let lease = root.join("30335ee1e6ccd442.lease");
+    assert_eq!(
+        lease_filename("worker", "default"),
+        "30335ee1e6ccd442.lease"
+    );
+    let source = root.join("source.db");
+    let writer = rusqlite::Connection::open(&source).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL; \
+         CREATE TABLE cortexkit_owner (id INTEGER, module_id TEXT, storage_namespace TEXT); \
+         INSERT INTO cortexkit_owner VALUES (1, 'worker', 'default'); \
+         PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+    drop(writer);
+    std::fs::copy(&source, &db).unwrap();
+    assert!(!files::suffix(&db, "-wal").exists() && !files::suffix(&db, "-shm").exists());
+    assert!(owner_lease(&db, None).unwrap().is_none());
+    let held = crate::setup::install_journal::open_journal(&lease, true).unwrap();
+    held.try_lock().unwrap();
+    let error = owner_lease(&db, None).unwrap_err();
+    assert!(
+        error.contains("worker holds the store owner lease"),
+        "{error}"
+    );
+    drop(held);
+    assert!(owner_lease(&db, None).unwrap().is_some());
+}
+
 pub(super) struct Store<'a> {
     pub target: &'a Path,
     pub directory: &'a Path,
@@ -203,6 +319,10 @@ impl Store<'_> {
         integrity: impl FnOnce(&Path) -> Result<(), String>,
         checkpoint: impl Fn(&str) -> Result<(), String>,
     ) -> Result<(), String> {
+        files::check_parent(self.target)?;
+        let snapshot = self.saved().join("snapshot");
+        files::check_parent(&snapshot)?;
+        let _lease = owner_lease(self.target, Some(&snapshot))?;
         let live = self.live()?;
         let placed = self.placed();
         let (last, previous) = self.most_recent_attempt()?;

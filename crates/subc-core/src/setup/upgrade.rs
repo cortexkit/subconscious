@@ -130,34 +130,55 @@ fn observe_registration_channels(targets: &mut [ManagedUpgradeTarget], path: &Pa
 /// Recover under the install lock before reading ownership or checking the
 /// core version that upgrades of dependent modules require.
 /// Previews report the journal without locking or changing it.
+pub enum UpgradeDiscovery {
+    Ready(Option<InstallHold>, Vec<ManagedUpgradeTarget>),
+    Recovered(Option<u64>),
+}
+
 pub fn lock_and_discover_upgrade_targets(
     executable: &Path,
     subc: Option<&Path>,
     check_only: bool,
-) -> Result<(Option<InstallHold>, Vec<ManagedUpgradeTarget>), String> {
+    json: bool,
+) -> Result<UpgradeDiscovery, String> {
     let hold = if check_only {
         None
     } else {
         Some(take_install_hold("ck upgrade")?)
     };
     if !check_only {
-        recover_upgrade(executable, || subc.map(Path::to_owned))?;
+        let root = load_current_inventory_root()?;
+        let manifest = root.join("installer-manifest.json");
+        if super::install_journal::Journal::exists(&manifest)? {
+            if let Some(finished) = recover_upgrade(executable, || subc.map(Path::to_owned))? {
+                return Ok(UpgradeDiscovery::Recovered(finished));
+            }
+        } else {
+            super::upgrade_backup::recover(&root, || Ok(()))?;
+            super::install_journal::bootstrap::refuse_legacy(
+                &manifest,
+                &load_current_inventory()?,
+            )?;
+        }
     } else {
         use super::install_journal::{retired, Journal, Status};
         let manifest = current_manifest()?;
         match Journal::status(&manifest)? {
-            Some(Status::Retired) => println!(
-                "Completed install transactions still have leftovers listed in {}.",
-                retired::path(&manifest).display()
+            Some(Status::Retired) => upgrade_line(
+                json,
+                &format!(
+                    "Completed install transactions still have leftovers listed in {}.",
+                    retired::path(&manifest).display()
+                ),
             ),
             Some(Status::Open | Status::NeedsCleanup) => {
-                println!("{}", unfinished_install(&manifest))
+                upgrade_line(json, &unfinished_install(&manifest))
             }
             None => {}
         }
     }
     let discovered = discover_current_upgrade_targets(executable, None)?;
-    Ok((hold, discovered))
+    Ok(UpgradeDiscovery::Ready(hold, discovered))
 }
 
 /// Takes the install lock for the current install root, for an applying
@@ -173,7 +194,7 @@ pub(super) fn take_install_hold(command: &str) -> Result<InstallHold, String> {
 pub(super) fn recover_upgrade(
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
-) -> Result<(), String> {
+) -> Result<Option<Option<u64>>, String> {
     let root = load_current_inventory_root()?;
     let platform = super::runtime::RuntimePlatform::current();
     let paths = super::runtime::session_runtime_paths(
@@ -182,18 +203,21 @@ pub(super) fn recover_upgrade(
         &super::apply::user_home()?,
     );
     let manifest = root.join("installer-manifest.json");
-    super::install_journal::system::recover_locked(
-        &manifest,
-        executable,
-        connection,
-        &paths,
-        &mut super::runtime::SystemCommandRunner,
-    )?;
+    let finished = super::upgrade_backup::recover(&root, || {
+        super::install_journal::system::recover_locked(
+            &manifest,
+            executable,
+            connection,
+            &paths,
+            &mut super::runtime::SystemCommandRunner,
+        )
+    })?;
     let inventory = Inventory::read(
         manifest.clone(),
         &super::model::PlatformObservation::current().to_string(),
     )?;
-    super::install_journal::bootstrap::refuse_legacy(&manifest, &inventory)
+    super::install_journal::bootstrap::refuse_legacy(&manifest, &inventory)?;
+    Ok(finished)
 }
 
 pub(super) fn current_manifest() -> Result<PathBuf, String> {
@@ -208,7 +232,7 @@ pub(super) fn unresumed_activation_refusal(path: &Path) -> Result<Option<String>
     })
 }
 
-fn unfinished_install(manifest: &Path) -> String {
+pub(crate) fn unfinished_install(manifest: &Path) -> String {
     format!("An install transaction needs recovery at {}; run ck setup or ck upgrade in a terminal first.", super::install_journal::Journal::path(manifest).display())
 }
 
@@ -406,7 +430,7 @@ fn inventory_string(inventory: &Inventory, path: &Path, key: &str) -> Option<Str
 
 /// The managed data directory, resolved the way setup resolves it; the
 /// inventory and the placed binaries both live under it.
-fn load_current_inventory_root() -> Result<PathBuf, String> {
+pub(super) fn load_current_inventory_root() -> Result<PathBuf, String> {
     if cfg!(windows) {
         return env::var_os("LOCALAPPDATA")
             .filter(|value| !value.is_empty())
@@ -431,7 +455,7 @@ fn load_current_inventory_root() -> Result<PathBuf, String> {
 }
 
 /// A read-only view of the current inventory: see [`Inventory::load_snapshot`].
-fn load_current_inventory() -> Result<Inventory, String> {
+pub(super) fn load_current_inventory() -> Result<Inventory, String> {
     Inventory::load_snapshot(
         load_current_inventory_root()?.join("installer-manifest.json"),
         super::model::PlatformObservation::current()
@@ -754,6 +778,7 @@ pub fn observed_upgrade_targets(
                     .map(|floor| (component, floor))
             })
             .collect();
+        observed.stores = index.store_formats();
     }
     match roster {
         Ok(modules) => {
@@ -829,7 +854,7 @@ fn default_upgrade_config_path() -> PathBuf {
     subc_daemon::daemon_config::default_config_path()
 }
 
-fn upgrade_config_path(inventory: &Inventory) -> PathBuf {
+pub(super) fn upgrade_config_path(inventory: &Inventory) -> PathBuf {
     inventory
         .paths_for_kind("configuration")
         .into_iter()
@@ -845,6 +870,8 @@ fn upgrade_config_path(inventory: &Inventory) -> PathBuf {
 pub enum UpgradeOutput {
     /// `ck upgrade`: completion lines on stdout, warnings on stderr.
     Terminal,
+    /// Leave stdout to the machine-readable result.
+    Json,
     /// The terminal app owns the screen, where a stray write would corrupt
     /// the frame. Nothing is printed: warnings are kept for
     /// [`SystemUpgradeBackend::take_warnings`], and the app reports each
@@ -880,6 +907,7 @@ impl Lines {
                 #[cfg(test)]
                 self.printed.push(line);
             }
+            UpgradeOutput::Json => eprintln!("{line}"),
             UpgradeOutput::Kept => {}
         }
     }
@@ -1264,6 +1292,12 @@ impl SystemUpgradeBackend {
         archive_sha256: Option<&str>,
     ) -> Result<(), String> {
         let digest = sha256_file(destination)?;
+        let stores = self
+            .assets
+            .store_formats(target.component)
+            .and_then(Result::ok)
+            .as_ref()
+            .and_then(super::release_stores::inventory_field);
         // A replacement changes the inode, so retain the extracted-binary
         // ownership digest, the archive digest currency compares to the index,
         // and the self-reported version for the next dashboard. Version text is
@@ -1291,6 +1325,9 @@ impl SystemUpgradeBackend {
                 if let Some(version) = version {
                     fields.insert("version".into(), Value::String(version));
                 }
+                if let Some(stores) = stores {
+                    fields.insert("stores".into(), stores);
+                }
                 self.inventory
                     .record("binary-placement", destination, fields);
                 return Ok(());
@@ -1301,6 +1338,8 @@ impl SystemUpgradeBackend {
             ));
         }
         for kind in kinds {
+            self.inventory
+                .update_owned_field(kind, destination, "stores", stores.clone())?;
             self.inventory
                 .update_owned_string(kind, destination, "sha256", digest.clone())?;
             match archive_sha256 {
@@ -1871,9 +1910,17 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 }
 
-pub fn render_execution_report(report: &UpgradeExecutionReport) {
+pub fn render_execution_report(report: &UpgradeExecutionReport, json: bool) {
     for evidence in &report.evidence {
-        println!("{evidence}");
+        upgrade_line(json, &evidence.to_string());
+    }
+}
+
+fn upgrade_line(json: bool, line: &str) {
+    if json {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
     }
 }
 
@@ -2885,6 +2932,7 @@ pub(super) mod tests {
                 release: "subc-core-v0.17.20".to_string(),
                 version: Some("0.17.20".to_string()),
                 requires_core: None,
+                stores: None,
                 assets: assets("ck-subc", "0.17.20", "new-daemon"),
             },
         );
@@ -2894,6 +2942,7 @@ pub(super) mod tests {
                 release: "v1.0.0".to_string(),
                 version: Some("1.0.0".to_string()),
                 requires_core: Some("0.17.20".to_string()),
+                stores: None,
                 assets: assets("ck-aft", "1.0.0", "new-aft"),
             },
         );

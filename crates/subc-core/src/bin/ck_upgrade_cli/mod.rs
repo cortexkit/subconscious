@@ -1,42 +1,195 @@
 #[cfg(feature = "test-support")]
 use std::env;
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, ffi::OsString, path::Path};
 
 use subc_core::setup::{self, text::upgrade_current_summary};
 
-use super::{ck_hub_setup, discover_connection_file, fetch_supervised_roster, CkError};
+use super::{
+    ck_hub_setup, discover_connection_file, fetch_supervised_roster, CkError, Command, UPGRADE_HELP,
+};
+
+mod backup;
+pub(super) mod record;
+mod undo_command;
+
+#[derive(Clone, Copy)]
+pub(super) enum Undo {
+    Restore,
+    List,
+    Forget,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Options {
+    pub check: bool,
+    pub verbose: bool,
+    pub dry_run: bool,
+    pub backup: Option<bool>,
+    pub json: bool,
+}
+
+pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
+    if let Some((flag, args)) = tail.split_first() {
+        if flag.as_encoded_bytes().starts_with(b"--record-") {
+            return record::parse(flag, args).map(Command::UpgradeRecord);
+        }
+    }
+    let (mut check, mut dry_run, mut verbose, mut undo, mut list, mut forget) =
+        (false, false, false, false, false, false);
+    let mut backup = None;
+    let usage = |message| CkError::Usage(format!("{message}\n\n{UPGRADE_HELP}"));
+    for argument in tail {
+        match argument.to_string_lossy().as_ref() {
+            "--check" if !check => check = true,
+            "--dry-run" if !dry_run => dry_run = true,
+            "--verbose" if !verbose => verbose = true,
+            "--backup" if backup.is_none() => backup = Some(true),
+            "--no-backup" if backup.is_none() => backup = Some(false),
+            "--undo" if !undo => undo = true,
+            "--list" if !list => list = true,
+            "--forget" if !forget => forget = true,
+            "--backup" if backup == Some(false) => {
+                return Err(usage("cannot combine --backup and --no-backup".into()))
+            }
+            "--no-backup" if backup == Some(true) => {
+                return Err(usage("cannot combine --backup and --no-backup".into()))
+            }
+            value => return Err(usage(format!("unknown or repeated upgrade flag '{value}'"))),
+        }
+    }
+    if check && dry_run {
+        return Err(usage("cannot combine --check and --dry-run".into()));
+    }
+    if list && forget {
+        return Err(usage("cannot combine --list and --forget".into()));
+    }
+    if undo && (check || dry_run || backup.is_some() || verbose) {
+        return Err(usage(
+            "cannot combine --undo with upgrade planning or backup flags".into(),
+        ));
+    }
+    if !undo && (list || forget) {
+        return Err(usage("--list and --forget require --undo".into()));
+    }
+    let undo = undo.then_some(if list {
+        Undo::List
+    } else if forget {
+        Undo::Forget
+    } else {
+        Undo::Restore
+    });
+    Ok(Command::Upgrade {
+        check,
+        dry_run,
+        verbose,
+        backup,
+        undo,
+    })
+}
+
+#[derive(Default)]
+struct Report {
+    backup: bool,
+    backup_bytes: u64,
+    finished_record: bool,
+}
 
 pub(super) async fn upgrade_command(
     executable: &Path,
     subc: Option<&Path>,
-    check: bool,
-    verbose: bool,
-    dry_run: bool,
+    options: Options,
+    undo: Option<Undo>,
 ) -> Result<(), CkError> {
+    if let Some(undo) = undo {
+        return undo_command::run(subc, undo, options.json).await;
+    }
+    let mut report = Report::default();
+    let result = apply_command(executable, subc, options, &mut report).await;
+    if !options.check && !options.dry_run && (result.is_ok() || report.finished_record) {
+        let connection = subc.map(Path::to_owned);
+        let swept = tokio::task::spawn_blocking(move || {
+            subc_core::window::Windows::sweep_after_upgrade(connection.as_deref())
+        })
+        .await;
+        if let Err(error) = swept
+            .map_err(|error| error.to_string())
+            .and_then(|result| result)
+        {
+            eprintln!("Could not check saved updates: {error}");
+        }
+    }
+    if options.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "schema": "ck.upgrade/v1",
+                "backup": report.backup,
+                "backup_bytes": report.backup_bytes,
+            })
+        );
+    }
+    result
+}
+
+async fn apply_command(
+    executable: &Path,
+    subc: Option<&Path>,
+    options: Options,
+    summary: &mut Report,
+) -> Result<(), CkError> {
+    let Options {
+        check,
+        verbose,
+        dry_run,
+        backup: flag,
+        json,
+    } = options;
+    macro_rules! line {
+        ($($args:tt)*) => { if json { eprintln!($($args)*); } else { println!($($args)*); } };
+    }
+    let text = |message: String| {
+        if json {
+            eprint!("{message}");
+        } else {
+            print!("{message}");
+        }
+    };
     // Keep the discovered path for post-restart verification (core versions come from the binary).
     let connection = discover_connection_file(subc).ok();
     let connection_path = subc
         .map(Path::to_path_buf)
         .or_else(|| connection.as_ref().map(|found| found.path.clone()));
-    let (install_hold, discovered) =
-        setup::lock_and_discover_upgrade_targets(executable, subc, check || dry_run)
-            .map_err(CkError::rejected)?;
+    let discovery = setup::with_upgrade_output(json, || {
+        setup::lock_and_discover_upgrade_targets(executable, subc, check || dry_run, json)
+    })
+    .map_err(CkError::rejected)?;
+    let (install_hold, discovered) = match discovery {
+        setup::UpgradeDiscovery::Ready(hold, discovered) => (hold, discovered),
+        setup::UpgradeDiscovery::Recovered(finished) => {
+            if let Some(finished) = finished {
+                summary.backup = true;
+                line!("{}", backup::undo_line(finished));
+            }
+            line!("Run `ck upgrade` again to continue.");
+            return Ok(());
+        }
+    };
     let ownership_outcomes =
         setup::upgrade_ownership_outcomes(executable, &discovered).map_err(CkError::rejected)?;
     for outcome in &ownership_outcomes {
         if let setup::PlanOutcome::SetupNote { message } = outcome {
-            println!("{message}");
+            line!("{message}");
         }
     }
     if let Some(refusal) = setup::text::upgrade_ownership_refusal(&ownership_outcomes) {
-        println!("{refusal}");
+        line!("{refusal}");
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
     let has_vault = discovered
         .iter()
         .any(|item| item.target.binary == "ck-auth");
     if !has_vault {
-        println!("the vault and message bus are not installed yet; run ck setup");
+        line!("the vault and message bus are not installed yet; run ck setup");
     }
     let cache = setup::UpdateCache::from_environment();
     let source = setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET);
@@ -47,11 +200,11 @@ pub(super) async fn upgrade_command(
     let metadata = match setup::check_update_metadata(&cache, &source, &upgrade_roster).await {
         Ok(metadata) => metadata,
         Err(error @ setup::UpdateCheckError::IndexStale { .. }) => {
-            println!("{error}");
+            line!("{error}");
             return Err(CkError::UpdateCheck(error));
         }
         Err(error @ setup::UpdateCheckError::IndexUnreachable { .. }) => {
-            println!("{}", setup::not_checked_from_cache(&cache).render());
+            line!("{}", setup::not_checked_from_cache(&cache).render());
             return Err(CkError::UpdateCheck(error));
         }
         Err(error) => return Err(CkError::UpdateCheck(error)),
@@ -70,30 +223,34 @@ pub(super) async fn upgrade_command(
                 .find(|item| item.target.module_id() == Some("cerebellum"))
         })
         .flatten();
-    let index = if !check || cerebellum.is_some() {
-        Some(
-            source
-                .cloned_index()
-                .map_err(|error| CkError::Message(error.to_string()))?,
-        )
-    } else {
-        None
-    };
-    let planning_index = if check { None } else { index.as_ref() };
+    let index = source
+        .cloned_index()
+        .map_err(|error| CkError::Message(error.to_string()))?;
+    let planning_index = if check { None } else { Some(&index) };
     let observed = setup::observed_upgrade_targets(&metadata, &discovered, roster, planning_index);
     let plan = setup::plan_upgrade(&observed);
     if plan.is_authorized() {
-        if let Some((module, index)) = cerebellum.zip(index.as_ref()) {
+        if let Some(module) = cerebellum {
             if module
-                .chrome_extension_refresh_needed(index)
+                .chrome_extension_refresh_needed(&index)
                 .map_err(CkError::rejected)?
             {
-                println!("run ck setup to refresh the Chrome extension");
+                line!("run ck setup to refresh the Chrome extension");
             }
         }
     }
+    let backup_plan = setup::plan_backup(
+        &plan,
+        &discovered,
+        &index,
+        connection_path.as_deref(),
+        check,
+    )
+    .map_err(CkError::rejected)?;
+    summary.backup_bytes = backup_plan.bytes;
     if dry_run {
-        println!("{}", plan.render());
+        line!("{}", plan.render());
+        line!("Backup size: {} bytes.", backup_plan.bytes);
         return if plan.is_authorized() {
             Ok(())
         } else {
@@ -101,11 +258,8 @@ pub(super) async fn upgrade_command(
         };
     }
     if let Some(message) = setup::text::upgrade_plan_refusal(&plan) {
-        println!("{message}");
-        print!(
-            "{}",
-            setup::text::print_verbose_outcomes(&plan.outcomes, verbose)
-        );
+        line!("{message}");
+        text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
     let planned_mutations = plan
@@ -128,27 +282,23 @@ pub(super) async fn upgrade_command(
             })
             .collect::<Vec<_>>();
         if updates.is_empty() {
-            println!("{}", upgrade_current_summary(&discovered));
+            line!("{}", upgrade_current_summary(&discovered));
         } else {
             for update in updates {
-                println!("{update}");
+                line!("{update}");
             }
         }
-        print!(
-            "{}",
-            setup::text::print_verbose_outcomes(&plan.outcomes, verbose)
-        );
+        text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
+        line!("Backup size: {} bytes.", backup_plan.bytes);
         return Ok(());
     }
     if planned_mutations == 0 {
-        println!("{}", upgrade_current_summary(&discovered));
-        print!(
-            "{}",
-            setup::text::print_verbose_outcomes(&plan.outcomes, verbose)
-        );
+        line!("{}", upgrade_current_summary(&discovered));
+        text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
+        line!("Backup size: {} bytes.", backup_plan.bytes);
         drop(install_hold);
         if has_vault {
-            ck_hub_setup::run_upgrade(subc).await;
+            ck_hub_setup::run_upgrade(subc, json).await;
         }
         return Ok(());
     }
@@ -160,41 +310,75 @@ pub(super) async fn upgrade_command(
                 target, from, to, ..
             } = outcome
             {
-                println!("{}", setup::upgraded_line(*target, from, to));
+                line!("{}", setup::upgraded_line(*target, from, to));
             }
         }
-        println!("Done.");
-        print!(
-            "{}",
-            setup::text::print_verbose_outcomes(&plan.outcomes, verbose)
-        );
+        line!("Done.");
+        text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         drop(install_hold);
         if has_vault {
-            ck_hub_setup::run_upgrade(subc).await;
+            ck_hub_setup::run_upgrade(subc, json).await;
         }
         return Ok(());
     }
 
-    let index = index.expect("non-check upgrade loaded its planning index");
-    let mut backend = setup::SystemUpgradeBackend::new(
-        executable,
-        connection_path,
-        discovered,
-        index,
-        setup::UpgradeOutput::Terminal,
-    )
-    .map_err(CkError::rejected)?;
-    backend.set_supervised_modules(observed.supervised_modules.clone());
-    for &target in &observed.roster {
-        if let setup::UpgradeState::UpdateAvailable { from, to, .. } = observed.target_state(target)
-        {
-            backend.set_planned_from(target, from);
-            backend.set_expected_version(target, to);
+    let backup_plan = std::sync::Arc::new(backup_plan);
+    let use_backup = if backup_plan.changes_install() {
+        let open = backup_plan
+            .open_update_count(connection_path.as_deref())
+            .map_err(CkError::rejected)?;
+        let protection = {
+            let plan = backup_plan.clone();
+            let connection = connection_path.clone();
+            tokio::task::spawn_blocking(move || plan.protection(connection.as_deref()))
+                .await
+                .map_err(|error| CkError::Message(error.to_string()))?
+        };
+        match protection {
+            Ok(()) => backup::choose(&backup_plan, flag, open)?,
+            Err(reason) => {
+                backup::require_backup_consent(flag, open, &reason)?;
+                line!("Upgrading without a backup: {reason}");
+                false
+            }
         }
-    }
-    match setup::execute_upgrade(&plan, &mut backend) {
+    } else {
+        false
+    };
+    let execution = setup::with_upgrade_output(json, || {
+        backup_plan.apply(connection_path.as_deref(), use_backup, || {
+            let mut backend = setup::SystemUpgradeBackend::new(
+                executable,
+                connection_path.clone(),
+                discovered,
+                index,
+                if json {
+                    setup::UpgradeOutput::Json
+                } else {
+                    setup::UpgradeOutput::Terminal
+                },
+            )
+            .map_err(CkError::rejected)?;
+            backend.set_supervised_modules(observed.supervised_modules.clone());
+            for &target in &observed.roster {
+                if let setup::UpgradeState::UpdateAvailable { from, to, .. } =
+                    observed.target_state(target)
+                {
+                    backend.set_planned_from(target, from);
+                    backend.set_expected_version(target, to);
+                }
+            }
+            Ok::<_, CkError>(setup::execute_upgrade(&plan, &mut backend))
+        })
+    })
+    .map_err(CkError::rejected)?;
+    let result = execution.result?;
+    summary.backup = execution.recorded;
+    let finished = execution.finished_ms;
+    summary.finished_record = finished.is_some();
+    match result {
         Ok(report) => {
-            println!(
+            line!(
                 "{}",
                 if report.nothing_changed() {
                     "Nothing changed."
@@ -202,22 +386,30 @@ pub(super) async fn upgrade_command(
                     "Done."
                 }
             );
-            print!(
-                "{}",
-                setup::text::print_verbose_outcomes(&plan.outcomes, verbose)
-            );
+            text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
             if verbose {
-                setup::render_execution_report(&report);
+                setup::render_execution_report(&report, json);
             }
-            drop(backend);
             drop(install_hold);
             if has_vault {
-                ck_hub_setup::run_upgrade(subc).await;
+                ck_hub_setup::run_upgrade(subc, json).await;
+            }
+            if let Some(finished) = finished {
+                line!("{}", backup::undo_line(finished));
+            } else if !use_backup && backup_plan.changes_install() && !report.nothing_changed() {
+                line!("{}", backup::NO_BACKUP);
+            } else if report.nothing_changed() {
+                line!("Backup size: {} bytes.", backup_plan.bytes);
             }
             Ok(())
         }
         Err(failure) => {
-            setup::render_execution_report(&failure.report);
+            setup::render_execution_report(&failure.report, json);
+            if let Some(finished) = finished {
+                eprintln!("{}", backup::undo_line(finished));
+            } else if !use_backup && !failure.report.nothing_changed() {
+                eprintln!("{}", backup::NO_BACKUP);
+            }
             Err(CkError::rejected(failure.to_string()))
         }
     }

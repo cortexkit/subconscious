@@ -6,6 +6,7 @@ use std::{
 use serde_json::Value;
 
 use crate::setup::install_journal::is_reparse_point;
+use crate::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 
 use super::{
     files,
@@ -20,34 +21,55 @@ use super::{
 const FLOOR_NAME: &str = "format-floor.json";
 const MAX_DEPTH: usize = 4;
 
-pub(super) fn check(data: &Path, dir: &Path, snapshot: &Snapshot) -> Result<(), String> {
+pub(super) fn check(
+    data: &Path,
+    dir: &Path,
+    snapshot: &Snapshot,
+    metadata: Option<&UpdateMetadata>,
+) -> Result<(), String> {
     let mut checked = BTreeSet::new();
-    for entry in &snapshot.steps {
+    for (i, entry) in snapshot.steps.iter().enumerate() {
         let step = &entry.step;
         let (Some(module), Some(Role::Binary)) = (&step.module, step.role) else {
             continue;
         };
+        if !applies(metadata, i + 1)
+            || step
+                .action
+                .placement()
+                .is_none_or(|(before, _)| before.is_none())
+        {
+            continue;
+        }
         if !checked.insert((module, &step.target)) {
             continue;
         }
-        let tree = data.join(module);
-        let projected = projected_floors(&tree, dir, snapshot)?;
+        let native = metadata.and_then(|meta| meta.native_stores.get(module));
+        let tree = native.map_or_else(|| data.join(module), |store| store.folder.clone());
+        let projected = projected_floors(&tree, dir, snapshot, metadata, native.is_some())?;
         if projected.is_empty() {
             continue;
         }
-        let map = map_path(dir, snapshot, module, &step.target)?.ok_or_else(|| {
-            error_at(
-                &step.target,
-                format!(
-                    "{module} has format floors under {} but no format-versions map",
-                    tree.display()
-                ),
+        let (map, json) = if let Some(native) = native {
+            (
+                "prior inventory".to_owned(),
+                serde_json::to_value(&native.formats).map_err(|error| error.to_string())?,
             )
-        })?;
-        let json = read_json(&map)?;
+        } else {
+            let map = map_path(dir, snapshot, module, &step.target)?.ok_or_else(|| {
+                error_at(
+                    &step.target,
+                    format!(
+                        "{module} has format floors under {} but no format-versions map",
+                        tree.display()
+                    ),
+                )
+            })?;
+            (map.display().to_string(), read_json(&map)?)
+        };
         let versions = json
             .as_object()
-            .ok_or_else(|| error_at(&map, "format-versions map is not an object"))?;
+            .ok_or_else(|| format!("{map}: format-versions map is not an object"))?;
         for (display, path) in projected {
             let floor = read_json(&path)?;
             let floor = floor
@@ -63,12 +85,20 @@ pub(super) fn check(data: &Path, dir: &Path, snapshot: &Snapshot) -> Result<(), 
                 let have = versions.get(format).and_then(integer);
                 if have.is_none_or(|have| have < required) {
                     let have = have.map_or_else(|| "nothing".into(), |have| have.to_string());
-                    return Err(error_at(&display, format!("{module}: {format} floor {required}, restored image reads {have} (map {})", map.display())));
+                    return Err(error_at(&display, format!("{module}: {format} floor {required}, restored image reads {have} (map {map})")));
                 }
             }
         }
     }
     Ok(())
+}
+
+fn applies(metadata: Option<&UpdateMetadata>, index: usize) -> bool {
+    metadata.is_none_or(|meta| {
+        meta.changes.iter().find(|change| {
+            matches!(change.action, ChangeAction::Journal { index: n } | ChangeAction::Snapshot { index: n, .. } if n == index)
+        }).is_none_or(|change| change.state == ChangeState::Done)
+    })
 }
 
 fn integer(value: &Value) -> Option<i128> {
@@ -116,6 +146,8 @@ fn projected_floors(
     tree: &Path,
     dir: &Path,
     snapshot: &Snapshot,
+    metadata: Option<&UpdateMetadata>,
+    native: bool,
 ) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
     let mut result = BTreeMap::new();
     let live = paths::info(tree)?;
@@ -136,7 +168,7 @@ fn projected_floors(
                 }
                 if metadata.is_file() && path.file_name().is_some_and(|name| name == FLOOR_NAME) {
                     result.insert(path.clone(), path);
-                } else if metadata.is_dir() && depth + 1 < MAX_DEPTH {
+                } else if metadata.is_dir() && (native || depth + 1 < MAX_DEPTH) {
                     dirs.push((path, depth + 1));
                 }
             }
@@ -149,7 +181,7 @@ fn projected_floors(
         let Action::Store { floors, .. } = &entry.step.action else {
             continue;
         };
-        if entry.undone {
+        if entry.undone || !applies(metadata, i + 1) {
             continue;
         }
         let store_tree = entry.step.target.parent().expect("store directory");
@@ -157,7 +189,7 @@ fn projected_floors(
         let saved = placement::saved(dir, i + 1).join("floors");
         for floor in floors {
             let path = store_tree.join(&floor.path);
-            if depth_under(&path, &tree).is_some_and(|depth| depth <= MAX_DEPTH) {
+            if depth_under(&path, &tree).is_some_and(|depth| native || depth <= MAX_DEPTH) {
                 result.insert(path, saved.join(&floor.path));
             }
         }

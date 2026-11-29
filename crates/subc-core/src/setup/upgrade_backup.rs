@@ -1,0 +1,429 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+use chrono::{DateTime, Local};
+
+use super::{
+    inventory::Inventory,
+    release_index::ReleaseIndex,
+    store_snapshot,
+    upgrade::{self, ManagedUpgradeTarget},
+    PlanOutcome, UpgradeOperation, UpgradePlan,
+};
+use crate::window::{
+    journal::id,
+    update::{NativeStores, StoreAnchor},
+    upgrade_recording::{self, backup_file_bytes, UpdateSet},
+    Windows,
+};
+
+const RESERVE: u64 = 1024 * 1024 * 1024;
+
+#[cfg(test)]
+mod tests;
+
+struct File {
+    bundle: bool,
+    binary: bool,
+    module: Option<String>,
+}
+
+pub struct UpgradeBackupPlan {
+    root: PathBuf,
+    files: BTreeMap<PathBuf, File>,
+    stores: Vec<(String, store_snapshot::StorePlan)>,
+    native_stores: BTreeMap<String, NativeStores>,
+    capture_error: Option<String>,
+    names: BTreeSet<String>,
+    pub bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct BackupExecution<T> {
+    pub result: T,
+    pub recorded: bool,
+    pub finished_ms: Option<u64>,
+}
+
+impl UpgradeBackupPlan {
+    pub fn changes_install(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    pub fn fits(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        if let Some(value) = std::env::var_os("CK_TEST_UPGRADE_FREE_BYTES") {
+            return fits(
+                value.to_str().and_then(|text| text.parse().ok()),
+                self.bytes,
+            );
+        }
+        fits(
+            subc_os::host::disk_space(&self.root).map(|space| space.free_bytes),
+            self.bytes,
+        )
+    }
+
+    pub fn protection(&self, connection: Option<&Path>) -> Result<(), String> {
+        #[cfg(feature = "test-support")]
+        if let Some(value) = std::env::var_os("CK_TEST_UPGRADE_PROTECTION") {
+            return if value == "unstamped" {
+                Ok(())
+            } else {
+                Err("configuration is protected".into())
+            };
+        }
+        self.windows(connection)?.backup_protection()
+    }
+
+    pub fn open_update_count(&self, connection: Option<&Path>) -> Result<usize, String> {
+        match self.windows(connection) {
+            Ok(windows) => {
+                let updates = windows.open_upgrade_updates()?;
+                upgrade_recording::require_idle(&updates)?;
+                Ok(updates.len())
+            }
+            Err(_) if !self.root.exists() => Ok(0),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn apply<T>(
+        &self,
+        connection: Option<&Path>,
+        backup: bool,
+        apply: impl FnOnce() -> T,
+    ) -> Result<BackupExecution<T>, String> {
+        if !self.changes_install() {
+            return Ok(BackupExecution {
+                result: apply(),
+                recorded: false,
+                finished_ms: None,
+            });
+        }
+        let set = self.windows(connection)?.lock_updates()?;
+        if let Some(error) = self.capture_error.as_ref().filter(|_| backup) {
+            return Err(error.clone());
+        }
+        let now = now_ms();
+        let title = format!(
+            "Updated {} at {}",
+            names(&self.names),
+            local_time(now, "%H:%M")
+        );
+        let mut stage = set.stage(title, now)?;
+        if !backup {
+            stage.without_backup();
+        } else {
+            stage.native_stores(self.native_stores.clone());
+        }
+        for (path, file) in self.files.iter().filter(|_| backup) {
+            if path.is_symlink() && !file.binary {
+                continue;
+            }
+            stage.capture_file(path, file.bundle, file.binary)?;
+            if let Some(module) = &file.module {
+                stage.module_binary(path, module)?;
+            }
+        }
+        for (index, (module, plan)) in self.stores.iter().filter(|_| backup).enumerate() {
+            let capture = plan.capture(&stage.directory().join(format!("store-{index}")))?;
+            for store in &capture.stores {
+                if let Some(path) = &store.snapshot {
+                    stage.snapshot(module, store.target.clone(), path, store.captured_ms)?;
+                } else {
+                    stage.absent_store(
+                        module,
+                        plan.data_folder().to_owned(),
+                        store.relative.clone(),
+                        store.captured_ms,
+                        StoreAnchor::capture(&store.target)?,
+                    );
+                }
+            }
+        }
+        let (result, recording) = upgrade_recording::record_during(stage.publish()?, apply);
+        let pending =
+            super::install_journal::Journal::exists(&self.root.join("installer-manifest.json"))?;
+        let finished_ms = if pending {
+            None
+        } else {
+            set.finish(recording, now_ms())?
+        };
+        Ok(BackupExecution {
+            result,
+            recorded: backup && (pending || finished_ms.is_some()),
+            finished_ms,
+        })
+    }
+
+    fn windows(&self, connection: Option<&Path>) -> Result<Windows, String> {
+        Windows::at(&self.root, connection).map_err(|error| error.message)
+    }
+}
+
+pub fn with_upgrade_output<T>(json: bool, apply: impl FnOnce() -> T) -> T {
+    if !json {
+        return apply();
+    }
+    let (result, notices) = super::messages::keep(apply);
+    for message in notices {
+        eprintln!("{message}");
+    }
+    result
+}
+
+fn fits(free: Option<u64>, bytes: u64) -> bool {
+    free.and_then(|free| free.checked_sub(bytes))
+        .is_some_and(|left| left >= RESERVE)
+}
+
+pub(super) fn recover(
+    root: &Path,
+    recover: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<Option<u64>>, String> {
+    let active = super::install_journal::Journal::active_id(&root.join("installer-manifest.json"))?;
+    if !root.join("windows").exists() {
+        return recover().map(|()| None);
+    }
+    let windows = Windows::at(root, None).map_err(|error| error.message)?;
+    let set: UpdateSet = windows.lock_updates()?;
+    let Some(active) = active else {
+        set.finish_unbacked_after_recovery(now_ms())?;
+        return recover().map(|()| None);
+    };
+    let Some(recording) = set.resume(&active)? else {
+        return recover().map(|()| None);
+    };
+    let (result, recording) = upgrade_recording::record_during(recording, recover);
+    result?;
+    set.finish(recording, now_ms()).map(Some)
+}
+
+pub(super) fn now_ms() -> u64 {
+    #[cfg(feature = "test-support")]
+    if let Some(ms) = std::env::var("CK_TEST_UPGRADE_NOW_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        return ms;
+    }
+    id::now_ms()
+}
+
+pub fn plan_backup(
+    plan: &UpgradePlan,
+    discovered: &[ManagedUpgradeTarget],
+    index: &ReleaseIndex,
+    connection: Option<&Path>,
+    check: bool,
+) -> Result<UpgradeBackupPlan, String> {
+    let root = upgrade::load_current_inventory_root()?;
+    let inventory = upgrade::load_current_inventory()?;
+    let config = upgrade::upgrade_config_path(&inventory);
+    let mut backup = UpgradeBackupPlan {
+        root,
+        files: BTreeMap::new(),
+        stores: Vec::new(),
+        native_stores: BTreeMap::new(),
+        bytes: 0,
+        names: BTreeSet::new(),
+        capture_error: None,
+    };
+    let mut sized_stores = BTreeSet::new();
+    for found in discovered {
+        let target = found.target;
+        let replaced = plan.operations.iter().any(|operation| matches!(operation, UpgradeOperation::ReplaceDestination { target: candidate } if *candidate == target));
+        let available = check && plan.outcomes.iter().any(|outcome| matches!(outcome, PlanOutcome::UpgradeAvailable { target: candidate, .. } if *candidate == target));
+        if !replaced && !available {
+            continue;
+        }
+        backup.names.insert(target.component.to_string());
+        if cfg!(target_os = "macos") && target.is_daemon() {
+            let home = super::daemon_bundle::binary_home(&found.destination)?;
+            let new = super::daemon_bundle::executable(&home);
+            let bundle = super::daemon_bundle::containing_bundle(&new)
+                .ok_or("daemon has no managed bundle destination")?;
+            backup.file(bundle.to_owned(), true, true);
+            if new != found.destination {
+                backup.file(found.destination.clone(), false, true);
+            }
+        } else {
+            backup.file(found.destination.clone(), false, true);
+            backup
+                .files
+                .get_mut(&found.destination)
+                .expect("planned binary")
+                .module = target.component.module_id().map(str::to_owned);
+        }
+        if target.is_self_replacing() {
+            backup.file(super::ckni::link_path(&found.destination), false, false);
+        }
+        if let Some(module) = target.component.module_id() {
+            if sized_stores.insert(module) {
+                let primary = discovered.iter().find(|candidate| {
+                    candidate.target.component == target.component
+                        && candidate.target.module_id() == Some(module)
+                });
+                if let Err(error) =
+                    backup.plan_module_stores(index, &inventory, found, primary, &config, module)
+                {
+                    backup.capture_error.get_or_insert(error);
+                }
+            }
+        }
+    }
+    for operation in &plan.operations {
+        match operation {
+            UpgradeOperation::ConfigureMessageHub { target } => {
+                if let Some(found) = discovered.iter().find(|found| found.target == *target) {
+                    let home = super::daemon_bundle::binary_home(&found.destination)?;
+                    let connection = connection
+                        .map(Path::to_owned)
+                        .unwrap_or_else(subc_daemon::bootstrap::connection_file_path);
+                    if super::message_plane::plan_hub(&config, &home, &backup.root, &connection)?
+                        .is_some()
+                    {
+                        backup.names.insert("settings".into());
+                        backup.file(config.clone(), false, false);
+                    }
+                }
+            }
+            UpgradeOperation::AddRegistrationChannel { target } => {
+                backup.names.insert(target.component.to_string());
+                backup.file(config.clone(), false, false);
+            }
+            UpgradeOperation::ConfigureMessageBus { .. } => {
+                if super::bus::may_write_config(&inventory, &backup.root.join("nats"), &config)? {
+                    backup.names.insert("message bus".into());
+                    backup.file(config.clone(), false, false);
+                }
+            }
+            UpgradeOperation::RefreshPlexusCatalog { .. } => {
+                backup.names.insert("Plexus".into());
+                backup.file(super::plexus_catalog::path(&backup.root), true, false);
+            }
+            UpgradeOperation::RestartDaemonViaServiceManager { .. } => {
+                let platform = super::runtime::RuntimePlatform::current();
+                let paths = super::runtime::session_runtime_paths(
+                    platform,
+                    &backup.root.join("bin"),
+                    &super::user_home()?,
+                );
+                backup.file(paths.definition.clone(), false, false);
+                #[cfg(unix)]
+                if platform == super::runtime::RuntimePlatform::Linux {
+                    if let Some(old) =
+                        super::systemd_unit::recorded_elsewhere(&paths.definition, &inventory)
+                    {
+                        backup.file(old, false, false);
+                    }
+                }
+                backup.file(config.clone(), false, false);
+            }
+            _ => {}
+        }
+    }
+    for path in backup.files.keys() {
+        match backup_file_bytes(path) {
+            Ok(bytes) => backup.bytes = backup.bytes.saturating_add(bytes),
+            Err(error) => {
+                backup.capture_error.get_or_insert(error);
+            }
+        }
+    }
+    Ok(backup)
+}
+
+impl UpgradeBackupPlan {
+    fn file(&mut self, path: PathBuf, bundle: bool, binary: bool) {
+        self.files.entry(path).or_insert(File {
+            bundle,
+            binary,
+            module: None,
+        });
+    }
+
+    fn plan_module_stores(
+        &mut self,
+        index: &ReleaseIndex,
+        inventory: &Inventory,
+        found: &ManagedUpgradeTarget,
+        primary: Option<&ManagedUpgradeTarget>,
+        config: &Path,
+        module: &str,
+    ) -> Result<(), String> {
+        let installed = primary
+            .into_iter()
+            .chain([found])
+            .find_map(|asset| {
+                let row = super::components::OWNED_BINARY_KINDS
+                    .into_iter()
+                    .find_map(|kind| inventory.entry_for_path(kind, &asset.destination))?;
+                let formats = store_snapshot::installed_formats(row);
+                (!formats.is_empty()).then_some(formats)
+            })
+            .unwrap_or_default();
+        // Older configurations may omit a version and still be edited by setup.
+        // Only a declared storage override needs the daemon's strict decoder.
+        let storage = if super::config::read_registration_config(config)?
+            .is_some_and(|(_, document)| !document["storage"].is_null())
+        {
+            subc_daemon::daemon_config::load(config)
+                .map_err(|error| error.to_string())?
+                .and_then(|config| config.storage)
+        } else {
+            None
+        };
+        let folder = match storage {
+            Some(subc_daemon::daemon_config::StorageConfig::Sqlite { data_home }) => {
+                data_home.join("cortexkit").join(module)
+            }
+            None => subc_daemon::daemon_config::default_data_home()
+                .join("cortexkit")
+                .join(module),
+        };
+        self.native_stores.insert(
+            module.into(),
+            NativeStores {
+                folder: folder.clone(),
+                formats: installed.clone(),
+            },
+        );
+        let Some(declared) = index.store_formats_for(found.target.component) else {
+            return Ok(());
+        };
+        let declared = declared?;
+        let plan = store_snapshot::plan(&folder, &installed, &declared)?;
+        self.bytes = self.bytes.saturating_add(plan.backup_bytes);
+        self.stores.push((module.into(), plan));
+        Ok(())
+    }
+}
+
+pub(crate) fn write_update_metadata(path: &Path, data: &[u8]) -> Result<(), String> {
+    super::file_modes::SyncedTemporary::write(path, data, 0o600)?
+        .replace(path)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn names(names: &BTreeSet<String>) -> String {
+    let mut names: Vec<_> = names.iter().map(String::as_str).collect();
+    match names.pop() {
+        Some(last) if !names.is_empty() => format!("{} and {last}", names.join(", ")),
+        Some(last) => last.to_owned(),
+        None => "settings".into(),
+    }
+}
+
+fn local_time(ms: u64, format: &str) -> String {
+    DateTime::from_timestamp_millis(i64::try_from(ms).unwrap_or_default())
+        .map(|time| time.with_timezone(&Local).format(format).to_string())
+        .unwrap_or_default()
+}
+
+pub fn undo_deadline(finished_ms: u64) -> String {
+    local_time(finished_ms.saturating_add(24 * 60 * 60 * 1000), "%A %H:%M")
+}

@@ -80,6 +80,12 @@
 #   approved this debuggable placement; it is recorded with the agent's asks.
 #
 # Refuses (exit 2) before touching the destination if any pre-arm fails.
+# A placement is recorded only while a fleet driver has an update open. The driver calls
+# `ck upgrade --record-begin <title> --owner-pid <pid>` before the first command
+# and `ck upgrade --record-end --update <id>` after the last succeeds. Standalone
+# placements keep timestamped binary and store copies for `--rollback`, not undo records.
+# First installs, rollbacks, stamped placements and CLI face changes only run
+# outside a recording fleet update.
 #
 # MUTATION REQUIRES --place. The default runs every arm and stops before the first
 # side effect, because a tool that places by DEFAULT is one distracted invocation
@@ -239,45 +245,45 @@ refuse() {
   exit 2
 }
 
-WINDOW=""
-WINDOW_STEPS=""
-WINDOW_STEP=""
+UPDATE=""
+UPDATE_STEPS=""
+UPDATE_STEP=""
 if [ "$PLACE" -eq 1 ]; then
-  command -v ck >/dev/null || refuse "ck is required to check for an open window"
-  if WINDOW=$(ck window current); then
-    [[ "$WINDOW" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-fA-F]{4}$ ]] \
-      || refuse "ck window current did not return a window id"
-    [ "$INSTALL" -eq 0 ] || refuse "--install is not supported in window $WINDOW"
-    [ -z "$ROLLBACK" ] || refuse "--rollback is not supported in window $WINDOW; use ck window revert to undo the window"
+  command -v ck >/dev/null || refuse "ck is required to check for a recording update"
+  if UPDATE=$(ck upgrade --record-current); then
+    [[ "$UPDATE" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-fA-F]{4}$ ]] \
+      || refuse "ck upgrade --record-current did not return an update id"
+    [ "$INSTALL" -eq 0 ] || refuse "--install is not supported in update $UPDATE"
+    [ -z "$ROLLBACK" ] || refuse "--rollback is not supported in update $UPDATE; use ck upgrade --undo to undo the update"
   else
-    window_status=$?
-    [ "$window_status" -eq 3 ] || refuse "ck window current failed (exit $window_status)"
-    WINDOW=""
+    update_status=$?
+    [ "$update_status" -eq 3 ] || refuse "ck upgrade --record-current failed (exit $update_status)"
+    UPDATE=""
   fi
 fi
 
-window_record() {
+record_step() {
   local kind="$1"
   shift
-  if ! WINDOW_STEP=$(ck window record "$kind" --window "$WINDOW" --owner-pid "$$" --module "$MODULE" "$@") \
-    || ! [[ "$WINDOW_STEP" =~ ^[1-9][0-9]*$ ]]; then
-    refuse "could not record $kind in window $WINDOW (steps recorded: ${WINDOW_STEPS:-none})"
+  if ! UPDATE_STEP=$(ck upgrade --record-step "$kind" --update "$UPDATE" --owner-pid "$$" --module "$MODULE" "$@") \
+    || ! [[ "$UPDATE_STEP" =~ ^[1-9][0-9]*$ ]]; then
+    refuse "could not record $kind in update $UPDATE (steps recorded: ${UPDATE_STEPS:-none})"
   fi
-  WINDOW_STEPS="${WINDOW_STEPS:+$WINDOW_STEPS, }$WINDOW_STEP"
+  UPDATE_STEPS="${UPDATE_STEPS:+$UPDATE_STEPS, }$UPDATE_STEP"
 }
 
-window_done() {
-  if ! ck window 'done' "$WINDOW_STEP" --window "$WINDOW" --owner-pid "$$" >/dev/null; then
-    printf 'FAILED: could not mark window %s step %s done\n' "$WINDOW" "$WINDOW_STEP" >&2
+record_done() {
+  if ! ck upgrade --record-done "$UPDATE_STEP" --update "$UPDATE" --owner-pid "$$" >/dev/null; then
+    printf 'FAILED: could not mark update %s step %s done\n' "$UPDATE" "$UPDATE_STEP" >&2
     exit 1
   fi
 }
 
-clean_window_scratch() {
+clean_update_scratch() {
   local rc=$?
-  rm -rf -- "$window_scratch"
+  rm -rf -- "$update_scratch"
   if [ "$rc" -eq 0 ] && [ "${finished:-}" != 1 ]; then
-    printf 'FAILED: placement in window %s exited before finishing\n' "$WINDOW" >&2
+    printf 'FAILED: placement in update %s exited before finishing\n' "$UPDATE" >&2
     rc=1
   fi
   exit "$rc"
@@ -367,8 +373,8 @@ if state not in ("stamped", "unstamped"): raise SystemExit("config gate is in re
 print(state + " " + ("yes" if "dev-placement" in s["development_switches"] else "no"))
 ') || refuse "cannot verify config gate placement authority; nothing placed"
   CONFIG_GATE_STATE=${gate_flags% *}
-  if [ "$CONFIG_GATE_STATE" = stamped ] && [ -n "$WINDOW" ]; then
-    refuse "module placement on a stamped install is not supported in window $WINDOW"
+  if [ "$CONFIG_GATE_STATE" = stamped ] && [ -n "$UPDATE" ]; then
+    refuse "module placement on a stamped install is not supported in update $UPDATE"
   fi
   if [ "$CONFIG_GATE_STATE" = stamped ] && [ "$INSTALL" -eq 0 ] && [ "${gate_flags##* }" != yes ]; then
     refuse "stamped daemon has no dev-placement; replace programs through 'ck config plan' and 'ck config apply', not this placement"
@@ -1598,31 +1604,31 @@ if [ "$PLACE" != "1" ]; then
 fi
 
 config_gate_preflight
-if [ -n "$WINDOW" ]; then
+if [ -n "$UPDATE" ]; then
   if [ "${#FACE_CREATE_NAMES[@]}" -gt 0 ] || [ "${#FACE_REMOVE_PATHS[@]}" -gt 0 ]; then
-    refuse "creating or removing CLI faces is not supported in window $WINDOW"
+    refuse "creating or removing CLI faces is not supported in update $UPDATE"
   fi
 elif [ "$TERMINAL" -eq 1 ]; then
   terminal_stop
 fi
 
-if [ -n "$WINDOW" ]; then
+if [ -n "$UPDATE" ]; then
   if [ -n "$MIGRATES" ]; then
     [ -f "$MIGRATES" ] || refuse "--migrates named $MIGRATES, which is not a file; nothing has been placed"
     mkdir -p "$STAGING"
-    window_scratch=$(mktemp -d "$STAGING/.window-placement.XXXXXX") \
-      || refuse "could not create a staging directory for window $WINDOW"
+    update_scratch=$(mktemp -d "$STAGING/.update-placement.XXXXXX") \
+      || refuse "could not create a staging directory for update $UPDATE"
     finished=
-    trap clean_window_scratch EXIT
-    window_snapshot="$window_scratch/snapshot.db"
-    snapshot_out=$("$(dirname "$0")/snapshot-store.sh" "$MIGRATES" "$window_snapshot" 2>&1) \
-      || refuse "store snapshot failed for $MIGRATES in window $WINDOW: $snapshot_out"
+    trap clean_update_scratch EXIT
+    update_snapshot="$update_scratch/snapshot.db"
+    snapshot_out=$("$(dirname "$0")/snapshot-store.sh" "$MIGRATES" "$update_snapshot" 2>&1) \
+      || refuse "store snapshot failed for $MIGRATES in update $UPDATE: $snapshot_out"
     say "$snapshot_out"
-    window_record store --store "$MIGRATES" --snapshot "$window_snapshot"
-    window_done
-    say "store snapshot is held by window $WINDOW"
+    record_step store --store "$MIGRATES" --snapshot "$update_snapshot"
+    record_done
+    say "store snapshot is held by update $UPDATE"
   fi
-  window_record file --target "$DEST" --new "$STAGED" --role binary
+  record_step file --target "$DEST" --new "$STAGED" --role binary
   # Leave the binary step unfinished across the stop. That blocks a revert
   # while the module is stopped but its new binary has not been placed.
   if [ "$TERMINAL" -eq 1 ]; then terminal_stop; fi
@@ -1709,31 +1715,31 @@ find_staged_map() {
 
 live_map="$DEST.format-versions.json"
 map_step=0
-if [ -n "$WINDOW" ]; then
+if [ -n "$UPDATE" ]; then
   find_staged_map
   if [ -n "$staged_map" ] || [ -e "$live_map" ] || [ -L "$live_map" ]; then map_step=1; fi
 fi
 say "=== place"
 cp "$STAGED" "$DEST.tmp" && mv "$DEST.tmp" "$DEST"
-if [ -z "$WINDOW" ]; then
+if [ -z "$UPDATE" ]; then
   find_staged_map
 elif [ "$map_step" -eq 1 ] || [ "$RESTART" -eq 0 ]; then
-  window_done
+  record_done
 fi
 
 if [ "$map_step" -eq 1 ]; then
   if [ -n "$staged_map" ]; then
-    window_record file --target "$live_map" --new "$staged_map" --role format-map
+    record_step file --target "$live_map" --new "$staged_map" --role format-map
   else
-    window_record file --target "$live_map" --remove --role format-map
+    record_step file --target "$live_map" --remove --role format-map
   fi
 fi
 if [ -n "$staged_map" ]; then
   cp "$staged_map" "$live_map.tmp" && mv "$live_map.tmp" "$live_map"
-elif [ -z "$WINDOW" ] || [ "$map_step" -eq 1 ]; then
+elif [ -z "$UPDATE" ] || [ "$map_step" -eq 1 ]; then
   rm -f "$live_map"
 fi
-if [ "$map_step" -eq 1 ] && [ "$RESTART" -eq 0 ]; then window_done; fi
+if [ "$map_step" -eq 1 ] && [ "$RESTART" -eq 0 ]; then record_done; fi
 # THE PLACED BYTES MUST EQUAL THE STAGED BYTES, and this printed a sha without
 # comparing it until 2026-09-18. Found by grepping this file for the shape of
 # the rollback defect fixed forty lines up rather than by anything failing --
@@ -1762,7 +1768,7 @@ reconcile_cli_faces
 # behind for good; staging had grown to 16 GB of them. Store snapshots are never
 # pruned here: an owner may need an older one until a backup restore is checked,
 # and this script can't see that, so the owner releases each snapshot by name.
-if [ -z "$WINDOW" ]; then
+if [ -z "$UPDATE" ]; then
   prune="$(dirname "$0")/prune-rollbacks.sh"
   if ! CK_STAGING="$STAGING" "$prune" --keep 3 --apply "$(basename "$DEST")"; then
     say "WARNING: rollback prune failed; the placement itself succeeded and older rollbacks were kept"
@@ -1827,7 +1833,7 @@ if [ "$RESTART" -eq 1 ]; then
       refuse "restart of '$MODULE' failed after placement; the new bytes are on disk but the module still runs the old inode: ${restart_out}"
     fi
   fi
-  if [ -n "$WINDOW" ]; then window_done; fi
+  if [ -n "$UPDATE" ]; then record_done; fi
   printf '%s\n' "$restart_out" | tail -1
     say "$(date -u +%FT%TZ) $restart_verb initiated -- verify on a lane opened AFTER this point:"
     # THE PID COMES FROM PROVENANCE, NOT FROM `pgrep` AND NOT FROM `module status`.
@@ -1877,7 +1883,7 @@ if [ "$RESTART" -eq 1 ]; then
   # migrations table, no shape change) doesn't show here, so "unchanged" is
   # evidence for a binary-only rollback, not proof; the owner's migration
   # chains decide. Reads only; a failed read never blocks.
-  if [ -z "$WINDOW" ] && [ -n "${store_rb:-}" ] && [ -s "${store_rb:-}" ]; then
+  if [ -z "$UPDATE" ] && [ -n "${store_rb:-}" ] && [ -s "${store_rb:-}" ]; then
     schema_q="SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name; PRAGMA user_version;"
     if s_before=$(sqlite3 "file:$store_rb?immutable=1" "$schema_q" 2>/dev/null) \
       && s_after=$(sqlite3 "file:$MIGRATES?mode=ro" "$schema_q" 2>/dev/null); then

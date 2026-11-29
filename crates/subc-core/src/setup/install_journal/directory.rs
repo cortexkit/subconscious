@@ -54,6 +54,9 @@ pub(in crate::setup) fn place(
     sync_parent(next)?;
     #[cfg(feature = "test-support")]
     super::crash_hook("directory-staged");
+    crate::window::upgrade_recording::record(|recording| {
+        recording.prepare_directory(journal.id(), target, next)
+    })?;
     replay(journal.id(), step)?;
     journal.done(index)?;
     #[cfg(feature = "test-support")]

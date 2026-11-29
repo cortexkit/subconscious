@@ -11,6 +11,9 @@ pub(in crate::setup) fn place(
     new: Option<&Path>,
 ) -> Result<(), String> {
     let old = link(target)?;
+    crate::window::upgrade_recording::record(|recording| {
+        recording.prepare_symlink(journal.id(), target, old.clone(), new.map(Path::to_owned))
+    })?;
     let parent = target
         .parent()
         .ok_or_else(|| message(target, "link needs a parent"))?;

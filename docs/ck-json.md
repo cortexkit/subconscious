@@ -4,7 +4,7 @@
 versioned JSON contract below. `ck --json <command>` retains its original
 piped JSON bytes and shapes, even on a terminal: no ANSI, progress, or implicit
 wait for a module to become healthy. A module action returns its acknowledgement.
-Stack stop/start, window revert, doctor, hub move and hub join wait for completion instead.
+Stack stop/start, doctor, hub move and hub join wait for completion instead.
 Place `--json` before the command (built-ins also accept it in their tail).
 
 ## Plain output coverage
@@ -18,16 +18,17 @@ status`, `module logs`, `module stderr`, `module terminals`, `module rescan`,
 `module release`, `module restart` (including `--swap`), `module stop`, `module
 start`, `routes`, `catalog`, `provenance`, `daemon`, `daemon triage`, `daemon
 lint`, `doctor`, `machine show`, `machine adopt`, `quota`, `setup`, `upgrade`, `hub`,
-`stack` and `window` commands, help and version. These are not covered by the
+`stack`, help and version. These are not covered by the
 three-table formatting guarantees.
-ckni never asks on the terminal: setup refuses where ck would ask, and
+Under ckni, setup refuses where ck would ask, and
 `doctor --agent` is refused because it can ask for a login and runs Pi's
 terminal app. `doctor --agent --forget` does not prompt and works under ckni.
-Under both names, `stack stop`, `stack start`, `window keep`,
-`window abandon`, `window revert` and `doctor --fix` (when it attempts a revert)
-ask the person through the system approval dialog, including with `--json`, and
-exit 2 if approval is declined or cannot be obtained. The doctor streams and
-issue preview have their own contracts below.
+Under either name, `upgrade` can ask about backups when stdin and stderr are
+terminals; `upgrade --undo --forget` requires terminal confirmation.
+Under both names, `stack stop`, `stack start`, `upgrade --undo` and `doctor --fix`
+(when it attempts an undo) ask the person through the system approval dialog,
+including with `--json`, and exit 2 if approval is declined or cannot be
+obtained. The doctor streams and issue preview have their own contracts below.
 
 ## JSON conventions and exceptions
 
@@ -49,12 +50,11 @@ does not undo recorded activity. Activity emits the initial query newest first,
 then follows new matching entries, including entries recorded while the initial
 query was being printed.
 
-The following commands have no JSON form and are refused before execution,
+Under `ckni`, the following commands have no JSON form and are refused before execution,
 with exit 2 and `ckni: usage: <command> has no JSON form` on stderr (followed
 by the help next step). Bare `ckni --json` is help and is refused too.
-The four `window` commands in this table and terminal `doctor --agent`
-(including with `--forget`) are also refused under `ck --json`. The
-`doctor --agent` row covers the terminal talk; `ck doctor --agent --stream`
+Terminal `doctor --agent` (including with `--forget`) is also refused under
+`ck --json`. That row covers the terminal talk; `ck doctor --agent --stream`
 writes the doctor stream described below.
 
 | Command | JSON classification |
@@ -64,10 +64,6 @@ writes the doctor stream described below.
 | `daemon lint` | no JSON form |
 | `doctor --agent` | no JSON form |
 | `module check-script` | no JSON form |
-| `window begin` | no JSON form |
-| `window current` | no JSON form |
-| `window record` | no JSON form |
-| `window done` | no JSON form |
 | `help` | no JSON form |
 | `version` | no JSON form |
 
@@ -154,14 +150,14 @@ Once the hub change was accepted or a pending join was found, one final
 
 ## Other completion reports
 
-`stack stop`, `stack start` and `window revert` are exceptions to the rule
+`stack stop` and `stack start` are exceptions to the rule
 against implicit waits, not exceptions to schema versioning. Both executable
 names return a versioned completion report, not an acknowledgement. Their
 process exit code is the report's `exit`, including when nonzero.
 
 `doctor` and `doctor --fix` also return a versioned completion report under both
 names. The process exit code reflects the checks, any attempted revert and any
-report write failure. Unlike the stack and window completion reports, doctor's
+report write failure. Unlike the stack and upgrade completion reports, doctor's
 top-level `ok` describes only the findings, not the process exit code.
 
 `doctor --agent` exits 0 once Pi has run, regardless of Pi's exit code;
@@ -481,7 +477,7 @@ fields:
 | `daemon_answered` | boolean; whether the daemon answered the `server.describe` identity request within its deadline in the final pass |
 | `connection_override` | string or null; the path from `--subc` or `SUBC_CONNECTION_FILE`, if supplied |
 | `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence:object}` |
-| `offer` | `{window_id:string, command:string}` or null; `command` is `ck window revert <window_id>`; an override suppresses the offer |
+| `offer` | `{window_id:string, command:string}` or null; `command` is `ck upgrade --undo`; an override suppresses the offer |
 | `report` | `{path:string, sanitized:false}` when the full report was written, otherwise null |
 | `fix` | null without `--fix`, otherwise `{result, skipped, findings_before:[Finding]}` |
 
@@ -507,8 +503,12 @@ uses the following fields (`?` here denotes an optional key):
 | `disk.low_space` | `path:string`, `free_bytes:number`, `total_bytes:number` |
 | `disk.folder_permissions` | `path:string`, `mode:number` (Unix permission bits) |
 | `permissions.not_checked_on_windows` | `{}` (in the `disk` layer) |
-| `window.interrupted`, `window.revert_interrupted`, `window.reverting`, `window.update_in_progress`, `window.empty`, `window.not_kept` | `window_id:string`, `state:string`, `began_ms:number`, `step_count:number`, `unfinished_index:number\|null` (one-based), `steps:[{action:string,target:string}]`, `owner_liveness:"alive"\|"gone"\|"unreadable"\|null` |
+| `window.interrupted`, `window.revert_interrupted`, `window.reverting`, `window.update_in_progress` | `window_id:string`, `state:string`, `began_ms:number`, `step_count:number`, `unfinished_index:number\|null` (one-based), `steps:[{action:string,target:string}]`, `owner_liveness:"alive"\|"gone"\|"unreadable"\|null` |
 | `window.unreadable` | `window_id:string` (`"windows"` for a top-level scan failure), `error:string` |
+| `window.unhealthy_update` | `window_id:string`, `title:string`, `module:string`, `first_unhealthy_ms:number` |
+| `window.closed_low_space` | `window_id:string`, `title:string`, `closed_ms:number` |
+| `window.low_space_blocked` | `window_id:string`, `title:string`, `free_bytes:number` |
+| `window.sweep_failed` | `error:string` |
 | `module.daemon_unavailable` | `tails:[Tail]` (previews from local logs, empty with a connection override) |
 | `module.stopped_by_operator` | `state:string`, `enabled:false`, `configured_enabled:true`, `tail:Tail` |
 | `module.crash_loop` | `restart_count:number`, `max_restarts:number\|null`, `restart_window_secs:number`, `lifetime_restarts:number\|null`, `exits:[ExitRecord]`, `tail:Tail` |
@@ -634,7 +634,8 @@ every finding with that repeated pair has `fix:null`. `section` is `attention`
 for `error` and `warning` and `fine` for `info`. `fix` is null or
 `{class,needs_stop,steps,digest}`, with `class` `safe` or `risky` and a
 `sha256:` digest; `ck`-owned findings never have a fix in v1. A `next` command
-is advice, not a fix plan. Titles and sentences use module display names
+is advice, not a fix plan. An eligible update finding offers `ck upgrade --undo`
+in `next`, not as a fix stream plan. Titles and sentences use module display names
 when available; owners and keys keep module ids. `explains_from` is true only
 for findings matching the `--from` module's group or owner, or for an error
 that reports an unreachable daemon.
@@ -802,25 +803,56 @@ marker, reported in `marker_removed`. Exit 1 is a failure such as a survivor, an
 unreachable daemon after starting, or an unhealthy module. Start lists modules
 that were not health-checked at the deadline without failing on their account.
 
-### `ck.window.list/v1`
+### `ck.upgrade/v1`
 
-`window list`: `{schema, windows:[WindowSummary]}`. The 20 newest windows are
-listed newest first. A summary has `{id:string, note:string|null,
-state:"open"|"interrupted"|"reverting"|"revert-interrupted"|"unreadable"|"kept"|"abandoned"|"reverted",
-step_count:number, disk_bytes:number|null, stopped_at:StepPosition|null,
-busy:StepPosition|null, cleanup_pending:boolean, error:string|null,
-revert_status?:"reverted"|"stopped_part_way"}`. A `StepPosition` is
-`{index:number, total:number}` with a one-based index. `revert_status` appears
-only for reverted and revert-interrupted windows, respectively. A refused
-revert writes no state and does not add a `revert_status`.
+`ck --json upgrade` (including `--check` and `--dry-run`) prints one object to
+stdout once the command has been accepted:
+
+```text
+{schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number}
+```
+
+`backup` is true when the run recorded a backup or finished recovering a
+previously recorded update. `backup_bytes` is the estimated backup size in
+whole bytes, or zero if no estimate was made. A preview can report a nonzero
+size with `backup:false`. Read the exit status for success or failure, not
+`backup`. Prompts, progress and diagnostics go to stderr, not stdout.
+
+### `ck.upgrade.undo/v1`
+
+`ck --json upgrade --undo [--list | --forget]` prints one object to stdout,
+including when the operation is refused:
+
+```text
+{schema:"ck.upgrade.undo/v1", action:"undo"|"list"|"forget",
+ updates:[Update], restored:[string], error:{code:string, message:string}|null}
+
+Update = {id:string, title:string, finished:number|null, state:string,
+          modules:[string], stores:[{path:string, snapshot_time:number}]}
+```
+
+`finished` and `snapshot_time` are Unix milliseconds; `finished` is null if
+no finish time is recorded. `state` describes the update before the action:
+`open`, `recording`, `interrupted`, `reverting` or `revert-interrupted`.
+`list` returns candidates newest first and succeeds with `updates:[]` when
+there are none. `undo` reports the selected update and paths restored;
+`forget` reports the selected update and any older open updates it closes.
+Undo discards writes made to a store since its snapshot and does not put
+back vault grants and keys, the message bus's trust files, or the hub choice.
+
+Exit 0 means success (`error:null`); exit 2 means refusal. `none_open`
+means there is no open update to undo or forget; `refused` covers other
+failures, including an interrupted undo. Check `restored` for any paths
+reported before a failure. Neither JSON mode nor a flag bypasses
+confirmation. Prompts and diagnostics stay off stdout. Usage errors are
+reported to stderr before the command runs.
 
 ### `ck.window.result/v1`
 
-`window keep [<id>]`, `window abandon <id>` and `window revert [<id>]`:
-`{schema, ...Completion, window:string|null, outstanding:[{index:number,
+Only appears inside `ck.doctor.report/v1` as `fix.result`, not as a top-level
+command result. The shape is `{schema, ...Completion, window:string|null, outstanding:[{index:number,
 kind:string, target:string}], warnings:[string]}`. `outstanding` lists steps
-without a durable undo mark, by one-based index. Keep and abandon exit 0 on
-success, 2 on refusal, or 1 on failure after a change began.
+without a durable undo mark, by one-based index.
 
 Revert also reports `outcome:"reverted"|"refused_before_change"|"stopped_part_way"`
 and `degraded:[{name:string, detail:string|null}]`. When a window was resolved,
@@ -977,6 +1009,4 @@ other failures. A decoded refusal preserves its code, such as
 `fed_not_authorized`; reports that already rendered their error get no extra
 line. External faces retain their own exit codes. `ck --json` output keeps its
 existing bytes and shapes, including when run on a terminal.
-`window current` also exits 3 with no output when no window is open and no
-non-terminal window needs attention. A nonzero completion report is still a
-JSON report on stdout, not an error envelope.
+A nonzero completion report is still a JSON report on stdout, not an error envelope.

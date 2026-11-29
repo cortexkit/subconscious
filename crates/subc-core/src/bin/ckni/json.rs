@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::super::{ck_hub, stack_cli, window_cli, CkError, Command, ModuleCommand};
+use super::super::{ck_hub, stack_cli, CkError, Command, ModuleCommand};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JsonForm {
@@ -19,16 +19,6 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
             stack_cli::Action::Stop(_) | stack_cli::Action::Start(_) => {
                 JsonForm::Schema("ck.stack.result/v1")
             }
-        },
-        Command::Window(action) => match action {
-            window_cli::Action::List => JsonForm::Schema("ck.window.list/v1"),
-            window_cli::Action::Keep(_)
-            | window_cli::Action::Abandon(_)
-            | window_cli::Action::Revert(_) => JsonForm::Schema("ck.window.result/v1"),
-            window_cli::Action::Begin(_) => JsonForm::None("window begin"),
-            window_cli::Action::Current => JsonForm::None("window current"),
-            window_cli::Action::Record { .. } => JsonForm::None("window record"),
-            window_cli::Action::Done { .. } => JsonForm::None("window done"),
         },
         Command::Health => JsonForm::Schema("ck.health/v1"),
         Command::HealthDetail { .. } => JsonForm::Schema("ck.health.detail/v1"),
@@ -65,7 +55,7 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         },
         Command::Quota { .. } => JsonForm::Schema("ck.quota/v1"),
         Command::Setup(_) | Command::SetupExtra(_) => JsonForm::None("setup"),
-        Command::Upgrade { .. } => JsonForm::None("upgrade"),
+        Command::Upgrade { .. } | Command::UpgradeRecord(_) => JsonForm::None("upgrade"),
         Command::FleetLint { .. } => JsonForm::None("daemon lint"),
         Command::Help(text) => {
             JsonForm::None(if text == &format!("ck {}", env!("CARGO_PKG_VERSION")) {
@@ -112,7 +102,7 @@ impl JsonOutput {
             && (ckni
                 || matches!(
                     command,
-                    Command::Stack(_) | Command::Window(_) | Command::Doctor(_)
+                    Command::Stack(_) | Command::UpgradeRecord(_) | Command::Doctor(_)
                 )) {
             match json_form(command) {
                 JsonForm::Schema(schema) => Some(schema),
@@ -256,44 +246,9 @@ mod tests {
                 JsonForm::Schema("ck.stack.result/v1"),
             ),
             (
-                "window list",
+                "upgrade --record-current",
                 PlainOutput::PipedText,
-                JsonForm::Schema("ck.window.list/v1"),
-            ),
-            (
-                "window keep",
-                PlainOutput::PipedText,
-                JsonForm::Schema("ck.window.result/v1"),
-            ),
-            (
-                "window abandon 20261123-010203-abcd",
-                PlainOutput::PipedText,
-                JsonForm::Schema("ck.window.result/v1"),
-            ),
-            (
-                "window revert",
-                PlainOutput::PipedText,
-                JsonForm::Schema("ck.window.result/v1"),
-            ),
-            (
-                "window begin",
-                PlainOutput::PipedText,
-                JsonForm::None("window begin"),
-            ),
-            (
-                "window current",
-                PlainOutput::PipedText,
-                JsonForm::None("window current"),
-            ),
-            (
-                "window record file --target /target --remove --window 20261123-010203-abcd --owner-pid 1",
-                PlainOutput::PipedText,
-                JsonForm::None("window record"),
-            ),
-            (
-                "window done 1 --window 20261123-010203-abcd --owner-pid 1",
-                PlainOutput::PipedText,
-                JsonForm::None("window done"),
+                JsonForm::None("upgrade"),
             ),
             (
                 "module resources",
@@ -492,7 +447,6 @@ mod tests {
         let mut modules = HashSet::new();
         let mut configs = HashSet::new();
         let mut stacks = HashSet::new();
-        let mut windows = HashSet::new();
         let mut schemas = BTreeSet::new();
         let mut walk = |text: &str, plain, json| {
             let args = super::super::super::parse_args(
@@ -519,12 +473,6 @@ mod tests {
                 assert!(
                     stacks.insert(discriminant(action)),
                     "duplicate stack action: {text}"
-                );
-            }
-            if let Command::Window(action) = &args.command {
-                assert!(
-                    windows.insert(discriminant(action)),
-                    "duplicate window action: {text}"
                 );
             }
             match json {
@@ -569,11 +517,6 @@ mod tests {
             variant_count(include_str!("../stack_cli/mod.rs"), "Action"),
             "unclassified stack action"
         );
-        assert_eq!(
-            windows.len(),
-            variant_count(include_str!("../window_cli/mod.rs"), "Action"),
-            "unclassified window action"
-        );
         // Settings pages send these requests; `ck config` has no command that
         // produces them, so they have no CLI output to classify. Naming them
         // keeps the count exact: a new request variant still fails here until
@@ -601,11 +544,13 @@ mod tests {
         // The doctor stream's records and its --from input are documented beside
         // the report but are not `ck --json` forms: apps read them from
         // `ck doctor --json --stream` and its modes, so no command case above
-        // names them.
+        // names them. The upgrade schemas apply to `ck --json upgrade`, not ckni.
         for schema in [
             "ck.doctor.event/v1",
             "ck.doctor.from/v1",
             "ck.doctor.issue_preview/v1",
+            "ck.upgrade/v1",
+            "ck.upgrade.undo/v1",
         ] {
             assert_eq!(
                 docs.matches(&format!("### `{schema}`")).count(),
@@ -614,6 +559,18 @@ mod tests {
             );
             schemas.insert(schema);
         }
+        const DOCTOR_FIX_RESULT: &str = "ck.window.result/v1";
+        let nested = serde_json::to_value(subc_core::window::WindowResult::default()).unwrap();
+        assert_eq!(nested["schema"], DOCTOR_FIX_RESULT);
+        assert_eq!(
+            docs.matches(&format!("### `{DOCTOR_FIX_RESULT}`")).count(),
+            1
+        );
+        assert!(docs.contains(&format!("`fix.result` is a `{DOCTOR_FIX_RESULT}`")));
+        assert!(
+            schemas.insert(DOCTOR_FIX_RESULT),
+            "doctor's nested result is not a top-level CLI schema"
+        );
         let documented = docs
             .lines()
             .filter_map(|line| {

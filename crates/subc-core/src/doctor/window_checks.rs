@@ -1,10 +1,25 @@
+use std::collections::BTreeMap;
+
 use serde_json::json;
 
-use crate::window::journal::{Action, Liveness, Snapshot, State};
+use crate::window::{
+    journal::{Action, Liveness, Snapshot, State},
+    sweep::{legacy_title, SweepReport, DAY_MS},
+    update::UpdateMetadata,
+};
 
 use super::report::{Finding, Layer, Offer, Severity};
 
 pub(crate) type WindowRow = (Result<Snapshot, (String, String)>, Option<Liveness>);
+
+#[derive(Default)]
+pub(crate) struct WindowScan {
+    pub(crate) rows: Vec<WindowRow>,
+    pub(crate) metadata: BTreeMap<String, UpdateMetadata>,
+    pub(crate) sweep: SweepReport,
+    pub(crate) sweep_error: Option<String>,
+    pub(crate) intentionally_stopped: bool,
+}
 
 #[derive(Default)]
 pub(super) struct WindowFindings {
@@ -13,10 +28,33 @@ pub(super) struct WindowFindings {
     pub(super) blocker: Option<(&'static str, String)>,
 }
 
-pub(super) fn classify(rows: Vec<WindowRow>, now_ms: u64) -> WindowFindings {
+pub(super) fn classify(scan: WindowScan, now_ms: u64) -> WindowFindings {
+    let WindowScan {
+        rows,
+        metadata,
+        sweep,
+        sweep_error,
+        intentionally_stopped,
+    } = scan;
     let mut result = WindowFindings::default();
     let offer_allowed = rows.iter().all(|(row, _)| row.is_ok());
-    let mut seen_readable = false;
+    if let Some(error) = sweep_error.filter(|_| offer_allowed) {
+        result.findings.push(Finding::new(
+            "window.sweep_failed",
+            Layer::Window,
+            Severity::Warning,
+            format!("Couldn't check saved updates: {error}"),
+            json!({"error": error}),
+        ));
+    }
+    if let Some(blocked) = sweep.low_space_blocked {
+        result.findings.push(Finding::new(
+            "window.low_space_blocked", Layer::Window, Severity::Info,
+            format!("Disk space is low, but the oldest open update ({}) can't close yet", blocked.title),
+            json!({"window_id": blocked.id, "title": blocked.title, "free_bytes": blocked.free_bytes}),
+        ).for_subject(blocked.id));
+    }
+    let mut newer = Vec::new();
     for (row, liveness) in rows {
         let snapshot = match row {
             Ok(snapshot) => snapshot,
@@ -30,7 +68,7 @@ pub(super) fn classify(rows: Vec<WindowRow>, now_ms: u64) -> WindowFindings {
                         finding_id,
                         Layer::Window,
                         Severity::Error,
-                        format!("Window {id} is unreadable; recover this window by hand"),
+                        "An update record is unreadable; recover it by hand",
                         json!({"window_id": id, "error": error}),
                     )
                     .for_subject(id),
@@ -38,64 +76,105 @@ pub(super) fn classify(rows: Vec<WindowRow>, now_ms: u64) -> WindowFindings {
                 continue;
             }
         };
-        let newest = !std::mem::replace(&mut seen_readable, true);
         let state = snapshot.state(|_| liveness.unwrap_or(Liveness::Unreadable));
-        if !newest && !matches!(state, State::Reverting | State::RevertInterrupted) {
+        let meta = metadata.get(&snapshot.id);
+        let newest = newer.is_empty();
+        let mut offer = false;
+        if let Some(meta) = meta {
+            if state == State::Open && snapshot.unfinished().is_none() && meta.finished_ms.is_some()
+            {
+                for (module, sample) in &meta.health {
+                    if let Some(sampled_ms) = sample.first_unhealthy_ms {
+                        let mut summary = format!("{module} was unhealthy after {}", meta.title);
+                        if !newest {
+                            summary.push_str(&format!(
+                                ". Undo takes newer updates first: {}",
+                                newer.join(", ")
+                            ));
+                        }
+                        result.findings.push(Finding::new(
+                            "window.unhealthy_update", Layer::Window, Severity::Warning,
+                            summary,
+                            json!({"window_id": snapshot.id, "title": meta.title, "module": module, "first_unhealthy_ms": sampled_ms}),
+                        ).for_subject(format!("{}:{module}", snapshot.id)));
+                        offer = true;
+                    }
+                    if module == "daemon"
+                        && !intentionally_stopped
+                        && sample.status == crate::window::update::Health::Unknown
+                    {
+                        offer = true;
+                    }
+                }
+            }
+            if state == State::Kept && meta.close_reason.as_deref() == Some("low-space") {
+                if let Some(closed_ms) = meta
+                    .closed_ms
+                    .filter(|closed| now_ms.checked_sub(*closed).is_some_and(|age| age < DAY_MS))
+                {
+                    result.findings.push(Finding::new(
+                        "window.closed_low_space", Layer::Window, Severity::Info,
+                        format!("{} closed early to free disk space", meta.title),
+                        json!({"window_id": snapshot.id, "title": meta.title, "closed_ms": closed_ms}),
+                    ).for_subject(snapshot.id.clone()));
+                }
+            }
+        }
+        if state.terminal() {
             continue;
         }
+        let title = meta.map_or_else(|| legacy_title(&snapshot), |meta| meta.title.clone());
+        newer.push(title.clone());
         let unfinished = snapshot.unfinished().map(|(index, _)| index);
+        let unfinished_update = meta.is_some_and(|meta| meta.finished_ms.is_none());
+        let state = if state == State::Open
+            && unfinished.is_none()
+            && unfinished_update
+            && liveness.is_none_or(|owner| owner == Liveness::Gone)
+        {
+            State::Interrupted
+        } else {
+            state
+        };
+        if newest
+            && offer_allowed
+            && meta.is_none_or(|meta| !meta.unbacked)
+            && (offer || matches!(state, State::Interrupted | State::RevertInterrupted))
+        {
+            result.offer = Some(Offer {
+                command: "ck upgrade --undo".into(),
+                window_id: snapshot.id.clone(),
+            });
+        }
         let count = snapshot.steps.len();
-        let (id, severity, summary, offer) = match state {
+        let (id, severity, summary) = match state {
             State::Interrupted => (
                 "window.interrupted",
                 Severity::Error,
-                format!(
-                    "The update stopped at step {} of {count}",
-                    unfinished.expect("an interrupted window has an unfinished step")
-                ),
-                true,
+                match unfinished {
+                    Some(step) => format!("The update “{title}” stopped at step {step} of {count}"),
+                    None => format!("The update “{title}” stopped before it finished"),
+                },
             ),
             State::RevertInterrupted => (
                 "window.revert_interrupted",
                 Severity::Error,
-                "The revert stopped part way; rerunning it resumes".into(),
-                true,
+                format!("Undoing the update “{title}” was interrupted"),
             ),
             State::Reverting if liveness == Some(Liveness::Alive) => (
                 "window.reverting",
                 Severity::Info,
-                "A revert is running".into(),
-                false,
+                format!("The update “{title}” is being undone"),
             ),
             State::Reverting => (
                 "window.reverting",
                 Severity::Warning,
-                "A revert may be running; its owner can't be confirmed".into(),
-                false,
+                format!("The update “{title}” may still be undoing changes; its owner couldn't be confirmed"),
             ),
-            State::Open if unfinished.is_some() => (
+            State::Open if unfinished.is_some() || unfinished_update => (
                 "window.update_in_progress",
                 Severity::Info,
-                "An update is in progress".into(),
-                false,
-            ),
-            State::Open if count == 0 => (
-                "window.empty",
-                Severity::Info,
-                "An empty window is open; run `ck window keep`".into(),
-                false,
-            ),
-            State::Open if now_ms.saturating_sub(snapshot.began_ms) < 24 * 60 * 60 * 1000 => (
-                "window.not_kept",
-                Severity::Warning,
-                "An update changed things in the last 24 h; keep it or revert it".into(),
-                true,
-            ),
-            State::Open => (
-                "window.not_kept",
-                Severity::Info,
-                "Run `ck window keep`".into(),
-                false,
+                format!("The update “{title}” is still running"),
             ),
             _ => continue,
         };
@@ -104,12 +183,6 @@ pub(super) fn classify(rows: Vec<WindowRow>, now_ms: u64) -> WindowFindings {
             result
                 .blocker
                 .get_or_insert_with(|| (id, snapshot.id.clone()));
-        }
-        if offer && newest && offer_allowed {
-            result.offer = Some(Offer {
-                command: format!("ck window revert {}", snapshot.id),
-                window_id: snapshot.id.clone(),
-            });
         }
         let steps: Vec<_> = snapshot
             .steps

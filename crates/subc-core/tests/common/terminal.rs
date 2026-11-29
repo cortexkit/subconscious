@@ -6,11 +6,24 @@ use std::{
 // A real terminal is needed here: setting a width or a color variable alone
 // would never exercise stdout's terminal/pipe dispatch boundary.
 pub fn screen(command: &Command) -> vt100::Parser {
+    run(command, None)
+}
+
+pub fn answer_prompt(
+    command: &Command,
+    prompt: &'static str,
+    answer: &'static str,
+) -> vt100::Parser {
+    run(command, Some((prompt, answer)))
+}
+
+fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100::Parser {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    let cols = if answer.is_some() { 180 } else { 100 };
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 30,
-            cols: 100,
+            cols,
             pixel_width: 0,
             pixel_height: 0,
         })
@@ -37,6 +50,8 @@ pub fn screen(command: &Command) -> vt100::Parser {
         // Unix terminals never send the request.
         const REQUEST: &[u8] = b"\x1b[6n";
         let mut bytes = Vec::new();
+        let mut parser = vt100::Parser::new(30, cols, 0);
+        let mut answer = answer;
         let mut answered = false;
         let mut chunk = [0u8; 4096];
         loop {
@@ -50,8 +65,19 @@ pub fn screen(command: &Command) -> vt100::Parser {
                 let _ = writer.write_all(b"\x1b[1;1R");
                 let _ = writer.flush();
             }
+            parser.process(&chunk[..n]);
+            if let Some((prompt, input)) = answer {
+                if parser.screen().contents().contains(prompt) {
+                    writer.write_all(input.as_bytes()).unwrap();
+                    writer
+                        .write_all(if cfg!(windows) { b"\r" } else { b"\n" })
+                        .unwrap();
+                    writer.flush().unwrap();
+                    answer = None;
+                }
+            }
         }
-        bytes
+        (parser, answer.is_none())
     });
     let mut child = pair.slave.spawn_command(builder).unwrap();
     drop(pair.slave);
@@ -62,14 +88,23 @@ pub fn screen(command: &Command) -> vt100::Parser {
         }
         if std::time::Instant::now() >= deadline {
             child.kill().unwrap();
-            panic!("terminal command did not exit within 15 seconds");
+            let _ = child.wait();
+            drop(pair.master);
+            let (parser, _) = read.join().unwrap();
+            panic!(
+                "terminal command did not exit within 15 seconds:\n{}",
+                parser.screen().contents()
+            );
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
-    assert_eq!(status.exit_code(), 0);
     drop(pair.master);
-    let bytes = read.join().unwrap();
-    let mut parser = vt100::Parser::new(30, 100, 0);
-    parser.process(&bytes);
+    let (parser, reached_prompt) = read.join().unwrap();
+    assert_eq!(status.exit_code(), 0, "{}", parser.screen().contents());
+    assert!(
+        reached_prompt,
+        "terminal did not ask for input:\n{}",
+        parser.screen().contents()
+    );
     parser
 }

@@ -52,6 +52,7 @@ interface ReleaseFixture {
   tag: string;
   zips: string[];
   manifest?: unknown;
+  manifestJson?: string;
   createdAt?: string;
 }
 
@@ -69,11 +70,10 @@ async function rebuildFixtures(fixtures: ReleaseFixture[]) {
         zipAsset(fixture.repository, fixture.tag, sidecarName, 80),
       ];
     });
-    if (fixture.manifest !== undefined) {
+    if (fixture.manifestJson !== undefined || fixture.manifest !== undefined) {
       assets.push(zipAsset(fixture.repository, fixture.tag, "release-manifest.json", 80));
-      blobs[downloadUrl(fixture.repository, fixture.tag, "release-manifest.json")] = JSON.stringify(
-        fixture.manifest,
-      );
+      blobs[downloadUrl(fixture.repository, fixture.tag, "release-manifest.json")] =
+        fixture.manifestJson ?? JSON.stringify(fixture.manifest);
     }
     (repos[fixture.repository] ??= []).push(
       {
@@ -536,6 +536,53 @@ describe("rebuild", () => {
         asset: "release-manifest.json",
         reason: "requires_core_malformed",
       }),
+    ]);
+  });
+
+  it("copies valid stores into the signed index, and ignores core's stores", async () => {
+    const stores = { "db/index.sqlite": 2_147_483_647, ["__proto__"]: 1 };
+    const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"], manifest: { stores } },
+      { repository: "cortexkit/subconscious", tag: "subc-core-v1.0.0", zips: ["ck-linux-x64.zip"], manifest: { stores: 0 } },
+      { repository: "cortexkit/synapse", tag: "v1.0.0", zips: ["ck-synapse-linux-x64.zip"], manifest: { stores: {} } },
+      { repository: "cortexkit/insula", tag: "v1.0.0", zips: ["ck-insula-linux-x64.zip"], manifest: { stores: null } },
+      { repository: "cortexkit/claustrum", tag: "v1.0.0", zips: ["ck-claustrum-linux-x64.zip"] },
+    ]);
+
+    expect(doc.components.aft.stores).toEqual(stores);
+    expect(doc.components.synapse.stores).toEqual({});
+    for (const component of ["core", "insula", "claustrum"]) {
+      expect(Object.hasOwn(doc.components[component], "stores")).toBe(false);
+    }
+    expect(refusals).toEqual([]);
+  });
+
+  it.each([
+    ['non-object', '42'],
+    ['array', '[]'],
+    ['zero', '{"db":0}'],
+    ['negative', '{"db":-1}'],
+    ['fraction', '{"db":1.5}'],
+    ['overflow', '{"db":2147483648}'],
+    ['string format', '{"db":"1"}'],
+    ['empty key', '{"":1}'],
+    ['dot segment', '{"data/./db":1}'],
+    ['parent segment', '{"data/../db":1}'],
+    ['empty segment', '{"data//db":1}'],
+    ['absolute', '{"/db":1}'],
+    ['backslash', '{"data\\\\db":1}'],
+    ['drive prefix', '{"C:db":1}'],
+    ['duplicate key', '{"db":1,"db":2}'],
+    ['escaped duplicate key', '{"db":1,"\\u0064b":2}'],
+  ])("refuses malformed stores (%s) without refusing other components", async (_, raw) => {
+    const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"], manifestJson: `{"stores":${raw}}` },
+      { repository: "cortexkit/synapse", tag: "v1.0.0", zips: ["ck-synapse-linux-x64.zip"], manifest: { stores: { db: 1 } } },
+    ]);
+    expect(doc.components.aft).toBeUndefined();
+    expect(doc.components.synapse.stores).toEqual({ db: 1 });
+    expect(refusals).toEqual([
+      expect.objectContaining({ component: "aft", asset: "release-manifest.json", reason: "stores_malformed" }),
     ]);
   });
 

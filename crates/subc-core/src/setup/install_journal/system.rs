@@ -92,7 +92,7 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
             (Action::Directory(_), Undo::Restore) => super::directory::undo(id, step),
             (Action::Directory(_), _) => Ok(()),
             (Action::Activation { .. }, _) => {
-                activation::undo(step, phase, &mut self.step_control(step))
+                activation::undo_with_store_fallback(step, phase, &mut self.step_control(step))
             }
             (Action::Registration { .. }, _) => self.service().undo(step, phase),
             #[cfg(unix)]

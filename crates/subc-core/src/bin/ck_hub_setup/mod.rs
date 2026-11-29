@@ -256,12 +256,17 @@ async fn connect(subc: Option<&Path>) -> Result<CkClient, CkError> {
     CkClient::connect(discover_connection_file(subc)?).await
 }
 
-fn report(result: Result<(), NotDone>) {
-    match result {
+fn report(result: Result<(), NotDone>, json: bool) {
+    let message = match result {
         Ok(()) => {
-            println!("Message-bus hub: this computer is the hub; the shared registry is enabled.")
+            "Message-bus hub: this computer is the hub; the shared registry is enabled.".into()
         }
-        Err(error) => println!("{error}"),
+        Err(error) => error.to_string(),
+    };
+    if json {
+        eprintln!("{message}");
+    } else {
+        println!("{message}");
     }
 }
 
@@ -292,10 +297,13 @@ pub(super) async fn run_setup(computer: Option<SetupComputer>, may_ask: bool) {
         }
     });
     match computer {
-        Some(SetupComputer::First) => report(match connect(None).await {
-            Ok(mut calls) => first_computer(&mut calls).await,
-            Err(_) => Err(unavailable("Callosum", HUB_REMEDY)),
-        }),
+        Some(SetupComputer::First) => report(
+            match connect(None).await {
+                Ok(mut calls) => first_computer(&mut calls).await,
+                Err(_) => Err(unavailable("Callosum", HUB_REMEDY)),
+            },
+            false,
+        ),
         Some(SetupComputer::Additional) => {
             println!("Message-bus hub: join your existing computers:");
             println!("  1. Run `ck callosum enroll` and approve enrollment on an existing device.");
@@ -305,10 +313,10 @@ pub(super) async fn run_setup(computer: Option<SetupComputer>, may_ask: bool) {
     }
 }
 
-pub(super) async fn run_upgrade(subc: Option<&Path>) {
+pub(super) async fn run_upgrade(subc: Option<&Path>, json: bool) {
     if let Ok(mut calls) = connect(subc).await {
         if let Some(result) = upgrade_computer(&mut calls).await {
-            report(result);
+            report(result, json);
         }
     }
 }

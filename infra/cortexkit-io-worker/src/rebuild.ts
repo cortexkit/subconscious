@@ -19,6 +19,7 @@ import {
   type GitHubRelease,
 } from "./github";
 import { signIndex, verifyIndex } from "./sign";
+import { validStores, type StoreFormats } from "./stores";
 
 export const KV_BUNDLE = "index.bundle";
 export const KV_REFUSALS = "refusals.json";
@@ -164,6 +165,7 @@ async function ingestComponent(
 
 interface ManifestFile {
   requires_core?: string | null;
+  stores?: unknown;
   binaries?: Record<string, { reports?: string | null }>;
 }
 
@@ -181,6 +183,7 @@ async function buildEntry(
   }
 
   let manifest: ManifestFile | null = null;
+  let manifestJson = "";
   const manifestAsset = assetsByName.get("release-manifest.json");
   if (manifestAsset) {
     const res = await githubDownload(env, fetchFn, manifestAsset.browser_download_url);
@@ -189,7 +192,8 @@ async function buildEntry(
       return null;
     }
     try {
-      manifest = (await res.json()) as ManifestFile;
+      manifestJson = await res.text();
+      manifest = JSON.parse(manifestJson) as ManifestFile;
     } catch {
       refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "manifest_unparseable");
       return null;
@@ -203,6 +207,15 @@ async function buildEntry(
       return null;
     }
     requiresCore = manifest.requires_core;
+  }
+
+  let stores: StoreFormats | undefined;
+  if (spec.id !== "core" && manifest?.stores != null) {
+    if (!validStores(manifest.stores, manifestJson)) {
+      refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "stores_malformed");
+      return null;
+    }
+    stores = manifest.stores;
   }
 
   const assets: ComponentEntry["assets"] = {};
@@ -262,6 +275,7 @@ async function buildEntry(
     version: fields.version,
     train: fields.train,
     requires_core: requiresCore,
+    ...(stores === undefined ? {} : { stores }),
     assets,
   };
 }

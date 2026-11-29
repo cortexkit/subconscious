@@ -315,7 +315,7 @@ fn retain_previous_file(target: &Path, file: &FileStep) -> Result<(), String> {
     Ok(())
 }
 
-fn moves_mapped_image(target: &Path) -> bool {
+pub(crate) fn moves_mapped_image(target: &Path) -> bool {
     cfg!(windows)
         && target
             .extension()
@@ -363,6 +363,14 @@ fn move_out(
         let _ = public_source;
         replace(source, target, None)
     }
+}
+
+pub(crate) fn move_install_image(
+    source: &Path,
+    target: &Path,
+    digest: &Option<String>,
+) -> Result<(), String> {
+    move_out(source, target, Some(digest))
 }
 
 fn remove_partial(path: &Path) -> Result<(), String> {

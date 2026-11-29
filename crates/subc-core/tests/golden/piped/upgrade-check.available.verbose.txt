@@ -13,4 +13,5 @@ ck-aft 0.55.1 → 0.55.2. Run ck upgrade.
   outcome: no-op: ck-claustrum is already current
   outcome: no-op: ck-auth is already current
   outcome: no-op: ck is already current
+Backup size: 31 bytes.
 stderr:

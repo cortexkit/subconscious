@@ -1,0 +1,442 @@
+use super::*;
+use crate::{
+    setup::install_journal::{bootstrap::FileRecovery, Journal},
+    window::{
+        journal::Action,
+        update::{ChangeAction, ChangeState, UpdateMetadata},
+    },
+};
+use cortexkit_test_support::ScratchDir;
+use std::fs;
+
+fn record_fixture(root: &Path) -> UpgradeBackupPlan {
+    let mut plan = UpgradeBackupPlan {
+        root: root.into(),
+        files: BTreeMap::new(),
+        stores: Vec::new(),
+        native_stores: BTreeMap::new(),
+        capture_error: None,
+        names: BTreeSet::from(["Fixture".into()]),
+        bytes: 0,
+    };
+    plan.file(root.join("module"), false, true);
+    plan.file(root.join("companion"), false, true);
+    plan
+}
+
+fn inventory(root: &Path) -> Inventory {
+    Inventory::load_locked(
+        root.join("installer-manifest.json"),
+        "test",
+        "fixture test",
+        super::super::install_lock::WAIT,
+    )
+    .unwrap()
+}
+
+fn record_files(root: &Path, inventory: &mut Inventory, bytes: &[u8]) {
+    let module = root.join("module");
+    inventory.start_transaction().unwrap();
+    inventory
+        .transaction()
+        .unwrap()
+        .write(&module, bytes, 0o755)
+        .unwrap();
+    inventory.record(
+        "managed-binary",
+        &module,
+        serde_json::Map::from_iter([("version".into(), "new".into())]),
+    );
+}
+
+fn read_update(root: &Path) -> (PathBuf, UpdateMetadata) {
+    let dir = fs::read_dir(root.join("windows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    let update = UpdateMetadata::read(&dir).unwrap().unwrap();
+    (dir, update)
+}
+
+#[test]
+fn upgrade_backup_preserves_files_stores_and_only_changed_inventory_rows() {
+    let root = ScratchDir::new("upgrade-record-fixture");
+    fs::write(root.join("module"), "old executable").unwrap();
+    let data_folder = root.join("module-data");
+    fs::create_dir(&data_folder).unwrap();
+    let wal_db = data_folder.join("state.db");
+    let sqlite = rusqlite::Connection::open(&wal_db).unwrap();
+    sqlite.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE records (value TEXT); INSERT INTO records VALUES ('only in WAL');").unwrap();
+    let store_plan = store_snapshot::plan(
+        &data_folder,
+        &BTreeMap::new(),
+        &BTreeMap::from([("state.db".into(), 2), ("new.db".into(), 2)]),
+    )
+    .unwrap();
+    let mut plan = record_fixture(&root);
+    plan.stores.push(("module".into(), store_plan));
+    let mut inventory = inventory(&root);
+    let unrelated = root.join("unrelated");
+    inventory.record("managed-binary", &unrelated, serde_json::Map::new());
+    inventory.save().unwrap();
+    let execution = plan
+        .apply(None, true, || {
+            record_files(&root, &mut inventory, b"next executable");
+            inventory
+                .transaction()
+                .unwrap()
+                .write(&root.join("companion"), b"new companion", 0o755)
+                .unwrap();
+            upgrade_recording::record(|recording| recording.stores_in_use("module")).unwrap();
+            inventory.commit_transaction(&mut FileRecovery).unwrap();
+        })
+        .unwrap();
+    let (dir, update) = read_update(&root);
+    assert_eq!(update.finished_ms, execution.finished_ms);
+    assert!(execution.finished_ms.is_some());
+    assert!(execution.recorded);
+    assert!(update
+        .changes
+        .iter()
+        .all(|item| item.state == ChangeState::Done));
+    let rows = update
+        .changes
+        .iter()
+        .filter_map(|item| match &item.action {
+            ChangeAction::Inventory {
+                path,
+                before,
+                after,
+                ..
+            } => Some((path.clone(), before.clone(), after.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, root.join("module"));
+    assert_eq!(rows[0].1, None);
+    assert_eq!(rows[0].2.as_ref().unwrap()["version"], "new");
+    assert!(update.changes.iter().any(|item| matches!(&item.action, ChangeAction::AbsentStore { relative, .. } if relative == "new.db")));
+    let windows = Windows::at(&root, None).unwrap();
+    let snapshot = windows
+        .snapshot(dir.file_name().unwrap().to_str().unwrap())
+        .unwrap();
+    assert_eq!(snapshot.steps.len(), 3);
+    assert!(matches!(
+        snapshot.steps[0].step.action,
+        Action::Store {
+            snapshot_transfer: crate::window::journal::SnapshotTransfer::Moved,
+            ..
+        }
+    ));
+    assert!(matches!(
+        snapshot.steps[2].step.action,
+        Action::File {
+            before: None,
+            after: Some(_),
+            ..
+        }
+    ));
+    let saved = rusqlite::Connection::open(dir.join("saved/1/snapshot")).unwrap();
+    assert_eq!(
+        saved
+            .query_row("SELECT value FROM records", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "only in WAL"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("saved/2")).unwrap(),
+        "old executable"
+    );
+}
+
+#[test]
+fn upgrade_backup_inline_rollback_marks_only_the_rolled_back_transaction_undone() {
+    let root = ScratchDir::new("upgrade-record-inline");
+    fs::write(root.join("module"), "old executable").unwrap();
+    let mut inventory = inventory(&root);
+    let plan = record_fixture(&root);
+    let execution = plan
+        .apply(None, true, || {
+            inventory.start_transaction().unwrap();
+            inventory
+                .transaction()
+                .unwrap()
+                .write(&root.join("companion"), b"new companion", 0o755)
+                .unwrap();
+            inventory.commit_transaction(&mut FileRecovery).unwrap();
+            record_files(&root, &mut inventory, b"failing executable");
+            inventory.undo_transaction(&mut FileRecovery).unwrap();
+        })
+        .unwrap();
+    let (_, update) = read_update(&root);
+    assert!(execution.finished_ms.is_some());
+    assert_eq!(
+        update
+            .changes
+            .iter()
+            .map(|item| item.state)
+            .collect::<Vec<_>>(),
+        [ChangeState::Done, ChangeState::Undone]
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("module")).unwrap(),
+        "old executable"
+    );
+    assert!(!Journal::exists(inventory.manifest()).unwrap());
+}
+
+#[test]
+fn upgrade_backup_declined_transaction_finishes_at_recovery_but_unrelated_recovery_continues() {
+    let root = ScratchDir::new("upgrade-record-declined");
+    fs::write(root.join("module"), "old executable").unwrap();
+    let mut inventory = inventory(&root);
+    let mut recovery = FileRecovery;
+    inventory.start_transaction().unwrap();
+    assert!(recover(&root, || Journal::open(inventory.manifest())
+        .unwrap()
+        .unwrap()
+        .recover(&mut recovery)
+        .map(|_| ()))
+    .unwrap()
+    .is_none());
+    inventory.suspend_transaction();
+    let plan = record_fixture(&root);
+    let execution = plan
+        .apply(None, true, || {
+            inventory.start_transaction().unwrap();
+            inventory
+                .transaction()
+                .unwrap()
+                .write(&root.join("companion"), b"new companion", 0o755)
+                .unwrap();
+            inventory.commit_transaction(&mut recovery).unwrap();
+            record_files(&root, &mut inventory, b"unconfirmed executable");
+            inventory.leave_transaction_unconfirmed().unwrap();
+        })
+        .unwrap();
+    let (dir, mut update) = read_update(&root);
+    assert_eq!(execution.finished_ms, None);
+    assert!(execution.recorded);
+    assert_eq!(update.finished_ms, None);
+    assert!(Journal::exists(inventory.manifest()).unwrap());
+    assert!(update
+        .changes
+        .iter()
+        .any(|item| item.state == ChangeState::Planned));
+    // Model a process that has exited before the next locked invocation.
+    update.owner.as_mut().unwrap().start_time += 1;
+    update.write(&dir).unwrap();
+    let finished = recover(&root, || {
+        Journal::open(inventory.manifest())
+            .unwrap()
+            .unwrap()
+            .recover(&mut recovery)
+            .map(|_| ())
+    })
+    .unwrap()
+    .unwrap();
+    assert!(finished.is_some());
+    assert!(!Journal::exists(inventory.manifest()).unwrap());
+    assert_eq!(read_update(&root).1.finished_ms, finished);
+}
+
+#[test]
+fn upgrade_backup_not_sqlite_drops_all_staged_copies_before_apply() {
+    let root = ScratchDir::new("upgrade-record-bad-store");
+    fs::write(root.join("module"), "old executable").unwrap();
+    fs::write(root.join("bad.db"), "not SQLite").unwrap();
+    let mut plan = record_fixture(&root);
+    plan.stores.push((
+        "module".into(),
+        store_snapshot::plan(
+            &root,
+            &BTreeMap::new(),
+            &BTreeMap::from([("bad.db".into(), 1)]),
+        )
+        .unwrap(),
+    ));
+    let error = plan
+        .apply(None, true, || panic!("capture failed before apply"))
+        .unwrap_err();
+    assert!(error.contains("bad.db"));
+    assert!(fs::read_dir(root.join("windows"))
+        .unwrap()
+        .all(|entry| !entry.unwrap().path().is_dir()));
+    assert_eq!(
+        fs::read_to_string(root.join("module")).unwrap(),
+        "old executable"
+    );
+}
+
+#[test]
+fn upgrade_backup_keeps_the_exact_reserve_and_refuses_unknown_space() {
+    assert!(fits(Some(RESERVE + 83), 83));
+    assert!(!fits(Some(RESERVE + 82), 83));
+    assert!(!fits(Some(3), u64::MAX));
+    assert!(!fits(None, 0));
+}
+
+#[test]
+fn upgrade_backup_unbacked_attempt_preserves_old_copies_until_commit() {
+    let root = ScratchDir::new("upgrade-backup-after-commit");
+    fs::write(root.join("module"), "old executable").unwrap();
+    let plan = record_fixture(&root);
+    let mut inventory = inventory(&root);
+    plan.apply(None, true, || {
+        record_files(&root, &mut inventory, b"backed update");
+        inventory.commit_transaction(&mut FileRecovery).unwrap();
+    })
+    .unwrap();
+    let (first, _) = read_update(&root);
+    let saved = first.join("saved/1");
+    plan.apply(None, false, || {
+        assert_eq!(fs::read(&saved).unwrap(), b"old executable");
+        record_files(&root, &mut inventory, b"rolled back");
+        inventory.undo_transaction(&mut FileRecovery).unwrap();
+    })
+    .unwrap();
+    assert_eq!(fs::read(&saved).unwrap(), b"old executable");
+    plan.apply(None, false, || {
+        assert!(saved.is_file());
+        record_files(&root, &mut inventory, b"unbacked update");
+        inventory.commit_transaction(&mut FileRecovery).unwrap();
+    })
+    .unwrap();
+    assert!(!saved.exists());
+    assert!(Windows::at(&root, None)
+        .unwrap()
+        .open_upgrade_updates()
+        .unwrap()
+        .is_empty());
+    let closed = fs::read_dir(root.join("windows"))
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            path.is_dir()
+                .then(|| UpdateMetadata::read(&path).unwrap().unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(closed.len(), 2);
+    assert_eq!(
+        closed.iter().filter(|meta| meta.unbacked_committed).count(),
+        1
+    );
+}
+
+#[test]
+fn upgrade_backup_sequence_orders_later_publication_even_when_wall_time_goes_back() {
+    let root = ScratchDir::new("upgrade-sequence");
+    let windows = Windows::at(&root, None).unwrap();
+    let set = windows.lock_updates().unwrap();
+    let publish = |title: &str, time| {
+        let mut recording = set.stage(title.into(), time).unwrap().publish().unwrap();
+        recording
+            .add(
+                None,
+                ChangeAction::Restart {
+                    module: "worker".into(),
+                },
+            )
+            .unwrap();
+        set.finish(recording, time).unwrap();
+    };
+    publish("first", 1_700_000_100_000);
+    publish("second", 1_700_000_000_000);
+    assert_eq!(
+        set.open()
+            .unwrap()
+            .into_iter()
+            .map(|(_, meta)| meta.unwrap().title)
+            .collect::<Vec<_>>(),
+        ["second", "first"]
+    );
+}
+
+#[test]
+fn upgrade_backup_matching_live_owner_prevents_unrecorded_recovery() {
+    let root = ScratchDir::new("upgrade-backup-active-owner");
+    let plan = record_fixture(&root);
+    let mut inventory = inventory(&root);
+    plan.apply(None, true, || {
+        record_files(&root, &mut inventory, b"pending update");
+        inventory.leave_transaction_unconfirmed().unwrap();
+    })
+    .unwrap();
+    let error = recover(&root, || panic!("must not recover outside the recorder")).unwrap_err();
+    assert!(error.contains("may be active"), "{error}");
+    assert!(Journal::exists(inventory.manifest()).unwrap());
+}
+
+#[test]
+fn upgrade_backup_journals_existing_and_new_catalog_directories() {
+    for existing in [false, true] {
+        let root = ScratchDir::new("upgrade-backup-catalog");
+        let target = root.join("plexus/catalog");
+        let candidate = root.join("candidate");
+        fs::create_dir(&candidate).unwrap();
+        fs::write(candidate.join("catalog.json"), "new catalog").unwrap();
+        if existing {
+            fs::create_dir_all(&target).unwrap();
+            fs::write(target.join("catalog.json"), "old catalog").unwrap();
+        }
+        let mut plan = record_fixture(&root);
+        plan.file(target.clone(), true, false);
+        let mut inventory = inventory(&root);
+        plan.apply(None, true, || {
+            use crate::setup::install_journal::directory;
+            inventory.start_transaction().unwrap();
+            let before = directory::digest(&target).unwrap();
+            directory::place(
+                inventory.transaction().unwrap().journal(),
+                &target,
+                &candidate,
+                before,
+            )
+            .unwrap();
+            inventory.commit_transaction(&mut FileRecovery).unwrap();
+        })
+        .unwrap();
+        let (dir, _) = read_update(&root);
+        let snapshot = Windows::at(&root, None)
+            .unwrap()
+            .snapshot(dir.file_name().unwrap().to_str().unwrap())
+            .unwrap();
+        assert!(
+            matches!(&snapshot.steps[0].step.action, Action::Bundle { before, .. } if before.is_some() == existing)
+        );
+        if existing {
+            assert_eq!(
+                fs::read(dir.join("saved/1/catalog.json")).unwrap(),
+                b"old catalog"
+            );
+        }
+    }
+}
+
+#[test]
+fn upgrade_backup_labels_the_primary_binary_for_store_floor_checks() {
+    let root = ScratchDir::new("upgrade-backup-module-role");
+    let module = root.join("module");
+    fs::write(&module, "old executable").unwrap();
+    let mut plan = record_fixture(&root);
+    plan.files.get_mut(&module).unwrap().module = Some("worker".into());
+    let mut inventory = inventory(&root);
+    plan.apply(None, true, || {
+        record_files(&root, &mut inventory, b"new executable");
+        inventory.commit_transaction(&mut FileRecovery).unwrap();
+    })
+    .unwrap();
+    let (dir, _) = read_update(&root);
+    let snapshot = Windows::at(&root, None)
+        .unwrap()
+        .snapshot(dir.file_name().unwrap().to_str().unwrap())
+        .unwrap();
+    assert_eq!(snapshot.steps[0].step.module.as_deref(), Some("worker"));
+    assert_eq!(
+        snapshot.steps[0].step.role,
+        Some(crate::window::journal::Role::Binary)
+    );
+}

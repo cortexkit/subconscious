@@ -99,11 +99,11 @@ fn doctor_plain_warnings_golden() {
     );
     let window_id = "20261128-232029-9f13";
     let open = Finding::new(
-        "window.not_kept",
+        "window.unhealthy_update",
         Layer::Window,
         Severity::Warning,
-        "Keep it or revert it",
-        json!({"window_id": window_id, "step_count": 5}),
+        "indexer was unhealthy after Updated Indexer at 10:24",
+        json!({"window_id": window_id, "title": "Updated Indexer at 10:24", "module": "indexer"}),
     );
     let crash = Finding::new(
         "module_program.crashed",
@@ -120,7 +120,7 @@ fn doctor_plain_warnings_golden() {
     );
     report.offer = Some(Offer {
         window_id: window_id.into(),
-        command: format!("ck window revert {window_id}"),
+        command: "ck upgrade --undo".into(),
     });
     assert_golden(
         &render(&report, Some(23), false),

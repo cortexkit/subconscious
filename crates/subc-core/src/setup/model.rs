@@ -8,6 +8,7 @@ use super::{
     bus_monitoring::{BusMonitoring, BusTarget},
     detection,
     mc_detection::{self, McDetection},
+    release_stores::StoreFormats,
 };
 
 /// The selectable pieces of an alpha CortexKit installation.
@@ -373,6 +374,8 @@ pub struct SetupObserved {
     pub permissions_need_tightening: bool,
     /// Module daemon floors copied from the signed release index.
     pub requires_core: BTreeMap<Component, String>,
+    /// Store formats from the signed index, or a refusal for just that module.
+    pub stores: BTreeMap<Component, Result<StoreFormats, String>>,
     /// The subc-core release reported by the installed ck-subc binary, absent
     /// when its version cannot be read. The daemon library has a separate version.
     pub installed_core_version: Option<String>,
@@ -443,6 +446,7 @@ impl SetupObserved {
             owned_auth_version: None,
             permissions_need_tightening: false,
             requires_core: BTreeMap::new(),
+            stores: BTreeMap::new(),
             installed_core_version: None,
             core_binary_present: false,
             runtime: RuntimeState::Missing,
@@ -1010,6 +1014,8 @@ pub struct UpgradeObserved {
     pub releases: BTreeMap<String, ReleaseAvailability>,
     /// Module daemon floors copied from the signed release index.
     pub requires_core: BTreeMap<Component, String>,
+    /// Store formats from the signed index, or a refusal for just that module.
+    pub stores: BTreeMap<Component, Result<StoreFormats, String>>,
     /// Core version in the signed index, used only when the daemon is upgraded.
     pub available_core_version: Option<String>,
     /// Installed ck-subc release, read from the managed binary before planning.
@@ -1033,6 +1039,7 @@ impl UpgradeObserved {
             targets,
             releases,
             requires_core: BTreeMap::new(),
+            stores: BTreeMap::new(),
             available_core_version: None,
             installed_core_version: None,
             registration_channels_to_add: BTreeSet::new(),

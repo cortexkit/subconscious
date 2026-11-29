@@ -16,6 +16,7 @@ pub(crate) mod install_lock;
 mod messages;
 pub use install_lock::InstallHold;
 mod inventory;
+pub(crate) use inventory::{undo_rows, UndoRow};
 mod mc_detection;
 mod message_plane;
 mod model;
@@ -24,9 +25,14 @@ mod planner;
 mod plexus_catalog;
 mod prompt;
 pub(crate) mod release_index;
+#[doc(hidden)]
+pub mod release_stores;
 mod release_zip;
 mod retained_binary;
 pub(crate) mod runtime;
+#[allow(dead_code, reason = "backed upgrade execution is not wired yet")]
+mod store_snapshot;
+pub(crate) use store_snapshot::{canonical_store_file, open_store_reader};
 pub(crate) mod systemd_unit;
 #[cfg(all(test, unix))]
 mod test_exec;
@@ -35,6 +41,13 @@ mod uninstall;
 mod update_cache;
 mod update_check;
 mod upgrade;
+pub(crate) use install_journal::{move_install_image, moves_mapped_image};
+pub(crate) use upgrade::unfinished_install;
+mod upgrade_backup;
+pub(crate) use upgrade_backup::write_update_metadata;
+pub use upgrade_backup::{
+    plan_backup, undo_deadline, with_upgrade_output, BackupExecution, UpgradeBackupPlan,
+};
 pub(crate) mod upgrade_assets;
 mod upgrade_executor;
 mod upgrade_verification;
@@ -69,7 +82,7 @@ pub use upgrade::{
     dashboard_installed_binaries, discover_current_upgrade_targets,
     lock_and_discover_upgrade_targets, observed_upgrade_targets, render_execution_report,
     upgrade_ownership_outcomes, DaemonCatalogBuild, ManagedUpgradeTarget, SystemUpgradeBackend,
-    UpgradeOutput,
+    UpgradeDiscovery, UpgradeOutput,
 };
 // Production announces completion from inside the executor after verification;
 // only the fixture CLI's simulated apply renders the completion line directly.

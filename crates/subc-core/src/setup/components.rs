@@ -34,6 +34,13 @@ pub struct PlacementDigests {
 }
 
 pub trait ArtifactSource {
+    fn store_formats(
+        &mut self,
+        _component: Component,
+    ) -> Result<super::release_stores::StoreFormats, String> {
+        Ok(Default::default())
+    }
+
     fn install(
         &mut self,
         component: Component,
@@ -369,6 +376,17 @@ impl ReleaseArtifactSource {
 }
 
 impl ArtifactSource for ReleaseArtifactSource {
+    fn store_formats(
+        &mut self,
+        component: Component,
+    ) -> Result<super::release_stores::StoreFormats, String> {
+        Ok(self
+            .loaded_index()?
+            .store_formats_for(component)
+            .transpose()?
+            .unwrap_or_default())
+    }
+
     fn install(
         &mut self,
         component: Component,
@@ -977,6 +995,7 @@ pub fn install_component<S: ArtifactSource>(
     inventory: &mut Inventory,
     source: &mut S,
 ) -> Result<(), String> {
+    let stores = source.store_formats(component)?;
     for binary in component_binaries(component) {
         let destination = desired_binary_path(binary_home, binary);
         if cfg!(target_os = "macos") && *binary == "ck-subc" {
@@ -992,7 +1011,7 @@ pub fn install_component<S: ArtifactSource>(
         if destination.exists() {
             match source.adopt_if_identical(component, binary, &destination)? {
                 Some(digests) => {
-                    record_placement(component, &destination, digests, inventory)?;
+                    record_placement(component, &destination, digests, &stores, inventory)?;
                     println!(
                         "  adopted {} (byte-identical to the release)",
                         display_home_path(&destination)
@@ -1022,7 +1041,7 @@ pub fn install_component<S: ArtifactSource>(
             }
         }
         accepted?;
-        record_placement(component, &destination, digests, inventory)?;
+        record_placement(component, &destination, digests, &stores, inventory)?;
         println!("  placed {}", display_home_path(&destination));
     }
     Ok(())
@@ -1032,6 +1051,7 @@ fn record_placement(
     component: Component,
     destination: &Path,
     digests: PlacementDigests,
+    stores: &super::release_stores::StoreFormats,
     inventory: &mut Inventory,
 ) -> Result<(), String> {
     let mut fields = Map::new();
@@ -1057,6 +1077,9 @@ fn record_placement(
     };
     if let Some(version) = version {
         fields.insert("version".to_string(), Value::String(version));
+    }
+    if let Some(value) = super::release_stores::inventory_field(stores) {
+        fields.insert("stores".into(), value);
     }
     inventory.record("managed-binary", destination, fields);
     #[cfg(test)]
@@ -2161,6 +2184,7 @@ mod tests {
                 release: "subc-core-v0.16.0".to_string(),
                 version: Some("0.16.0".to_string()),
                 requires_core: None,
+                stores: None,
                 assets: targets,
             },
         );
@@ -2885,6 +2909,7 @@ mod tests {
                 binary_sha256: digest_file(&path).unwrap(),
                 archive_sha256: "12".repeat(32),
             },
+            &Default::default(),
             &mut inventory,
         )
         .unwrap();

@@ -1,7 +1,7 @@
 use super::{
     activity, app_cli, ck_hub, config_cli, discover_external_domains, doctor_cli, policy_root_cli,
-    stack_cli, window_cli, CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP,
-    PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP, SETUP_HELP, UPGRADE_HELP,
+    stack_cli, CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP, PROVENANCE_HELP,
+    QUOTA_HELP, ROUTES_HELP, SETUP_HELP, UPGRADE_HELP,
 };
 
 pub(super) const BUILTIN_DOMAINS: &[&str] = &[
@@ -23,6 +23,7 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "setup",
     "stack",
     "upgrade",
+    // Never dispatch the removed built-in domain to a binary on PATH.
     "window",
 ];
 
@@ -33,8 +34,7 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
   hub       move or inspect the message-bus hub
   activity  consequential agent and module events
   app       trust, list, or untrust macOS desktop development builds
-  stack     stop, start, and check the stack
-  window    record, keep, revert, or abandon placement changes";
+  stack     stop, start, and check the stack";
 
 const TOP_HELP_TAIL: &str = "flags:\n  --subc <file>   use a specific connection file (default: auto-discover)\n  --json          raw JSON output instead of tables\n  --verbose       include diagnostic detail and complete metrics\n\nrun 'ck <domain>' with no verb to see that domain's commands";
 
@@ -61,7 +61,6 @@ pub(super) fn topic_help(topic: Option<&str>) -> String {
         Some("activity") => activity::HELP,
         Some("app") => app_cli::HELP,
         Some("stack") => stack_cli::HELP,
-        Some("window") => window_cli::HELP,
         _ => return top_help(),
     }
     .into()

@@ -465,6 +465,7 @@ mod tests {
         calls: Vec<&'static str>,
         fail_warm: bool,
         fail_activation: bool,
+        fail_service_restart: bool,
         fail_verify: bool,
         fail_bus: bool,
         rollback: bool,
@@ -704,7 +705,11 @@ mod tests {
         ) -> Result<String, String> {
             assert_eq!(drain_timeout, DRAIN_TIMEOUT);
             self.calls.push("service-restart");
-            Ok("requested".to_string())
+            if self.fail_service_restart {
+                Err("fixture manager refused to start the daemon".into())
+            } else {
+                Ok("requested".into())
+            }
         }
         fn poll_daemon_service_ready(
             &mut self,
@@ -793,6 +798,17 @@ mod tests {
             .evidence
             .iter()
             .all(|item| item.stage != "restart-initiation"));
+    }
+
+    #[test]
+    fn upgrade_restart_failure_keeps_the_service_manager_reason() {
+        let mut backend = RecordingBackend {
+            fail_service_restart: true,
+            ..Default::default()
+        };
+        let failure = execute_upgrade(&update_plan(), &mut backend).unwrap_err();
+        assert!(failure.to_string().contains("ck-subc service-manager-restart failed: fixture manager refused to start the daemon"), "{failure}");
+        assert!(!backend.calls.contains(&"service-poll"));
     }
 
     #[test]

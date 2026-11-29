@@ -1,0 +1,445 @@
+use super::*;
+use chrono::{Local, TimeZone};
+use std::collections::{BTreeMap, BTreeSet};
+use subc_core::window::update::{ChangeAction, ChangeState, UpdateMetadata};
+
+const GIB: u64 = 1024 * 1024 * 1024;
+const UNDO_AVAILABLE: &str =
+    "If something breaks, `ck upgrade --undo` puts the previous versions back until Friday 00:00.";
+const NO_UNDO: &str = "No backup was taken, so this upgrade can't be undone.";
+
+#[test]
+fn doctor_sweeps_but_an_override_and_undo_list_do_not() {
+    use std::io::Write;
+    use subc_core::window::journal::Record;
+
+    let (fixture, index, root, _, _) = setup();
+    let start = 1_700_000_000_000_u64;
+    let day = 24 * 60 * 60 * 1000;
+    let add = |nonce, title: &str, modules: Vec<String>, finished| {
+        let id = format!("20231114-221320-{nonce:04x}");
+        let directory = root.join("windows").join(&id);
+        fs::create_dir_all(directory.join("saved")).unwrap();
+        let mut journal = create_private_journal(&directory.join("journal"));
+        writeln!(
+            journal,
+            "{}",
+            serde_json::to_string(&Record::Begin {
+                version: 1,
+                id,
+                began_ms: start,
+                unprotected: true,
+                note: None,
+            })
+            .unwrap()
+        )
+        .unwrap();
+        let mut meta = UpdateMetadata::new(title.into(), None);
+        meta.finished_ms = Some(finished);
+        meta.modules = modules;
+        meta.write(&directory).unwrap();
+        directory
+    };
+    let run_at = |args: &[&str], now: u64, free: u64, use_override| {
+        let fixture_command = fixture.command(&index, args);
+        let mut cmd = if use_override {
+            fixture_command
+        } else {
+            let mut command = ck_command();
+            command.args(args).envs(
+                fixture_command
+                    .get_envs()
+                    .filter_map(|(key, value)| value.map(|value| (key, value))),
+            );
+            command
+        };
+        cmd.env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
+            .env("CK_TEST_UPGRADE_NOW_MS", now.to_string())
+            .env("CK_TEST_UPGRADE_FREE_BYTES", free.to_string())
+            .output()
+            .unwrap()
+    };
+    let old = add(1, "Previous backup", Vec::new(), start);
+    let next = start + 7 * day;
+    let preview = run_at(&["upgrade", "--check"], next, 10 * GIB, true);
+    assert_exit(&preview, 0);
+    assert!(old.join("saved").is_dir());
+    let upgrade = run_at(&["--json", "upgrade", "--backup"], next, 10 * GIB, true);
+    assert_exit(&upgrade, 0);
+    assert_eq!(result(&upgrade)["backup"], true);
+    assert!(old.join("saved").is_dir());
+    run_at(&["--json", "doctor"], next, 10 * GIB, false);
+    assert!(!old.join("saved").exists());
+    assert_eq!(
+        UpdateMetadata::read(&old)
+            .unwrap()
+            .unwrap()
+            .close_reason
+            .as_deref(),
+        Some("expired")
+    );
+
+    let older = add(2, "Unverified backup", vec!["not-in-roster".into()], next);
+    let doctor = run_at(&["--json", "doctor"], next + day, 4 * GIB, false);
+    let report: Value = serde_json::from_slice(&doctor.stdout).unwrap_or_else(|error| {
+        panic!(
+            "{error}: {} / {}",
+            text(&doctor.stdout),
+            text(&doctor.stderr)
+        )
+    });
+    let findings = report["findings"].as_array().unwrap();
+    let note = findings
+        .iter()
+        .find(|item| item["id"] == "window.low_space_blocked")
+        .unwrap();
+    assert_eq!(note["severity"], "info");
+    assert_eq!(note["evidence"]["title"], "Unverified backup");
+    assert!(older.join("saved").is_dir());
+
+    let list = run_at(
+        &["--json", "upgrade", "--undo", "--list"],
+        next + 7 * day,
+        10 * GIB,
+        false,
+    );
+    assert_exit(&list, 0);
+    let listed: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(listed["schema"], "ck.upgrade.undo/v1");
+    assert!(listed["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|update| update["title"] == "Unverified backup"));
+    assert!(older.join("saved").is_dir());
+}
+
+pub(super) fn setup() -> (UpgradeFixture, SignedIndex, PathBuf, PathBuf, Vec<u8>) {
+    let fixture = UpgradeFixture::new("upgrade-backup");
+    let root = fixture.home.join(".local/share/cortexkit");
+    let config = fixture.home.join(".config/cortexkit/subc.jsonc");
+    let (_, mut text) = subc_jsonc::read_document(&config).unwrap();
+    text["modules"]["aft"] =
+        json!({ "program": root.join("bin").join(platform_binary("ck-aft")), "enabled": false });
+    let before = serde_json::to_vec_pretty(&text).unwrap();
+    fs::write(&config, &before).unwrap();
+    let index = serve_signed_index(current_upgrade_index);
+    (fixture, index, root, config, before)
+}
+
+pub(super) fn run(
+    fixture: &UpgradeFixture,
+    index: &SignedIndex,
+    flags: &[&str],
+    free: u64,
+) -> Output {
+    let mut args = vec!["--json", "upgrade"];
+    args.extend(flags);
+    backup_command(fixture, index, &args, free)
+        .output()
+        .unwrap()
+}
+
+pub(super) fn backup_command(
+    fixture: &UpgradeFixture,
+    index: &SignedIndex,
+    args: &[&str],
+    free: u64,
+) -> Command {
+    // Compute the instant in the same local zone the child inherits. Windows
+    // does not use the TZ environment variable for chrono's Local clock.
+    let now = Local.with_ymd_and_hms(2024, 1, 4, 0, 0, 0).unwrap();
+    let mut command = fixture.command(index, args);
+    command
+        .env("CK_TEST_UPGRADE_FREE_BYTES", free.to_string())
+        .env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
+        .env("CK_TEST_UPGRADE_NOW_MS", now.timestamp_millis().to_string());
+    command
+}
+
+fn result(output: &Output) -> Value {
+    let result: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", text(&output.stdout)));
+    assert_eq!(result["schema"], "ck.upgrade/v1");
+    result
+}
+
+fn updates(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root.join("windows")) else {
+        return Vec::new();
+    };
+    entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+#[test]
+fn upgrade_backup_records_an_ancillary_only_write_and_guards_changed_paths() {
+    let (fixture, index, root, config, before_config) = setup();
+    let before_files = install_files(&root, config.parent().unwrap());
+    let output = run(&fixture, &index, &[], GIB * 2);
+    assert_exit(&output, 0);
+    assert_eq!(
+        result(&output),
+        json!({"schema": "ck.upgrade/v1", "backup": true, "backup_bytes": before_config.len()})
+    );
+    assert_eq!(text(&output.stderr).lines().last().unwrap(), UNDO_AVAILABLE);
+
+    let directories = updates(&root);
+    assert_eq!(directories.len(), 1);
+    let directory = &directories[0];
+    let update = UpdateMetadata::read(directory).unwrap().unwrap();
+    assert!(update.finished_ms.is_some());
+    assert!(!root.join("installer.journal").exists());
+    let windows = if cfg!(target_os = "macos") {
+        // This fixture overrides the data home even on macOS.
+        root.canonicalize().unwrap()
+    } else {
+        root.clone()
+    };
+    let id = directory.file_name().unwrap().to_str().unwrap();
+    let journal_bytes = fs::read_to_string(directory.join("journal")).unwrap();
+    assert!(journal_bytes.lines().next().unwrap().contains(id));
+    let saved = directory.join("saved/1");
+    assert_eq!(fs::read(saved).unwrap(), before_config);
+    let covered: BTreeSet<_> = journal_bytes
+        .lines()
+        .filter_map(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            record["step"]["target"].as_str().map(PathBuf::from)
+        })
+        .chain(update.changes.iter().filter_map(|item| match &item.action {
+            ChangeAction::AbsentFile { path, .. } | ChangeAction::Symlink { path, .. }
+                if item.state == ChangeState::Done =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        }))
+        .collect();
+    let after_files = install_files(&windows, config.parent().unwrap());
+    let changed: BTreeSet<_> = before_files
+        .keys()
+        .chain(after_files.keys())
+        .filter(|path| before_files.get(*path) != after_files.get(*path))
+        .cloned()
+        .collect();
+    assert_eq!(changed, BTreeSet::from([config.canonicalize().unwrap()]));
+    for path in changed {
+        assert!(
+            covered.contains(&path),
+            "unrecorded upgrade write at {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn upgrade_backup_records_replaced_binary_and_its_inventory_row_with_config() {
+    let (fixture, _, root, config, before_config) = setup();
+    let auth = root.join("bin").join(platform_binary("ck-auth"));
+    let before_auth = fs::read(&auth).unwrap();
+    let index = replacement_auth_index();
+    let before = install_files(&root, config.parent().unwrap());
+    let output = run(&fixture, &index, &["--backup"], GIB * 2);
+    assert_exit(&output, 0);
+    assert_eq!(
+        result(&output)["backup_bytes"],
+        before_config.len() + before_auth.len()
+    );
+    let dir = updates(&root).pop().unwrap();
+    let update = UpdateMetadata::read(&dir).unwrap().unwrap();
+    let auth = auth.canonicalize().unwrap();
+    let config = config.canonicalize().unwrap();
+    let targets: BTreeMap<_, _> = fs::read_to_string(dir.join("journal"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            let step = record.get("step")?;
+            Some((
+                PathBuf::from(step["target"].as_str()?),
+                step["action"]["before"].clone(),
+            ))
+        })
+        .collect();
+    let after = install_files(&root, config.parent().unwrap());
+    let changed: BTreeSet<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| before.get(*path) != after.get(*path))
+        .cloned()
+        .collect();
+    assert_eq!(changed, BTreeSet::from([auth.clone(), config.clone()]));
+    assert_eq!(targets[&auth], sha256_hex(&before_auth));
+    assert_eq!(targets[&config], sha256_hex(&before_config));
+    assert!(update.changes.iter().any(|change| matches!(&change.action, ChangeAction::Inventory { path, before: Some(old), after: Some(new), .. } if path.canonicalize().unwrap() == auth && old["archive_sha256"] != new["archive_sha256"])));
+}
+
+pub(super) fn replacement_auth_index() -> SignedIndex {
+    #[cfg(unix)]
+    let binary = {
+        let program = env!("CARGO_BIN_EXE_vault-cli-fixture").replace('\'', "'\\''");
+        format!("#!/bin/sh\nexec '{program}' \"$@\"\n").into_bytes()
+    };
+    #[cfg(windows)]
+    let binary = tagged_vault_fixture("auth-repacked");
+    let archive = stored_zip(&[(&platform_binary("ck-auth"), &binary)]);
+    serve_signed_index(move |base| {
+        let (mut index, mut assets) = current_upgrade_index(base);
+        index["components"]["claustrum"]["assets"][host_target()]["ck-auth"] = fixture_asset(
+            format!("{base}/auth-guard.zip"),
+            sha256_hex(&archive),
+            archive.len() as u64,
+            Some(VAULT_VERSION),
+        );
+        assets.insert("/auth-guard.zip".into(), archive);
+        (index, assets)
+    })
+}
+
+// The recorder metadata and install lock are not install artifacts. The bus
+// subprocess and vault own their own data, not the install transaction.
+fn install_files(root: &Path, config: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(path: &Path, root: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if [
+                "windows",
+                "installer.lock",
+                "installer-manifest.json",
+                "nats",
+                "claustrum",
+            ]
+            .into_iter()
+            .any(|name| path == root.join(name))
+            {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                walk(&path, root, files);
+            } else if entry.file_type().unwrap().is_symlink() {
+                files.insert(
+                    path,
+                    fs::read_link(entry.path())
+                        .unwrap()
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .to_vec(),
+                );
+            } else {
+                files.insert(path, fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    let root = root.canonicalize().unwrap();
+    let config = config.canonicalize().unwrap();
+    let mut files = BTreeMap::new();
+    walk(&root, &root, &mut files);
+    walk(&config, &root, &mut files);
+    files
+}
+
+#[test]
+fn upgrade_backup_checks_space_without_touching_an_open_update_then_closes_it_without_backup() {
+    let (fixture, index, root, config, before) = setup();
+    let first = run(&fixture, &index, &["--backup"], GIB + before.len() as u64);
+    assert_exit(&first, 0);
+    assert_eq!(result(&first)["backup"], true);
+    let saved = updates(&root).pop().unwrap();
+    let journal = fs::read(saved.join("journal")).unwrap();
+    let metadata = fs::read(saved.join("update.json")).unwrap();
+    fs::write(&config, &before).unwrap();
+    for flags in [&["--backup"][..], &[]] {
+        let output = run(&fixture, &index, flags, GIB + before.len() as u64 - 1);
+        assert_ne!(output.status.code(), Some(0));
+        assert_eq!(result(&output)["backup"], false);
+        assert!(text(&output.stderr).contains(&format!("{} bytes", before.len())));
+        assert_eq!(fs::read(&config).unwrap(), before);
+        assert_eq!(fs::read(saved.join("journal")).unwrap(), journal);
+        assert_eq!(fs::read(saved.join("update.json")).unwrap(), metadata);
+        assert_eq!(updates(&root), std::slice::from_ref(&saved));
+    }
+    let skipped = run(&fixture, &index, &["--no-backup"], 0);
+    assert_exit(&skipped, 0);
+    assert_eq!(result(&skipped)["backup"], false);
+    assert_eq!(text(&skipped.stderr).lines().last().unwrap(), NO_UNDO);
+    let dirs = updates(&root);
+    assert_eq!(dirs.len(), 2);
+    let unbacked = dirs.iter().find(|dir| **dir != saved).unwrap();
+    assert_eq!(
+        UpdateMetadata::read(unbacked)
+            .unwrap()
+            .unwrap()
+            .close_reason
+            .as_deref(),
+        Some("no-backup")
+    );
+    assert_eq!(
+        UpdateMetadata::read(&saved)
+            .unwrap()
+            .unwrap()
+            .close_reason
+            .as_deref(),
+        Some("no-backup")
+    );
+    assert!(!saved.join("saved").exists());
+}
+
+#[test]
+fn upgrade_backup_prompt_accepts_no_and_defaults_to_yes() {
+    for (answer, final_line, close_reason) in [
+        ("n", NO_UNDO, Some("no-backup")),
+        ("", UNDO_AVAILABLE, None),
+    ] {
+        let (fixture, index, root, config, before) = setup();
+        let command = backup_command(&fixture, &index, &["upgrade"], 2 * GIB);
+        let screen = common::terminal::answer_prompt(&command, "[Y/n]", answer);
+        let output = screen.screen().contents();
+        assert!(output.contains("Back up before upgrading?"), "{output}");
+        assert_eq!(
+            output.trim_end().lines().last(),
+            Some(final_line),
+            "{output}"
+        );
+        assert_ne!(fs::read(config).unwrap(), before);
+        let dirs = updates(&root);
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(
+            UpdateMetadata::read(&dirs[0])
+                .unwrap()
+                .unwrap()
+                .close_reason
+                .as_deref(),
+            close_reason
+        );
+    }
+}
+
+#[test]
+fn upgrade_backup_preview_and_protected_paths_do_not_publish_records() {
+    let (fixture, index, root, config, before) = setup();
+    for flag in ["--check", "--dry-run"] {
+        let output = run(&fixture, &index, &[flag, "--backup"], 0);
+        assert_exit(&output, 0);
+        assert_eq!(result(&output)["backup"], false);
+        assert!(text(&output.stderr).contains("Backup size:"));
+        assert!(updates(&root).is_empty());
+        assert_eq!(fs::read(&config).unwrap(), before);
+    }
+    let output = fixture
+        .command(&index, &["--json", "upgrade", "--backup"])
+        .env("CK_TEST_UPGRADE_PROTECTION", "protected")
+        .env("CK_TEST_UPGRADE_FREE_BYTES", "0")
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    assert_eq!(result(&output)["backup"], false);
+    assert!(
+        text(&output.stderr).contains("A backup could not be taken: configuration is protected")
+    );
+    assert_eq!(fs::read(&config).unwrap(), before);
+    assert!(updates(&root).is_empty());
+}

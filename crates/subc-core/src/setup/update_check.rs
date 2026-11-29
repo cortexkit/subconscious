@@ -1308,6 +1308,7 @@ mod tests {
                 release: "subc-core-v0.99.0".to_string(),
                 version: Some("0.99.0".to_string()),
                 requires_core: None,
+                stores: None,
                 assets: core_targets,
             },
         );
@@ -1317,6 +1318,7 @@ mod tests {
                 release: "v0.99.0".to_string(),
                 version: Some("0.99.0".to_string()),
                 requires_core: None,
+                stores: None,
                 assets: aft_targets,
             },
         );

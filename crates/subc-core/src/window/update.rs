@@ -1,0 +1,226 @@
+//! Additive metadata for an upgrade in the placement journal.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::journal::Owner;
+
+/// Older ck reads the journal without this file. Its revert restores journaled
+/// files and snapshots only, not the inventory rows or other sidecar steps.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UpdateMetadata {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) legacy: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) fleet: bool,
+    pub owner: Option<Owner>,
+    pub finished_ms: Option<u64>,
+    pub install_transaction: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) unbacked: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) unbacked_committed: bool,
+    #[serde(default)]
+    pub modules: Vec<String>,
+    #[serde(default)]
+    pub health: BTreeMap<String, Observation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) native_stores: BTreeMap<String, NativeStores>,
+    pub close_reason: Option<String>,
+    pub closed_ms: Option<u64>,
+    #[serde(default)]
+    pub changes: Vec<Change>,
+    /// One-based sidecar changes restored by undo. Legacy steps also have journal marks.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub undo_done: BTreeSet<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct NativeStores {
+    pub folder: PathBuf,
+    pub formats: BTreeMap<String, u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct StoreAnchor {
+    pub(crate) target: PathBuf,
+    parent: PathBuf,
+    volume: u64,
+    id: [u8; 16],
+}
+
+impl StoreAnchor {
+    pub(crate) fn capture(target: &Path) -> Result<Self, String> {
+        for parent in target.ancestors().skip(1) {
+            let Some(_) = super::journal::paths::info(parent)? else {
+                continue;
+            };
+            let (volume, id) = directory_identity(parent)?;
+            return Ok(Self {
+                target: target.into(),
+                parent: parent.into(),
+                volume,
+                id,
+            });
+        }
+        Err(format!("{} has no existing parent", target.display()))
+    }
+
+    pub(crate) fn verify(&self, target: &Path) -> Result<(), String> {
+        if !super::journal::paths::same_path(&self.target, target)
+            || !target.starts_with(&self.parent)
+            || directory_identity(&self.parent)? != (self.volume, self.id)
+        {
+            return Err(format!(
+                "Store location changed since capture: {}",
+                target.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn directory_identity(path: &Path) -> Result<(u64, [u8; 16]), String> {
+    let at = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let dir = subc_os::open_directory_nofollow_all(path).map_err(|error| at(&error))?;
+    let identity = subc_os::retained_file_identity(&dir).map_err(|error| at(&error))?;
+    #[cfg(unix)]
+    {
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&identity.inode.to_le_bytes());
+        Ok((identity.device, id))
+    }
+    #[cfg(windows)]
+    Ok((identity.volume_serial_number, identity.file_id))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Observation {
+    pub status: Health,
+    pub sampled_ms: u64,
+    pub first_unhealthy_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healthy_since_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Health {
+    Healthy,
+    Unhealthy,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Change {
+    pub transaction: Option<String>,
+    pub state: ChangeState,
+    #[serde(flatten)]
+    pub action: ChangeAction,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChangeState {
+    Planned,
+    Done,
+    Undone,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ChangeAction {
+    Journal {
+        index: usize,
+    },
+    Snapshot {
+        index: usize,
+        captured_ms: u64,
+        module: String,
+    },
+    Inventory {
+        row_kind: String,
+        path: PathBuf,
+        before: Option<Value>,
+        after: Option<Value>,
+    },
+    AbsentStore {
+        data_folder: PathBuf,
+        relative: String,
+        module: String,
+        captured_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<StoreAnchor>,
+    },
+    AbsentFile {
+        path: PathBuf,
+        after_sha256: String,
+    },
+    Symlink {
+        path: PathBuf,
+        before: Option<PathBuf>,
+        after: Option<PathBuf>,
+    },
+    Restart {
+        module: String,
+    },
+}
+
+impl UpdateMetadata {
+    pub fn new(title: String, owner: Option<Owner>) -> Self {
+        Self {
+            title,
+            legacy: false,
+            fleet: false,
+            owner,
+            finished_ms: None,
+            install_transaction: None,
+            unbacked: false,
+            unbacked_committed: false,
+            modules: Vec::new(),
+            health: BTreeMap::new(),
+            native_stores: BTreeMap::new(),
+            close_reason: None,
+            closed_ms: None,
+            changes: Vec::new(),
+            undo_done: BTreeSet::new(),
+        }
+    }
+
+    pub fn read(directory: &Path) -> Result<Option<Self>, String> {
+        use std::io::Read;
+        let path = directory.join("update.json");
+        let mut file = match subc_os::open_regular_nofollow(&path) {
+            Ok(file) => file,
+            Err(subc_os::OpenRegularError::Io(error))
+                if error.kind() == io::ErrorKind::NotFound =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        serde_json::from_slice(&data)
+            .map(Some)
+            .map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// The caller holds the placement journal lock when updating a published record.
+    pub fn write(&self, directory: &Path) -> Result<(), String> {
+        let data = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
+        crate::setup::write_update_metadata(&directory.join("update.json"), &data)
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}

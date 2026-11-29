@@ -13,7 +13,6 @@ pub(in crate::setup) struct Transaction {
 }
 
 impl Transaction {
-    #[cfg(unix)]
     pub fn id(&self) -> &str {
         self.journal.id()
     }

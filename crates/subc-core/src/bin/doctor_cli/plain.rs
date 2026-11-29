@@ -4,9 +4,7 @@ use std::{
     io::{self, Write},
 };
 
-use super::doctor::{
-    DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome, Offer, Severity,
-};
+use super::doctor::{DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome, Severity};
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Options {
@@ -56,8 +54,13 @@ pub(super) fn write_summary(
     for (owner, count) in module_notes {
         writeln!(out, "  {}", module_summary(owner, count))?;
     }
-    if options.verbose {
-        for note in notes {
+    for note in notes {
+        if options.verbose
+            || matches!(
+                note.id.as_str(),
+                "window.closed_low_space" | "window.low_space_blocked"
+            )
+        {
             write_finding(out, report, note, "  ")?;
         }
     }
@@ -172,7 +175,7 @@ fn write_finding(
     finding: &Finding,
     prefix: &str,
 ) -> io::Result<()> {
-    let Presentation { message, commands } = present(report, finding, report.offer.as_ref());
+    let Presentation { message, commands } = present(report, finding);
     writeln!(out, "{prefix}{}", sentence(&message))?;
     for (label, command) in commands {
         writeln!(out, "      {label}: {command}")?;
@@ -214,11 +217,7 @@ impl Presentation {
     }
 }
 
-pub(super) fn present(
-    report: &DoctorReport,
-    finding: &Finding,
-    offer: Option<&Offer>,
-) -> Presentation {
+pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
     use Presentation as P;
     let id = &finding.owner;
     let owner = module_name(id);
@@ -239,12 +238,12 @@ pub(super) fn present(
     };
     let module_status = || format!("ck module status {id}");
     let module_logs = || format!("ck module stderr {id}");
-    let window = text("window_id").unwrap_or("(unknown)");
-    let window_status = "ck window list";
-    let undo = |message: String| {
-        let row = P::say(message);
-        match offer {
-            Some(offer) if offer.window_id == window => row.command("Undo it", &offer.command),
+    let undo = || {
+        let row = P::say(&finding.summary);
+        match &report.offer {
+            Some(offer) if text("window_id") == Some(offer.window_id.as_str()) => {
+                row.command("Undo it", &offer.command)
+            }
             _ => row,
         }
     };
@@ -284,10 +283,8 @@ pub(super) fn present(
                 P::say(format!("You have {} installed", versions.join(", ")))
             }
         }
-        (Layer::Service, "service.stopped") if !evidence["start_blocked_by"].is_null() => {
-            let blocker = evidence["start_blocked_by"]["window_id"].as_str().unwrap_or("the open window");
-            P::say(format!("The stack was stopped on purpose. Resolve {blocker} before starting it"))
-        }
+        (Layer::Service, "service.stopped") if !evidence["start_blocked_by"].is_null() =>
+            P::say("The stack was stopped on purpose. Resolve the update problem before starting it"),
         (Layer::Service, "service.stopped") => start("The stack was stopped on purpose", "ck stack start"),
         (Layer::Service, "service.not_loaded") => start("The stack's background service isn't installed in the service manager", "ck stack start"),
         (Layer::Service, "service.not_running") => start("The stack's background service is loaded but isn't running", "ck stack start"),
@@ -308,26 +305,8 @@ pub(super) fn present(
             P::say(format!("Only {space:.1} GB is free on the disk holding the stack's data. Free some space before updating"))
         }
         (Layer::Disk, "disk.folder_permissions") => P::say("The stack's data, settings or connection files are accessible to other users. Restrict access to the affected location"),
-        (Layer::Window, "window.not_kept") => {
-            let count = evidence["step_count"].as_u64().unwrap_or_default();
-            let row = P::say(format!("Window {window} is still waiting for you to keep or undo its update ({count} {})", if count == 1 { "change" } else { "changes" }));
-            if local {
-                row.command("Keep it", format!("ck window keep {window}"))
-                    .command("Undo it", format!("ck window revert {window}"))
-            } else {
-                row
-            }
-        }
-        (Layer::Window, "window.empty") => {
-            let row = P::say(format!("Window {window} is open but contains no changes"));
-            if local { row.command("Keep it", format!("ck window keep {window}")) } else { row }
-        }
-        (Layer::Window, "window.interrupted") => undo(format!("The update in window {window} stopped before it finished")),
-        (Layer::Window, "window.revert_interrupted") => undo(format!("Undoing window {window} stopped partway through")),
-        (Layer::Window, "window.reverting") if finding.severity == Severity::Info => P::say(format!("Window {window} is being undone")),
-        (Layer::Window, "window.reverting") => P::say(format!("Window {window} may still be undoing changes; its owner couldn't be confirmed")).run(window_status),
-        (Layer::Window, "window.update_in_progress") => P::say(format!("An update is still running in window {window}")),
-        (Layer::Window, "window.unreadable") => P::say(format!("Couldn't read window {window}. Recover the window by hand before starting the stack")).run(window_status),
+        (Layer::Window, "window.unhealthy_update" | "window.interrupted" | "window.revert_interrupted") => undo(),
+        (Layer::Window, "window.reverting") if finding.severity == Severity::Warning => P::say(&finding.summary).run("ck upgrade --undo --list"),
         (Layer::Module, "module.hub_not_set_up") => {
             let row = P::say("This computer has no shared hub yet, so rooms, agent locations and memory can't be shared");
             match evidence["other_computer_paired"].as_bool() {
@@ -374,7 +353,7 @@ pub(super) fn present(
                 Some("folder_permissions") => "file permissions".into(),
                 Some("manager observation") => "the background service".into(),
                 Some("CPU sample") => "the daemon's CPU use".into(),
-                Some("window read") => "the update windows".into(),
+                Some("window read") => "the saved updates".into(),
                 Some("supervisor.list") => "the list of supervised modules".into(),
                 Some("supervisor.health") => "the modules' reported health".into(),
                 Some("supervisor.terminals") => format!("recent exits for {owner}"),

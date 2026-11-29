@@ -69,6 +69,9 @@ impl SystemHost<'_> {
     }
 }
 
+pub(in crate::window) const PROTECTION_TIMEOUT: &str =
+    "daemon did not answer config.status within 2 s";
+
 impl Host for SystemHost<'_> {
     fn stamped(&mut self) -> Result<Option<bool>, String> {
         executor()?.block_on(async {
@@ -103,7 +106,7 @@ impl Host for SystemHost<'_> {
             // The owner connection opened, so the daemon is live: a late answer
             // can't be read as "offline", which would skip the protection check.
             let Ok(status) = tokio::time::timeout(QUERY, client.config_status()).await else {
-                return Err("daemon did not answer config.status within 2 s".to_owned());
+                return Err(PROTECTION_TIMEOUT.to_owned());
             };
             let status = status.map_err(|error| error.to_string())?;
             match status.state.as_str() {

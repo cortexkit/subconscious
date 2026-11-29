@@ -1,0 +1,7 @@
+{
+  "op": "connection.describe",
+  "local": true,
+  "dev_build": {
+    "status": "future_status"
+  }
+}

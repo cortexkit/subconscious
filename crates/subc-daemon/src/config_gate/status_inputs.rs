@@ -161,6 +161,8 @@ mod tests {
             ("live_children.rs", 1),
             // The trust prompt shows the home folder as `~`; display only.
             ("operator_apps/trust_ops.rs", 1),
+            // `UPDATE_GOLDEN` rewrites the app-trust samples; test-only.
+            ("operator_apps/vectors.rs", 2),
             ("privileged_prompt.rs", 1),
             // Ignored benchmark inputs, not startup overrides.
             ("resource_totals/latency_bench.rs", 2),

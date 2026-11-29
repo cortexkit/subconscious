@@ -1,0 +1,8 @@
+{
+  "op": "connection.describe",
+  "local": true,
+  "dev_build": {
+    "status": "unavailable",
+    "reason": "The daemon could not read the trust store."
+  }
+}

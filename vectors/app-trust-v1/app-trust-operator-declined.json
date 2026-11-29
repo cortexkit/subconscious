@@ -1,0 +1,7 @@
+{
+  "code": "operator_declined",
+  "message": "operator confirmation refused",
+  "detail": {
+    "reason": "person"
+  }
+}

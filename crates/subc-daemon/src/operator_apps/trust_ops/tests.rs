@@ -597,3 +597,106 @@ fn app_trust_store_caps_the_list_without_evicting_existing_builds() {
     assert!(store.remove(&entry(0).cdhash).unwrap());
     assert_eq!(store.add(entry(64)).unwrap().cdhash, entry(64).cdhash);
 }
+
+#[tokio::test]
+async fn app_trust_vectors_match_macos_daemon() {
+    use crate::control::app_trust_vectors::{check_daemon_sample, hello_ack_ops};
+    use std::sync::atomic::Ordering;
+
+    check_daemon_sample("hello-ack-subc-ops-macos.json", hello_ack_ops());
+
+    let (daemon, presence) = handler(ProviderResult::Declined);
+    let (client, _rx) = ctx(1);
+    let request_body = json!({"op":"app.trust", "path":"/not-scanned.app"});
+    check_daemon_sample(
+        "app-trust-caller-not-authorized.json",
+        request(&daemon, &client, request_body.clone(), FrameType::Error).await,
+    );
+
+    owner(&daemon, &client);
+    let store = &daemon.operator_app_policy.trusted_builds;
+    {
+        let _review = store.approval.try_lock().unwrap();
+        check_daemon_sample(
+            "app-trust-busy.json",
+            request(&daemon, &client, request_body, FrameType::Error).await,
+        );
+    }
+
+    let root = cortexkit_test_support::ScratchDir::new("app-trust-vectors");
+    let wrong_identifier = SignedAppFixture::new(
+        &root.join("wrong-identifier"),
+        "net.example.ineligible",
+        Some("0.1.0"),
+        true,
+        None,
+    );
+    check_daemon_sample(
+        "app-trust-build-ineligible.json",
+        request(
+            &daemon,
+            &client,
+            json!({"op":"app.trust", "path":wrong_identifier.bundle()}),
+            FrameType::Error,
+        )
+        .await,
+    );
+
+    let eligible = SignedAppFixture::new(
+        &root.join("eligible"),
+        IDENTIFIER,
+        Some("0.1.0"),
+        true,
+        None,
+    );
+    let trust = json!({"op":"app.trust", "path":eligible.bundle()});
+    store.fail_reads.store(true, Ordering::Relaxed);
+    check_daemon_sample(
+        "app-trust-store-unavailable.json",
+        request(&daemon, &client, trust.clone(), FrameType::Error).await,
+    );
+    assert!(presence.prompts.lock().unwrap().is_empty());
+    store.fail_reads.store(false, Ordering::Relaxed);
+    check_daemon_sample(
+        "app-trust-operator-declined.json",
+        request(&daemon, &client, trust.clone(), FrameType::Error).await,
+    );
+
+    let (no_presence, _) = handler(ProviderResult::NoPresence);
+    owner(&no_presence, &client);
+    check_daemon_sample(
+        "app-trust-no-presence.json",
+        request(&no_presence, &client, trust.clone(), FrameType::Error).await,
+    );
+
+    struct HeldPrompt(Mutex<std::sync::mpsc::Receiver<()>>);
+    impl OperatorProvider for HeldPrompt {
+        fn prompt(
+            &self,
+            _: &str,
+            _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+        ) -> ProviderResult {
+            let _ = self.0.lock().unwrap().recv();
+            ProviderResult::Declined
+        }
+    }
+    // Keep the provider from answering until after the daemon's deadline.
+    let (release, held) = std::sync::mpsc::channel();
+    let (timing_out, _) = handler(ProviderResult::Declined);
+    timing_out.forwarding.operator_confirms().configure(
+        Arc::new(HeldPrompt(Mutex::new(held))),
+        OperatorLimits {
+            prompt_timeout: Duration::from_millis(10),
+            ..OperatorLimits::default()
+        },
+    );
+    owner(&timing_out, &client);
+    let timed_out = tokio::time::timeout(
+        Duration::from_secs(4),
+        request(&timing_out, &client, trust, FrameType::Error),
+    )
+    .await
+    .expect("daemon must reply while the presence provider is still blocked");
+    drop(release);
+    check_daemon_sample("app-trust-timeout.json", timed_out);
+}

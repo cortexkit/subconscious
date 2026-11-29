@@ -1,0 +1,4 @@
+{
+  "op": "connection.describe",
+  "local": true
+}

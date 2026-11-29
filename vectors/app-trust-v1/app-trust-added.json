@@ -1,0 +1,10 @@
+{
+  "op": "app.trust",
+  "entry": {
+    "identifier": "dev.cortexkit.alfonso",
+    "cdhash": "0123456789abcdef0123456789abcdef01234567",
+    "version": "0.1.0",
+    "build_time": "2026-11-29T12:00:00Z",
+    "added_ms": 1795953601000
+  }
+}

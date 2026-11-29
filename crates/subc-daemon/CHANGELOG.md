@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.17
+
+- Publish byte-checked samples for the macOS desktop development build trust
+  wire format.
+
 ## 0.54.16
 
 - Build against subc-presence 0.2.3: the doctor stream's batch confirmation on

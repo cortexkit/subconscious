@@ -1,0 +1,4 @@
+{
+  "code": "caller_not_authorized",
+  "message": "Only an owner-local connection can manage trusted app builds."
+}

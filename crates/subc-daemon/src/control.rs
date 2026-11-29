@@ -151,6 +151,9 @@ use advertised_ops::*;
 #[cfg(target_os = "macos")]
 #[path = "operator_apps/trust_ops.rs"]
 mod app_trust_ops;
+#[cfg(test)]
+#[path = "operator_apps/vectors.rs"]
+mod app_trust_vectors;
 mod caller_attestation;
 mod channel_operations;
 #[cfg(all(test, unix, feature = "test-support"))]

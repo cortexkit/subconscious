@@ -559,6 +559,10 @@ group. One entitled daemon per user writes the list. An unsigned daemon, or
 one without access to that group, cannot grant
 or recognize trusted dev builds. There is no file fallback.
 
+See [`app-trust-v1`](../vectors/app-trust-v1/README.md) for byte-checked
+samples of the `connection.describe` diagnostics, `app.trust` replies and
+refusals, and HELLO_ACK operation lists.
+
 Phone build attestation is a separate bind-only peer fact: a target declaring
 `peer-build/v1` receives `peer_build: "production"` only for an opener attested
 as `reserved:callosum` whose build claim was exactly `production`. No other

@@ -1,0 +1,8 @@
+{
+  "op": "connection.describe",
+  "local": true,
+  "dev_build": {
+    "status": "ineligible",
+    "reason": "The app lacks a hardened runtime signature."
+  }
+}

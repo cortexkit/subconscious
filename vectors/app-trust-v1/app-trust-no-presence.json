@@ -1,0 +1,7 @@
+{
+  "code": "operator_presence_unavailable",
+  "message": "operator confirmation refused",
+  "detail": {
+    "reason": "no_presence"
+  }
+}

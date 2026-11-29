@@ -1,0 +1,8 @@
+{
+  "op": "connection.describe",
+  "local": true,
+  "operator_app": {
+    "app": "alfonso-desktop",
+    "pid": 4242
+  }
+}

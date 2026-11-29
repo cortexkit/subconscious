@@ -1,0 +1,4 @@
+{
+  "code": "app_trust_store_unavailable",
+  "message": "Trusted builds require a signed daemon with access to its macOS keychain group; no file fallback is available."
+}

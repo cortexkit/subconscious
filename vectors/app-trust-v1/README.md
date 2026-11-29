@@ -1,0 +1,51 @@
+# macOS app trust v1 samples
+
+These JSON samples show the channel-0 wire format for recognizing and trusting
+macOS development builds. The Rust test serializes the real wire types and
+checks that every sample decodes with those same types. Frame headers are not
+included. The HELLO_ACK samples contain the `subc_ops` array, not the full
+acknowledgment. Build metadata, paths, and the pid are fixtures; the refusal
+messages and details are those sent by the daemon.
+
+| File | What it shows |
+| --- | --- |
+| `connection-describe-operator-app.json` | A stamped connection with `operator_app` and no `dev_build`. |
+| `connection-describe-untrusted.json` | An eligible but unstamped development build, with its cdhash. |
+| `connection-describe-ineligible.json` | An ineligible development build, with a reason. |
+| `connection-describe-unavailable.json` | A development build whose trust status could not be checked, with a reason. |
+| `connection-describe-unknown-status.json` | A future `dev_build.status` that decodes as `Unknown`. |
+| `connection-describe-neither.json` | Neither member is present, as for another app or on Windows and Linux. |
+| `app-trust-request.json` | The request to trust the build at an absolute app bundle path. |
+| `app-trust-added.json` | Success after approval and addition to the trust list. |
+| `app-trust-already-trusted.json` | Success for a build already on the list. No prompt was shown; the reply has the same shape. |
+| `app-trust-busy.json` | `app_trust_busy`: another trust request is in progress. |
+| `app-trust-build-ineligible.json` | `app_build_ineligible`: the build failed the eligibility checks. |
+| `app-trust-operator-declined.json` | `operator_declined` with `detail.reason: "person"`. |
+| `app-trust-no-presence.json` | `operator_presence_unavailable` with `detail.reason: "no_presence"`. |
+| `app-trust-timeout.json` | `operator_presence_unavailable` with `detail.reason: "timeout"`. |
+| `app-trust-caller-not-authorized.json` | `caller_not_authorized`: the caller did not meet the local owner requirement. |
+| `app-trust-store-unavailable.json` | `app_trust_store_unavailable`: the daemon could not use the trust store. |
+| `hello-ack-subc-ops-macos.json` | macOS advertises `app.trust`, `app.trusted`, and `app.untrust`. |
+| `hello-ack-subc-ops-other.json` | Other platforms advertise none of the three trust operations. |
+
+Do not offer the trust button if HELLO_ACK does not advertise `app.trust`.
+Treat any unknown `dev_build.status` as not trusted. The `detail.reason` lists
+are open: log unknown reasons and still handle the refusal by its code.
+
+After a successful `app.trust`, reconnect at once to get the `operator_app`
+stamp. The store write finishes before the reply, but an open connection does
+not gain a stamp. `dev_build` is a `connection.describe` diagnostic and never
+appears on `route.bind`.
+
+Regenerate from the repository root (then inspect the diff):
+
+```sh
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --exact control::app_trust_vectors::app_trust_vectors_match_wire_bytes
+```
+
+Without `UPDATE_GOLDEN`, the same test byte-compares all 18 JSON samples and
+`SHA256SUMS`. On macOS, `app_trust_vectors_match_macos_daemon` also checks the
+refusals and the macOS operation list against the daemon's replies. The
+checksum file covers the samples in filename order. To check it independently,
+run `sha256sum --check SHA256SUMS` in this directory. Git preserves these bytes
+on every platform with `-text` attributes.

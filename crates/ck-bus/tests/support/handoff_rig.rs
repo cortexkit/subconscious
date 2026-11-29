@@ -1440,13 +1440,10 @@ fn assert_quarantine(path: &Path, subject: &str, blob: &[u8]) {
             "SELECT subject, origin, reason, size, digest FROM quarantined",
             [],
             |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
+                let size: i64 = row.get(3)?;
+                let size = usize::try_from(size)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, size))?;
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, size, row.get(4)?))
             },
         )
         .unwrap();

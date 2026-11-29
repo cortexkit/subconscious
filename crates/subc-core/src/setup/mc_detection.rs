@@ -498,6 +498,22 @@ mod tests {
     }
 
     #[test]
+    fn bundled_sqlite_includes_the_wal_reset_fix() {
+        let connection = Connection::open_in_memory().unwrap();
+        let version: String = connection
+            .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+            .unwrap();
+        let components: Vec<u32> = version
+            .split('.')
+            .map(|component| component.parse().expect("numeric SQLite version component"))
+            .collect();
+        assert!(
+            components.as_slice() >= &[3, 51, 3],
+            "SQLite {version} is older than 3.51.3, which fixed the WAL-reset bug"
+        );
+    }
+
+    #[test]
     fn tier_two_uses_a_read_only_uri_and_preserves_database_directory_contents() {
         let directory = fixture_dir("tier-two");
         let (_database, connection) = create_database(&directory, true);

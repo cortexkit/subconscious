@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.23
+
+- Bundle SQLite 3.54.1 via rusqlite 0.43 to include the WAL-reset fix.
+
 ## 0.24.22
 
 - Pin Entorhinal's tagged `hub-join-v1` wire samples beside the hub-move

@@ -330,6 +330,8 @@ impl Store {
         blob: &[u8],
     ) -> rusqlite::Result<bool> {
         let digest: [u8; 32] = Sha256::digest(blob).into();
+        let size = i64::try_from(blob.len())
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         Ok(self.db.execute(
             "INSERT OR IGNORE INTO quarantined VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![
@@ -338,7 +340,7 @@ impl Store {
                 subject,
                 origin.map(BoxId::as_str),
                 reason,
-                blob.len(),
+                size,
                 digest
             ],
         )? == 1)

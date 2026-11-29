@@ -168,12 +168,15 @@ fn listing(keys: &[(&str, &str)]) -> CommandResult {
 }
 
 fn public_key(id: &str) -> String {
+    use subc_protocol::policy_root::{decode_public_key, key_id};
+
     let half = match id {
         keys::SIGNER => SIGNER_PUB,
         keys::SYSACCOUNT => SYSACCOUNT_PUB,
         _ => panic!("the account needs no public-key read"),
     };
-    format!("public_key_hex {half}\nkey_id 0123456789abcdef\n")
+    let id = key_id(&decode_public_key(half).unwrap());
+    format!("public_key_hex {half}\nkey_id {id}\n")
 }
 
 #[derive(Clone, Copy, Debug)]

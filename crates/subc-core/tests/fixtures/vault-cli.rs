@@ -10,9 +10,18 @@ use message_bus::{
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use subc_protocol::policy_root::{decode_public_key, key_id};
 
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args == ["public-key", "--id", "signing:policy-root:1"] {
+        println!("public_key_hex d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\nkey_id 21fe31dfa154a261");
+        return;
+    }
+    if args == ["public-key", "--id", "signing:refused:1"] {
+        eprintln!("vault lease is held\ninternal detail not needed by the operator");
+        std::process::exit(3);
+    }
     let flag = |name: &str| {
         args.windows(2)
             .find(|pair| pair[0] == name)
@@ -43,10 +52,9 @@ fn main() {
             if args[0] == "mint-signing-key" {
                 println!("created {id}");
             }
-            println!(
-                "public_key_hex {}\nkey_id 0123456789abcdef",
-                public_half(id)
-            );
+            let half = public_half(id);
+            let key_id = key_id(&decode_public_key(&half).unwrap());
+            println!("public_key_hex {half}\nkey_id {key_id}");
         }
         Some("install-plan") => {
             let nats = Path::new(flag("--nats-dir").expect("NATS directory"));

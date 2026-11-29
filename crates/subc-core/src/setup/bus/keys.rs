@@ -59,7 +59,7 @@ fn ensure_key(
             .map_err(|error| format!("{} failed: {error}", mint()))?;
         match result.exit_code {
             Some(0) if need_half => {
-                return public_half(&result.stdout)
+                return minted_public_half(&result.stdout)
                     .map(|half| (half, true))
                     .ok_or_else(|| format!("{} did not return a valid public key", mint()));
             }
@@ -100,16 +100,14 @@ fn ensure_key(
 }
 
 fn read_public_half(auth: &mut Auth<'_>, id: &str) -> Result<String, String> {
-    auth.retry_lease(&["public-key", "--id", id])
-        .ok()
-        .filter(|result| result.exit_code == Some(0))
-        .and_then(|result| public_half(&result.stdout))
-        .ok_or_else(|| {
+    auth.retry_public_key(id)
+        .map(|key| key.public_key_hex)
+        .map_err(|_| {
             format!("setup needs ck auth public-key to read {id}; run ck upgrade, then ck setup")
         })
 }
 
-fn public_half(stdout: &str) -> Option<String> {
+fn minted_public_half(stdout: &str) -> Option<String> {
     let mut halves = stdout
         .lines()
         .filter_map(|line| line.strip_prefix("public_key_hex "));

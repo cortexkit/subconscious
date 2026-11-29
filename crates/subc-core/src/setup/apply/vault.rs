@@ -1,9 +1,12 @@
 use super::super::{
+    components::platform_binary,
     model::Component,
-    runtime::{CommandResult, CommandRunner},
+    runtime::{CommandResult, CommandRunner, SystemCommandRunner},
 };
 use serde::Deserialize;
-use std::{path::Path, time::Duration};
+use std::{fs, io, path::Path, time::Duration};
+use subc_control::policy_root::SetPolicyRoot;
+use subc_protocol::policy_root::{decode_public_key, key_id};
 
 const LEASE_RETRIES: usize = 10;
 const LEASE_DELAY: Duration = Duration::from_secs(2);
@@ -119,6 +122,11 @@ impl Auth<'_> {
         self.run_with_retries(args).map(|(result, _)| result)
     }
 
+    pub(in crate::setup) fn retry_public_key(&mut self, id: &str) -> Result<SetPolicyRoot, String> {
+        let result = self.retry_lease(&public_key_args(id))?;
+        public_key_result(id, result)
+    }
+
     fn run_with_retries(&mut self, args: &[&str]) -> Result<(CommandResult, bool), String> {
         let args = args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
         for retries in 0..LEASE_RETRIES {
@@ -171,6 +179,85 @@ impl Auth<'_> {
     }
 }
 
+pub fn read_managed_vault_public_key(id: &str) -> Result<SetPolicyRoot, String> {
+    // The policy root must come from this install's vault, not a binary on PATH.
+    let program = super::data_directory()?
+        .join("bin")
+        .join(platform_binary("ck-auth"));
+    match fs::metadata(&program) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(format!("{} is not a file", program.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err("ck auth is not installed in this CortexKit install; run ck setup".into());
+        }
+        Err(error) => return Err(format!("could not inspect {}: {error}", program.display())),
+    }
+    let mut auth = Auth {
+        program: &program,
+        runner: &mut SystemCommandRunner,
+        wait: std::thread::sleep,
+    };
+    let result = auth.run(&public_key_args(id).map(str::to_owned))?;
+    public_key_result(id, result)
+}
+
+fn public_key_args(id: &str) -> [&str; 3] {
+    ["public-key", "--id", id]
+}
+
+fn public_key_result(id: &str, result: CommandResult) -> Result<SetPolicyRoot, String> {
+    if result.exit_code != Some(0) {
+        let exit = match result.exit_code {
+            Some(code) => format!("exit {code}"),
+            None => "no exit code".into(),
+        };
+        let reason = result
+            .stderr
+            .lines()
+            .next()
+            .filter(|line| !line.is_empty())
+            .unwrap_or("no stderr output");
+        return Err(format!("the vault refused to read {id} ({exit}): {reason}"));
+    }
+    parse_public_key(&result.stdout)
+}
+
+fn parse_public_key(stdout: &str) -> Result<SetPolicyRoot, String> {
+    let malformed = |reason: &str| format!("invalid ck auth public-key output: {reason}");
+    let wrong_line = |line, reason: &str| malformed(&format!("line {line}: {reason}"));
+    let mut public = None;
+    let mut reported_id = None;
+    for (index, text) in stdout.lines().enumerate() {
+        let line = index + 1;
+        match text.split_once(' ') {
+            Some(("public_key_hex", _)) if public.is_some() => {
+                return Err(wrong_line(line, "duplicate public_key_hex"));
+            }
+            Some(("public_key_hex", hex)) => {
+                let bytes = decode_public_key(hex).ok_or_else(|| {
+                    wrong_line(line, "public_key_hex must be 64 lowercase hex digits")
+                })?;
+                public = Some((hex, bytes));
+            }
+            Some(("key_id", _)) if reported_id.is_some() => {
+                return Err(wrong_line(line, "duplicate key_id"));
+            }
+            Some(("key_id", hex)) => reported_id = Some((line, hex)),
+            _ => return Err(wrong_line(line, "expected public_key_hex or key_id")),
+        }
+    }
+    let (hex, bytes) = public.ok_or_else(|| malformed("missing public_key_hex line"))?;
+    let (line, reported_id) = reported_id.ok_or_else(|| malformed("missing key_id line"))?;
+    let derived = key_id(&bytes);
+    if reported_id != derived {
+        return Err(wrong_line(line, "key_id does not match public_key_hex"));
+    }
+    Ok(SetPolicyRoot {
+        key_id: derived,
+        public_key_hex: hex.into(),
+    })
+}
+
 pub(super) fn grant_args<'a>(
     principal: &'a str,
     kind: &'a str,
@@ -202,5 +289,65 @@ pub(super) fn report(changed: bool) -> &'static str {
         "ensured"
     } else {
         "no change"
+    }
+}
+
+#[cfg(test)]
+mod policy_root_public_key_tests {
+    use super::parse_public_key;
+
+    const PUBLIC_KEY: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    const KEY_ID: &str = "21fe31dfa154a261";
+
+    fn output(public_key: &str, key_id: &str) -> String {
+        format!("public_key_hex {public_key}\nkey_id {key_id}\n")
+    }
+
+    #[test]
+    fn reads_both_fields() {
+        let key = parse_public_key(&output(PUBLIC_KEY, KEY_ID)).unwrap();
+        assert_eq!(key.public_key_hex, PUBLIC_KEY);
+        assert_eq!(key.key_id, KEY_ID);
+    }
+
+    #[test]
+    fn requires_key_id() {
+        let error = parse_public_key(&format!("public_key_hex {PUBLIC_KEY}\n")).unwrap_err();
+        assert!(error.contains("missing key_id line"), "{error}");
+    }
+
+    #[test]
+    fn key_id_must_match_the_public_key() {
+        for wrong_id in ["21fe31dfa154a262", "21FE31DFA154A261", "21fe31df"] {
+            let error = parse_public_key(&output(PUBLIC_KEY, wrong_id)).unwrap_err();
+            assert!(error.contains("line 2: key_id does not match"), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_uppercase_or_short_public_key_hex() {
+        for wrong_key in [&PUBLIC_KEY.to_ascii_uppercase(), &PUBLIC_KEY[..62]] {
+            let error = parse_public_key(&output(wrong_key, KEY_ID)).unwrap_err();
+            assert!(
+                error.contains("line 1: public_key_hex must be 64 lowercase hex digits"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_fields_and_unrecognized_lines() {
+        for (extra, reason) in [
+            (
+                format!("public_key_hex {PUBLIC_KEY}"),
+                "duplicate public_key_hex",
+            ),
+            (format!("key_id {KEY_ID}"), "duplicate key_id"),
+            ("extra line".into(), "expected public_key_hex or key_id"),
+        ] {
+            let error =
+                parse_public_key(&format!("{}{extra}\n", output(PUBLIC_KEY, KEY_ID))).unwrap_err();
+            assert!(error.contains(&format!("line 3: {reason}")), "{error}");
+        }
     }
 }

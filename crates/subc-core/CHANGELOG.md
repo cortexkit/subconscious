@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.28
+
+- `ck policy-root set` reads the public key through `ck auth`, without a vault
+  read grant, and reports why the vault could not provide it.
+
 ## 0.24.27
 
 - Show live module-entry changes in `ck module rescan`. Use the daemon’s own

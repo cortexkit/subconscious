@@ -117,10 +117,14 @@ struct Tools {
 struct Runner<'a>(&'a Files, &'a mut Tools);
 
 fn key_half(id: &str) -> String {
+    use subc_protocol::policy_root::key_id;
+
     let byte = if id == keys::SIGNER { 1 } else { 2 };
+    let public = [byte; 32];
     format!(
-        "public_key_hex {}\nkey_id 0123456789abcdef\n",
-        hex(&[byte; 32])
+        "public_key_hex {}\nkey_id {}\n",
+        hex(&public),
+        key_id(&public)
     )
 }
 

@@ -47,6 +47,8 @@ mod inline_views;
 mod install_crashes;
 #[path = "fixtures/message-bus.rs"]
 mod message_bus;
+#[path = "ck_cli/policy_root.rs"]
+mod policy_root;
 use message_bus::{bus_env, public_half, BUS_VERSION, SIGNER_ID, SYSACCOUNT_ID, VAULT_VERSION};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(2);

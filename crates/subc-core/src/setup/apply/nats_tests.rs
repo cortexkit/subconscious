@@ -185,7 +185,7 @@ fn core_repair_leaves_a_stopped_managed_nats_wrapper_to_the_bus_step() {
                     {"id":"signing:ck-bus-sysaccount:1","state":"active"},
                     {"id":"signing:ck-bus-account:1","state":"active"}
                 ]}).to_string(),
-                "public-key" => format!("public_key_hex {}\n", "12".repeat(32)),
+                "public-key" => format!("public_key_hex {}\nkey_id {}\n", "12".repeat(32), subc_protocol::policy_root::key_id(&[0x12; 32])),
                 "install-plan" => json!({"status":"no ceremony needed"}).to_string(),
                 "install-apply" => json!({"status":"applied", "env":self.0}).to_string(),
                 _ => panic!("unexpected command {program} {args:?}; legacy verification must not run"),

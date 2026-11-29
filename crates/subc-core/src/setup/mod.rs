@@ -44,6 +44,8 @@ pub use apply::data_directory;
 #[doc(hidden)]
 pub use apply::share_keys::share_keys;
 pub(crate) use apply::user_home;
+#[doc(hidden)]
+pub use apply::vault::read_managed_vault_public_key;
 pub use apply::{
     default_claustrum_key_path, installed_service_facts, start_installed_service, SetupBackend,
 };

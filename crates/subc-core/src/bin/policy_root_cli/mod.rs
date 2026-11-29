@@ -1,9 +1,7 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use subc_control::policy_root::{RecoverPolicyRoot, SetPolicyRoot};
-use subc_protocol::policy_root::{
-    decode_public_key, fingerprint, key_id, GetPolicyRoot, PolicyRootChange,
-};
+use subc_protocol::policy_root::{decode_public_key, fingerprint, GetPolicyRoot, PolicyRootChange};
 
 pub(super) const HELP: &str = "Usage:\n  ck policy-root show\n  ck policy-root set --vault-key <name>\n  ck policy-root recover --body <file>\n\nSet and recover prepare a plan. Apply its digest with ck config apply.";
 
@@ -71,7 +69,7 @@ pub(super) async fn run(
             }
             return Ok(());
         }
-        Action::Set(name) => ClientControlRequest::PolicyRootSet(read_key(client, &name).await?),
+        Action::Set(name) => ClientControlRequest::PolicyRootSet(read_key(name).await?),
         Action::Recover(path) => {
             ClientControlRequest::PolicyRootRecover(read_recovery(path).await?)
         }
@@ -129,38 +127,11 @@ async fn print_plan(
     }
 }
 
-async fn read_key(client: &mut CkClient, name: &str) -> Result<SetPolicyRoot, CkError> {
-    let route = open_management(client, "claustrum", "policy-root").await?;
-    let reply = client
-        .route_request_value(
-            route,
-            json!({
-                "method":"credential.public_key", "params":{"credential_id": name},
-            }),
-        )
-        .await;
-    client.route_goodbye(route).await;
-    parse_public_key(&reply?)
-}
-
-fn parse_public_key(reply: &Value) -> Result<SetPolicyRoot, CkError> {
-    let malformed = || {
-        CkError::Message("credential.public_key did not return a valid Ed25519 public key".into())
-    };
-    let result = reply
-        .get("result")
-        .filter(|result| result["algorithm"] == "ed25519")
-        .ok_or_else(malformed)?;
-    let public_key_hex = result["public_key_hex"].as_str().ok_or_else(malformed)?;
-    let public = decode_public_key(public_key_hex).ok_or_else(malformed)?;
-    let derived = key_id(&public);
-    if result["key_id"].as_str() != Some(&derived) {
-        return Err(malformed());
-    }
-    Ok(SetPolicyRoot {
-        key_id: derived,
-        public_key_hex: public_key_hex.into(),
-    })
+async fn read_key(name: String) -> Result<SetPolicyRoot, CkError> {
+    tokio::task::spawn_blocking(move || setup::read_managed_vault_public_key(&name))
+        .await
+        .map_err(|error| CkError::Message(format!("could not run ck auth public-key: {error}")))?
+        .map_err(CkError::Message)
 }
 
 async fn read_recovery(path: PathBuf) -> Result<RecoverPolicyRoot, CkError> {
@@ -245,16 +216,5 @@ mod tests {
         );
         assert!(parse(&["recover", "example statement.json"]).is_err());
         assert!(parse(&["set", "--vault-key", ""]).is_err());
-    }
-
-    #[test]
-    fn policy_root_cli_derives_the_id_from_the_vault_public_key() {
-        let mut reply = json!({"result": {
-            "algorithm":"ed25519", "public_key_hex":"00".repeat(32), "key_id":"66687aadf862bd77",
-        }});
-        let key = parse_public_key(&reply).unwrap();
-        assert_eq!(key.key_id, "66687aadf862bd77");
-        reply["result"]["key_id"] = json!("66687aadf862bd78");
-        assert!(parse_public_key(&reply).is_err());
     }
 }

@@ -203,6 +203,14 @@ fn check(scenario: &Scenario, check_kind: &str, fixed: bool) {
         }
         "findings" | "quick" | "clean" => emit(CheckOutput::new(vec![]).unwrap()),
         "unknown" => process::exit(2),
+        "usage_exit_one" | "usage_exit_sixty_four" => {
+            eprintln!("usage: fixture start");
+            process::exit(if check_kind == "usage_exit_one" {
+                1
+            } else {
+                64
+            });
+        }
         "usage_with_output" => {
             println!("check failed");
             process::exit(2);

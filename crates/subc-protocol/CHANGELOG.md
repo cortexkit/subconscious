@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.37.12
+
+- Name the `doctor/v1` manifest capability for modules that implement local
+  doctor checks.
+
 ## 0.37.11
 
 - Add the accepting-drain capability, notice and `module.drain_ready` request and acknowledgement bodies.

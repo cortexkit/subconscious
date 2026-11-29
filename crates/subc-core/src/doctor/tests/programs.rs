@@ -91,6 +91,12 @@ impl Rig {
         Arc::get_mut(&mut self.host).unwrap()
     }
 
+    fn declare(&mut self, ids: &[&str]) {
+        Arc::get_mut(&mut self.host_mut().daemon)
+            .unwrap()
+            .doctor_declarations = ids.iter().map(|id| (*id).to_owned()).collect();
+    }
+
     fn program(&mut self, id: &str, scenario: Value) -> PathBuf {
         let fixture = std::env::var_os("CK_DOCTOR_TEST_FIXTURE").map_or_else(
             || cortexkit_test_support::cargo_profile_bin("doctor-module-fixture"),
@@ -166,6 +172,7 @@ impl Rig {
             &self.limits,
             &self.config,
         )
+        .0
     }
 
     fn script(
@@ -238,6 +245,61 @@ fn replace_file(path: &Path) {
 }
 
 #[test]
+fn undeclared_usage_exits_have_no_checks() {
+    let mut rig = Rig::new();
+    rig.program("usage-one", json!({"check":"usage_exit_one"}));
+    rig.program("usage-sixty-four", json!({"check":"usage_exit_sixty_four"}));
+    rig.write_config();
+    let doc = rig.run(false, &NoTerminal).run.document;
+    assert_eq!(
+        doc.modules
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.id, row.outcome))
+            .collect::<Vec<_>>(),
+        [
+            ("usage-one".into(), ModuleOutcome::NoChecks),
+            ("usage-sixty-four".into(), ModuleOutcome::NoChecks),
+        ]
+    );
+    assert!(doc
+        .findings
+        .iter()
+        .all(|row| row.layer != Layer::ModuleProgram));
+}
+
+#[test]
+fn declared_usage_exit_warns_only_when_catalog_can_be_read() {
+    let mut rig = Rig::new();
+    rig.program("declared", json!({"check":"usage_exit_one"}));
+    rig.declare(&["declared"]);
+    rig.write_config();
+    let run = rig.run(false, &NoTerminal).run;
+    assert_eq!(run.exit_code, 0);
+    assert_eq!(
+        run.document.modules.as_ref().unwrap()[0].outcome,
+        ModuleOutcome::Crashed
+    );
+    let warning = finding(&run, "module_program.crashed");
+    assert_eq!(
+        (warning.owner.as_str(), warning.severity),
+        ("declared", Severity::Warning)
+    );
+    assert_eq!(warning.evidence["detail"], "exit:1");
+
+    for daemon_answers in [true, false] {
+        rig.host_mut().answers = daemon_answers;
+        Arc::get_mut(&mut rig.host_mut().daemon).unwrap().catalog = Reply::Failed;
+        let doc = rig.run(false, &NoTerminal).run.document;
+        assert_eq!(doc.modules.unwrap()[0].outcome, ModuleOutcome::NoChecks);
+        assert!(doc
+            .findings
+            .iter()
+            .all(|row| row.layer != Layer::ModuleProgram));
+    }
+}
+
+#[test]
 fn classifications_keep_daemon_and_program_findings_separate() {
     let mut rig = Rig::new();
     let a = rig.program("a", json!({}));
@@ -260,6 +322,7 @@ fn classifications_keep_daemon_and_program_findings_separate() {
         modules: vec![entry("a", true, "failed")],
         ..FakeDaemon::default()
     });
+    rig.declare(&["e"]);
     let before = fs::read(&rig.config.path).unwrap();
     let run = rig.run(false, &NoTerminal);
     let doc = serde_json::to_value(&run.run.document).unwrap();
@@ -328,6 +391,11 @@ fn launch_and_usage_exit_classifications_use_runner_results() {
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         rig.entries.insert(id.into(), json!({"program":path}));
     }
+    rig.declare(&[
+        "exit-two-with-output",
+        "missing-interpreter",
+        "not-executable",
+    ]);
     rig.write_config();
     let run = rig.run(false, &NoTerminal);
     let doc = serde_json::to_value(&run.run.document).unwrap();
@@ -354,6 +422,7 @@ fn launch_and_usage_exit_classifications_use_runner_results() {
         "missing".into(),
         json!({"program":rig.host.scratch.join("missing.exe")}),
     );
+    rig.declare(&["exit-two-with-output", "invalid-image", "missing"]);
     rig.write_config();
     let run = rig.run(false, &NoTerminal);
     let doc = serde_json::to_value(&run.run.document).unwrap();
@@ -376,6 +445,7 @@ fn missing_identity_rejects_success_but_preserves_launch_errors() {
         "missing".into(),
         json!({"program": rig.host.scratch.join("missing")}),
     );
+    rig.declare(&["checked", "missing"]);
     rig.write_config();
 
     let run = rig.run(
@@ -454,6 +524,7 @@ fn program_errors_affect_status_but_runner_errors_hide_output() {
     {
         rig.program(&format!("m{i}"), json!({"check":check}));
     }
+    rig.declare(&["m0", "m1", "m2", "m3"]);
     rig.write_config();
     let run = rig.run(false, &NoTerminal).run;
     assert_eq!(run.exit_code, 0);
@@ -502,6 +573,9 @@ fn program_pool_admits_two_full_waves_and_keeps_fast_jobs() {
                 json!({"check":if count == 12 { "quick" } else { "sleep" }}),
             );
         }
+        rig.declare(&[
+            "m00", "m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08",
+        ]);
         rig.write_config();
         let began = Instant::now();
         let run = rig.run(false, &NoTerminal);
@@ -1230,6 +1304,7 @@ fn doctor_full_restores_the_module_after_a_timeout() {
         ],
         |_, _, _| Ok(true),
     );
+    rig.declare(&["slow"]);
 
     let run = rig.run_mode(
         DoctorOptions::default(),

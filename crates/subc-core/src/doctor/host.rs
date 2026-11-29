@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     future::Future,
     io::ErrorKind,
@@ -86,6 +86,7 @@ pub(crate) enum SetEnabledError {
 
 pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse>;
+    fn doctor_capabilities(&self, deadline: Instant) -> RpcResult<BTreeSet<String>>;
     fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthEntry>>;
     fn callosum_devices(&self, deadline: Instant) -> RpcResult<serde_json::Value>;
     fn terminals(&self, module: &str, deadline: Instant) -> RpcResult<TerminalHistory>;
@@ -433,6 +434,26 @@ impl DoctorDaemon for SystemDaemon {
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse> {
         self.request(deadline, |consumer| async move {
             consumer.supervisor_list().await
+        })
+    }
+
+    fn doctor_capabilities(&self, deadline: Instant) -> RpcResult<BTreeSet<String>> {
+        self.request(deadline, |consumer| async move {
+            let catalog = consumer.catalog_list().await?;
+            Ok::<_, subc_client_rs::CallError>(
+                catalog
+                    .modules
+                    .into_iter()
+                    .filter_map(|entry| {
+                        let capabilities = entry.capabilities?;
+                        capabilities
+                            .provides
+                            .iter()
+                            .any(|name| name == subc_protocol::manifest::DOCTOR_CAPABILITY)
+                            .then_some(entry.module_id)
+                    })
+                    .collect(),
+            )
         })
     }
 

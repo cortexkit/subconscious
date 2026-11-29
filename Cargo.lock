@@ -3298,10 +3298,11 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.28"
+version = "0.24.29"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "chrono",
  "ck-ui",
  "cortexkit-doctor",
  "cortexkit-doctor-conformance",
@@ -3482,7 +3483,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.37.11"
+version = "0.37.12"
 dependencies = [
  "base64 0.22.1",
  "serde",

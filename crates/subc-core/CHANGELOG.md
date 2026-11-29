@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.29
+
+- Summarize `ck doctor` checks in plain language with next commands. Use
+  `--verbose` to read every note and `--report` for private diagnostic details.
+- Use registered `doctor/v1` claims to distinguish failed checks from modules
+  that do not provide checks yet. Valid reports still work without a claim.
+
 ## 0.24.28
 
 - `ck policy-root set` reads the public key through `ck auth`, without a vault

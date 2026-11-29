@@ -1,0 +1,14 @@
+ck doctor · this Mac · 10:24
+
+1 thing needs attention
+  ! The daemon isn't running.
+      Run: ck stack start
+
+Fine
+  1 note
+
+No checks yet: indexer
+
+More: ck doctor --verbose   every note, in sentences
+      ck doctor --json      the full report for scripts
+      ck doctor --report <file>   a private report with log tails

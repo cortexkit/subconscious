@@ -736,8 +736,8 @@ fn doctor_module_prompt_uses_the_terminal_with_stdout_redirected() {
     assert!(plan.contains("No module stop is needed."));
     tty.send("n\n");
     let (stdout, _) = tty.finish(1);
-    assert!(stdout.contains("module program safe:"));
-    assert!(stdout.contains("Reset the fixture state. (run `ck doctor --fix` to apply)"));
+    assert!(stdout.contains("safe: The fixture state needs repair."));
+    assert!(stdout.contains("Run: ck doctor --fix"));
     assert!(stdout.contains("Module fix module.failed [safe]: declined"));
     for only_tty in [FIX_PROMPT, "Verify the fixture state.", "Nothing to fix."] {
         assert!(!stdout.contains(only_tty), "{stdout}");
@@ -749,7 +749,7 @@ fn doctor_module_prompt_uses_the_terminal_with_stdout_redirected() {
     tty.send("yes\n");
     let (stdout, _) = tty.finish(1);
     assert!(stdout.contains("Module fix module.failed [safe]: applied; fixed"));
-    assert!(!stdout.contains("module program safe:"));
+    assert!(!stdout.contains("safe: The fixture state needs repair."));
     assert!(rig.stage(&program, "recheck.finished").exists());
 }
 
@@ -1105,7 +1105,10 @@ fn doctor_issue_invalid_manifest_cannot_save_a_nonconforming_module_id() {
     rig.gh(0, 0, false);
     let tty = rig.issue_tty(&api);
     let (stdout, terminal) = tty.finish(1);
-    assert!(stdout.contains("module.failed"), "{stdout}");
+    assert!(
+        stdout.contains("parent:child: The fixture state needs repair."),
+        "{stdout}"
+    );
     assert!(
         stdout.contains("parent:child: skipped save_failed\n"),
         "{stdout}"
@@ -1423,6 +1426,18 @@ impl WireDaemon {
         )
         .await
         .unwrap();
+        let catalog: Vec<_> = entry
+            .iter()
+            .map(|row| {
+                let mut module = subc_control::CatalogEntry::new(&row.module_id, vec![], vec![]);
+                module.capabilities = Some(subc_protocol::manifest::CapabilityDeclarations {
+                    provides: vec![subc_protocol::manifest::DOCTOR_CAPABILITY.into()],
+                    requires: Vec::new(),
+                    must_never_reach: Vec::new(),
+                });
+                module
+            })
+            .collect();
         while let Ok(Some(frame)) = read_frame(&mut stream).await {
             let request: Request = serde_json::from_slice(&frame.body).unwrap();
             events.calls.lock().unwrap().push(request.clone());
@@ -1450,6 +1465,11 @@ impl WireDaemon {
                 Request::SupervisorHealth {} => Response::SupervisorHealth {
                     generation: 1,
                     modules: vec![],
+                },
+                Request::CatalogList { module_id: None } => Response::CatalogList {
+                    generation: 1,
+                    modules: catalog.clone(),
+                    subc_ops: vec![],
                 },
                 Request::SupervisorTerminals { module_id } => Response::SupervisorTerminals {
                     module_id,
@@ -1532,6 +1552,50 @@ fn supervisor_row(id: &str, state: &str, live: bool) -> subc_control::Supervisor
 }
 
 #[test]
+fn doctor_plain_distinguishes_declared_failure_from_usage_and_shows_verbose_notes() {
+    let mut rig = Rig::new();
+    for (id, check) in [
+        ("declared", "usage_exit_one"),
+        ("usage-one", "usage_exit_one"),
+        ("usage-sixty-four", "usage_exit_sixty_four"),
+    ] {
+        rig.program(id, json!({"check": check}));
+    }
+    rig.program("notes", json!({"severity": "info"}));
+    let _daemon = WireDaemon::start(
+        &rig,
+        Some(supervisor_row("declared", "running", true)),
+        StartReply::Ack,
+    );
+    let output = rig.output(&["doctor"]);
+    let stdout = text(&output.stdout);
+    assert!(stdout.starts_with("ck doctor · this Mac · "), "{stdout}");
+    assert!(
+        stdout.contains("  ! declared's check exited without a report.\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\n  1 module running\n"), "{stdout}");
+    assert!(
+        stdout.contains("\nNo checks yet: usage-one, usage-sixty-four\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\n  notes checked: 1 note\n"), "{stdout}");
+    assert!(
+        !stdout.contains("The fixture state needs repair."),
+        "{stdout}"
+    );
+
+    let verbose = rig.output(&["doctor", "--verbose"]);
+    assert_eq!(verbose.status.code(), output.status.code());
+    let stdout = text(&verbose.stdout);
+    assert!(
+        stdout.contains("  notes: The fixture state needs repair.\n"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Evidence:"), "{stdout}");
+}
+
+#[test]
 fn doctor_full_json_reports_the_mode_that_ran_without_stopping() {
     let mut rig = Rig::new();
     let old = rig.program("old", json!({"check": "clean"}));
@@ -1584,7 +1648,7 @@ fn doctor_full_noninteractive_never_stops() {
     );
     let output = rig.output(&["doctor", "--full"]);
     assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
-    assert!(text(&output.stdout).contains("store.in_use [blocked]"));
+    assert!(text(&output.stdout).contains("blocked: The fixture state needs repair."));
     assert!(!text(&output.stderr).contains(DEEP_STOP_PROMPT));
     assert!(daemon.enabled_calls().is_empty());
 }
@@ -1660,9 +1724,12 @@ fn doctor_full_restores_after_success_and_failure() {
         let (stdout, dialogue) = tty.finish(1);
         assert_eq!(daemon.enabled_calls(), [false, true]);
         assert_eq!(dialogue.matches(DEEP_STOP_PROMPT).count(), 1);
-        assert!(!stdout.contains("store.in_use [blocked]"), "{stdout}");
+        assert!(
+            !stdout.contains("blocked: The fixture state needs repair."),
+            "{stdout}"
+        );
         assert_eq!(
-            stdout.contains("module_program.crashed [blocked]"),
+            stdout.contains("blocked's check exited without a report."),
             retry == "crash",
             "{stdout}"
         );
@@ -1753,7 +1820,10 @@ fn doctor_full_decline_keeps_store_in_use() {
     tty.send("n\n");
     let (stdout, dialogue) = tty.finish(1);
     assert_eq!(dialogue.matches(DEEP_STOP_PROMPT).count(), 1);
-    assert!(stdout.contains("store.in_use [blocked]"), "{stdout}");
+    assert!(
+        stdout.contains("blocked: The fixture state needs repair."),
+        "{stdout}"
+    );
     assert!(!rig.stage(&program, "full-retry.started").exists());
     assert!(daemon.enabled_calls().is_empty());
 }
@@ -1778,7 +1848,10 @@ fn doctor_full_does_not_ask_again_when_rechecking_after_fix() {
     let (stdout, dialogue) = tty.finish(1);
     assert_eq!(dialogue.matches(DEEP_STOP_PROMPT).count(), 1);
     assert_eq!(dialogue.matches("Checking blocked in full, 0 s").count(), 2);
-    assert!(stdout.contains("store.in_use [blocked]"), "{stdout}");
+    assert!(
+        stdout.contains("blocked: The fixture state needs repair."),
+        "{stdout}"
+    );
     assert!(rig.stage(&program, "fix-full.finished").is_file());
     assert!(daemon.enabled_calls().is_empty());
 }
@@ -1789,7 +1862,7 @@ fn doctor_full_help_names_the_flag_and_limit() {
     assert!(output.status.success());
     let stdout = text(&output.stdout);
     assert!(stdout.lines().any(|line| line
-        == "  ck doctor [--json] [--report <file>] [--full] [--fix] [--subc <connection-file>]"));
+        == "  ck doctor [--verbose] [--json] [--report <file>] [--full] [--fix] [--subc <connection-file>]"));
     assert!(stdout.lines().any(|line| line
         == "  --full           run deep checks one module at a time (up to 30 minutes each)"));
 }
@@ -1806,7 +1879,10 @@ fn doctor_issue_ignores_a_daemon_only_module_finding() {
     let api = FakeApi::public();
     let tty = rig.issue_tty(&api);
     let (stdout, dialogue) = tty.finish(1);
-    assert!(stdout.contains("module.failed [blocked]"), "{stdout}");
+    assert!(
+        stdout.contains("blocked stopped after a failure."),
+        "{stdout}"
+    );
     assert!(
         stdout.ends_with("No module findings to file.\n"),
         "{stdout}"

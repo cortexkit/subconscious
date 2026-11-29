@@ -347,6 +347,16 @@ Rust modules can use `ModuleHandler::on_upgrading` to pause local work before
 the switch; the SDK waits for it before syncing scopes and calling
 `on_reconnected`.
 
+### Local diagnostics
+
+A module that implements the local `doctor` command lists `doctor/v1` in its
+manifest's `capabilities.provides`. `ck doctor` reads these declarations from
+`catalog.list`. It still tries the command on eligible modules that haven't
+declared it and accepts valid reports from them. If the command fails to
+produce a valid report, doctor reports a problem only for a module with a
+declaration. Otherwise (including when the catalog is unavailable), the module
+is listed under “No checks yet”.
+
 ### Module lifecycle
 
 - **Drain.** Before a restart, reload or disable, the daemon sends

@@ -941,7 +941,7 @@ async fn doctor_fix_with_subc_is_refused_before_creating_a_report() {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn doctor_windows_reports_missing_programs_and_no_issue_candidates() {
+async fn doctor_windows_offline_missing_program_has_no_checks_or_issue_candidates() {
     let rig = DoctorRig::new();
     let config = rig.root.join("config/cortexkit");
     fs::create_dir(&config).unwrap();
@@ -960,11 +960,14 @@ async fn doctor_windows_reports_missing_programs_and_no_issue_candidates() {
     assert_eq!(
         document["modules"],
         json!([{
-            "id": "binary", "outcome": "spawn_failed", "findings": 0, "detail": "not_found"
+            "id": "binary", "outcome": "no_checks", "findings": 0, "detail": null
         }])
     );
-    let finding = only_doctor_finding(&document, &["module_program.spawn_failed"]);
-    assert_eq!(finding["severity"], "warning");
+    assert!(document["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["layer"] != "module_program"));
 
     let mut command = rig.command();
     command.args(["doctor", "--issue"]);

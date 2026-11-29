@@ -1,0 +1,176 @@
+use crate::doctor;
+use crate::doctor::{DoctorReport, Finding, Layer, ModuleCheck, ModuleOutcome, Offer, Severity};
+use serde_json::json;
+
+#[path = "../../bin/doctor_cli/plain.rs"]
+mod plain;
+
+fn report(daemon_answered: bool, findings: Vec<Finding>, no_checks: &[&str]) -> DoctorReport {
+    DoctorReport {
+        schema: "ck.doctor.report/v1",
+        ok: !findings
+            .iter()
+            .any(|finding| finding.severity == Severity::Error),
+        daemon_answered,
+        connection_override: None,
+        findings,
+        offer: None,
+        report: None,
+        fix: None,
+        modules: Some(
+            no_checks
+                .iter()
+                .map(|id| ModuleCheck {
+                    id: (*id).into(),
+                    outcome: ModuleOutcome::NoChecks,
+                    findings: 0,
+                    detail: None,
+                    mode: None,
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn resources() -> Finding {
+    Finding::new(
+        "daemon.resources",
+        Layer::Daemon,
+        Severity::Info,
+        "CPU sample",
+        json!({"cores": 0.17, "memory_bytes": 145_000_000}),
+    )
+}
+
+fn render(report: &DoctorReport, running_modules: Option<usize>, verbose: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    plain::write_summary(
+        &mut out,
+        report,
+        plain::Options {
+            running_modules,
+            verbose,
+        },
+        &"10:24",
+    )
+    .unwrap();
+    plain::write_footer(&mut out).unwrap();
+    out
+}
+
+fn assert_golden(output: &[u8], expected: &[u8]) {
+    assert_eq!(
+        output,
+        expected,
+        "Rendered report:\n{}",
+        String::from_utf8_lossy(output)
+    );
+}
+
+#[test]
+fn doctor_plain_healthy_golden() {
+    let inventory = Finding::new(
+        "install.versions",
+        Layer::Install,
+        Severity::Info,
+        "Versions found",
+        json!({"binaries":{"ck":"1.2.3"}}),
+    );
+    let report = report(true, vec![inventory, resources()], &["catalog", "indexer"]);
+    assert_golden(
+        &render(&report, Some(6), false),
+        include_bytes!("../../../tests/golden/doctor/healthy.txt"),
+    );
+}
+
+#[test]
+fn doctor_plain_warnings_golden() {
+    let id = cortexkit_doctor::FindingId::new("auth.sign_in_needed").unwrap();
+    let mut vault = Finding::new(
+        id.as_str(),
+        Layer::ModuleProgram,
+        Severity::Warning,
+        "The Anthropic account \"work\" needs signing in again",
+        json!({"private":"not for plain output"}),
+    )
+    .for_module("vault");
+    vault.fix = Some(
+        cortexkit_doctor::Fix::safe(&id, false, vec!["Sign in again.".into()], 4_000).unwrap(),
+    );
+    let window_id = "20261128-232029-9f13";
+    let open = Finding::new(
+        "window.not_kept",
+        Layer::Window,
+        Severity::Warning,
+        "Keep it or revert it",
+        json!({"window_id": window_id, "step_count": 5}),
+    );
+    let crash = Finding::new(
+        "module_program.crashed",
+        Layer::ModuleProgram,
+        Severity::Warning,
+        "Module check exited unsuccessfully",
+        json!({"detail":"exit:1"}),
+    )
+    .for_module("search");
+    let mut report = report(
+        true,
+        vec![vault, open, crash, resources()],
+        &["catalog", "indexer", "ledger", "mail", "sync", "viewer"],
+    );
+    report.offer = Some(Offer {
+        window_id: window_id.into(),
+        command: format!("ck window revert {window_id}"),
+    });
+    assert_golden(
+        &render(&report, Some(23), false),
+        include_bytes!("../../../tests/golden/doctor/warnings.txt"),
+    );
+}
+
+#[test]
+fn doctor_plain_daemon_down_golden() {
+    let report = report(
+        false,
+        vec![
+            Finding::new(
+                "daemon.not_running",
+                Layer::Daemon,
+                Severity::Error,
+                "Daemon stopped",
+                json!({}),
+            ),
+            Finding::new(
+                "module.daemon_unavailable",
+                Layer::Module,
+                Severity::Info,
+                "Module state unavailable",
+                json!({"tails":[{"entries":[{"text":"a private log line"}]}]}),
+            ),
+        ],
+        &["indexer"],
+    );
+    assert_golden(
+        &render(&report, None, false),
+        include_bytes!("../../../tests/golden/doctor/daemon-down.txt"),
+    );
+}
+
+#[test]
+fn doctor_plain_degraded_health_names_module_and_detail() {
+    let degraded = Finding::new(
+        "module.degraded",
+        Layer::Module,
+        Severity::Warning,
+        "Module degraded",
+        json!({"detail":"The search index is rebuilding", "consecutive_failures":2}),
+    )
+    .for_module("search");
+    let text =
+        String::from_utf8(render(&report(true, vec![degraded], &[]), Some(1), true)).unwrap();
+    assert!(
+        text.contains("search isn't working normally: The search index is rebuilding.\n"),
+        "{text}"
+    );
+    assert!(!text.contains("consecutive_failures"), "{text}");
+}

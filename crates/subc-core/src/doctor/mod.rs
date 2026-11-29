@@ -21,7 +21,7 @@ pub use program_checks::run_program_pool;
 pub use program_checks::CheckedProgram;
 pub use program_fixes::{Guard, Interrupt, Programs, Prompter, WaitStatus};
 pub use report::*;
-pub use run::{run, run_with_programs, ProgramRun};
+pub use run::{run, run_with_programs, run_with_programs_and_summary, ProgramRun};
 
 pub(crate) use host::{DescribeOutcome, DoctorHost};
 pub(crate) use stack_checks::{classify_service_and_daemon, ProcessEntry};

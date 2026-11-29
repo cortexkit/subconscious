@@ -38,6 +38,7 @@ use super::{
     window_checks::WindowRow,
 };
 
+mod plain_tests;
 mod programs;
 
 struct Fixture {
@@ -343,6 +344,8 @@ impl Reply {
 #[derive(Default)]
 struct FakeDaemon {
     program_script: programs::DaemonScript,
+    doctor_declarations: std::collections::BTreeSet<String>,
+    catalog: Reply,
     modules: Vec<SupervisorEntry>,
     resource_row: bool,
     list: Reply,
@@ -396,6 +399,10 @@ impl DoctorDaemon for FakeDaemon {
     fn health(&self, _: Instant) -> RpcResult<Vec<SupervisorHealthEntry>> {
         self.record("health", "");
         self.health.with(|| self.health_data.clone())
+    }
+
+    fn doctor_capabilities(&self, _: Instant) -> RpcResult<std::collections::BTreeSet<String>> {
+        self.catalog.with(|| self.doctor_declarations.clone())
     }
 
     fn callosum_devices(&self, _: Instant) -> RpcResult<serde_json::Value> {

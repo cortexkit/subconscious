@@ -1,0 +1,355 @@
+use std::{
+    collections::BTreeMap,
+    fmt::Display,
+    io::{self, Write},
+};
+
+use super::doctor::{DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome, Severity};
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Options {
+    pub running_modules: Option<usize>,
+    pub verbose: bool,
+}
+
+pub(super) fn write_summary(
+    out: &mut impl Write,
+    report: &DoctorReport,
+    options: Options,
+    local_time: &impl Display,
+) -> io::Result<()> {
+    writeln!(out, "ck doctor · this Mac · {local_time}\n")?;
+
+    let (notes, attention): (Vec<_>, Vec<_>) = report
+        .findings
+        .iter()
+        .partition(|f| f.severity == Severity::Info);
+    match attention.len() {
+        0 => (),
+        1 => writeln!(out, "1 thing needs attention")?,
+        count => writeln!(out, "{count} things need attention")?,
+    }
+    for finding in &attention {
+        write_finding(out, report, finding, "  ! ")?;
+    }
+    if !attention.is_empty() {
+        writeln!(out)?;
+    }
+
+    writeln!(out, "Fine")?;
+    if report.daemon_answered && !attention.iter().any(|f| f.id == "daemon.connection_lost") {
+        if let Some((cores, memory)) = daemon_resources(report) {
+            writeln!(out, "  Daemon running ({cores:.2} cores, {memory:.0} MB)")?;
+        } else {
+            writeln!(out, "  Daemon running")?;
+        }
+    }
+    if let Some(count) = options.running_modules {
+        writeln!(
+            out,
+            "  {count} {} running",
+            plural(count, "module", "modules")
+        )?;
+    }
+    let mut local_notes = 0;
+    let mut module_notes = BTreeMap::new();
+    for note in &notes {
+        if note.layer == Layer::ModuleProgram && note.fix.is_some() {
+            *module_notes.entry(note.owner.as_str()).or_insert(0) += 1;
+        } else {
+            local_notes += 1;
+        }
+    }
+    writeln!(
+        out,
+        "  {local_notes} {}",
+        plural(local_notes, "note", "notes")
+    )?;
+    for (owner, count) in module_notes {
+        writeln!(
+            out,
+            "  {owner} checked: {count} {}",
+            plural(count, "note", "notes")
+        )?;
+    }
+    if options.verbose {
+        for note in notes {
+            write_finding(out, report, note, "  ")?;
+        }
+    }
+
+    let modules = report.modules.as_deref().unwrap_or_default();
+    let mut no_checks = modules
+        .iter()
+        .filter(|row| row.outcome == ModuleOutcome::NoChecks);
+    let names = no_checks
+        .by_ref()
+        .take(4)
+        .map(|row| row.id.as_str())
+        .collect::<Vec<_>>();
+    if !names.is_empty() {
+        write!(out, "\nNo checks yet: {}", names.join(", "))?;
+        let remaining = no_checks.count();
+        if remaining > 0 {
+            write!(out, ", and {remaining} more")?;
+        }
+        writeln!(out)?;
+    }
+    for module in modules {
+        if module.outcome == ModuleOutcome::Interrupted {
+            writeln!(out, "{}: full check interrupted.", module.id)?;
+        } else if module.mode == Some(ModuleCheckMode::Quick)
+            && module.outcome != ModuleOutcome::NoChecks
+        {
+            writeln!(
+                out,
+                "{}: full checks are not supported by its helper; ran the quick check instead.",
+                module.id
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn write_footer(out: &mut impl Write) -> io::Result<()> {
+    writeln!(out, "\nMore: ck doctor --verbose   every note, in sentences\n      ck doctor --json      the full report for scripts\n      ck doctor --report <file>   a private report with log tails")
+}
+
+fn plural<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
+    if count == 1 {
+        singular
+    } else {
+        plural
+    }
+}
+
+fn daemon_resources(report: &DoctorReport) -> Option<(f64, f64)> {
+    let row = report
+        .findings
+        .iter()
+        .find(|f| f.id == "daemon.resources")?;
+    Some((
+        row.evidence["cores"].as_f64()?,
+        row.evidence["memory_bytes"].as_f64()? / 1_000_000.0,
+    ))
+}
+
+fn write_finding(
+    out: &mut impl Write,
+    report: &DoctorReport,
+    finding: &Finding,
+    prefix: &str,
+) -> io::Result<()> {
+    let Presentation { message, commands } = present(report, finding);
+    let message = message.lines().collect::<Vec<_>>().join(" ");
+    let message = message.trim_end();
+    let end = if message.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    writeln!(out, "{prefix}{message}{end}")?;
+    for (label, command) in commands {
+        writeln!(out, "      {label}: {command}")?;
+    }
+    Ok(())
+}
+
+struct Presentation {
+    message: String,
+    commands: Vec<(&'static str, String)>,
+}
+
+impl Presentation {
+    fn say(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            commands: Vec::new(),
+        }
+    }
+
+    fn command(mut self, label: &'static str, command: impl Into<String>) -> Self {
+        self.commands.push((label, command.into()));
+        self
+    }
+
+    fn run(self, command: impl Into<String>) -> Self {
+        self.command("Run", command)
+    }
+}
+
+fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
+    use Presentation as P;
+    let owner = &finding.owner;
+    let evidence = &finding.evidence;
+    let text = |key| evidence[key].as_str();
+    let local = report.connection_override.is_none();
+    let start = |message, command| {
+        if local
+            && !report
+                .findings
+                .iter()
+                .any(|f| !f.evidence["start_blocked_by"].is_null())
+        {
+            P::say(message).run(command)
+        } else {
+            P::say(message)
+        }
+    };
+    let module_status = || format!("ck module status {owner}");
+    let module_logs = || format!("ck module stderr {owner}");
+    let window = text("window_id").unwrap_or("(unknown)");
+    let window_status = "ck window list";
+    let undo = |message: String| {
+        let row = P::say(message);
+        match &report.offer {
+            Some(offer) if offer.window_id == window => row.command("Undo it", &offer.command),
+            _ => row,
+        }
+    };
+
+    if finding.layer == Layer::ModuleProgram {
+        if let Some(fix) = &finding.fix {
+            let row = P::say(format!("{owner}: {}", finding.summary));
+            return if matches!(
+                fix.class(),
+                cortexkit_doctor::FixClass::Safe | cortexkit_doctor::FixClass::Risky
+            ) {
+                let full = report
+                    .modules
+                    .iter()
+                    .flatten()
+                    .any(|m| m.id == *owner && m.mode == Some(ModuleCheckMode::Full));
+                row.run(if full {
+                    "ck doctor --full --fix"
+                } else {
+                    "ck doctor --fix"
+                })
+            } else {
+                row
+            };
+        }
+    }
+
+    match (finding.layer, finding.id.as_str()) {
+        (Layer::Install, "install.binary_missing") => P::say(format!("This installation is missing {}", text("binary").unwrap_or("a required program"))).run("ck setup"),
+        (Layer::Install, "install.old_layout") => P::say("Your copy of ck is installed in the old location. The next upgrade can move it").run("ck upgrade"),
+        (Layer::Install, "install.signature_invalid") => P::say(format!("The system couldn't verify the signature on {}", text("binary").unwrap_or("an installed program"))).run("ck setup"),
+        (Layer::Install, "install.versions") => {
+            let versions = evidence["binaries"].as_object().into_iter().flatten().filter_map(|(name, version)| Some(format!("{name} {}", version.as_str()?))).collect::<Vec<_>>();
+            if versions.is_empty() {
+                P::say("No installed program versions were recorded")
+            } else {
+                P::say(format!("You have {} installed", versions.join(", ")))
+            }
+        }
+        (Layer::Service, "service.stopped") if !evidence["start_blocked_by"].is_null() => {
+            let blocker = evidence["start_blocked_by"]["window_id"].as_str().unwrap_or("the open window");
+            P::say(format!("The stack was stopped on purpose. Resolve {blocker} before starting it"))
+        }
+        (Layer::Service, "service.stopped") => start("The stack was stopped on purpose", "ck stack start"),
+        (Layer::Service, "service.not_loaded") => start("The stack's background service isn't installed in the service manager", "ck stack start"),
+        (Layer::Service, "service.not_running") => start("The stack's background service is loaded but isn't running", "ck stack start"),
+        (Layer::Service, "service.unknown") => P::say("Couldn't tell whether the stack's background service is running").run("ck stack status"),
+        (Layer::Service, "service.stale_marker") => P::say("The stack is running, but the last stop is still recorded"),
+        (Layer::Daemon, "daemon.not_running") => start("The daemon isn't running", "ck stack start"),
+        (Layer::Daemon, "daemon.unreachable") if !local => P::say("The daemon selected with a connection override didn't answer"),
+        (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The daemon is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),
+        (Layer::Daemon, "daemon.unreachable") => P::say("The daemon didn't answer").run("ck daemon triage"),
+        (Layer::Daemon, "daemon.connection_lost") => P::say("The daemon disconnected before the checks could finish").run("ck stack status"),
+        (Layer::Daemon, "daemon.resources") => match daemon_resources(report) {
+            Some((cores, memory)) => P::say(format!("The daemon was using {cores:.2} CPU cores and {memory:.0} MB of memory")),
+            None => P::say("This check couldn't measure the daemon's CPU and memory use"),
+        },
+        (Layer::Daemon, "daemon.cpu_high") => P::say("The daemon is using more CPU than expected").run("ck daemon triage"),
+        (Layer::Disk, "disk.low_space") => {
+            let space = evidence["free_bytes"].as_f64().unwrap_or_default() / 1_000_000_000.0;
+            P::say(format!("Only {space:.1} GB is free on the disk holding the stack's data. Free some space before updating"))
+        }
+        (Layer::Disk, "disk.folder_permissions") => P::say("The stack's data, settings or connection files are accessible to other users. Restrict access to the affected location"),
+        (Layer::Window, "window.not_kept") => {
+            let count = evidence["step_count"].as_u64().unwrap_or_default();
+            let row = P::say(format!("Window {window} is still waiting for you to keep or undo its update ({count} {})", if count == 1 { "change" } else { "changes" }));
+            if local {
+                row.command("Keep it", format!("ck window keep {window}"))
+                    .command("Undo it", format!("ck window revert {window}"))
+            } else {
+                row
+            }
+        }
+        (Layer::Window, "window.empty") => {
+            let row = P::say(format!("Window {window} is open but contains no changes"));
+            if local { row.command("Keep it", format!("ck window keep {window}")) } else { row }
+        }
+        (Layer::Window, "window.interrupted") => undo(format!("The update in window {window} stopped before it finished")),
+        (Layer::Window, "window.revert_interrupted") => undo(format!("Undoing window {window} stopped partway through")),
+        (Layer::Window, "window.reverting") if finding.severity == Severity::Info => P::say(format!("Window {window} is being undone")),
+        (Layer::Window, "window.reverting") => P::say(format!("Window {window} may still be undoing changes; its owner couldn't be confirmed")).run(window_status),
+        (Layer::Window, "window.update_in_progress") => P::say(format!("An update is still running in window {window}")),
+        (Layer::Window, "window.unreadable") => P::say(format!("Couldn't read window {window}. Recover the window by hand before starting the stack")).run(window_status),
+        (Layer::Module, "module.hub_not_set_up") => {
+            let row = P::say("This computer has no shared hub yet, so rooms, agent locations and memory can't be shared");
+            match evidence["other_computer_paired"].as_bool() {
+                Some(true) => row.run("ck callosum hub set <computer>"),
+                Some(false) => row.run("ck upgrade"),
+                None => row.run("ck hub status"),
+            }
+        }
+        (Layer::Module, "module.stopped_by_operator") => P::say(format!("An operator stopped {owner}. Restarting the daemon will start it again")).run(format!("ck module start {owner}")),
+        (Layer::Module, "module.crash_loop") => P::say(format!("{owner} has crashed at least three times in ten minutes")).run(module_logs()),
+        (Layer::Module, "module.admission_refused") if text("reason") == Some("registration_channel_unsupported") => P::say(format!("The daemon refused to run {owner} because it doesn't declare support for registration")).run("ck upgrade"),
+        (Layer::Module, "module.admission_refused") => P::say(format!("The daemon refused to admit {owner}")).run(module_status()),
+        (Layer::Module, "module.failed") => P::say(format!("{owner} stopped after a failure")).run(module_logs()),
+        (Layer::Module, "module.unresponsive") => P::say(format!("{owner} isn't responding")).run(module_status()),
+        (Layer::Module, "module.starting") => P::say(format!("{owner} is starting")),
+        (Layer::Module, "module.restarting") => P::say(format!("{owner} is restarting")),
+        (Layer::Module, "module.draining") => P::say(format!("{owner} is finishing work before it stops")),
+        (Layer::Module, "module.unknown_state") => P::say(format!("{owner} reported a state this version of ck doesn't recognize")).run(module_status()),
+        (Layer::Module, "module.unhealthy" | "module.degraded") => {
+            let severity = if finding.id == "module.degraded" { "isn't working normally" } else { "reported a health problem" };
+            let detail = text("detail").filter(|detail| !detail.trim().is_empty());
+            P::say(match detail {
+                Some(detail) => format!("{owner} {severity}: {detail}"),
+                None => format!("{owner} {severity}"),
+            }).run(module_status())
+        }
+        (Layer::Module, "module.not_serving") => P::say(format!("{owner} isn't accepting requests")).run(module_status()),
+        (Layer::Module, "module.daemon_unavailable") => P::say("Module status isn't available because the daemon didn't answer"),
+        (Layer::ModuleProgram, "module_program.connection_override") => P::say("Local module checks were skipped because you selected a different connection"),
+        (Layer::ModuleProgram, "module_program.config_unreadable") => P::say("Couldn't read the module settings needed to run local checks").run("ck daemon lint"),
+        (Layer::ModuleProgram, "module_program.identity_unreadable") => P::say(format!("Couldn't verify which program ran the check for {owner}, so its results weren't used")).run("ck upgrade"),
+        (Layer::ModuleProgram, "module_program.crashed") => P::say(format!("{owner}'s check exited without a report")).run("ck upgrade"),
+        (Layer::ModuleProgram, "module_program.spawn_failed") => P::say(format!("Couldn't start the check for {owner}")).run("ck upgrade"),
+        (Layer::ModuleProgram, "module_program.invalid_output") => P::say(format!("{owner}'s check didn't return a readable report")).run("ck upgrade"),
+        (Layer::ModuleProgram, "module_program.timed_out") => P::say(format!("{owner}'s check took too long to finish")).run("ck doctor --full"),
+        (Layer::ModuleProgram, "module_program.not_started") => P::say(format!("{owner}'s check didn't get a chance to start")).run("ck doctor --full"),
+        (Layer::ModuleProgram, "module_program.restart_failed") => P::say(format!("Couldn't start {owner} again after its check or repair")).run(format!("ck module start {owner}")),
+        (_, id) if id.ends_with(".check_failed") || id.ends_with(".timed_out") => {
+            let subject = match text("check") {
+                Some("runtime_paths" | "binary_metadata") => "the installed programs".into(),
+                Some("inventory") => "installed program versions".into(),
+                Some("codesign") => "program signatures".into(),
+                Some("disk_space") => "free disk space".into(),
+                Some("folder_permissions") => "file permissions".into(),
+                Some("manager observation") => "the background service".into(),
+                Some("CPU sample") => "the daemon's CPU use".into(),
+                Some("window read") => "the update windows".into(),
+                Some("supervisor.list") => "the list of supervised modules".into(),
+                Some("supervisor.health") => "the modules' reported health".into(),
+                Some("supervisor.terminals") => format!("recent exits for {owner}"),
+                Some("log fallback") => "local module logs".into(),
+                _ => match finding.layer {
+                    Layer::Install => "the installation",
+                    Layer::Disk => "the disk holding the stack's data",
+                    _ => "this part of the stack",
+                }.into(),
+            };
+            if id.ends_with(".timed_out") {
+                P::say(format!("Checking {subject} took too long"))
+            } else {
+                P::say(format!("Couldn't check {subject}"))
+            }
+        }
+        _ => P::say(&finding.summary),
+    }
+}

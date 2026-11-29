@@ -30,6 +30,9 @@ pub const MAX_FLOW_OPERATIONS: usize = 256;
 /// Maximum number of names in [`ModuleManifest::confirm_operations`].
 pub const MAX_CONFIRM_OPERATIONS: usize = 256;
 
+/// A module that implements the local `doctor` command declares this capability.
+pub const DOCTOR_CAPABILITY: &str = "doctor/v1";
+
 /// A module's full declared participation in the subc mesh.
 ///
 /// Construct via [`ModuleManifest::builder()`], never a struct literal. Adding a

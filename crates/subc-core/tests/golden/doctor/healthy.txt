@@ -1,0 +1,12 @@
+ck doctor · this Mac · 10:24
+
+Fine
+  Daemon running (0.17 cores, 145 MB)
+  6 modules running
+  2 notes
+
+No checks yet: catalog, indexer
+
+More: ck doctor --verbose   every note, in sentences
+      ck doctor --json      the full report for scripts
+      ck doctor --report <file>   a private report with log tails

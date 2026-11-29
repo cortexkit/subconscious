@@ -83,6 +83,25 @@ pub(super) struct ProgramChecks {
     pub modules: Vec<ModuleCheck>,
     pub findings: Vec<Finding>,
     pub checked: Vec<CheckedProgram>,
+    completed: Vec<CompletedCheck>,
+}
+
+struct CompletedCheck {
+    id: String,
+    path: PathBuf,
+    job: Job,
+    mode: Option<Mode>,
+    fallback: bool,
+}
+
+impl ProgramChecks {
+    pub(super) fn classify(&mut self, declared: &BTreeSet<String>) {
+        for check in std::mem::take(&mut self.completed) {
+            let has_checks = declared.contains(&check.id);
+            record(self, check, has_checks);
+        }
+        self.modules.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    }
 }
 
 pub(super) fn diagnostic(
@@ -188,7 +207,13 @@ pub(super) fn check_all(
                     &mut pass.findings,
                 );
                 let mode = job.ran().then_some(mode);
-                record(&mut pass, id, path, job, mode, fallback);
+                pass.completed.push(CompletedCheck {
+                    id,
+                    path,
+                    job,
+                    mode,
+                    fallback,
+                });
             }
         } else {
             for (id, path, result) in pool_until(
@@ -207,11 +232,16 @@ pub(super) fn check_all(
                 },
                 |(id, path)| (id, path, Job::NotStarted),
             ) {
-                record(&mut pass, id, path, result, None, false);
+                pass.completed.push(CompletedCheck {
+                    id,
+                    path,
+                    job: result,
+                    mode: None,
+                    fallback: false,
+                });
             }
         }
     }
-    pass.modules.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     pass
 }
 
@@ -481,11 +511,14 @@ fn io_kind(kind: std::io::ErrorKind) -> &'static str {
 
 fn record(
     pass: &mut ProgramChecks,
-    id: String,
-    path: PathBuf,
-    job: Job,
-    mode: Option<Mode>,
-    fallback: bool,
+    CompletedCheck {
+        id,
+        path,
+        job,
+        mode,
+        fallback,
+    }: CompletedCheck,
+    declared: bool,
 ) {
     use cortexkit_doctor::{Crash, DecodeError};
     let reported_mode = mode.map(|mode| match mode {
@@ -539,8 +572,18 @@ fn record(
             });
             return;
         }
-        Job::Failed(RunError::NoDoctor) => (ModuleOutcome::NoChecks, None, None),
         Job::Failed(RunError::Cancelled) => (ModuleOutcome::Interrupted, None, None),
+        Job::NotStarted if !declared => (ModuleOutcome::NotStarted, None, None),
+        // An undeclared program may not implement the command at all; its exit
+        // status or output cannot distinguish that from a broken implementation.
+        Job::Failed(_) | Job::IdentityUnavailable if !declared => {
+            (ModuleOutcome::NoChecks, None, None)
+        }
+        Job::Failed(RunError::NoDoctor) => (
+            ModuleOutcome::Crashed,
+            Some("exit:2".into()),
+            Some(("crashed", "The module check exited unsuccessfully")),
+        ),
         // The child ran, but output we can't tie to a file identity is unusable.
         Job::IdentityUnavailable => (
             ModuleOutcome::InvalidOutput,

@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.28"
+version = "0.24.29"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -88,6 +88,7 @@ cortexkit-doctor = "0.4.0"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 getrandom = "0.4"
 hex-literal = "0.4"
@@ -106,7 +107,7 @@ subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.57" }
 subc-presence = { path = "../subc-presence", version = "0.2.1" }
-subc-protocol = { path = "../subc-protocol", version = "0.37.11" }
+subc-protocol = { path = "../subc-protocol", version = "0.37.12" }
 subc-transport = { path = "../subc-transport", version = "0.18.2" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
 tracing = "0.1"
@@ -133,7 +134,7 @@ portable-pty = "0.9"
 tokio = { version = "1", features = ["test-util"] }
 subc-daemon = { path = "../subc-daemon", version = "0.54.13", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
-subc-core = { path = ".", version = "0.24.28", features = ["test-support"] }
+subc-core = { path = ".", version = "0.24.29", features = ["test-support"] }
 vt100 = "0.15"
 
 [lints.rust]

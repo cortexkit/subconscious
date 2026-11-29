@@ -1,0 +1,21 @@
+ck doctor · this Mac · 10:24
+
+3 things need attention
+  ! vault: The Anthropic account "work" needs signing in again.
+      Run: ck doctor --fix
+  ! Window 20261128-232029-9f13 is still waiting for you to keep or undo its update (5 changes).
+      Keep it: ck window keep 20261128-232029-9f13
+      Undo it: ck window revert 20261128-232029-9f13
+  ! search's check exited without a report.
+      Run: ck upgrade
+
+Fine
+  Daemon running (0.17 cores, 145 MB)
+  23 modules running
+  1 note
+
+No checks yet: catalog, indexer, ledger, mail, and 2 more
+
+More: ck doctor --verbose   every note, in sentences
+      ck doctor --json      the full report for scripts
+      ck doctor --report <file>   a private report with log tails

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -62,6 +63,16 @@ pub fn run_with_programs(
     programs: Programs<'_>,
     logs: Arc<dyn LogFallback>,
 ) -> ProgramRun {
+    run_with_programs_and_summary(options, programs, logs).0
+}
+
+/// The CLI's plain summary uses the supervised running-module count.
+#[doc(hidden)]
+pub fn run_with_programs_and_summary(
+    options: DoctorOptions,
+    programs: Programs<'_>,
+    logs: Arc<dyn LogFallback>,
+) -> (ProgramRun, Option<usize>) {
     let options = effective_options(options);
     let host = SystemHost::default();
     let host = if options.fix || (programs.mode == Mode::Full && programs.full_feedback) {
@@ -144,7 +155,16 @@ pub(super) fn run_with(
     if options.fix && connection_override.is_some() {
         return Pass::default().report(connection_override, None, Some(2));
     }
-    let check = || pass(&host, &logs, connection_override.clone(), limits, false);
+    let check = || {
+        pass(
+            &host,
+            &logs,
+            connection_override.clone(),
+            limits,
+            false,
+            false,
+        )
+    };
     let first = check();
     let (final_pass, fix, exit) = if options.fix {
         let (pass, result, exit) = fix::attempt(host.as_ref(), first, check);
@@ -162,19 +182,19 @@ pub(super) fn run_with_programs_on(
     logs: Arc<dyn LogFallback>,
     limits: &Limits,
     config: &ProgramConfig,
-) -> ProgramRun {
+) -> (ProgramRun, Option<usize>) {
     let path = options.connection_override;
     if options.fix && path.is_some() {
         let pass = Pass {
             programs: Some(ProgramChecks::default()),
             ..Pass::default()
         };
-        return pass.program_report(path, None, Some(2));
+        return (pass.program_report(path, None, Some(2)), None);
     }
     let asked = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let check = || {
         if programs.mode == Mode::Full {
-            let mut pass = pass(&host, &logs, path.clone(), limits, true);
+            let mut pass = pass(&host, &logs, path.clone(), limits, true, true);
             let checks = program_checks::check_all(
                 config,
                 path.as_deref(),
@@ -200,17 +220,19 @@ pub(super) fn run_with_programs_on(
             let checks = scope.spawn(move || {
                 program_checks::check_all(config, override_path, interrupt, start, None)
             });
-            let mut pass = pass(&host, &logs, path.clone(), limits, options.fix);
+            let mut pass = pass(&host, &logs, path.clone(), limits, options.fix, true);
             pass.add_program_checks(checks.join().expect("program check worker panicked"));
             pass
         })
     };
     let first = check();
     if !options.fix {
-        return first.program_report(path, None, None);
+        let running = first.running_modules;
+        return (first.program_report(path, None, None), running);
     }
     let (last, fix, exit) = fix_program_pass(&host, first, check, &programs, limits, config);
-    last.program_report(path, Some(fix), exit)
+    let running = last.running_modules;
+    (last.program_report(path, Some(fix), exit), running)
 }
 
 fn fix_program_pass(
@@ -279,10 +301,13 @@ pub(super) struct Pass {
     tails: Vec<LogTailRecord>,
     programs: Option<ProgramChecks>,
     daemon: Option<Arc<dyn DoctorDaemon>>,
+    doctor_declarations: BTreeSet<String>,
+    running_modules: Option<usize>,
 }
 
 impl Pass {
     fn add_program_checks(&mut self, mut checks: ProgramChecks) {
+        checks.classify(&self.doctor_declarations);
         self.findings.append(&mut checks.findings);
         Finding::sort(&mut self.findings);
         self.programs = Some(checks);
@@ -344,6 +369,7 @@ fn pass(
     connection_override: Option<PathBuf>,
     limits: &Limits,
     keep_daemon: bool,
+    read_doctor_declarations: bool,
 ) -> Pass {
     let start = Instant::now();
     let local_deadline = start + limits.local;
@@ -405,6 +431,15 @@ fn pass(
         override_path: connection_override,
     };
     let fix_daemon = keep_daemon.then(|| daemon.clone()).flatten();
+    let catalog = if read_doctor_declarations && describe.override_path.is_none() {
+        daemon.clone().map(|daemon| {
+            launch_rpc(limits.rpc, move |deadline| {
+                daemon.doctor_capabilities(deadline)
+            })
+        })
+    } else {
+        None
+    };
 
     let mut findings = Vec::new();
     let (
@@ -414,6 +449,7 @@ fn pass(
             tails,
             lost_at,
         },
+        running_modules,
     ) = if let Some(daemon) = daemon {
         // Send the daemon its module-list and health requests now, so they are
         // in flight while the local checks below run.
@@ -426,6 +462,7 @@ fn pass(
         (
             stack_checks::resources(Err("daemon did not answer")),
             module_checks::offline(logs),
+            None,
         )
     };
     findings.extend(daemon_findings);
@@ -504,6 +541,10 @@ fn pass(
         tails,
         programs: None,
         daemon: fix_daemon,
+        doctor_declarations: catalog
+            .and_then(|read| check_rpc(read.receive()).ok())
+            .unwrap_or_default(),
+        running_modules,
     }
 }
 
@@ -512,7 +553,7 @@ fn online(
     daemon: Arc<dyn DoctorDaemon>,
     cutoff: Instant,
     limits: &Limits,
-) -> (Vec<Finding>, ModuleFindings) {
+) -> (Vec<Finding>, ModuleFindings, Option<usize>) {
     let list = launch_rpc(limits.budget(Budget::List), {
         let daemon = daemon.clone();
         move |deadline| daemon.list(deadline)
@@ -526,8 +567,15 @@ fn online(
     let mut first_loss = None;
     let mut cpu = None;
     let mut unmeasured = "no resource row";
+    let mut running = None;
     let modules = match check_rpc(list.receive()) {
         Ok(mut list) => {
+            running = Some(
+                list.modules
+                    .iter()
+                    .filter(|row| row.state == "running")
+                    .count(),
+            );
             if let Some(row) = list.daemon {
                 cpu = Some(launch(
                     Instant::now() + limits.budget(Budget::Cpu),
@@ -583,7 +631,7 @@ fn online(
     let mut module = reads.findings(&modules, &health, now_ms());
     module.lost_at = first_loss.or(module.lost_at);
     module.findings.extend(module_findings);
-    (cpu_findings(cpu, unmeasured), module)
+    (cpu_findings(cpu, unmeasured), module, running)
 }
 
 fn cpu_findings(

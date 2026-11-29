@@ -3,9 +3,9 @@ use std::{ffi::OsString, io::Write, sync::Arc};
 
 use serde::Serialize;
 use subc_core::doctor::{
-    self, DoctorOptions, DoctorReport, DoctorRun, FixSkip, Interrupt, Layer, LogFallback,
-    LogFallbackRead, LogTail, LogTailRecord, ModuleCheckMode, ModuleFix, ModuleFixDecision,
-    ModuleFixOutcome, ModuleFixSkip, ModuleRestart, Programs, Prompter, ReportFile, Severity,
+    self, DoctorOptions, DoctorReport, DoctorRun, FixSkip, Interrupt, LogFallback, LogFallbackRead,
+    LogTail, LogTailRecord, ModuleFix, ModuleFixDecision, ModuleFixOutcome, ModuleFixSkip,
+    ModuleRestart, Programs, Prompter, ReportFile,
 };
 
 use super::{log_tail, response_budget, Command};
@@ -13,6 +13,7 @@ use super::{log_tail, response_budget, Command};
 mod agent;
 mod interrupt;
 mod issue;
+mod plain;
 mod report_file;
 use report_file::ReportTarget;
 
@@ -22,10 +23,11 @@ include!("triage.rs");
 pub(super) const HELP: &str = "ck doctor — diagnose the stack, even when the daemon is down
 
 usage:
-  ck doctor [--json] [--report <file>] [--full] [--fix] [--subc <connection-file>]
+  ck doctor [--verbose] [--json] [--report <file>] [--full] [--fix] [--subc <connection-file>]
   ck doctor --issue [--report <file>]
   ck doctor --agent [--forget]
 
+  --verbose        include every diagnostic note in plain text
   --json           print one JSON document; for a completed run, stderr is used only if the report cannot be written
   --report <file>  save a private, unsanitized report with bounded log tails
   --full           run deep checks one module at a time (up to 30 minutes each)
@@ -41,6 +43,7 @@ pub(super) struct Options {
     report: Option<PathBuf>,
     fix: bool,
     full: bool,
+    verbose: bool,
     issue: bool,
     pub(super) agent: bool,
     forget: bool,
@@ -69,6 +72,7 @@ pub(super) fn parse(
             }
             Some("--fix") if !options.fix => options.fix = true,
             Some("--full") if !options.full => options.full = true,
+            Some("--verbose") if !options.verbose => options.verbose = true,
             Some("--issue") if !options.issue => options.issue = true,
             Some("--agent") if !options.agent => options.agent = true,
             Some("--forget") if !options.forget => options.forget = true,
@@ -345,24 +349,25 @@ pub(super) fn run(
         fail_secondary_event,
     );
     let logs = Arc::new(LocalLogs);
-    let doctor::ProgramRun { run, checked } = doctor::run_with_programs(
-        DoctorOptions {
-            connection_override,
-            fix: options.fix,
-        },
-        Programs {
-            prompter: terminal.as_ref(),
-            interrupt: &interrupt,
-            operator_budget: response_budget::operator(),
-            mode: if options.full {
-                cortexkit_doctor::Mode::Full
-            } else {
-                cortexkit_doctor::Mode::Quick
+    let (doctor::ProgramRun { run, checked }, running_modules) =
+        doctor::run_with_programs_and_summary(
+            DoctorOptions {
+                connection_override,
+                fix: options.fix,
             },
-            full_feedback: !output.enabled,
-        },
-        logs.clone(),
-    );
+            Programs {
+                prompter: terminal.as_ref(),
+                interrupt: &interrupt,
+                operator_budget: response_budget::operator(),
+                mode: if options.full {
+                    cortexkit_doctor::Mode::Full
+                } else {
+                    cortexkit_doctor::Mode::Quick
+                },
+                full_feedback: !output.enabled,
+            },
+            logs.clone(),
+        );
     let issues = options
         .issue
         .then(|| issue::file(checked, &terminal, &interrupt, logs.as_ref(), github_api));
@@ -371,6 +376,10 @@ pub(super) fn run(
             run,
             issues,
             interrupt: Some(&interrupt),
+            plain: plain::Options {
+                running_modules,
+                verbose: options.verbose,
+            },
         },
         report,
         output,
@@ -403,6 +412,7 @@ struct Completion<'a> {
     run: DoctorRun,
     issues: Option<issue::Rows>,
     interrupt: Option<&'a Interrupt>,
+    plain: plain::Options,
 }
 
 impl From<DoctorRun> for Completion<'_> {
@@ -411,6 +421,7 @@ impl From<DoctorRun> for Completion<'_> {
             run,
             issues: None,
             interrupt: None,
+            plain: plain::Options::default(),
         }
     }
 }
@@ -427,6 +438,7 @@ fn complete<'a>(
         run: mut result,
         issues,
         interrupt,
+        plain,
     } = completion.into();
     let mut incomplete = None;
     if let Some(mut target) = target {
@@ -457,7 +469,8 @@ fn complete<'a>(
             serde_json::to_writer_pretty(&mut *stdout, &document)?;
             writeln!(stdout).map_err(stdout_error)?;
         } else {
-            write_human(stdout, &result.document, incomplete.as_deref()).map_err(stdout_error)?;
+            write_human(stdout, &result.document, incomplete.as_deref(), plain)
+                .map_err(stdout_error)?;
             if let Some(issues) = issues {
                 if issues.failed() {
                     result.exit_code = 1;
@@ -482,94 +495,9 @@ fn write_human(
     out: &mut impl Write,
     report: &DoctorReport,
     incomplete: Option<&Path>,
+    options: plain::Options,
 ) -> io::Result<()> {
-    if let Some(path) = &report.connection_override {
-        writeln!(out, "Connection override: {}", path.display())?;
-    }
-    let modules = report.modules.as_deref().unwrap_or_default();
-    for module in modules
-        .iter()
-        .filter(|row| row.outcome == doctor::ModuleOutcome::Interrupted)
-    {
-        writeln!(out, "{}: full check interrupted.", module.id)?;
-    }
-    for module in modules
-        .iter()
-        .filter(|row| row.mode == Some(ModuleCheckMode::Quick))
-    {
-        writeln!(
-            out,
-            "{}: full checks are not supported by its helper; ran the quick check instead.",
-            module.id
-        )?;
-    }
-    let mut current_heading = None;
-    for finding in &report.findings {
-        let program_owner = (finding.layer == Layer::ModuleProgram).then_some(&finding.owner);
-        let heading = (finding.layer, program_owner);
-        if current_heading != Some(heading) {
-            current_heading = Some(heading);
-            let name = match finding.layer {
-                Layer::Install => "install",
-                Layer::Service => "service",
-                Layer::Daemon => "daemon",
-                Layer::Disk => "disk",
-                Layer::Window => "window",
-                Layer::Module => "module",
-                Layer::ModuleProgram => "module program",
-            };
-            if let Some(owner) = program_owner {
-                writeln!(out, "{name} {owner}:")?;
-            } else {
-                writeln!(out, "{name}:")?;
-            }
-        }
-        let severity = match finding.severity {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-            Severity::Info => "info",
-        };
-        writeln!(
-            out,
-            "  {severity} {} [{}]: {}",
-            finding.id, finding.owner, finding.summary
-        )?;
-        let mut evidence = finding.evidence.clone();
-        if finding.layer == Layer::ModuleProgram {
-            writeln!(out, "    Evidence: {evidence}")?;
-            if let Some(fix) = &finding.fix {
-                if matches!(
-                    fix.class(),
-                    cortexkit_doctor::FixClass::Safe | cortexkit_doctor::FixClass::Risky
-                ) {
-                    if let Some(first) = fix.plan().and_then(|plan| plan.steps().first()) {
-                        let full = modules.iter().any(|module| {
-                            module.id == finding.owner && module.mode == Some(ModuleCheckMode::Full)
-                        });
-                        let flag = if full { " --full" } else { "" };
-                        writeln!(out, "    {first} (run `ck doctor{flag} --fix` to apply)")?;
-                    }
-                }
-            }
-        } else if let Some(fields) = evidence.as_object_mut() {
-            let tail = fields.remove("tail");
-            let tails = fields.remove("tails");
-            if !fields.is_empty() {
-                writeln!(out, "    Evidence: {evidence}")?;
-            }
-            for preview in tail
-                .iter()
-                .chain(tails.iter().filter_map(Value::as_array).flatten())
-            {
-                let module = preview["module"].as_str().unwrap_or(&finding.owner);
-                for entry in preview["entries"].as_array().into_iter().flatten() {
-                    if let Some(text) = entry["text"].as_str() {
-                        writeln!(out, "    {module}: {text}")?;
-                    }
-                }
-            }
-        }
-    }
+    plain::write_summary(out, report, options, &chrono::Local::now().format("%H:%M"))?;
     if let Some(fix) = &report.fix {
         if let Some(result) = &fix.result {
             writeln!(out, "{}", result.human())?;
@@ -607,14 +535,7 @@ fn write_human(
     if report.connection_override.is_some() {
         writeln!(out, "Revert offer withheld: rerun without --subc or SUBC_CONNECTION_FILE to check the local stack.")?;
     }
-    writeln!(
-        out,
-        "Use --report <file> to save a private, unsanitized report with log tails."
-    )?;
-    if let Some(offer) = &report.offer {
-        writeln!(out, "{}", offer.command)?;
-    }
-    Ok(())
+    plain::write_footer(out)
 }
 
 fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
@@ -672,7 +593,6 @@ fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use cortexkit_test_support::ScratchDir;
-    use subc_core::doctor::Offer;
 
     use super::*;
 
@@ -762,6 +682,7 @@ mod tests {
                 run: diagnostic(0),
                 issues: None,
                 interrupt: Some(&interrupt),
+                plain: plain::Options::default(),
             },
             Some(target),
             output,
@@ -776,21 +697,5 @@ mod tests {
             .contains("simulated write failure"));
         let document: Value = serde_json::from_slice(&stdout).unwrap();
         assert!(document["report"].is_null());
-    }
-
-    #[test]
-    fn human_output_ends_with_report_hint_then_revert() {
-        let mut result = diagnostic(1);
-        let command = "ck window revert 20261123-010203-abcd";
-        result.document.offer = Some(Offer {
-            window_id: "20261123-010203-abcd".into(),
-            command: command.into(),
-        });
-        let mut stdout = Vec::new();
-        write_human(&mut stdout, &result.document, None).unwrap();
-        let text = String::from_utf8(stdout).unwrap();
-        let mut last_lines = text.lines().rev();
-        assert_eq!(last_lines.next(), Some(command));
-        assert!(last_lines.next().unwrap().contains("--report <file>"));
     }
 }

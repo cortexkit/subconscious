@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.26
+
+- Let `ck window revert` and `ck stack stop`/`start` use a customized daemon
+  start file if it still starts this install's daemon with the setup arguments.
+  Refusals say which setting differs and how to repair it.
+
 ## 0.24.25
 
 - Test-only: `ck setup` output tests stub `loginctl` so they do not depend on

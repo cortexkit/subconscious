@@ -4,6 +4,7 @@ use crate::doctor::{
 };
 use crate::setup::runtime::CommandResult;
 use cortexkit_test_support::ScratchDir;
+use plist::{Dictionary, Value as Plist};
 use serde_json::{json, Value};
 use std::{cell::Cell, collections::VecDeque};
 use subc_client_rs::SupervisorListResponse;
@@ -67,6 +68,16 @@ impl Fixture {
     fn lock(&self, command: &str) -> LockedStack<'_> {
         self.stack.lock(command).unwrap()
     }
+    fn binding_error(&self, definition: impl AsRef<[u8]>) -> String {
+        fs::write(&self.stack.paths.definition, definition).unwrap();
+        self.stack.check_binding().unwrap_err()
+    }
+    fn refusal(&self, reason: &str) -> String {
+        format!(
+            "the daemon start file {} {reason}; run ck setup to repair it",
+            self.stack.paths.definition.display()
+        )
+    }
     fn runner<'a>(&'a self, clock: &'a FakeClock) -> FakeRunner<'a> {
         FakeRunner {
             fixture: self,
@@ -79,6 +90,223 @@ impl Fixture {
             calls: Vec::new(),
         }
     }
+}
+
+#[test]
+fn stack_accepts_setup_definition_on_each_platform() {
+    for platform in PLATFORMS {
+        let fixture = Fixture::new(platform);
+        fixture.lock("ck stack start");
+    }
+}
+
+#[test]
+fn stack_accepts_custom_launch_agent_in_xml_and_binary() {
+    let fixture = Fixture::new(Macos);
+    let paths = &fixture.stack.paths;
+    let mut dict = Dictionary::new();
+    let mut limits = Dictionary::new();
+    limits.insert("NumberOfFiles".into(), 65536.into());
+    dict.insert("SoftResourceLimits".into(), Plist::Dictionary(limits));
+    dict.insert("ExitTimeOut".into(), 35.into());
+    dict.insert("ProcessType".into(), "Interactive".into());
+    let mut env = Dictionary::new();
+    env.insert("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into());
+    env.insert("XDG_RUNTIME_DIR".into(), "/tmp/example-runtime".into());
+    dict.insert("EnvironmentVariables".into(), Plist::Dictionary(env));
+    let mut keep_alive = Dictionary::new();
+    keep_alive.insert("SuccessfulExit".into(), false.into());
+    dict.insert("KeepAlive".into(), Plist::Dictionary(keep_alive));
+    dict.insert("RunAtLoad".into(), true.into());
+    dict.insert("Label".into(), "cortexkit.subc".into());
+    dict.insert(
+        "ProgramArguments".into(),
+        Plist::Array(vec![
+            paths.daemon.to_string_lossy().into_owned().into(),
+            "--config-store-root".into(),
+            paths
+                .config_store_root
+                .to_string_lossy()
+                .into_owned()
+                .into(),
+        ]),
+    );
+    let plist = Plist::Dictionary(dict);
+    let mut definition = Vec::new();
+    plist.to_writer_xml(&mut definition).unwrap();
+    fs::write(&paths.definition, &definition).unwrap();
+    fixture.lock("ck stack start");
+
+    definition.clear();
+    plist.to_writer_binary(&mut definition).unwrap();
+    fs::write(&paths.definition, &definition).unwrap();
+    fixture.lock("ck stack start");
+}
+
+#[test]
+fn stack_names_changed_launch_agent_program_store_and_label() {
+    let fixture = Fixture::new(Macos);
+    let paths = &fixture.stack.paths;
+    let setup = fs::read_to_string(&paths.definition).unwrap();
+    let program = paths.daemon.to_string_lossy();
+    let store = paths.config_store_root.to_string_lossy();
+    let plist = Plist::from_reader_xml(setup.as_bytes()).unwrap();
+    let check = |key: &str, value: Plist, reason: String| {
+        let mut changed = plist.clone();
+        changed
+            .as_dictionary_mut()
+            .unwrap()
+            .insert(key.into(), value);
+        let mut definition = Vec::new();
+        changed.to_writer_xml(&mut definition).unwrap();
+        assert_eq!(fixture.binding_error(definition), fixture.refusal(&reason));
+    };
+    let arguments = |program: &str, store: &str| {
+        Plist::Array(vec![
+            program.into(),
+            "--config-store-root".into(),
+            store.into(),
+        ])
+    };
+    check(
+        "ProgramArguments",
+        arguments("/other/ck-subc", &store),
+        format!("starts \"/other/ck-subc\", not this install's {program:?}"),
+    );
+    check(
+        "ProgramArguments",
+        arguments(&program, "/other/config-store"),
+        format!("uses config store \"/other/config-store\", not this install's {store:?}"),
+    );
+    check(
+        "Label",
+        "other.subc".into(),
+        "has Label \"other.subc\", not this install's \"cortexkit.subc\"".into(),
+    );
+    check(
+        "Program",
+        "/other/ck-subc".into(),
+        format!("sets Program to \"/other/ck-subc\", which starts it instead of this install's {program:?}"),
+    );
+    check(
+        "Program",
+        true.into(),
+        "does not have a text Program".into(),
+    );
+
+    let mut plist = plist;
+    plist
+        .as_dictionary_mut()
+        .unwrap()
+        .insert("Program".into(), program.into_owned().into());
+    plist.to_file_xml(&paths.definition).unwrap();
+    fixture.lock("ck stack start");
+}
+
+#[test]
+fn stack_checks_systemd_exec_start_in_service_section() {
+    let mut fixture = Fixture::new(Linux);
+    fixture.stack.paths.daemon = fixture._tmp.join("bin with %$").join("ck-subc");
+    let paths = &fixture.stack.paths;
+    let setup = runtime::desired_definition_checked(Linux, paths).unwrap();
+    let exec = setup
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))
+        .unwrap();
+    assert!(exec.contains("bin with %%$$"));
+    fs::write(
+        &paths.definition,
+        format!("[Unit]\n# A locally edited unit.\nDescription=Daemon\n[Service]\nEnvironment=FOO=\\\n\nEnvironment=BAR=\\\\\nExecStart = {exec}\nRestart=always\n"),
+    )
+    .unwrap();
+    fixture.lock("ck stack start");
+
+    assert_eq!(
+        fixture.binding_error("[Service]\nExecStart=/other/ck-subc\n"),
+        fixture.refusal(&format!(
+            "has ExecStart=/other/ck-subc, not this install's ExecStart={exec}"
+        )),
+    );
+    for text in [
+        format!("[Unit]\nExecStart={exec}\n"),
+        format!("[Service]\nEnvironment=FOO=\\\n# Continued assignment.\nExecStart={exec}\n"),
+        format!("[Service]\nExecStart={exec}\nExecStart=\n"),
+    ] {
+        assert_eq!(
+            fixture.binding_error(text),
+            fixture.refusal("does not have an ExecStart command in [Service]"),
+        );
+    }
+    assert_eq!(
+        fixture.binding_error(format!(
+            "[Service]\nExecStart={exec}\nExecStart=/other/ck-subc\n"
+        )),
+        fixture.refusal("has more than one ExecStart command in [Service]"),
+    );
+}
+
+#[test]
+fn stack_checks_windows_exec_command_and_arguments() {
+    let mut fixture = Fixture::new(Windows);
+    fixture.stack.paths.daemon = fixture._tmp.join("bin & tools").join("ck-subc.exe");
+    let paths = &fixture.stack.paths;
+    let setup = runtime::desired_definition_checked(Windows, paths).unwrap();
+    let program = paths.daemon.to_string_lossy();
+    let arguments = format!(
+        "--config-store-root \"{}\"",
+        paths.config_store_root.display()
+    );
+    let customized = setup
+        .replace("&amp;", "&#38;")
+        .replace("<Command>", "<Command><!-- Daemon executable. -->")
+        .replace("<Settings>", "<Settings>\n<Hidden>true</Hidden>");
+    fs::write(&paths.definition, &customized).unwrap();
+    fixture.lock("ck stack start");
+
+    let changed = setup.find("<Command>").unwrap() + "<Command>".len();
+    let rest = setup[changed..].find("</Command>").unwrap() + changed;
+    let other = r"C:\other\ck-subc.exe";
+    assert_eq!(
+        fixture.binding_error(format!("{}{other}{}", &setup[..changed], &setup[rest..])),
+        fixture.refusal(&format!("starts {other:?}, not this install's {program:?}")),
+    );
+    assert_eq!(
+        fixture.binding_error(setup.replace("--config-store-root", "--other")),
+        fixture.refusal(&format!(
+            "passes {:?}, not this install's startup arguments {arguments:?}",
+            arguments.replace("--config-store-root", "--other")
+        )),
+    );
+}
+
+#[test]
+fn stack_explains_missing_or_nonregular_daemon_start_file() {
+    let fixture = Fixture::new(Macos);
+    let path = &fixture.stack.paths.definition;
+    fs::remove_file(path).unwrap();
+    assert_eq!(
+        fixture.stack.check_binding().unwrap_err(),
+        fixture.refusal("is missing")
+    );
+    fs::create_dir(path).unwrap();
+    assert_eq!(
+        fixture.stack.check_binding().unwrap_err(),
+        fixture.refusal("is not a regular file")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stack_does_not_follow_daemon_start_file_symlink() {
+    let fixture = Fixture::new(Macos);
+    let path = &fixture.stack.paths.definition;
+    let target = fixture._tmp.join("valid.plist");
+    fs::rename(path, &target).unwrap();
+    std::os::unix::fs::symlink(target, path).unwrap();
+    assert_eq!(
+        fixture.stack.check_binding().unwrap_err(),
+        fixture.refusal("is a link or redirected file")
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -1278,7 +1506,8 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
                 Err(error) => error,
             };
             assert!(error.contains(&definition.display().to_string()));
-            assert!(error.contains(&second_root.display().to_string()));
+            assert!(error.contains("not this install's"), "{error}");
+            assert!(error.contains("other-install"), "{error}");
         }
         assert_eq!(presence.texts, [STOP_PROMPT, START_PROMPT]);
         assert_eq!(fs::read_to_string(fixture.marker()).unwrap(), "marker");

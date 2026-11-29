@@ -9,7 +9,8 @@ use super::{
     StackResult, StopIntent, WindowCheck, Windows,
 };
 use crate::{
-    stack::{Survivor, SurvivorState},
+    setup::runtime,
+    stack::{LockedStack, Stack, Survivor, SurvivorState},
     window::journal::{
         self, content, Action, Activation, Floor, Locked, Role, SnapshotTransfer, State, Step,
     },
@@ -32,6 +33,7 @@ struct Fake {
     platform: Cell<Option<RuntimePlatform>>,
     refusal: Cell<Option<&'static str>>,
     lock_error: Cell<Option<&'static str>>,
+    real_stack: Option<Stack>,
     liveness: Cell<Option<Liveness>>,
     protection: Cell<Option<&'static str>>,
     roster: PathBuf,
@@ -75,9 +77,18 @@ impl Environment for Fake {
     }
     fn lock(&self) -> Result<Box<dyn StackOps + '_>, String> {
         self.event("lock");
-        self.lock_error
-            .get()
-            .map_or(Ok(Box::new(self)), |error| Err(error.into()))
+        if let Some(error) = self.lock_error.get() {
+            return Err(error.into());
+        }
+        let lock = self
+            .real_stack
+            .as_ref()
+            .map(|stack| stack.lock("ck window revert"))
+            .transpose()?;
+        Ok(Box::new(FakeStack {
+            env: self,
+            _lock: lock,
+        }))
     }
     fn owner(&self) -> Result<Owner, String> {
         let mut owner = Owner::current()?;
@@ -138,18 +149,23 @@ impl Environment for Fake {
     }
 }
 
-impl StackOps for &Fake {
+struct FakeStack<'a> {
+    env: &'a Fake,
+    _lock: Option<LockedStack<'a>>,
+}
+
+impl StackOps for FakeStack<'_> {
     fn stop(&self, intent: StopIntent) -> StackResult {
-        self.event(if matches!(intent, StopIntent::Restart) {
+        self.env.event(if matches!(intent, StopIntent::Restart) {
             "stop/restart"
         } else {
             "stop"
         });
-        if let Some(change) = self.change_on_stop.take() {
+        if let Some(change) = self.env.change_on_stop.take() {
             change();
         }
         let mut report = StackResult::default();
-        if self.fail_stop.replace(false) {
+        if self.env.fail_stop.replace(false) {
             report.exit = 1;
             report.survivors.push(Survivor {
                 name: "worker".into(),
@@ -160,28 +176,29 @@ impl StackOps for &Fake {
                 reason: None,
             });
         } else {
-            self.live.set(false);
+            self.env.live.set(false);
         }
         report
     }
     fn daemon_live(&self) -> Result<bool, Box<StackResult>> {
-        self.event("probe");
-        if self.image_bad.get() {
+        self.env.event("probe");
+        if self.env.image_bad.get() {
             return Err(Box::new(StackResult::refused("running image differs")));
         }
-        Ok(self.live.get())
+        Ok(self.env.live.get())
     }
     fn running_health(&self) -> StackResult {
-        self.event("running-health");
+        self.env.event("running-health");
         let mut report = StackResult::default();
         report.marker_removed = true;
         report
     }
     fn start(&self, window: &dyn Fn() -> WindowCheck) -> StackResult {
         assert_eq!(window(), WindowCheck::NoWindow);
-        self.event("start");
-        let report = self.start_reply.take().unwrap_or_default();
-        self.live
+        self.env.event("start");
+        let report = self.env.start_reply.take().unwrap_or_default();
+        self.env
+            .live
             .set(report.exit == 0 || !report.unhealthy.is_empty());
         report
     }
@@ -563,6 +580,29 @@ fn prompt_names_window_note_count_and_platform_and_precedes_lock() {
         assert_eq!(rig.env.prompt.borrow().as_deref(), Some(format!("Allow `ck window revert` to restore window {ID} (note \"release\"; 1 of 1 steps remaining) and restart the stack? {intent}").as_str()));
         assert_eq!(*rig.env.events.borrow(), ["prompt", "lock"]);
     }
+}
+
+#[test]
+fn reverts_with_extra_launch_agent_keys() {
+    let mut rig = Rig::new();
+    rig.activation();
+    let platform = RuntimePlatform::Macos;
+    let root = rig.windows.root();
+    let paths = runtime::runtime_paths(platform, &root.join("bin"), &rig.work);
+    let definition = runtime::desired_definition_checked(platform, &paths)
+        .unwrap()
+        .replace(
+            "<key>ThrottleInterval</key><integer>10</integer>",
+            "<key>ProcessType</key><string>Interactive</string>",
+        );
+    fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
+    fs::write(&paths.definition, definition).unwrap();
+    rig.env.platform.set(Some(platform));
+    rig.env.real_stack = Some(Stack::with_test_paths(root, platform, paths));
+
+    rig.expect(Outcome::Reverted, 1, 1);
+    assert!(rig.env.happened("stop/restart"));
+    assert!(rig.env.happened("start"));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.25"
+version = "0.24.26"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -91,6 +91,7 @@ base64 = "0.22"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 getrandom = "0.4"
 hex-literal = "0.4"
+plist = { version = "1", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 roxmltree = "0.20"
@@ -132,7 +133,7 @@ portable-pty = "0.9"
 tokio = { version = "1", features = ["test-util"] }
 subc-daemon = { path = "../subc-daemon", version = "0.54.12", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
-subc-core = { path = ".", version = "0.24.25", features = ["test-support"] }
+subc-core = { path = ".", version = "0.24.26", features = ["test-support"] }
 vt100 = "0.15"
 
 [lints.rust]

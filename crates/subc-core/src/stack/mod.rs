@@ -1,5 +1,6 @@
 //! Stack command implementation shared by the CLI and window revert.
 
+mod binding;
 pub(crate) mod host;
 pub(crate) mod manager;
 mod report;
@@ -9,6 +10,7 @@ pub use report::*;
 use std::{
     collections::BTreeMap,
     fs::{self, File, TryLockError},
+    io::{self, Read},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -17,6 +19,7 @@ use host::{Host, ProcessReading};
 use manager::{BoundedRunner, Job};
 use subc_control::{ModuleProtocol, SupervisorEntry, SupervisorHealthStatus};
 use subc_daemon::{LiveChild, LiveChildrenRoster};
+use subc_os::OpenRegularError;
 use subc_presence::Outcome;
 
 use crate::setup::{
@@ -91,6 +94,21 @@ impl Stack {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_paths(
+        root: &Path,
+        platform: RuntimePlatform,
+        paths: RuntimePaths,
+    ) -> Self {
+        Self {
+            root: root.to_owned(),
+            paths,
+            platform,
+            config: root.join("subc.jsonc"),
+            connection: None,
+        }
     }
 
     fn marker(&self) -> PathBuf {
@@ -179,27 +197,29 @@ impl Stack {
     }
 
     fn check_binding(&self) -> Result<(), String> {
-        let read = || -> Result<(), String> {
-            let expected = runtime::desired_definition_checked(self.platform, &self.paths)?;
-            let mut file = subc_os::open_regular_nofollow(&self.paths.definition)
-                .map_err(|error| error.to_string())?;
-            use std::io::Read as _;
-            let mut definition = String::new();
-            file.read_to_string(&mut definition)
-                .map_err(|error| error.to_string())?;
-            if definition == expected {
-                Ok(())
-            } else {
-                Err("contents differ from the setup definition".into())
-            }
-        };
-        read().map_err(|error| {
+        let path = &self.paths.definition;
+        let repair = |reason: &str| {
             format!(
-                "job binding refused: definition {} for install home {}: {error}",
-                self.paths.definition.display(),
-                self.root.display()
+                "the daemon start file {} {reason}; run ck setup to repair it",
+                path.display()
             )
-        })
+        };
+        let expected =
+            runtime::desired_definition_checked(self.platform, &self.paths).map_err(|error| {
+                format!("could not determine how this install starts the daemon: {error}")
+            })?;
+        let mut file = subc_os::open_regular_nofollow(path).map_err(|error| match error {
+            OpenRegularError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+                repair("is missing")
+            }
+            OpenRegularError::Io(error) => repair(&format!("could not be opened: {error}")),
+            OpenRegularError::Symlink => repair("is a link or redirected file"),
+            OpenRegularError::NotRegularFile => repair("is not a regular file"),
+        })?;
+        let mut definition = Vec::new();
+        file.read_to_end(&mut definition)
+            .map_err(|error| repair(&format!("could not be read: {error}")))?;
+        binding::check(self.platform, &definition, &expected).map_err(|reason| repair(&reason))
     }
 
     fn check_readable(&self) -> Result<(), String> {
@@ -245,7 +265,7 @@ impl Drop for StackHold {
     }
 }
 
-/// Both advisory locks are held and the service definition matches this install.
+/// Both advisory locks are held and the service definition starts this install's daemon.
 /// Revert keeps the locks through preflight, stop, restore, and start without
 /// taking them again or prompting again.
 pub struct LockedStack<'a> {

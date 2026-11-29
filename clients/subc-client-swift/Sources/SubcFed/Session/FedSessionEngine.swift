@@ -297,6 +297,7 @@ public actor FedSessionEngine {
     private var drain: FedRekeyDrainPolicy?
     private var admission: FedAdmissionController?
     private var effectLog: FedOriginEffectLog?
+    private let mutationLaneSession = FedOriginEffectLog.LaneSession()
     private var ownsAdmission = false
     private var localCatalogSent = false
     private var remoteCatalogReceived = false
@@ -428,7 +429,7 @@ public actor FedSessionEngine {
 
         if let sharedLog = deps.sharedEffectLog {
             effectLog = sharedLog
-            await sharedLog.resetForReconnect()
+            await sharedLog.attachSharedSession()
         } else {
             effectLog = FedOriginEffectLog(
                 store: deps.store,
@@ -593,7 +594,8 @@ public actor FedSessionEngine {
                 let capability = try await effectLog.claimMutationAndCommitIntent(
                     peerIncarnation: negotiation.peerIncarnation,
                     peerLedgerEpoch: negotiation.peerLedgerEpoch,
-                    retainingOutcome: retainingOutcome
+                    retainingOutcome: retainingOutcome,
+                    laneSession: mutationLaneSession
                 )
                 effect = capability.effect
                 intentCommitted = true
@@ -781,20 +783,23 @@ public actor FedSessionEngine {
     ) async -> any Error {
         guard let effectLog, let admission else { return FedFailure.indeterminateMutation }
         if mayHaveArrived {
-            await effectLog.noteIndeterminateLoss(effect)
-            await admission.retainLedgeredForRecovery(permit)
+            await retainMutationForRecovery(effect, permit: permit)
             return FedFailure.indeterminateMutation
         }
         do {
             try await effectLog.commitTerminal(effect, disposition: .notSent, code: Self.sessionLostBeforeWriteCode)
         } catch {
-            await effectLog.noteIndeterminateLoss(effect)
-            await admission.retainLedgeredForRecovery(permit)
+            await retainMutationForRecovery(effect, permit: permit)
             return error
         }
         noteEffectSettledOnDrain(effect.seq)
         await admission.release(permit)
         return FedFailure.mutationNotSent(code: Self.sessionLostBeforeWriteCode)
+    }
+
+    private func retainMutationForRecovery(_ effect: FedEffectID, permit: FedAdmissionPermit) async {
+        await effectLog?.noteIndeterminateLoss(effect)
+        await admission?.retainLedgeredForRecovery(permit)
     }
 
     public func handleInboundTerminal(
@@ -811,14 +816,21 @@ public actor FedSessionEngine {
         provenance: FedDispatchProvenance = .afterDispatchOrUnknown
     ) async throws -> Data {
         if isMutation, let effectLog {
-            if let settled = try await effectLog.settleTerminalFrame(
-                effect: effect,
-                kind: kind,
-                body: body,
-                bodyOmitted: bodyOmitted,
-                errorCode: errorCode,
-                provenance: provenance
-            ) {
+            let settlement: FedSettledMutationOutcome?
+            do {
+                settlement = try await effectLog.settleTerminalFrame(
+                    effect: effect,
+                    kind: kind,
+                    body: body,
+                    bodyOmitted: bodyOmitted,
+                    errorCode: errorCode,
+                    provenance: provenance
+                )
+            } catch {
+                await retainMutationForRecovery(effect, permit: permit)
+                throw error
+            }
+            if let settled = settlement {
                 admittedEffectSequences.remove(effect.seq)
                 if var activeDrain = drain {
                     activeDrain.noteEffectSettled(effect.seq)
@@ -837,8 +849,9 @@ public actor FedSessionEngine {
                 // on this path.
                 return try settled.callerResult(message: errorMessage, detail: errorDetail)
             }
-            // Non-settling advisory: retain ledgered permit for recovery.
-            await admission?.retainLedgeredForRecovery(permit)
+            // The reply ended the call, but only reconciliation can settle it.
+            // Release the lane so the next mutation sees the durable fence.
+            await retainMutationForRecovery(effect, permit: permit)
             throw FedFailure.indeterminateMutation
         }
         openPureQuerySequences.remove(effect.seq)
@@ -1107,6 +1120,7 @@ public actor FedSessionEngine {
         timerDeadlineChanged = nil
         lastFailure = reason
         phase = .closed
+        mutationLaneSession.end()
         if let id = frameWriteID { finishFrameWrite(id: id, result: .failure(reason)) }
         for waiter in writeWaiters { waiter.resume(throwing: reason) }
         writeWaiters.removeAll()
@@ -1124,6 +1138,7 @@ public actor FedSessionEngine {
             task.cancel()
         }
         listBusyRetryTasks.removeAll()
+        await effectLog?.retireLaneWaiters(for: mutationLaneSession)
         // Close I/O before durable cleanup can suspend. Cancellation does not
         // interrupt a carrier read, and a lost session must not send a goodbye.
         await deps.transport.close()
@@ -1134,10 +1149,8 @@ public actor FedSessionEngine {
         } else {
             await admission?.teardownSession(with: reason)
         }
-        // Effect log lane is peer-scoped; only shut down if we own it.
-        if deps.sharedEffectLog == nil {
-            await effectLog?.shutdown()
-        }
+        // A replacement can borrow even a log created by this engine.
+        await effectLog?.shutdownIfUnshared()
     }
 
     public func suspend() async {

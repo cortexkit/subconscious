@@ -920,7 +920,7 @@ public actor SubcFedClient {
         // The dispatch-failure path keeps permit cleanup mutation-aware (release
         // pure / retain ledgered), and abortInstalledCall is idempotent with a
         // concurrent drain, so the continuation resumes exactly once with no leak.
-        let seq = prepared.effect.seq
+        let effect = prepared.effect
         return try await withTaskCancellationHandler(
             operation: {
                 try await withCheckedThrowingContinuation { continuation in
@@ -933,15 +933,15 @@ public actor SubcFedClient {
                         do {
                             try await clock.sleep(untilNanoseconds: deadline)
                             try Task.checkCancellation()
-                            await self?.resolvePendingCall(seq: seq) { pending in
+                            await self?.resolvePendingCall(effect: effect) { pending in
                                 .failure(await pending.engine.expireManagementCall(pending.prepared))
                             }
                         } catch {
                             // Reply, cancellation, or teardown removed the call.
                         }
                     }
-                    pendingCalls[seq] = PendingCall(
-                        effect: prepared.effect,
+                    pendingCalls[effect.seq] = PendingCall(
+                        effect: effect,
                         isMutation: prepared.isMutation,
                         permit: prepared.permit,
                         engine: session.engine,
@@ -957,14 +957,14 @@ public actor SubcFedClient {
                         do {
                             try await session.engine.dispatchPreparedCall(prepared)
                         } catch {
-                            await self?.abortInstalledCall(seq: seq, error: error)
+                            await self?.abortInstalledCall(effect: effect, error: error)
                         }
                     }
                 }
             },
             onCancel: { [weak self] in
                 Task { [weak self] in
-                    await self?.resolvePendingCall(seq: seq) { pending in
+                    await self?.resolvePendingCall(effect: effect) { pending in
                         if pending.isMutation {
                             await session.engine.originEffectLog?.noteIndeterminateLoss(pending.effect)
                             await session.engine.admissionController?.retainLedgeredForRecovery(pending.permit)
@@ -1651,7 +1651,7 @@ public actor SubcFedClient {
             let message = frame.terminalMessage
             let hostRefusal = frame.terminalHostRefusal
             let detail = frame.terminalDetail
-            await resolvePendingCall(seq: effect.seq) { pending in
+            await resolvePendingCall(effect: effect) { pending in
                 let handlingStartedAtNs = self.clock.nowNanoseconds()
                 defer {
                     self.recordTimings(
@@ -1799,12 +1799,18 @@ public actor SubcFedClient {
     /// Takes selected pending calls out of the actor-isolated map before running
     /// resolution work, so no competing path can resume a continuation twice.
     private func resolvePendingCall(
-        seq: UInt64? = nil,
+        effect: FedEffectID? = nil,
         producing result: (PendingCall) async -> Result<Data, Error>
     ) async {
         let pending: [PendingCall]
-        if let seq {
-            guard let call = pendingCalls.removeValue(forKey: seq) else { return }
+        if let effect {
+            guard let call = pendingCalls[effect.seq] else { return }
+            guard call.effect == effect else {
+                Logger(subsystem: "io.cortexkit.subcfed", category: "session")
+                    .debug("Ignoring mismatched call effect \(effect.persistentString, privacy: .public); pending effect is \(call.effect.persistentString, privacy: .public)")
+                return
+            }
+            pendingCalls.removeValue(forKey: effect.seq)
             pending = [call]
         } else {
             pending = Array(pendingCalls.values)
@@ -1819,8 +1825,8 @@ public actor SubcFedClient {
 
     /// Resumes a registered call after dispatch failure. dispatchPreparedCall has
     /// already released a pure permit or retained a mutation for recovery.
-    private func abortInstalledCall(seq: UInt64, error: Error) async {
-        await resolvePendingCall(seq: seq) { _ in .failure(error) }
+    private func abortInstalledCall(effect: FedEffectID, error: Error) async {
+        await resolvePendingCall(effect: effect) { _ in .failure(error) }
     }
 
     // MARK: - State helpers

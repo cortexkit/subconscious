@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Cancelling a mutation waiting for the ordered lane removes it from the queue
+  without sending it. Session teardown refuses that session's queued mutations
+  as not sent, without interrupting the replacement session's queue.
+
+- Release the ordered mutation lane when a reply cannot settle the mutation
+  or recording the outcome fails. The unresolved effect still fences new
+  mutations locally until reconciliation; queries can continue. Ignore replies
+  whose effect incarnation does not match the pending call.
+
 - Match each ordinary relay grant to the open it answers. A dial deadline now
   cancels the wait, so a late grant cannot interfere with the next dial.
   **Breaking:** callers of `FedRendezvousClient.relayOpen(to:nonce:)` and

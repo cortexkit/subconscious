@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.37
+
+- `ck upgrade` extracts release archives itself instead of running PowerShell or unzip.
+
 ## 0.24.36
 
 - Allow only the `ck-subc-under-test` target to opt in to test operator-app

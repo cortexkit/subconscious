@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    process::{self, Command},
+    process,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -338,12 +338,13 @@ impl ReleaseArtifactSource {
             format_mebibytes(archive_bytes)
         );
         let extracted = temp.join("extracted");
-        #[cfg(unix)]
-        file_modes::create_private_directory(&extracted)?;
         if bundle {
+            #[cfg(unix)]
+            file_modes::create_private_directory(&extracted)?;
             super::daemon_bundle::extract(&archive, &extracted, &mut self.runner)?;
         } else {
-            extract(&archive, &extracted)?;
+            super::release_zip::extract(&archive, &extracted, &binary_name)
+                .map_err(|error| format!("could not extract {}: {error}", archive.display()))?;
         }
         let candidate = if bundle {
             extracted
@@ -357,6 +358,7 @@ impl ReleaseArtifactSource {
                 "{archive_name} did not contain {binary_name} at its archive root"
             ));
         }
+        // The binary is executed after placement whatever mode the archive gave it.
         file_modes::set_new_file_mode(&candidate, 0o755)?;
         Ok(FetchedCandidate {
             temp,
@@ -1263,33 +1265,6 @@ fn check_reported(reported: &str, acceptance: &Acceptance) -> Result<(), String>
     Ok(())
 }
 
-fn extract(archive: &Path, destination: &Path) -> Result<(), String> {
-    let status = extraction_command(cfg!(windows), archive, destination)
-        .status()
-        .map_err(|error| format!("could not extract {}: {error}", archive.display()))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("extraction failed for {}", archive.display()))
-    }
-}
-
-fn extraction_command(windows: bool, archive: &Path, destination: &Path) -> Command {
-    if windows {
-        return super::upgrade_assets::windows_extract_command(archive, destination);
-    }
-    let mut command = Command::new("/bin/sh");
-    command
-        .args([
-            "-c",
-            "umask 077; exec unzip -q \"$1\" -d \"$2\"",
-            "ck-setup-unzip",
-        ])
-        .arg(archive)
-        .arg(destination);
-    command
-}
-
 pub fn digest_file(path: &Path) -> Result<String, String> {
     let bytes =
         fs::read(path).map_err(|error| format!("could not hash {}: {error}", path.display()))?;
@@ -1538,32 +1513,6 @@ mod tests {
     /// twice; this is the binding that keeps them from drifting. Every
     /// target that carries a module at all must list its program first, and
     /// core — which the daemon does not spawn — has no program.
-    #[test]
-    fn setup_windows_extraction_does_not_interpolate_paths() {
-        let archive = Path::new("C:\\Users\\O'Neil\\archive'; Write-Output INJECTED; '.zip");
-        let destination = Path::new("C:\\Users\\O'Neil\\extracted");
-        let command = extraction_command(true, archive, destination);
-        let script = command.get_args().last().unwrap().to_string_lossy();
-        assert!(!script.contains("INJECTED"), "{script}");
-        let env: std::collections::BTreeMap<_, _> = command
-            .get_envs()
-            .map(|(key, value)| {
-                (
-                    key.to_string_lossy().into_owned(),
-                    value.unwrap().to_string_lossy().into_owned(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            env.get("CK_ARCHIVE").map(String::as_str),
-            Some(archive.to_str().unwrap())
-        );
-        assert_eq!(
-            env.get("CK_DEST").map(String::as_str),
-            Some(destination.to_str().unwrap())
-        );
-    }
-
     #[test]
     fn module_program_leads_every_target_set() {
         for component in Component::ALL {

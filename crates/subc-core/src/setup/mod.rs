@@ -24,6 +24,7 @@ mod planner;
 mod plexus_catalog;
 mod prompt;
 pub(crate) mod release_index;
+mod release_zip;
 mod retained_binary;
 pub(crate) mod runtime;
 pub(crate) mod systemd_unit;

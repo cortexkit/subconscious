@@ -4438,36 +4438,30 @@ fn setup_creates_owned_paths_with_explicit_modes_under_zero_umask() {
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o777)).unwrap();
     let stage_report = fixture._root.path().join("stage-modes");
     write_executable(
-        &fixture.tools.join("unzip"),
-        r##"#!/bin/sh
+        &fixture.tools.join("curl"),
+        r#"#!/bin/sh
 set -eu
+previous=""
 archive=""
-destination=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -q) shift ;;
-    -d) destination="$2"; shift 2 ;;
-    *) archive="$1"; shift ;;
-  esac
+for arg in "$@"; do
+  if [ "$previous" = --output ]; then
+    archive="$arg"
+    break
+  fi
+  previous="$arg"
 done
 mode_of() {
   local mode
   mode=$(stat -f '%Lp' "$1" 2>/dev/null) || mode=$(stat -c '%a' "$1")
   printf '%s' "$mode"
 }
-printf '%s %s %s\n' "$(mode_of "$(dirname "$archive")")" "$(mode_of "$destination")" "$(mode_of "$archive")" >>"$CK_TEST_STAGE_REPORT"
+/usr/bin/curl "$@"
 case "$archive" in
-  *ck-subc-mcp-*.zip) binary=ck-subc-mcp ;;
-  *ck-script-runner-bun-*.zip) binary=ck-script-runner-bun ;;
-  *ck-script-runner-python-*.zip) binary=ck-script-runner-python ;;
-  *ck-nats-engine-*.zip) binary=ck-nats-engine ;;
-  *ck-nats-server-*.zip) binary=ck-nats-server ;;
-  *ck-bus-*.zip|*ck-claustrum-*.zip|*ck-auth-*.zip) exec /usr/bin/unzip -q "$archive" -d "$destination" ;;
-  *ck-subc-*.zip) binary=ck-subc ;;
-  *) exit 2 ;;
+  */ck-setup-*/*.zip)
+    printf 'download %s %s\n' "$(mode_of "$(dirname "$archive")")" "$(mode_of "$archive")" >>"$CK_TEST_STAGE_REPORT"
+    ;;
 esac
-printf '#!/bin/sh\necho "%s 0.17.10"\n' "$binary" >"$destination/$binary"
-"##,
+"#,
     );
     #[cfg(target_os = "macos")]
     write_executable(
@@ -4476,7 +4470,7 @@ printf '#!/bin/sh\necho "%s 0.17.10"\n' "$binary" >"$destination/$binary"
 set -eu
 if [ "$1" = -x ]; then
   mode_of() { stat -f '%Lp' "$1"; }
-  printf '%s %s %s\n' "$(mode_of "$(dirname "$3")")" "$(mode_of "$4")" "$(mode_of "$3")" >>"$CK_TEST_STAGE_REPORT"
+  printf 'bundle %s %s %s\n' "$(mode_of "$(dirname "$3")")" "$(mode_of "$4")" "$(mode_of "$3")" >>"$CK_TEST_STAGE_REPORT"
 fi
 exec /usr/bin/ditto "$@"
 "#,
@@ -4557,10 +4551,28 @@ exec /usr/bin/ditto "$@"
     assert_mode(&config.join("subc.jsonc"), 0o600);
     assert_mode(&runtime_definition(&fixture.home), 0o644);
     let stage_modes = fs::read_to_string(stage_report).expect("staging mode report");
-    assert_eq!(stage_modes.lines().count(), 9, "{stage_modes}");
-    for modes in stage_modes.lines() {
-        assert_eq!(modes, "700 700 600", "unexpected staging modes: {modes}");
-    }
+    let expected_bundles = usize::from(cfg!(target_os = "macos"));
+    assert_eq!(
+        stage_modes.lines().count(),
+        9 + expected_bundles,
+        "{stage_modes}"
+    );
+    assert_eq!(
+        stage_modes
+            .lines()
+            .filter(|line| *line == "download 700 600")
+            .count(),
+        9,
+        "{stage_modes}"
+    );
+    assert_eq!(
+        stage_modes
+            .lines()
+            .filter(|line| *line == "bundle 700 700 600")
+            .count(),
+        expected_bundles,
+        "{stage_modes}"
+    );
 }
 
 #[cfg(unix)]

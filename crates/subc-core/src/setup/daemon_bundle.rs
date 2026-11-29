@@ -155,6 +155,8 @@ pub(super) fn exchange(first: &Path, second: &Path) -> std::io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     renameat_with(CWD, first, CWD, second, RenameFlags::EXCHANGE).map_err(std::io::Error::from)
 }
+// Keep ditto for signed macOS app bundles, whose symlinks and extended
+// attributes are not preserved by the regular release ZIP extractor.
 pub(super) fn extract<R: CommandRunner + ?Sized>(
     archive: &Path,
     destination: &Path,

@@ -1,7 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{self, Command},
+    process,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -232,16 +232,18 @@ pub(super) fn prepare_upgrade_asset_with_runner<
     }
 
     let extracted = workspace.0.join("extracted");
-    #[cfg(unix)]
-    file_modes::create_private_directory(&extracted).map_err(|reason| UpgradeAssetError::Io {
-        asset: names.archive.clone(),
-        reason,
-    })?;
     let bundle = platform == AlphaTarget::DarwinArm64 && target.is_daemon();
     let extraction = if bundle {
+        #[cfg(unix)]
+        file_modes::create_private_directory(&extracted).map_err(|reason| {
+            UpgradeAssetError::Io {
+                asset: names.archive.clone(),
+                reason,
+            }
+        })?;
         super::daemon_bundle::extract(&archive, &extracted, runner)
     } else {
-        extract(&archive, &extracted)
+        super::release_zip::extract(&archive, &extracted, &names.binary)
     };
     extraction.map_err(|reason| UpgradeAssetError::Extraction {
         asset: names.archive.clone(),
@@ -260,6 +262,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
             reason: format!("archive did not contain {} at its root", names.binary),
         });
     }
+    // The binary is executed after placement whatever mode the archive gave it.
     file_modes::set_new_file_mode(&candidate, 0o755).map_err(|reason| {
         UpgradeAssetError::Extraction {
             asset: names.archive.clone(),
@@ -321,65 +324,6 @@ fn temporary_workspace(target: UpgradeTarget) -> Result<PathBuf, UpgradeAssetErr
     Ok(workspace)
 }
 
-fn extract(archive: &Path, destination: &Path) -> Result<(), String> {
-    let program = if cfg!(windows) {
-        "powershell.exe"
-    } else {
-        "unzip"
-    };
-    let output = extract_command(archive, destination)
-        .output()
-        .map_err(|error| format!("could not run {program}: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
-}
-
-fn extract_command(archive: &Path, destination: &Path) -> Command {
-    if cfg!(windows) {
-        windows_extract_command(archive, destination)
-    } else {
-        unix_extract_command(archive, destination)
-    }
-}
-
-/// Fixed PowerShell script text: both paths reach the child through its
-/// environment, never through interpolation, so an apostrophe in a profile
-/// path (a user named `O'Neil`) cannot end a `'...'` segment early and a
-/// path containing `'; ...` cannot run as PowerShell.
-const EXPAND_ARCHIVE_SCRIPT: &str =
-    "Expand-Archive -LiteralPath $env:CK_ARCHIVE -DestinationPath $env:CK_DEST -Force";
-
-/// Builds a PowerShell extraction command that passes paths via environment variables.
-pub(crate) fn windows_extract_command(archive: &Path, destination: &Path) -> Command {
-    let mut command = Command::new("powershell.exe");
-    command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            EXPAND_ARCHIVE_SCRIPT,
-        ])
-        .env("CK_ARCHIVE", archive.to_string_lossy().into_owned())
-        .env("CK_DEST", destination.to_string_lossy().into_owned());
-    command
-}
-
-fn unix_extract_command(archive: &Path, destination: &Path) -> Command {
-    let mut command = Command::new("/bin/sh");
-    command
-        .args([
-            "-c",
-            "umask 077; exec unzip -q \"$1\" -d \"$2\"",
-            "ck-upgrade-unzip",
-        ])
-        .arg(archive)
-        .arg(destination);
-    command
-}
-
 fn platform_binary(binary: &str) -> String {
     if cfg!(windows) {
         format!("{binary}.exe")
@@ -410,7 +354,12 @@ fn download_failure_does_not_claim_the_release_asset_is_missing() {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{
+        collections::BTreeMap,
+        io::{Cursor, Write},
+    };
+
+    use zip::{write::SimpleFileOptions, ZipWriter};
 
     use super::*;
     use crate::setup::{components::upgrade_roster, model::Component};
@@ -455,6 +404,115 @@ mod tests {
                 }
             })
         }
+    }
+
+    type ZipFixture = ZipWriter<Cursor<Vec<u8>>>;
+
+    fn add_file(zip: &mut ZipFixture, name: &str, mode: u32, bytes: &[u8]) {
+        zip.start_file(name, SimpleFileOptions::default().unix_permissions(mode))
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+
+    fn prepare_zip(
+        build: impl FnOnce(&mut ZipFixture),
+    ) -> Result<PreparedUpgradeAsset, UpgradeAssetError> {
+        let target = upgrade_target("ck-aft");
+        let platform = AlphaTarget::LinuxX64;
+        let names = convention_asset_names(target, platform);
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        build(&mut zip);
+        let bytes = zip.finish().unwrap().into_inner();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let mut fetcher = MemoryFetcher::default();
+        fetcher.assets.insert(names.archive.clone(), bytes);
+        fetcher.digests.insert(names.archive, digest);
+        prepare_upgrade_asset(&mut fetcher, target, platform)
+    }
+
+    fn assert_zip_refusal(result: Result<PreparedUpgradeAsset, UpgradeAssetError>, reason: &str) {
+        match result {
+            Err(UpgradeAssetError::Extraction { reason: actual, .. }) => {
+                assert!(
+                    actual.contains(reason),
+                    "expected {reason:?}, got {actual:?}"
+                );
+            }
+            Err(error) => panic!("expected extraction refusal: {error}"),
+            Ok(asset) => {
+                asset.cleanup();
+                panic!("expected extraction refusal: {reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn release_zip_refuses_unsafe_entry_paths() {
+        for unsafe_path in [
+            "/absolute",
+            "dir/../escaped",
+            "../escaped",
+            "dir\\..\\escaped",
+            "C:drive-relative",
+            "C:\\absolute",
+            "\\\\server\\share\\unc",
+        ] {
+            let result = prepare_zip(|zip| {
+                add_file(zip, &platform_binary("ck-aft"), 0o755, b"binary");
+                add_file(zip, unsafe_path, 0o644, b"unsafe");
+            });
+            assert_zip_refusal(result, "invalid entry path");
+        }
+    }
+
+    #[test]
+    fn release_zip_refuses_symlink_entries() {
+        let result = prepare_zip(|zip| {
+            add_file(zip, &platform_binary("ck-aft"), 0o755, b"binary");
+            zip.add_symlink("alias", "ck-aft", SimpleFileOptions::default())
+                .unwrap();
+        });
+        assert_zip_refusal(result, "symlink entry");
+    }
+
+    #[test]
+    fn release_zip_requires_the_expected_binary_at_the_root() {
+        let result = prepare_zip(|zip| {
+            add_file(
+                zip,
+                &format!("bin/{}", platform_binary("ck-aft")),
+                0o755,
+                b"nested binary",
+            );
+        });
+        assert_zip_refusal(
+            result,
+            &format!("did not contain {} at its root", platform_binary("ck-aft")),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_zip_makes_the_binary_executable_and_keeps_other_modes() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let asset = prepare_zip(|zip| {
+            add_file(zip, "ck-aft", 0o644, b"binary");
+            add_file(zip, "docs/README", 0o640, b"documentation");
+        })
+        .unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let executable_mode = mode(&asset.candidate);
+        let documentation_mode = mode(&asset.candidate.with_file_name("docs").join("README"));
+        let private_modes = [
+            mode(&asset.workspace),
+            mode(asset.candidate.parent().unwrap()),
+            mode(&asset.workspace.join(&asset.names.archive)),
+        ];
+        asset.cleanup();
+        assert_eq!(executable_mode, 0o755);
+        assert_eq!(documentation_mode, 0o640);
+        assert_eq!(private_modes, [0o700, 0o700, 0o600]);
     }
 
     #[test]
@@ -506,67 +564,6 @@ mod tests {
             }
         );
         assert_eq!(fetcher.calls, vec![names.archive]);
-    }
-
-    /// The `-Command` argument of a Windows command, with the command's
-    /// environment as name/value pairs.
-    fn script_and_env(command: &Command) -> (String, BTreeMap<String, String>) {
-        let args: Vec<String> = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        let position = args
-            .iter()
-            .position(|arg| arg == "-Command")
-            .expect("a powershell command carries -Command");
-        let env = command
-            .get_envs()
-            .map(|(key, value)| {
-                (
-                    key.to_string_lossy().into_owned(),
-                    value
-                        .map(|value| value.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                )
-            })
-            .collect();
-        (args[position + 1].clone(), env)
-    }
-
-    /// A Windows profile can put an apostrophe in the temp paths handed to
-    /// `Expand-Archive` (user name `O'Neil`), and an interpolated `'...'`
-    /// value then ends the quoted segment early. The script text must be
-    /// FIXED and both paths must reach the child through its environment.
-    #[test]
-    fn windows_expand_archive_keeps_paths_out_of_the_script_text() {
-        let archive = PathBuf::from(
-            "C:\\Users\\O'Neil\\AppData\\Local\\Temp\\ck.zip'; Write-Output INJECTED; '",
-        );
-        let destination = PathBuf::from("C:\\Users\\O'Neil\\AppData\\Local\\Temp\\extracted");
-        let command = windows_extract_command(&archive, &destination);
-        assert_eq!(command.get_program().to_string_lossy(), "powershell.exe");
-        let (script, env) = script_and_env(&command);
-        for value in [
-            archive.to_string_lossy().into_owned(),
-            destination.to_string_lossy().into_owned(),
-        ] {
-            assert!(
-                !script.contains(&value),
-                "script must not interpolate a value: {script}"
-            );
-        }
-        assert!(
-            !script.contains("INJECTED"),
-            "no value byte may reach the script text: {script}"
-        );
-        assert_eq!(
-            env.get("CK_ARCHIVE").map(String::as_str),
-            Some(archive.to_string_lossy().as_ref())
-        );
-        assert_eq!(
-            env.get("CK_DEST").map(String::as_str),
-            Some(destination.to_string_lossy().as_ref())
-        );
     }
 
     /// A failed preparation must not leave its temporary workspace behind:

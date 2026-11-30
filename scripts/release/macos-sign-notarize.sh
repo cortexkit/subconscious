@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Sign, notarize, and package the darwin-arm64 subconscious release archives.
+# Use --sign-only to package signed rehearsal archives without notarization.
 set -euo pipefail
 
 SOURCE_DIR="${1:?usage: $0 <source-dir> <dist-dir>}"
@@ -98,6 +99,10 @@ for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
     fail "refusing mixed signing identities before notarization: ${binary} has '${signed_identity:-no Developer ID Application authority}', expected '${identity}'"
   fi
 done
+
+if [[ "${3:-}" == --sign-only ]]; then
+  exec "${SCRIPT_DIR}/package-unix-archives.sh" darwin arm64 "$SOURCE_DIR" "$DIST_DIR"
+fi
 
 : "${APP_STORE_CONNECT_API_KEY_PATH:?App Store Connect API key path is required}"
 : "${APP_STORE_CONNECT_API_KEY_ID:?App Store Connect API key ID is required}"

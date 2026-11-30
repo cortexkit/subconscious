@@ -12,6 +12,8 @@ on:
       # excluded here; the classify job below skips any other tag whose name
       # is a folder under vectors/, so a new vector set needs no edit here.
       - "!fed-*-v*"
+  # Build unpublished archives to test ck setup against a private release index.
+  workflow_dispatch:
 
 concurrency:
   # A retag at a different commit must not wait behind a stale release run.
@@ -29,6 +31,7 @@ jobs:
   # Everything else depends on verify, so a vector tag runs nothing further.
   classify:
     name: Classify tag
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.classify.outputs.release }}
@@ -62,7 +65,7 @@ jobs:
 
   create-subconscious-release:
     name: Create subconscious release
-    if: startsWith(github.ref_name, 'subc-core-v')
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v')
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -98,9 +101,13 @@ jobs:
               --notes "Subconscious alpha archives: ck, ck-subc, ck-subc-mcp, ck-script-runner-bun, ck-script-runner-python, ck-nats-server, ck-nats-engine, and ck-bus."
           fi
 
+  # The platform jobs require a draft for tag pushes, but a rehearsal has none.
   linux-binaries:
     name: Subconscious archives (linux-${{ matrix.arch }})
-    if: startsWith(github.ref_name, 'subc-core-v')
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v') &&
+      needs.create-subconscious-release.result == 'success'))
     needs: create-subconscious-release
     # arm64 rides GitHub's hosted arm runners: real ARM VPS users (and ARM
     # Linux VMs on Apple hosts) cannot execute the x64 assets.
@@ -118,6 +125,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: ${{ github.event_name == 'push' }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -173,13 +182,47 @@ jobs:
         run: bash scripts/release/package-unix-archives.sh linux ${{ matrix.arch }} target/${{ matrix.target }}/release dist
 
       - name: Upload release archives
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
+      - name: Upload rehearsal archives and digests
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: subc-core-rehearsal-linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          # Rehearsal builds are signed but unpublished; keep them only long
+          # enough to stage a test index.
+          retention-days: 7
+
+      - name: Package test-support ck separately from release archives
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28 --target-dir target/rehearsal -p subc-core --bin ck --features test-support
+          zip -q -j ck-test-support-linux-${{ matrix.arch }}.zip target/rehearsal/${{ matrix.target }}/release/ck
+
+      - name: Upload test-support ck
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ck-test-support-linux-${{ matrix.arch }}
+          path: ck-test-support-linux-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          # Rehearsal builds are signed but unpublished; keep them only long
+          # enough to stage a test index.
+          retention-days: 7
+
   windows-binaries:
     name: Subconscious archives (windows-${{ matrix.arch }})
-    if: startsWith(github.ref_name, 'subc-core-v')
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v') &&
+      needs.create-subconscious-release.result == 'success'))
     needs: create-subconscious-release
     runs-on: windows-latest
     permissions:
@@ -203,12 +246,22 @@ jobs:
             source: target/aarch64-pc-windows-msvc/release
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: ${{ github.event_name == 'push' }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
       - name: Build release binaries
         run: cargo build --release --locked --target ${{ matrix.target }} -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus
+
+      - name: Package test-support ck separately from release archives
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }} --target-dir target/rehearsal -p subc-core --bin ck --features test-support
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -LiteralPath target/rehearsal/${{ matrix.target }}/release/ck.exe -DestinationPath ck-test-support-windows-${{ matrix.arch }}.zip
 
       - name: Build NATS engine with checksum-verified Go
         shell: bash
@@ -241,14 +294,44 @@ jobs:
         run: ./scripts/release/package-windows-archives.ps1 -SourceDirectory ${{ matrix.source }} -DistDirectory dist -Arch ${{ matrix.arch }}
 
       - name: Upload release archives
+        if: github.event_name == 'push'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$env:GITHUB_REF_NAME" dist/* --repo "$env:GITHUB_REPOSITORY" --clobber
 
+      - name: Upload rehearsal archives and digests
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: subc-core-rehearsal-windows-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          # Rehearsal builds are signed but unpublished; keep them only long
+          # enough to stage a test index.
+          retention-days: 7
+
+      - name: Upload test-support ck
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ck-test-support-windows-${{ matrix.arch }}
+          path: ck-test-support-windows-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          # Rehearsal builds are signed but unpublished; keep them only long
+          # enough to stage a test index.
+          retention-days: 7
+
   macos-binaries:
-    name: Signed and notarized subconscious archives (darwin-arm64)
-    if: startsWith(github.ref_name, 'subc-core-v')
+    name: >-
+      ${{ github.event_name == 'workflow_dispatch' && 'Signed rehearsal archives (darwin-arm64)' ||
+      'Signed and notarized subconscious archives (darwin-arm64)' }}
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v') &&
+      needs.create-subconscious-release.result == 'success'))
     needs: create-subconscious-release
     # GitHub retires each pinned macOS image (macos-14 on 2 November 2026,
     # with brownouts that fail every job before then), so float on the
@@ -258,6 +341,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: ${{ github.event_name == 'push' }}
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build release binaries
@@ -282,7 +367,7 @@ jobs:
       # bundle has no profile or restricted entitlements, so it runs, but ck
       # setup and ck upgrade refuse to install it: use it for test builds only.
       - name: Package adhoc-signed archives (declared alpha arm)
-        if: vars.ALPHA_DARWIN_UNSIGNED == 'true'
+        if: github.event_name == 'push' && vars.ALPHA_DARWIN_UNSIGNED == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -319,7 +404,7 @@ jobs:
             --notes "Subconscious alpha archives: ck, ck-subc, ck-subc-mcp, ck-script-runner-bun, ck-script-runner-python, ck-nats-server, ck-nats-engine, and ck-bus. darwin-arm64 assets are adhoc-signed via the explicit alpha fallback; the daemon bundle is unentitled and is not notarized."
 
       - name: Import Developer ID Application certificate
-        if: vars.ALPHA_DARWIN_UNSIGNED != 'true'
+        if: github.event_name == 'workflow_dispatch' || vars.ALPHA_DARWIN_UNSIGNED != 'true'
         env:
           DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
           DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
@@ -357,7 +442,7 @@ jobs:
             -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
       - name: Write App Store Connect API key
-        if: vars.ALPHA_DARWIN_UNSIGNED != 'true'
+        if: github.event_name == 'push' && vars.ALPHA_DARWIN_UNSIGNED != 'true'
         env:
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
@@ -370,13 +455,13 @@ jobs:
           umask 077
           printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$RUNNER_TEMP/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
 
-      - name: Sign, notarize, and package macOS archives
-        if: vars.ALPHA_DARWIN_UNSIGNED != 'true'
+      - name: Sign and package macOS archives (notarize on tags only)
+        if: github.event_name == 'workflow_dispatch' || vars.ALPHA_DARWIN_UNSIGNED != 'true'
         env:
           MACOS_DAEMON_PROFILE_B64: ${{ secrets.MACOS_DAEMON_PROFILE_B64 }}
-          APP_STORE_CONNECT_API_KEY_PATH: ${{ runner.temp }}/AuthKey_${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}.p8
-          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
-          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_PATH: ${{ github.event_name == 'push' && format('{0}/AuthKey_{1}.p8', runner.temp, secrets.APP_STORE_CONNECT_API_KEY_ID) || '' }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ github.event_name == 'push' && secrets.APP_STORE_CONNECT_API_KEY_ID || '' }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ github.event_name == 'push' && secrets.APP_STORE_CONNECT_API_ISSUER_ID || '' }}
         run: |
           if [ -z "$MACOS_DAEMON_PROFILE_B64" ]; then
             echo "::error::Daemon Developer ID provisioning profile secret is required"
@@ -400,19 +485,57 @@ jobs:
           DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/build-script-runner-python.sh aarch64-apple-darwin --sign
           cp target/aarch64-apple-darwin/release/ck-script-runner-bun target/release/
           cp target/aarch64-apple-darwin/release/ck-script-runner-python target/release/
-          DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/macos-sign-notarize.sh target/release dist
+          # Keep the Developer ID signature and entitlements for ck setup,
+          # without sending rehearsal binaries to Apple's notary service.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/macos-sign-notarize.sh target/release dist --sign-only
+          else
+            DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/macos-sign-notarize.sh target/release dist
+          fi
 
       - name: Upload release archives
-        if: vars.ALPHA_DARWIN_UNSIGNED != 'true'
+        if: github.event_name == 'push' && vars.ALPHA_DARWIN_UNSIGNED != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Upload rehearsal archives and digests
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: subc-core-rehearsal-darwin-arm64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          # Rehearsal builds are signed but unpublished; keep them only long
+          # enough to stage a test index.
+          retention-days: 7
+
+      - name: Package test-support ck separately from release archives
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          cargo build --release --locked --target-dir target/rehearsal -p subc-core --bin ck --features test-support
+          identity=$(bash scripts/release/macos-sign-notarize.sh target/rehearsal/release dist --print-identity)
+          codesign --force --options runtime --timestamp --sign "$identity" target/rehearsal/release/ck
+          zip -q -j ck-test-support-darwin-arm64.zip target/rehearsal/release/ck
+
+      - name: Upload test-support ck
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ck-test-support-darwin-arm64
+          path: ck-test-support-darwin-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
+          # Rehearsal builds are signed but unpublished; keep them only long
+          # enough to stage a test index.
+          retention-days: 7
 
   # ck-aft is intentionally absent: its publication is a named cross-repository
   # dependency owned by the AFT repository's release lane.
   publish-subconscious-release:
     name: Publish subconscious release (all legs uploaded)
-    if: startsWith(github.ref_name, 'subc-core-v')
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v')
     needs: [linux-binaries, windows-binaries, macos-binaries]
     runs-on: ubuntu-latest
     permissions:
@@ -446,7 +569,7 @@ jobs:
   resolve-publish-tag:
     name: Resolve crate publish tag
     # subc-core tags cut binary releases (above), never a crates.io publish.
-    if: ${{ !startsWith(github.ref_name, 'subc-core-v') }}
+    if: github.event_name == 'push' && !startsWith(github.ref_name, 'subc-core-v')
     needs: verify
     runs-on: ubuntu-latest
     outputs:
@@ -468,6 +591,7 @@ jobs:
 
   publish:
     name: Publish to crates.io
+    if: github.event_name == 'push'
     needs: resolve-publish-tag
     uses: ./.github/workflows/publish-crate.yml
     with:

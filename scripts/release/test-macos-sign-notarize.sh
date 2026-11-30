@@ -152,6 +152,25 @@ echo 'ck-subc 1.2.3'
 EOF
 chmod +x "$FIXTURE_DIR/source/ck-subc"
 PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=none \
+  CK_TEST_CODESIGN_LOG="$FIXTURE_DIR/sign-only-codesign.log" \
+  APP_STORE_CONNECT_API_KEY_PATH='' APP_STORE_CONNECT_API_KEY_ID='' APP_STORE_CONNECT_API_ISSUER_ID='' \
+  "$SCRIPT_DIR/macos-sign-notarize.sh" "$FIXTURE_DIR/source" "$FIXTURE_DIR/sign-only-dist" --sign-only \
+  > "$FIXTURE_DIR/sign-only-output" 2>&1
+if [[ -e "$FIXTURE_DIR/notarytool-invoked" ]]; then
+  echo 'sign-only fixture reached notarization or stapling' >&2
+  exit 1
+fi
+grep -Fxq -- "--force --options runtime --timestamp --sign Developer ID Application: CortexKit (ABCDE12345) $FIXTURE_DIR/source/ck" "$FIXTURE_DIR/sign-only-codesign.log"
+unzip -Z1 "$FIXTURE_DIR/sign-only-dist/ck-subc-darwin-arm64.zip" | grep -Fxq 'Subconscious.app/Contents/embedded.provisionprofile'
+(
+  cd "$FIXTURE_DIR/sign-only-dist"
+  sidecars=(./*.sha256)
+  [[ "${#sidecars[@]}" -eq 8 ]]
+  shasum -a 256 -c "${sidecars[@]}" # nonempty-array: exactly eight sidecars checked above
+)
+rm -rf "$FIXTURE_DIR/source/Subconscious.app"
+
+PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=none \
   APP_STORE_CONNECT_API_KEY_PATH="$FIXTURE_DIR/profile" \
   APP_STORE_CONNECT_API_KEY_ID=fixture APP_STORE_CONNECT_API_ISSUER_ID=fixture \
   "$SCRIPT_DIR/macos-sign-notarize.sh" "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist" \
@@ -169,6 +188,6 @@ for binary in ck-nats-server ck-nats-engine ck-bus; do
   [[ "$(unzip -Z1 "$FIXTURE_DIR/dist/$binary-darwin-arm64.zip")" == "$binary" ]]
   (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$binary-darwin-arm64.zip.sha256")
 done
-printf 'signing fixtures passed (6 checks: mixed identity, Python entitlements, bundled notarization, NATS wrapper, NATS engine, ck-bus)\n'
+printf 'signing fixtures passed (7 checks: mixed identity, Python entitlements, sign-only rehearsal, bundled notarization, NATS wrapper, NATS engine, ck-bus)\n'
 bash "$SCRIPT_DIR/test-macos-daemon-bundle.sh"
 finished=1

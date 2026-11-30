@@ -483,12 +483,24 @@ async fn generated_grants_hold_on_a_live_server() {
     let narrow_live = format!("ck.{acct}.live.basal.flow_instance_created.v1");
     let mut authority_hints = a.client.subscribe(narrow_live.clone()).await.unwrap();
     a.client.flush().await.unwrap();
-    f.publish(&narrow_live, b"").await;
+    // A flush only writes the client's buffer to its socket, so on a loaded machine the
+    // server can read this publish before the authority's subscription, which arrives on
+    // another connection, and drop it for lack of interest. Live hints are never stored,
+    // so publish again until one arrives.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let hint = loop {
+        f.publish(&narrow_live, b"").await;
+        if let Ok(next) =
+            tokio::time::timeout(Duration::from_millis(250), authority_hints.next()).await
+        {
+            break next.expect("the subscription remains open");
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the delivery authority receives its permitted Basal kind"
+        );
+    };
     f.expect_allowed(&narrow_live).await;
-    let hint = tokio::time::timeout(Duration::from_secs(5), authority_hints.next())
-        .await
-        .expect("the delivery authority receives its permitted Basal kind")
-        .unwrap();
     assert_eq!(hint.subject.as_str(), narrow_live);
     a.expect_allowed(&narrow_live).await;
     for (stream, before) in tracked_streams.into_iter().zip(before_live) {

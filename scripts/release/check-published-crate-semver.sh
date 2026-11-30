@@ -29,7 +29,9 @@ tool_version=0.51.0
 tool_sha256=cacadafaa5cd27ae6d05a74a103266917ebab4c5e43c898360e177d4fbf06a65
 tool_dir=$(mktemp -d)
 archive="$tool_dir/cargo-semver-checks.tar.gz"
-curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 120 \
+# GitHub's release download sometimes answers a status curl does not count as
+# transient (a 618 once failed a publish), so retry on every error.
+curl --fail --silent --show-error --location --retry 4 --retry-all-errors --connect-timeout 10 --max-time 120 \
   --output "$archive" \
   "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v${tool_version}/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
 printf '%s  %s\n' "$tool_sha256" "$archive" | sha256sum --check

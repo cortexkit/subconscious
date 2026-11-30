@@ -235,7 +235,14 @@ impl Windows {
             result.read_stack(*report, false);
             result.stack_message("could not check the running daemon image")
         })?;
-        let started = if live && platform == RuntimePlatform::Linux && update.is_none() {
+        // Once an undo has committed the restored files, a retry only needs
+        // to get the restored stack healthy; it must not stop it again.
+        let reuse_running = if update.is_some() {
+            current.restored.is_some()
+        } else {
+            platform == RuntimePlatform::Linux
+        };
+        let started = if live && reuse_running {
             stack.running_health()
         } else {
             if live {
@@ -439,6 +446,7 @@ impl Environment for System<'_> {
         Ok(Box::new(locked))
     }
     fn confirm_undo(&self, text: &str) -> Result<(), String> {
+        eprintln!("Waiting for confirmation on this computer's screen to undo the update.");
         #[cfg(feature = "test-support")]
         if std::env::var_os("CK_TEST_UPGRADE_UNDO_PRESENCE").is_some() {
             eprintln!("{text}");

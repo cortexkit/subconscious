@@ -37,6 +37,55 @@ fn inventory_rows(rig: &Rig, rows: &[Value]) {
     .unwrap();
 }
 
+#[test]
+fn upgrade_undo_retry_checks_the_running_daemon_without_stopping_it() {
+    for platform in [
+        RuntimePlatform::Macos,
+        RuntimePlatform::Windows,
+        RuntimePlatform::Linux,
+    ] {
+        let rig = Rig::new();
+        rig.env.platform.set(Some(platform));
+        let target = rig.work.join("worker");
+        let step = rig.file(&target, Some(b"old"), Some(b"new"), None, None);
+        update(&rig, vec![journaled(step, ChangeState::Done)]);
+        let mut start = StackResult::default();
+        start.exit = 1;
+        start.daemon_unreachable = true;
+        rig.env.start_reply.replace(Some(start));
+        let failed = run(&rig);
+        assert_eq!(failed.outcome, Outcome::StoppedPartWay);
+        assert!(failed.human().contains("only retries starting the stack"));
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+
+        rig.env.live.set(true);
+        rig.env.events.borrow_mut().clear();
+        let resumed = run(&rig);
+        assert_eq!(resumed.outcome, Outcome::Reverted, "{}", resumed.human());
+        assert!(rig.env.happened("running-health"));
+        assert!(!rig.env.happened("stop/restart"));
+        assert!(!rig.env.happened("start"));
+        assert!(rig.env.live.get());
+    }
+}
+
+#[test]
+fn upgrade_undo_stop_failure_reports_the_surviving_process() {
+    let rig = Rig::new();
+    let target = rig.work.join("worker");
+    let step = rig.file(&target, Some(b"old"), Some(b"new"), None, None);
+    update(&rig, vec![journaled(step, ChangeState::Done)]);
+    rig.env.fail_stop.set(true);
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::StoppedPartWay);
+    let message = result.report.message.unwrap();
+    assert!(
+        message.starts_with("could not stop the stack: worker (pid 123,"),
+        "{message}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+}
+
 #[cfg(unix)]
 #[test]
 fn upgrade_undo_cannot_delete_an_absent_store_through_a_redirected_ancestor() {

@@ -648,17 +648,21 @@ fn discovery_candidates_with_environment(
         );
     }
     if let Some(home) = home {
-        let mut path = PathBuf::from(home);
-        for part in PROD_CONNECTION_RELATIVE_PATH {
-            path.push(part);
-        }
-        push_unique(&mut candidates, path);
+        push_unique(&mut candidates, installed_connection_file(home));
     }
     push_unique(
         &mut candidates,
         temp_dir.join(format!("subc-{}.connection.json", user_connection_token())),
     );
     candidates
+}
+
+fn installed_connection_file(home: &OsStr) -> PathBuf {
+    let mut path = PathBuf::from(home);
+    for part in PROD_CONNECTION_RELATIVE_PATH {
+        path.push(part);
+    }
+    path
 }
 
 fn discover_candidates(candidates: Vec<PathBuf>) -> Result<Discovered, DiscoveryError> {
@@ -692,10 +696,13 @@ pub struct ReachableDiscovery {
 
 /// Like [`discover`], but implicit discovery passes over a readable default
 /// file whose endpoint has nothing listening (the connection is refused)
-/// when another readable default file follows it. An explicit path or
-/// `SUBC_CONNECTION_FILE` stays the only candidate. The last readable
-/// default file is chosen without a check, so when every file is stale the
-/// caller's own connection attempt reports the refusal.
+/// when another default file follows it. A readable installed run-dir file
+/// is authoritative: a refusal can mean that the installed daemon has not
+/// started listening yet, so it does not fall through to temporary credentials.
+/// A missing or unreadable run-dir file does not block discovery. An explicit
+/// path or `SUBC_CONNECTION_FILE` stays the only candidate. The final default
+/// candidate is chosen without a listener check, so the caller reports any
+/// connection error itself.
 pub fn discover_reachable(explicit: Option<&Path>) -> Result<ReachableDiscovery, DiscoveryError> {
     let env_named = non_empty_os_var("SUBC_CONNECTION_FILE");
     let named = explicit.is_some() || env_named.is_some();
@@ -707,7 +714,10 @@ pub fn discover_reachable(explicit: Option<&Path>) -> Result<ReachableDiscovery,
             others: Vec::new(),
         });
     }
-    discover_reachable_candidates(candidates, nothing_listening)
+    let installed = non_empty_os_var("HOME")
+        .as_deref()
+        .map(installed_connection_file);
+    discover_reachable_candidates(candidates, installed.as_deref(), nothing_listening)
 }
 
 /// How long the listener check waits for a connection before treating the
@@ -739,12 +749,14 @@ fn listener_probe(address: std::net::SocketAddr) -> io::Result<std::net::TcpStre
 
 /// Reads candidates in priority order and stops at the first one to use: a
 /// lower-priority file is never opened while a higher one serves. A readable
-/// file is checked for a listener only when a later candidate exists on disk
-/// (a `stat`, which cannot block on a special file); a refusal there makes
-/// it stale and the search goes on. When every readable file proved stale,
-/// the first is returned so the caller's own connection reports it.
+/// file other than the installed one is checked for a listener only when a
+/// later candidate exists on disk (a `stat`, which cannot block on a special
+/// file); a refusal there makes it stale and the search goes on. When every
+/// readable file proved stale, the first is returned so the caller's own
+/// connection reports it.
 fn discover_reachable_candidates(
     candidates: Vec<PathBuf>,
+    installed: Option<&Path>,
     mut nothing_listening: impl FnMut(&ConnectionInfo) -> bool,
 ) -> Result<ReachableDiscovery, DiscoveryError> {
     let present = |paths: &[PathBuf]| -> Vec<PathBuf> {
@@ -760,7 +772,10 @@ fn discover_reachable_candidates(
         match read_for_client(path) {
             Ok(info) => {
                 let later = present(&candidates[index + 1..]);
-                if later.is_empty() || !nothing_listening(&info) {
+                if Some(path.as_path()) == installed
+                    || later.is_empty()
+                    || !nothing_listening(&info)
+                {
                     return Ok(ReachableDiscovery {
                         discovered: Discovered {
                             path: path.clone(),
@@ -1373,6 +1388,7 @@ mod tests {
         // probe runs, which made the stale file look live.
         let found = discover_reachable_candidates(
             vec![stale_path.clone(), live_path.clone()],
+            None,
             |info: &ConnectionInfo| info.endpoints[0].port == gone_port,
         )
         .unwrap();
@@ -1385,6 +1401,28 @@ mod tests {
     }
 
     #[test]
+    fn implicit_discovery_keeps_the_installed_file_even_before_it_listens() {
+        let root = unique_temp_dir("reachable-installed");
+        let installed = installed_connection_file(root.as_os_str());
+        let temp = root.join("subc-user.connection.json");
+        let candidates = || vec![installed.clone(), temp.clone()];
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        write_atomic(&installed, &sample_info()).unwrap();
+        write_atomic(&temp, &sample_info()).unwrap();
+
+        let discover = || discover_reachable_candidates(candidates(), Some(&installed), |_| true);
+        let found = discover().unwrap();
+        assert_eq!(found.discovered.path, installed);
+        assert!(found.stale.is_empty());
+        assert_eq!(found.others, vec![temp.clone()]);
+
+        fs::write(&installed, "invalid connection file").unwrap();
+        assert_eq!(discover().unwrap().discovered.path, temp);
+        fs::remove_file(&installed).unwrap();
+        assert_eq!(discover().unwrap().discovered.path, temp);
+    }
+
+    #[test]
     fn implicit_discovery_keeps_a_listening_file_and_names_the_rest() {
         let root = unique_temp_dir("reachable-first");
         let first = root.join("runtime").join(CONNECTION_FILE_NAME);
@@ -1394,11 +1432,12 @@ mod tests {
             write_atomic(path, &sample_info()).unwrap();
         }
         let mut checked = 0;
-        let found = discover_reachable_candidates(vec![first.clone(), second.clone()], |_| {
-            checked += 1;
-            false
-        })
-        .unwrap();
+        let found =
+            discover_reachable_candidates(vec![first.clone(), second.clone()], None, |_| {
+                checked += 1;
+                false
+            })
+            .unwrap();
         assert_eq!(found.discovered.path, first);
         assert!(found.stale.is_empty());
         assert_eq!(found.others, vec![second]);
@@ -1410,12 +1449,15 @@ mod tests {
         // With every earlier file stale, the last is chosen unchecked and the
         // caller's own connection reports what it finds there.
         let mut checked = 0;
-        let found =
-            discover_reachable_candidates(vec![first.clone(), root.join("absent.json")], |_| {
+        let found = discover_reachable_candidates(
+            vec![first.clone(), root.join("absent.json")],
+            None,
+            |_| {
                 checked += 1;
                 true
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         assert_eq!(found.discovered.path, first);
         assert_eq!(checked, 0, "a lone readable file is never checked");
     }
@@ -1439,7 +1481,7 @@ mod tests {
         let within = |candidates: Vec<PathBuf>| {
             let (done, finished) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _ = done.send(discover_reachable_candidates(candidates, |_| false));
+                let _ = done.send(discover_reachable_candidates(candidates, None, |_| false));
             });
             finished
                 .recv_timeout(Duration::from_secs(5))

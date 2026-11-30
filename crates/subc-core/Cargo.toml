@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.42"
+version = "0.24.43"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -108,7 +108,7 @@ terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.58" }
 subc-presence = { path = "../subc-presence", version = "0.2.3" }
 subc-protocol = { path = "../subc-protocol", version = "0.37.12" }
-subc-transport = { path = "../subc-transport", version = "0.18.3" }
+subc-transport = { path = "../subc-transport", version = "0.18.4" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -134,7 +134,7 @@ portable-pty = "0.9"
 tokio = { version = "1", features = ["test-util"] }
 subc-daemon = { path = "../subc-daemon", version = "0.54.18", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
-subc-core = { path = ".", version = "0.24.37", features = ["test-support"] }
+subc-core = { path = ".", version = "0.24.42", features = ["test-support"] }
 vt100 = "0.15"
 
 [lints.rust]

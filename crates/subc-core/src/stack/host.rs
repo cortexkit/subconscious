@@ -272,8 +272,14 @@ fn container_empty(child: &LiveChild) -> bool {
         container.session_id,
         container.created_start_time,
     ) {
+        // On macOS libproc can list just the group's PIDs. Inspecting every
+        // process would make unrelated, protected system PIDs block a stop.
+        #[cfg(target_os = "macos")]
+        let candidates = subc_os::process_group::members(group);
+        #[cfg(not(target_os = "macos"))]
+        let candidates = subc_os::process_group::pids();
         return group > 1
-            && subc_os::process_group::pids().is_ok_and(|pids| {
+            && candidates.is_ok_and(|pids| {
                 pids.into_iter()
                     .all(|pid| match subc_os::process_group::inspect(pid) {
                         Ok(None) => true,
@@ -287,4 +293,49 @@ fn container_empty(child: &LiveChild) -> bool {
             });
     }
     false
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn stopped_module_group_is_empty_even_when_system_pids_cannot_be_inspected() {
+    use std::{os::unix::process::CommandExt, process::Command};
+
+    let mut process = Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let identity = subc_os::process_group::inspect(process.id());
+    let boot_id = subc_os::boot_id::current();
+    let child = identity
+        .ok()
+        .flatten()
+        .zip(boot_id.ok())
+        .map(|(identity, boot_id)| LiveChild {
+            module_id: "worker".into(),
+            pid: identity.pid,
+            protocol: subc_control::ModuleProtocol::Subc,
+            start_time: Some(identity.start_time),
+            executable: None,
+            cgroup_name: None,
+            container: Some(subc_daemon::ContainerIdentity {
+                pgid: Some(identity.pgid),
+                created_start_time: Some(identity.start_time),
+                boot_id: Some(boot_id),
+                session_id: Some(identity.session_id),
+                cgroup_path: None,
+            }),
+        });
+    let empty_while_running = child.as_ref().is_some_and(container_empty);
+    let killed = process.kill();
+    process.wait().unwrap();
+    killed.unwrap();
+
+    assert!(
+        !empty_while_running,
+        "the running module still owns its group"
+    );
+    assert!(container_empty(
+        &child.expect("could not record the process group")
+    ));
 }

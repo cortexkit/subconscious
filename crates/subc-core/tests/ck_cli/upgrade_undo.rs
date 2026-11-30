@@ -133,6 +133,7 @@ fn installation(
         root.join("stack-stopped"),  // The service manager could not restart the stack.
         root.join("nats"),           // Bus trust written by ck-bus install-apply.
         root.join("claustrum"),      // The vault owns this data.
+        root.join("run"),            // The daemon owns runtime state.
     ];
     if let Some(db) = db {
         // SQLite is checked separately, including all three sidecar files.
@@ -358,9 +359,17 @@ fn signed_upgrade_round_trip(interrupt: bool) {
     }
 
     let undone = command(&fixture, &new, &["upgrade", "--undo"])
+        .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
     assert_exit(&undone, 0);
+    let stderr = text(&undone.stderr);
+    assert!(
+        stderr.starts_with(
+            "Waiting for confirmation on this computer's screen to undo the update.\n"
+        ),
+        "{stderr}"
+    );
     let timestamp = chrono::DateTime::from_timestamp_millis(NOW as i64)
         .unwrap()
         .with_timezone(&chrono::Local)
@@ -514,6 +523,155 @@ fn upgrade_undo_with_daemon_down_restores_files_and_reports_failed_restart() {
         "{output}"
     );
     assert!(root.join("stack-stopped").is_file());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn upgrade_undo_rediscovers_the_older_daemon_after_the_first_health_attempt() {
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    use subc_core::window::journal::{Action, Owner, Record, Step};
+
+    let (fixture, index, root, _, _) = upgrade_backup::setup();
+    SetupFixture::write_runtime_definition_at(&fixture.home, &root, false);
+    fixture.set_core_version("0.54.7");
+    let daemon_path = fixture_binary_path(&root.join("bin"), "ck-subc")
+        .canonicalize()
+        .unwrap();
+    let old_image = fs::read(&daemon_path).unwrap();
+    let new_image = b"#!/bin/sh\necho 'ck-subc 0.54.19'\n";
+    let before = installation(&fixture, &root, None);
+    let id = "20231114-221320-0001";
+    let update = root.join("windows").join(id);
+    fs::create_dir_all(update.join("saved")).unwrap();
+    fs::copy(&daemon_path, update.join("saved/1")).unwrap();
+    let mut journal = create_private_journal(&update.join("journal"));
+    let began_ms = 1_700_000_000_000;
+    for record in [
+        Record::Begin {
+            version: 1,
+            id: id.into(),
+            began_ms,
+            unprotected: true,
+            note: None,
+        },
+        Record::Step {
+            step: Box::new(Step {
+                target: daemon_path.clone(),
+                action: Action::File {
+                    before: Some(sha256_hex(&old_image)),
+                    after: Some(sha256_hex(new_image)),
+                    mode: Some(fs::metadata(&daemon_path).unwrap().permissions().mode() & 0o777),
+                },
+                owner: Owner::current().unwrap(),
+                module: None,
+                role: None,
+                config_generation: None,
+            }),
+        },
+        Record::Done { index: 1 },
+    ] {
+        writeln!(journal, "{}", serde_json::to_string(&record).unwrap()).unwrap();
+    }
+    drop(journal);
+    let mut metadata = UpdateMetadata::new("Older daemon fixture".into(), None);
+    metadata.finished_ms = Some(began_ms + 1);
+    metadata.write(&update).unwrap();
+    fs::write(&daemon_path, new_image).unwrap();
+
+    let tools = fixture._root.join("undo-tools");
+    fs::create_dir(&tools).unwrap();
+    let started = fixture._root.join("manager-started");
+    let manager = if cfg!(target_os = "macos") {
+        "launchctl"
+    } else {
+        "systemctl"
+    };
+    write_executable(
+        &tools.join(manager),
+        "#!/bin/sh\ncase \"$1 $2\" in
+          'print '*) echo 'state = not running' ;;
+          'bootout '* | '--user stop') exit 0 ;;
+          '--user is-enabled') echo enabled ;;
+          '--user is-active') echo inactive; exit 3 ;;
+          '--user show') printf 'FragmentPath=%s\\n' \"$CK_TEST_OFFLINE_DEFINITION\" ;;
+          'kickstart '* | '--user start') : > \"$CK_TEST_MANAGER_STARTED\" ;;
+          *) echo \"unexpected manager call: $*\" >&2; exit 1 ;;
+        esac\n",
+    );
+
+    let temp = fixture._root.join("temp-connection");
+    fs::create_dir(&temp).unwrap();
+    let stale = temp.join(format!(
+        "subc-{}.connection.json",
+        subc_transport::connection_file::user_connection_token()
+    ));
+    let retired = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut stale_info = subc_transport::connection_file::read(&fixture.connection_file).unwrap();
+    stale_info.endpoints[0].port = retired.local_addr().unwrap().port();
+    write_atomic(&stale, &stale_info).unwrap();
+
+    let template = upgrade_backup::backup_command(&fixture, &index, &[], 2 << 30);
+    let mut command = ck_command();
+    command
+        .envs(
+            template
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key, value))),
+        )
+        .args(["upgrade", "--undo"])
+        .env("PATH", tools)
+        .env("TMPDIR", temp)
+        .env(
+            "CK_TEST_OFFLINE_DEFINITION",
+            runtime_definition(&fixture.home),
+        )
+        .env("CK_TEST_MANAGER_STARTED", &started)
+        .env("CK_TEST_UPGRADE_UNDO_PRESENCE", "1")
+        .env_remove("CK_TEST_UPGRADE_UNDO_STACK_OK")
+        .env_remove("SUBC_CONNECTION_FILE");
+    let mut command = tokio::process::Command::from(command);
+    command
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+
+    let start_old_daemon = async {
+        // The temp file is the only candidate until a health check has tried it.
+        // Dropping the accepted socket makes the stale credentials unusable.
+        loop {
+            drop(retired.accept().await.unwrap());
+            if started.is_file() {
+                break;
+            }
+        }
+        assert_eq!(fs::read(daemon_path).unwrap(), old_image);
+        let daemon = tokio::task::spawn_blocking(|| common::kit::Kit::boot("undo-old-daemon", &[]))
+            .await
+            .unwrap();
+        let live = subc_transport::connection_file::read(daemon.connection()).unwrap();
+        let port = live.endpoints[0].port;
+        let installed = root.join("run/subc-connection.json");
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        // Model the 0.54.7 file, which advertised both TCP loopbacks but no
+        // local_endpoint field. Use the fixture daemon's live key and PID.
+        let older = serde_json::from_value(json!({
+            "schema": 1, "wire_version": 2,
+            "endpoints": [{"host": "127.0.0.1", "port": port}, {"host": "::1", "port": port}],
+            "key": live.key, "daemon_id": live.daemon_id, "pid": live.pid, "daemon_ver": "0.54.7",
+        }))
+        .unwrap();
+        write_atomic(installed, &older).unwrap();
+        daemon
+    };
+    let (output, daemon) = timeout(Duration::from_secs(40), async {
+        tokio::join!(command.output(), start_old_daemon)
+    })
+    .await
+    .expect("undo did not find the daemon published after its first health attempt");
+    let output = output.unwrap();
+    assert_exit(&output, 0);
+    assert!(text(&output.stdout).contains("Undid "));
+    assert_same_install(&before, &installation(&fixture, &root, None));
+    daemon.assert_answering();
 }
 
 #[test]

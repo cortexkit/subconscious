@@ -5,11 +5,9 @@ use subc_core::window::{UndoAction, UndoReport};
 use super::{CkError, Undo};
 
 pub(super) async fn run(subc: Option<&Path>, action: Undo, json: bool) -> Result<(), CkError> {
-    let connection = subc.map(Path::to_path_buf).or_else(|| {
-        super::discover_connection_file(subc)
-            .ok()
-            .map(|found| found.path)
-    });
+    // An implicit connection file may change when undo starts the restored
+    // daemon. Leave discovery to each daemon query instead of pinning a path.
+    let connection = subc.map(Path::to_path_buf);
     let action = match action {
         Undo::Restore => UndoAction::Undo,
         Undo::List => UndoAction::List,

@@ -197,7 +197,7 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     } else {
         "Modules will be told the stack is restarting and may keep long-running work."
     };
-    assert_eq!(text(&undone.stderr), format!("Undo Updated Worker and restart the stack? {intent}\nWrites since these store snapshots will be discarded:\n{new_store_lines}"));
+    assert_eq!(text(&undone.stderr), format!("Waiting for confirmation on this computer's screen to undo the update.\nUndo Updated Worker and restart the stack? {intent}\nWrites since these store snapshots will be discarded:\n{new_store_lines}"));
     assert_eq!(
         text(&undone.stdout),
         format!("Undid Updated Worker.\nStores rolled back:\n{new_store_lines}")

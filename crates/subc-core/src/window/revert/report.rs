@@ -141,7 +141,7 @@ impl RevertResult {
     }
 
     pub(super) fn read_stack(&mut self, stack: StackResult, stopping: bool) {
-        self.stack_human = Some(stack.human(stopping));
+        self.stack_human = Some(stack.human(stopping && stack.exit == 0));
         self.report.message = stack.message;
         self.report.survivors = stack.survivors;
         self.report.unhealthy = stack.unhealthy;
@@ -155,10 +155,13 @@ impl RevertResult {
         self.report.roster_error = stack.roster_error;
     }
 
-    pub(super) fn stack_message(&self, action: &str) -> String {
-        self.report.message.as_ref().map_or_else(
-            || action.to_owned(),
-            |message| format!("{action}: {message}"),
-        )
+    pub(super) fn stack_message(&mut self, action: &str) -> String {
+        self.stack_human
+            .take()
+            .filter(|details| !details.is_empty())
+            .map_or_else(
+                || action.to_owned(),
+                |message| format!("{action}: {message}"),
+            )
     }
 }

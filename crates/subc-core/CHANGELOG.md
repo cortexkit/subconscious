@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.43
+
+- In `ck upgrade --undo`, announce the on-screen confirmation, explain stack
+  stop failures, rediscover the restored daemon while it starts, and leave an
+  already running restored daemon alone on retry. On macOS, check for
+  survivors in the recorded process groups rather than across the system.
+
 ## 0.24.42
 
 - Prepare a policy-root pin from a public key and key ID on computers that only verify signatures.

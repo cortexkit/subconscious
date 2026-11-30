@@ -3,9 +3,10 @@
 //! A daemon that crashed can leave its connection file in a directory the
 //! next daemon no longer writes to, ahead of the live daemon's file in the
 //! discovery order. Discovery passes over such a file when nothing listens
-//! at its endpoint and says so. A file whose daemon answers but fails the
-//! identity check is never passed over: the error names the other files so
-//! the operator can choose one with `--subc`.
+//! at its endpoint and says so, except for the installed daemon's run-dir
+//! file, which takes precedence over the temporary fallback. A file whose
+//! daemon answers but fails the identity check is never passed over: the
+//! error names the other files so the operator can choose one with `--subc`.
 
 use std::path::{Path, PathBuf};
 

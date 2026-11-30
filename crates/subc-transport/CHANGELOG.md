@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.4
+
+- Keep a readable installed daemon run-dir connection file ahead of temporary
+  credentials even if the daemon is not yet listening.
+
 ## 0.18.3
 
 - Test only: the stale-file discovery test decides reachability by port, so a

@@ -1,6 +1,6 @@
 # ck doctor stream v1 samples
 
-These fixtures accompany the [doctor JSON contract](../../docs/ck-json.md#ckdoctoreventv1). Pin the release tag `ck-doctor-stream-v1.0` (or a later `v1.N` tag) to use a fixed set of bytes. Each directory describes what its scenarios cover.
+These fixtures accompany the [doctor JSON contract](../../docs/ck-json.md#ckdoctoreventv1). Pin the release tag `ck-doctor-stream-v1` (or a later `v1.N` tag) to use a fixed set of bytes. Each directory describes what its scenarios cover.
 
 Each sample has UTF-8, LF-terminated `<name>.stdout.jsonl` and a decimal `<name>.exit`; `<name>.stdin.jsonl` is present only when the app sends commands. Closing stdin is an action, not a record in that file. The sole stdout substitution is the `text_path` value, which becomes `<text_path>`. Agent API-key stdin uses `<redacted>` rather than the key passed in the test.
 

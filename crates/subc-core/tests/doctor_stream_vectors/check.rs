@@ -17,7 +17,7 @@ pub(in super::super) fn observation(id: &str, severity: Severity, message: &str)
         severity,
         "vault",
         message,
-        json!({"attempts":3}),
+        json!([{"name":"attempts","kind":"count","value":3}]),
     )
 }
 

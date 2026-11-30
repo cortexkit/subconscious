@@ -476,7 +476,7 @@ fields:
 | `ok` | boolean; true if the final findings contain no `error` |
 | `daemon_answered` | boolean; whether the daemon answered the `server.describe` identity request within its deadline in the final pass |
 | `connection_override` | string or null; the path from `--subc` or `SUBC_CONNECTION_FILE`, if supplied |
-| `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence:object}` |
+| `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence}`; `evidence` is an object for `ck`'s own findings and the module's `[{name,kind,value}]` array for a module check's findings |
 | `offer` | `{window_id:string, command:string}` or null; `command` is `ck upgrade --undo`; an override suppresses the offer |
 | `report` | `{path:string, sanitized:false}` when the full report was written, otherwise null |
 | `fix` | null without `--fix`, otherwise `{result, skipped, findings_before:[Finding]}` |
@@ -588,12 +588,13 @@ Each stdout line is a flushed UTF-8 JSON object ending in LF, with
 `type`. Ignore unknown types and fields. Diagnostics on stderr are not part of
 this contract. A stream begins with `start` and finishes with `end`, whose
 `exit_code` equals the process exit code. If `ck` stops without `end`, the
-outcome is unknown. A refusal with `--stream` emits exactly `start` (with `mode`
-or null), `error {code,sentence}`, and `end {exit_code:2}`. Exit 2 with empty
-stdout on a stream invocation identifies an older `ck` that doesn't support
-the stream. An `error` reports a one-line `sentence` and may include a `code`
-or, for agent errors, a `retry` boolean. Display sentences as plain text, not
-Markdown. Sentences are at most 500 characters; truncation ends with `…`.
+outcome is unknown. A refusal before a stream mode starts emits exactly
+`start {mode,from:null}` (`mode` may be null), `error {code,sentence}`, and
+`end {exit_code:2}`. Exit 2 with empty stdout on a stream invocation identifies
+an older `ck` that doesn't support the stream. An `error` reports a one-line
+`sentence` and may include a `code` or, for agent errors, a `retry` boolean.
+Display sentences as plain text, not Markdown. Sentences are at most 500
+characters; truncation ends with `…`.
 
 | Mode | Exit `0` | Exit `1` | Exit `2` |
 | --- | --- | --- | --- |
@@ -613,9 +614,14 @@ stop it by ending the process; no `end` is written in that case.
 | `start` | `mode:"check"`, `run_id`, `started_ms`, `computer` (display name or null), `groups:[{id,title}]` in drawing order, `from:null\|{module}` |
 | `group_start` | `group` |
 | `finding` | `group`, `finding:{key,id,owner,section,severity,sentence,next:[{label,command}],fix,explains_from}`; `finding.evidence` is present only with `--evidence` |
-| `summary` | `group`, `sentence`; the same Fine summary as plain output, not counted as a finding |
+| `summary` | `group`, `sentence`; a Fine summary as in plain output. A group may send multiple `summary` events. Keep them in order and do not count them as findings. |
 | `group_end` | `group`, `outcome`, `sentence` when the outcome is not `checked` |
 | `end` | `counts:{attention,fine,no_checks}`, `ok`, `exit_code`, `from:null\|{module,explained}`; `explained` means a finding had `explains_from:true` |
+
+A refused check, for example with an invalid `--from` file, sends
+`start {mode:"check",from:null}`, `error {code,sentence}`, and `end {exit_code:2}`.
+Its `start` omits `run_id`, `started_ms`, `computer`, and `groups`. Its `end`
+omits `counts`, `ok`, and `from`.
 
 Stack groups are `install`, `service`, `daemon`, `disk`, `update`, and
 `modules`, followed by `module:<id>` groups in id order. `--from` moves its
@@ -626,19 +632,26 @@ the override in `modules`. When the daemon is down, the error falls in `daemon` 
 local module program checks still run. Fleet-wide module findings use
 `modules`, and per-module diagnostics use `module:<id>`. Stack groups end as
 `checked`, `timed_out`, or `failed`; module groups may also end as `no_checks`
-or `skipped`. A module's findings arrive together, before its summary and
+or `skipped`. A module's findings arrive together, before any summaries and
 `group_end`.
+
+Treat `finding.evidence` as opaque JSON defined by the finding's owner. `ck`'s
+own checks produce evidence objects. Findings from a module's check program
+carry the module's evidence array, `[{name,kind,value}]`, unchanged. `ck` does
+not cap the size of the evidence value or the JSON line when writing the stream.
 
 `key` is `<owner>/<id>`; repetitions are suffixed `~2`, `~3`, and so on, and
 every finding with that repeated pair has `fix:null`. `section` is `attention`
 for `error` and `warning` and `fine` for `info`. `fix` is null or
-`{class,needs_stop,steps,digest}`, with `class` `safe` or `risky` and a
-`sha256:` digest; `ck`-owned findings never have a fix in v1. A `next` command
-is advice, not a fix plan. An eligible update finding offers `ck upgrade --undo`
-in `next`, not as a fix stream plan. Titles and sentences use module display names
-when available; owners and keys keep module ids. `explains_from` is true only
-for findings matching the `--from` module's group or owner, or for an error
-that reports an unreachable daemon.
+`{class,needs_stop,steps,digest}` with a `sha256:` digest. Only `safe` and
+`risky` are valid classes in v1. A reader must not offer or submit a fix with an
+unknown class. `ck`-owned findings never have a fix in v1.
+
+A `next` command is advice, not a fix plan. An eligible update finding offers
+`ck upgrade --undo` in `next`, not as a fix stream plan. Titles and sentences
+use module display names when available; owners and keys keep module ids.
+`explains_from` is true only for findings matching the `--from` module's group
+or owner, or for an error that reports an unreachable daemon.
 
 #### Fix events
 
@@ -661,6 +674,10 @@ does not stop the fixes.
 | `group_start`, `finding`, `summary`, `group_end` | Same as the check events, with `phase:"after"` |
 | `end` | `exit_code` |
 
+The check after a fix has no check `start` or `end` of its own. It sends no
+heading order, titles, or counts. Reuse the headings and their order from the
+preceding check.
+
 #### Agent commands and events
 
 Write one JSON object per stdin line, at most 64 KiB. Malformed, oversized,
@@ -670,7 +687,7 @@ do not end the talk. The agent waits for a question; it does not speak first.
 | Type | Fields and meaning |
 | --- | --- |
 | `start` | `mode:"agent"`, `from:null\|{module}` |
-| `setup_needed` | `download_bytes`; send `{"type":"setup"}` to install the private runtime |
+| `setup_needed` | `download_bytes` (null when unknown); send `{"type":"setup"}` to install the rescue runtime |
 | `setup_progress` | `done_bytes`, `total_bytes`; byte counts are null when unknown |
 | `setup_done` | Setup completed |
 | `signin_needed` | `providers`, `api_key_providers`, `terminal_command`, optional `sentence`; use a terminal, then restart, or send `{"type":"api_key","provider":"…","key":"…"}` for an advertised API-key provider |
@@ -711,7 +728,7 @@ already-approved nested fix finishes and its results are forwarded before
 | --- | --- |
 | `start` | `mode:"issue"` |
 | `confirm_wait`, `confirm_result` | One OS prompt for the whole send set, cancelled if stdin closes while waiting. The prompt names up to three recipients by repository and issue title, then gives the remaining count as “and N more”. |
-| `issue_result` | `filed:[{owner,url}]`, `failed:[{owner,sentence}]`, `kept_local`, `outcome` (`filed`, `partly_filed`, `none_filed`) |
+| `issue_result` | `filed:[{owner,url}]`, `failed:[{owner,sentence}]`, `kept_local:[{owner,sentence}]` from the saved issue preview, `outcome` (`filed`, `partly_filed`, `none_filed`) |
 | `end` | `exit_code` |
 
 Submit checks each previewed destination's repository and visibility before
@@ -749,7 +766,7 @@ digest; submission does not rebuild the report from a later clock or log tail.
 Nothing is filed by previewing.
 
 The [sample streams](../vectors/ck-doctor-stream-v1/README.md) are intended for
-reader development. Pin the `ck-doctor-stream-v1.0` tag (or a later `v1.N` tag)
+reader development. Pin the `ck-doctor-stream-v1` tag (or a later `v1.N` tag)
 for stable sample bytes.
 
 ### `ck.machine.show/v1`

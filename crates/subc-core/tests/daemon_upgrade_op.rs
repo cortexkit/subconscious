@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 use subc_protocol::{Flags, Frame, FrameType, Priority};
-use subc_transport::{read_frame, write_frame};
+use subc_transport::{read_frame, write_frame, ConnectionInfo};
 use tokio::{
     process::{Child, Command},
     time::{sleep, timeout},
@@ -26,14 +26,16 @@ const WAIT: Duration = Duration::from_secs(15);
 // don't use this budget for a handshake or an already-established route.
 const UPGRADE_WAIT: Duration = Duration::from_secs(40);
 
+async fn connect_during_upgrade(path: &Path) -> io::Result<tokio::net::TcpStream> {
+    let info = subc_transport::read_for_client(path).map_err(io::Error::other)?;
+    connect_with_info(&info).await
+}
+
 /// Connect and authenticate with the long `WAIT` budget. The daemon under test
 /// may be hashing a debug candidate image while other cases do the same, and on
 /// a loaded two-CPU runner its server proof can take longer than the shared
-/// two-second test handshake. Use this for clients that must connect while an
-/// upgrade is in progress; keep the short shared helper for readiness polls and
-/// for checks that the daemon answers promptly.
-async fn connect_during_upgrade(path: &Path) -> io::Result<tokio::net::TcpStream> {
-    let info = subc_transport::read_for_client(path).map_err(io::Error::other)?;
+/// two-second test handshake.
+async fn connect_with_info(info: &ConnectionInfo) -> io::Result<tokio::net::TcpStream> {
     let endpoint = info.endpoints.first().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -42,7 +44,7 @@ async fn connect_during_upgrade(path: &Path) -> io::Result<tokio::net::TcpStream
     })?;
     let mut stream =
         tokio::net::TcpStream::connect((endpoint.host.as_str(), endpoint.port)).await?;
-    subc_transport::authenticate_client(&mut stream, &info, WAIT)
+    subc_transport::authenticate_client(&mut stream, info, WAIT)
         .await
         .map_err(io::Error::other)?;
     Ok(stream)
@@ -283,12 +285,17 @@ impl Daemon {
     }
 
     async fn call(&self, body: Value) -> io::Result<(FrameType, Value)> {
+        let info = subc_transport::read_for_client(&self.connection).map_err(io::Error::other)?;
+        Self::call_at(&info, body).await
+    }
+
+    async fn call_at(info: &ConnectionInfo, body: Value) -> io::Result<(FrameType, Value)> {
         let wait = if body["op"] == "daemon.upgrade_in_place" {
             UPGRADE_WAIT
         } else {
             WAIT
         };
-        let mut stream = self.issue(body).await?;
+        let mut stream = Self::issue_at(info, body).await?;
         let reply = timeout(wait, read_frame(&mut stream))
             .await
             .map_err(io::Error::other)?
@@ -299,7 +306,12 @@ impl Daemon {
     }
 
     async fn issue(&self, body: Value) -> io::Result<tokio::net::TcpStream> {
-        let mut stream = connect_during_upgrade(&self.connection).await?;
+        let info = subc_transport::read_for_client(&self.connection).map_err(io::Error::other)?;
+        Self::issue_at(&info, body).await
+    }
+
+    async fn issue_at(info: &ConnectionInfo, body: Value) -> io::Result<tokio::net::TcpStream> {
+        let mut stream = connect_with_info(info).await?;
         let frame = Frame::build(
             FrameType::Request,
             Flags::new(false, Priority::Passive, false),
@@ -390,21 +402,8 @@ async fn cold_boot_publishes_discovery_while_identity_hash_is_held() {
     let (mut held, _) = timeout(WAIT, gate.accept()).await.unwrap().unwrap();
     assert_eq!(timeout(WAIT, held.read_u8()).await.unwrap().unwrap(), 1);
 
-    timeout(WAIT, async {
-        while connect_authed_client(&daemon.connection).await.is_err() {
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("discovery must be published while hashing is paused");
-    // The boot hash stays held until this test releases the gate below, so a
-    // describe that waited for it would never answer within any bound. WAIT
-    // only absorbs a slow CI runner; it doesn't weaken that proof.
-    let (kind, describe) = timeout(WAIT, daemon.call(json!({"op": "server.describe"})))
-        .await
-        .expect("describe must answer without waiting for the held boot hash")
-        .unwrap();
-    assert_eq!(kind, FrameType::Response);
+    // The readiness helper must return before this test releases the hash gate.
+    let (_, describe) = wait_for_daemon(&daemon, None).await;
     assert!(describe["counters"].get("daemon_identity").is_none());
 
     let old = daemon.root.join("old-image");
@@ -428,15 +427,27 @@ async fn cold_boot_publishes_discovery_while_identity_hash_is_held() {
     .expect("describe must report the hash of the original open image");
 }
 
-async fn fresh_daemon(daemon: &Daemon, old: [u8; 16]) -> Value {
-    timeout(UPGRADE_WAIT, async {
+async fn wait_for_daemon(
+    daemon: &Daemon,
+    previous_id: Option<[u8; 16]>,
+) -> (ConnectionInfo, Value) {
+    // In Ubuntu CI, about 23 s elapsed between old-daemon teardown and the
+    // image-mismatch warning. On the build server, the 233 MB debug image took
+    // 0.17–1.11 s to hash during validation. Cold startup can serve before its
+    // separate boot hash finishes, so don't spend the upgrade budget on identity.
+    let wait = if previous_id.is_some() {
+        UPGRADE_WAIT
+    } else {
+        WAIT
+    };
+    timeout(wait, async {
         loop {
-            let fresh = subc_transport::read_for_client(&daemon.connection)
-                .is_ok_and(|info| info.daemon_id != old);
-            if fresh {
-                if let Ok((_, describe)) = daemon.call(json!({"op":"server.describe"})).await {
-                    if describe["counters"]["daemon_identity"].is_object() {
-                        return describe;
+            if let Ok(info) = subc_transport::read_for_client(&daemon.connection) {
+                if Some(info.daemon_id) != previous_id {
+                    if let Ok((FrameType::Response, describe)) =
+                        Daemon::call_at(&info, json!({"op":"server.describe"})).await
+                    {
+                        return (info, describe);
                     }
                 }
             }
@@ -444,7 +455,12 @@ async fn fresh_daemon(daemon: &Daemon, old: [u8; 16]) -> Value {
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("replacement did not start: {}", daemon_logs(&daemon.root)))
+    .unwrap_or_else(|_| {
+        panic!(
+            "daemon did not answer on fresh discovery: {}",
+            daemon_logs(&daemon.root)
+        )
+    })
 }
 
 fn daemon_logs(root: &ShortRoot) -> String {
@@ -787,7 +803,7 @@ async fn real_resume_keeps_a_restarted_carried_module_and_its_helper() {
         "{receipt}: {}",
         daemon_logs(&daemon.root)
     );
-    let describe = fresh_daemon(&daemon, old.daemon_id).await;
+    let (_, describe) = wait_for_daemon(&daemon, Some(old.daemon_id)).await;
     assert_eq!(describe["counters"]["daemon_identity"]["pid"], daemon_pid);
     assert_eq!(
         subc_os::process_start_time_ms(daemon_pid),
@@ -852,7 +868,7 @@ async fn assert_real_resume(module_config: Value) {
     let (ty, receipt) = daemon.request_upgrade(daemon.stage_compatible()).await;
     assert_eq!(ty, FrameType::Response, "{receipt}");
     assert_eq!(receipt["carried"], json!(["upgrade-child"]));
-    let describe = fresh_daemon(&daemon, old.daemon_id).await;
+    let (fresh, describe) = wait_for_daemon(&daemon, Some(old.daemon_id)).await;
     assert_eq!(describe["counters"]["daemon_identity"]["pid"], daemon_pid);
     assert_eq!(
         subc_os::process_start_time_ms(daemon_pid),
@@ -866,7 +882,6 @@ async fn assert_real_resume(module_config: Value) {
         describe["counters"]["daemon_identity"]["build_git_sha"],
         receipt["expected"]["build_git_sha"]
     );
-    let fresh = subc_transport::read_for_client(&daemon.connection).unwrap();
     assert_eq!(fresh.endpoints[0].port, old.endpoints[0].port);
     assert_ne!(fresh.daemon_id, old.daemon_id);
     daemon.assert_local_serving().await;
@@ -936,11 +951,8 @@ async fn invalid_target_image_cold_boots_without_adopting_the_child() {
     let (ty, receipt) = daemon.request_upgrade(daemon.stage_compatible()).await;
     assert_eq!(ty, FrameType::Response, "{receipt}");
     assert_eq!(receipt["carried"], json!(["upgrade-child"]));
-    let describe = fresh_daemon(&daemon, old.daemon_id).await;
-    assert_eq!(
-        describe["counters"]["daemon_identity"]["pid"],
-        daemon.process.id().unwrap()
-    );
+    let (fresh, describe) = wait_for_daemon(&daemon, Some(old.daemon_id)).await;
+    assert_eq!(fresh.pid, daemon.process.id().unwrap());
     assert!(describe["counters"].get("last_upgrade").is_none());
     assert_ne!(daemon.module_pid(Some(child)).await, child);
     assert!(!daemon.handover().exists());
@@ -1166,7 +1178,8 @@ async fn authenticated_envelope_failure_after_exec_releases_all_three_locks_for_
     let mut next = daemon_command(daemon.root.path(), &daemon.executable, &daemon.connection);
     with_isolated_store(&mut next, &daemon.root);
     daemon.process = next.spawn().unwrap();
-    let _ = fresh_daemon(&daemon, old.daemon_id).await;
+    let (fresh, _) = wait_for_daemon(&daemon, Some(old.daemon_id)).await;
+    assert_eq!(fresh.pid, daemon.process.id().unwrap());
     assert!(!daemon.handover().exists());
     assert_locked(&lock_paths);
     daemon.assert_local_serving().await;

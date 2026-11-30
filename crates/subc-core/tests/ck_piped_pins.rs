@@ -392,6 +392,22 @@ const RULES: &[Rule] = &[
         json_kind: Value::is_object,
         pins: &[],
     },
+    // The daemon's free-space reading for its data folder: the numbers and the
+    // time change between requests, the folder is each kit's own scratch
+    // directory, and `low` depends on the machine running the test.
+    Rule {
+        name: "disk_readings",
+        text: no_text,
+        json_keys: &[
+            "available_bytes",
+            "checked_at_ms",
+            "low",
+            "path",
+            "total_bytes",
+        ],
+        json_kind: any,
+        pins: &["daemon.json"],
+    },
     // `ck` prints the capabilities the daemon advertises, and a daemon that
     // gains one must not change this pin; another test checks that every
     // advertised capability is printed.

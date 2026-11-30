@@ -64,6 +64,7 @@ struct Fixture {
     versions: BTreeMap<String, String>,
     data: PathBuf,
     free_space: Option<u64>,
+    total_space: u64,
     disk_path: Mutex<Option<PathBuf>>,
     windows: Mutex<Vec<WindowRow>>,
     window_gate: Option<Arc<Gate>>,
@@ -106,6 +107,7 @@ impl Fixture {
             versions: BTreeMap::new(),
             data,
             free_space: Some(5 << 30),
+            total_space: 20 << 30,
             disk_path: Mutex::new(None),
             windows: Mutex::new(Vec::new()),
             window_gate: None,
@@ -267,7 +269,7 @@ impl DoctorHost for Fixture {
         *self.disk_path.lock().unwrap() = Some(path.into());
         self.free_space.map(|free_bytes| DiskSpace {
             free_bytes,
-            total_bytes: 20 << 30,
+            total_bytes: self.total_space,
         })
     }
 
@@ -974,16 +976,20 @@ fn cpu_measures_the_same_birth_after_an_epoch_step() {
 
 #[test]
 fn disk_uses_existing_ancestor_and_strict_space_limits() {
-    for (free, severity) in [
-        (5 << 30, None),
-        ((5 << 30) - 1, Some(Severity::Warning)),
-        (1 << 30, Some(Severity::Warning)),
-        ((1 << 30) - 1, Some(Severity::Error)),
+    const GIB: u64 = 1 << 30;
+    for (total, free, severity) in [
+        (20 * GIB, 5 * GIB, None),
+        (20 * GIB, 5 * GIB - 1, Some(Severity::Warning)),
+        (20 * GIB, 2 * GIB, Some(Severity::Warning)),
+        (20 * GIB, 2 * GIB - 1, Some(Severity::Error)),
+        (600 * GIB, 6 * GIB, None),
+        (600 * GIB, 6 * GIB - 1, Some(Severity::Error)),
     ] {
         let mut host = Fixture::new("doctor-disk-space");
         let parent = host.data.clone();
         host.data = parent.join("absent/nested");
         host.free_space = Some(free);
+        host.total_space = total;
         let host = Arc::new(host);
         let run = run_with(
             host.clone(),
@@ -999,7 +1005,8 @@ fn disk_uses_existing_ancestor_and_strict_space_limits() {
                 .iter()
                 .find(|f| f.id == "disk.low_space")
                 .map(|f| f.severity),
-            severity
+            severity,
+            "{free} bytes free on a {total} byte volume"
         );
     }
     let mut host = Fixture::new("doctor-disk-no-space-reading");

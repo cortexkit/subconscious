@@ -98,6 +98,8 @@ pub use app_trust::*;
 mod connection_describe;
 pub use connection_describe::*;
 
+pub mod disk;
+
 mod scope_watch;
 pub use scope_watch::*;
 
@@ -524,6 +526,10 @@ pub enum ClientControlResponse {
         /// Absent from older daemons.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uptime_ms: Option<u64>,
+        /// Space on the volume holding the daemon's data. Absent before the
+        /// first successful read, after a failed read, or from older daemons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk: Option<Box<disk::DiskStatus>>,
     },
     #[serde(rename = "catalog.list")]
     CatalogList {

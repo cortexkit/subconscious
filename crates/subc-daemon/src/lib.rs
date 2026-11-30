@@ -25,6 +25,7 @@ pub mod config_gate;
 pub mod config_store;
 pub mod control;
 pub mod daemon_config;
+mod disk_monitor;
 #[cfg(test)]
 pub(crate) mod dispatch_spike;
 pub mod fleet_lint;

@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.45"
+version = "0.24.46"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -82,8 +82,8 @@ required-features = ["bench-harness"]
 [dependencies]
 # The full-screen app `ck` opens with no arguments in a terminal, and the
 # health-metric rule `ck health` shares with it.
-ck-ui = { path = "../ck-ui", version = "0.9.11" }
-subc-daemon = { path = "../subc-daemon", version = "0.54.18" }
+ck-ui = { path = "../ck-ui", version = "0.9.12" }
+subc-daemon = { path = "../subc-daemon", version = "0.54.20" }
 cortexkit-doctor = "0.4.0"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
@@ -101,8 +101,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-subc-control = { path = "../subc-control", version = "0.44.1" }
-subc-client-rs = { path = "../subc-client-rs", version = "0.44.4" }
+subc-control = { path = "../subc-control", version = "0.45.0" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.44.5" }
 subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.58" }
@@ -133,7 +133,7 @@ cortexkit-test-support = "0.1.3"
 crossterm = "0.29"
 portable-pty = "0.9"
 tokio = { version = "1", features = ["test-util"] }
-subc-daemon = { path = "../subc-daemon", version = "0.54.18", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.54.20", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
 subc-core = { path = ".", version = "0.24.42", features = ["test-support"] }
 vt100 = "0.15"

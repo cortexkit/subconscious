@@ -291,17 +291,35 @@ pub(super) fn versions_finding(versions: &BTreeMap<String, String>) -> Finding {
 pub(super) fn disk(host: &dyn DoctorHost) -> Vec<Finding> {
     let mut findings = Vec::new();
     let data = host.data_directory();
-    match data.as_ref().map_err(Clone::clone).and_then(|path| nearest_existing(path)) {
+    match data
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|path| nearest_existing(path))
+    {
         Err(error) => findings.push(check_failed(Layer::Disk, "disk_space", error)),
         Ok(path) => match host.disk_space(&path) {
-            None => findings.push(check_failed(Layer::Disk, "disk_space", format!("Could not read the free space at {}", path.display()))),
-            Some(space) if space.free_bytes < crate::window::sweep::LOW_SPACE_BYTES => findings.push(Finding::new(
-                "disk.low_space", Layer::Disk,
-                if space.free_bytes < 1 << 30 { Severity::Error } else { Severity::Warning },
-                format!("Only {} bytes remain on the volume holding {}", space.free_bytes, path.display()),
-                json!({"path": path.to_string_lossy(), "free_bytes": space.free_bytes, "total_bytes": space.total_bytes}),
-            ).for_subject(path.to_string_lossy())),
-            Some(_) => (),
+            None => findings.push(check_failed(
+                Layer::Disk,
+                "disk_space",
+                format!("Could not read the free space at {}", path.display()),
+            )),
+            Some(space) => {
+                // Doctor is a one-shot read, so it uses the entry thresholds.
+                let severity =
+                    if subc_control::disk::is_low(space.free_bytes, space.total_bytes, false) {
+                        Some(Severity::Error)
+                    } else {
+                        (space.free_bytes < crate::window::sweep::LOW_SPACE_BYTES)
+                            .then_some(Severity::Warning)
+                    };
+                if let Some(severity) = severity {
+                    findings.push(Finding::new(
+                        "disk.low_space", Layer::Disk, severity,
+                        format!("Only {} bytes remain on the volume holding {}", space.free_bytes, path.display()),
+                        json!({"path": path.to_string_lossy(), "free_bytes": space.free_bytes, "total_bytes": space.total_bytes}),
+                    ).for_subject(path.to_string_lossy()));
+                }
+            }
         },
     }
     findings.extend(permissions(host, data.ok()));

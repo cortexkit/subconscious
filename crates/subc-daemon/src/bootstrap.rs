@@ -1481,6 +1481,9 @@ async fn serve_bound_daemon(
         adoption.begin_report(&supervisor_handle);
     }
     let _host_health_task = AbortOnDrop::new(supervisor_handle.spawn_host_health_monitor());
+    let (disk_status, disk_monitor_task) =
+        crate::disk_monitor::spawn(daemon_config::default_data_home().join("cortexkit"));
+    let _disk_monitor_task = AbortOnDrop::new(disk_monitor_task);
     #[cfg(feature = "test-support")]
     supervisor_handle.set_shutdown_intent_window(shutdown_intent_window);
     let connected_clients = ConnectedClients::new();
@@ -1643,6 +1646,7 @@ async fn serve_bound_daemon(
         // changes while modules exit during the shutdown log at INFO.
         .with_daemon_shutdown_flag(supervisor.daemon_shutdown_flag())
         .with_connected_clients(connected_clients.clone())
+        .with_disk_status(disk_status)
         .with_local_endpoint_unavailable(bound.local_endpoint_unavailable.clone())
         .with_storage_config(storage_config)
         .with_machine_id(bound.machine_id.clone())

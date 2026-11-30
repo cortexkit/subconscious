@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.44.5
+
+- Require subc-control 0.45.0, which can decode the daemon's disk status.
+
 ## 0.44.4
 
 - Require subc-control 0.44.0 and accept additional daemon description

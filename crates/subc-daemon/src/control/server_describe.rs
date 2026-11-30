@@ -13,6 +13,11 @@ pub(super) const CAP_ADMISSION_FACTS_RELAY: &str = "admission_facts_relay_v1";
 pub(super) const CAP_HUB_COMMANDS: &str = "hub-commands/v1";
 
 impl ControlHandler {
+    pub(crate) fn with_disk_status(mut self, status: crate::disk_monitor::StatusReceiver) -> Self {
+        self.disk_status = Some(status);
+        self
+    }
+
     pub(super) fn handle_server_describe(&self, frame: Frame) -> Result<Vec<Frame>, RouterError> {
         self.refresh_capability_requirements();
         // A bare connection count is ambiguous between many clients holding a
@@ -109,6 +114,11 @@ impl ControlHandler {
                 .daemon_provenance
                 .start_clock
                 .map(crate::clock::StartClock::uptime_ms),
+            disk: self
+                .disk_status
+                .as_ref()
+                .and_then(|status| status.borrow().clone())
+                .map(Box::new),
         };
         Ok(vec![control_response_body_frame(
             &frame,

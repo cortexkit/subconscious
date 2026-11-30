@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.11
+
+- Require subc-control 0.45.0 and subc-client-rs 0.44.5.
+
 ## 0.9.10
 
 - Require subc-control 0.44.0 and subc-client-rs 0.44.4.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.46
+
+- Show low disk space on the `ck` dashboard. `ck doctor` reports an error below
+  2 GiB or 1% free on the data volume, and otherwise warns below 5 GiB.
+
 ## 0.24.45
 
 - Use the operating system's computer name and show plain names for known

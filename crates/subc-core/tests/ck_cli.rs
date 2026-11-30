@@ -362,6 +362,7 @@ async fn describe_status_dashboard_uses_reply_pid_and_uptime() {
                 config_path: None,
                 pid: Some(u32::MAX),
                 uptime_ms: Some(90_123),
+                disk: None,
             },
         ),
         (

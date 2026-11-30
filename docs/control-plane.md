@@ -60,7 +60,7 @@ so over a second, client connection. Test:
 
 | Op | Purpose | Notes |
 | --- | --- | --- |
-| `server.describe` | Protocol version, advertised ops and capabilities, connected client count, counters, build commit and lock digest, capability-requirement status, machine id, and the answering daemon's `pid` and `uptime_ms` (including time spent asleep). | `build_git_sha`, `build_lock_digest`, `machine_id`, `pid` and `uptime_ms` are absent from daemons that predate them. The daemon's version is in the connection file and the handshake, not here. |
+| `server.describe` | Protocol version, advertised ops and capabilities, connected client count, counters, build commit and lock digest, capability-requirement status, machine id, data-volume status (`disk`), and the answering daemon's `pid` and `uptime_ms` (including time spent asleep). | `build_git_sha`, `build_lock_digest`, `machine_id`, `disk`, `pid` and `uptime_ms` are absent from daemons that predate them. The daemon's version is in the connection file and the handshake, not here. |
 | `app.open` | Ask the daemon to start a known installed operator app. | Unprivileged; starting an app grants nothing. Standalone request/reply bodies, not variants of the exhaustive control enums. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `catalog.list` | Registered modules with their manifests' roles, capabilities, readiness, optional `display_name` and optional `rich_ui` descriptor. Optional `module_id` narrows the list. | An unregistered id gives an empty list, not an error. This is the wire registry, not the supervised roster. `display_name` is copied from the manifest and omitted when undeclared; apps fall back to the bare `module_id`. It is already-trimmed plain text of 1–40 Unicode scalar values, with no Cc controls or bidi formatting characters (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069); invalid names refuse HELLO as `invalid_manifest`, never silently trimmed or truncated. `rich_ui` is opaque and fixed for the registration's lifetime; `nonce_verified: true` appears only when HELLO passes the launch-nonce check required for a reserved module or swap candidate. Optional fields are omitted when absent/unverified, preserving legacy entry bytes. |
@@ -84,6 +84,15 @@ so over a second, client connection. Test:
 | `supervisor.rescan_checked` | Preview client-supplied candidate text, or apply a file whose hash and staged generation match a preview. | Candidate preview records nothing. Stamped checked apply returns `config_gated` before the legacy prompt, with the existing request shape unchanged. |
 | `supervisor.release_reserved` | Forget the retained reserved id of a retired module, so another process may register it. | Privileged. While stamped, membership comes from the approved generation, not a proposed file re-add. |
 | `activity.record`, `activity.query`, `activity.subscribe` | The activity ledger. | Accepted from client and module connections; who may call each is in [`activity-ledger.md`](activity-ledger.md). |
+
+`server.describe.disk` is sampled at startup and once a minute. It reports the
+daemon's data directory (`path`), the volume's `available_bytes` for the daemon's
+user, its `total_bytes`, the low-space state (`low`), and the Unix time of the
+sample in milliseconds (`checked_at_ms`). The daemon checks the nearest existing
+ancestor if the data directory does not yet exist. The field is omitted while
+there is no sample or the latest measurement failed. `low` becomes true below
+2 GiB or below 1% available space, and clears only when at least 2.5 GiB and
+1.25% are available.
 
 A successful privileged operation that has no other result answers
 `supervisor.ack` with `module_id` and `applied`.

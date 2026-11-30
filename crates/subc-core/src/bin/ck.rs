@@ -24,6 +24,7 @@ macro_rules! println {
 #[path = "activity/mod.rs"]
 mod activity;
 mod app_cli;
+mod ck_dashboard_alerts;
 mod ck_help;
 mod ck_hub;
 mod ck_hub_setup;
@@ -50,6 +51,7 @@ mod response_budget;
 mod routes_cli;
 use routes_cli::supervisor_routes;
 mod stack_cli;
+use ck_dashboard_alerts::dashboard_alerts_line;
 use ck_help::{is_builtin_domain, top_help, BUILTIN_DOMAINS};
 use ck_setup_cli::SETUP_HELP;
 #[cfg(test)]
@@ -120,9 +122,6 @@ const CK_HARNESS: &str = "ck";
 const CK_BUILD_SHAPE: &str = "test-support: on";
 #[cfg(not(feature = "test-support"))]
 const CK_BUILD_SHAPE: &str = "test-support: off";
-// Keep this conservative until the per-module split has supplied a week of
-// production baseline data; then calibrate whether every window minute is needed.
-const FRAME_DROP_ALERT_REQUIRED_NONZERO_MINUTES: u64 = 10;
 
 const DOMAIN_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -1187,45 +1186,6 @@ fn print_dashboard_module_summary(modules: &Value, health: &Value) {
         })
         .collect::<Vec<_>>();
     println!("modules: {}", summaries.join(" · "));
-}
-
-/// Alerts that do not already appear in the inline module summary stay on a
-/// separate line. Omitting an empty line keeps a healthy dashboard scannable.
-fn dashboard_alerts_line(describe: &Value) -> Option<String> {
-    dashboard_frame_drop_alert(describe).map(|alert| format!("alerts: {alert}"))
-}
-
-fn dashboard_frame_drop_alert(describe: &Value) -> Option<String> {
-    let counters = describe.get("counters")?.as_object()?;
-    let nonzero_minutes = counters
-        .get("module_frames_dropped_no_route_nonzero_minutes_last_10m")?
-        .as_u64()?;
-    if nonzero_minutes != FRAME_DROP_ALERT_REQUIRED_NONZERO_MINUTES {
-        return None;
-    }
-    let drops = counters
-        .get("module_frames_dropped_no_route_last_10m")?
-        .as_u64()?;
-    if drops == 0 {
-        return None;
-    }
-    let top_module = counters
-        .get("module_frames_dropped_no_route_by_module")
-        .and_then(Value::as_object)
-        .and_then(|modules| {
-            modules
-                .iter()
-                .filter_map(|(module_id, count)| count.as_u64().map(|count| (module_id, count)))
-                .max_by(|(left_id, left_count), (right_id, right_count)| {
-                    left_count
-                        .cmp(right_count)
-                        .then_with(|| right_id.cmp(left_id))
-                })
-                .map(|(module_id, _)| module_id)
-        })
-        .map(String::as_str)
-        .unwrap_or("unknown");
-    Some(format!("frame drops ({drops} in 10m, top: {top_module})"))
 }
 
 fn dashboard_health_status(health_entries: &[Value], module: &Value) -> String {
@@ -9189,6 +9149,41 @@ mod tests {
         assert_eq!(
             dashboard_alerts_line(&sustained),
             Some("alerts: frame drops (14 in 10m, top: omega)".to_string())
+        );
+    }
+
+    #[test]
+    fn dashboard_alert_line_shows_low_disk_alongside_other_alerts() {
+        let mut describe = json!({
+            "disk": {
+                "path": "/data/cortexkit",
+                "available_bytes": 1_610_612_736_u64,
+                "total_bytes": 107_374_182_400_u64,
+                "low": true,
+                "checked_at_ms": 123
+            }
+        });
+        let disk_alert =
+            "alerts: Low disk space (1.5 GiB free); CortexKit modules may fail to save";
+        assert_eq!(
+            dashboard_alerts_line(&describe).as_deref(),
+            Some(disk_alert)
+        );
+
+        describe["counters"] = json!({
+            "module_frames_dropped_no_route_last_10m": 14,
+            "module_frames_dropped_no_route_nonzero_minutes_last_10m": 10
+        });
+        assert_eq!(
+            dashboard_alerts_line(&describe),
+            Some(format!(
+                "{disk_alert} · frame drops (14 in 10m, top: unknown)"
+            ))
+        );
+        describe["disk"]["low"] = json!(false);
+        assert_eq!(
+            dashboard_alerts_line(&describe).as_deref(),
+            Some("alerts: frame drops (14 in 10m, top: unknown)")
         );
     }
 

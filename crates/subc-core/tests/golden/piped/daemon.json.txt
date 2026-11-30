@@ -38,6 +38,13 @@ exit: Some(0)
     "route_released_epoch_fenced": 0,
     "stalled_cancels": 0
   },
+  "disk": {
+    "available_bytes": "<disk_readings>",
+    "checked_at_ms": "<disk_readings>",
+    "low": "<disk_readings>",
+    "path": "<disk_readings>",
+    "total_bytes": "<disk_readings>"
+  },
   "machine_id": "<machine_ids>",
   "op": "server.describe",
   "pid": "<pids>",

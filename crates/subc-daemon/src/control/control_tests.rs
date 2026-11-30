@@ -2857,6 +2857,63 @@ async fn hello_ack_and_server_describe_carry_the_configured_machine_id() {
     assert_eq!(machine_id.as_deref(), Some(id.as_str()));
 }
 
+#[tokio::test]
+async fn server_describe_reports_disk_after_first_sample() {
+    use subc_control::disk::DiskStatus;
+    use subc_os::host::DiskSpace;
+
+    let root = ScratchDir::new("server-describe-disk");
+    let ancestor = root.path().to_path_buf();
+    let path = ancestor.join("not-yet-created/cortexkit");
+    let (mut status, monitor) = crate::disk_monitor::spawn_with_reader(path.clone(), move |path| {
+        assert_eq!(path, ancestor);
+        Some(DiskSpace {
+            free_bytes: 1 << 30,
+            total_bytes: 100 << 30,
+        })
+    });
+    let handler =
+        ControlHandler::new(Arc::new(Registry::default())).with_disk_status(status.clone());
+    tokio::time::timeout(Duration::from_secs(5), status.changed())
+        .await
+        .expect("the monitor should sample without waiting a minute")
+        .unwrap();
+    monitor.abort();
+
+    let described = handler
+        .handle_control_frame(
+            &route_ctx(ConnectionId::new(1)).0,
+            Frame::build(
+                FrameType::Request,
+                control_flags(),
+                0,
+                0,
+                9,
+                serde_json::to_vec(&ClientControlRequest::ServerDescribe {}).unwrap(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let ClientControlResponse::ServerDescribe {
+        disk: Some(disk), ..
+    } = serde_json::from_slice(&described[0].body).unwrap()
+    else {
+        panic!("server.describe should include the first disk sample");
+    };
+    assert!(disk.checked_at_ms > 0);
+    assert_eq!(
+        *disk,
+        DiskStatus {
+            path: path.to_string_lossy().into_owned(),
+            available_bytes: 1 << 30,
+            total_bytes: 100 << 30,
+            low: true,
+            checked_at_ms: disk.checked_at_ms,
+        }
+    );
+}
+
 #[test]
 fn hello_ack_delivers_resolved_storage_descriptor_per_module() {
     // With a central sqlite storage policy, each registering module gets its

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.45.0
+
+- Add optional `disk` status to `server.describe` and a shared low-space rule.
+  Older daemon replies still decode without `disk`. Rust constructors and
+  exhaustive matches for `ServerDescribe` must account for the new field.
+
 ## 0.44.1
 
 - Define `app.trust`, `app.trusted`, and `app.untrust`, and add an optional

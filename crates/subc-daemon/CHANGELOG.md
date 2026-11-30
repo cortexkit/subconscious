@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.20
+
+- Check space on the data volume at startup and every minute, logging when
+  space becomes low or recovers. Report the latest sample in `server.describe`.
+
 ## 0.54.19
 
 - Warn when a module spawn reaches its claim connection cap, with live and

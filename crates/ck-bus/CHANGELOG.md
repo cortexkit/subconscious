@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.26
+
+- Require subc-client-rs 0.44.5 and use subc-control 0.45.0 in tests.
+
 ## 0.13.25
 
 - The hub share's label for paired computers reads "Join this message hub".

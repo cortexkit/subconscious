@@ -701,6 +701,7 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 config_path: None,
                 pid: None,
                 uptime_ms: None,
+                disk: None,
             },
         ),
         (
@@ -735,6 +736,7 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 config_path: None,
                 pid: Some(4242),
                 uptime_ms: Some(90_123),
+                disk: None,
             },
         ),
         (
@@ -755,6 +757,7 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 config_path: Some("/Users/alex/.config/cortexkit/subc.jsonc".into()),
                 pid: None,
                 uptime_ms: None,
+                disk: None,
             },
         ),
         (

@@ -405,6 +405,7 @@ pub struct ControlHandler {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) upgrade: Option<Arc<upgrade_in_place::Runtime>>,
     daemon_provenance: DaemonProvenanceFacts,
+    disk_status: Option<crate::disk_monitor::StatusReceiver>,
     #[cfg(test)]
     control_dispatch_delay: Option<Duration>,
     #[cfg(test)]
@@ -607,6 +608,7 @@ impl ControlHandler {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             upgrade: None,
             daemon_provenance: DaemonProvenanceFacts::default(),
+            disk_status: None,
             #[cfg(test)]
             control_dispatch_delay: None,
             #[cfg(test)]

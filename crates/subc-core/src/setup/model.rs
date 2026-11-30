@@ -32,10 +32,16 @@ pub enum Component {
     Cerebellum,
     Plexus,
     Basal,
+    Callosum,
+    Thalamus,
+    Prefrontal,
+    Occipital,
+    Colliculus,
+    Engram,
 }
 
 impl Component {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 21] = [
         Self::Core,
         Self::Aft,
         Self::Mc,
@@ -51,6 +57,12 @@ impl Component {
         Self::Cerebellum,
         Self::Plexus,
         Self::Basal,
+        Self::Callosum,
+        Self::Thalamus,
+        Self::Prefrontal,
+        Self::Occipital,
+        Self::Colliculus,
+        Self::Engram,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -70,6 +82,12 @@ impl Component {
             Self::Cerebellum => "cerebellum",
             Self::Plexus => "plexus",
             Self::Basal => "basal",
+            Self::Callosum => "callosum",
+            Self::Thalamus => "thalamus",
+            Self::Prefrontal => "prefrontal",
+            Self::Occipital => "occipital",
+            Self::Colliculus => "colliculus",
+            Self::Engram => "engram",
         }
     }
 
@@ -77,6 +95,7 @@ impl Component {
         match self {
             Self::Core => None,
             Self::Mc => Some("magic-context"),
+            Self::Thalamus => Some("thalamus-harness"),
             _ => Some(self.label()),
         }
     }
@@ -92,6 +111,9 @@ impl Component {
             }
             (Self::Cerebellum, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
                 Some("cerebellum is not offered on Windows")
+            }
+            (Self::Prefrontal, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
+                Some("prefrontal is not offered on Windows yet")
             }
             _ => None,
         }
@@ -113,6 +135,12 @@ impl Component {
             Self::Cerebellum => Some("Browser and Computer Use"),
             Self::Plexus => Some("Connectors"),
             Self::Basal => Some("Automations"),
+            Self::Callosum => Some("Computers and Phones"),
+            Self::Thalamus => Some("Agent Harnesses"),
+            Self::Prefrontal => Some("Agent Coordination"),
+            Self::Occipital => Some("App Chats"),
+            Self::Colliculus => Some("Voice and Media"),
+            Self::Engram => Some("Backups"),
             _ => None,
         }
     }
@@ -130,7 +158,6 @@ impl Component {
     pub fn module_display_name(id: &str) -> Option<&'static str> {
         match id {
             "aft" => Some("AFT"),
-            "callosum" => Some("Computers and Phones"),
             "ckbus" => Some("Message Bus"),
             "inspect" => Some("Process Inspection"),
             "nats-hub" => Some("Message Bus Hub"),
@@ -897,6 +924,9 @@ impl fmt::Display for SetupOperation {
             Self::ConfigureMessageBus => formatter.write_str("message bus: checked after the vault is live"),
             Self::WriteModuleSettings { path, .. } => write!(formatter, "write {}", path.display()),
             Self::EnsureBrocaKey { observation, .. } => write!(formatter, "ensure Broca deployment key: {observation}"),
+            Self::GrantComponentVault { component: Component::Prefrontal } => {
+                write!(formatter, "ensure prefrontal vault grants and their keys")
+            }
             Self::GrantComponentVault { component } => write!(formatter, "ensure {component} vault grants"),
             Self::RegisterCerebellumNativeHost => formatter.write_str("ensure Chrome native messaging with ck-cerebellum-native-host --register"),
             Self::EnsureCerebellumExtension { path, .. } => write!(formatter, "extract Chrome extension to {}; load that folder in chrome://extensions with Developer mode on; macOS permissions: Accessibility, Screen Recording and Input Monitoring", path.display()),

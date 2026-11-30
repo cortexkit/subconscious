@@ -1680,7 +1680,12 @@ mod tests {
                 Component::Entorhinal,
                 Component::Astrocyte,
                 Component::Striatum,
-                Component::Broca
+                Component::Broca,
+                Component::Callosum,
+                Component::Thalamus,
+                Component::Occipital,
+                Component::Colliculus,
+                Component::Engram,
             ]
         );
         for component in [
@@ -1689,6 +1694,7 @@ mod tests {
             Component::Cerebellum,
             Component::Plexus,
             Component::Basal,
+            Component::Prefrontal,
         ] {
             assert!(plan.outcomes.iter().any(|outcome| matches!(outcome,
                 PlanOutcome::LeftOut { component: omitted, .. } if *omitted == component)));
@@ -1711,17 +1717,54 @@ mod tests {
     }
 
     #[test]
+    fn bare_setup_plans_the_new_stack_when_all_target_assets_are_available() {
+        for target in AlphaTarget::ALL {
+            let mut observed = observed_setup();
+            observed.platform = PlatformObservation::Supported(target);
+            let plan = plan_setup(&observed, &SetupRequest::install(vec![]));
+            assert!(plan.is_authorized(), "{target}: {}", plan.render());
+            for component in [
+                Component::Callosum,
+                Component::Thalamus,
+                Component::Prefrontal,
+                Component::Occipital,
+                Component::Colliculus,
+                Component::Engram,
+            ] {
+                let offered = !(component == Component::Prefrontal
+                    && matches!(target, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64));
+                assert_eq!(
+                    plan.validation.contains(&component),
+                    offered,
+                    "{target}: {component}"
+                );
+                for step in [
+                    SetupOperation::InstallComponent { component },
+                    SetupOperation::ConfigureComponent { component },
+                    SetupOperation::EnableComponent { component },
+                ] {
+                    assert_eq!(plan.operations.contains(&step), offered, "{target}: {step}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn bare_setup_platform_goldens() {
         const COMMON: &str = "install core\ninstall aft\ninstall insula — file/API providers; cookies only from vault deposits on every OS, never browser stores\ninstall claustrum\ninstall synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives\ninstall fusiform (Model Catalog)\ninstall cingulate (Approvals)\ninstall entorhinal (Agents and Projects)\ninstall astrocyte (Spend Records)\ninstall striatum (AI Model Routing)\ninstall broca (Model Runner)";
         const CEREBELLUM: &str = "install cerebellum (Browser and Computer Use)";
         const PLEXUS: &str = "install plexus (Connectors)";
         const BASAL: &str = "install basal (Automations)";
+        const DEVICES: &str =
+            "install callosum (Computers and Phones)\ninstall thalamus (Agent Harnesses)";
+        const PREFRONTAL: &str = "install prefrontal (Agent Coordination)";
+        const APPS: &str = "install occipital (App Chats)\ninstall colliculus (Voice and Media)\ninstall engram (Backups)";
         const CATALOG: &str = "fusiform (Model Catalog): fetching the model catalog";
         let unpublished = format!("mc: left out — {}", super::super::text::MC_UNPUBLISHED_NOTE);
         for (target, expected) in [
-            (AlphaTarget::DarwinArm64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{unpublished}\n{CATALOG}")),
-            (AlphaTarget::LinuxX64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): agent browser only on Linux")),
-            (AlphaTarget::WindowsX64, format!("{COMMON}\nmc: left out — magic-context is not available on this platform yet\nfusiform (Model Catalog): offered on Windows before its own tests run natively there\n{CATALOG}\nstriatum (AI Model Routing): offered on Windows before its own tests run natively there\nbroca (Model Runner): offered on Windows before its own tests run natively there\ncerebellum (Browser and Computer Use): left out — cerebellum is not offered on Windows\nplexus (Connectors): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet")),
+            (AlphaTarget::DarwinArm64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}")),
+            (AlphaTarget::LinuxX64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): agent browser only on Linux")),
+            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{APPS}\nmc: left out — magic-context is not available on this platform yet\nfusiform (Model Catalog): offered on Windows before its own tests run natively there\n{CATALOG}\nstriatum (AI Model Routing): offered on Windows before its own tests run natively there\nbroca (Model Runner): offered on Windows before its own tests run natively there\ncerebellum (Browser and Computer Use): left out — cerebellum is not offered on Windows\nplexus (Connectors): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet\nprefrontal (Agent Coordination): left out — prefrontal is not offered on Windows yet")),
         ] {
             let mut observed = observed_setup();
             observed.components.clear();

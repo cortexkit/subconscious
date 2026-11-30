@@ -2287,6 +2287,46 @@ fn setup_index(base: &str, mc_archive: Option<&[u8]>) -> (Value, BTreeMap<String
     )
 }
 
+fn setup_stack_index(base: &str) -> (Value, BTreeMap<String, Vec<u8>>) {
+    use subc_core::setup::{component_binaries_for_target, AlphaTarget, Component};
+
+    let (mut index, blobs) = setup_index(base, None);
+    let target_name = host_target();
+    let target = AlphaTarget::ALL
+        .into_iter()
+        .find(|target| target.label() == target_name)
+        .unwrap();
+    let fixture = |name| fixture_asset(format!("{base}/{name}.zip"), "12".repeat(32), 100, None);
+    for component in Component::ALL {
+        if matches!(component, Component::Core | Component::Claustrum) {
+            continue;
+        }
+        let binaries = match component {
+            Component::Callosum => &["ck-callosum"],
+            Component::Thalamus => &["ck-thalamus-harness"],
+            Component::Prefrontal => &["ck-prefrontal"],
+            Component::Occipital => &["ck-occipital"],
+            Component::Colliculus => &["ck-colliculus"],
+            Component::Engram => &["ck-engram"],
+            _ => component_binaries_for_target(component, target),
+        };
+        let assets = binaries
+            .iter()
+            .map(|&name| (name.to_owned(), fixture(name)))
+            .collect::<serde_json::Map<_, _>>();
+        index["components"][component.label()] =
+            index_component("v0.1.0", Some("0.1.0"), &target_name, []);
+        index["components"][component.label()]["assets"][&target_name] = Value::Object(assets);
+    }
+    index["components"]["plexus"]["assets"][&target_name]["ck-plexus-catalog"] =
+        fixture("ck-plexus-catalog");
+    if target == AlphaTarget::DarwinArm64 {
+        index["components"]["cerebellum"]["assets"][&target_name]["ck-cerebellum-extension"] =
+            fixture("ck-cerebellum-extension");
+    }
+    (index, blobs)
+}
+
 fn index_component<const N: usize>(
     release: &str,
     version: Option<&str>,
@@ -2308,6 +2348,19 @@ fn index_component<const N: usize>(
 
 fn fixture_asset(url: String, sha256: String, bytes: u64, reports: Option<&str>) -> Value {
     json!({"url": url, "sha256": sha256, "bytes": bytes, "reports": reports})
+}
+
+#[cfg(unix)]
+fn thalamus_fixture_archive() -> Vec<u8> {
+    stored_zip(&[
+        (
+            "ck-thalamus-harness",
+            b"#!/bin/sh\necho 'ck-thalamus-harness 0.1.0'\n",
+        ),
+        ("opencode2-plugin/thalamus/index.ts", b"export {}"),
+        ("pi-extension/thalamus/index.ts", b"export {}"),
+        ("claude-code-plugin/thalamus/plugin.json", b"{}"),
+    ])
 }
 
 fn message_bus_fixture_archive(binary: &str) -> (Vec<u8>, String) {
@@ -4133,6 +4186,77 @@ fn setup_basal_dry_run_lists_the_pair_and_its_needs() {
     assert!(!fixture.data_home.join("cortexkit/bin/ck-basal").exists());
 }
 
+#[test]
+fn bare_setup_dry_run_plans_the_new_stack_modules_from_the_signed_index() {
+    let fixture = SetupFixture::installed("ck-setup-stack-plan");
+    let index = serve_signed_index(setup_stack_index);
+    let output = fixture
+        .command(&index, &["setup", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    let bin = fixture.data_home.join("cortexkit/bin");
+    for (label, id, binaries, grant) in [
+        ("callosum", "callosum", &["ck-callosum"][..], true),
+        (
+            "thalamus",
+            "thalamus-harness",
+            &["ck-thalamus-harness"][..],
+            true,
+        ),
+        ("prefrontal", "prefrontal", &["ck-prefrontal"][..], true),
+        ("occipital", "occipital", &["ck-occipital"][..], false),
+        ("colliculus", "colliculus", &["ck-colliculus"][..], true),
+        ("engram", "engram", &["ck-engram"][..], true),
+    ] {
+        if label == "prefrontal" && cfg!(windows) {
+            assert!(
+                stdout.contains("prefrontal is not offered on Windows yet"),
+                "{stdout}"
+            );
+            assert!(
+                !stdout.contains("would download and verify ck-prefrontal"),
+                "{stdout}"
+            );
+            continue;
+        }
+        assert!(
+            stdout.contains(&format!("would configure {id} in ")),
+            "{stdout}"
+        );
+        assert!(stdout.contains(&format!("+    \"{id}\": {{")), "{stdout}");
+        assert_eq!(
+            stdout.contains(&format!("would ensure {label} vault grants")),
+            grant,
+            "{stdout}"
+        );
+        for binary in binaries {
+            assert!(
+                stdout.contains(&format!("would download and verify {binary} (")),
+                "{stdout}"
+            );
+            assert!(!bin.join(platform_binary(binary)).exists());
+        }
+    }
+    for capability in ["app-server/v1", "tool-display/v1"] {
+        assert!(
+            stdout.contains(&format!("\"{capability}\": \"occipital\"")),
+            "{stdout}"
+        );
+    }
+    let profile = fixture
+        .data_home
+        .join("cortexkit")
+        .join("callosum")
+        .join("fed-profile.json");
+    assert!(
+        stdout.contains(&format!("would write {}", profile.display())),
+        "{stdout}"
+    );
+    assert!(!profile.exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn setup_basal_places_the_unmodified_pair_and_writes_only_one_reserved_entry() {
@@ -4213,6 +4337,130 @@ fn setup_verbose_keeps_every_preexisting_outcome_line() {
     ] {
         assert!(stdout.contains(outcome), "missing {outcome:?}:\n{stdout}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_thalamus_installs_the_binary_without_the_bundled_host_plugins() {
+    let fixture = SetupFixture::installed("ck-setup-thalamus-placement");
+    let index = serve_signed_index(|base| {
+        let (mut index, mut blobs) = setup_index(base, None);
+        let archive = thalamus_fixture_archive();
+        let path = "/ck-thalamus-harness.zip";
+        index["components"]["thalamus"] = index_component(
+            "v0.1.0",
+            Some("0.1.0"),
+            &host_target(),
+            [(
+                "ck-thalamus-harness",
+                fixture_asset(
+                    format!("{base}{path}"),
+                    sha256_hex(&archive),
+                    archive.len() as u64,
+                    Some("0.1.0"),
+                ),
+            )],
+        );
+        blobs.insert(path.to_owned(), archive);
+        (index, blobs)
+    });
+    let output = fixture
+        .command(&index, &["setup", "thalamus"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+
+    let data = fixture.data_home.join("cortexkit");
+    let bin = data.join("bin");
+    assert!(bin.join("ck-thalamus-harness").is_file());
+    for folder in ["opencode2-plugin", "pi-extension", "claude-code-plugin"] {
+        assert!(!bin.join(folder).exists());
+        assert!(!data.join(folder).exists());
+    }
+    let config_home = fixture.config_home.join("cortexkit");
+    let config = fs::read_to_string(config_home.join("subc.jsonc")).unwrap();
+    let config: Value = serde_json::from_str(&subc_jsonc::jsonc_to_json(&config).unwrap()).unwrap();
+    assert_eq!(
+        config["modules"]["thalamus-harness"],
+        json!({
+            "program": bin.join("ck-thalamus-harness"),
+            "reserved": true,
+            "registration_channel": true,
+            "carry_containment": true,
+        })
+    );
+    assert!(config["modules"].get("thalamus").is_none());
+    assert!(!config_home.join("thalamus-harness.jsonc").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_callosum_creates_the_data_profile_once() {
+    let fixture = SetupFixture::installed("ck-setup-callosum-profile");
+    let index = serve_signed_index(|base| {
+        let (mut index, mut blobs) = setup_index(base, None);
+        let archive = fixture_archive(fixture._root.path(), "ck-callosum", "ck-callosum 0.1.0", 0);
+        let path = "/ck-callosum.zip";
+        index["components"]["callosum"] = index_component(
+            "v0.1.0",
+            Some("0.1.0"),
+            &host_target(),
+            [(
+                "ck-callosum",
+                fixture_asset(
+                    format!("{base}{path}"),
+                    sha256_hex(&archive),
+                    archive.len() as u64,
+                    Some("0.1.0"),
+                ),
+            )],
+        );
+        blobs.insert(path.to_owned(), archive);
+        (index, blobs)
+    });
+    let setup = || {
+        fixture
+            .command(&index, &["setup", "callosum"])
+            .output()
+            .unwrap()
+    };
+    assert_exit(&setup(), 0);
+    let data = fixture.data_home.join("cortexkit");
+    let home = data.join("callosum");
+    let path = home.join("fed-profile.json");
+    let profile: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        profile,
+        json!({
+            "device_key_path": home.join("legacy-device-key.json"),
+            "listen_addr": "0.0.0.0:7841",
+            "rendezvous": {
+                "account": true,
+                "control_url": "wss://rdv.cortexkit.io/v1/ws",
+                "relay_base_url": "wss://rdv.cortexkit.io",
+                "device_token_path": home.join("legacy-device-token.json"),
+            },
+            "peers": [],
+            "expose_profiles": {},
+        })
+    );
+    let config = fs::read_to_string(fixture.config_home.join("cortexkit/subc.jsonc")).unwrap();
+    let config: Value = serde_json::from_str(&subc_jsonc::jsonc_to_json(&config).unwrap()).unwrap();
+    assert_eq!(
+        config["modules"]["callosum"],
+        json!({
+            "program": data.join("bin/ck-callosum"),
+            "reserved": true,
+            "registration_channel": true,
+            "reserved_prefixes": ["fed:"],
+            "env": { "FED_PROFILE": &path },
+        })
+    );
+
+    let operator_edit = [fs::read(&path).unwrap().as_slice(), b"\n"].concat();
+    fs::write(&path, &operator_edit).unwrap();
+    assert_exit(&setup(), 0);
+    assert_eq!(fs::read(&path).unwrap(), operator_edit);
 }
 
 // The apply path registers and starts the daemon through the service

@@ -238,8 +238,12 @@ The binaries each component needs on each target are listed in
 Core includes `ck-subc`, `ck-subc-mcp`, `ck-script-runner-bun`,
 `ck-script-runner-python`, `ck-nats-engine`, `ck-nats-server`, and `ck-bus`
 from this repository's release lane; `ck` itself is placed by the bootstrap
-installer. Setup never downloads Magic Context on Windows. Cerebellum is not
-offered on Windows and provides only the agent browser on Linux. On macOS its
+installer. On macOS Synapse requires `ck-synapse`, `ck-synapse-opctl`,
+`ck-synapse-worker-ane-direct`, and `ck-synapse-worker-llama`. Linux and Windows
+use the same set without the Apple Neural Engine worker. Setup checks `ck health synapse`, not
+whether the VM or host has a usable inference backend. Setup never downloads
+Magic Context on Windows. Cerebellum is not offered on Windows and provides only
+the agent browser on Linux. On macOS its
 native host is a command program and its browser extension zip
 (`ck-cerebellum-extension-darwin-arm64.zip`) is a separate
 release asset, not a binary. Plexus requires `ck-plexus`, `ck-plexus-admin`,
@@ -275,7 +279,8 @@ The command surface is:
 
 - `ck setup` selects core and all components: `aft`, `mc`, `insula`, `claustrum`,
   `synapse`, `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`,
-  `broca`, `cerebellum`, `plexus`, and `basal`. Bare setup explains why it left out each
+  `broca`, `cerebellum`, `plexus`, `basal`, `callosum`, `thalamus`, `prefrontal`,
+  `occipital`, `colliculus`, and `engram`. Bare setup explains why it left out each
   optional component, including dependents whose needs could not be satisfied.
   It still installs the rest. Core and the vault cannot be left out. The plan
   marks fusiform, striatum and broca as Windows previews: they are offered
@@ -338,6 +343,51 @@ The command surface is:
   worker and then the module, and starts Basal and checks its health. On a
   placement failure, the journal restores both old binaries before restarting
   Basal. Upgrade does not start a module that was left disabled.
+- `ck setup callosum` installs `ck-callosum`, needs Core and Claustrum, and
+  writes a reserved `modules.callosum` entry with a registration channel, the
+  reserved `fed:` prefix and `FED_PROFILE` pointing at the data directory's
+  `callosum/fed-profile.json`. It creates that profile only if absent, enabling
+  account rendezvous and the direct listener on port 7841. Callosum makes its
+  own identity on first start. Setup grants Callosum exact read access to
+  `kem:bus-seal:1`, `kem:fleet-epoch-wrap:1`, `kem:vault-transfer:1`,
+  `signing:fleet-record:1` and `signing:msgsig`. Setup does not run
+  `ck auth transfer init` to create the transfer key. First-computer setup sets
+  the hub through Callosum without forcing a hub change on a paired computer;
+  account enrollment is separate. The initial profile's exposure lists are
+  empty, so a paired phone or desktop gets no operations until configured by
+  hand. Known gap: **declaration-based access** would let modules declare the
+  operations paired devices may call instead of requiring manual lists.
+- `ck setup thalamus` installs `ck-thalamus-harness`, needs Core and Claustrum,
+  and grants `reserved:thalamus-harness` read access to the vault's `llm-provider`
+  and `llm-gateway` categories. Setup writes a reserved `modules.thalamus-harness` entry with a
+  registration channel and `carry_containment: true`, but no settings file.
+  Setup installs only the binary from the release archive. The module can
+  report healthy without any hosts, but cannot run an agent session until a host is
+  deployed. Known gap: **ck setup places Thalamus host plugins** will cover the
+  bundled plugins, hosts, deployment configuration and sign-in plugin.
+- `ck setup prefrontal` installs `ck-prefrontal` on macOS and Linux and needs
+  only Core. Setup writes a reserved `modules.prefrontal` entry with a
+  registration channel. The daemon treats it as critical and reports degraded
+  health without restarting it solely for being degraded. Setup does not write
+  a Prefrontal settings file. In the vault, setup creates `kem:mac-push:1` and
+  `signing:agent-assertion:1` only if absent, then grants `reserved:prefrontal`
+  exact read and seal access to the former and exact read and sign access to
+  the latter. Prefrontal is not offered on Windows until its port is complete.
+- `ck setup occipital` installs `ck-occipital` for app chats. It needs only
+  Core and uses its managed storage. Setup writes a reserved `modules.occipital`
+  entry with a registration channel and binds `app-server/v1` and
+  `tool-display/v1` to `occipital` in `reserved_capabilities`. Occipital needs
+  no vault grants or settings file. Callosum controls access from paired devices.
+- `ck setup colliculus` installs `ck-colliculus`, selecting Core, Striatum,
+  Claustrum and Fusiform. It writes a reserved `modules.colliculus` entry with a
+  registration channel and grants `reserved:colliculus` read access to the
+  vault's `media-provider` category. Setup does not write Colliculus settings.
+- `ck setup engram` installs `ck-engram` and needs only Core. Setup writes a
+  reserved `modules.engram` entry with a registration channel, but no settings
+  file. Setup grants `reserved:engram` exact `open` access to `kem:bus-seal:1`.
+  Engram creates its own data directory and catalog.
+  It creates its backup and device keys when the operator enables backup and
+  opens the bus seal only during a move; setup leaves cloud backup off.
 - `ck setup --dry-run` is strictly read-only: it prints the full setup plan,
   including observations, proposed mutations, and refusals, without creating,
   replacing, registering, starting, or changing anything. Its plan must be

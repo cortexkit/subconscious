@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.47
+
+- Manage Callosum, Thalamus, Prefrontal, Occipital, Colliculus, and Engram in
+  `ck setup` and `ck upgrade` when their releases are available.
+- Use the direct Apple Neural Engine worker from the macOS Synapse release
+  instead of requiring the retired worker and unreleased assets.
+
 ## 0.24.46
 
 - Show low disk space on the `ck` dashboard. `ck doctor` reports an error below

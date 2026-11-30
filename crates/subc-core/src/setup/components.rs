@@ -531,10 +531,16 @@ pub fn module_program(component: Component) -> Option<&'static str> {
         Component::Cerebellum => Some("ck-cerebellum"),
         Component::Plexus => Some("ck-plexus"),
         Component::Basal => Some("ck-basal"),
+        Component::Callosum => Some("ck-callosum"),
+        Component::Thalamus => Some("ck-thalamus-harness"),
+        Component::Prefrontal => Some("ck-prefrontal"),
+        Component::Occipital => Some("ck-occipital"),
+        Component::Colliculus => Some("ck-colliculus"),
+        Component::Engram => Some("ck-engram"),
     }
 }
 
-const SUPERVISED_MODULE_IDS: [(&str, &str); 16] = [
+const SUPERVISED_MODULE_IDS: &[(&str, &str)] = &[
     // Core has supervised companions, but the daemon itself is not a module.
     ("ck-subc-mcp", "subc-mcp"),
     ("ck-bus", "ckbus"),
@@ -552,11 +558,17 @@ const SUPERVISED_MODULE_IDS: [(&str, &str); 16] = [
     ("ck-cerebellum", "cerebellum"),
     ("ck-plexus", "plexus"),
     ("ck-basal", "basal"),
+    ("ck-callosum", "callosum"),
+    ("ck-thalamus-harness", "thalamus-harness"),
+    ("ck-prefrontal", "prefrontal"),
+    ("ck-occipital", "occipital"),
+    ("ck-colliculus", "colliculus"),
+    ("ck-engram", "engram"),
 ];
 
 /// Returns the managed program names and their corresponding daemon supervisor IDs.
 pub fn supervised_module_ids() -> &'static [(&'static str, &'static str)] {
-    &SUPERVISED_MODULE_IDS
+    SUPERVISED_MODULE_IDS
 }
 
 /// Maps managed program binaries to daemon supervisor ids. Sidecar binaries
@@ -577,6 +589,9 @@ pub(super) fn component_needs(component: Component) -> &'static [Component] {
         Cerebellum => &[Core, Claustrum, Cingulate, Entorhinal],
         Plexus => &[Claustrum, Entorhinal],
         Basal => &[Core, Cingulate, Entorhinal],
+        Callosum | Thalamus => &[Core, Claustrum],
+        Colliculus => &[Core, Striatum, Claustrum, Fusiform],
+        Prefrontal | Occipital | Engram => &[Core],
     }
 }
 
@@ -634,19 +649,13 @@ pub fn component_binaries_for_target(
         (Component::Mc, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => &[],
         (Component::Insula, _) => &["ck-insula"],
         (Component::Claustrum, _) => &["ck-claustrum", "ck-auth"],
-        // ck-synapse-worker-mlx is deliberately absent: it is synapse's frozen
-        // reference engine, not a serving lane (production Metal embedding runs
-        // in-process in ck-synapse), and its metallib can only load from beside
-        // the executable, which the one-binary-per-archive contract cannot carry.
-        // ck-synapse-worker-ane-swift is the CoreML executable the ane launcher
-        // resolves as its sibling, so it ships as its own named asset.
+        // The macOS release ships the direct Apple Neural Engine worker. The
+        // retired CoreML launcher and its Swift executable are not release assets.
         (Component::Synapse, AlphaTarget::DarwinArm64) => &[
             "ck-synapse",
             "ck-synapse-opctl",
+            "ck-synapse-worker-ane-direct",
             "ck-synapse-worker-llama",
-            "ck-synapse-worker-ane",
-            "ck-synapse-worker-ane-swift",
-            "ck-synapse-worker-decode",
         ],
         (
             Component::Synapse,
@@ -668,6 +677,14 @@ pub fn component_binaries_for_target(
         (Component::Cerebellum, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => &[],
         (Component::Plexus, _) => &["ck-plexus", "ck-plexus-admin"],
         (Component::Basal, _) => &["ck-basal", "ck-basal-worker"],
+        (Component::Callosum, _) => &["ck-callosum"],
+        (Component::Thalamus, _) => &["ck-thalamus-harness"],
+        // Prefrontal does not build for Windows until its port is complete.
+        (Component::Prefrontal, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => &[],
+        (Component::Prefrontal, _) => &["ck-prefrontal"],
+        (Component::Occipital, _) => &["ck-occipital"],
+        (Component::Colliculus, _) => &["ck-colliculus"],
+        (Component::Engram, _) => &["ck-engram"],
     }
 }
 
@@ -1699,7 +1716,7 @@ mod tests {
             let program = module_program(component).expect("module component has a program");
             assert_eq!(supervised_module_id(program), Some(module_id));
             if component_binaries(component).is_empty() {
-                // Not shipped on this host target (MC on Windows): the table
+                // Not shipped on this host target: the table
                 // rows still hold, but there is no roster entry to bind.
                 continue;
             }
@@ -1715,7 +1732,7 @@ mod tests {
             assert!(
                 Component::ALL.into_iter().any(|component| {
                     AlphaTarget::ALL.into_iter().any(|target| {
-                        component_binaries_for_target(component, target).contains(&binary)
+                        component_binaries_for_target(component, target).contains(binary)
                     })
                 }),
                 "supervisor row {binary} -> {module_id} has no managed binary"
@@ -2120,16 +2137,61 @@ mod tests {
             [
                 "ck-synapse",
                 "ck-synapse-opctl",
+                "ck-synapse-worker-ane-direct",
                 "ck-synapse-worker-llama",
-                "ck-synapse-worker-ane",
-                "ck-synapse-worker-ane-swift",
-                "ck-synapse-worker-decode",
             ]
         );
         assert_eq!(
             component_binaries_for_target(Component::Synapse, AlphaTarget::LinuxX64),
             ["ck-synapse", "ck-synapse-opctl", "ck-synapse-worker-llama"]
         );
+    }
+
+    #[test]
+    fn setup_stack_binary_sets_match_the_target_releases_and_upgrade_roster() {
+        for (component, module_id, binaries) in [
+            (Component::Callosum, "callosum", &["ck-callosum"][..]),
+            (
+                Component::Thalamus,
+                "thalamus-harness",
+                &["ck-thalamus-harness"][..],
+            ),
+            (Component::Prefrontal, "prefrontal", &["ck-prefrontal"][..]),
+            (Component::Occipital, "occipital", &["ck-occipital"][..]),
+            (Component::Colliculus, "colliculus", &["ck-colliculus"][..]),
+            (Component::Engram, "engram", &["ck-engram"][..]),
+        ] {
+            for target in AlphaTarget::ALL {
+                let expected = if component == Component::Prefrontal
+                    && matches!(target, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64)
+                {
+                    &[]
+                } else {
+                    binaries
+                };
+                assert_eq!(
+                    component_binaries_for_target(component, target),
+                    expected,
+                    "{target}"
+                );
+            }
+            let upgrades = upgrade_roster([component]);
+            if component == Component::Prefrontal && cfg!(windows) {
+                assert!(upgrades.is_empty());
+                continue;
+            }
+            assert_eq!(
+                upgrades
+                    .iter()
+                    .map(|entry| entry.binary)
+                    .collect::<Vec<_>>(),
+                binaries
+            );
+            assert_eq!(upgrades[0].module_id(), Some(module_id));
+            assert!(upgrades[1..]
+                .iter()
+                .all(|entry| entry.module_id().is_none()));
+        }
     }
 
     fn asset(reports: Option<&str>) -> super::super::release_index::IndexAsset {

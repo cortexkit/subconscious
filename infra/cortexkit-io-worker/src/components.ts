@@ -15,7 +15,13 @@ export type ComponentId =
   | "entorhinal"
   | "cerebellum"
   | "plexus"
-  | "basal";
+  | "basal"
+  | "callosum"
+  | "thalamus"
+  | "prefrontal"
+  | "occipital"
+  | "colliculus"
+  | "engram";
 
 export type ResolveRule = "latest-non-draft" | "newest-ck-mc";
 
@@ -49,6 +55,12 @@ export const COMPONENTS: readonly ComponentSpec[] = [
   { id: "cerebellum", repository: "cortexkit/cerebellum", resolve: "latest-non-draft" },
   { id: "plexus", repository: "cortexkit/plexus", resolve: "latest-non-draft" },
   { id: "basal", repository: "cortexkit/basal", resolve: "latest-non-draft" },
+  { id: "callosum", repository: "cortexkit/callosum", resolve: "latest-non-draft" },
+  { id: "thalamus", repository: "cortexkit/thalamus", resolve: "latest-non-draft" },
+  { id: "prefrontal", repository: "cortexkit/prefrontal", resolve: "latest-non-draft" },
+  { id: "occipital", repository: "cortexkit/occipital", resolve: "latest-non-draft" },
+  { id: "colliculus", repository: "cortexkit/colliculus", resolve: "latest-non-draft" },
+  { id: "engram", repository: "cortexkit/engram", resolve: "latest-non-draft" },
 ];
 
 export interface TagFields {
@@ -117,7 +129,13 @@ export function parseTag(component: ComponentId, tag: string): TagFields | null 
     case "entorhinal":
     case "cerebellum":
     case "plexus":
-    case "basal": {
+    case "basal":
+    case "callosum":
+    case "thalamus":
+    case "prefrontal":
+    case "occipital":
+    case "colliculus":
+    case "engram": {
       const m = /^v(.+)$/.exec(tag);
       if (!m || m[1].length === 0) return null;
       return { version: m[1], train: null };

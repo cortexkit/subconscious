@@ -11,7 +11,10 @@ use subc_protocol::policy_root::{decode_public_key, key_id};
 const LEASE_RETRIES: usize = 10;
 const LEASE_DELAY: Duration = Duration::from_secs(2);
 
-type Grant = (&'static str, &'static str, &'static str);
+type Grant = (&'static str, &'static str, &'static str, &'static str);
+
+const MAC_PUSH: &str = "kem:mac-push:1";
+const AGENT_ASSERTION: &str = "signing:agent-assertion:1";
 
 #[derive(Deserialize)]
 pub(in crate::setup) struct Credential {
@@ -61,22 +64,66 @@ impl ListError {
 
 pub(super) fn component_grants(component: Component) -> &'static [Grant] {
     match component {
-        Component::Astrocyte => &[("reserved:astrocyte", "llm-provider", "list")],
+        Component::Astrocyte => &[("reserved:astrocyte", "category", "llm-provider", "list")],
         Component::Striatum => &[
-            ("reserved:striatum", "llm-provider", "list"),
-            ("reserved:striatum", "llm-gateway", "list"),
-            ("reserved:striatum", "media-provider", "list"),
+            ("reserved:striatum", "category", "llm-provider", "list"),
+            ("reserved:striatum", "category", "llm-gateway", "list"),
+            ("reserved:striatum", "category", "media-provider", "list"),
         ],
         Component::Broca => &[
-            ("reserved:broca", "llm-provider", "read"),
-            ("reserved:broca", "llm-gateway", "read"),
-            ("reserved:broca", "llm-gateway", "list"),
+            ("reserved:broca", "category", "llm-provider", "read"),
+            ("reserved:broca", "category", "llm-gateway", "read"),
+            ("reserved:broca", "category", "llm-gateway", "list"),
         ],
-        Component::Cerebellum => &[("reserved:cerebellum", "browser-session", "deposit")],
+        Component::Cerebellum => &[(
+            "reserved:cerebellum",
+            "category",
+            "browser-session",
+            "deposit",
+        )],
         Component::Plexus => &[
-            ("reserved:plexus", "github-app-native", "read"),
-            ("reserved:plexus", "web-search", "read"),
+            ("reserved:plexus", "category", "github-app-native", "read"),
+            ("reserved:plexus", "category", "web-search", "read"),
         ],
+        Component::Callosum => &[
+            ("reserved:callosum", "exact", "kem:bus-seal:1", "read"),
+            (
+                "reserved:callosum",
+                "exact",
+                "kem:fleet-epoch-wrap:1",
+                "read",
+            ),
+            ("reserved:callosum", "exact", "kem:vault-transfer:1", "read"),
+            (
+                "reserved:callosum",
+                "exact",
+                "signing:fleet-record:1",
+                "read",
+            ),
+            ("reserved:callosum", "exact", "signing:msgsig", "read"),
+        ],
+        Component::Thalamus => &[
+            (
+                "reserved:thalamus-harness",
+                "category",
+                "llm-provider",
+                "read",
+            ),
+            (
+                "reserved:thalamus-harness",
+                "category",
+                "llm-gateway",
+                "read",
+            ),
+        ],
+        Component::Prefrontal => &[
+            ("reserved:prefrontal", "exact", MAC_PUSH, "read"),
+            ("reserved:prefrontal", "exact", MAC_PUSH, "seal"),
+            ("reserved:prefrontal", "exact", AGENT_ASSERTION, "read"),
+            ("reserved:prefrontal", "exact", AGENT_ASSERTION, "sign"),
+        ],
+        Component::Colliculus => &[("reserved:colliculus", "category", "media-provider", "read")],
+        Component::Engram => &[("reserved:engram", "exact", "kem:bus-seal:1", "open")],
         _ => &[],
     }
 }
@@ -171,11 +218,59 @@ impl Auth<'_> {
     }
 
     pub fn ensure_component(&mut self, component: Component) -> Result<bool, String> {
-        let mut changed = false;
-        for &(principal, selector, op) in component_grants(component) {
-            changed |= self.grant(principal, "category", selector, op)?;
+        let mut changed = if component == Component::Prefrontal {
+            let listed = self.list()?;
+            let push = self.ensure_key(&listed, "mint-kem-key", MAC_PUSH)?;
+            let assertion = self.ensure_key(&listed, "mint-signing-key", AGENT_ASSERTION)?;
+            push || assertion
+        } else {
+            false
+        };
+        for &(principal, kind, selector, op) in component_grants(component) {
+            changed |= self.grant(principal, kind, selector, op)?;
         }
         Ok(changed)
+    }
+
+    fn ensure_key(&mut self, listed: &[Credential], verb: &str, id: &str) -> Result<bool, String> {
+        fn active(listed: &[Credential], id: &str) -> Result<bool, String> {
+            match listed.iter().find(|key| key.id == id) {
+                Some(key) if key.state == "active" => Ok(true),
+                Some(_) => Err(format!("{id} is in the vault but not active")),
+                None => Ok(false),
+            }
+        }
+        if active(listed, id)? {
+            return Ok(false);
+        }
+        let result = self.retry_lease(&[verb, "--id", id])?;
+        match result.exit_code {
+            Some(0) => Ok(true),
+            // The request may have succeeded before the reply was lost, or
+            // another caller may have created the key after our first list.
+            Some(5) => {
+                if active(&self.list()?, id)? {
+                    Ok(true)
+                } else {
+                    Err(format!(
+                        "ck auth {verb} --id {id} ended with an unknown outcome; rerun ck setup"
+                    ))
+                }
+            }
+            Some(1)
+                if result.stderr.lines().any(|line| {
+                    line.trim_start()
+                        .starts_with("error: credential already exists")
+                }) && active(&self.list()?, id)? =>
+            {
+                Ok(false)
+            }
+            _ => Err(format!(
+                "ck auth {verb} --id {id} failed{}: {}",
+                exit_description(&result),
+                result.explanation()
+            )),
+        }
     }
 }
 

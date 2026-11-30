@@ -144,7 +144,8 @@ ck setup --with aft,insula --dry-run
 
 The components `ck setup` knows are `aft`, `mc`, `insula`, `claustrum`,
 `synapse`, `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`,
-`broca`, `cerebellum`, `plexus`, and `basal`. A module that declares a minimum daemon
+`broca`, `cerebellum`, `plexus`, `basal`, `callosum`, `thalamus`, `prefrontal`,
+`occipital`, `colliculus`, and `engram`. A module that declares a minimum daemon
 version is refused before anything is downloaded when the installed daemon is
 older; run `ck upgrade` first.
 

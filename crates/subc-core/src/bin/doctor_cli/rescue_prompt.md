@@ -22,9 +22,12 @@ The `subc-mcp` module (`ck-subc-mcp`) presents the fleet to an MCP host.
 owns the local NATS message plane. `ck` also installs these modules, each from
 its own repository: `aft`, `magic-context`, `insula`, `claustrum`, `synapse`,
 `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`, `broca`,
-`cerebellum`, `plexus` (GitHub and web search connectors), and `basal`
-(scheduled and event-driven automations). Other modules
-may run too; `{{ck}} module list` shows them all.
+`cerebellum`, `plexus` (GitHub and web search connectors), `basal`
+(scheduled and event-driven automations), `callosum` (links to other computers
+and phones), `thalamus-harness` (the agent runner), `prefrontal` (agents, their
+boards and their work), `occipital` (the app server and tool display),
+`colliculus` (voice and media), and `engram` (backups and agent moves). Other
+modules may run too; `{{ck}} module list` shows them all.
 
 ## Diagnose before making changes
 

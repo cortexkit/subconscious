@@ -604,7 +604,15 @@ fn desired_values_with_key(
                 }),
             );
         }
-        Component::Claustrum | Component::Plexus | Component::Basal => {
+        Component::Claustrum
+        | Component::Plexus
+        | Component::Basal
+        | Component::Callosum
+        | Component::Thalamus
+        | Component::Prefrontal
+        | Component::Occipital
+        | Component::Colliculus
+        | Component::Engram => {
             let mut entry = Map::new();
             entry.insert(
                 "program".to_string(),
@@ -617,6 +625,24 @@ fn desired_values_with_key(
             );
             entry.insert("reserved".to_string(), Value::Bool(true));
             entry.insert("registration_channel".to_string(), Value::Bool(true));
+            if component == Component::Callosum {
+                entry.insert("reserved_prefixes".to_string(), serde_json::json!(["fed:"]));
+                entry.insert(
+                    "env".to_string(),
+                    serde_json::json!({
+                        "FED_PROFILE": super::callosum::profile_path(binary_home).to_string_lossy(),
+                    }),
+                );
+            }
+            if component == Component::Thalamus {
+                entry.insert("carry_containment".to_string(), Value::Bool(true));
+            }
+            if component == Component::Prefrontal {
+                entry.insert(
+                    "health".to_string(),
+                    serde_json::json!({"on_degraded": "report", "critical": true}),
+                );
+            }
             if let Some(key_path) = claustrum_key_path.filter(|_| component == Component::Claustrum)
             {
                 entry.insert(
@@ -626,7 +652,17 @@ fn desired_values_with_key(
                     }),
                 );
             }
-            values.insert(format!("modules.{component}"), Value::Object(entry));
+            let module_id = component.module_id().expect("non-core modules have an id");
+            values.insert(format!("modules.{module_id}"), Value::Object(entry));
+            if component == Component::Occipital {
+                // Bind the app and tool-display surfaces to the supervised module.
+                for capability in ["app-server/v1", "tool-display/v1"] {
+                    values.insert(
+                        format!("reserved_capabilities.{capability}"),
+                        Value::from(module_id),
+                    );
+                }
+            }
         }
     }
     values
@@ -1304,5 +1340,89 @@ mod tests {
                 })
             )])
         );
+    }
+
+    #[test]
+    fn setup_occipital_reserves_its_capabilities_without_changing_other_bindings() {
+        let root = fixture_path("occipital-capabilities");
+        let path = root.join("subc.jsonc");
+        fs::write(
+            &path,
+            r#"{"version":1,"reserved_capabilities":{"example/v1":"example"}}"#,
+        )
+        .unwrap();
+        let change = plan_component(&path, Component::Occipital, root.path())
+            .unwrap()
+            .unwrap();
+        let document: Value = serde_json::from_str(&jsonc_to_json(&change.after).unwrap()).unwrap();
+        assert_eq!(
+            document["reserved_capabilities"],
+            serde_json::json!({
+                "app-server/v1": "occipital",
+                "tool-display/v1": "occipital",
+                "example/v1": "example",
+            })
+        );
+        assert_eq!(
+            document["modules"]["occipital"],
+            serde_json::json!({
+                "program": root.join(platform_binary("ck-occipital")),
+                "reserved": true,
+                "registration_channel": true,
+            })
+        );
+
+        fs::write(
+            &path,
+            r#"{"version":1,"reserved_capabilities":{"app-server/v1":"another-module"}}"#,
+        )
+        .unwrap();
+        let conflict = plan_component(&path, Component::Occipital, root.path()).unwrap_err();
+        assert_eq!(conflict.key, "reserved_capabilities.app-server/v1");
+    }
+
+    #[test]
+    fn setup_stack_entries_include_only_the_required_supervisor_fields() {
+        let bin = Path::new("bin");
+        for (component, id, program, extra) in [
+            (
+                Component::Thalamus,
+                "thalamus-harness",
+                "ck-thalamus-harness",
+                serde_json::json!({"carry_containment": true}),
+            ),
+            (
+                Component::Prefrontal,
+                "prefrontal",
+                "ck-prefrontal",
+                serde_json::json!({"health": {"on_degraded": "report", "critical": true}}),
+            ),
+            (
+                Component::Colliculus,
+                "colliculus",
+                "ck-colliculus",
+                serde_json::json!({}),
+            ),
+            (
+                Component::Engram,
+                "engram",
+                "ck-engram",
+                serde_json::json!({}),
+            ),
+        ] {
+            let mut expected = serde_json::json!({
+                "program": bin.join(platform_binary(program)),
+                "reserved": true,
+                "registration_channel": true,
+            });
+            expected
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert_eq!(
+                desired_values_with_key(component, bin, None),
+                BTreeMap::from([(format!("modules.{id}"), expected)])
+            );
+        }
     }
 }

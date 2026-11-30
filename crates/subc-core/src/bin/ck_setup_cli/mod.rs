@@ -27,7 +27,8 @@ usage:
   ck setup share-keys --with <paired-computer>
 
   Components: aft, mc, insula, claustrum, synapse, fusiform, cingulate,
-  entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal.
+  entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal,
+  callosum, thalamus, prefrontal, occipital, colliculus, engram.
 
   Bare setup installs core and all available components. The plan says why
   a component was left out and marks fusiform, striatum and broca as Windows

@@ -80,9 +80,9 @@ impl CommandRunner for Fake {
 }
 
 #[test]
-fn fresh_module_grant_steps_use_only_the_exact_category_tuples() {
+fn fresh_module_grant_steps_use_only_the_declared_tuples() {
     let mut runner = Fake {
-        answers: VecDeque::from(vec![(0, "already granted (no change)\n"); 10]),
+        answers: VecDeque::from(vec![(0, "already granted (no change)\n"); 19]),
         ..Default::default()
     };
     let mut auth = vault::Auth {
@@ -97,23 +97,62 @@ fn fresh_module_grant_steps_use_only_the_exact_category_tuples() {
         Component::Cerebellum,
         Component::Plexus,
         Component::Entorhinal,
+        Component::Callosum,
+        Component::Thalamus,
+        Component::Occipital,
+        Component::Colliculus,
+        Component::Engram,
     ] {
         assert!(!auth.ensure_component(component).unwrap());
     }
     let tuples = [
-        ("reserved:astrocyte", "llm-provider", "list"),
-        ("reserved:striatum", "llm-provider", "list"),
-        ("reserved:striatum", "llm-gateway", "list"),
-        ("reserved:striatum", "media-provider", "list"),
-        ("reserved:broca", "llm-provider", "read"),
-        ("reserved:broca", "llm-gateway", "read"),
-        ("reserved:broca", "llm-gateway", "list"),
-        ("reserved:cerebellum", "browser-session", "deposit"),
-        ("reserved:plexus", "github-app-native", "read"),
-        ("reserved:plexus", "web-search", "read"),
+        ("reserved:astrocyte", "category", "llm-provider", "list"),
+        ("reserved:striatum", "category", "llm-provider", "list"),
+        ("reserved:striatum", "category", "llm-gateway", "list"),
+        ("reserved:striatum", "category", "media-provider", "list"),
+        ("reserved:broca", "category", "llm-provider", "read"),
+        ("reserved:broca", "category", "llm-gateway", "read"),
+        ("reserved:broca", "category", "llm-gateway", "list"),
+        (
+            "reserved:cerebellum",
+            "category",
+            "browser-session",
+            "deposit",
+        ),
+        ("reserved:plexus", "category", "github-app-native", "read"),
+        ("reserved:plexus", "category", "web-search", "read"),
+        ("reserved:callosum", "exact", "kem:bus-seal:1", "read"),
+        (
+            "reserved:callosum",
+            "exact",
+            "kem:fleet-epoch-wrap:1",
+            "read",
+        ),
+        ("reserved:callosum", "exact", "kem:vault-transfer:1", "read"),
+        (
+            "reserved:callosum",
+            "exact",
+            "signing:fleet-record:1",
+            "read",
+        ),
+        ("reserved:callosum", "exact", "signing:msgsig", "read"),
+        (
+            "reserved:thalamus-harness",
+            "category",
+            "llm-provider",
+            "read",
+        ),
+        (
+            "reserved:thalamus-harness",
+            "category",
+            "llm-gateway",
+            "read",
+        ),
+        ("reserved:colliculus", "category", "media-provider", "read"),
+        ("reserved:engram", "exact", "kem:bus-seal:1", "open"),
     ];
     assert_eq!(runner.calls.len(), tuples.len());
-    for ((program, args), (principal, selector, op)) in runner.calls.iter().zip(tuples) {
+    for ((program, args), (principal, kind, selector, op)) in runner.calls.iter().zip(tuples) {
         assert_eq!(program, "ck-auth");
         assert_eq!(
             *args,
@@ -122,13 +161,70 @@ fn fresh_module_grant_steps_use_only_the_exact_category_tuples() {
                 "--principal",
                 principal,
                 "--selector-kind",
-                "category",
+                kind,
                 "--selector",
                 selector,
                 "--operation",
                 op
             ]
         );
+    }
+}
+
+#[test]
+fn prefrontal_mints_only_missing_keys_before_granting_exact_access() {
+    const KEYS: &str = r#"{"v":1,"credentials":[{"id":"kem:mac-push:1","state":"active"},{"id":"signing:agent-assertion:1","state":"active"}]}"#;
+    for (list, mints) in [(r#"{"v":1,"credentials":[]}"#, true), (KEYS, false)] {
+        let mut runner = Fake::default();
+        runner.answers.push_back((0, list));
+        if mints {
+            runner.answers.extend([(0, "minted"); 2]);
+        }
+        runner
+            .answers
+            .extend([(0, "already granted (no change)"); 4]);
+        let mut auth = vault::Auth {
+            program: Path::new("ck-auth"),
+            runner: &mut runner,
+            wait: |_| panic!("unexpected retry"),
+        };
+        assert_eq!(auth.ensure_component(Component::Prefrontal).unwrap(), mints);
+        assert_eq!(runner.calls[0].1, ["list", "--json"]);
+        let grant_calls = if mints {
+            assert_eq!(
+                runner.calls[1].1,
+                ["mint-kem-key", "--id", "kem:mac-push:1"]
+            );
+            assert_eq!(
+                runner.calls[2].1,
+                ["mint-signing-key", "--id", "signing:agent-assertion:1"]
+            );
+            &runner.calls[3..]
+        } else {
+            &runner.calls[1..]
+        };
+        assert_eq!(grant_calls.len(), 4);
+        for ((_, args), (id, op)) in grant_calls.iter().zip([
+            ("kem:mac-push:1", "read"),
+            ("kem:mac-push:1", "seal"),
+            ("signing:agent-assertion:1", "read"),
+            ("signing:agent-assertion:1", "sign"),
+        ]) {
+            assert_eq!(
+                *args,
+                [
+                    "grant",
+                    "--principal",
+                    "reserved:prefrontal",
+                    "--selector-kind",
+                    "exact",
+                    "--selector",
+                    id,
+                    "--operation",
+                    op
+                ]
+            );
+        }
     }
 }
 
@@ -442,7 +538,7 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
 #[cfg(unix)]
 #[test]
 fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
-    use crate::setup::test_exec::write_executable;
+    use crate::setup::{callosum, test_exec::write_executable};
     struct UnchangedVault;
     impl CommandRunner for UnchangedVault {
         fn run(
@@ -453,7 +549,7 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
             let stdout = match args[0].as_str() {
                 "list" => {
                     assert!(program.ends_with("ck-auth"));
-                    r#"{"v":1,"credentials":[{"id":"opaque:broca-deployment:1","state":"active"}]}"#
+                    r#"{"v":1,"credentials":[{"id":"opaque:broca-deployment:1","state":"active"},{"id":"kem:mac-push:1","state":"active"},{"id":"signing:agent-assertion:1","state":"active"}]}"#
                 }
                 "grant" => {
                     assert!(program.ends_with("ck-auth"));
@@ -515,6 +611,9 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
         let file = root.join(name);
         assert!(settings::write(&file, b"{}\n", &mut backend.inventory).unwrap());
     }
+    let profile = callosum::profile_path(&backend.paths.binary_home);
+    let bytes = serde_json::to_vec(&callosum::initial_profile(&profile)).unwrap();
+    assert!(settings::write(&profile, &bytes, &mut backend.inventory).unwrap());
     backend
         .inventory
         .commit_transaction(&mut FileRecovery)
@@ -543,6 +642,11 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
             "ensure cerebellum vault grants",
             "ensure Chrome native messaging with ck-cerebellum-native-host --register",
             "ensure plexus vault grants",
+            "ensure callosum vault grants",
+            "ensure thalamus vault grants",
+            "ensure prefrontal vault grants and their keys",
+            "ensure colliculus vault grants",
+            "ensure engram vault grants",
         ]
     );
     assert!(!plan.operations.iter().any(|step| matches!(

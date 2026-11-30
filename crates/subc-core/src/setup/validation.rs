@@ -361,6 +361,17 @@ mod tests {
             expected.push(vec!["health", "cerebellum"]);
             expected.push(vec!["health", "plexus"]);
             expected.push(vec!["health", "basal"]);
+            expected.extend(
+                [
+                    "callosum",
+                    "thalamus-harness",
+                    "prefrontal",
+                    "occipital",
+                    "colliculus",
+                    "engram",
+                ]
+                .map(|id| vec!["health", id]),
+            );
             assert_eq!(validator.calls, expected);
         }
     }

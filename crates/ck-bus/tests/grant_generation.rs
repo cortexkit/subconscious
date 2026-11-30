@@ -460,7 +460,6 @@ fn striatum_live_hints_grant_no_step_durable_rights() {
             "ck.box_livefixture.live.fusiform.catalog_changed.v1".to_owned(),
             "ck.box_livefixture.live.insula.>".to_owned(),
             "ck.box_livefixture.live.plexus.route_fact.v1".to_owned(),
-            "ck.box_livefixture.live.prefrontal-core.route_fact.v1".to_owned(),
             "ck.box_livefixture.live.prefrontal.route_fact.v1".to_owned(),
             "ck.box_livefixture.live.thalamus-harness.route_fact.v1".to_owned(),
             "ck.box_livefixture.live.thalamus-harness.step.finished.v1".to_owned(),
@@ -597,8 +596,6 @@ fn grant_generation_emits_each_role_set_from_the_pinned_literals() {
     let thalamus_harness =
         grants::issued_grant(&account, "thalamus-harness", "thalamus-harness", &[])
             .expect("thalamus-harness's issued participant grant");
-    let thalamus = grants::issued_grant(&account, "thalamus", "thalamus", &[])
-        .expect("thalamus's issued participant grant");
     let cerebellum = grants::issued_grant(&account, "cerebellum", "cerebellum", &[])
         .expect("cerebellum's issued participant grant");
     let aft = grants::issued_grant(&account, "aft", "aft", &[]).unwrap();
@@ -621,7 +618,6 @@ fn grant_generation_emits_each_role_set_from_the_pinned_literals() {
             Principal::EventConsumer("thalamus-harness"),
             &thalamus_harness,
         ),
-        (Principal::EventConsumer("thalamus"), &thalamus),
         (Principal::EventConsumer("cerebellum"), &cerebellum),
         (Principal::EventConsumer("aft"), &aft),
         (Principal::EventConsumer("plexus"), &plexus),
@@ -805,9 +801,9 @@ fn vendored_foundation_and_golden_match_their_source_record() {
     // so it moves with the pin in Cargo.toml.
     assert_eq!(
         field("golden_commit"),
-        "f8b639befe93f2b424037460059c21745bf4f2f2"
+        "358ff9995961748afe56daafd29004602921ca99"
     );
-    assert_eq!(field("golden_crate_version"), "cortexkit-bus-naming 0.5.10");
+    assert_eq!(field("golden_crate_version"), "cortexkit-bus-naming 0.5.12");
     for (file, digest_field) in [
         ("nats-message-plane-foundation.md", "source_sha256"),
         ("permission_golden.txt", "golden_sha256"),

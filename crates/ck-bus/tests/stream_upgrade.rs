@@ -1089,7 +1089,6 @@ async fn second_bootstrap_keeps_event_durable_creation_times_and_ack_floors() {
         "m_striatum",
         "m_magic-context",
         "m_thalamus-harness",
-        "m_thalamus",
         "m_broca",
         "m_cerebellum",
     ];
@@ -1185,7 +1184,6 @@ async fn bootstrap_removes_striatum_step_filters_preserving_delivered_position()
             "broca.route_fact.v1",
             "thalamus-harness.route_fact.v1",
             "colliculus.route_fact.v1",
-            "prefrontal-core.route_fact.v1",
             "prefrontal.route_fact.v1",
             "plexus.route_fact.v1",
             "fusiform.catalog_changed.v1",

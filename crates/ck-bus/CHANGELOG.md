@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.24
+
+- Use cortexkit-bus-naming 0.5.12. Event and live-hint filters, federation
+  readers and publish grants no longer include the `prefrontal-core` alias,
+  and that alias is no longer eligible for hub credentials.
+- Startup no longer provisions the retired `m_thalamus` EVENT reader. It
+  reports an existing durable as orphaned and leaves its cursor intact.
+  Startup still provisions both `thalamus-harness` durables.
+
 ## 0.13.23
 
 - Require subc-client-rs 0.44.4. Test against subc-control 0.44.0, subc-core

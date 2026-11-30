@@ -1,6 +1,10 @@
 use super::{assert_exit, common, fs, json, platform_binary, text, Output, Path, Value};
 use common::kit::Kit;
 
+const PUBLIC_KEY: &str = "5f4c819018e2b68d18dbce6ac36f9b84652884147555e8442ef76d7fb47a42f4";
+const KEY_ID: &str = "c9ad111282d1da10";
+const FINGERPRINT: &str = "c9ad 1112 82d1 da10 cfdc de55 915b 89c0";
+
 fn install_vault_cli(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     common::copy_executable(
@@ -39,6 +43,121 @@ fn policy_root_set_reads_vault_cli_and_prepares_a_plan() {
         response["apply_command"],
         json!(format!("ck config apply {digest}"))
     );
+}
+
+#[tokio::test]
+async fn policy_root_set_from_public_key_prepares_a_reviewable_pin() {
+    use subc_client_rs::{ConsumerOptions, SubcConsumer};
+
+    let kit = Kit::boot_with_config_gate("ck-policy-root-public", &[]);
+    let output = kit.ck(&[
+        "policy-root",
+        "set",
+        "--public-key",
+        PUBLIC_KEY,
+        "--key-id",
+        KEY_ID,
+    ]);
+    assert_exit(&output, 0);
+    let plan_text = text(&output.stdout);
+    assert!(plan_text.contains(FINGERPRINT), "{plan_text}");
+    assert!(
+        plan_text.contains(&format!("Key id: {KEY_ID}")),
+        "{plan_text}"
+    );
+    assert!(
+        plan_text.contains("from a public key typed on the command line"),
+        "{plan_text}"
+    );
+    let digest = plan_text
+        .lines()
+        .find_map(|line| line.strip_prefix("Plan digest: "))
+        .unwrap();
+    assert!(
+        plan_text.contains(&format!("Next: ck config apply {digest}")),
+        "{plan_text}"
+    );
+
+    let consumer = SubcConsumer::connect_local(&kit.connection(), ConsumerOptions::default())
+        .await
+        .unwrap();
+    let view = consumer
+        .config_plan_get(serde_json::from_value(json!(digest)).unwrap())
+        .await
+        .unwrap();
+    let review = &view.plan.changeset.policy_changes[0];
+    assert_eq!(review["path"], "/agent_policy_root");
+    assert_eq!(
+        review["summary"],
+        format!("Set the agent policy trust root: {FINGERPRINT}")
+    );
+    let next = &review["change"]["next"];
+    assert_eq!(next["key_id"], KEY_ID);
+    assert_eq!(
+        subc_protocol::policy_root::decode_public_key(next["public_key_hex"].as_str().unwrap()),
+        Some(hex_literal::hex!(
+            "5f4c819018e2b68d18dbce6ac36f9b84652884147555e8442ef76d7fb47a42f4"
+        ))
+    );
+    let show = kit.ck(&["policy-root", "show"]);
+    assert_exit(&show, 0);
+    assert_eq!(text(&show.stdout).trim(), "no pin");
+}
+
+#[test]
+fn policy_root_set_refuses_invalid_public_inputs_without_preparing_a_plan() {
+    let kit = Kit::boot_with_config_gate("ck-policy-root-public-refused", &[]);
+    let bad_public_key = "--public-key must be exactly 64 lowercase hexadecimal characters.";
+    let bad_key_id = "--key-id must be exactly 16 lowercase hexadecimal characters.";
+    for (public, id, refusal) in [
+        (
+            PUBLIC_KEY,
+            "0000000000000000",
+            "The key id does not match the public key.",
+        ),
+        (&PUBLIC_KEY.to_uppercase(), KEY_ID, bad_public_key),
+        (&PUBLIC_KEY[1..], KEY_ID, bad_public_key),
+        (&format!("z{}", &PUBLIC_KEY[1..]), KEY_ID, bad_public_key),
+        (PUBLIC_KEY, &KEY_ID.to_uppercase(), bad_key_id),
+        (PUBLIC_KEY, &KEY_ID[1..], bad_key_id),
+        (PUBLIC_KEY, &format!("z{}", &KEY_ID[1..]), bad_key_id),
+        (
+            &"0".repeat(64),
+            "66687aadf862bd77",
+            "--public-key must be a valid Ed25519 public key.",
+        ),
+    ] {
+        let output = kit.ck(&["policy-root", "set", "--public-key", public, "--key-id", id]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(text(&output.stderr).contains(refusal), "{output:?}");
+    }
+    let output = kit.ck(&[
+        "policy-root",
+        "set",
+        "--vault-key",
+        "signing:policy-root:1",
+        "--public-key",
+        PUBLIC_KEY,
+        "--key-id",
+        KEY_ID,
+    ]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(text(&output.stderr)
+        .contains("Use either --vault-key or --public-key with --key-id, not both."));
+
+    // The daemon allows only one pending policy-root plan, so a valid input
+    // could not prepare a plan if any of the refusals had already created one.
+    let output = kit.ck(&[
+        "policy-root",
+        "set",
+        "--key-id",
+        KEY_ID,
+        "--public-key",
+        PUBLIC_KEY,
+    ]);
+    assert_exit(&output, 0);
 }
 
 #[test]

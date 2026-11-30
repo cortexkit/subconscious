@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.42
+
+- Prepare a policy-root pin from a public key and key ID on computers that only verify signatures.
+
 ## 0.24.41
 
 - Forward check-after events from nested fixes in `ck doctor --agent --json --stream`.

@@ -236,6 +236,13 @@ an implicit trust root. Check `ck config status` for configuration problems.
 - `ck policy-root set --vault-key <name>` reads the named public key from the
   vault and prepares a pin when no valid pin exists. It can replace a malformed
   or null section, but cannot replace a valid pin or bypass the ledger checks.
+- `ck policy-root set --public-key <64 lowercase hex> --key-id <16 lowercase hex>`
+  prepares the same pin plan on a computer that only needs to verify signatures.
+  On the computer that holds the signing key, run `ck auth public-key --id <name>`
+  or `ck auth policy-root show` and read the public key and key ID at the time
+  you prepare the plan. Never copy either value from a message. The plan output
+  says the public key came from the command line, not the local vault. The
+  confirmation shows the fingerprint, not where the key came from.
 - `ck policy-root recover --body <file>` submits the recovery statement prepared
   by the vault. Recovery retires the old key without its consent; use it only if
   that key is lost or leaked.

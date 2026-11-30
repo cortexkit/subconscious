@@ -36,14 +36,18 @@ jobs:
       - uses: actions/checkout@v5
       - id: classify
         run: |
-          # A vector folder's name already ends in -v<n>, so a set is tagged
-          # either `<folder>-v<version>` or with the folder's own name.
+          # Vector tags can be `<folder>`, `<folder>-v<version>`, or
+          # `<folder>.<revision>`, where `<folder>` already ends in -v<n>.
           name="${GITHUB_REF_NAME%-v*}"
+          revision_folder="${GITHUB_REF_NAME%.*}"
           if [ -d "vectors/$GITHUB_REF_NAME" ]; then
             echo "::notice::$GITHUB_REF_NAME is a test-vector tag (vectors/$GITHUB_REF_NAME); nothing to release."
             echo "release=false" >> "$GITHUB_OUTPUT"
           elif [ -d "vectors/$name" ]; then
             echo "::notice::$GITHUB_REF_NAME is a test-vector tag (vectors/$name); nothing to release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          elif [ -d "vectors/$revision_folder" ]; then
+            echo "::notice::$GITHUB_REF_NAME is a test-vector tag (vectors/$revision_folder); nothing to release."
             echo "release=false" >> "$GITHUB_OUTPUT"
           else
             echo "release=true" >> "$GITHUB_OUTPUT"

@@ -19,7 +19,8 @@
 {"schema":"ck.doctor.event/v1","seq":19,"type":"group_end","group":"disk","outcome":"checked","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":20,"type":"group_end","group":"update","outcome":"checked","phase":"after"}
 {"schema":"ck.doctor.event/v1","seq":21,"type":"summary","group":"modules","phase":"after","sentence":"1 module running"}
-{"schema":"ck.doctor.event/v1","seq":22,"type":"group_end","group":"module:vault","outcome":"checked","phase":"after"}
-{"schema":"ck.doctor.event/v1","seq":23,"type":"summary","group":"modules","phase":"after","sentence":"0 notes"}
-{"schema":"ck.doctor.event/v1","seq":24,"type":"group_end","group":"modules","outcome":"checked","phase":"after"}
-{"schema":"ck.doctor.event/v1","seq":25,"type":"end","exit_code":0}
+{"schema":"ck.doctor.event/v1","seq":22,"type":"finding","finding":{"explains_from":false,"fix":{"class":"safe","digest":"sha256:36c4355135f9d17c826a9ae3f45d602a3d88c38d444ad0a27ff901751543db97","needs_stop":false,"steps":["Reset the fixture state."]},"id":"first","key":"vault/first","next":[{"command":"ck doctor --fix","label":"Run"}],"owner":"vault","section":"attention","sentence":"vault: The fixture state needs repair.","severity":"warning"},"group":"module:vault","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":23,"type":"group_end","group":"module:vault","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":24,"type":"summary","group":"modules","phase":"after","sentence":"0 notes"}
+{"schema":"ck.doctor.event/v1","seq":25,"type":"group_end","group":"modules","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":26,"type":"end","exit_code":0}

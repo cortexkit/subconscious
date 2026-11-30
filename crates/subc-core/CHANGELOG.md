@@ -19,6 +19,8 @@
   the `ck window` commands in favor of `ck upgrade --undo`.
 - Document the JSON reports for upgrade and undo. Older `ck` versions can still
   read the journals and inventory written by a backed upgrade.
+- Correct the doctor stream fix samples to show findings that remain after a
+  refused fix or a skipped stale plan.
 
 ## 0.24.37
 

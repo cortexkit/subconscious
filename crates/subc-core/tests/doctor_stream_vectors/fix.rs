@@ -37,13 +37,14 @@ fn doctor_stream_vectors_fix() {
     let second = digest("second");
     let changed = format!("sha256:{}", "0".repeat(64));
     let mut suite = Suite::new("fix");
-    for (name, selections, prompt, expected, applied_count) in [
+    for (name, selections, prompt, expected, applied_count, remaining) in [
         (
             "approved",
             vec![("vault/first", &first), ("vault/second", &second)],
             Some(Outcome::Approved),
             1,
             2,
+            Some("second"),
         ),
         (
             "declined",
@@ -51,14 +52,16 @@ fn doctor_stream_vectors_fix() {
             Some(Outcome::Declined),
             2,
             0,
+            None,
         ),
-        ("cancelled", vec![("vault/first", &first)], None, 2, 0),
+        ("cancelled", vec![("vault/first", &first)], None, 2, 0, None),
         (
             "changed-plan",
             vec![("vault/first", &changed), ("vault/second", &second)],
             Some(Outcome::Approved),
             0,
             1,
+            Some("first"),
         ),
         (
             "all-skipped",
@@ -66,6 +69,7 @@ fn doctor_stream_vectors_fix() {
             None,
             2,
             0,
+            None,
         ),
     ] {
         let mut bytes = Vec::new();
@@ -102,7 +106,21 @@ fn doctor_stream_vectors_fix() {
                     restart: None,
                 })
             },
-            check::after,
+            |events| {
+                let findings = remaining
+                    .map(|id| {
+                        run.run
+                            .document
+                            .findings
+                            .iter()
+                            .find(|row| row.owner == "vault" && row.id == id)
+                            .unwrap()
+                            .clone()
+                    })
+                    .into_iter()
+                    .collect();
+                check::after(events, findings)
+            },
         )
         .unwrap();
         assert_eq!((code, applied), (expected, applied_count), "{name}");

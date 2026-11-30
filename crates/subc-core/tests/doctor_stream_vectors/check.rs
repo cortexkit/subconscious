@@ -61,13 +61,21 @@ fn fixture_progress<W: Write>(
     check.finish()
 }
 
-pub(in super::super) fn after(events: &mut Events<impl Write>) -> io::Result<bool> {
+pub(in super::super) fn after(
+    events: &mut Events<impl Write>,
+    findings: Vec<Finding>,
+) -> io::Result<bool> {
     let mut report = diagnostic(0).document;
     report.daemon_answered = true;
+    let outcome = if findings.is_empty() {
+        ModuleOutcome::Clean
+    } else {
+        ModuleOutcome::Findings
+    };
     fixture_progress(
         &mut Check::new(events, None, false, true),
         &report,
-        vec![Module("vault", ModuleOutcome::Clean, vec![])],
+        vec![Module("vault", outcome, findings)],
     )
     .map(|code| code == 0)
 }

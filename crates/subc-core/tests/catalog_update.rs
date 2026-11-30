@@ -1120,6 +1120,10 @@ async fn required_capability_mutual_requirement_is_routable_once_both_register()
     )
     .await;
 
+    // A route.open sent right after beta's HELLO_ACK has been refused with the
+    // retryable `module_warming` (beta not yet counted as a provider) on a
+    // loaded CI runner. Wait for the catalog to report both ready first.
+    wait_until_ready(&server, &[alpha_id, beta_id], 310).await;
     let project = TestProject::new("reqcap-mutual");
     let mut client = connect_endpoint(&server, "reqcap-mutual-client").await;
     route_open_expect_bound(&mut client, &mut alpha, &project, alpha_id, 304).await;
@@ -1154,6 +1158,34 @@ async fn optional_capability_without_a_provider_does_not_hold_the_module() {
     let project = TestProject::new("reqcap-optional");
     let mut client = connect_endpoint(&server, "reqcap-optional-client").await;
     route_open_expect_bound(&mut client, &mut module, &project, module_id, 403).await;
+}
+
+/// Poll catalog.list until every named module reports ready, failing after
+/// SETUP_TIMEOUT with the last not-ready reasons.
+async fn wait_until_ready(server: &TestServer, ids: &[&str], first_corr: u64) {
+    let deadline = tokio::time::Instant::now() + SETUP_TIMEOUT;
+    let mut corr = first_corr;
+    loop {
+        let (_, catalog) = catalog_list(server, None, corr).await;
+        let waiting: Vec<_> = ids
+            .iter()
+            .filter_map(
+                |id| match catalog.iter().find(|entry| entry.module_id == *id) {
+                    None => Some(format!("{id}: not in the catalog")),
+                    Some(entry) => (!entry.ready).then(|| format!("{id}: {:?}", entry.not_ready)),
+                },
+            )
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "modules never became ready: {waiting:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        corr += 1;
+    }
 }
 
 /// A routable tool provider carrying the given capability declarations.

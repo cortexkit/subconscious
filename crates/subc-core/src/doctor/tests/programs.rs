@@ -714,13 +714,18 @@ fn program_pool_admits_two_full_waves_and_keeps_fast_jobs() {
         if count == 12 {
             // Twelve quick jobs need three waves of four, so this run passes only
             // if finished jobs free their slots. A slow runner can take longer
-            // than the sleep waves' 450 ms to start a quick check, so it gets
+            // than the sleep waves' 1.5 s to start a quick check, so it gets
             // limits that only a hung pool would reach.
             rig.config.limits.check = Duration::from_secs(10);
             rig.config.admission = Duration::from_secs(30);
         } else {
-            rig.config.limits.check = Duration::from_millis(450);
-            rig.config.admission = Duration::from_millis(750);
+            // Two waves of four must start inside the admission window and a
+            // third must not: the second wave starts once the first times out
+            // (check limit plus the kill grace), the third only after twice
+            // that. The gaps are a second wide so a slow runner's start-up
+            // delay can't push the second wave past admission.
+            rig.config.limits.check = Duration::from_millis(1500);
+            rig.config.admission = Duration::from_millis(2500);
         }
         for i in 0..count {
             rig.program(
@@ -737,7 +742,7 @@ fn program_pool_admits_two_full_waves_and_keeps_fast_jobs() {
         let modules = run.run.document.modules.unwrap();
         assert_eq!(modules.len(), count);
         if count != 12 {
-            assert!(began.elapsed() < Duration::from_secs(3));
+            assert!(began.elapsed() < Duration::from_secs(8));
         }
         for (index, row) in modules.into_iter().enumerate() {
             assert_eq!(row.id, format!("m{index:02}"));

@@ -280,7 +280,28 @@ fn check_broker_rejections(
     expires_at: i64,
     boundary_connected: bool,
 ) {
-    let log = std::fs::read_to_string(&server.log).expect("NATS broker log");
+    // The broker writes the boundary connection's close line after the client
+    // has already seen the close, so read the log again until that line is
+    // there (or a short limit passes and the asserts below report it).
+    let read_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let log = loop {
+        let log = std::fs::read_to_string(&server.log).expect("NATS broker log");
+        let boundary_cid = log
+            .lines()
+            .filter(|line| line.contains("Authenticated JWT:") && line.contains(watcher_key))
+            .nth(1)
+            .map(broker_log_cid);
+        let complete = boundary_cid.is_none_or(|cid| {
+            log.lines().any(|line| {
+                line.contains("Client connection closed: Authentication Expired")
+                    && broker_log_cid(line) == cid
+            })
+        });
+        if complete || std::time::Instant::now() >= read_deadline {
+            break log;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     let mut accepted = log
         .lines()
         .filter(|line| line.contains("Authenticated JWT:") && line.contains(watcher_key));

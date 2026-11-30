@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.44
+
+- Test only: the doctor program-pool test gives each wave a second of slack, so a
+  slow runner no longer starts the second wave after the admission window.
+
 ## 0.24.43
 
 - In `ck upgrade --undo`, announce the on-screen confirmation, explain stack

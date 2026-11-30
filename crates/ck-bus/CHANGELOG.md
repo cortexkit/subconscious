@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.25
+
+- The hub share's label for paired computers reads "Join this message hub".
+  The apps now show it under a heading naming both computers, so the label
+  no longer repeats "this computer". The share id and operations are unchanged.
+
 ## 0.13.24
 
 - Use cortexkit-bus-naming 0.5.12. Event and live-hint filters, federation

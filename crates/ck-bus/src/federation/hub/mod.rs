@@ -61,7 +61,7 @@ pub const PEER_SHARING_ROLE: &str = "peer-sharing/v1";
 pub fn hub_share() -> serde_json::Value {
     serde_json::json!({
         "id": "hub",
-        "label": "Sign up for this computer's hub",
+        "label": "Join this message hub",
         "operations": [HUB_LEAF_ISSUE_OP, HUB_STATUS_OP],
         "peer_classes": ["computer"],
     })

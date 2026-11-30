@@ -920,7 +920,7 @@ fn the_share_and_the_watch_are_declared() {
     }
     assert_eq!(
         serde_json::to_string(&manifest.role_declarations["peer-sharing/v1"]).unwrap(),
-        r#"{"shares":[{"id":"hub","label":"Sign up for this computer's hub","operations":["ckbus.hub_leaf_issue","ckbus.hub_status"],"peer_classes":["computer"]}]}"#
+        r#"{"shares":[{"id":"hub","label":"Join this message hub","operations":["ckbus.hub_leaf_issue","ckbus.hub_status"],"peer_classes":["computer"]}]}"#
     );
     assert_eq!(
         hub_share()["operations"],

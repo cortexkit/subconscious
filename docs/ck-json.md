@@ -611,7 +611,7 @@ stop it by ending the process; no `end` is written in that case.
 
 | Type | Fields and meaning |
 | --- | --- |
-| `start` | `mode:"check"`, `run_id`, `started_ms`, `computer` (display name or null), `groups:[{id,title}]` in drawing order, `from:null\|{module}` |
+| `start` | `mode:"check"`, `run_id`, `started_ms`, `computer` (local computer name or null if unavailable), `groups:[{id,title}]` in drawing order, `from:null\|{module}` |
 | `group_start` | `group` |
 | `finding` | `group`, `finding:{key,id,owner,section,severity,sentence,next:[{label,command}],fix,explains_from}`; `finding.evidence` is present only with `--evidence` |
 | `summary` | `group`, `sentence`; a Fine summary as in plain output. A group may send multiple `summary` events. Keep them in order and do not count them as findings. |
@@ -624,8 +624,10 @@ Its `start` omits `run_id`, `started_ms`, `computer`, and `groups`. Its `end`
 omits `counts`, `ok`, and `from`.
 
 Stack groups are `install`, `service`, `daemon`, `disk`, `update`, and
-`modules`, followed by `module:<id>` groups in id order. `--from` moves its
-module group after `daemon` and starts that module's check program first.
+`modules`, followed by `module:<id>` groups in id order. Module group titles
+use the plain names `ck` knows, falling back to the module id when there is no
+known title. `--from` moves its module group after `daemon` and starts that
+module's check program first.
 Group events can interleave; use each event's `group`, not arrival order, to
 draw them. A connection override omits the module program groups and reports
 the override in `modules`. When the daemon is down, the error falls in `daemon` and

@@ -99,11 +99,7 @@ pub(super) fn write_summary(
 }
 
 pub(super) fn module_name(id: &str) -> &str {
-    super::setup::Component::ALL
-        .into_iter()
-        .find(|component| component.module_id() == Some(id))
-        .and_then(super::setup::Component::display_name)
-        .unwrap_or(id)
+    super::setup::Component::module_display_name(id).unwrap_or(id)
 }
 
 pub(super) fn section(finding: &Finding) -> &'static str {
@@ -217,6 +213,18 @@ impl Presentation {
     }
 }
 
+fn health_command(mut detail: &str) -> Option<&str> {
+    // Match paired backticks so an ordinary mention of ck is not a next step.
+    while let Some((_, after_open)) = detail.split_once('`') {
+        let (span, remaining) = after_open.split_once('`')?;
+        if span.starts_with("ck ") {
+            return Some(span);
+        }
+        detail = remaining;
+    }
+    None
+}
+
 pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
     use Presentation as P;
     let id = &finding.owner;
@@ -328,6 +336,11 @@ pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation 
         (Layer::Module, "module.unhealthy" | "module.degraded") => {
             let severity = if finding.id == "module.degraded" { "isn't working normally" } else { "reported a health problem" };
             let detail = text("detail").filter(|detail| !detail.trim().is_empty());
+            if let Some(detail) = detail {
+                if let Some(command) = health_command(detail) {
+                    return P::say(detail).run(command);
+                }
+            }
             P::say(match detail {
                 Some(detail) => format!("{owner} {severity}: {detail}"),
                 None => format!("{owner} {severity}"),

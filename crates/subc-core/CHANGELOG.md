@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.45
+
+- Use the operating system's computer name and show plain names for known
+  modules in `ck doctor`, in the check stream and the readable output.
+- Prefer a backtick-quoted `ck` command from module health details over the
+  generic status command in `ck doctor`.
+
 ## 0.24.44
 
 - Test only: the doctor program-pool test gives each wave a second of slack, so a

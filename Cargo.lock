@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.44"
+version = "0.24.45"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3313,6 +3313,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hex-literal",
+ "nix",
  "plist",
  "portable-pty",
  "rand_core 0.6.4",

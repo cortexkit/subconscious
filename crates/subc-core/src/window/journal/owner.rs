@@ -138,3 +138,27 @@ pub(crate) fn ancestor(pid: u32) -> Result<Owner, String> {
     }
     Err(format!("owner pid {pid} is not a readable ancestor of ck"))
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    #[test]
+    fn exited_owner_is_gone_with_a_retained_process_handle() {
+        let mut child = Command::new("cmd.exe")
+            .args(["/D", "/C", "set /p CK_TEST_OWNER="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let owner = capture(child.id());
+        // Waiting closes stdin, releasing the child from its input read without a sleep.
+        child.wait().unwrap();
+        let liveness = owner.unwrap().liveness();
+        // Keep the process object and its PID available after exit.
+        drop(child);
+        assert_eq!(liveness, Liveness::Gone);
+    }
+}

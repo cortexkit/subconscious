@@ -175,11 +175,18 @@ pub(crate) fn process(pid: u32) -> ProcessReading {
     }
     match subc_os::Process::open(pid) {
         Ok(None) if cfg!(windows) => ProcessReading::Gone,
-        Ok(Some(process)) => process
-            .observe()
-            .map_or(ProcessReading::Unreadable, |value| {
-                ProcessReading::Alive(value.start_time)
-            }),
+        Ok(Some(process)) => {
+            if let Some(value) = process.observe() {
+                return ProcessReading::Alive(value.start_time);
+            }
+            // Windows can still open an exited process while another handle
+            // keeps the process object alive. Distinguish exit from a failed read.
+            #[cfg(windows)]
+            if matches!(process.wait_for_exit(Duration::ZERO), Ok(true)) {
+                return ProcessReading::Gone;
+            }
+            ProcessReading::Unreadable
+        }
         _ => ProcessReading::Unreadable,
     }
 }

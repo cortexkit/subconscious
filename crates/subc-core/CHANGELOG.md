@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.40
+
+- On Windows, recognize and resume an interrupted `ck upgrade --undo` even
+  while the exited process still has an open handle.
+
 ## 0.24.39
 
 - Finish all approved `ck doctor --fix --stream` fixes even if the reader closes.

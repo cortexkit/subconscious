@@ -374,13 +374,26 @@ public actor FedSessionEngine {
 
     /// Runs hello exchange and initial catalog exchange until ready or failure.
     public func establish() async throws {
-        try await establish(reconciliationCompleted: nil)
+        _ = try await establish(reconciliationCompleted: nil)
+    }
+
+    struct EstablishmentFacts: Sendable {
+        let transportReadyAtMs: UInt64
+        let peerHelloReceivedAtMs: UInt64
+        let appAttestReturnedAtMs: UInt64?
+        let localCatalogSentAtMs: UInt64
+        let peerCatalogAppliedAtMs: UInt64
+        let localCatalogBytes: Int
+        let peerCatalogBytes: Int
     }
 
     typealias ReconciliationReport = [FedEffectID: FedSettledMutationOutcome]
     private var reconciliationCompleted: (@Sendable (ReconciliationReport) async -> Void)?
 
-    func establish(reconciliationCompleted: (@Sendable (ReconciliationReport) async -> Void)?) async throws {
+    func establish(
+        reconciliationCompleted: (@Sendable (ReconciliationReport) async -> Void)?
+    ) async throws -> EstablishmentFacts {
+        let transportReadyAtMs = establishmentNowMs()
         self.reconciliationCompleted = reconciliationCompleted
         _ = try await deps.store.open(localPublicKey: deps.localPublicKey)
         let snapshot = try await deps.store.snapshot()
@@ -399,6 +412,7 @@ public actor FedSessionEngine {
         helloGate.noteLocalHelloSent()
 
         let remoteHello = try await receiveOneFrame()
+        let peerHelloReceivedAtMs = establishmentNowMs()
         try helloGate.acceptRemote(
             frame: remoteHello,
             localPolicy: deps.helloPolicy,
@@ -450,10 +464,11 @@ public actor FedSessionEngine {
         }
 
         phase = .exchangingCatalog
-        try await sendSessionAssertionIfConfigured()
+        let appAttestReturnedAtMs = try await sendSessionAssertionIfConfigured()
         let generation = try await deps.store.reserveCatalogGeneration()
         let emptyCatalog = FedCatalogCodec.emptySnapshotFrame(generation: generation.value)
         try await sendFrame(emptyCatalog)
+        let localCatalogSentAtMs = establishmentNowMs()
         localCatalogSent = true
 
         let remoteCatalogFrame = try await receiveOneFrame()
@@ -462,7 +477,9 @@ public actor FedSessionEngine {
             peerIncarnation: negotiated.peerIncarnation,
             peerFeatures: negotiated.features
         )
-        if catalogTracker.apply(remoteCatalog) {
+        let catalogChanged = catalogTracker.apply(remoteCatalog)
+        let peerCatalogAppliedAtMs = establishmentNowMs()
+        if catalogChanged {
             await catalogApplied?()
         }
         remoteCatalogReceived = true
@@ -483,7 +500,20 @@ public actor FedSessionEngine {
             nowNanoseconds: now
         )
         phase = .ready
+        // Frame bodies retain their encoded size, even if the transport split
+        // the bytes across reads or the catalog parser filtered out entries.
+        return EstablishmentFacts(
+            transportReadyAtMs: transportReadyAtMs,
+            peerHelloReceivedAtMs: peerHelloReceivedAtMs,
+            appAttestReturnedAtMs: appAttestReturnedAtMs,
+            localCatalogSentAtMs: localCatalogSentAtMs,
+            peerCatalogAppliedAtMs: peerCatalogAppliedAtMs,
+            localCatalogBytes: emptyCatalog.body.count,
+            peerCatalogBytes: remoteCatalogFrame.body.count
+        )
     }
+
+    private func establishmentNowMs() -> UInt64 { deps.clock.nowNanoseconds() / 1_000_000 }
 
     /// Looks up a management operation in the filtered remote catalog.
     public func lookupOperation(moduleID: String, method: String) throws -> FedCatalogOperation {
@@ -1492,21 +1522,24 @@ public actor FedSessionEngine {
 
     /// Sends the optional session assertion as the first frame after hello.
     /// A missing provider, missing handshake hash, or provider failure sends
-    /// nothing, and the session continues without a session assertion.
-    private func sendSessionAssertionIfConfigured() async throws {
+    /// nothing. Measure provider completion before sending so it does not
+    /// include the assertion's transport write.
+    private func sendSessionAssertionIfConfigured() async throws -> UInt64? {
         guard let provider = deps.appAttestProvider,
               let handshakeHash = deps.handshakeHash
-        else { return }
+        else { return nil }
         let assertion: Data
         do {
             let clientDataHash = FedAppAttestCodec.sessionClientDataHash(handshakeHash: handshakeHash)
-            let produced = try await provider.sessionAssertion(clientDataHash: clientDataHash)
-            guard !produced.isEmpty else { return }
-            assertion = produced
+            assertion = try await provider.sessionAssertion(clientDataHash: clientDataHash)
         } catch {
-            return
+            return establishmentNowMs()
         }
-        try await sendFrame(FedAppAttestCodec.sessionAssertionFrame(assertion: assertion))
+        let returnedAtMs = establishmentNowMs()
+        if !assertion.isEmpty {
+            try await sendFrame(FedAppAttestCodec.sessionAssertionFrame(assertion: assertion))
+        }
+        return returnedAtMs
     }
 
     func subscriptionAdmission(module: String, op: String, bodyBytes: Int) throws -> UInt64 {

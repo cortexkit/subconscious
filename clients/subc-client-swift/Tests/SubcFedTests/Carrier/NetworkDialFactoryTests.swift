@@ -158,6 +158,91 @@ final class NetworkDialFactoryTests: XCTestCase {
         XCTAssertEqual(relayCalls, 0, "no relay socket may open without the companion key")
     }
 
+    func testRelayDialUsesCustomBudgetForSlowUpgradeAndProof() async throws {
+        let pair = LoopbackWebSocketPair()
+        let clock = SessionTimerClock()
+        let factory = Self.slowRelayFactory(clock: clock, stream: pair.client)
+        let context = try makeContext(role: .initiator, withCompanionKey: true,
+                                      dialPolicy: FedDialPolicy(relayConnect: .seconds(10)), clock: clock)
+        let candidate = try relayCandidate(for: context)
+        let finished = XCTestExpectation(description: "relay dial finished")
+        let dial = Task {
+            defer { finished.fulfill() }
+            return try await factory.dial(candidate: candidate, context: context)
+        }
+        defer {
+            dial.cancel()
+            clock.advance(seconds: 100)
+            Task { await pair.client.close() }
+        }
+
+        // The clock starts at 1 s. Don't advance past the old timeout until
+        // both upgrade timers are installed, or the race can hide a short budget.
+        let upgradeTimers = try await relayTimers(clock) { $0.count == 2 }
+        guard upgradeTimers == [5_000_000_000, 11_000_000_000] else {
+            return XCTFail("expected a 10 s upgrade budget, got deadlines \(upgradeTimers)")
+        }
+        clock.advance(seconds: 4)
+
+        // The challenge arrives another four seconds later. Its deadline must
+        // start after the upgrade, not reuse the time left over from that step.
+        let proofTimers = try await relayTimers(clock) { !$0.isEmpty && $0 != [11_000_000_000] }
+        XCTAssertEqual(proofTimers, [15_000_000_000], "the proof exchange needs a fresh relay budget")
+        clock.advance(seconds: 4)
+
+        let responderKey = try FedNoiseKeyPair(privateKey: responderPrivateKey)
+        let challenge = """
+        {"type":"relay_challenge","challenge_id":"01HZRELAYCHALLENGE","nonce":"rr112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","server_eph_x25519_pubkey":"\(responderKey.publicKey.lowercaseHex)","expires_at_ms":"1700000005000"}
+        """
+        let peer = Task {
+            try await pair.server.send(.text(challenge))
+            guard case .text? = try await pair.server.receive() else { throw FedCarrierError.carrierClosed }
+            try await pair.server.send(.text("{\"type\":\"relay_ready\"}"))
+            let carrier = FedWebSocketRecordCarrier(stream: pair.server)
+            let message1 = try await carrier.receiveNoiseMessage()
+            let response = try SessionNoiseResponder(staticKey: responderKey).respond(toMessage1: message1)
+            try await carrier.sendNoiseMessage(response.message2)
+        }
+
+        guard await XCTWaiter.fulfillment(of: [finished], timeout: 2) == .completed else {
+            return XCTFail("relay dial did not finish after the upgrade and proof")
+        }
+        let dialed = try await dial.value
+        await dialed.transport.close()
+        try await peer.value
+    }
+
+    func testRelayDialDefaultBudgetTimesOutAtThreeSeconds() async throws {
+        let pair = LoopbackWebSocketPair()
+        let clock = SessionTimerClock()
+        let factory = Self.slowRelayFactory(clock: clock, stream: pair.client)
+        let context = try makeContext(role: .initiator, withCompanionKey: true, clock: clock)
+        let candidate = try relayCandidate(for: context)
+        let finished = XCTestExpectation(description: "relay dial timed out")
+        let dial = Task {
+            defer { finished.fulfill() }
+            return try await factory.dial(candidate: candidate, context: context)
+        }
+        defer {
+            dial.cancel()
+            clock.advance(seconds: 100)
+            Task { await pair.client.close() }
+        }
+
+        let timers = try await relayTimers(clock) { $0.count == 2 }
+        XCTAssertEqual(timers, [4_000_000_000, 5_000_000_000])
+        clock.advance(seconds: 3)
+        guard await XCTWaiter.fulfillment(of: [finished], timeout: 2) == .completed else {
+            return XCTFail("relay dial did not time out at three seconds while the upgrade was pending")
+        }
+        do {
+            _ = try await dial.value
+            XCTFail("the default budget should time out before the upgrade completes")
+        } catch let error as FedCarrierError {
+            XCTAssertEqual(error, .timeout(.webSocketUpgrade))
+        }
+    }
+
     func testResponderRoleOnDirectCandidateIsRefusedWithoutConnecting() async throws {
         let connectCount = CallCounter()
         let factory = FedNetworkDialFactory(connect: { _, _ in
@@ -363,7 +448,37 @@ final class NetworkDialFactoryTests: XCTestCase {
 
     // MARK: - Context
 
-    private func makeContext(role: FedDialInitiationRole, withCompanionKey: Bool = false) throws -> FedDialAttemptContext {
+    private static func slowRelayFactory(clock: SessionTimerClock, stream: LoopbackWebSocketStream) -> FedNetworkDialFactory {
+        FedNetworkDialFactory(connect: { _, _ in throw FedFailure.disconnected }, relayUpgrade: { _ in
+            try await clock.sleep(untilNanoseconds: 5_000_000_000)
+            return stream
+        })
+    }
+
+    private func relayTimers(_ clock: SessionTimerClock, matching: @escaping @Sendable ([UInt64]) -> Bool) async throws -> [UInt64] {
+        try await fedTestWithTimeout {
+            while true {
+                let deadlines = clock.deadlines.sorted()
+                if matching(deadlines) { return deadlines }
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+    }
+
+    private func relayCandidate(for context: FedDialAttemptContext) throws -> FedPeerCandidate {
+        let pipeID = String(repeating: "0", count: 26)
+        let token = FedPublicTestSupport.pipeTokenWireText(pipeID: pipeID, side: .a,
+            deviceX25519PublicKey: context.localPublicKey, tokenVersion: 1)
+        return .relay(try FedRelayCandidate(candidateID: "relay-1", relayURL: URL(string: "wss://relay.example/pipe")!,
+            pipeToken: Data(token.utf8), accountID: "acct", pipeID: pipeID, side: .a, tokenVersion: 1,
+            accountSigningPublicKey: Data(repeating: 0x01, count: 32), accountKeyID: "key-1"))
+    }
+
+    private func makeContext(
+        role: FedDialInitiationRole, withCompanionKey: Bool = false,
+        dialPolicy: FedDialPolicy = FedDialPolicy(), clock: any FedMonotonicClock = SystemFedMonotonicClock()
+    ) throws -> FedDialAttemptContext {
         let responderKey = try FedNoiseKeyPair(privateKey: responderPrivateKey)
         let initiatorKey = try FedNoiseKeyPair(privateKey: initiatorPrivateKey)
         return FedDialAttemptContext(
@@ -372,9 +487,9 @@ final class NetworkDialFactoryTests: XCTestCase {
             localPrivateKey: initiatorPrivateKey,
             responderStaticPublicKey: responderKey.publicKey,
             companionSigningPrivateKey: withCompanionKey ? Data(repeating: 0x33, count: 32) : nil,
-            dialPolicy: FedDialPolicy(),
+            dialPolicy: dialPolicy,
             helloPolicy: try FedHelloPolicy(),
-            clock: SystemFedMonotonicClock(),
+            clock: clock,
             entropy: SystemFedNoiseEntropy(),
             stateStore: FedMemoryStateStore(),
             observedNetwork: try FedPublicTestSupport.observedHomeLAN(),

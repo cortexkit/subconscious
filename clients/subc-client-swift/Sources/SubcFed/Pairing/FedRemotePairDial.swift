@@ -68,7 +68,8 @@ struct FedRemotePairDial: Sendable {
             guard let attempt else { throw FedRemotePairingError.unavailable }
             try await attempt.checkInboundRelay(targetKey)
         }
-        let carrier = try await factory.openPairingRelay(candidate, staticKey: staticKey, companionKey: companion, clock: clock)
+        let carrier = try await factory.openPairingRelay(candidate, staticKey: staticKey, companionKey: companion,
+                                                        clock: clock, policy: policy)
         if mode == .deviceRelay { return try await initiate(carrier, mode: mode, status: status) }
         return try await respondOnRelay(carrier, attempt: attempt)
     }

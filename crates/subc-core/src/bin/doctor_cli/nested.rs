@@ -458,7 +458,16 @@ struct Envelope<A, E> {
 fn forwarded(kind: &str) -> bool {
     matches!(
         kind,
-        "plan" | "confirm_wait" | "confirm_result" | "fix_started" | "fix_result" | "fix_skipped"
+        "plan"
+            | "confirm_wait"
+            | "confirm_result"
+            | "fix_started"
+            | "fix_result"
+            | "fix_skipped"
+            | "group_start"
+            | "finding"
+            | "summary"
+            | "group_end"
     )
 }
 
@@ -566,8 +575,38 @@ fn valid_fields(kind: &str, fields: &serde_json::Map<String, Value>) -> bool {
         "fix_skipped" => {
             string("key").is_some() && string("reason").is_some() && string("sentence").is_some()
         }
+        "group_start" | "finding" | "summary" | "group_end" => {
+            string("phase") == Some("after")
+                && string("group").is_some()
+                && match kind {
+                    "finding" => fields.get("finding").is_some_and(valid_finding),
+                    "summary" => string("sentence").is_some(),
+                    "group_end" => string("outcome").is_some(),
+                    _ => true,
+                }
+        }
         _ => false,
     }
+}
+
+fn valid_finding(finding: &Value) -> bool {
+    ["key", "id", "owner", "section", "severity", "sentence"]
+        .into_iter()
+        .all(|key| finding[key].is_string())
+        && finding["explains_from"].is_boolean()
+        && finding["next"].as_array().is_some_and(|next| {
+            next.iter()
+                .all(|item| item["label"].is_string() && item["command"].is_string())
+        })
+        && finding.get("fix").is_some_and(|fix| {
+            fix.is_null()
+                || (fix["class"].is_string()
+                    && fix["needs_stop"].is_boolean()
+                    && fix["steps"]
+                        .as_array()
+                        .is_some_and(|steps| steps.iter().all(Value::is_string))
+                    && fix["digest"].is_string())
+        })
 }
 
 fn redact_values(value: &mut Value, redact: &impl Fn(&str) -> String) {

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     env, fs,
     io::{BufRead, BufReader, Read},
     process::{Command as Process, Stdio},
@@ -91,10 +92,16 @@ impl App {
     }
 
     fn expect(&mut self, kind: &str) -> Value {
+        let record = self.receive(kind);
+        assert_eq!(record["type"], kind, "{record}");
+        record
+    }
+
+    fn receive(&mut self, waiting_for: &str) -> Value {
         let line = self
             .rx
             .recv_timeout(TIMEOUT)
-            .unwrap_or_else(|e| panic!("waiting for {kind}: {e}"));
+            .unwrap_or_else(|e| panic!("waiting for {waiting_for}: {e}"));
         assert!(
             !line
                 .windows(SENTINEL.len())
@@ -102,8 +109,7 @@ impl App {
             "API key reached stdout"
         );
         let record: Value = serde_json::from_slice(&line).unwrap();
-        assert_eq!(record["type"], kind, "{record}");
-        if kind == "consent_needed" {
+        if record["type"] == "consent_needed" {
             assert_eq!(
                 fs::read(record["text_path"].as_str().unwrap()).unwrap(),
                 CONSENT.as_bytes()
@@ -425,7 +431,24 @@ fn drive(app: &mut App, scenario: &str, folder: &Path) {
             ] {
                 assert_eq!(app.expect(event)["command_id"], "repair-1");
             }
-            app.expect("command_end");
+            let mut kinds = BTreeSet::new();
+            loop {
+                let record = app.receive("check after the nested fix or command_end");
+                let kind = record["type"].as_str().unwrap();
+                if kind == "command_end" {
+                    assert_eq!(record["id"], "repair-1");
+                    break;
+                }
+                assert_eq!(record["phase"], "after", "{record}");
+                assert_eq!(record["command_id"], "repair-1", "{record}");
+                kinds.insert(kind.to_owned());
+            }
+            assert_eq!(
+                kinds,
+                ["group_start", "finding", "summary", "group_end"]
+                    .map(str::to_owned)
+                    .into()
+            );
         }
         "stop-late" => {
             app.expect("reply_delta");

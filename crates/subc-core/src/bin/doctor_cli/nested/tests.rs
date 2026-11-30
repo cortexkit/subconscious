@@ -116,6 +116,14 @@ fn worker_subprocess() {
             json!({"key":"vault/fixture","outcome":"fixed","sentence":"Fixed."}),
         )
         .unwrap();
+        #[cfg(feature = "test-support")]
+        {
+            use super::super::stream::vectors::{after, observation};
+            use subc_core::doctor::Severity;
+
+            let remaining = observation("index.stale", Severity::Warning, "The index is stale.");
+            assert!(after(&mut out, vec![remaining]).unwrap());
+        }
     }
     out.emit(
         "end",
@@ -311,7 +319,15 @@ fn doctor_nested_fix_finishes_and_forwards_after_pi_tree_is_killed() {
     assert_eq!(frames[5]["type"], "fix_result");
     assert_eq!(frames[5]["outcome"], "fixed");
     assert_eq!(frames[5].get("command_id"), Some(&Value::Null));
-    assert_eq!(frames[6]["type"], "end");
+    #[cfg(feature = "test-support")]
+    {
+        assert_eq!(frames[6]["type"], "group_start");
+        for frame in &frames[6..frames.len() - 1] {
+            assert_eq!(frame["phase"], "after");
+            assert_eq!(frame.get("command_id"), Some(&Value::Null));
+        }
+    }
+    assert_eq!(frames.last().unwrap()["type"], "end");
     let child: Vec<_> = records(&fs::read(path.join(RELAY)).unwrap()).collect();
     assert_eq!(child.last().unwrap()["exit_code"], 0);
 }
@@ -353,6 +369,133 @@ fn doctor_nested_fix_ignores_invalid_and_incomplete_forwarding_records() {
     assert_eq!(frames[0]["sentence"], "[redacted]");
     assert_eq!(frames[0].get("command_id"), Some(&Value::Null));
     assert!(path.join(TALK_EVENTS_FILE).is_file());
+}
+
+fn check_after_events() -> [(&'static str, Value); 4] {
+    [
+        (
+            "group_start",
+            json!({"group":"module:vault","phase":"after"}),
+        ),
+        (
+            "finding",
+            json!({
+                "group":"module:vault", "phase":"after",
+                "finding":{
+                    "key":"vault/fixture", "id":"fixture", "owner":"vault", "section":"attention",
+                    "severity":"warning", "sentence":"Try again with hidden token.",
+                    "next":[{"label":"Inspect fixture","command":"ck module status vault"}],
+                    "fix":{"class":"safe", "needs_stop":false, "steps":["Reset the fixture."],
+                           "digest":format!("sha256:{}", "1".repeat(64))},
+                    "explains_from":false
+                }
+            }),
+        ),
+        (
+            "summary",
+            json!({"group":"module:vault","phase":"after","sentence":"One check needs attention."}),
+        ),
+        (
+            "group_end",
+            json!({"group":"module:vault","phase":"after","outcome":"checked"}),
+        ),
+    ]
+}
+
+#[test]
+fn doctor_nested_fix_forwards_check_after_with_redaction_and_size_limit() {
+    let (_scratch, path, broker) = temp();
+    let worker = Worker {
+        _lock: broker.files.file(RUN_LOCK, true).unwrap(),
+        files: TalkFiles::open(&path).unwrap(),
+        event_file: broker.files.file(TALK_EVENTS_FILE, true).unwrap(),
+        argv: "command".into(),
+    };
+    let mut tail = Tail::new(broker.files.file(TALK_EVENTS_FILE, false).unwrap());
+    let mut child = Events::new(io::sink());
+    child.mirror_to(Some(worker));
+    child.emit("start", json!({"mode":"fix"})).unwrap();
+    let expected = check_after_events();
+    for (kind, fields) in &expected {
+        if *kind == "finding" {
+            let mut oversized = fields.clone();
+            oversized["finding"]["sentence"] = json!("x".repeat(EVENT_LIMIT));
+            child.emit(kind, oversized).unwrap();
+        }
+        child.emit(kind, fields).unwrap();
+    }
+    let mut bytes = Vec::new();
+    tail.forward(
+        &mut Events::new(&mut bytes),
+        "command",
+        |_| Some("repair-1".into()),
+        |text| text.replace("hidden token", "[redacted]"),
+    )
+    .unwrap();
+
+    let frames: Vec<_> = records(&bytes).collect();
+    assert_eq!(
+        frames.len(),
+        expected.len(),
+        "wrong number of forwarded frames"
+    );
+    for (index, (frame, (kind, mut fields))) in frames.iter().zip(expected).enumerate() {
+        if kind == "finding" {
+            fields["finding"]["sentence"] = json!("Try again with [redacted].");
+        }
+        fields["type"] = json!(kind);
+        fields["schema"] = json!("ck.doctor.event/v1");
+        fields["seq"] = json!(index + 1);
+        fields["command_id"] = json!("repair-1");
+        assert_eq!(frame, &fields);
+    }
+}
+
+#[test]
+fn doctor_nested_fix_rejects_invalid_check_after_records() {
+    let dropped = |kind: &str, mut event: Value| {
+        event["schema"] = json!("ck.doctor.event/v1");
+        event["seq"] = json!(1);
+        event["type"] = json!(kind);
+        let bytes = serde_json::to_vec(&json!({"argv":"command","event":event})).unwrap();
+        assert!(
+            display_line(&bytes, "command", |_| None, str::to_owned).is_none(),
+            "accepted invalid {kind}: {event}"
+        );
+    };
+
+    for (kind, fields) in check_after_events() {
+        let mut invalid = fields.clone();
+        invalid.as_object_mut().unwrap().remove("phase");
+        dropped(kind, invalid.clone());
+        invalid["phase"] = json!("before");
+        dropped(kind, invalid);
+
+        let mut invalid = fields.clone();
+        let key = match kind {
+            "finding" => "finding",
+            "summary" => "sentence",
+            "group_end" => "outcome",
+            _ => "group",
+        };
+        invalid[key] = json!(2);
+        dropped(kind, invalid);
+
+        if kind == "finding" {
+            for key in fields["finding"].as_object().unwrap().keys() {
+                let mut incomplete = fields.clone();
+                incomplete["finding"].as_object_mut().unwrap().remove(key);
+                dropped(kind, incomplete);
+            }
+            let mut invalid = fields.clone();
+            invalid["finding"]["next"] = json!([{"label":"Inspect", "command":false}]);
+            dropped(kind, invalid);
+            let mut invalid = fields;
+            invalid["finding"]["fix"] =
+                json!({"class":"safe", "needs_stop":false, "steps":[0], "digest":"sha256:fixture"});
+            dropped(kind, invalid);
+        }
+    }
 }
 
 #[test]

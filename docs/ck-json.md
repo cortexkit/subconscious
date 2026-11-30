@@ -701,7 +701,7 @@ do not end the talk. The agent waits for a question; it does not speak first.
 | `command_start` | `answer_id`, `id`, `command`, `is_fix` |
 | `command_end` | `id`, `exit_code` (null if not reported) |
 | `idle` | `answer_id`; ends the answer and another `ask` can be accepted |
-| `plan`, `confirm_wait`, `confirm_result`, `fix_skipped`, `fix_started`, `fix_result` | Forwarded nested-fix events with the talk's `seq` and `command_id` (matching command id, or null if no unique match) |
+| `plan`, `confirm_wait`, `confirm_result`, `fix_skipped`, `fix_started`, `fix_result`, `group_start`, `finding`, `summary`, `group_end` | Forwarded nested-fix events with the talk's `seq` and `command_id` (matching command id, or null if no unique match). The last four describe the check after that fix and carry `phase:"after"`. |
 | `end` | `exit_code` |
 
 The API key is written only to the rescue profile's owner-only login file.

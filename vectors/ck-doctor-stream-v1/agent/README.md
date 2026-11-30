@@ -5,7 +5,7 @@ Invocation: `ck doctor --agent --stream`. The test uses a scripted Pi RPC proces
 - `setup`: install the fixture runtime, consent, then close stdin.
 - `api-key`: rejected key, retry, sign-in success, consent and redacted output.
 - `consent-declined`: answer no; there is no prompt sent to Pi.
-- `question`: reply, a status command and a nested fix; the forwarded fix events carry the matching command id.
+- `question`: reply, a status command and a nested fix; the fix and its follow-up check events carry the matching command id.
 - `stop-late`: abort an answer; a late delta keeps the stopped answer's id.
 - `busy`: a second question before `idle` is ignored.
 - `signin-refused`: provider refuses sign-in mid-talk; ck asks for sign-in again.

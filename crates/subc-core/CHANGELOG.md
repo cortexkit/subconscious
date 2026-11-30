@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.41
+
+- Forward check-after events from nested fixes in `ck doctor --agent --json --stream`.
+
 ## 0.24.40
 
 - On Windows, recognize and resume an interrupted `ck upgrade --undo` even

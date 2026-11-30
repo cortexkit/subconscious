@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.45.0
+
+- `ServerDescription` gains `disk`, the daemon's data-volume status from
+  `server.describe`, and becomes `#[non_exhaustive]`, so later fields are not
+  breaking. Minor release: code that builds a `ServerDescription` with a struct
+  literal no longer compiles; read it from `server_describe()` instead.
+
 ## 0.44.5
 
 - Require subc-control 0.45.0, which can decode the daemon's disk status.

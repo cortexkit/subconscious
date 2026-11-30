@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.49
+
+- Require subc-client-rs 0.45.0.
+
 ## 0.24.48
 
 - Build against subc-daemon 0.54.21.

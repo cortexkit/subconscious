@@ -38,6 +38,7 @@ pub struct SupervisorProvenanceResponse {
 
 /// The daemon's description of itself from `server.describe`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ServerDescription {
     pub protocol_ver: u8,
     pub subc_ops: Vec<String>,
@@ -53,6 +54,10 @@ pub struct ServerDescription {
     /// canonicalized). Absent when the daemon predates the field, was started
     /// without a reloadable config file, or reads a relative path.
     pub config_path: Option<std::path::PathBuf>,
+    /// The daemon's last measurement of the volume holding its data folder.
+    /// Absent when the daemon predates the field, has not sampled yet, or its
+    /// last read failed, so absence is not a healthy reading.
+    pub disk: Option<subc_control::disk::DiskStatus>,
 }
 
 /// A module's retained stderr from `supervisor.stderr_tail`.
@@ -297,6 +302,7 @@ impl SubcConsumer {
                 capability_requirements,
                 machine_id,
                 config_path,
+                disk,
                 ..
             } => Ok(ServerDescription {
                 protocol_ver,
@@ -309,6 +315,7 @@ impl SubcConsumer {
                 capability_requirements,
                 machine_id,
                 config_path,
+                disk: disk.map(|disk| *disk),
             }),
             _ => Err(unexpected(OP)),
         }
@@ -511,6 +518,7 @@ mod tests {
         assert_eq!(described.connected_clients, 12);
         assert_eq!(described.machine_id.as_deref(), Some("4f1a9c2e7b3d40c8"));
         assert_eq!(described.config_path, None, "an older daemon sends no path");
+        assert_eq!(described.disk, None, "an older daemon sends no disk status");
 
         let c = Arc::clone(&consumer);
         let call = tokio::spawn(async move { c.server_describe().await });
@@ -521,7 +529,14 @@ mod tests {
             "subc_ops": [],
             "capabilities": ["rescan-candidate-preview/v1"],
             "connected_clients": 1,
-            "config_path": "/Users/alex/.config/cortexkit/subc.jsonc"
+            "config_path": "/Users/alex/.config/cortexkit/subc.jsonc",
+            "disk": {
+                "path": "/Users/alex/.local/share/cortexkit",
+                "available_bytes": 1073741824,
+                "total_bytes": 494384795648_u64,
+                "low": true,
+                "checked_at_ms": 1796073316000_u64
+            }
         });
         let corr = command.frame.header.corr;
         let reply = serde_json::to_vec(&reply).unwrap();
@@ -533,6 +548,10 @@ mod tests {
                 "/Users/alex/.config/cortexkit/subc.jsonc"
             ))
         );
+        let disk = described.disk.expect("disk status");
+        assert!(disk.low);
+        assert_eq!(disk.available_bytes, 1073741824);
+        assert_eq!(disk.checked_at_ms, 1796073316000);
     }
 
     #[tokio::test]

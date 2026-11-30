@@ -1,6 +1,6 @@
 [package]
 name = "ck-bus"
-version = "0.13.27"
+version = "0.13.28"
 edition = "2021"
 publish = false
 description = "Supervised owner of the CortexKit NATS message plane."
@@ -42,7 +42,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 nkeys = "=0.4.5"
 serde_json = "1"
 sha2 = "0.10"
-subc-client-rs = { path = "../subc-client-rs", version = "0.44.5" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.45.0" }
 subc-protocol = { path = "../subc-protocol", version = "0.37.11" }
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
 

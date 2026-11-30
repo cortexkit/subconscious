@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6
+
+- Require subc-client-rs 0.45.0.
+
 ## 0.1.5
 
 - Require subc-client-rs 0.44.0.

@@ -27,19 +27,24 @@ public struct FedStageDeadlinePolicy: Sendable, Equatable {
     public var relayAuthentication: Duration
     public var noiseHandshake: Duration
     public var fedNegotiation: Duration
+    /// Budget for each of the relay WebSocket upgrade and challenge/proof
+    /// exchange. The wait for the peer to arrive has its own deadline.
+    public var relayConnect: Duration
 
     public init(
         carrierConnect: Duration = .seconds(3),
         webSocketUpgrade: Duration = .seconds(3),
         relayAuthentication: Duration = .seconds(3),
         noiseHandshake: Duration = .seconds(10),
-        fedNegotiation: Duration = .seconds(10)
+        fedNegotiation: Duration = .seconds(10),
+        relayConnect: Duration = .seconds(3)
     ) {
         self.carrierConnect = carrierConnect
         self.webSocketUpgrade = webSocketUpgrade
         self.relayAuthentication = relayAuthentication
         self.noiseHandshake = noiseHandshake
         self.fedNegotiation = fedNegotiation
+        self.relayConnect = relayConnect
     }
 
     public func duration(for stage: FedCandidateStage) -> Duration {

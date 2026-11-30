@@ -264,6 +264,13 @@ recovery deadline. When the dial ends, the client stops waiting and cancels the
 provider's task; as with any Swift task, the provider stops only where it checks
 for cancellation.
 
+Set `FedDialPolicy(relayConnect: .seconds(10))` and pass it as `dialPolicy:`
+if your network needs more time to open a relay pipe. The WebSocket upgrade and
+the relay challenge/proof exchange each get a fresh budget (`3` seconds each
+by default). This leaves `carrierConnect` unchanged, so dead direct addresses
+still fall back on the same schedule. The `relay_ready` wait is separate and
+uses the grant's remaining lifetime when supplied (otherwise up to `60` seconds).
+
 A relay-only profile with no fresh grant source cannot reconnect after its one
 grant is spent.
 

@@ -199,7 +199,8 @@ public struct FedNetworkDialFactory: FedCandidateDialFactory {
             throw FedFailure.invalidProfile(field: "companionSigningPrivateKey")
         }
         let carrier = try await openPairingRelay(relay, staticKey: staticKey, companionKey: companionKey,
-                                                clock: context.clock, progress: context.progress)
+                                                clock: context.clock, policy: context.dialPolicy,
+                                                progress: context.progress)
 
         let initiator = try FedNoiseIKInitiator(
             staticKey: staticKey,
@@ -209,7 +210,8 @@ public struct FedNetworkDialFactory: FedCandidateDialFactory {
     }
 
     func openPairingRelay(_ relay: FedRelayCandidate, staticKey: FedNoiseKeyPair, companionKey: Data,
-                          clock: any FedMonotonicClock, progress: FedDialProgress? = nil) async throws -> FedRelayRecordCarrier {
+                          clock: any FedMonotonicClock, policy: FedDialPolicy,
+                          progress: FedDialProgress? = nil) async throws -> FedRelayRecordCarrier {
         let material = try FedRelayMaterial(
             relayURL: relay.relayURL,
             pipeToken: relay.pipeToken,
@@ -222,12 +224,13 @@ public struct FedNetworkDialFactory: FedCandidateDialFactory {
         )
 
         let upgrade = self.relayUpgrade
-        // establish() upgrades the pipe (webSocketUpgrade deadline) then runs the
-        // relay_challenge → relay_hello → relay_ready PoP barrier (relayAuthentication
-        // deadline); on any failure it closes the carrier and rethrows classified.
+        // The upgrade and proof exchange each get a fresh relay budget. Waiting
+        // for the peer is separate because its arrival does not depend on this dial.
         return try await FedRelayRecordCarrier.establish(
             material: material,
             clock: clock,
+            deadlines: FedStageDeadlinePolicy(webSocketUpgrade: policy.relayConnect,
+                                               relayAuthentication: policy.relayConnect),
             barrierTimeout: relay.peerBarrierTimeout,
             barrierDeadlineEpochMs: relay.peerBarrierDeadlineEpochMs,
             progress: progress,

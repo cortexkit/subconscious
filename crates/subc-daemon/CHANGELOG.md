@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.54.19
+
+- Warn when a module spawn reaches its claim connection cap, with live and
+  reserved counts. Rate-limit repeated warnings without logging bearer tokens.
+- Fix an unused import in macOS release builds without `test-support`.
+
 ## 0.54.18
 
 - Let `ckdev-` test daemons stamp routes from one named harness as

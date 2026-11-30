@@ -83,7 +83,7 @@ pub const DEFAULT_AUTH_DEADLINE: Duration = Duration::from_secs(2);
 // HMAC exchanges; the deadline, not the permit count, is the DoS bound.
 pub const DEFAULT_MAX_UNAUTHENTICATED_CONNECTIONS: usize = 256;
 const CLOSE_DRAIN_GRACE: Duration = Duration::from_secs(2);
-const PRE_AUTH_REJECT_LOG_INTERVAL: Duration = Duration::from_secs(1);
+const REJECTION_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A connection's writer can outlive its reader while draining. Wake module
 /// deliveries when the reader exits, including task cancellation or a panic.
@@ -141,16 +141,40 @@ impl PreAuthRejectStage {
 }
 
 #[derive(Debug)]
-struct PreAuthRejectRateLimit {
+pub(crate) struct RejectionLogSlot {
     next_allowed_ns: AtomicU64,
     suppressed: AtomicU64,
 }
 
-impl PreAuthRejectRateLimit {
-    const fn new() -> Self {
+impl RejectionLogSlot {
+    pub(crate) const fn new() -> Self {
         Self {
             next_allowed_ns: AtomicU64::new(0),
             suppressed: AtomicU64::new(0),
+        }
+    }
+
+    // Report accumulated rejects on the next allowed line instead of running a timer task.
+    pub(crate) fn allow_at(&self, now: Duration) -> Option<u64> {
+        let now_ns = now.as_nanos().min(u64::MAX as u128) as u64;
+        let interval_ns = REJECTION_LOG_INTERVAL.as_nanos() as u64;
+        let mut next_allowed_ns = self.next_allowed_ns.load(AtomicOrdering::Relaxed);
+
+        loop {
+            if now_ns < next_allowed_ns {
+                self.suppressed.fetch_add(1, AtomicOrdering::Relaxed);
+                return None;
+            }
+
+            match self.next_allowed_ns.compare_exchange_weak(
+                next_allowed_ns,
+                now_ns.saturating_add(interval_ns),
+                AtomicOrdering::Relaxed,
+                AtomicOrdering::Relaxed,
+            ) {
+                Ok(_) => return Some(self.suppressed.swap(0, AtomicOrdering::Relaxed)),
+                Err(actual) => next_allowed_ns = actual,
+            }
         }
     }
 }
@@ -172,41 +196,20 @@ impl PreAuthRejectLog {
     }
 }
 
-// Report accumulated rejects on the next allowed line instead of running a timer task.
 #[derive(Debug)]
 struct PreAuthRejectLimiter {
-    stages: [PreAuthRejectRateLimit; 6],
+    stages: [RejectionLogSlot; 6],
 }
 
 impl PreAuthRejectLimiter {
     fn new() -> Self {
         Self {
-            stages: std::array::from_fn(|_| PreAuthRejectRateLimit::new()),
+            stages: std::array::from_fn(|_| RejectionLogSlot::new()),
         }
     }
 
     fn allow_at(&self, stage: PreAuthRejectStage, now: Duration) -> Option<u64> {
-        let slot = &self.stages[stage.index()];
-        let now_ns = now.as_nanos().min(u64::MAX as u128) as u64;
-        let interval_ns = PRE_AUTH_REJECT_LOG_INTERVAL.as_nanos() as u64;
-        let mut next_allowed_ns = slot.next_allowed_ns.load(AtomicOrdering::Relaxed);
-
-        loop {
-            if now_ns < next_allowed_ns {
-                slot.suppressed.fetch_add(1, AtomicOrdering::Relaxed);
-                return None;
-            }
-
-            match slot.next_allowed_ns.compare_exchange_weak(
-                next_allowed_ns,
-                now_ns.saturating_add(interval_ns),
-                AtomicOrdering::Relaxed,
-                AtomicOrdering::Relaxed,
-            ) {
-                Ok(_) => return Some(slot.suppressed.swap(0, AtomicOrdering::Relaxed)),
-                Err(actual) => next_allowed_ns = actual,
-            }
-        }
+        self.stages[stage.index()].allow_at(now)
     }
 }
 

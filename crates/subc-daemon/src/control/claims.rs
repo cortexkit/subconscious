@@ -20,6 +20,7 @@
 //! cancellation; refusal or cancellation then returns them without a binding.
 
 use super::*;
+use crate::server::RejectionLogSlot;
 use crate::supervise::RegistrationSpawn;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use subc_control::{
@@ -240,6 +241,8 @@ pub(crate) struct LaunchClaims {
     table: std::sync::Weak<Claims>,
     forwarding: Arc<ForwardingTable>,
     state: Mutex<LaunchState>,
+    connection_limit_log: RejectionLogSlot,
+    connection_limit_log_epoch: tokio::time::Instant,
 }
 
 impl fmt::Debug for LaunchClaims {
@@ -665,6 +668,8 @@ impl ControlHandler {
                             #[cfg(test)]
                             index_operations: 0,
                         }),
+                        connection_limit_log: RejectionLogSlot::new(),
+                        connection_limit_log_epoch: now,
                     })
                 })
                 .clone();
@@ -919,7 +924,7 @@ impl ControlHandler {
             return Err(error_codes::CLAIM_INVALID);
         }
         let permit = {
-            let _alive = registration
+            let publication = registration
                 .begin_publication()
                 .map_err(|_| error_codes::CLAIM_INVALID)?;
             let mut state = launch.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -940,9 +945,24 @@ impl ControlHandler {
             if !state.active || !state.primary_live || pending.redeeming.is_some() {
                 return Err(error_codes::CLAIM_INVALID);
             }
-            if state.connections.len() + state.present_reservations
-                >= MAX_LIVE_CLAIM_CONNECTIONS_PER_SPAWN
-            {
+            let live = state.connections.len();
+            let reserved = state.present_reservations;
+            if live + reserved >= MAX_LIVE_CLAIM_CONNECTIONS_PER_SPAWN {
+                drop(state);
+                drop(publication);
+                if let Some(suppressed_since_last) = launch
+                    .connection_limit_log
+                    .allow_at(launch.connection_limit_log_epoch.elapsed())
+                {
+                    warn!(
+                        target: "control",
+                        module_id = ?registration.module_id,
+                        live,
+                        reserved,
+                        suppressed_since_last,
+                        "claim connection limit reached"
+                    );
+                }
                 return Err(error_codes::CLAIM_CONNECTION_LIMIT);
             }
             if self
@@ -3582,9 +3602,10 @@ pub(crate) mod tests {
             );
             wires.push(wire);
         }
-        let overflow = mint(&mut rig, ClaimPurpose::Helper).await;
+        let overflow = mint(&mut rig, ClaimPurpose::Helper).await.claim;
+        let (output, _capture) = crate::router::test_log::log_capture(tracing::Level::WARN);
         let mut refused = Wire::new(&rig.router);
-        let reply = present(&rig, &mut refused, overflow.claim).await;
+        let reply = present(&rig, &mut refused, overflow.clone()).await;
         let body = error(&reply, error_codes::CLAIM_CONNECTION_LIMIT);
         assert!(error_codes::is_retryable_claim(&body.code));
         refused.closed().await;
@@ -3593,6 +3614,35 @@ pub(crate) mod tests {
             .claims
             .binding(refused.connection.id())
             .is_none());
+
+        for _ in 0..3 {
+            let mut retry = Wire::new(&rig.router);
+            error(
+                &present(&rig, &mut retry, overflow.clone()).await,
+                error_codes::CLAIM_CONNECTION_LIMIT,
+            );
+        }
+        let logs = crate::router::test_log::captured_logs(&output);
+        let warnings: Vec<_> = logs
+            .lines()
+            .filter(|line| line.contains("claim connection limit reached"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "expected one cap warning: {logs}");
+        let warning = warnings[0];
+        assert_eq!(warning.split_whitespace().next(), Some("WARN"));
+        assert!(warning.contains("module_id=\"claims-module\""), "{warning}");
+        assert!(warning.contains("live=256 reserved=0"), "{warning}");
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let mut retry = Wire::new(&rig.router);
+        error(
+            &present(&rig, &mut retry, overflow.clone()).await,
+            error_codes::CLAIM_CONNECTION_LIMIT,
+        );
+        let logs = crate::router::test_log::captured_logs(&output);
+        assert!(logs.contains("suppressed_since_last=3"), "{logs}");
+        assert!(!logs.contains(overflow.expose_secret()));
+
         drop(wires.pop());
         let mut replacement = Wire::new(&rig.router);
         let fresh = mint(&mut rig, ClaimPurpose::SelfConnection).await;

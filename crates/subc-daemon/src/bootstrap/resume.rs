@@ -34,9 +34,11 @@ use crate::{
     },
 };
 
+#[cfg(any(target_os = "linux", feature = "test-support"))]
+use std::path::PathBuf;
+
 use super::{
-    start_lock_path, BootstrapConfig, BootstrapError, Path, PathBuf, StartLock, Supervisor,
-    SupervisorHandle,
+    start_lock_path, BootstrapConfig, BootstrapError, Path, StartLock, Supervisor, SupervisorHandle,
 };
 
 /// Formats that the daemon binary can resume on this platform.

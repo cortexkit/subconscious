@@ -1954,7 +1954,12 @@ impl ControlHandler {
         // The same captured endpoint governs stamp verification and wire
         // delivery. The opener's earlier by-id registration can be stale.
         let operator_app = self
-            .route_operator_app(ctx.connection_id, relay_capabilities, &identity.harness)
+            .route_operator_app(
+                ctx.connection_id,
+                relay_capabilities,
+                &target_module_id,
+                &identity.harness,
+            )
             .await;
         if let Some(selector) = &scope {
             // Egress reservation may wait across a scope update. Recheck the
@@ -2109,6 +2114,10 @@ impl ControlHandler {
             scope: scope_stamp,
             call_mode,
         };
+        // Check dev revocation at attachment as well as during verification.
+        // Closing the peer connection does not fence the module's egress queue,
+        // so revocation after attachment can still race with delivery.
+        let operator_app = operator_app.and_then(|candidate| candidate.into_current_stamp());
         if let Some(stamp) = &operator_app {
             if !self
                 .forwarding

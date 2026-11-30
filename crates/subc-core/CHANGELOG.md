@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.48
+
+- Build against subc-daemon 0.54.21.
+
 ## 0.24.47
 
 - Manage Callosum, Thalamus, Prefrontal, Occipital, Colliculus, and Engram in

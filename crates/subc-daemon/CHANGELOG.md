@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.54.21
+
+- Keep trusted macOS app stamps on routes reopened during bursts by waiting for
+  peer identity capacity and sharing overlapping checks on each connection.
+- Rate-limit warnings when a route stamp cannot be revalidated, without treating
+  a failed check as a signature mismatch.
+- Prevent a hung initial verification from taking a second identity worker, and
+  check for development-build revocation again before attaching a route stamp.
+
 ## 0.54.20
 
 - Check space on the data volume at startup and every minute, logging when

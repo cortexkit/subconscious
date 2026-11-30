@@ -91,6 +91,92 @@ mod macos {
         .into()
     }
 
+    #[tokio::test]
+    async fn a_timed_out_native_stamp_check_keeps_its_slot_until_it_returns() {
+        let stamp = OperatorAppStamp::fixture("test-app", 42);
+        let mut policy = policy();
+        let lane = Arc::new(PeerIdentityLane::start());
+        policy.test_lane = Some(lane.clone());
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let first = stamp.share_route_check(&policy, move || {
+            started.send(()).unwrap();
+            let _ = blocked.recv();
+            Ok(true)
+        });
+        let (result, entered) = tokio::join!(first, tokio::time::timeout(EVIDENCE_BUDGET, entered));
+        entered.expect("native work starts").unwrap();
+        assert!(matches!(result, Err(RouteStampFailure::Deadline)));
+
+        let second = stamp.share_route_check(&policy, || panic!("do not resubmit hanging work"));
+        assert!(matches!(second.await, Err(RouteStampFailure::CheckRunning)));
+        assert_eq!(lane.run(|| 42).await, Some(42), "the second worker is free");
+
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while stamp.generation.flight.lock().unwrap().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("completed native check releases the slot");
+        assert!(matches!(
+            stamp.share_route_check(&policy, || Ok(true)).await,
+            Ok(true)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_new_bind_replaces_an_expired_non_running_flight() {
+        let stamp = OperatorAppStamp::fixture("test-app", 42);
+        let mut policy = policy();
+        policy.test_lane = Some(Arc::new(PeerIdentityLane::start()));
+        let (_pending, result) = watch::channel(None);
+        *stamp.generation.flight.lock().unwrap() = Some(RouteStampCheck {
+            deadline: Instant::now(),
+            revocation_revision: None,
+            result,
+            running: false,
+        });
+        assert!(matches!(
+            stamp.share_route_check(&policy, || Ok(true)).await,
+            Ok(true)
+        ));
+    }
+
+    #[tokio::test]
+    async fn expired_revalidation_result_cannot_stamp_a_waiting_bind() {
+        use std::{
+            future::{poll_fn, Future},
+            pin::pin,
+            task::Poll,
+        };
+
+        let stamp = OperatorAppStamp::fixture("test-app", 42);
+        let policy = policy();
+        let deadline = Instant::now() + EVIDENCE_BUDGET;
+        let (publish, result) = watch::channel(None);
+        *stamp.generation.flight.lock().unwrap() = Some(RouteStampCheck {
+            deadline,
+            revocation_revision: None,
+            result,
+            running: false,
+        });
+        let mut bind =
+            pin!(stamp.share_route_check(&policy, || panic!("bind joins the staged flight")));
+        poll_fn(|cx| {
+            assert!(bind.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        tokio::time::sleep_until(deadline.into()).await;
+        publish.send_replace(Some(Ok(true)));
+        assert!(
+            matches!(bind.await, Err(RouteStampFailure::Deadline)),
+            "a ready result must not beat its elapsed deadline"
+        );
+    }
+
     #[cfg(not(feature = "dev-desktop-approval"))]
     #[test]
     fn release_sentinel_skips_native_requirement_check() {

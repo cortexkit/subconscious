@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.26"
+version = "0.13.27"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.47"
+version = "0.24.48"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.54.20"
+version = "0.54.21"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
@@ -3413,7 +3413,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.23"
+version = "0.2.24"
 dependencies = [
  "async-trait",
  "cortexkit-log",

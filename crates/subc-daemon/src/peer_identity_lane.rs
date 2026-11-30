@@ -1,13 +1,14 @@
 //! Isolate native peer inspection from the async runtime. A native call may
 //! wait for a system permission prompt and cannot be cancelled by Rust.
 
-use crate::operator_apps::EVIDENCE_BUDGET as BUDGET;
+use crate::operator_apps::{Admission, EVIDENCE_BUDGET as BUDGET};
 use std::{
     collections::VecDeque,
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, Condvar, Mutex},
     time::Instant,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 
 const WORKERS: usize = 2;
 const QUEUE: usize = 2;
@@ -17,6 +18,8 @@ type Work = Box<dyn FnOnce() + Send>;
 struct Job {
     deadline: Instant,
     work: Work,
+    #[cfg(test)]
+    after_pop: Option<Work>,
 }
 
 #[derive(Default)]
@@ -26,12 +29,33 @@ struct State {
     closed: bool,
 }
 
-type Shared = (Mutex<State>, Condvar);
+type Shared = (Mutex<State>, Condvar, Notify);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PeerIdentityError {
+    Busy,
+    Deadline,
+    CheckFailed,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckPoint {
+    RecognitionStarted,
+    RecognitionReturned,
+    RecognitionRetrying,
+    RevalidationStarted,
+    RevalidationChecked,
+}
 
 pub(crate) struct PeerIdentityLane {
     shared: Arc<Shared>,
     #[cfg(test)]
     probe: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(all(test, target_os = "macos"))]
+    check_probe: Option<Arc<dyn Fn(CheckPoint) + Send + Sync>>,
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) waiting_for_capacity: Notify,
 }
 
 impl std::fmt::Debug for PeerIdentityLane {
@@ -53,6 +77,10 @@ impl PeerIdentityLane {
             shared,
             #[cfg(test)]
             probe: None,
+            #[cfg(all(test, target_os = "macos"))]
+            check_probe: None,
+            #[cfg(all(test, target_os = "macos"))]
+            waiting_for_capacity: Notify::new(),
         };
         for index in 0..WORKERS {
             let shared = lane.shared.clone();
@@ -74,6 +102,22 @@ impl PeerIdentityLane {
         self
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn with_check_probe(
+        mut self,
+        probe: impl Fn(CheckPoint) + Send + Sync + 'static,
+    ) -> Self {
+        self.check_probe = Some(Arc::new(probe));
+        self
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn probe_check(&self, point: CheckPoint) {
+        if let Some(probe) = &self.check_probe {
+            probe(point);
+        }
+    }
+
     pub(crate) async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
@@ -86,15 +130,24 @@ impl PeerIdentityLane {
         deadline: Instant,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
-        let now = Instant::now();
-        if now >= deadline {
-            return None;
-        }
+        self.run_with_admission(deadline, Admission::Immediate, work)
+            .await
+            .ok()
+    }
+
+    pub(crate) async fn run_with_admission<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        admission: Admission,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, PeerIdentityError> {
         let (tx, rx) = oneshot::channel();
         #[cfg(test)]
         let probe = self.probe.clone();
         let job = Job {
             deadline,
+            #[cfg(test)]
+            after_pop: None,
             work: Box::new(move || {
                 if tx.is_closed() || Instant::now() >= deadline {
                     return;
@@ -109,20 +162,42 @@ impl PeerIdentityLane {
                 }
             }),
         };
-        {
-            let (state, ready) = &*self.shared;
-            let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
-            if state.closed || state.queue.len() >= QUEUE || stuck(&state, now) == WORKERS {
-                return None;
+        let (state, ready, capacity) = &*self.shared;
+        loop {
+            // Register before inspecting the queue so a worker cannot free a
+            // slot between the capacity check and the start of the wait.
+            let changed = capacity.notified();
+            {
+                let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(PeerIdentityError::Deadline);
+                }
+                if state.closed || stuck(&state, now) == WORKERS {
+                    return Err(PeerIdentityError::Busy);
+                }
+                if state.queue.len() < QUEUE {
+                    state.queue.push_back(job);
+                    ready.notify_one();
+                    break;
+                }
             }
-            state.queue.push_back(job);
-            ready.notify_one();
+            if admission == Admission::Immediate {
+                return Err(PeerIdentityError::Busy);
+            }
+            #[cfg(all(test, target_os = "macos"))]
+            self.waiting_for_capacity.notify_one();
+            tokio::time::timeout_at(deadline.into(), changed)
+                .await
+                .map_err(|_| PeerIdentityError::Deadline)?;
         }
-        let result = tokio::time::timeout_at(deadline.into(), rx)
-            .await
-            .ok()?
-            .ok()?;
-        (Instant::now() < deadline).then_some(result)
+        let result = tokio::time::timeout_at(deadline.into(), rx).await;
+        if Instant::now() >= deadline {
+            return Err(PeerIdentityError::Deadline);
+        }
+        result
+            .map_err(|_| PeerIdentityError::Deadline)?
+            .map_err(|_| PeerIdentityError::CheckFailed)
     }
 
     #[cfg(test)]
@@ -132,11 +207,12 @@ impl PeerIdentityLane {
     }
 
     fn close(&self) {
-        let (state, ready) = &*self.shared;
+        let (state, ready, capacity) = &*self.shared;
         let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
         state.closed = true;
         state.queue.clear();
         ready.notify_all();
+        capacity.notify_waiters();
     }
 }
 
@@ -156,9 +232,9 @@ fn stuck(state: &State, now: Instant) -> usize {
         .count()
 }
 
-fn worker((state, ready): &Shared, index: usize) {
+fn worker((state, ready, capacity): &Shared, index: usize) {
     loop {
-        let job = {
+        let (job, expired) = {
             let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
             state.active[index] = None;
             while state.queue.is_empty() && !state.closed {
@@ -167,10 +243,23 @@ fn worker((state, ready): &Shared, index: usize) {
             let Some(job) = state.queue.pop_front() else {
                 return;
             };
-            state.active[index] = Some(job.deadline);
-            job
+            let expired = Instant::now() >= job.deadline;
+            if !expired {
+                state.active[index] = Some(job.deadline);
+            }
+            capacity.notify_waiters();
+            (job, expired)
         };
-        (job.work)();
+        #[cfg(test)]
+        if let Some(after_pop) = job.after_pop {
+            after_pop();
+        }
+        if expired {
+            continue;
+        }
+        // A failed check drops its reply, but must not take capacity out of
+        // the lane permanently. The next iteration clears its active slot.
+        let _ = catch_unwind(AssertUnwindSafe(job.work));
     }
 }
 

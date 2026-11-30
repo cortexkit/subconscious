@@ -1,9 +1,22 @@
 //! Compiled operator-app policy. Configuration and caller-provided peer facts
 //! cannot enable shortcuts or establish an app's identity.
 
+#[cfg(all(test, target_os = "macos"))]
+use crate::peer_identity_lane::CheckPoint;
+#[cfg(any(target_os = "macos", test))]
+use crate::peer_identity_lane::PeerIdentityError;
+#[cfg(target_os = "macos")]
+use crate::peer_identity_lane::PeerIdentityLane;
 use semver::Version;
+#[cfg(target_os = "macos")]
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use subc_os::local_peer::{CapturedPeer, ObservedPeer};
 use subc_protocol::peer::OperatorApp;
+#[cfg(target_os = "macos")]
+use tokio::sync::watch;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod dev_builds;
@@ -119,13 +132,112 @@ pub(crate) struct OperatorAppStamp {
     peer: CapturedPeer,
     #[cfg(target_os = "macos")]
     macos_rule: MacStampRule,
-    generation: std::sync::Arc<()>,
+    generation: std::sync::Arc<StampGeneration>,
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) delivery_fixture: bool,
     /// The launch entry incarnation this stamp matched, present only for
     /// stamps derived from a live Windows launch entry. macOS stamps carry
     /// `None` and check the captured audit token instead.
     pub(crate) launch_incarnation: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct StampGeneration {
+    #[cfg(target_os = "macos")]
+    flight: Mutex<Option<RouteStampCheck>>,
+    #[cfg(target_os = "macos")]
+    last_warning: Mutex<[Option<Instant>; 4]>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RouteStampFailure {
+    LaneBusy,
+    Deadline,
+    CheckFailed,
+    CheckRunning,
+}
+
+#[cfg(target_os = "macos")]
+impl RouteStampFailure {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::LaneBusy => "lane_busy",
+            Self::Deadline => "deadline",
+            Self::CheckFailed => "check_failed",
+            Self::CheckRunning => "check_running",
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl From<PeerIdentityError> for RouteStampFailure {
+    fn from(error: PeerIdentityError) -> Self {
+        match error {
+            PeerIdentityError::Busy => Self::LaneBusy,
+            PeerIdentityError::Deadline => Self::Deadline,
+            PeerIdentityError::CheckFailed => Self::CheckFailed,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+type RouteStampResult = Result<bool, RouteStampFailure>;
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug)]
+struct RouteStampCheck {
+    deadline: Instant,
+    revocation_revision: Option<u64>,
+    result: watch::Receiver<Option<RouteStampResult>>,
+    running: bool,
+}
+
+#[cfg(target_os = "macos")]
+struct RouteStampFlight {
+    generation: Arc<StampGeneration>,
+    result: watch::Receiver<Option<RouteStampResult>>,
+}
+
+#[cfg(target_os = "macos")]
+impl RouteStampFlight {
+    fn start_native(&self) -> Result<NativeStampCheck<'_>, RouteStampFailure> {
+        let mut flight = self
+            .generation
+            .flight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let current = flight
+            .as_mut()
+            .filter(|current| current.result.same_channel(&self.result))
+            .filter(|current| Instant::now() < current.deadline)
+            .ok_or(RouteStampFailure::Deadline)?;
+        current.running = true;
+        Ok(NativeStampCheck(self))
+    }
+
+    fn clear(&self, native_finished: bool) {
+        let mut flight = self
+            .generation
+            .flight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if flight.as_ref().is_some_and(|current| {
+            current.result.same_channel(&self.result) && (native_finished || !current.running)
+        }) {
+            *flight = None;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct NativeStampCheck<'a>(&'a RouteStampFlight);
+
+#[cfg(target_os = "macos")]
+impl Drop for NativeStampCheck<'_> {
+    fn drop(&mut self) {
+        self.0.clear(true);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -198,7 +310,7 @@ impl OperatorAppStamp {
 
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn revalidate(&self) -> bool {
-        self.check_requirement()
+        matches!(self.check_requirement(), Ok(true))
     }
 
     pub(crate) fn same_generation(&self, other: &Self) -> bool {
@@ -208,6 +320,14 @@ impl OperatorAppStamp {
     #[cfg(target_os = "macos")]
     pub(crate) fn is_dev_build(&self) -> bool {
         matches!(self.macos_rule, MacStampRule::Dev { .. })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn dev_revocation_revision(&self) -> Option<u64> {
+        match &self.macos_rule {
+            MacStampRule::Dev { trusted_builds, .. } => Some(trusted_builds.revocation_revision()),
+            MacStampRule::Release { .. } => None,
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -244,8 +364,8 @@ impl OperatorAppStamp {
         #[cfg(target_os = "macos")]
         if self.peer.has_audit_token() {
             let stamp = self.clone();
-            return crate::peer_identity_lane::PeerIdentityLane::native()
-                .run(move || stamp.check_requirement())
+            return PeerIdentityLane::native()
+                .run(move || matches!(stamp.check_requirement(), Ok(true)))
                 .await
                 .unwrap_or(false);
         }
@@ -253,24 +373,140 @@ impl OperatorAppStamp {
     }
 
     #[cfg(target_os = "macos")]
-    fn check_requirement(&self) -> bool {
+    pub(crate) async fn revalidate_route(&self, policy: &OperatorAppPolicy) -> RouteStampResult {
+        if !self.peer.has_audit_token() {
+            return Err(RouteStampFailure::CheckFailed);
+        }
+        let stamp = self.clone();
+        #[cfg(test)]
+        let lane = policy.test_lane.clone();
+        self.share_route_check(policy, move || {
+            #[cfg(test)]
+            if let Some(lane) = &lane {
+                lane.probe_check(CheckPoint::RevalidationStarted);
+            }
+            let result = stamp.check_requirement();
+            #[cfg(test)]
+            if let Some(lane) = &lane {
+                lane.probe_check(CheckPoint::RevalidationChecked);
+            }
+            result
+        })
+        .await
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn share_route_check(
+        &self,
+        policy: &OperatorAppPolicy,
+        work: impl FnOnce() -> RouteStampResult + Send + 'static,
+    ) -> RouteStampResult {
+        let revocation_revision = self.dev_revocation_revision();
+        let mut check = {
+            let mut flight = self
+                .generation
+                .flight
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let now = Instant::now();
+            if let Some(active) = flight.as_ref().filter(|active| now < active.deadline) {
+                // A bind starting after a revocation must not reuse a check
+                // that already read the old trust list.
+                if active.revocation_revision != revocation_revision {
+                    return Ok(false);
+                }
+                active.clone()
+            } else {
+                if flight.as_ref().is_some_and(|expired| expired.running) {
+                    return Err(RouteStampFailure::CheckRunning);
+                }
+                let deadline = now + EVIDENCE_BUDGET;
+                let (publish, result) = watch::channel(None);
+                let check = RouteStampCheck {
+                    deadline,
+                    revocation_revision,
+                    result,
+                    running: false,
+                };
+                *flight = Some(check.clone());
+                let flight = Arc::new(RouteStampFlight {
+                    generation: self.generation.clone(),
+                    result: check.result.clone(),
+                });
+                let policy = policy.clone();
+                // Let the check outlive any one bind. Once native work starts,
+                // only its return can release the slot, even past the deadline.
+                tokio::spawn(async move {
+                    let native = flight.clone();
+                    let result = policy
+                        .peer_identity_lane()
+                        .run_with_admission(deadline, Admission::Wait, move || {
+                            let _running = native.start_native()?;
+                            work()
+                        })
+                        .await
+                        .map_err(RouteStampFailure::from)
+                        .and_then(|result| result);
+                    flight.clear(false);
+                    publish.send_replace(Some(result));
+                });
+                check
+            }
+        };
+        let result = tokio::time::timeout_at(
+            check.deadline.into(),
+            check.result.wait_for(Option::is_some),
+        )
+        .await
+        .map_err(|_| RouteStampFailure::Deadline)?
+        .map_err(|_| RouteStampFailure::CheckFailed)?;
+        if Instant::now() >= check.deadline {
+            return Err(RouteStampFailure::Deadline);
+        }
+        if self.dev_revocation_revision() != revocation_revision {
+            return Ok(false);
+        }
+        result.expect("only a completed check wakes the waiter")
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn should_warn_route_check(&self, failure: RouteStampFailure) -> bool {
+        let mut warnings = self
+            .generation
+            .last_warning
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let last = &mut warnings[failure as usize];
+        let now = Instant::now();
+        if last.is_some_and(|previous| now.duration_since(previous) < Duration::from_secs(60)) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_requirement(&self) -> RouteStampResult {
+        use subc_os::local_peer::AppBundleError::VerifierUnavailable;
         match &self.macos_rule {
-            MacStampRule::Release { requirement, floor } => self
-                .peer
-                .check_sealed_app(requirement)
-                .is_ok_and(|code| meets_release_floor(code.short_version.as_deref(), floor)),
+            MacStampRule::Release { requirement, floor } => {
+                match self.peer.check_sealed_app(requirement) {
+                    Ok(code) => Ok(meets_release_floor(code.short_version.as_deref(), floor)),
+                    Err(VerifierUnavailable) => Err(RouteStampFailure::CheckFailed),
+                    Err(_) => Ok(false),
+                }
+            }
             MacStampRule::Dev {
                 cdhash,
                 opened,
                 trusted_builds,
-            } => {
-                self.peer
-                    .check_dev_app(dev_builds::IDENTIFIER)
-                    .and_then(Result::ok)
-                    .is_some_and(|code| code.cdhash == *cdhash)
-                    && trusted_builds.was_trusted_at(&dev_builds::format_hash(*cdhash), *opened)
-                        == Ok(true)
-            }
+            } => match self.peer.check_dev_app(dev_builds::IDENTIFIER) {
+                Some(Err(VerifierUnavailable)) => Err(RouteStampFailure::CheckFailed),
+                Some(Ok(code)) if code.cdhash == *cdhash => trusted_builds
+                    .was_trusted_at(&dev_builds::format_hash(*cdhash), *opened)
+                    .map_err(|_| RouteStampFailure::CheckFailed),
+                _ => Ok(false),
+            },
         }
     }
 }
@@ -279,6 +515,72 @@ impl OperatorAppStamp {
 pub(crate) struct RecognitionEvidence {
     pub stamp: Option<(OperatorAppStamp, ObservedPeer)>,
     pub dev_build: Option<subc_control::ConnectionDevBuild>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Immediate,
+    Wait,
+}
+
+pub(crate) struct ImmediateAdmissionRefused;
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Default)]
+enum RecognitionPhase {
+    #[default]
+    Queued,
+    Running,
+    Returned(Instant),
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Default)]
+pub(crate) struct RecognitionProgress {
+    phase: Mutex<RecognitionPhase>,
+}
+
+#[cfg(target_os = "macos")]
+impl RecognitionProgress {
+    fn start(&self, deadline: Instant) -> Option<RunningRecognition<'_>> {
+        let mut phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
+        if Instant::now() >= deadline {
+            return None;
+        }
+        *phase = RecognitionPhase::Running;
+        Some(RunningRecognition(self))
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        matches!(
+            *self.phase.lock().unwrap_or_else(|p| p.into_inner()),
+            RecognitionPhase::Running
+        )
+    }
+
+    pub(crate) fn returned_after(&self, arrived: Instant) -> bool {
+        matches!(*self.phase.lock().unwrap_or_else(|p| p.into_inner()), RecognitionPhase::Returned(at) if arrived <= at)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_for_test(&self, deadline: Instant) {
+        drop(
+            self.start(deadline)
+                .expect("staged check must finish before its deadline"),
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct RunningRecognition<'a>(&'a RecognitionProgress);
+
+#[cfg(target_os = "macos")]
+impl Drop for RunningRecognition<'_> {
+    fn drop(&mut self) {
+        let returned = Instant::now();
+        *self.0.phase.lock().unwrap_or_else(|p| p.into_inner()) =
+            RecognitionPhase::Returned(returned);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -505,29 +807,74 @@ impl OperatorAppPolicy {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    fn peer_identity_lane(&self) -> &PeerIdentityLane {
+        #[cfg(test)]
+        if let Some(lane) = &self.test_lane {
+            return lane;
+        }
+        PeerIdentityLane::native()
+    }
+
     pub(crate) async fn recognize(
         &self,
         peer: CapturedPeer,
         deadline: std::time::Instant,
+        admission: Admission,
         #[cfg(target_os = "macos")] opened: dev_builds::ConnectionOpened,
-    ) -> Option<RecognitionEvidence> {
-        #[cfg(test)]
-        if let Some(lane) = &self.test_lane {
-            return lane.run_until(deadline, RecognitionEvidence::default).await;
-        }
+        #[cfg(target_os = "macos")] progress: Arc<RecognitionProgress>,
+    ) -> Result<Option<RecognitionEvidence>, ImmediateAdmissionRefused> {
+        #[cfg(not(target_os = "macos"))]
+        let _ = &peer;
+        #[cfg(all(test, not(target_os = "macos")))]
+        let result =
+            match &self.test_lane {
+                Some(lane) => {
+                    lane.run_with_admission(deadline, admission, || {
+                        Some(RecognitionEvidence::default())
+                    })
+                    .await
+                }
+                None => return Ok(None),
+            };
         #[cfg(target_os = "macos")]
-        {
+        let result = {
             let policy = self.clone();
-            crate::peer_identity_lane::PeerIdentityLane::native()
-                .run_until(deadline, move || {
-                    policy.recognize_code(peer, opened).unwrap_or_default()
+            self.peer_identity_lane()
+                .run_with_admission(deadline, admission, move || {
+                    #[cfg(test)]
+                    if !peer.has_audit_token() {
+                        return Some(RecognitionEvidence::default());
+                    }
+                    let result = {
+                        let _running = progress.start(deadline)?;
+                        #[cfg(test)]
+                        policy
+                            .peer_identity_lane()
+                            .probe_check(CheckPoint::RecognitionStarted);
+                        policy.recognize_code(peer, opened).unwrap_or_default()
+                    };
+                    #[cfg(test)]
+                    policy
+                        .peer_identity_lane()
+                        .probe_check(CheckPoint::RecognitionReturned);
+                    Some(result)
                 })
                 .await
-        }
-        #[cfg(not(target_os = "macos"))]
+        };
+        #[cfg(any(target_os = "macos", test))]
         {
-            let _ = (peer, deadline);
-            None
+            match result {
+                Err(PeerIdentityError::Busy) if admission == Admission::Immediate => {
+                    Err(ImmediateAdmissionRefused)
+                }
+                result => Ok(result.ok().flatten()),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", test)))]
+        {
+            let _ = (deadline, admission);
+            Ok(None)
         }
     }
 }

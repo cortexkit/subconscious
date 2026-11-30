@@ -33,6 +33,96 @@ impl Drop for Release {
 }
 
 #[tokio::test]
+async fn panicking_checks_do_not_remove_lane_workers() {
+    let lane = PeerIdentityLane::start();
+    for _ in 0..WORKERS {
+        let result = lane
+            .run_with_admission(Instant::now() + BUDGET, Admission::Wait, || {
+                panic!("a panicking native check")
+            })
+            .await;
+        assert_eq!(result, Err::<(), _>(PeerIdentityError::CheckFailed));
+    }
+    assert_eq!(lane.run(|| 42).await, Some(42), "workers remain available");
+}
+
+#[tokio::test]
+async fn expired_popped_job_does_not_count_as_a_second_stuck_worker() {
+    let lane = PeerIdentityLane::start();
+    let blocked = || {
+        Arc::new(Blocked {
+            released: Mutex::new(false),
+            wake: Condvar::new(),
+            entered: tokio::sync::Semaphore::new(0),
+        })
+    };
+    let hung = blocked();
+    let other = blocked();
+    let popped = blocked();
+    let _release = [
+        Release(hung.clone()),
+        Release(other.clone()),
+        Release(popped.clone()),
+    ];
+
+    let mut hung_job = pin!(lane.run({
+        let hung = hung.clone();
+        move || hung.wait()
+    }));
+    let mut other_job = pin!(
+        lane.run_until(Instant::now() + std::time::Duration::from_secs(5), {
+            let other = other.clone();
+            move || other.wait()
+        })
+    );
+    poll_fn(|cx| {
+        assert!(hung_job.as_mut().poll(cx).is_pending());
+        assert!(other_job.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    for blocker in [&hung, &other] {
+        tokio::time::timeout(BUDGET, blocker.entered.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+    }
+    let deadline = Instant::now() + BUDGET;
+    lane.shared.0.lock().unwrap().queue.push_back(Job {
+        deadline,
+        work: Box::new(|| {}),
+        after_pop: Some(Box::new({
+            let popped = popped.clone();
+            move || popped.wait()
+        })),
+    });
+
+    tokio::time::sleep_until(deadline.into()).await;
+    assert_eq!(lane.stuck_slots(), 1, "only the first worker is hung");
+    other.release();
+    tokio::time::timeout(BUDGET, popped.entered.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    // The other worker popped an expired job but has not started its next
+    // iteration. A new admission must not count that worker as stuck.
+    let mut fresh = pin!(lane.run_with_admission(Instant::now() + BUDGET, Admission::Wait, || 42));
+    poll_fn(|cx| {
+        assert_eq!(
+            fresh.as_mut().poll(cx),
+            Poll::Pending,
+            "fresh work should be admitted, not refused as busy"
+        );
+        Poll::Ready(())
+    })
+    .await;
+    popped.release();
+    assert_eq!(fresh.await, Ok(42));
+}
+
+#[tokio::test]
 async fn two_stuck_threads_refuse_immediately_and_serve_after_release() {
     let lane = PeerIdentityLane::start();
     let blocked = Arc::new(Blocked {
@@ -62,6 +152,19 @@ async fn two_stuck_threads_refuse_immediately_and_serve_after_release() {
     let mut refused = pin!(lane.run(|| panic!("a refused job cannot run")));
     poll_fn(|cx| {
         assert_eq!(refused.as_mut().poll(cx), Poll::Ready(None::<()>));
+        Poll::Ready(())
+    })
+    .await;
+    let mut waiting = pin!(lane.run_with_admission(
+        Instant::now() + BUDGET,
+        Admission::Wait,
+        || { panic!("a refused job cannot run") }
+    ));
+    poll_fn(|cx| {
+        assert_eq!(
+            waiting.as_mut().poll(cx),
+            Poll::Ready(Err::<(), _>(PeerIdentityError::Busy))
+        );
         Poll::Ready(())
     })
     .await;

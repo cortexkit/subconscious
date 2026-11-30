@@ -72,10 +72,14 @@ public struct FedRecovery: Sendable, Equatable {
     public let deadlineNanoseconds: UInt64
 }
 
-/// One consistent look at the client: both values come from the same actor turn.
+/// One consistent look at the client: all values come from the same actor turn.
 public struct FedConnectionSnapshot: Sendable, Equatable {
     public let state: FedConnectionState
     public let recovery: FedRecovery?
+
+    /// The latest ready session's timings. Nil before the first ready session;
+    /// retained while disconnected or recovering until another session is ready.
+    public let establishmentTimings: FedSessionEstablishmentTimings?
 }
 
 /// Public fed-wire origin client. Owns session lifecycle, profile activation,
@@ -127,6 +131,7 @@ public actor SubcFedClient {
     private var activeDialGeneration: UInt64?
     private var planner = FedDialCyclePlanner()
     private var connectionState: FedConnectionState = .idle
+    private var lastEstablishmentTimings: FedSessionEstablishmentTimings?
     private var explicitlyDisconnected = true
     private var reconnectTask: Task<Void, Never>?
     private var candidateAcquisition: (generation: UInt64, task: Task<[FedPeerCandidate], Error>)?
@@ -417,10 +422,11 @@ public actor SubcFedClient {
         automaticRecovery.map { FedRecovery(effects: $0.effects.count, deadlineNanoseconds: $0.deadline) }
     }
 
-    /// Read this snapshot to decide whether to keep a non-ready client. Separate
-    /// reads of `state` and `recovery` can straddle a transition.
+    /// Read this snapshot to decide whether to keep a non-ready client and to
+    /// get the latest ready session's timings. Separate reads of `state` and
+    /// `recovery` can straddle a transition.
     public var connection: FedConnectionSnapshot {
-        FedConnectionSnapshot(state: connectionState, recovery: recovery)
+        FedConnectionSnapshot(state: connectionState, recovery: recovery, establishmentTimings: lastEstablishmentTimings)
     }
 
     /// Yields the current recovery immediately (including nil), then each change
@@ -1941,14 +1947,15 @@ public actor SubcFedClient {
                 defer {
                     if establishingSession?.engine === dialed.engine { establishingSession = nil }
                 }
+                let establishment: FedSessionEngine.EstablishmentFacts
                 do {
                     if automaticRecovery != nil || lostRecoverySource != nil {
-                        try await dialed.engine.establish { [weak self, weak engine = dialed.engine] report in
+                        establishment = try await dialed.engine.establish { [weak self, weak engine = dialed.engine] report in
                             guard let engine else { return }
                             await self?.reconciliationCompleted(on: engine, report: report)
                         }
                     } else {
-                        try await dialed.engine.establish()
+                        establishment = try await dialed.engine.establish(reconciliationCompleted: nil)
                     }
                 } catch {
                     await dialed.transport.close()
@@ -1991,6 +1998,16 @@ public actor SubcFedClient {
                 startReceiveLoop(session: dialed)
                 startTimerLoop(session: dialed)
                 planner.resetBackoff()
+                lastEstablishmentTimings = FedSessionEstablishmentTimings(
+                    transportReadyAtMs: establishment.transportReadyAtMs,
+                    peerHelloReceivedAtMs: establishment.peerHelloReceivedAtMs,
+                    appAttestReturnedAtMs: establishment.appAttestReturnedAtMs,
+                    localCatalogSentAtMs: establishment.localCatalogSentAtMs,
+                    peerCatalogAppliedAtMs: establishment.peerCatalogAppliedAtMs,
+                    readyPublishedAtMs: clock.nowNanoseconds() / 1_000_000,
+                    localCatalogBytes: establishment.localCatalogBytes,
+                    peerCatalogBytes: establishment.peerCatalogBytes
+                )
                 publish(.ready(sessionID: sessionID))
                 automaticRecovery?.finishReadyWaiters()
                 publishCatalogUpdate()

@@ -286,6 +286,30 @@ success, `error` on an error or when the handler has no `k`), its error code if
 present, whether it contained no body bytes, and its body size in bytes. It
 does not include the error message, error detail, or the body itself.
 
+## Logging session establishment timings
+
+Read `FedConnectionSnapshot.establishmentTimings` on `await client.connection`
+for the latest ready session's `FedSessionEstablishmentTimings`, even if the app
+has made no management calls. It is nil until the first `.ready` snapshot and
+keeps the previous session's measurements during recovery until a new session
+is ready.
+
+The timestamps use the same monotonic clock as `FedCallTimings`. Subtract two
+timestamps from the same session to get the elapsed time in milliseconds:
+
+| Field | When measured |
+| --- | --- |
+| `transportReadyAtMs` | The transport became ready and FED establishment began. |
+| `peerHelloReceivedAtMs` | The client received the peer's FED hello. |
+| `appAttestReturnedAtMs` | The App Attest provider completed (returned or threw); nil if it was not called. |
+| `localCatalogSentAtMs` | The client finished sending its initial catalog. |
+| `peerCatalogAppliedAtMs` | The client finished applying the peer's initial catalog. |
+| `readyPublishedAtMs` | The client published the `.ready` snapshot. |
+
+`localCatalogBytes` and `peerCatalogBytes` count the entire encoded initial
+catalog body in each direction, including bytes sent in multiple transport
+pieces. They exclude frame headers and transport overhead.
+
 ## Share sessions beside the app's session
 
 Use `FedShareClient` for share-extension sends to a paired computer advertising

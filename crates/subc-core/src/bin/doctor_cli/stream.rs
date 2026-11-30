@@ -27,6 +27,14 @@ pub(super) struct Events<W> {
     out: W,
     seq: u64,
     mirror: Option<super::nested::Worker>,
+    output: OutputState,
+}
+
+#[derive(PartialEq, Eq)]
+enum OutputState {
+    Required,
+    Detachable,
+    Detached,
 }
 
 impl<W: Write> Events<W> {
@@ -35,6 +43,7 @@ impl<W: Write> Events<W> {
             out,
             seq: 0,
             mirror: None,
+            output: OutputState::Required,
         }
     }
 
@@ -42,7 +51,20 @@ impl<W: Write> Events<W> {
         self.mirror = worker;
     }
 
+    pub(super) fn allow_detach(&mut self) {
+        if self.output == OutputState::Required {
+            self.output = OutputState::Detachable;
+        }
+    }
+
+    pub(super) fn is_detached(&self) -> bool {
+        self.output == OutputState::Detached
+    }
+
     pub(super) fn emit(&mut self, kind: &str, fields: impl Serialize) -> io::Result<()> {
+        if self.is_detached() {
+            return Ok(());
+        }
         #[derive(Serialize)]
         struct Line<'a> {
             schema: &'static str,
@@ -59,9 +81,18 @@ impl<W: Write> Events<W> {
             kind,
             fields: sorted_keys(serde_json::to_value(fields)?),
         };
-        serde_json::to_writer(&mut self.out, &line)?;
-        self.out.write_all(b"\n")?;
-        self.out.flush()?;
+        let written = match serde_json::to_writer(&mut self.out, &line) {
+            Ok(()) => self.out.write_all(b"\n").and_then(|()| self.out.flush()),
+            Err(err) if err.is_io() => Err(err.into()),
+            Err(err) => return Err(err.into()),
+        };
+        if let Err(err) = written {
+            if self.output == OutputState::Detachable {
+                self.output = OutputState::Detached;
+                return Ok(());
+            }
+            return Err(err);
+        }
         if let Some(worker) = &mut self.mirror {
             worker.mirror(kind, &line)?;
         }

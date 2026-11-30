@@ -112,6 +112,9 @@ fn batch<'a, W: Write>(
         return end(events, 2);
     }
 
+    // Approval covers the whole batch. Finish it even if the app closes stdout.
+    events.allow_detach();
+
     let mut all_fixed = true;
     for (key, fix) in selected {
         events.emit("fix_started", json!({"key":key}))?;
@@ -123,7 +126,7 @@ fn batch<'a, W: Write>(
             json!({"key":key,"outcome":outcome,"sentence":stream::sentence(message)}),
         )?;
     }
-    let after_ok = after(events)?;
+    let after_ok = events.is_detached() || after(events)?;
     end(events, i32::from(!(all_fixed && after_ok)))
 }
 
@@ -246,6 +249,137 @@ mod tests {
             .collect()
     }
 
+    struct ClosingWriter {
+        lines_left: usize,
+        bytes: Vec<u8>,
+        failed_writes: usize,
+    }
+
+    impl ClosingWriter {
+        fn new(lines_left: usize) -> Self {
+            Self {
+                lines_left,
+                bytes: Vec::new(),
+                failed_writes: 0,
+            }
+        }
+    }
+
+    impl Write for ClosingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.lines_left == 0 {
+                self.failed_writes += 1;
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "reader closed"));
+            }
+            let len = if let Some(newline) = bytes.iter().position(|&b| b == b'\n') {
+                self.lines_left -= 1;
+                newline + 1
+            } else {
+                bytes.len()
+            };
+            self.bytes.write(&bytes[..len])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn two_selections(program: &CheckedProgram) -> [(&str, Selection<'_>); 2] {
+        ["vault/second", "vault/first"].map(|key| {
+            let id = key.split_once('/').unwrap().1;
+            let finding = program
+                .check
+                .findings()
+                .iter()
+                .find(|f| f.id().as_str() == id)
+                .unwrap();
+            (key, Ok(StreamFix { program, finding }))
+        })
+    }
+
+    fn applied_result(fix: &StreamFix<'_>, outcome: ModuleFixOutcome) -> ModuleFix {
+        ModuleFix {
+            module: fix.program.module_id.clone(),
+            finding: fix.finding.id().to_string(),
+            class: FixClass::Safe,
+            decision: ModuleFixDecision::Applied,
+            skip_reason: None,
+            result: Some(ModuleFixResult {
+                outcome,
+                code: None,
+                evidence: None,
+            }),
+            restart: None,
+        }
+    }
+
+    #[test]
+    fn doctor_stream_fix_finishes_approved_batch_when_reader_closes() {
+        let program = fixture();
+        for (second_outcome, expected_code) in
+            [(ModuleFixOutcome::Fixed, 0), (ModuleFixOutcome::Failed, 1)]
+        {
+            let mut out = ClosingWriter::new(4);
+            let mut applied = Vec::new();
+            let code = batch(
+                &mut Events::new(&mut out),
+                two_selections(&program),
+                |_| Confirmation::Approved,
+                |fix| {
+                    let id = fix.finding.id().as_str();
+                    applied.push(id.to_owned());
+                    let outcome = if id == "first" {
+                        second_outcome
+                    } else {
+                        ModuleFixOutcome::Fixed
+                    };
+                    Some(applied_result(fix, outcome))
+                },
+                |_| panic!("detached fixes do not need a check after"),
+            );
+            let lines = frames(&out.bytes);
+            assert_eq!(lines[2]["outcome"], "approved");
+            assert_eq!(lines[3]["type"], "fix_started");
+            assert_eq!(lines[3]["key"], "vault/second");
+            assert_eq!(out.failed_writes, 1);
+            assert_eq!(
+                applied,
+                ["second", "first"],
+                "approved fixes must finish after a stream write fails: {code:?}"
+            );
+            assert_eq!(code.unwrap(), expected_code);
+        }
+    }
+
+    #[test]
+    fn doctor_stream_fix_stops_when_reader_closes_before_approval_is_written() {
+        let program = fixture();
+        for lines_left in [1, 2] {
+            let mut out = ClosingWriter::new(lines_left);
+            let mut prompted = false;
+            let err = batch(
+                &mut Events::new(&mut out),
+                two_selections(&program),
+                |_| {
+                    prompted = true;
+                    Confirmation::Approved
+                },
+                |_| panic!("fixes must not run without a written approval"),
+                |_| panic!("aborted fixes do not need a check after"),
+            )
+            .unwrap_err();
+            assert_eq!(prompted, lines_left == 2);
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+            let lines = frames(&out.bytes);
+            assert_eq!(lines.len(), lines_left);
+            assert_eq!(lines[0]["type"], "plan");
+            if prompted {
+                assert_eq!(lines[1]["type"], "confirm_wait");
+            }
+        }
+    }
+
     #[test]
     fn doctor_stream_fix_all_skipped_has_no_plan_or_prompt() {
         let mut bytes = Vec::new();
@@ -313,22 +447,7 @@ mod tests {
             let mut checked_after = false;
             let code = batch(
                 &mut Events::new(&mut bytes),
-                ["vault/second", "vault/first"].into_iter().map(|key| {
-                    let id = key.split_once('/').unwrap().1;
-                    let finding = program
-                        .check
-                        .findings()
-                        .iter()
-                        .find(|f| f.id().as_str() == id)
-                        .unwrap();
-                    (
-                        key,
-                        Ok(StreamFix {
-                            program: &program,
-                            finding,
-                        }),
-                    )
-                }),
+                two_selections(&program),
                 |prompt| {
                     assert_eq!(
                         prompt,
@@ -342,20 +461,8 @@ mod tests {
                     if id == "first" && !remain {
                         return None;
                     }
-                    applied.push(id.clone());
-                    Some(ModuleFix {
-                        module: fix.program.module_id.clone(),
-                        finding: id,
-                        class: FixClass::Safe,
-                        decision: ModuleFixDecision::Applied,
-                        skip_reason: None,
-                        result: Some(ModuleFixResult {
-                            outcome: ModuleFixOutcome::Fixed,
-                            code: None,
-                            evidence: None,
-                        }),
-                        restart: None,
-                    })
+                    applied.push(id);
+                    Some(applied_result(fix, ModuleFixOutcome::Fixed))
                 },
                 |_| {
                     checked_after = true;

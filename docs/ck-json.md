@@ -659,8 +659,9 @@ The fix stream checks again before it offers a plan; that pass does not emit
 group or finding lines. Each entry in `--only` supplies the key and plan
 digest the app displayed. Duplicate keys are refused. Only the OS prompt
 raised by `ck` authorizes the batch: neither stdin nor `--force` can approve
-it. Closing stdin while waiting cancels the prompt; closing it after approval
-does not stop the fixes.
+it. Closing stdin while waiting cancels the prompt. After approval, `ck`
+finishes the fixes even if stdin or stdout closes. If a write to stdout
+fails during the fixes, `ck` stops emitting events and skips the follow-up check.
 
 | Type | Fields and meaning |
 | --- | --- |

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.39
+
+- Finish all approved `ck doctor --fix --stream` fixes even if the reader closes.
+
 ## 0.24.38
 
 - Read module store formats from the signed release index. A malformed

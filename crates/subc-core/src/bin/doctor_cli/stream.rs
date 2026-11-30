@@ -312,13 +312,16 @@ impl<'a, W: Write> Check<'a, W> {
         } else {
             format!("{}-{}", std::process::id(), now.as_nanos())
         };
-        let computer = std::env::var(if cfg!(windows) {
-            "COMPUTERNAME"
-        } else {
-            "HOSTNAME"
-        })
-        .ok()
-        .filter(|name| !name.trim().is_empty());
+        // A desktop app may launch ck without the shell's HOSTNAME variable.
+        #[cfg(unix)]
+        let computer = nix::unistd::gethostname()
+            .ok()
+            .map(|name| name.to_string_lossy().into_owned());
+        #[cfg(windows)]
+        let computer = std::env::var("COMPUTERNAME").ok();
+        #[cfg(not(any(unix, windows)))]
+        let computer: Option<String> = None;
+        let computer = computer.filter(|name| !name.trim().is_empty());
         self.start_with(ids, &run_id, now.as_millis() as u64, computer.as_deref())
     }
 
@@ -590,6 +593,73 @@ fn module_outcome(outcome: ModuleOutcome) -> (Outcome, Option<&'static str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_stream_check_uses_os_hostname_without_host_environment() {
+        const CHILD: &str = "CK_DOCTOR_TEST_WITHOUT_HOSTNAME";
+        if std::env::var_os(CHILD).is_none() {
+            // Remove HOSTNAME only in the child so parallel tests keep their environment.
+            // The test's name depends on which binary includes this module (`ck` or
+            // `ck-under-test`), so build it from the module path minus the crate name.
+            let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+            let name =
+                format!("{module}::doctor_stream_check_uses_os_hostname_without_host_environment");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name.as_str()])
+                .env(CHILD, "1")
+                .env_remove("HOSTNAME")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{}\n{}",
+                stdout,
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+
+        let mut bytes = Vec::new();
+        let mut events = Events::new(&mut bytes);
+        Check::new(&mut events, None, false, false)
+            .start(&[])
+            .unwrap();
+        let frame: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(frame["computer"]
+            .as_str()
+            .is_some_and(|name| !name.trim().is_empty()));
+    }
+
+    #[test]
+    fn doctor_stream_module_headings_use_plain_names_without_changing_ids() {
+        let expected = [
+            ("aft", "AFT"),
+            ("astrocyte", "Spend Records"),
+            ("callosum", "Computers and Phones"),
+            ("ckbus", "Message Bus"),
+            ("claustrum", "Vault"),
+            ("example", "example"),
+            ("inspect", "Process Inspection"),
+            ("nats-hub", "Message Bus Hub"),
+            ("nats-server", "Message Bus Server"),
+            ("subc-mcp", "MCP Gateway"),
+        ];
+        let ids = expected.map(|(id, _)| id.to_owned());
+        let mut bytes = Vec::new();
+        let mut events = Events::new(&mut bytes);
+        Check::new(&mut events, None, false, false)
+            .start_with(&ids, "run", 0, None)
+            .unwrap();
+        let frame: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let groups = frame["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), STACK.len() + expected.len());
+        for ((id, title), group) in expected.into_iter().zip(&groups[STACK.len()..]) {
+            assert_eq!(group["id"], format!("module:{id}"));
+            assert_eq!(group["title"], title, "{id}");
+        }
+    }
 
     #[test]
     fn doctor_stream_offers_undo_only_for_the_matching_update() {

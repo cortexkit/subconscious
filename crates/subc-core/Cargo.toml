@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.43"
+version = "0.24.44"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -118,6 +118,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
+nix = { version = "0.28", default-features = false, features = ["hostname"] }
 # Already in the tree via fs4; safe getuid without an unsafe block.
 rustix = { version = "1", default-features = false, features = ["fs", "process"] }
 

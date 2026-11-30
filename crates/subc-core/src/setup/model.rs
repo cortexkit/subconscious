@@ -125,6 +125,24 @@ impl Component {
         }
     }
 
+    /// Display name for a daemon-supervised module, including modules that
+    /// cannot be selected individually in setup.
+    pub fn module_display_name(id: &str) -> Option<&'static str> {
+        match id {
+            "aft" => Some("AFT"),
+            "callosum" => Some("Computers and Phones"),
+            "ckbus" => Some("Message Bus"),
+            "inspect" => Some("Process Inspection"),
+            "nats-hub" => Some("Message Bus Hub"),
+            "nats-server" => Some("Message Bus Server"),
+            "subc-mcp" => Some("MCP Gateway"),
+            _ => Self::ALL
+                .into_iter()
+                .find(|component| component.module_id() == Some(id))
+                .and_then(Self::display_name),
+        }
+    }
+
     pub(super) const fn stops_before_upgrade(self) -> bool {
         matches!(self, Self::Basal)
     }

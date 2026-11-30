@@ -176,6 +176,53 @@ fn doctor_plain_degraded_health_names_module_and_detail() {
 }
 
 #[test]
+fn doctor_plain_health_detail_uses_first_backtick_quoted_ck_command() {
+    let command = "ck auth login --provider anthropic --id oauth:anthropic:work --replace";
+    let detail = format!(
+        "1 login needs signing in again: `oauth:anthropic:work`. Run `{command}`. Then try `ck health claustrum`."
+    );
+    let finding = Finding::new(
+        "module.degraded",
+        Layer::Module,
+        Severity::Warning,
+        "Module claustrum is degraded",
+        json!({"detail": detail}),
+    )
+    .for_module("claustrum");
+    let shown = plain::present(&report(true, vec![], &["claustrum"]), &finding);
+    assert_eq!(shown.message, detail);
+    assert_eq!(shown.commands, [("Run", command.to_owned())]);
+}
+
+#[test]
+fn doctor_plain_health_detail_without_quoted_ck_command_keeps_module_status() {
+    for detail in [
+        "The sign-in needs attention",
+        "Check the `work` login",
+        "Run `ck-auth login`",
+        "Run `ck auth login",
+    ] {
+        let finding = Finding::new(
+            "module.unhealthy",
+            Layer::Module,
+            Severity::Error,
+            "Module claustrum is unhealthy",
+            json!({"detail": detail}),
+        )
+        .for_module("claustrum");
+        let shown = plain::present(&report(true, vec![], &["claustrum"]), &finding);
+        assert_eq!(
+            shown.message,
+            format!("Vault reported a health problem: {detail}")
+        );
+        assert_eq!(
+            shown.commands,
+            [("Run", "ck module status claustrum".to_owned())]
+        );
+    }
+}
+
+#[test]
 fn doctor_plain_uses_display_names_but_commands_and_unnamed_modules_keep_ids() {
     let findings = ["claustrum", "local-checker"]
         .into_iter()

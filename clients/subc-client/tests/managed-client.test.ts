@@ -1524,7 +1524,10 @@ describe("SubcClient managed call", () => {
       const held = client.catalogList().catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 20));
 
-      expect(await rejectionOf(client.call("managed-provider", "mutate", { n: 1 }, { timeoutMs: 60 }))).toMatchObject({
+      // The first call also opens the route, which a loaded CI runner can take
+      // longer than 60 ms to answer. Give it room so its deadline lands on the
+      // deaf data request this test is about, not on route.open.
+      expect(await rejectionOf(client.call("managed-provider", "mutate", { n: 1 }, { timeoutMs: 400 }))).toMatchObject({
         code: "deadline_exceeded_no_drop_observed",
       });
       // Probe window elapses; WITHOUT the gate this convicts and the next call

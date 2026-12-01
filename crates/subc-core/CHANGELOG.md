@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.51
+
+- Tests: the ckni JSON comparison waits for the daemon's first resource reading
+  before it reads the module list twice.
+
 ## 0.24.50
 
 - `ck setup` on Linux Arm and Windows Arm expects only `ck-synapse` and

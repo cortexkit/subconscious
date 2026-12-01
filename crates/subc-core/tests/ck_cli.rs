@@ -1090,6 +1090,11 @@ fn ckni_three_tables_are_selected_through_the_link_and_other_text_is_unchanged()
 #[test]
 fn ckni_json_wins_over_each_plain_table_and_versions_the_piped_ck_payload() {
     let kit = common::kit::Kit::boot("ckni-json-tables", &[]);
+    // ckni and ck read the module list one after the other. Until the daemon
+    // commits its first resource reading the list has no daemon process row
+    // and no agent commands, so a pair of reads that straddles that commit
+    // differs in shape, not only in live counters.
+    wait_for_first_resource_reading(&kit);
     for (args, schema) in [
         (&["health"][..], "ck.health/v1"),
         (&["module", "list"][..], "ck.module.list/v1"),
@@ -1138,6 +1143,26 @@ fn ckni_json_wins_over_each_plain_table_and_versions_the_piped_ck_payload() {
         } else {
             assert_eq!(versioned, legacy);
         }
+    }
+}
+
+/// Waits until `ck --json module list` carries the daemon's first resource
+/// reading (a measured daemon row). Every later reading is measured too.
+fn wait_for_first_resource_reading(kit: &common::kit::Kit) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let output = kit.ck(&["--json", "module", "list"]);
+        assert_exit(&output, 0);
+        let list: Value =
+            serde_json::from_slice(&output.stdout).expect("ck --json module list prints JSON");
+        if list["daemon"].get("measured_at_ms").is_some() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the daemon committed no resource reading within 60 s: {list}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
 

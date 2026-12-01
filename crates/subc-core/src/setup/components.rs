@@ -657,13 +657,16 @@ pub fn component_binaries_for_target(
             "ck-synapse-worker-ane-direct",
             "ck-synapse-worker-llama",
         ],
-        (
-            Component::Synapse,
-            AlphaTarget::LinuxX64
-            | AlphaTarget::LinuxArm64
-            | AlphaTarget::WindowsX64
-            | AlphaTarget::WindowsArm64,
-        ) => &["ck-synapse", "ck-synapse-opctl", "ck-synapse-worker-llama"],
+        (Component::Synapse, AlphaTarget::LinuxX64 | AlphaTarget::WindowsX64) => {
+            &["ck-synapse", "ck-synapse-opctl", "ck-synapse-worker-llama"]
+        }
+        // Synapse has no GPU worker lane on Arm Linux or Arm Windows (no CUDA or
+        // Vulkan build there), so those releases carry only the server and its
+        // control tool; `ck-synapse --check-backend` then reports the platform and
+        // setup skips the module.
+        (Component::Synapse, AlphaTarget::LinuxArm64 | AlphaTarget::WindowsArm64) => {
+            &["ck-synapse", "ck-synapse-opctl"]
+        }
         (Component::Fusiform, _) => &["ck-fusiform", "ck-models"],
         (Component::Cingulate, _) => &["ck-cingulate"],
         (Component::Entorhinal, _) => &["ck-entorhinal"],
@@ -2141,10 +2144,18 @@ mod tests {
                 "ck-synapse-worker-llama",
             ]
         );
-        assert_eq!(
-            component_binaries_for_target(Component::Synapse, AlphaTarget::LinuxX64),
-            ["ck-synapse", "ck-synapse-opctl", "ck-synapse-worker-llama"]
-        );
+        for target in [AlphaTarget::LinuxX64, AlphaTarget::WindowsX64] {
+            assert_eq!(
+                component_binaries_for_target(Component::Synapse, target),
+                ["ck-synapse", "ck-synapse-opctl", "ck-synapse-worker-llama"]
+            );
+        }
+        for target in [AlphaTarget::LinuxArm64, AlphaTarget::WindowsArm64] {
+            assert_eq!(
+                component_binaries_for_target(Component::Synapse, target),
+                ["ck-synapse", "ck-synapse-opctl"]
+            );
+        }
     }
 
     #[test]

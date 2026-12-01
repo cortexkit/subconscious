@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.50
+
+- `ck setup` on Linux Arm and Windows Arm expects only `ck-synapse` and
+  `ck-synapse-opctl` from Synapse's release: there is no GPU worker build for Arm.
+
 ## 0.24.49
 
 - Require subc-client-rs 0.45.0.

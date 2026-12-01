@@ -285,7 +285,13 @@ jobs:
           arch: ${{ matrix.arch == 'arm64' && 'amd64_arm64' || 'amd64' }}
       - name: Build pinned static Python runner
         shell: bash
-        run: CK_PYTHON_HOST="$(command -v python)" bash scripts/release/build-script-runner-python.sh ${{ matrix.target }}
+        run: |
+          # Git for Windows puts its coreutils link.exe ahead of MSVC's linker
+          # on bash's PATH, and inside a Visual Studio environment rustc runs
+          # whichever link.exe PATH finds first, so every build script failed
+          # to link. This runner is discarded after the job: move it aside.
+          if [ -e /usr/bin/link.exe ]; then mv /usr/bin/link.exe /usr/bin/link.coreutils.exe; fi
+          CK_PYTHON_HOST="$(command -v python)" bash scripts/release/build-script-runner-python.sh ${{ matrix.target }}
 
       # Alpha deliberately ships these native Windows binaries unsigned. This is
       # an accepted alpha limitation, not a fallback to a development certificate.

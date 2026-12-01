@@ -225,7 +225,22 @@ def msbuild(install, project, platform_name, properties, environment):
     command = [Path(install) / "MSBuild/Current/Bin/MSBuild.exe", project, "/nologo", "/m", "/v:minimal",
                "/p:Configuration=Release", f"/p:Platform={platform_name}"]
     command += [f"/p:{key}={value}" for key, value in properties.items()]
+    toolset = newer_platform_toolset(install, platform_name)
+    if toolset:
+        command.append(f"/p:PlatformToolset={toolset}")
     run(command, env=environment)
+
+
+def newer_platform_toolset(install, platform_name):
+    """PCbuild asks for v143, the Visual Studio 2022 toolset. An installation with only a newer
+    Visual Studio (GitHub's Windows Arm runners carry Visual Studio 2026 alone) stops with MSB8020,
+    so name the newest v14x toolset it has; the v14x toolsets share one C runtime ABI. When v143
+    is installed, PCbuild's own choice stands."""
+    found = {path.name for path in (Path(install) / "MSBuild/Microsoft/VC").glob(
+        f"v*/Platforms/{platform_name}/PlatformToolsets/v14*")}
+    if not found or "v143" in found:
+        return None
+    return max(found, key=lambda name: int(name[1:]) if name[1:].isdigit() else -1)
 
 
 def system_links(project_file):

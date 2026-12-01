@@ -130,9 +130,17 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 [ -n "$started" ] || { echo "$(stamp) FAILED: pid $new_pid is running but no 'subc daemon starting' line after $cut_at in $log"; exit 1; }
-if [ -n "$update" ] && ! ck upgrade --record-done "$step" --update "$update" --owner-pid "$$" >/dev/null; then
-  echo "$(stamp) FAILED: could not mark update $update step $step done" >&2
-  exit 1
+if [ -n "$update" ]; then
+  # The startup log can precede identity publication, and older ck versions do not wait for it.
+  deadline=$((SECONDS + 60))
+  while ! out=$(ck upgrade --record-done "$step" --update "$update" --owner-pid "$$" 2>&1); do
+    if (( SECONDS + 2 >= deadline )); then
+      echo "$(stamp) FAILED: could not mark update $update step $step done" >&2
+      printf '%s\n' "$out" >&2
+      exit 1
+    fi
+    sleep 2
+  done
 fi
 echo "$(stamp) NEW daemon pid $new_pid: ${started:0:24}"
 echo "$(stamp) verify: inode proc == disk, and 'ck module list' shows every module running"

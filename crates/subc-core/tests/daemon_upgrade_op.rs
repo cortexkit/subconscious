@@ -11,7 +11,7 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use subc_protocol::{Flags, Frame, FrameType, Priority};
 use subc_transport::{read_frame, write_frame, ConnectionInfo};
@@ -42,11 +42,12 @@ async fn connect_with_info(info: &ConnectionInfo) -> io::Result<tokio::net::TcpS
             "connection file has no endpoint",
         )
     })?;
-    let mut stream =
-        tokio::net::TcpStream::connect((endpoint.host.as_str(), endpoint.port)).await?;
+    let mut stream = tokio::net::TcpStream::connect((endpoint.host.as_str(), endpoint.port))
+        .await
+        .map_err(|error| io::Error::other(format!("TCP connect: {error}")))?;
     subc_transport::authenticate_client(&mut stream, info, WAIT)
         .await
-        .map_err(io::Error::other)?;
+        .map_err(|error| io::Error::other(format!("authenticate: {error}")))?;
     Ok(stream)
 }
 
@@ -285,7 +286,8 @@ impl Daemon {
     }
 
     async fn call(&self, body: Value) -> io::Result<(FrameType, Value)> {
-        let info = subc_transport::read_for_client(&self.connection).map_err(io::Error::other)?;
+        let info = subc_transport::read_for_client(&self.connection)
+            .map_err(|error| io::Error::other(format!("read discovery: {error}")))?;
         Self::call_at(&info, body).await
     }
 
@@ -298,8 +300,8 @@ impl Daemon {
         let mut stream = Self::issue_at(info, body).await?;
         let reply = timeout(wait, read_frame(&mut stream))
             .await
-            .map_err(io::Error::other)?
-            .map_err(io::Error::other)?
+            .map_err(|error| io::Error::other(format!("wait for reply: {error}")))?
+            .map_err(|error| io::Error::other(format!("read reply frame: {error}")))?
             .ok_or_else(|| io::Error::other("connection closed without reply"))?;
         assert_eq!(reply.header.corr, 501);
         Ok((reply.header.ty, serde_json::from_slice(&reply.body)?))
@@ -323,7 +325,7 @@ impl Daemon {
         .unwrap();
         write_frame(&mut stream, &frame)
             .await
-            .map_err(io::Error::other)?;
+            .map_err(|error| io::Error::other(format!("write request frame: {error}")))?;
         Ok(stream)
     }
 
@@ -334,19 +336,45 @@ impl Daemon {
     }
 
     async fn last_upgrade(&self) -> Value {
+        let started = Instant::now();
+        let mut polls = 0;
+        let mut last_completed = None;
         timeout(UPGRADE_WAIT, async {
             loop {
-                if let Ok((_, response)) = self.call(json!({"op":"server.describe"})).await {
+                polls += 1;
+                let result = self.call(json!({"op":"server.describe"})).await;
+                if let Ok((_, response)) = &result {
                     let attempt = &response["counters"]["last_upgrade"];
                     if attempt.is_object() {
                         return attempt.clone();
                     }
                 }
+                // The outer deadline can cancel a later call before it reports its own error.
+                last_completed = Some((polls, started.elapsed(), result));
                 sleep(Duration::from_millis(50)).await;
             }
         })
         .await
-        .expect("unwound daemon answers describe")
+        .unwrap_or_else(|_| {
+            let elapsed = started.elapsed();
+            let last = match last_completed {
+                Some((poll, elapsed, Ok((ty, reply)))) => {
+                    format!("poll {poll} at {elapsed:?}: {ty:?} {reply}")
+                }
+                Some((poll, elapsed, Err(error))) => {
+                    format!("poll {poll} at {elapsed:?}: {error}")
+                }
+                None => "no poll completed".to_owned(),
+            };
+            let logs = daemon_logs(&self.root);
+            let logs = logs.trim_end_matches('\n');
+            let tail_start = logs.rmatch_indices('\n').nth(39).map_or(0, |(i, _)| i + 1);
+            panic!(
+                "unwound daemon did not publish last_upgrade after {elapsed:?} ({polls} describe polls started); \
+                 last completed describe: {last}\ndaemon log tail:\n{}",
+                &logs[tail_start..]
+            );
+        })
     }
 
     fn handover(&self) -> PathBuf {

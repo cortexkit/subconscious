@@ -1,0 +1,25 @@
+{
+  "module_id": "sample-new-sessions",
+  "op": "config.schema",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "default_model": {
+        "default": "standard",
+        "description": "Model a new session starts with.",
+        "type": "string",
+        "x-ck-apply": "new_sessions",
+        "x-ck-layers": [
+          "user"
+        ]
+      }
+    },
+    "type": "object",
+    "unevaluatedProperties": false,
+    "x-ck-apply": "live",
+    "x-ck-layers": [
+      "user"
+    ]
+  },
+  "schema_digest": "sha256:8945b601b172ade3e8e70dbd701111c15e45b56c6701c4b16477be3615afd2c3"
+}

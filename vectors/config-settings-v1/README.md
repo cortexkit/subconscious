@@ -18,6 +18,8 @@ invented. The credential reference is a reference, never a secret.
 | `schema-setup.reply.json` | Two sections carrying unchanged `x-ck-setup` annotations |
 | `schema-flexible.request.json` | Read the invented module whose fields keep existing shapes |
 | `schema-flexible.reply.json` | An opaque `x-ck-kind: json` field (true or an object), a scalar type list, and an optional field with no default |
+| `schema-new-sessions.request.json` | Read the invented module whose field applies to new sessions |
+| `schema-new-sessions.reply.json` | A `live` schema holding a field declared `x-ck-apply: new_sessions` |
 | `show.request.json` | Read the complete approved settings |
 | `show.reply.json` | Effective settings, sources and default/user documents |
 | `show.file-error.reply.json` | Approved settings retained alongside an invalid user-file diagnostic |

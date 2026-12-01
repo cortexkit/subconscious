@@ -22,6 +22,9 @@ pub enum ApplyKind {
     DaemonRestart,
     NextSupervision,
     RouteRebind,
+    /// Delivered at once like `Live`, but the module applies the new value
+    /// only to sessions that start after the change.
+    NewSessions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

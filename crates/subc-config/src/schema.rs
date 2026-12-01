@@ -297,6 +297,13 @@ fn credential(s: &Value) -> bool {
 fn is_opaque(s: &Value) -> bool {
     s.get("x-ck-kind").and_then(Value::as_str) == Some("json")
 }
+/// `live` and `new_sessions` both deliver a change at once without restarting
+/// anything, so neither is a stronger transition than the other. A node with
+/// either apply kind may hold children of any apply kind; any other parent
+/// admits only its own kind or `daemon_restart` below it.
+fn delivers_live(apply: &Value) -> bool {
+    matches!(apply.as_str(), Some("live" | "new_sessions"))
+}
 
 /// References contain opaque ids, not secret material, paths or env expansions.
 pub fn is_vault_reference(value: &Value) -> bool {
@@ -353,7 +360,7 @@ fn normalize(
             }
             if key == "x-ck-apply" {
                 if let Some(existing) = expanded.get(&key) {
-                    if existing != &value && existing != "live" && value != "daemon_restart" {
+                    if existing != &value && !delivers_live(existing) && value != "daemon_restart" {
                         return Err(schema_error(path));
                     }
                 }
@@ -404,7 +411,7 @@ fn normalize(
             }
         }
         if let (Some(p), Some(c)) = (parent.get("x-ck-apply"), node.get("x-ck-apply")) {
-            if p != c && p != "live" && c != "daemon_restart" {
+            if p != c && !delivers_live(p) && c != "daemon_restart" {
                 return Err(schema_error(path));
             }
         }
@@ -1610,6 +1617,88 @@ mod tests {
     }
     fn context() -> ValidationContext {
         ValidationContext::new("module", Some("project-one".into()))
+    }
+
+    /// A one-field schema whose structural parent declares `parent` and whose
+    /// leaf declares `child`, both user-only so restart kinds are admissible.
+    fn nested_apply(parent: &str, child: &str) -> Result<Schema, Refusal> {
+        Schema::new(json!({
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object","unevaluatedProperties":false,
+            "properties":{"group":{
+                "type":"object","unevaluatedProperties":false,
+                "x-ck-layers":["user"],"x-ck-apply":parent,
+                "properties":{"value":{
+                    "type":"integer","description":"A configurable value","default":1,
+                    "x-ck-apply":child
+                }}
+            }}
+        }))
+    }
+
+    #[test]
+    fn apply_new_sessions_is_accepted_at_every_layer_and_unknown_kinds_are_refused() {
+        let mut value = field("integer", json!(1));
+        value["x-ck-apply"] = json!("new_sessions");
+        let admitted = schema(json!({"value": value.clone()}));
+        assert_eq!(
+            admitted.normalized()["properties"]["value"]["x-ck-apply"],
+            "new_sessions"
+        );
+        assert_eq!(
+            serde_json::from_value::<ApplyKind>(json!("new_sessions")).unwrap(),
+            ApplyKind::NewSessions
+        );
+        value["x-ck-apply"] = json!("next_session");
+        let mut refused = object(json!({"value": value}));
+        refused["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+        let refusal = Schema::new(refused).unwrap_err();
+        assert_eq!(refusal.code, RefusalCode::SchemaInvalid);
+        assert_eq!(refusal.path, "/value");
+    }
+
+    #[test]
+    fn apply_new_sessions_nests_like_live() {
+        // `live` and `new_sessions` parents hold children of any kind.
+        for (parent, child) in [
+            ("live", "new_sessions"),
+            ("new_sessions", "live"),
+            ("new_sessions", "module_restart"),
+            ("new_sessions", "next_supervision"),
+            ("new_sessions", "daemon_restart"),
+            ("module_restart", "daemon_restart"),
+        ] {
+            assert!(
+                nested_apply(parent, child).is_ok(),
+                "{parent} parent should admit a {child} child"
+            );
+        }
+        // Any other parent admits only its own kind or `daemon_restart`.
+        for (parent, child) in [
+            ("module_restart", "new_sessions"),
+            ("next_supervision", "new_sessions"),
+            ("route_rebind", "new_sessions"),
+            ("module_restart", "live"),
+        ] {
+            let refusal = nested_apply(parent, child).unwrap_err();
+            assert_eq!(refusal.path, "/group/value", "{parent} over {child}");
+        }
+        // A use site may override a referenced definition's kind under the
+        // same rule.
+        let referenced = |defined: &str, used: &str| {
+            Schema::new(json!({
+                "$schema":"https://json-schema.org/draft/2020-12/schema",
+                "type":"object","unevaluatedProperties":false,
+                "$defs":{"count":{
+                    "type":"integer","description":"A configurable value","default":1,
+                    "x-ck-layers":["user"],"x-ck-apply":defined
+                }},
+                "properties":{"value":{"$ref":"#/$defs/count","x-ck-apply":used}}
+            }))
+        };
+        assert!(referenced("new_sessions", "module_restart").is_ok());
+        assert!(referenced("live", "new_sessions").is_ok());
+        assert!(referenced("module_restart", "new_sessions").is_err());
     }
 
     #[test]

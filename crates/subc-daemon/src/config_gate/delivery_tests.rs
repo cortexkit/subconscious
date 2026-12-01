@@ -1425,6 +1425,71 @@ async fn config_delivery_mixed_live_and_next_supervision_defer_live_fields_in_pl
         .contains("waits for the module's next start"));
 }
 
+#[test]
+fn config_delivery_new_sessions_only_plans_live_and_delivers_without_restart() {
+    let kinds = [subc_config::ApplyKind::NewSessions];
+    let (rig, owner) = rig_with_kinds(&kinds);
+    applied(&owner, INCUMBENT, &pending(&owner, INCUMBENT), true).unwrap();
+    let plan = approve_kinds(&rig, &owner, &kinds);
+    let transition = &plan.plan.changeset.apply_plan["module_transitions"]["a"];
+    // Clients that only recognize the existing transition names, such as the
+    // phone app, treat any other per-module transition as an unreadable plan,
+    // so `new_sessions` must surface as `live` here.
+    assert_eq!(transition["transition"], "live");
+    assert_eq!(transition["waits_for_next_start"], false);
+    assert_eq!(transition["waits_for_daemon_restart"], false);
+    assert_eq!(transition["deferred_live_fields"], json!([]));
+    // The running child receives the new generation at once, as for `live`.
+    let view = pending(&owner, INCUMBENT);
+    assert_eq!(view.generation, 2);
+    assert_eq!(view.effective["field_new_sessions"], 2);
+    assert_eq!(
+        applied(&owner, INCUMBENT, &view, true).unwrap(),
+        AppliedDisposition::Active
+    );
+    assert_active(&owner, INCUMBENT, 2);
+    assert!(owner.pending_config_restarts().unwrap().is_empty());
+}
+
+#[test]
+fn config_delivery_mixed_new_sessions_and_module_restart_plans_like_live_and_module_restart() {
+    let transition_for = |kinds: &[subc_config::ApplyKind]| {
+        let (rig, owner) = rig_with_kinds(kinds);
+        applied(&owner, INCUMBENT, &pending(&owner, INCUMBENT), true).unwrap();
+        approve_kinds(&rig, &owner, kinds).plan.changeset.apply_plan["module_transitions"]["a"]
+            .clone()
+    };
+    let mixed = transition_for(&[
+        subc_config::ApplyKind::NewSessions,
+        subc_config::ApplyKind::ModuleRestart,
+    ]);
+    assert_eq!(mixed["transition"], "module_restart");
+    assert_eq!(
+        mixed,
+        transition_for(&[
+            subc_config::ApplyKind::Live,
+            subc_config::ApplyKind::ModuleRestart,
+        ])
+    );
+}
+
+#[test]
+fn config_delivery_mixed_new_sessions_and_next_supervision_defers_new_sessions_fields() {
+    let kinds = [
+        subc_config::ApplyKind::NewSessions,
+        subc_config::ApplyKind::NextSupervision,
+    ];
+    let (rig, owner) = rig_with_kinds(&kinds);
+    applied(&owner, INCUMBENT, &pending(&owner, INCUMBENT), true).unwrap();
+    let plan = approve_kinds(&rig, &owner, &kinds);
+    let transition = &plan.plan.changeset.apply_plan["module_transitions"]["a"];
+    assert_eq!(transition["transition"], "next_supervision");
+    assert_eq!(
+        transition["deferred_live_fields"],
+        json!(["/field_new_sessions", "/limit"])
+    );
+}
+
 #[tokio::test]
 async fn config_delivery_mixed_route_rebind_and_live_require_route_readiness_before_activation() {
     let (rig, owner) = rig();

@@ -22,7 +22,7 @@ pub(crate) enum Transition {
 impl Transition {
     fn from_apply(kind: ApplyKind) -> Result<Self> {
         match kind {
-            ApplyKind::Live => Ok(Self::Live),
+            ApplyKind::Live | ApplyKind::NewSessions => Ok(Self::Live),
             ApplyKind::RouteRebind => Ok(Self::RouteRebind),
             ApplyKind::NextSupervision => Ok(Self::NextSupervision),
             ApplyKind::ModuleRestart => Ok(Self::ModuleRestart),
@@ -118,7 +118,7 @@ pub(super) fn bind_plan(changeset: &mut Changeset) -> Result<()> {
                 .entry(field.module_id.clone())
                 .or_insert((Transition::Live, vec![]));
             *kind = (*kind).max(Transition::from_apply(field.apply)?);
-            if field.apply == ApplyKind::Live {
+            if matches!(field.apply, ApplyKind::Live | ApplyKind::NewSessions) {
                 live_fields.push(field.path.clone());
             }
         }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.13
+
+- Add the `new_sessions` apply kind (`ApplyKind::NewSessions`): a change is
+  delivered at once like `live`, but the module applies it only to sessions
+  that start afterwards. Like `live`, a `new_sessions` node may hold children of
+  any apply kind, and a `live` node may hold `new_sessions` children.
+
 ## 0.1.12
 
 - Expose the vault references named by credential fields in an approved effective settings value.

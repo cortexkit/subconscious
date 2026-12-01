@@ -1387,7 +1387,7 @@ impl ControlHandler {
                             let kind = serde_json::to_value(field.apply).map_err(|_| GateError::new("schema_invalid", "could not encode apply kind"))?.as_str().ok_or_else(|| GateError::new("schema_invalid","apply kind is not a string"))?.to_owned();
                             effects.entry(field.module_id.clone()).or_default().entry(kind).or_default().push(field.path.clone());
                         }
-                        if changeset.fields.iter().any(|field| field.project_id.is_none() && field.apply != subc_config::ApplyKind::Live) {
+                        if changeset.fields.iter().any(|field| field.project_id.is_none() && !matches!(field.apply, subc_config::ApplyKind::Live | subc_config::ApplyKind::NewSessions)) {
                             changeset.apply_plan = serde_json::json!({"daemon_effects":changeset.apply_plan,"modules":effects});
                         }
                         Ok(changeset)

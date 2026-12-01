@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.54.25
+
+- Deliver `new_sessions` settings exactly like `live` ones: a plan changing only
+  `live` and `new_sessions` fields keeps the module's transition at `live`, and
+  nothing restarts or rebinds.
+
 ## 0.54.24
 
 - Publish a spawn-bound module's requested provider declarations as effective

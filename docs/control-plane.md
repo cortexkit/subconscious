@@ -177,6 +177,15 @@ The [config vocabulary](../crates/subc-config/vocabulary.schema.json) defines th
 `x-ck-apply`, `x-ck-kind` and the `x-ck-options` picker metadata.
 `config.schema` preserves admitted annotations in the module's normalized schema.
 
+`x-ck-apply` names when a change takes effect: `live`, `new_sessions`,
+`route_rebind`, `next_supervision`, `module_restart` or `daemon_restart`.
+`new_sessions` means the module takes the change at once but applies it only to
+sessions (agent sessions, conversations) that start afterwards; the daemon
+delivers it exactly like `live`, restarting and rebinding nothing, and apps can
+show it as "Applies to new sessions". A core that predates `new_sessions`
+refuses it as an unknown value and with it the module's whole declaration, so a
+module declares `new_sessions` only after the core it runs under accepts it.
+
 A managed value can list scalar types (`string`, `number`, `integer`, `boolean`).
 An overlay replaces it and may use a different listed type. For arbitrary JSON
 shapes, declare `x-ck-kind: json`: the user layer sets the whole field, optionally

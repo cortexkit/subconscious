@@ -51,9 +51,14 @@ sets it. With a default, `false` still uses the default. An absent overlay inher
 neither `null` nor an empty array means absent.
 Structural policies propagate; children may narrow layers, not widen them.
 Apply transitions must agree or increase disruption (live to a deferred transition, or a
-transition to daemon restart). Process-wide restart fields are user-only.
+transition to daemon restart). `new_sessions` counts as `live` here: either may hold children of
+any kind. Process-wide restart fields are user-only.
 
-The apply kinds are `live`, `module_restart`, `daemon_restart`, `next_supervision`, `route_rebind`.
+The apply kinds are `live`, `module_restart`, `daemon_restart`, `next_supervision`, `route_rebind`,
+`new_sessions`. A `new_sessions` change is delivered at once, exactly like `live`, but the module
+applies it only to sessions that start afterwards. Earlier versions refuse it as an unknown kind
+and refuse the module's whole declaration, so a module declares `new_sessions` only after the
+core it runs under accepts it.
 Allowed layers are user, workspace, project, in that order; defaults sit below user. There is no
 agent layer. Canonical project/workspace root identity, registry mappings, shared-root deduplication
 and completeness of the affected project set are snapshot responsibilities of the caller, not path

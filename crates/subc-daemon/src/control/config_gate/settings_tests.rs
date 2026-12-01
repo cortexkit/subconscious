@@ -1232,6 +1232,50 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
     assert_eq!(reply["schema"]["properties"], json!({}));
     samples.push(("schema-empty.reply.json".into(), reply));
+    // A field whose change reaches the module at once but applies only to
+    // sessions that start afterwards.
+    let new_sessions_rig = SettingsRig::new();
+    new_sessions_rig
+        .owner
+        .declare(
+            ConnectionId::new(15),
+            "sample-new-sessions",
+            subc_protocol::config::ConfigDeclareRequest::new(
+                json!({
+                    "$schema":"https://json-schema.org/draft/2020-12/schema",
+                    "type":"object","unevaluatedProperties":false,
+                    "x-ck-layers":["user"],"x-ck-apply":"live",
+                    "properties":{
+                        "default_model":{
+                            "type":"string",
+                            "description":"Model a new session starts with.",
+                            "default":"standard",
+                            "x-ck-apply":"new_sessions"
+                        }
+                    }
+                }),
+                new_sessions_rig
+                    .root
+                    .join("cortexkit/sample-new-sessions.jsonc")
+                    .to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap();
+    let body = json!({"op":"config.schema","module_id":"sample-new-sessions"});
+    let reply = self::handler(&new_sessions_rig)
+        .handle_control_frame(&ctx, request(body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_eq!(
+        reply["schema"]["properties"]["default_model"]["x-ck-apply"],
+        "new_sessions"
+    );
+    samples.push(("schema-new-sessions.request.json".into(), body));
+    samples.push(("schema-new-sessions.reply.json".into(), reply));
 
     let (modules, watch) = bad_number_rows().await;
     samples.push(("modules.declaration-error.reply.json".into(), modules));

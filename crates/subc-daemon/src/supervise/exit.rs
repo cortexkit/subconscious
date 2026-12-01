@@ -119,15 +119,20 @@ impl SupervisedChild {
     /// a tree walk cannot, including one whose parent has already exited and
     /// been reparented away.
     ///
-    /// Best-effort like `request_graceful_stop`: a job failure is logged and the
-    /// direct-child kill still decides the outcome, so containment can never
-    /// change whether a module is reported as stopped.
+    /// On Windows a successful job termination is the kill: it has already
+    /// signalled the leader, and a second `TerminateProcess` on a process the
+    /// job is still tearing down fails with access denied before the process
+    /// is observably exited. The direct-child kill is the fallback when there
+    /// is no job or the job termination failed; a job failure is logged, so
+    /// containment can never make a module that did stop look unstopped.
     pub(super) fn start_kill(&mut self) -> io::Result<()> {
         self.retire_registration();
         // A carried container comes first, also for a module adopted after an
         // in-place upgrade, so its helpers end with it.
         if let Some(container) = self.child.container() {
-            container.hard_kill();
+            if container.hard_kill_job_ended() {
+                return Ok(());
+            }
             return self.kill_leader();
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -136,11 +141,12 @@ impl SupervisedChild {
         }
         #[cfg(windows)]
         if let Some(job) = &self.job {
-            if let Err(error) = job.lock().unwrap_or_else(|p| p.into_inner()).terminate() {
-                debug!(
+            match job.lock().unwrap_or_else(|p| p.into_inner()).terminate() {
+                Ok(()) => return Ok(()),
+                Err(error) => debug!(
                     error = %error,
-                    "job termination failed; the direct-child kill still owns the outcome"
-                );
+                    "job termination failed; falling back to the direct-child kill"
+                ),
             }
         }
         #[cfg(target_os = "linux")]

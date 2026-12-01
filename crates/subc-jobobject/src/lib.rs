@@ -40,9 +40,9 @@
 //! # #[cfg(not(windows))] fn main() {}
 //! ```
 //!
-//! [`spawn_contained`] performs all three for the synchronous case. A caller that
-//! spawns asynchronously sets the flag, spawns, calls [`JobObject::assign`], and
-//! resumes — which is what the daemon's `contain_spawned_child` does.
+//! [`spawn_contained`] performs all three for the synchronous case. The daemon
+//! creates protected children with `subc_os::windows_spawn`, assigns them to a
+//! job while suspended, and later resumes them with their creation handles.
 //!
 //! If the caller never resumes, the child stays suspended forever, so
 //! [`resume_main_thread`] reports the failure rather than logging it: the caller
@@ -142,6 +142,12 @@ impl ProcessHandle for Child {
 impl ProcessHandle for tokio::process::Child {
     fn handle(&self) -> Option<*mut std::ffi::c_void> {
         self.raw_handle().map(|handle| handle.cast())
+    }
+}
+
+impl ProcessHandle for subc_os::windows_spawn::Child {
+    fn handle(&self) -> Option<*mut std::ffi::c_void> {
+        self.process_handle().map(|handle| handle.as_raw_handle())
     }
 }
 

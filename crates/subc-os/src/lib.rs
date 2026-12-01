@@ -139,6 +139,8 @@ pub mod user_path;
 pub mod windows_acl;
 #[cfg(all(windows, feature = "test-support"))]
 pub mod windows_console_test;
+#[cfg(windows)]
+pub mod windows_spawn;
 #[cfg(unix)]
 pub use launch_nonce::LaunchNonceHandoff;
 pub use launch_nonce::{

@@ -455,8 +455,16 @@ impl CarriedContainment {
     /// leader's logical exit. Keep the group's first leader unreaped, reserving
     /// its process-group ID, until that record has been published.
     pub(crate) fn hard_kill(&self) {
+        self.hard_kill_job_ended();
+    }
+
+    /// `hard_kill`, reporting whether this call's job termination signalled
+    /// every member on Windows. A container that already ended, and Unix process
+    /// groups and cgroups, report false: the leader kill then still owns the
+    /// reported outcome (and, on Unix, reaping).
+    pub(crate) fn hard_kill_job_ended(&self) -> bool {
         if self.terminated.load(std::sync::atomic::Ordering::Acquire) {
-            return;
+            return false;
         }
         self.hard_killed
             .store(true, std::sync::atomic::Ordering::Release);
@@ -469,6 +477,7 @@ impl CarriedContainment {
                 // have exited, including when Drop is the only cleanup owner.
                 *self.cleanup_block.lock().unwrap_or_else(|p| p.into_inner()) =
                     self.recheck_group(crate::group_recovery::signal_recorded_anchor);
+                false
             }
             #[cfg(target_os = "linux")]
             Resource::Cgroup {
@@ -478,14 +487,17 @@ impl CarriedContainment {
                 *self.cleanup_block.lock().unwrap_or_else(|p| p.into_inner()) =
                     crate::cgroup_recovery::recheck_reported(Some(placement), path, &mut end);
                 self.update_end_log(|log| log.merge(end));
+                false
             }
             #[cfg(windows)]
             Resource::Job(job) => {
                 let result = job.lock().unwrap_or_else(|p| p.into_inner()).terminate();
+                let ended = result.is_ok();
                 self.update_end_log(|end| match result {
                     Ok(()) => end.signal("TerminateJobObject"),
                     Err(_) => end.failed = true,
                 });
+                ended
             }
         }
     }
@@ -821,6 +833,21 @@ impl std::ops::DerefMut for ProcessChild {
 }
 
 impl ProcessChild {
+    #[cfg(windows)]
+    pub(super) fn resume(&mut self, carrying: bool) -> io::Result<()> {
+        let child = self
+            .process
+            .as_mut()
+            .expect("suspended process is still owned");
+        child.resume()?;
+        if carrying {
+            // A carried host outlives a module restart by design. After a
+            // successful resume, its job owns teardown instead of this child.
+            child.disarm_kill_on_drop();
+        }
+        Ok(())
+    }
+
     pub(super) fn reject(&mut self, #[cfg(unix)] group: GroupTarget) {
         #[cfg(unix)]
         if let Some(owned) = &self.plain_group {

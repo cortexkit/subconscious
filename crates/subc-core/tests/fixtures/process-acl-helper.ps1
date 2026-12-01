@@ -3,6 +3,7 @@ param(
     [string] $LaunchRecord,
     [uint32] $TargetPid,
     [uint64] $TargetStartTime,
+    [uint32] $PrimaryTid,
     [switch] $WaitGone
 )
 $ErrorActionPreference = 'Stop'
@@ -11,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 # runner would affect unrelated tests, and core deliberately forbids unsafe Rust.
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -27,6 +29,10 @@ public static class ProcessAclProbe {
     [DllImport("kernel32.dll")] static extern void SetLastError(uint error);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenThread(uint access, bool inherit, uint tid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint GetProcessIdOfThread(IntPtr thread);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     [StructLayout(LayoutKind.Sequential)]
     struct FileTime { public uint Low; public uint High; }
@@ -109,7 +115,17 @@ public static class ProcessAclProbe {
         } finally { CloseHandle(token); }
     }
 
-    public static string Probe(uint pid) {
+    static void CheckDenied(List<string> failures, IntPtr opened, string name) {
+        int error = Marshal.GetLastWin32Error();
+        if (opened != IntPtr.Zero) {
+            CloseHandle(opened);
+            failures.Add(name + " unexpectedly succeeded");
+        } else if (error != 5) {
+            failures.Add(name + " returned " + error + ", not ERROR_ACCESS_DENIED(5)");
+        }
+    }
+
+    public static string Probe(uint pid, uint primaryTid) {
         // The successful narrow open rules out a dead PID or a denial unrelated
         // to VM_READ, and also supplies the token for the same-user check.
         IntPtr process = OpenProcess(0x101001, false, pid);
@@ -133,16 +149,27 @@ public static class ProcessAclProbe {
                     if (target.User.Value != caller.User.Value) throw new Exception("target is not the same user");
                 }
             } finally { CloseHandle(token); }
+            var failures = new List<string>();
+            CheckDenied(failures, OpenProcess(0x10, false, pid), "OpenProcess(PROCESS_VM_READ)");
+            if (primaryTid != 0) {
+                CheckDenied(failures, OpenProcess(0x20, false, pid), "OpenProcess(PROCESS_VM_WRITE)");
+                CheckDenied(failures, OpenProcess(0x2, false, pid), "OpenProcess(PROCESS_CREATE_THREAD)");
+                CheckDenied(failures, OpenProcess(0x40, false, pid), "OpenProcess(PROCESS_DUP_HANDLE)");
+                CheckDenied(failures, OpenProcess(0x40000, false, pid), "OpenProcess(WRITE_DAC)");
+                IntPtr primary = OpenThread(0x100800, false, primaryTid); // SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION
+                if (primary == IntPtr.Zero)
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenThread(query/synchronize)");
+                try {
+                    if (GetProcessIdOfThread(primary) != pid) throw new Exception("primary thread belongs to another process");
+                    CheckDenied(failures, OpenThread(0x12, false, primaryTid), "OpenThread(THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME)");
+                    CheckDenied(failures, OpenThread(0x40000, false, primaryTid), "OpenThread(WRITE_DAC)");
+                } finally { CloseHandle(primary); }
+            }
+            if (failures.Count != 0) throw new Exception(String.Join("; ", failures));
         } finally { CloseHandle(process); }
-        IntPtr denied = OpenProcess(0x10, false, pid); // PROCESS_VM_READ
-        int error = Marshal.GetLastWin32Error();
-        if (denied != IntPtr.Zero) {
-            CloseHandle(denied);
-            throw new Exception("OpenProcess(PROCESS_VM_READ) unexpectedly succeeded");
-        }
-        if (error != 5) throw new Win32Exception(error, "expected ERROR_ACCESS_DENIED for PROCESS_VM_READ");
         return "same-user; narrow-open=ok; PROCESS_VM_READ=ERROR_ACCESS_DENIED(5); image=" + image
-            + "\ncreation-time=" + startTime;
+            + "\ncreation-time=" + startTime
+            + (primaryTid == 0 ? "" : "\nprotected-process-and-primary-thread=" + primaryTid);
     }
 }
 '@
@@ -163,5 +190,5 @@ if ($Daemon) {
     Write-Output 'exit=confirmed'
 } else {
     Write-Output $privileges
-    Write-Output ([ProcessAclProbe]::Probe($TargetPid))
+    Write-Output ([ProcessAclProbe]::Probe($TargetPid, $PrimaryTid))
 }

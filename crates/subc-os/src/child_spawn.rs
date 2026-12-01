@@ -8,6 +8,13 @@ use std::{io, process, sync::RwLock};
 
 static FORK_LOCK: RwLock<()> = RwLock::new(());
 
+/// Keep other helper spawns from inheriting the protected spawn's temporary
+/// inheritable stdio handles.
+#[cfg(windows)]
+pub(super) fn windows_inheritance_lock() -> std::sync::RwLockWriteGuard<'static, ()> {
+    FORK_LOCK.write().unwrap_or_else(|error| error.into_inner())
+}
+
 /// Exclude child creation while changing which descriptors a fork can inherit.
 /// Keep the guard on one thread, and restore the descriptor flags before dropping it.
 #[cfg(unix)]

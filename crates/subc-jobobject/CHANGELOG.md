@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5
+
+- Accept a protected Windows child's creation handle for suspended job assignment.
+
 ## 0.2.4
 
 - Add read-only job membership queries against a pinned process handle, avoiding a PID lookup between identity validation and membership checks.

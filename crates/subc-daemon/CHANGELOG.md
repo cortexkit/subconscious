@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.54.22
+
+- Create Windows modules with restricted process and primary-thread access
+  from the first instant, then resume through the retained creation handle
+  after job assignment and roster admission.
+- On Windows, a successful job termination now completes a module kill; the
+  direct-child kill runs only when there is no job or the job termination
+  failed.
+
 ## 0.54.21
 
 - Keep trusted macOS app stamps on routes reopened during bursts by waiting for

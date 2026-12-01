@@ -280,8 +280,18 @@ struct FixtureSpec {
 type InFlightKey = (u16, u32, u64);
 type InFlightRegistry = Arc<Mutex<HashMap<InFlightKey, oneshot::Sender<()>>>>;
 
+fn main() -> Result<(), StubError> {
+    #[cfg(all(windows, feature = "test-support"))]
+    if let Some(directory) = env::var_os("FAKE_AFT_PRIMARY_THREAD_DIR") {
+        let path = PathBuf::from(directory).join(format!("{}.tid", std::process::id()));
+        let tid = subc_os::windows_spawn::current_thread_id_for_test();
+        fs::write(path, tid.to_string()).map_err(StubError::Io)?;
+    }
+    run_main()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), StubError> {
+async fn run_main() -> Result<(), StubError> {
     #[cfg(windows)]
     if env_flag("FAKE_AFT_RESTRICT_PROCESS") {
         subc_os::windows_acl::restrict_current_process()

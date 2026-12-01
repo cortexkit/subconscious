@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.53
+
+- Build against the daemon's protected Windows module launcher and verify it
+  against the native module process and its primary thread.
+
 ## 0.24.52
 
 - `ck app trusted` labels its two times: when the build was made, and when it was

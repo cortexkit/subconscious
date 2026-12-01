@@ -1,6 +1,6 @@
 [package]
 name = "subc-os"
-version = "0.1.58"
+version = "0.1.59"
 edition = "2021"
 license = "MIT"
 publish = true
@@ -54,6 +54,7 @@ windows-sys = { version = "0.61", features = [
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemInformation",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Security",

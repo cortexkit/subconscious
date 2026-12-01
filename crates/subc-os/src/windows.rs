@@ -168,6 +168,17 @@ impl ExecutableCapture {
         self.bind_owned(pid, borrowed.try_clone_to_owned()?)
     }
 
+    /// Bind a protected child using its original process handle before resume.
+    pub fn bind_protected(self, child: &crate::windows_spawn::Child) -> io::Result<SpawnedImage> {
+        let pid = child
+            .id()
+            .ok_or_else(|| io::Error::other("child already reaped"))?;
+        let handle = child
+            .process_handle()
+            .ok_or_else(|| io::Error::other("child handle unavailable"))?;
+        self.bind_owned(pid, handle.try_clone_to_owned()?)
+    }
+
     fn bind_owned(self, pid: u32, handle: OwnedHandle) -> io::Result<SpawnedImage> {
         let process = Process { pid, handle };
         let start_time = observe(&process)

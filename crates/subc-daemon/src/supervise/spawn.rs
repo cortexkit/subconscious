@@ -2192,9 +2192,12 @@ pub(super) fn prepare_child_in_slot(
 
     let output_sink = capture_sink(spec, capture_logs_dir);
 
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-    command.kill_on_drop(!carrying);
+    #[cfg(not(windows))]
+    {
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        command.kill_on_drop(!carrying);
+    }
     // EACH MODULE LEADS ITS OWN PROCESS GROUP (the child calls setpgid(0, 0)
     // before exec). In the daemon's group, a service manager that kills the
     // job's process group when the daemon exits (launchd's default) killed
@@ -2225,6 +2228,7 @@ pub(super) fn prepare_child_in_slot(
             .flatten()
             .unwrap_or(0) as i32,
     );
+    #[cfg(not(windows))]
     command.stdin(Stdio::null());
     #[cfg(unix)]
     if let Some(gate) = &mut admission_gate {
@@ -2250,10 +2254,8 @@ pub(super) fn prepare_child_in_slot(
     #[cfg(not(any(unix, windows)))]
     let _ = nonce_handoff;
 
-    // Containment, step 1 of 3 (issue #109): create the child suspended so it
-    // cannot run a single instruction -- and therefore cannot spawn a
-    // grandchild -- before it is in the job. See `contain_spawned_child` for the
-    // other two steps and why the window matters.
+    // Install the daemon's root job before any module exists so that even a
+    // suspended child cannot outlive the daemon before per-module assignment.
     #[cfg(windows)]
     {
         subc_jobobject::ensure_root_job().map_err(|source| SuperviseError::Spawn {
@@ -2261,7 +2263,6 @@ pub(super) fn prepare_child_in_slot(
             source,
             cgroup_path: None,
         })?;
-        subc_jobobject::suspend_on_create_async(&mut command);
     }
     // Timestamp before the spawn call: on Unix the child can serve before that
     // call even returns. This conservative bound never labels an older child
@@ -2380,7 +2381,10 @@ pub(super) fn launch_child_in_slot(
             .pause_spawn_before_exec()
             .map_err(|error| config_delivery::gate_hold_error(spec, error, Some(context)))?;
     }
+    #[cfg(not(windows))]
     let mut command = prepared.command;
+    #[cfg(windows)]
+    let command = prepared.command;
     let carrying = prepared.carrying;
     let carried = prepared.carried;
     #[cfg(unix)]
@@ -2449,8 +2453,23 @@ pub(super) fn launch_child_in_slot(
             spawned
         }
     };
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let spawned = subc_os::child_spawn::tokio_spawn(&mut command);
+    #[cfg(windows)]
+    let spawned = {
+        use subc_os::windows_spawn::{spawn, Environment};
+        let command = command.as_std();
+        Environment::from_entries(std::env::vars_os(), command.get_envs()).and_then(|env| {
+            spawn(
+                image_capture.path(),
+                command.get_args(),
+                &env,
+                command
+                    .get_current_dir()
+                    .expect("module working directory was captured"),
+            )
+        })
+    };
     let spawned = match spawned {
         Ok(child) => child,
         Err(source) => {
@@ -2493,7 +2512,7 @@ pub(super) fn launch_child_in_slot(
     // and deletion, so the file cannot be exchanged during spawn. Bind that
     // file ID to the process handle returned by spawn, never a reopened PID.
     #[cfg(windows)]
-    let windows_image = match image_capture.bind_tokio(&child) {
+    let windows_image = match image_capture.bind_protected(&child) {
         Ok(image) => Arc::new(image),
         Err(source) => {
             kill_and_reap_rejected_child(&mut child);
@@ -2900,11 +2919,15 @@ pub(super) fn launch_child_in_slot(
                 }
             }
         }
-        if let Err(error) = resume_suspended_child(pid, spec) {
+        if let Err(source) = supervised.child.resume(carrying) {
             containment::note_end_reason(&roster.containment, ContainerEndReason::SpawnFailed);
             containment::terminate_blocking(&roster.containment);
-            let _ = supervised.child.start_kill();
-            return Err(error);
+            supervised.child.reject();
+            return Err(SuperviseError::Spawn {
+                program: spec.program.clone(),
+                source,
+                cgroup_path: None,
+            });
         }
     }
     if binding_ready {
@@ -3023,11 +3046,10 @@ pub(crate) fn kill_module_cgroup(placement: Option<&subc_cgroup::Placement>, mod
 
 /// Assign a freshly spawned Windows child without ever resuming on failure.
 ///
-/// Steps 2 and 3 of the suspended-create contract: the job is created and the
-/// child assigned **while it is still suspended** (step 1 is
-/// `suspend_on_create_async` at the spawn site). The caller resumes only after
-/// the child's roster admission is durable. Failed containment kills and reaps
-/// the suspended child instead of running an unprotected module.
+/// Assign while the child is still suspended so no descendant can escape the
+/// job. Resume follows the on-disk record of the child's identity, which lets
+/// a replacement daemon find and clean up any surviving process.
+/// Failed containment kills and reaps the suspended child rather than running it.
 #[cfg(windows)]
 fn contain_spawned_child(
     child: &mut Child,
@@ -3073,32 +3095,6 @@ pub(super) fn kill_and_reap_rejected_child(
     while matches!(child.try_wait(), Ok(None)) {
         std::thread::yield_now();
     }
-}
-
-/// Resume a suspended child, killing it if it cannot be started.
-///
-/// A suspended process holds a pid and does nothing, so there is no useful
-/// state to return: the caller gets an error and the spawn fails.
-#[cfg(windows)]
-fn resume_suspended_child(pid: u32, spec: &ModuleSpec) -> Result<(), SuperviseError> {
-    if let Err(source) = subc_jobobject::resume_main_thread(pid) {
-        // Kill it here rather than leaving a suspended process for the caller
-        // to notice; `kill_on_drop` would eventually do this, but the module
-        // would have been reported as running in between.
-        let _ = subc_os::child_spawn::status(
-            std::process::Command::new("taskkill.exe")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null()),
-        );
-        return Err(SuperviseError::Spawn {
-            program: spec.program.clone(),
-            source,
-            cgroup_path: None,
-        });
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "linux")]

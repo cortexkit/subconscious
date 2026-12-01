@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.59
+
+- Add suspended Windows spawning with protected process and primary-thread
+  DACLs, explicit stdio inheritance, and asynchronous exit waiting. A program
+  path without an extension resolves as std's `Command` resolves it (the
+  `.exe` sibling if present, else the file itself); other non-`.exe`
+  extensions are refused.
+
 ## 0.1.58
 
 - Verify macOS desktop bundle seals and bind them to captured process identity.

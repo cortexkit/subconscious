@@ -8,6 +8,9 @@ use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::SystemTime;
+#[cfg(windows)]
+use subc_os::windows_spawn::Child;
+#[cfg(not(windows))]
 use tokio::process::Child;
 use tokio::sync::oneshot;
 
@@ -155,8 +158,7 @@ pub(crate) fn start(
     module_id: &str,
     #[cfg(unix)] stop_on_drop: bool,
 ) -> Pumps {
-    // Tokio's owned-handle conversion restores blocking mode on Unix; Windows
-    // gives back the standard synchronous pipe handle, before any async reads.
+    // Tokio's owned-handle conversion restores blocking mode on Unix.
     #[cfg(unix)]
     let (stdout, stderr) = (
         child
@@ -170,14 +172,8 @@ pub(crate) fn start(
     );
     #[cfg(windows)]
     let (stdout, stderr) = (
-        child
-            .stdout
-            .take()
-            .map(|pipe| pipe.into_owned_handle().map(File::from)),
-        child
-            .stderr
-            .take()
-            .map(|pipe| pipe.into_owned_handle().map(File::from)),
+        child.take_stdout().map(|pipe| Ok(File::from(pipe))),
+        child.take_stderr().map(|pipe| Ok(File::from(pipe))),
     );
     start_sources(
         stdout,

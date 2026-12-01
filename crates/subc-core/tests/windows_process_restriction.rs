@@ -17,7 +17,20 @@ const MODULE: &str = "restricted-process";
 const CONTROL: &str = "unrestricted-process";
 const WAIT: Duration = Duration::from_secs(60);
 
-fn module_config(module_id: &str, restricted: bool) -> Value {
+/// The control module reports its primary thread through a reporter that
+/// exists only with test-support. Workspace test runs rebuild `fake-aft-stub`
+/// without that feature (other crates' tests run `cargo build --bin
+/// fake-aft-stub`), so the control module runs `privacy-aft-stub`, the same
+/// stub body on a target that requires test-support.
+fn module_program(restricted: bool) -> &'static str {
+    if restricted {
+        env!("CARGO_BIN_EXE_fake-aft-stub")
+    } else {
+        env!("CARGO_BIN_EXE_privacy-aft-stub")
+    }
+}
+
+fn module_config(module_id: &str, restricted: bool, root: &Path) -> Value {
     let mut env = json!({
         "FAKE_AFT_MODULE_ID": module_id,
         // A health cadence alone does not turn probing on: the daemon only sends
@@ -27,9 +40,15 @@ fn module_config(module_id: &str, restricted: bool) -> Value {
     });
     if restricted {
         env["FAKE_AFT_RESTRICT_PROCESS"] = json!("1");
+    } else {
+        env["FAKE_AFT_PRIMARY_THREAD_DIR"] = json!(root);
+        env["FAKE_AFT_EVENTS_PATH"] = json!(root.join("control-events.jsonl"));
+        env["FAKE_AFT_CONTAINMENT_WITNESS"] = json!("1");
+        // Keep the leader alive after GOODBYE so stop must terminate the job.
+        env["FAKE_AFT_HOLD_EXIT_PATH"] = json!(root.join("do-not-release"));
     }
     json!({
-        "program": env!("CARGO_BIN_EXE_fake-aft-stub"),
+        "program": module_program(restricted),
         "health": { "cadence_ms": 100, "on_failing": "report" },
         "env": env
     })
@@ -52,8 +71,8 @@ impl Daemon {
             serde_json::to_vec(&json!({
                 "version": 1,
                 "modules": {
-                    MODULE: module_config(MODULE, true),
-                    CONTROL: module_config(CONTROL, false)
+                    MODULE: module_config(MODULE, true, root.path()),
+                    CONTROL: module_config(CONTROL, false, root.path())
                 }
             }))
             .unwrap(),
@@ -235,8 +254,8 @@ impl Daemon {
         );
         assert_eq!(
             PathBuf::from(observed["spawned_from"].as_str().unwrap()),
-            fs::canonicalize(env!("CARGO_BIN_EXE_fake-aft-stub")).unwrap(),
-            "{module_id}: daemon_observed.spawned_from must identify fake-aft-stub"
+            fs::canonicalize(module_program(module_id == MODULE)).unwrap(),
+            "{module_id}: daemon_observed.spawned_from must identify the configured stub"
         );
         u32::try_from(
             observed["pid"]
@@ -248,8 +267,118 @@ impl Daemon {
 
     fn healthy_process(&self) -> ModuleProcess {
         let pid = self.healthy_pid(MODULE);
-        let start_time = assert_memory_read_denied(pid);
+        let start_time = assert_access_denied(pid, None);
         ModuleProcess { pid, start_time }
+    }
+
+    fn healthy_protected_control(&self) -> ModuleProcess {
+        let pid = self.healthy_pid(CONTROL);
+        let tid: u32 = fs::read_to_string(self.root.join(format!("{pid}.tid")))
+            .expect("module main must record its initial thread before registering")
+            .parse()
+            .unwrap();
+        assert_ne!(tid, 0);
+        let start_time = assert_access_denied(pid, Some(tid));
+        let module = self.control_list_entry();
+        assert_eq!(module["resources"]["status"], "measured", "{module}");
+        assert_eq!(
+            module["resources"]["memory_kind"], "windows_working_set",
+            "{module}"
+        );
+        assert!(
+            module["resources"]["memory_bytes"].as_u64().unwrap() > 0,
+            "{module}"
+        );
+        assert!(module["resources"].get("swap_bytes").is_none(), "{module}");
+        ModuleProcess { pid, start_time }
+    }
+
+    fn control_list_entry(&self) -> Value {
+        self.ck(&["module", "list"])["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["module_id"] == CONTROL)
+            .expect("supervisor.list must include the configured module")
+            .clone()
+    }
+
+    fn control_descendant(&self, parent: &ModuleProcess) -> ModuleProcess {
+        let deadline = Instant::now() + WAIT;
+        let events = self.root.join("control-events.jsonl");
+        loop {
+            for line in fs::read_to_string(&events).unwrap_or_default().lines() {
+                let Ok(event) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if event["kind"] == "containment_witness_spawned"
+                    && event["parent_pid"].as_u64() == Some(u64::from(parent.pid))
+                    && event["parent_creation"].as_u64() == Some(parent.start_time)
+                {
+                    let pid = u32::try_from(event["pid"].as_u64().unwrap()).unwrap();
+                    let start_time = event["creation"].as_u64().unwrap();
+                    let observed = subc_os::Process::open(pid)
+                        .unwrap()
+                        .unwrap()
+                        .observe()
+                        .unwrap();
+                    assert_eq!(
+                        observed.start_time, start_time,
+                        "job witness must be live before stop"
+                    );
+                    return ModuleProcess { pid, start_time };
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "control module did not spawn its job witness\n{}",
+                self.log()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn assert_protected_control_lifecycle(&self) {
+        let first = self.healthy_protected_control();
+        self.ck(&["module", "restart", CONTROL]);
+        let second = self.healthy_protected_control();
+        assert_ne!(
+            first.pid, second.pid,
+            "protected module PID did not change on restart"
+        );
+        first.assert_exited("old protected module survived restart");
+        let descendant = self.control_descendant(&second);
+
+        self.ck(&["module", "stop", CONTROL]);
+        self.wait_status(
+            CONTROL,
+            &[
+                ("/module/state", json!("disabled")),
+                ("/module/live", json!(false)),
+            ],
+            false,
+        );
+        second.assert_exited("stopped module remains alive");
+        descendant.assert_exited("job termination missed the parked descendant");
+        let module = self.control_list_entry();
+        assert_eq!(
+            module["resources"],
+            json!({"status":"unavailable", "reason":"not_running"})
+        );
+        assert_eq!(
+            module["last_exit_code"], 1,
+            "job termination's exit code: {module}"
+        );
+        let history = self.ck(&["module", "terminals", CONTROL]);
+        assert!(
+            history["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| { entry["exit_code"] == 1 && entry["disposition"] == "disabled" }),
+            "missing terminal report for the stopped protected child: {history}"
+        );
+        self.ck(&["module", "start", CONTROL]);
     }
 
     fn kill_hard(&mut self) {
@@ -296,12 +425,13 @@ fn helper() -> Command {
     command
 }
 
-fn assert_memory_read_denied(pid: u32) -> u64 {
-    let output = helper()
-        .arg("-TargetPid")
-        .arg(pid.to_string())
-        .output()
-        .unwrap();
+fn assert_access_denied(pid: u32, primary_tid: Option<u32>) -> u64 {
+    let mut command = helper();
+    command.arg("-TargetPid").arg(pid.to_string());
+    if let Some(tid) = primary_tid {
+        command.arg("-PrimaryTid").arg(tid.to_string());
+    }
+    let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -317,6 +447,12 @@ fn assert_memory_read_denied(pid: u32) -> u64 {
         stdout.contains("same-user; narrow-open=ok; PROCESS_VM_READ=ERROR_ACCESS_DENIED(5)"),
         "OpenProcess(PROCESS_VM_READ).error must be ERROR_ACCESS_DENIED(5), with same-user narrow open succeeding: {stdout}"
     );
+    if let Some(tid) = primary_tid {
+        assert!(
+            stdout.contains(&format!("protected-process-and-primary-thread={tid}")),
+            "probe omitted process and primary-thread results: {stdout}"
+        );
+    }
     stdout
         .lines()
         .find_map(|line| line.strip_prefix("creation-time="))
@@ -355,9 +491,9 @@ impl ModuleProcess {
     }
 }
 
-/// The Windows supervisor observes modules through a process handle obtained at
-/// spawn, before the module replaces its DACL. Killing the daemon closes its
-/// KILL_ON_JOB_CLOSE job handles, so its supervised modules die before relaunch.
+/// Even the module that never restricts itself must get the daemon's protected
+/// access lists for its process and primary thread. Killing the daemon closes
+/// its KILL_ON_JOB_CLOSE job handles, so its supervised modules die before relaunch.
 /// To force the replacement daemon to open a live process AFTER self-restriction,
 /// this test also starts a stub outside the daemon's job and records its creation
 /// time in live-children.json. The replacement daemon must terminate that stub
@@ -365,9 +501,7 @@ impl ModuleProcess {
 #[test]
 fn restricted_module_registers_restarts_stops_and_windows_orphan_sweep_works() {
     let mut daemon = Daemon::boot();
-    // The same daemon must probe the unrestricted fixture before the restricted
-    // one is judged: a stalled control points to configuration, not a DACL denial.
-    daemon.healthy_pid(CONTROL);
+    daemon.assert_protected_control_lifecycle();
     let first = daemon.healthy_process();
 
     daemon.ck(&["module", "restart", MODULE]);
@@ -445,7 +579,7 @@ impl RecordedOrphan {
             thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(
-            assert_memory_read_denied(orphan.child.id()),
+            assert_access_denied(orphan.child.id(), None),
             orphan.image.start_time(),
             "recorded_orphan.start_time must match the narrow opener's creation-time observation"
         );

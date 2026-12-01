@@ -37,8 +37,9 @@ use windows_sys::Win32::{
         FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
     },
     System::Threading::{
-        GetCurrentProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE as SYNCHRONIZE, PROCESS_TERMINATE,
+        GetCurrentProcess, OpenProcessToken, PROCESS_ALL_ACCESS, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE as SYNCHRONIZE, PROCESS_TERMINATE, THREAD_ALL_ACCESS,
+        THREAD_QUERY_LIMITED_INFORMATION,
     },
 };
 
@@ -152,51 +153,7 @@ impl User {
 /// On other operating systems, this function does nothing and returns `Ok(())`.
 pub fn restrict_current_process() -> io::Result<()> {
     let user = User::current()?;
-    let mut owner_rights = [0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>())];
-    let owner_rights_sid = owner_rights.as_mut_ptr().cast();
-    let mut owner_rights_bytes = size_of_val(&owner_rights) as u32;
-    // SAFETY: The aligned output buffer has SECURITY_MAX_SID_SIZE bytes. This
-    // well-known SID needs no domain SID and stays live through the ACL copies.
-    if unsafe {
-        CreateWellKnownSid(
-            WinCreatorOwnerRightsSid,
-            null_mut(),
-            owner_rights_sid,
-            &mut owner_rights_bytes,
-        )
-    } == 0
-    {
-        return Err(call_error(
-            "CreateWellKnownSid(OWNER RIGHTS)",
-            io::Error::last_os_error(),
-        ));
-    }
-    // SAFETY: User retains the valid token SID returned by GetTokenInformation.
-    let user_bytes = unsafe { GetLengthSid(user.sid()) } as usize;
-    let bytes = size_of::<ACL>()
-        + 2 * (size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>())
-        + user_bytes
-        + owner_rights_bytes as usize;
-    let mut acl = vec![0u32; bytes.div_ceil(size_of::<u32>())];
-    let acl_ptr = acl.as_mut_ptr().cast();
-    // SAFETY: The aligned buffer fits an ACL header and both ACEs with their SIDs.
-    if unsafe { InitializeAcl(acl_ptr, size_of_val(acl.as_slice()) as u32, ACL_REVISION) } == 0 {
-        return Err(call_error(
-            "InitializeAcl(process)",
-            io::Error::last_os_error(),
-        ));
-    }
-    let rights = PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_TERMINATE;
-    for (sid, access) in [(user.sid(), rights), (owner_rights_sid, rights)] {
-        // SAFETY: Both SIDs are valid and live. The initialized ACL has room for
-        // both non-inheriting ACEs; AddAccessAllowedAceEx copies each SID.
-        if unsafe { AddAccessAllowedAceEx(acl_ptr, ACL_REVISION, 0, access, sid) } == 0 {
-            return Err(call_error(
-                "AddAccessAllowedAceEx(process)",
-                io::Error::last_os_error(),
-            ));
-        }
-    }
+    let mut acl = kernel_acl(&user, PROCESS_USER_ACCESS, None)?;
     // SAFETY: GetCurrentProcess supplies a valid pseudo handle with WRITE_DAC.
     // The completed ACL stays live for the single call that replaces the DACL;
     // no owner, group or SACL pointers are used with these security flags.
@@ -207,7 +164,7 @@ pub fn restrict_current_process() -> io::Result<()> {
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             null_mut(),
             null_mut(),
-            acl_ptr,
+            acl.as_mut_ptr().cast(),
             null_mut(),
         )
     };
@@ -218,6 +175,97 @@ pub fn restrict_current_process() -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+const PROCESS_USER_ACCESS: u32 =
+    PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_TERMINATE;
+
+fn kernel_acl(user: &User, user_access: u32, system_access: Option<u32>) -> io::Result<Vec<u32>> {
+    let mut owner = [0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>())];
+    let mut system = owner;
+    let mut owner_bytes = size_of_val(&owner) as u32;
+    let mut system_bytes = size_of_val(&system) as u32;
+    let owner_sid = owner.as_mut_ptr().cast();
+    let system_sid = system.as_mut_ptr().cast();
+    // SAFETY: The aligned buffers are large enough for either well-known SID.
+    if unsafe {
+        CreateWellKnownSid(
+            WinCreatorOwnerRightsSid,
+            null_mut(),
+            owner_sid,
+            &mut owner_bytes,
+        )
+    } == 0
+    {
+        return Err(call_error(
+            "CreateWellKnownSid(OWNER RIGHTS)",
+            io::Error::last_os_error(),
+        ));
+    }
+    let system_ace = if let Some(access) = system_access {
+        // SAFETY: The aligned SID buffer stays live until the ACE is copied.
+        if unsafe {
+            CreateWellKnownSid(WinLocalSystemSid, null_mut(), system_sid, &mut system_bytes)
+        } == 0
+        {
+            return Err(call_error(
+                "CreateWellKnownSid(SYSTEM)",
+                io::Error::last_os_error(),
+            ));
+        }
+        Some((system_sid, access, system_bytes))
+    } else {
+        None
+    };
+    // OWNER RIGHTS removes the owner's implicit WRITE_DAC and READ_CONTROL.
+    // Without it, another process under the same account could restore a wider DACL.
+    // SAFETY: User retains the SID from GetTokenInformation.
+    let user_bytes = unsafe { GetLengthSid(user.sid()) };
+    let aces = system_ace.into_iter().chain([
+        (user.sid(), user_access, user_bytes),
+        (owner_sid, user_access, owner_bytes),
+    ]);
+    let bytes = size_of::<ACL>()
+        + aces
+            .clone()
+            .map(|(_, _, bytes)| {
+                size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>() + bytes as usize
+            })
+            .sum::<usize>();
+    let mut acl = vec![0u32; bytes.div_ceil(size_of::<u32>())];
+    let acl_ptr = acl.as_mut_ptr().cast();
+    // SAFETY: The aligned buffer has room for an ACL header and all the ACEs.
+    if unsafe { InitializeAcl(acl_ptr, size_of_val(acl.as_slice()) as u32, ACL_REVISION) } == 0 {
+        return Err(call_error(
+            "InitializeAcl(kernel object)",
+            io::Error::last_os_error(),
+        ));
+    }
+    for (sid, access, _) in aces {
+        // SAFETY: The SID is live and copied into the initialized ACL.
+        if unsafe { AddAccessAllowedAceEx(acl_ptr, ACL_REVISION, 0, access, sid) } == 0 {
+            return Err(call_error(
+                "AddAccessAllowedAceEx(kernel object)",
+                io::Error::last_os_error(),
+            ));
+        }
+    }
+    Ok(acl)
+}
+
+pub(crate) fn with_child_security<T>(
+    create: impl FnOnce(&SECURITY_ATTRIBUTES, &SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
+    let user = User::current()?;
+    let mut process_acl = kernel_acl(&user, PROCESS_USER_ACCESS, Some(PROCESS_ALL_ACCESS))?;
+    let mut thread_acl = kernel_acl(
+        &user,
+        SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION,
+        Some(THREAD_ALL_ACCESS),
+    )?;
+    with_descriptor(&user, &mut process_acl, |process| {
+        with_descriptor(&user, &mut thread_acl, |thread| create(process, thread))
+    })
 }
 
 struct OwnerAcl(Vec<u32>);
@@ -266,6 +314,14 @@ pub(crate) fn with_security<T>(
 ) -> io::Result<T> {
     let user = User::current()?;
     let mut acl = OwnerAcl::new(&user, directory)?;
+    with_descriptor(&user, &mut acl.0, create)
+}
+
+fn with_descriptor<T>(
+    user: &User,
+    acl: &mut [u32],
+    create: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
     // SAFETY: SECURITY_DESCRIPTOR is a plain Win32 output structure.
     let mut descriptor: SECURITY_DESCRIPTOR = unsafe { zeroed() };
     let descriptor_ptr = (&mut descriptor as *mut SECURITY_DESCRIPTOR).cast();
@@ -274,7 +330,7 @@ pub(crate) fn with_security<T>(
     if unsafe {
         InitializeSecurityDescriptor(descriptor_ptr, 1) == 0
             || SetSecurityDescriptorOwner(descriptor_ptr, user.sid(), 0) == 0
-            || SetSecurityDescriptorDacl(descriptor_ptr, 1, acl.as_mut_ptr(), 0) == 0
+            || SetSecurityDescriptorDacl(descriptor_ptr, 1, acl.as_mut_ptr().cast(), 0) == 0
             || SetSecurityDescriptorControl(descriptor_ptr, SE_DACL_PROTECTED, SE_DACL_PROTECTED)
                 == 0
     } {

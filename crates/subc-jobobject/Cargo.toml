@@ -1,6 +1,6 @@
 [package]
 name = "subc-jobobject"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 license = "MIT"
 publish = true
@@ -10,6 +10,7 @@ description = "Windows job-object containment for supervised subc module childre
 tokio = { version = "1", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
+subc-os = { path = "../subc-os", version = "0.1.59" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Console",

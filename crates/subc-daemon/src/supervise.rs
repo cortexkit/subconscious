@@ -217,12 +217,14 @@ pub use roster::SupervisorProcessLiveness;
 mod resource_launch;
 pub(crate) use resource_launch::{ResourceCommitError, ResourceLaunch};
 
+#[cfg(not(windows))]
+use std::process::Stdio;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     error::Error,
     fmt, io,
     path::PathBuf,
-    process::{ExitStatus, Stdio},
+    process::ExitStatus,
     sync::{Arc, Mutex, OnceLock, TryLockError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -234,6 +236,8 @@ use subc_control::{
     ClientControlPush, LiveSpawn, ModuleProtocol, RouteCloseReason, SpawnCursor, SpawnEvent,
     SpawnEventKind, SpawnSnapshot, SupervisorHealthStatus, TerminalDisposition, TerminalExitKind,
 };
+#[cfg(windows)]
+use subc_os::windows_spawn::Child;
 use subc_protocol::{
     manifest::{SelfSignalKind, SignalAnchor},
     session::{
@@ -242,8 +246,10 @@ use subc_protocol::{
     },
     Flags, FrameType, Principal, Priority, SUBC_LAUNCH_NONCE_ENV, SUBC_MODULE_ID_ENV,
 };
+#[cfg(not(windows))]
+use tokio::process::Child;
 use tokio::{
-    process::{Child, Command},
+    process::Command,
     sync::{mpsc, oneshot, watch, Mutex as AsyncMutex},
     task::JoinHandle,
     time::{sleep, sleep_until, timeout, timeout_at, Instant},

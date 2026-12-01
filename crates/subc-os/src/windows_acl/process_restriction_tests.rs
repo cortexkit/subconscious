@@ -18,6 +18,7 @@ use windows_sys::Win32::{
 
 mod descriptor;
 mod privileges;
+mod thread_acl;
 
 const CHILD_ENV: &str = "SUBC_OS_PROCESS_RESTRICTION_CHILD";
 const OPENER_ENV: &str = "SUBC_OS_PROCESS_RESTRICTION_OPENER";

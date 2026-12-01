@@ -66,6 +66,7 @@ impl JournalWriter {
         let writer_progress = progress.clone();
         let writer_failures = failures.clone();
         if let Err(error) = std::thread::Builder::new().name("terminal-journal".into()).spawn(move || {
+            subc_os::protect_current_thread().expect("protect terminal journal writer thread");
             let mut sink = {
                 let _files = file_gate.lock().unwrap_or_else(|p| p.into_inner());
                 open_sink(&path)

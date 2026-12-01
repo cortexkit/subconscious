@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.23
+
+- Protect the daemon's dedicated worker threads as soon as their entry points
+  run on Windows.
+
 ## 0.54.22
 
 - Create Windows modules with restricted process and primary-thread access

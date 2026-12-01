@@ -1855,6 +1855,7 @@ mod unix_shutdown {
         std::thread::Builder::new()
             .name("shutdown-fence-write".into())
             .spawn(move || {
+                subc_os::protect_current_thread().expect("protect shutdown fence writer thread");
                 let _write = lock(&inner.record_write);
                 if done.is_closed() {
                     return;

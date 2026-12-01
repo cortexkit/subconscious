@@ -86,7 +86,10 @@ impl PeerIdentityLane {
             let shared = lane.shared.clone();
             if std::thread::Builder::new()
                 .name(format!("subc-peer-identity-{index}"))
-                .spawn(move || worker(&shared, index))
+                .spawn(move || {
+                    subc_os::protect_current_thread().expect("protect peer identity worker thread");
+                    worker(&shared, index);
+                })
                 .is_err()
             {
                 lane.close();

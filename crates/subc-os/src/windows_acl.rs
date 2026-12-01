@@ -1,4 +1,4 @@
-//! Protected Windows DACLs for private files, directories and processes.
+//! Protected Windows DACLs for private files, directories, processes and threads.
 //!
 //! New objects receive a protected DACL at creation, rather than exposing a
 //! secret under an inherited DACL before tightening it. Readers inspect the
@@ -37,9 +37,9 @@ use windows_sys::Win32::{
         FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
     },
     System::Threading::{
-        GetCurrentProcess, OpenProcessToken, PROCESS_ALL_ACCESS, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE as SYNCHRONIZE, PROCESS_TERMINATE, THREAD_ALL_ACCESS,
-        THREAD_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess, GetCurrentThread, OpenProcessToken, PROCESS_ALL_ACCESS,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE as SYNCHRONIZE, PROCESS_TERMINATE,
+        THREAD_ALL_ACCESS, THREAD_QUERY_LIMITED_INFORMATION,
     },
 };
 
@@ -180,6 +180,30 @@ pub fn restrict_current_process() -> io::Result<()> {
 const PROCESS_USER_ACCESS: u32 =
     PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_TERMINATE;
 
+pub(crate) fn protect_current_thread() -> io::Result<()> {
+    let mut acl = thread_acl(&User::current()?)?;
+    // SAFETY: GetCurrentThread supplies a valid pseudo handle with WRITE_DAC.
+    // The ACL stays live for the call, which does not use owner, group or SACL pointers.
+    let status = unsafe {
+        SetSecurityInfo(
+            GetCurrentThread(),
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl.as_mut_ptr().cast(),
+            null_mut(),
+        )
+    };
+    if status != 0 {
+        return Err(call_error(
+            "SetSecurityInfo(thread DACL)",
+            io::Error::from_raw_os_error(status as i32),
+        ));
+    }
+    Ok(())
+}
+
 fn kernel_acl(user: &User, user_access: u32, system_access: Option<u32>) -> io::Result<Vec<u32>> {
     let mut owner = [0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>())];
     let mut system = owner;
@@ -253,16 +277,20 @@ fn kernel_acl(user: &User, user_access: u32, system_access: Option<u32>) -> io::
     Ok(acl)
 }
 
+fn thread_acl(user: &User) -> io::Result<Vec<u32>> {
+    kernel_acl(
+        user,
+        SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION,
+        Some(THREAD_ALL_ACCESS),
+    )
+}
+
 pub(crate) fn with_child_security<T>(
     create: impl FnOnce(&SECURITY_ATTRIBUTES, &SECURITY_ATTRIBUTES) -> io::Result<T>,
 ) -> io::Result<T> {
     let user = User::current()?;
     let mut process_acl = kernel_acl(&user, PROCESS_USER_ACCESS, Some(PROCESS_ALL_ACCESS))?;
-    let mut thread_acl = kernel_acl(
-        &user,
-        SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION,
-        Some(THREAD_ALL_ACCESS),
-    )?;
+    let mut thread_acl = thread_acl(&user)?;
     with_descriptor(&user, &mut process_acl, |process| {
         with_descriptor(&user, &mut thread_acl, |thread| create(process, thread))
     })

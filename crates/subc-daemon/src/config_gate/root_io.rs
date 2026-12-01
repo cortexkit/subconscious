@@ -157,7 +157,10 @@ impl RootIoPool {
             let shared = pool.shared.clone();
             std::thread::Builder::new()
                 .name(format!("subc-root-io-{index}"))
-                .spawn(move || worker(shared))?;
+                .spawn(move || {
+                    subc_os::protect_current_thread().expect("protect root I/O worker thread");
+                    worker(shared);
+                })?;
         }
         Ok(pool)
     }

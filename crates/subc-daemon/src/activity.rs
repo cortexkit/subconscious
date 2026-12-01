@@ -221,6 +221,7 @@ impl ActivityLedger {
         let started = std::thread::Builder::new()
             .name("activity-writer".into())
             .spawn(move || {
+                subc_os::protect_current_thread().expect("protect activity writer thread");
                 let writer = Writer::open(path, incarnation, hooks, &writer_errors, config);
                 let pause = writer.hooks.pause_hook();
                 *worker.writer.lock().unwrap_or_else(|p| p.into_inner()) = Some(writer);

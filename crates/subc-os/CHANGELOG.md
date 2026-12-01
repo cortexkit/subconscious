@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.60
+
+- Add `protect_current_thread` to restrict fresh handles to the calling thread
+  on Windows. The helper is a no-op on other platforms.
+
 ## 0.1.59
 
 - Add suspended Windows spawning with protected process and primary-thread

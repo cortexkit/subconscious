@@ -760,7 +760,10 @@ pub(super) fn terminate_blocking(slot: &Slot) {
             .load(std::sync::atomic::Ordering::Acquire)
         {
             container.hard_kill();
-            std::thread::spawn(move || finish_admission_cleanup(container));
+            std::thread::spawn(move || {
+                subc_os::protect_current_thread().expect("protect admission cleanup thread");
+                finish_admission_cleanup(container);
+            });
             return;
         }
         // Spawn APIs are synchronous, including rejection cleanup. A separate
@@ -769,8 +772,13 @@ pub(super) fn terminate_blocking(slot: &Slot) {
         std::thread::scope(|scope| {
             let result = scope
                 .spawn(move || {
+                    subc_os::protect_current_thread().expect("protect container cleanup thread");
                     match tokio::runtime::Builder::new_current_thread()
                         .enable_time()
+                        .on_thread_start(|| {
+                            subc_os::protect_current_thread()
+                                .expect("protect cleanup runtime thread");
+                        })
                         .build()
                     {
                         Ok(runtime) => runtime.block_on(container.terminate()),
@@ -1391,8 +1399,14 @@ impl CarriedContainment {
             }
             Err(_) => {
                 std::thread::spawn(move || {
+                    subc_os::protect_current_thread()
+                        .expect("protect held container cleanup thread");
                     if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
+                        .on_thread_start(|| {
+                            subc_os::protect_current_thread()
+                                .expect("protect cleanup runtime thread");
+                        })
                         .build()
                     {
                         runtime.block_on(retry);
@@ -2038,8 +2052,12 @@ pub(super) fn terminate_deferred(slot: &Slot) {
         // in placement. The container identity stays owned by this finalizer.
         container.hard_kill();
         std::thread::spawn(move || {
+            subc_os::protect_current_thread().expect("protect deferred container cleanup thread");
             match tokio::runtime::Builder::new_current_thread()
                 .enable_time()
+                .on_thread_start(|| {
+                    subc_os::protect_current_thread().expect("protect cleanup runtime thread");
+                })
                 .build()
             {
                 Ok(runtime) => runtime.block_on(container.terminate()),
@@ -2053,6 +2071,9 @@ pub(super) fn terminate_deferred(slot: &Slot) {
 pub(super) fn finish_admission_cleanup(container: Arc<CarriedContainment>) {
     match tokio::runtime::Builder::new_current_thread()
         .enable_time()
+        .on_thread_start(|| {
+            subc_os::protect_current_thread().expect("protect cleanup runtime thread");
+        })
         .build()
     {
         Ok(runtime) => runtime.block_on(container.terminate()),

@@ -263,6 +263,7 @@ fn start_sources(
         if let Err(error) = thread::Builder::new()
             .name("child-log-writer".into())
             .spawn(move || {
+                subc_os::protect_current_thread().expect("protect child log writer thread");
                 write_output(
                     &queue,
                     sink,
@@ -296,6 +297,8 @@ fn start_sources(
                 thread::Builder::new()
                     .name(format!("child-{}-reader", pipe.name()))
                     .spawn(move || {
+                        subc_os::protect_current_thread()
+                            .expect("protect child output reader thread");
                         let result = read_pipe(
                             file,
                             pipe,

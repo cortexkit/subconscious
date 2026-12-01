@@ -40,6 +40,7 @@ impl Witness {
         std::thread::Builder::new()
             .name("daemon-stall-witness".into())
             .spawn(move || {
+                subc_os::protect_current_thread().expect("protect daemon stall witness thread");
                 monitor(started, &observed, &stopped, logs_dir);
             })?;
         let heartbeat = tokio::spawn(async move {

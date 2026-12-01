@@ -102,7 +102,10 @@ impl ControlMarkPublisher {
             }
             // Never run it inline: the caller still holds the gate's state.
             Err(_) => {
-                std::thread::spawn(move || work(&handler));
+                std::thread::spawn(move || {
+                    subc_os::protect_current_thread().expect("protect caller attestation thread");
+                    work(&handler);
+                });
             }
         }
     }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.56
+
+- Protect the `ck-subc` startup thread, Tokio runtime workers and blocking-pool
+  threads on Windows.
+
 ## 0.24.55
 
 - `ck hub status` shows “on the hub” (`on_hub` in JSON) for linked computers

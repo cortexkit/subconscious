@@ -124,6 +124,7 @@ impl Drop for Admitted {
         let pid = self.pid;
         let late = self.timed_out;
         std::thread::spawn(move || {
+            subc_os::protect_current_thread().expect("protect admission reaper thread");
             #[cfg(test)]
             let _ = roster.admission_event_for_test(&module_id, "before_reap", pid);
             let reaped = match spawning {
@@ -267,6 +268,7 @@ impl Gate {
         };
         let runtime = tokio::runtime::Handle::current();
         attempt.spawning = Some(std::thread::spawn(move || {
+            subc_os::protect_current_thread().expect("protect admission spawn thread");
             let _runtime = runtime.enter();
             subc_os::child_spawn::tokio_spawn(&mut command)
         }));
@@ -318,6 +320,7 @@ impl Gate {
         let worker_container = Arc::clone(&container);
         let worker_proof = Arc::clone(&attempt.proof);
         std::thread::spawn(move || {
+            subc_os::protect_current_thread().expect("protect admission record thread");
             let mut packet = Packet::default();
             if fresh {
                 packet.failure = worker_container

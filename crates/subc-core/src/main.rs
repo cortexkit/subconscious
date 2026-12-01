@@ -67,9 +67,10 @@ fn embedded_build_identity(value: Option<&str>, length: usize) -> Option<&str> {
 }
 
 fn startup(args: &[OsString], resume_requested: bool) {
-    // Side-effect-free provenance probes: evaluated before tracing, bootstrap, or
-    // any runtime state so neither touches the start-lock nor reports an
-    // already-running daemon.
+    subc_os::protect_current_thread().expect("protect daemon startup thread");
+
+    // Handle --version and --help before tracing, bootstrap, or any runtime
+    // state, so neither touches the start-lock nor reports an already-running daemon.
     //
     // HELP MUST BE HANDLED HERE FOR THE SAME REASON --version IS. Without it, a help
     // request falls through into bootstrap and RUNS THE DAEMON STARTUP PATH: today
@@ -85,7 +86,7 @@ fn startup(args: &[OsString], resume_requested: bool) {
         println!("ck-subc {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    // PARSE-THEN-ACT: EVERY argument is settled before the first side effect, not
+    // PARSE-THEN-ACT: EVERY argument is settled before writing daemon state, not
     // just the two recognised ones. Handling --help and --version early while
     // letting anything else fall through leaves the original defect for every OTHER
     // argument -- a typo, a flag copied from another tool, a stale invocation -- all
@@ -256,11 +257,17 @@ fn refuse_start(error: impl std::fmt::Display) -> ! {
     process::exit(1);
 }
 
-#[tokio::main]
-async fn daemon_main(
+fn daemon_main(
     start: impl std::future::Future<Output = Result<(), subc_daemon::bootstrap::BootstrapError>>,
 ) -> ! {
-    if let Err(err) = start.await {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .on_thread_start(|| {
+            subc_os::protect_current_thread().expect("protect daemon runtime thread")
+        })
+        .enable_all()
+        .build()
+        .expect("build daemon runtime");
+    if let Err(err) = runtime.block_on(start) {
         tracing::error!(error = %err, "subc-core failed");
         eprintln!("subc-core: {err}");
         process::exit(1);

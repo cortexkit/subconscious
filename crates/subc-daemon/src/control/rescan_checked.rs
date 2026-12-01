@@ -543,6 +543,7 @@ impl ControlHandler {
             std::thread::Builder::new()
                 .name("rescan-config-read".into())
                 .spawn(move || {
+                    subc_os::protect_current_thread().expect("protect rescan config reader thread");
                     let _permit = permit;
                     let result = (|| {
                         let config = Self::read_rescan_config(&mode, &path)?;

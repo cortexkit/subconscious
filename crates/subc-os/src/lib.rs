@@ -141,6 +141,49 @@ pub mod windows_acl;
 pub mod windows_console_test;
 #[cfg(windows)]
 pub mod windows_spawn;
+
+/// Protects the calling thread from newly opened Windows handles that could
+/// control the thread or rewrite its discretionary access control list (DACL).
+/// SYSTEM keeps full access; the user and OWNER RIGHTS can only query limited
+/// information and wait for the thread to exit. On other platforms this is a no-op.
+///
+/// A thread created with the token's default DACL is exposed until it calls
+/// this function. Call it first thing on every thread: existing handles keep
+/// their rights, and an enabled `SeDebugPrivilege` bypasses the DACL.
+///
+/// # Examples
+///
+/// With Tokio's `rt-multi-thread` feature, register the hook before building the
+/// runtime. Tokio calls it on runtime workers and blocking-pool threads.
+///
+/// ```rust,ignore
+/// let runtime = tokio::runtime::Builder::new_multi_thread()
+///     .on_thread_start(|| subc_os::protect_current_thread().expect("protect runtime thread"))
+///     .enable_all()
+///     .build()
+///     .expect("build runtime");
+/// ```
+///
+/// For a standard-library thread, call it before doing any work. A failure
+/// indicates a broken environment; do not silently continue unprotected.
+///
+/// ```
+/// std::thread::spawn(|| {
+///     subc_os::protect_current_thread().expect("protect worker thread");
+///     // Do work here.
+/// }).join().expect("worker thread failed");
+/// ```
+pub fn protect_current_thread() -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows_acl::protect_current_thread()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
 #[cfg(unix)]
 pub use launch_nonce::LaunchNonceHandoff;
 pub use launch_nonce::{

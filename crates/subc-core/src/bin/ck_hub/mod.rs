@@ -265,7 +265,15 @@ async fn run_with(
     };
     let current_hub = roster.hub_fingerprint()?;
     let Action::Move { computer, wait } = action else {
-        let progress = status::read_progress(calls, &roster, current_hub, None, None).await;
+        let progress = status::read_progress(
+            calls,
+            &roster,
+            current_hub,
+            None,
+            None,
+            status::ProgressContext::Status,
+        )
+        .await;
         return progress.render(json_output, out);
     };
     let target = roster.find(&computer, true)?;
@@ -273,7 +281,15 @@ async fn run_with(
         let name = target.display_name();
         if json_output.enabled {
             output_line(err, format_args!("{name} is already the hub."))?;
-            let progress = status::read_progress(calls, &roster, current_hub, None, None).await;
+            let progress = status::read_progress(
+                calls,
+                &roster,
+                current_hub,
+                None,
+                None,
+                status::ProgressContext::Status,
+            )
+            .await;
             return progress.render(json_output, out);
         }
         return output_line(out, format_args!("{name} is already the hub."));
@@ -354,6 +370,7 @@ async fn monitor(
                     old_hub_id,
                     last.as_ref()
                         .and_then(|sample| sample.new_hub_id.as_deref()),
+                    status::ProgressContext::Move,
                 )
                 .await,
             )

@@ -259,8 +259,12 @@ impl BusStatus {
         self.hub.as_ref().map(|hub| hub.id.as_str())
     }
 
+    fn is_linked(&self) -> bool {
+        self.state == BusState::Ok && self.linked
+    }
+
     pub(super) fn linked_id(&self) -> Option<&str> {
-        if self.state == BusState::Ok && self.linked {
+        if self.is_linked() {
             self.id()
         } else {
             None
@@ -353,6 +357,7 @@ async fn read_status(
 enum State {
     Connecting,
     WaitingForNewHub,
+    OnHub,
     SendingData,
     JoinPending,
     Done,
@@ -365,6 +370,7 @@ impl State {
         match self {
             Self::Connecting => "connecting",
             Self::WaitingForNewHub => "waiting for the new hub",
+            Self::OnHub => "on the hub",
             Self::SendingData => "linked, sending its data",
             Self::JoinPending => "waiting for join confirmation",
             Self::Done => "done",
@@ -481,12 +487,19 @@ impl Progress {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProgressContext {
+    Status,
+    Move,
+}
+
 pub(super) async fn read_progress(
     calls: &mut impl ModuleCalls,
     roster: &Roster,
     target: Option<&str>,
     old_hub_id: Option<&str>,
     known_new_hub_id: Option<&str>,
+    context: ProgressContext,
 ) -> Progress {
     let mut progress = Progress::unknown(roster);
     progress.new_hub_id = known_new_hub_id.map(str::to_owned);
@@ -511,7 +524,7 @@ pub(super) async fn read_progress(
     }
     for (row, sample) in progress.computers.iter_mut().zip(samples) {
         if let Some((bus, registry)) = sample {
-            apply_sample(row, progress.new_hub_id.as_deref(), bus, registry);
+            apply_sample(row, progress.new_hub_id.as_deref(), bus, registry, context);
         }
     }
     progress
@@ -522,6 +535,7 @@ fn apply_sample(
     new_hub_id: Option<&str>,
     bus: Result<BusStatus, CallFailure>,
     registry: Result<RegistryStatus, CallFailure>,
+    context: ProgressContext,
 ) {
     if !row.this_computer
         && bus.as_ref().is_err_and(CallFailure::route_unavailable)
@@ -547,5 +561,12 @@ fn apply_sample(
         } else {
             State::SendingData
         };
+    } else if context == ProgressContext::Status
+        && new_hub_id.is_none()
+        && bus.as_ref().is_some_and(BusStatus::is_linked)
+        && row.entorhinal_state == Some(RegistryState::Installed)
+    {
+        // The bus can confirm a live link without returning a hub ID.
+        row.state = State::OnHub;
     }
 }

@@ -212,10 +212,11 @@ it does not invent PID, uptime or build fields from other sources.
 schema field. The local computer comes first, followed by peers in fingerprint
 order. A row's `hub_id` is the ID its ck-bus reported, which may still be the
 old hub. `new_hub_id` is null until the chosen hub computer reports a live link
-to the new hub. `entorhinal_state` is `installed` after the registry has been
-verified on the hub, `seeding` while replay and verification are underway,
-`fenced` when writes are blocked and need operator attention, or
-`backfill_incomplete` when the local registry copy has not caught up.
+to the new hub; a live link without a reported hub ID leaves it null.
+`entorhinal_state` is `installed` after the registry has been verified on the
+hub, `seeding` while replay and verification are underway, `fenced` when writes
+are blocked and need operator attention, or `backfill_incomplete` when the
+local registry copy has not caught up.
 `join_pending` means the computer is waiting to join a fleet. The
 `entorhinal_state` field is null if no answer was read.
 
@@ -223,6 +224,7 @@ verified on the hub, `seeding` while replay and verification are underway,
 | --- | --- |
 | `connecting` | The paired computer's tunnel is coming up. |
 | `waiting_for_new_hub` | A link to the selected hub hasn't been confirmed. |
+| `on_hub` | In a status snapshot with no identified new hub, ck-bus reports a live link and Entorhinal is installed. `hub_id` can be null. No in-repo TypeScript or Swift client reads this status. |
 | `sending_data` | Linked to the selected hub; Entorhinal hasn't reported it installed there yet. |
 | `join_pending` | Waiting for join confirmation on that computer. |
 | `done` | Linked to the selected hub, with Entorhinal installed on that hub. |

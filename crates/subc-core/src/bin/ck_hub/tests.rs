@@ -532,7 +532,7 @@ async fn status_reads_one_snapshot_of_the_selected_peer_and_keeps_unknowns_disti
 }
 
 #[tokio::test(start_paused = true)]
-async fn status_with_no_hub_does_not_call_a_stale_link_done() {
+async fn status_without_a_selected_hub_keeps_the_link_without_marking_a_move_done() {
     let mut calls = Calls::default();
     calls.roster(Value::Null, "away");
     calls.sample(
@@ -544,8 +544,42 @@ async fn status_with_no_hub_does_not_call_a_stale_link_done() {
     result.unwrap();
     let snapshot: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(snapshot["new_hub_id"], Value::Null);
-    assert_eq!(snapshot["computers"][0]["state"], "waiting_for_new_hub");
+    assert_eq!(snapshot["computers"][0]["hub_id"], OLD);
+    assert_eq!(snapshot["computers"][0]["state"], "on_hub");
     assert_eq!(snapshot["computers"][1]["state"], "offline");
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_shows_linked_installed_computers_on_a_hub_without_a_generation() {
+    for json in [true, false] {
+        let mut calls = Calls::default();
+        calls.roster(
+            json!({"source":"self","fingerprint":LOCAL,"candidates":[]}),
+            "established",
+        );
+        calls.sample(false, bus(None, "ok"), registry(Some(OLD), "installed"));
+        calls.sample(true, bus(None, "ok"), registry(Some(OLD), "installed"));
+        let (result, out, err) = calls.run(Action::Status, json).await;
+        result.unwrap();
+        assert!(err.is_empty());
+        if json {
+            assert_eq!(
+                serde_json::from_str::<Value>(&out).unwrap(),
+                json!({
+                    "computers":[
+                        {"name":"Desk","fingerprint":LOCAL,"this_computer":true,"state":"on_hub","hub_id":null,"entorhinal_state":"installed"},
+                        {"name":"Studio","fingerprint":PEER,"this_computer":false,"state":"on_hub","hub_id":null,"entorhinal_state":"installed"}
+                    ],
+                    "new_hub_id":null
+                })
+            );
+        } else {
+            assert_eq!(
+                out,
+                "Computer | State\nDesk (this computer) | on the hub\nStudio | on the hub\n"
+            );
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

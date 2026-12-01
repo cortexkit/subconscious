@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.55
+
+- `ck hub status` shows “on the hub” (`on_hub` in JSON) for linked computers
+  with Entorhinal installed when no new hub ID is known.
+
 ## 0.24.54
 
 - `ck upgrade` waits for a restarted daemon to publish its identity before

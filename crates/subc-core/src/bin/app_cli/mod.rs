@@ -110,19 +110,50 @@ pub(super) async fn run(
     Ok(())
 }
 
+/// One line per trusted build. Two times are shown and labelled: when the bundle
+/// was built (from its own Info.plist) and when the operator trusted it here. The
+/// build time alone once read as the trust time and misled a check of whether a
+/// running build was trusted yet.
 fn print_entry(entry: &TrustedAppBuild) {
-    println!(
-        "{}  {}  {}  {}",
+    println!("{}", format_entry(entry));
+}
+
+fn format_entry(entry: &TrustedAppBuild) -> String {
+    let trusted = super::utc_parts_from_epoch_secs(entry.added_ms / 1000);
+    format!(
+        "{}  {}  {}  built {}  trusted {:04}-{:02}-{:02} {:02}:{:02} UTC",
         entry.cdhash,
         entry.identifier,
         entry.version,
-        entry.build_time.as_deref().unwrap_or("unknown build time")
-    );
+        entry.build_time.as_deref().unwrap_or("unknown"),
+        trusted.year,
+        trusted.month,
+        trusted.day,
+        trusted.hour,
+        trusted.minute,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trusted_list_labels_build_and_trust_times() {
+        let entry: TrustedAppBuild = serde_json::from_value(serde_json::json!({
+            "identifier": "dev.example.app",
+            "cdhash": "9266ffcbdeb54447b453af5216860b6543e24c1b",
+            "version": "0.1.0",
+            "build_time": "2026-12-01T05:11:56Z",
+            "added_ms": 1_796_121_729_000u64
+        }))
+        .unwrap();
+        assert_eq!(
+            format_entry(&entry),
+            "9266ffcbdeb54447b453af5216860b6543e24c1b  dev.example.app  0.1.0  \
+             built 2026-12-01T05:11:56Z  trusted 2026-12-01 10:42 UTC"
+        );
+    }
 
     #[test]
     fn app_cli_parses_trust_list_untrust_and_json() {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.52
+
+- `ck app trusted` labels its two times: when the build was made, and when it was
+  trusted on this computer. The list used to show only the build time, unlabelled.
+
 ## 0.24.51
 
 - Tests: the ckni JSON comparison waits for the daemon's first resource reading

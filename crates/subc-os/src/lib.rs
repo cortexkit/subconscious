@@ -167,6 +167,11 @@ pub mod windows_spawn;
 /// For a standard-library thread, call it before doing any work. A failure
 /// indicates a broken environment; do not silently continue unprotected.
 ///
+/// It covers only threads the module starts itself and runs this on. Threads
+/// that libraries or Windows create inside the process never call it and stay
+/// open to the same-user access this denies. A module whose libraries start
+/// their own threads is only partly covered.
+///
 /// ```
 /// std::thread::spawn(|| {
 ///     subc_os::protect_current_thread().expect("protect worker thread");

@@ -8983,14 +8983,24 @@ async fn health_summarizes_provider_state_and_headline_metrics() {
     assert_exit(&overview, 0);
     assert_eq!(
         text(&overview.stdout),
-        "insula  degraded  1 provider degraded (antigravity); 36 not configured\n"
+        "insula  degraded  Working, with a problem\n"
+    );
+    // The operator detail moves behind --verbose rather than disappearing.
+    let verbose = ck_with_subc(&server.connection_file_path, ["--verbose", "health"]);
+    assert_exit(&verbose, 0);
+    assert!(
+        text(&verbose.stdout).starts_with(
+            "insula  degraded  Working, with a problem · 1 provider degraded (antigravity); 36 not configured · "
+        ),
+        "{}",
+        text(&verbose.stdout)
     );
 
     let detail = ck_with_subc(&server.connection_file_path, ["health", "insula"]);
     assert_exit(&detail, 0);
     assert_eq!(
         text(&detail.stdout),
-        "insula: degraded\n  1 provider degraded (antigravity); 36 not configured\n  fetchBlackout: disabled\n  lastTickAgeSecs: 2s ago\n"
+        "insula: degraded\n  Working, with a problem\n  fetchBlackout: disabled\n  lastTickAgeSecs: 2s ago\n"
     );
 
     module.stop().await.unwrap();

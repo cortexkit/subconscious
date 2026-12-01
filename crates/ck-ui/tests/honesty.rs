@@ -1145,7 +1145,7 @@ fn the_pane_keeps_its_chart_and_log_with_a_long_sentence_and_many_metrics() {
     let mut s = Snapshot::fixture();
     let broca = index(&s, "broca");
     let m = &mut s.modules.data[broca];
-    m.summary = "A module sentence long enough to wrap across several lines of the pane, saying in full what the module wants said about its health right now.".into();
+    m.health_line = "A module sentence long enough to wrap across several lines of the pane, saying in full what the module wants said about its health right now.".into();
     m.metrics = (0..30)
         .map(|i| Metric {
             label: format!("a_rather_long_metric_name_{i}"),
@@ -1356,7 +1356,7 @@ fn the_restart_question_names_brocas_runs_in_flight() {
 fn health_with_nothing_reported_says_so() {
     let mut s = Snapshot::fixture();
     let broca = index(&s, "broca");
-    s.modules.data[broca].summary.clear();
+    s.modules.data[broca].health_line.clear();
     s.modules.data[broca].metrics.clear();
     let app = modules_app(&s, "broca");
     let buf = render(&app, &s, 120, 36);
@@ -1364,6 +1364,34 @@ fn health_with_nothing_reported_says_so() {
     let at = (0..36).find(|&y| pane(y).starts_with("Health")).unwrap();
     let line = pane(at + 2);
     assert!(line.starts_with("No details reported"), "{line:?}");
+}
+
+#[test]
+fn the_pane_shows_the_modules_operator_detail_under_its_health_line() {
+    let mut s = Snapshot::fixture();
+    let broca = index(&s, "broca");
+    s.modules.data[broca].health_line = "Working, with a problem".into();
+    s.modules.data[broca].detail = "queue depth 3".into();
+    let app = modules_app(&s, "broca");
+    let buf = render(&app, &s, 120, 36);
+    let pane = |y: u16| -> String { row(&buf, y).chars().skip(77).collect() };
+    let at = (0..36).find(|&y| pane(y).starts_with("Health")).unwrap();
+    assert!(
+        pane(at + 2).starts_with("Working, with a problem"),
+        "{:?}",
+        pane(at + 2)
+    );
+    assert!(
+        pane(at + 3).starts_with("Details: queue depth 3"),
+        "{:?}",
+        pane(at + 3)
+    );
+    // The table's health line never carries it.
+    assert!((0..36).all(|y| !row(&buf, y)
+        .chars()
+        .take(77)
+        .collect::<String>()
+        .contains("queue depth")));
 }
 
 #[test]

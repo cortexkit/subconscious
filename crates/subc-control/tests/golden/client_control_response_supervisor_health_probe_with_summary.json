@@ -1,0 +1,7 @@
+{
+  "detail": "warming model",
+  "module_id": "aft-tools",
+  "op": "supervisor.health_probe",
+  "status": "degraded",
+  "summary": "Tools are still starting, so the first call may be slow. Run `ck health aft-tools`."
+}

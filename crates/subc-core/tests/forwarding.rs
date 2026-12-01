@@ -228,6 +228,7 @@ async fn supervisor_health_probe_carries_degraded_report_verbatim() {
             status,
             detail,
             metrics,
+            ..
         } => {
             assert_eq!(response_module_id, module_id);
             assert_eq!(status, HealthStatus::Degraded);

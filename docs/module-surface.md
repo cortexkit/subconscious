@@ -145,6 +145,10 @@ the daemon predates it, never that the machine has none.
   invalid names; HELLO refuses them with `invalid_manifest` and a message naming
   `display_name`. Unknown top-level manifest fields remain ignored, so older
   daemons accept manifests containing this field but drop the name.
+  Every module should declare `display_name`, so the apps and `ck` show the
+  same name for it. `ck` keeps built-in names for the modules it installs
+  (`Component::module_display_name` in `crates/subc-core/src/setup/model.rs`)
+  and uses them only for a module that doesn't declare a name yet.
 - Optional `hosts_third_party_code`: `false` declares that the module does not
   host third-party code. The daemon treats `true`, omission, and non-boolean
   values as hosting. A module declaring `phone_operations` must also declare
@@ -268,6 +272,26 @@ spends the crash budget like a crash. `metrics` larger than 16 KiB are
 replaced in the stored report by `{"truncated": true, "original_bytes": N}`;
 the status still applies (`MAX_HEALTH_METRICS_BYTES` in
 `crates/subc-daemon/src/supervise/health_probe.rs`).
+
+`detail` is the module's note for operators and may hold ids, counters or
+JSON. A reply may also carry an optional `summary`: one plain sentence for a
+person, saying what the state means for them and what to do, if anything. The
+rule for `summary`:
+
+- At most 200 Unicode scalar values, and not empty.
+- No control characters and no line breaks.
+- No JSON: no `{` or `[`.
+- It may end with one `ck …` command in backticks, optionally followed by `.`,
+  `!` or `?`. No other backticks.
+
+The daemon relays a `summary` that passes the rule unchanged to
+`supervisor.health` and `supervisor.health_probe`. It drops one that breaks the
+rule, logs the reason (not the text) once per module per reason, and still
+counts the rest of the reply. A healthy module usually sends no `summary`. The
+apps and `ck` show `summary` as the module's health line; without one they show
+a fixed line for the status, and `detail` only when a person asks for details.
+Older daemons ignore the field. The Rust SDK sets it with
+`HealthReport::with_summary`, the TypeScript SDK with `HealthReport.summary`.
 
 The reply must come from in-memory state and must not wait on anything that a
 busy module also waits on. [`health-path-rule.md`](health-path-rule.md) states

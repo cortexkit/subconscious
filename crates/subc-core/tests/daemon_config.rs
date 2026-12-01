@@ -1763,19 +1763,24 @@ async fn required_capability_absence_surfaces_in_health_and_server_describe() {
         "capability absence must render in ck health/module status detail"
     );
 
+    // The daemon's capability note is operator detail, which ck shows only
+    // under --verbose; by default a person sees the plain status line.
     for args in [
         vec![
+            "--verbose",
             "health",
             "--subc",
             daemon.connection_file_path.to_str().unwrap(),
         ],
         vec![
+            "--verbose",
             "health",
             "capability-consumer",
             "--subc",
             daemon.connection_file_path.to_str().unwrap(),
         ],
         vec![
+            "--verbose",
             "module",
             "status",
             "capability-consumer",

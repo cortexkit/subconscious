@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.39.0
+
+- Add optional `summary` to the module's `health.check` answer
+  (`HealthReport` and `ModuleControlResponse::HealthCheck`): one plain sentence
+  for a person, omitted when absent. Add `HealthReport::with_summary` and
+  `HEALTH_SUMMARY_MAX_CHARS`. Readers ignore unknown fields, so older daemons
+  accept a reply that carries it.
+
 ## 0.38.0
 
 - Add the optional HELLO manifest field `hosts_third_party_code`. Only an

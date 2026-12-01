@@ -729,6 +729,7 @@ fn health_response(corr: u64, status: HealthStatus) -> Frame {
         status,
         detail: Some("warming".to_string()),
         metrics: Some(json!({"queue_depth": 3})),
+        summary: None,
     })
     .unwrap();
     Frame::build(FrameType::Response, control_flags(), 0, 0, corr, body).unwrap()
@@ -3109,6 +3110,7 @@ async fn health_probe_demuxes_while_route_bind_relay_is_in_flight() {
             status,
             detail,
             metrics,
+            ..
         } => {
             assert_eq!(module_id, "aft");
             assert_eq!(status, HealthStatus::Degraded);
@@ -3129,6 +3131,77 @@ async fn health_probe_demuxes_while_route_bind_relay_is_in_flight() {
         serde_json::from_slice::<ClientControlResponse>(&published.body).unwrap(),
         ClientControlResponse::RouteOpen { .. }
     ));
+}
+
+#[tokio::test]
+async fn supervisor_health_probe_relays_a_passing_summary_and_drops_a_broken_one() {
+    let passing = "Replies are slow right now. Run `ck health aft`.";
+    for (summary, relayed) in [
+        (Some(passing), Some(passing)),
+        (Some("Bus {\"connected\":true}"), None),
+        (Some("Two\nlines"), None),
+        (None, None),
+    ] {
+        let registry = Arc::new(Registry::default());
+        let forwarding = Arc::new(ForwardingTable::default());
+        let handler =
+            ControlHandler::with_forwarding(Arc::clone(&registry), Arc::clone(&forwarding));
+        let (module_ctx, mut module_rx) = route_ctx(ConnectionId::new(30));
+        hello_via_sink(
+            &handler,
+            &module_ctx,
+            &mut module_rx,
+            hello_frame_with_control_ops(
+                "aft",
+                PROTOCOL_VERSION,
+                7,
+                Some(vec![MODULE_CONTROL_OP_HEALTH_CHECK.to_string()]),
+            ),
+        )
+        .await;
+        let (client_ctx, _client_rx) = route_ctx(ConnectionId::new(32));
+        let probe_handler = handler.clone();
+        let probe = tokio::spawn(async move {
+            probe_handler
+                .handle_control_frame(&client_ctx, supervisor_health_probe_frame(101, "aft"))
+                .await
+                .unwrap()
+        });
+        let health_frame = tokio::time::timeout(Duration::from_secs(1), module_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let body = serde_json::to_vec(&ModuleControlResponse::HealthCheck {
+            status: HealthStatus::Degraded,
+            detail: Some("queue 3".to_string()),
+            metrics: None,
+            summary: summary.map(str::to_owned),
+        })
+        .unwrap();
+        let answer = Frame::build(
+            FrameType::Response,
+            control_flags(),
+            0,
+            0,
+            health_frame.header.corr,
+            body,
+        )
+        .unwrap();
+        handler
+            .handle_control_frame(&module_ctx, answer)
+            .await
+            .unwrap();
+        let reply = probe.await.unwrap();
+        let value: Value = serde_json::from_slice(&reply[0].body).unwrap();
+        assert_eq!(value["op"], "supervisor.health_probe", "{value}");
+        assert_eq!(value["status"], "degraded", "{value}");
+        assert_eq!(value["detail"], "queue 3", "{value}");
+        match relayed {
+            Some(text) => assert_eq!(value["summary"], text, "{value}"),
+            // Absent, not null, so the reply keeps its old bytes.
+            None => assert!(value.get("summary").is_none(), "{value}"),
+        }
+    }
 }
 
 /// Start one `route.open` on `client_connection` and return its still-running

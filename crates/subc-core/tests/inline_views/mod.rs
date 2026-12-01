@@ -12,7 +12,7 @@ fn reply(expected: ClientControlRequest, value: Value) -> ScriptedControlStep {
 fn health_reply() -> Value {
     json!({"op":"supervisor.health", "generation":1, "modules":[
         {"module_id":"broca", "status":"ok", "consecutive_failures":0, "detail":"Serving requests"},
-        {"module_id":"engram", "status":"degraded", "consecutive_failures":0, "detail":"Cloud backup 2 days behind · uploading generation 45"}
+        {"module_id":"engram", "status":"degraded", "consecutive_failures":0, "detail":"Cloud backup 2 days behind · uploading generation 45", "summary":"Cloud backup is 2 days behind."}
     ]})
 }
 
@@ -33,7 +33,10 @@ async fn terminal_health_at_100_columns_has_styled_summary_and_only_problem_rows
         .arg("health");
     let parser = terminal(&command);
     let screen = parser.screen();
-    assert_eq!(screen.contents(), "   ● 1 healthy    ▲ 1 degraded\n   ▲ engram            Cloud backup 2 days behind · uploading generation 45");
+    assert_eq!(
+        screen.contents(),
+        "   ● 1 healthy    ▲ 1 degraded\n   ▲ engram            Cloud backup is 2 days behind."
+    );
     assert_eq!(
         screen.cell(0, 3).unwrap().fgcolor(),
         vt100::Color::Rgb(30, 138, 63)

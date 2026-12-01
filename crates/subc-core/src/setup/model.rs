@@ -153,21 +153,38 @@ impl Component {
         }
     }
 
-    /// Display name for a daemon-supervised module, including modules that
-    /// cannot be selected individually in setup.
+    /// ck's built-in name for a daemon-supervised module, including modules
+    /// that cannot be selected individually in setup. This is only the
+    /// fallback for a module that doesn't declare `display_name` in its
+    /// manifest yet; see [`Self::module_name`]. Each name here is the one that
+    /// module id is expected to declare, so `ck` and the apps agree.
     pub fn module_display_name(id: &str) -> Option<&'static str> {
         match id {
-            "aft" => Some("AFT"),
+            "aft" => Some("Code Tools"),
             "ckbus" => Some("Message Bus"),
             "inspect" => Some("Process Inspection"),
+            "insula" => Some("Usage Limits"),
+            "magic-context" => Some("Memory"),
+            "motor" => Some("Remote Builds"),
             "nats-hub" => Some("Message Bus Hub"),
             "nats-server" => Some("Message Bus Server"),
             "subc-mcp" => Some("MCP Gateway"),
+            "synapse" => Some("Local Models"),
+            "wernicke" => Some("Chat Delivery"),
             _ => Self::ALL
                 .into_iter()
                 .find(|component| component.module_id() == Some(id))
                 .and_then(Self::display_name),
         }
+    }
+
+    /// The name to show people for module `id`: the `display_name` it
+    /// declares in the module catalog, else ck's built-in name, else the id.
+    pub fn module_name<'a>(declared: Option<&'a str>, id: &'a str) -> &'a str {
+        declared
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| Self::module_display_name(id))
+            .unwrap_or(id)
     }
 
     pub(super) const fn stops_before_upgrade(self) -> bool {
@@ -1217,6 +1234,55 @@ pub fn version_transition(target: &str, from: &str, to: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::CoreVersion;
+
+    #[test]
+    fn module_name_prefers_the_declared_name_then_the_built_in_one_then_the_id() {
+        use super::Component;
+        assert_eq!(
+            Component::module_name(Some("Credential Vault"), "claustrum"),
+            "Credential Vault"
+        );
+        assert_eq!(Component::module_name(None, "claustrum"), "Vault");
+        assert_eq!(Component::module_name(Some("  "), "claustrum"), "Vault");
+        assert_eq!(Component::module_name(Some("Sample"), "sample"), "Sample");
+        assert_eq!(Component::module_name(None, "sample"), "sample");
+    }
+
+    #[test]
+    fn built_in_module_names_match_the_names_modules_are_expected_to_declare() {
+        use super::Component;
+        for (id, name) in [
+            ("aft", "Code Tools"),
+            ("astrocyte", "Spend Records"),
+            ("basal", "Automations"),
+            ("broca", "Model Runner"),
+            ("callosum", "Computers and Phones"),
+            ("cerebellum", "Browser and Computer Use"),
+            ("cingulate", "Approvals"),
+            ("ckbus", "Message Bus"),
+            ("claustrum", "Vault"),
+            ("colliculus", "Voice and Media"),
+            ("engram", "Backups"),
+            ("entorhinal", "Agents and Projects"),
+            ("fusiform", "Model Catalog"),
+            ("inspect", "Process Inspection"),
+            ("insula", "Usage Limits"),
+            ("magic-context", "Memory"),
+            ("motor", "Remote Builds"),
+            ("nats-hub", "Message Bus Hub"),
+            ("nats-server", "Message Bus Server"),
+            ("occipital", "App Chats"),
+            ("plexus", "Connectors"),
+            ("prefrontal", "Agent Coordination"),
+            ("striatum", "AI Model Routing"),
+            ("subc-mcp", "MCP Gateway"),
+            ("synapse", "Local Models"),
+            ("thalamus-harness", "Agent Harnesses"),
+            ("wernicke", "Chat Delivery"),
+        ] {
+            assert_eq!(Component::module_display_name(id), Some(name), "{id}");
+        }
+    }
 
     #[test]
     fn core_version_orders_numeric_triplets_and_rejects_other_spellings() {

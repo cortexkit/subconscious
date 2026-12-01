@@ -584,6 +584,10 @@ pub enum ClientControlResponse {
         detail: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         metrics: Option<serde_json::Value>,
+        /// The module's plain sentence for a person, under the same rule and
+        /// with the same meaning as [`SupervisorHealthEntry::summary`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
     #[serde(rename = "supervisor.health")]
     SupervisorHealth {
@@ -3575,6 +3579,33 @@ pub enum SupervisorHealthStatus {
     Unknown,
 }
 
+impl SupervisorHealthStatus {
+    /// The fixed line a person sees for this status when the module sent no
+    /// `summary`. `Unknown` covers both a module not probed yet and one without
+    /// the health capability, which is never probed, so its line doesn't
+    /// promise a report later.
+    pub fn plain_line(self) -> &'static str {
+        match self {
+            Self::Ok => "Running normally",
+            Self::Degraded => "Working, with a problem",
+            Self::Failing => "Not working",
+            Self::Unresponsive => "Not responding",
+            Self::Unknown => "No health report",
+        }
+    }
+}
+
+impl SupervisorHealthEntry {
+    /// The health line to show a person: the module's `summary` when it sent
+    /// one, otherwise the fixed line for `status`. Never `detail`, which is
+    /// operator text.
+    pub fn readable_line(&self) -> &str {
+        self.summary
+            .as_deref()
+            .unwrap_or_else(|| self.status.plain_line())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SupervisorHealthEntry {
     pub module_id: String,
@@ -3586,6 +3617,13 @@ pub struct SupervisorHealthEntry {
     /// surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The module's one plain sentence for a person, relayed unchanged from
+    /// its latest health answer when it passes the daemon's summary rule (see
+    /// `subc_protocol::session::HealthReport::summary`). Absent when the module
+    /// sent none or sent one that broke the rule. Show this, not `detail`, as
+    /// the readable health line; without it, show a fixed line for `status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// The module's own metrics object, relayed opaquely. Absent means the module
     /// published none on this probe — either it reports no metrics at all, or the
     /// probe did not reach it — so absence cannot distinguish "nothing to report"
@@ -3628,6 +3666,30 @@ pub struct SupervisorHealthEntry {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn health_entry_readable_line_prefers_summary_then_fixed_status_line() {
+        use super::{SupervisorHealthEntry, SupervisorHealthStatus as S};
+        let entry: SupervisorHealthEntry = serde_json::from_str(
+            r#"{"module_id":"m","status":"degraded","detail":"queue {\"depth\":3}","consecutive_failures":0}"#,
+        )
+        .unwrap();
+        assert_eq!(entry.readable_line(), "Working, with a problem");
+        let entry = SupervisorHealthEntry {
+            summary: Some("Replies are slow right now.".into()),
+            ..entry
+        };
+        assert_eq!(entry.readable_line(), "Replies are slow right now.");
+        for (status, line) in [
+            (S::Ok, "Running normally"),
+            (S::Degraded, "Working, with a problem"),
+            (S::Failing, "Not working"),
+            (S::Unresponsive, "Not responding"),
+            (S::Unknown, "No health report"),
+        ] {
+            assert_eq!(status.plain_line(), line);
+        }
+    }
+
     #[test]
     fn configured_enabled_omission_preserves_exact_old_list_bytes() {
         let entry = r#"{"module_id":"provider","state":"running","enabled":true,"live":true,"protocol":"subc","health":"unknown","last_probe_ms":null}"#;

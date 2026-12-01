@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8
+
+- Update workspace dependencies for the new protocol and control wire releases.
+
 ## 0.1.7
 
 - Update workspace dependencies for the new protocol and control wire releases.

@@ -85,6 +85,7 @@ impl Drain {
                             status: HealthStatus::Ok,
                             detail: None,
                             metrics: Some(metrics),
+                            summary: None,
                         }),
                     );
                 }

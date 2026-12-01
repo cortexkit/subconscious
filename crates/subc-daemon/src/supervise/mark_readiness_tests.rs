@@ -14,6 +14,7 @@ fn healthy() -> HealthReport {
         status: HealthStatus::Ok,
         detail: None,
         metrics: None,
+        summary: None,
     }
 }
 

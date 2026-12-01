@@ -127,7 +127,7 @@ fn health_table(modules: &[Value], verbose: bool) -> (Vec<&'static str>, Rows) {
             let mut row = vec![
                 field(module, "module_id"),
                 cell(&super::human_health_status(&field(module, "status"))),
-                cell(&super::health_operator_detail(module).unwrap_or_default()),
+                cell(&super::inline_views::health_readable_line(module)),
             ];
             if verbose {
                 row.push(json_cell(module));
@@ -348,15 +348,24 @@ mod tests {
         let (headers, rows) = health_table(&entries, false);
         assert_eq!(headers, ["MODULE", "HEALTH", "SUMMARY"]);
         assert_eq!(rows.len(), 205);
-        assert_eq!(rows[204], ["module-204", "ok", "working; ready"]);
+        assert_eq!(rows[204], ["module-204", "ok", "Running normally"]);
         assert!(rows
             .iter()
             .all(|row| row.len() == 3 && !row.join(" ").contains("queue")));
+        // The module's operator detail is never the summary column.
+        assert!(rows.iter().all(|row| !row.join(" ").contains("working")));
         let (headers, rows) = health_table(&entries, true);
         assert_eq!(headers.last(), Some(&"DETAILS"));
         assert!(rows[204][3].contains("\"queue\":42"));
         let (_, rows) = health_table(&[json!({"module_id":"quiet", "status":"ok"})], false);
-        assert_eq!(rows[0], ["quiet", "ok", "-"]);
+        assert_eq!(rows[0], ["quiet", "ok", "Running normally"]);
+        let (_, rows) = health_table(
+            &[
+                json!({"module_id":"vault", "status":"degraded", "detail":"queue 3", "summary":"Sign in again."}),
+            ],
+            false,
+        );
+        assert_eq!(rows[0], ["vault", "degraded", "Sign in again."]);
         assert!(health_table(&[], false).1.is_empty());
     }
 

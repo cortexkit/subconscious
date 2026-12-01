@@ -92,6 +92,12 @@ pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse>;
     fn doctor_capabilities(&self, deadline: Instant) -> RpcResult<BTreeSet<String>>;
     fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthEntry>>;
+    /// The names modules declare for people (`display_name` in the module
+    /// catalog), keyed by module id. Modules that declare none are absent.
+    /// A daemon that can't answer leaves every name to the built-in fallback.
+    fn display_names(&self, _deadline: Instant) -> RpcResult<BTreeMap<String, String>> {
+        Ok(BTreeMap::new())
+    }
     fn callosum_devices(&self, deadline: Instant) -> RpcResult<serde_json::Value>;
     fn terminals(&self, module: &str, deadline: Instant) -> RpcResult<TerminalHistory>;
     fn stderr_tail(
@@ -492,6 +498,19 @@ impl DoctorDaemon for SystemDaemon {
                 .supervisor_health()
                 .await
                 .map(|response| response.modules)
+        })
+    }
+
+    fn display_names(&self, deadline: Instant) -> RpcResult<BTreeMap<String, String>> {
+        self.request(deadline, |consumer| async move {
+            let catalog = consumer.catalog_list().await?;
+            Ok::<_, subc_client_rs::CallError>(
+                catalog
+                    .modules
+                    .into_iter()
+                    .filter_map(|entry| Some((entry.module_id, entry.display_name?)))
+                    .collect(),
+            )
         })
     }
 

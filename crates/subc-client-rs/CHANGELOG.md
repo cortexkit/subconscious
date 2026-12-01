@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.46.0
+
+- Require subc-protocol 0.39.0, whose `HealthReport` gains optional
+  `summary` (set it with `HealthReport::with_summary`). `HealthProbeResponse`
+  gains `summary`. Code that builds either with a struct literal needs the new
+  field or `..HealthReport::ok()`.
+
 ## 0.45.2
 
 - Make the daemon-backed policy timeout test wait for provider receipt before advancing the deadline.

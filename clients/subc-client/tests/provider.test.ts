@@ -25,6 +25,7 @@ import {
   SubcProvider,
   SubcProviderError,
   type Frame,
+  type HealthReport,
   type ManifestInput,
   type ManifestProvenance,
   type ProviderConnectionState,
@@ -286,6 +287,40 @@ describe("SubcProvider serve loop", () => {
     expect(response.header.channel).toBe(0);
     expect(response.header.corr).toBe(88n);
     expect(parseJson(response.body)).toEqual({ op: "health.check", status: "ok" });
+  });
+
+  test("health.check carries a module's summary beside detail", async () => {
+    const writes: Frame[] = [];
+    const sock = fakeWritableSocket(writes);
+    const provider = Object.create(SubcProvider.prototype) as {
+      sock: unknown;
+      generation: number;
+      closeStarted: boolean;
+      closedErr: Error | null;
+      inflight: Map<string, AbortController>;
+      opts: { handler: () => Uint8Array; health: () => HealthReport };
+      handleControlRequest(frame: Frame, sock: unknown, generation: number): Promise<void>;
+    };
+    provider.sock = sock;
+    provider.generation = 1;
+    provider.closeStarted = false;
+    provider.closedErr = null;
+    provider.inflight = new Map();
+    provider.opts = {
+      handler: () => new Uint8Array(0),
+      health: () => ({ status: "degraded", detail: "queue 3", summary: "Replies are slow right now." }),
+    };
+
+    await provider.handleControlRequest(
+      buildFrameWithVersion(PROTOCOL_VERSION, FrameType.Request, CONTROL_FLAGS, 0, 0, 89n, encodeJson({ op: "health.check" })),
+      sock,
+      1,
+    );
+
+    await waitForCondition(() => writes.length === 1, "health response");
+    expect(new TextDecoder().decode(writes[0]!.body)).toBe(
+      '{"op":"health.check","status":"degraded","detail":"queue 3","summary":"Replies are slow right now."}',
+    );
   });
 
   test("health.check waits behind saturated provider request capacity", async () => {

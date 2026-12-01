@@ -303,6 +303,8 @@ pub struct Probe {
     pub at: Timestamp,
     pub detail: Option<String>,
     pub metrics: Option<serde_json::Value>,
+    /// The module's plain sentence for a person, if the probe carried one.
+    pub summary: Option<String>,
 }
 
 /// How long after its process starts a running module without a health
@@ -583,6 +585,21 @@ impl State {
         match (prefer_probe, probe) {
             (true, Some(p)) => p.detail.as_deref(),
             _ => cached.and_then(|h| h.detail.as_deref()),
+        }
+    }
+
+    /// A module's plain health sentence, from the same source as
+    /// [`State::detail_of`].
+    pub fn summary_of(&self, module: &str) -> Option<&str> {
+        let cached = self.health_of(module);
+        let probe = self.probes.get(module);
+        let prefer_probe = self.focus.as_deref() == Some(module)
+            || cached
+                .and_then(|h| h.metrics.as_ref())
+                .is_some_and(map::is_truncation_marker);
+        match (prefer_probe, probe) {
+            (true, Some(p)) => p.summary.as_deref(),
+            _ => cached.and_then(|h| h.summary.as_deref()),
         }
     }
 
@@ -1283,8 +1300,14 @@ fn module_view(state: &State, e: &SupervisorEntry) -> Module {
     let health = state.health_of(id);
     // The selected module's pane, and any module whose cached metrics are
     // over the cache's size cap, read the latest direct probe.
-    let (summary, metrics) =
+    let (detail, metrics) =
         map::detail_and_metrics(state.detail_of(id), state.metrics_of(id), state.utc_offset);
+    let summary = state
+        .summary_of(id)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_default()
+        .to_string();
+    let health_line = map::health_line(state.summary_of(id), health.map(|h| h.status));
     let all_metrics = map::every_metric(state.metrics_of(id), state.utc_offset);
     let route_module = state
         .routes
@@ -1309,6 +1332,8 @@ fn module_view(state: &State, e: &SupervisorEntry) -> Module {
         memory_mb: mem,
         resources: state.resources.module(e),
         summary,
+        health_line,
+        detail,
         routes: serving.as_ref().map(|s| s.len() as u32),
         serving,
         pending_restart: map::pending_restart(e.pending_reload.as_ref()).or_else(|| {

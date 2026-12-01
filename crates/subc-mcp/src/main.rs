@@ -1833,9 +1833,8 @@ impl SubcClient {
         metrics["relay_connected"] = serde_json::Value::Bool(connected);
         if connected {
             return HealthReport {
-                status: HealthStatus::Ok,
-                detail: None,
                 metrics: Some(metrics),
+                ..HealthReport::ok()
             };
         }
         // The reader marks the connection closed an instant before the
@@ -1852,6 +1851,7 @@ impl SubcClient {
                 "{RELAY_DISCONNECTED_REASON}: the tool-call relay connection to the daemon has been down for {down_ms} ms ({attempts} reconnect attempts so far); no tool call can be relayed until it reconnects"
             )),
             metrics: Some(metrics),
+            ..HealthReport::ok()
         }
     }
 

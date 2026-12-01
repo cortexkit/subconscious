@@ -217,6 +217,7 @@ impl SentinelHealth for FixedBootstrap {
             status: HealthStatus::Failing,
             detail: Some("Message bus is down.".to_string()),
             metrics: Some(self.0.clone()),
+            summary: None,
         })
     }
 }

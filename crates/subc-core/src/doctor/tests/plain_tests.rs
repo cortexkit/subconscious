@@ -29,6 +29,7 @@ fn report(daemon_answered: bool, findings: Vec<Finding>, no_checks: &[&str]) -> 
                 })
                 .collect(),
         ),
+        module_names: Default::default(),
     }
 }
 
@@ -157,69 +158,121 @@ fn doctor_plain_daemon_down_golden() {
 }
 
 #[test]
-fn doctor_plain_degraded_health_names_module_and_detail() {
+fn doctor_plain_health_without_summary_shows_the_fixed_line_and_keeps_detail_for_verbose() {
     let degraded = Finding::new(
         "module.degraded",
         Layer::Module,
         Severity::Warning,
         "Module degraded",
-        json!({"detail":"The search index is rebuilding", "consecutive_failures":2}),
+        json!({"health":"degraded", "detail":"rebuild queue {\"depth\":3}", "consecutive_failures":2}),
     )
     .for_module("search");
-    let text =
-        String::from_utf8(render(&report(true, vec![degraded], &[]), Some(1), true)).unwrap();
+    let report = report(true, vec![degraded], &[]);
+    let text = String::from_utf8(render(&report, Some(1), false)).unwrap();
     assert!(
-        text.contains("search isn't working normally: The search index is rebuilding.\n"),
+        text.contains("  ! search: Working, with a problem.\n      Run: ck module status search\n"),
         "{text}"
     );
+    assert!(!text.contains("rebuild queue"), "{text}");
     assert!(!text.contains("consecutive_failures"), "{text}");
-}
 
-#[test]
-fn doctor_plain_health_detail_uses_first_backtick_quoted_ck_command() {
-    let command = "ck auth login --provider anthropic --id oauth:anthropic:work --replace";
-    let detail = format!(
-        "1 login needs signing in again: `oauth:anthropic:work`. Run `{command}`. Then try `ck health claustrum`."
+    // --verbose is the operator path: the module's detail appears there.
+    let verbose = String::from_utf8(render(&report, Some(1), true)).unwrap();
+    assert!(
+        verbose.contains("search: Working, with a problem.\n      Run: ck module status search\n      Details: rebuild queue {\"depth\":3}\n"),
+        "{verbose}"
     );
-    let finding = Finding::new(
-        "module.degraded",
-        Layer::Module,
-        Severity::Warning,
-        "Module claustrum is degraded",
-        json!({"detail": detail}),
-    )
-    .for_module("claustrum");
-    let shown = plain::present(&report(true, vec![], &["claustrum"]), &finding);
-    assert_eq!(shown.message, detail);
-    assert_eq!(shown.commands, [("Run", command.to_owned())]);
 }
 
 #[test]
-fn doctor_plain_health_detail_without_quoted_ck_command_keeps_module_status() {
-    for detail in [
-        "The sign-in needs attention",
-        "Check the `work` login",
-        "Run `ck-auth login`",
-        "Run `ck auth login",
+fn doctor_plain_health_fixed_lines_follow_status() {
+    for (id, health, line) in [
+        ("module.degraded", "degraded", "Working, with a problem"),
+        ("module.unhealthy", "failing", "Not working"),
+        ("module.unhealthy", "unresponsive", "Not responding"),
+        ("module.unhealthy", "unknown", "No health report"),
+        ("module.unhealthy", "a-future-status", "No health report"),
     ] {
         let finding = Finding::new(
-            "module.unhealthy",
+            id,
             Layer::Module,
             Severity::Error,
-            "Module claustrum is unhealthy",
-            json!({"detail": detail}),
+            "unhealthy",
+            json!({"health": health}),
         )
         .for_module("claustrum");
-        let shown = plain::present(&report(true, vec![], &["claustrum"]), &finding);
-        assert_eq!(
-            shown.message,
-            format!("Vault reported a health problem: {detail}")
-        );
+        let shown = plain::present(&report(true, vec![], &[]), &finding);
+        assert_eq!(shown.message, format!("Vault: {line}"), "{health}");
         assert_eq!(
             shown.commands,
             [("Run", "ck module status claustrum".to_owned())]
         );
     }
+}
+
+#[test]
+fn doctor_plain_health_summary_replaces_detail_and_supplies_its_command() {
+    let command = "ck auth login --provider anthropic";
+    let summary = format!("One login needs signing in again. Run `{command}`.");
+    let finding = Finding::new(
+        "module.degraded",
+        Layer::Module,
+        Severity::Warning,
+        "Module claustrum is degraded",
+        json!({"health":"degraded", "detail": "oauth:anthropic:work expired; retry 3", "summary": summary}),
+    )
+    .for_module("claustrum");
+    let shown = plain::present(&report(true, vec![], &["claustrum"]), &finding);
+    assert_eq!(shown.message, format!("Vault: {summary}"));
+    assert_eq!(shown.commands, [("Run", command.to_owned())]);
+
+    // A summary without a command keeps the status command.
+    let finding = Finding::new(
+        "module.unhealthy",
+        Layer::Module,
+        Severity::Error,
+        "Module claustrum is unhealthy",
+        json!({"health":"failing", "detail": "Run `ck auth login`", "summary": "The vault is locked"}),
+    )
+    .for_module("claustrum");
+    let shown = plain::present(&report(true, vec![], &["claustrum"]), &finding);
+    assert_eq!(shown.message, "Vault: The vault is locked");
+    assert_eq!(
+        shown.commands,
+        [("Run", "ck module status claustrum".to_owned())]
+    );
+}
+
+#[test]
+fn doctor_plain_prefers_the_catalog_name_over_the_built_in_one() {
+    let finding = Finding::new(
+        "module.failed",
+        Layer::Module,
+        Severity::Error,
+        "Check failed",
+        json!({}),
+    )
+    .for_module("claustrum");
+    let mut report = report(true, vec![finding], &["claustrum", "sample"]);
+    report.module_names = [
+        ("claustrum".to_owned(), "Credential Vault".to_owned()),
+        ("sample".to_owned(), "Sample Reader".to_owned()),
+    ]
+    .into();
+    let text = String::from_utf8(render(&report, None, false)).unwrap();
+    assert!(
+        text.contains(
+            "Credential Vault stopped after a failure.\n      Run: ck module stderr claustrum\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("No checks yet: Credential Vault, Sample Reader\n"),
+        "{text}"
+    );
+    // Without catalog names, the built-in name and then the id stand in.
+    assert_eq!(plain::module_name("claustrum"), "Vault");
+    assert_eq!(plain::module_name("sample"), "sample");
 }
 
 #[test]

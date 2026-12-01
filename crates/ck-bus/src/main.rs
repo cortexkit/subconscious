@@ -95,6 +95,7 @@ impl ModuleHandler for BusHandler {
                     "class": "Unavailable",
                     "runtime_refusal": refusal.to_string(),
                 })),
+                summary: None,
             },
         }
     }

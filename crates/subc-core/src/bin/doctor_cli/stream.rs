@@ -420,12 +420,16 @@ impl<'a, W: Write> Check<'a, W> {
             report: None,
             fix: None,
             modules: None,
+            module_names: Default::default(),
         };
         let rows: Vec<_> = report.findings.iter().collect();
         self.findings(&group, &report, &rows)?;
         let notes = rows.iter().filter(|row| plain::module_note(row)).count();
         if notes != 0 {
-            self.summary(&group, &plain::module_summary(&row.id, notes))?;
+            self.summary(
+                &group,
+                &plain::module_summary(plain::module_name(&row.id), notes),
+            )?;
         }
         if matches!(outcome, Outcome::NoChecks) {
             self.counts.no_checks += 1;
@@ -635,7 +639,7 @@ mod tests {
     #[test]
     fn doctor_stream_module_headings_use_plain_names_without_changing_ids() {
         let expected = [
-            ("aft", "AFT"),
+            ("aft", "Code Tools"),
             ("astrocyte", "Spend Records"),
             ("callosum", "Computers and Phones"),
             ("ckbus", "Message Bus"),
@@ -688,6 +692,7 @@ mod tests {
             report: None,
             fix: None,
             modules: None,
+            module_names: Default::default(),
         };
         let mut bytes = Vec::new();
         let mut events = Events::new(&mut bytes);

@@ -3658,7 +3658,10 @@ async fn health_detail(
         .map(human_health_status)
         .unwrap_or_else(|| "unknown".to_string());
     println!("{module_id}: {status}");
-    print_health_detail(&value, 1);
+    println!("  {}", inline_views::health_readable_line(&value));
+    if verbose {
+        print_health_detail(&value, 1);
+    }
     match value.get("metrics") {
         Some(metrics) if !metrics.is_null() && verbose => print_metrics_tree(metrics, 1),
         Some(metrics) if !metrics.is_null() => print_headline_metrics(metrics, 1),
@@ -6137,10 +6140,11 @@ fn print_health_table(modules: &[Value], verbose: bool, subc: Option<&Path>) {
     for module in modules {
         let id = display_field(module, "module_id");
         let status = human_health_status(&display_field(module, "status"));
-        let mut details = health_operator_detail(module)
-            .into_iter()
-            .collect::<Vec<_>>();
+        let mut details = vec![inline_views::health_readable_line(module)];
+        // The module's operator text and the supervisor's counters are shown
+        // only on request.
         if verbose {
+            details.extend(health_operator_detail(module));
             let failures = module
                 .get("consecutive_failures")
                 .and_then(Value::as_u64)
@@ -6160,11 +6164,7 @@ fn print_health_table(modules: &[Value], verbose: bool, subc: Option<&Path>) {
                 ));
             }
         }
-        let detail = if details.is_empty() {
-            "-".to_string()
-        } else {
-            details.join(" · ")
-        };
+        let detail = details.join(" · ");
         println!("{id:<id_width$}  {status:<status_width$}  {detail}");
     }
 }

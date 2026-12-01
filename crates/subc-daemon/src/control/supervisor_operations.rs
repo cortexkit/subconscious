@@ -968,6 +968,7 @@ impl ControlHandler {
                         status.health.detail,
                         capability_detail,
                     ),
+                    summary: status.health.summary,
                     metrics: status.health.metrics,
                     consecutive_failures: status.health.consecutive_failures,
                     late_answer_count: status.health.late_answer_count,
@@ -1491,7 +1492,10 @@ impl ControlHandler {
                             status,
                             detail,
                             metrics,
+                            summary,
                         } = report;
+                        let summary =
+                            crate::health_summary::relayed_health_summary(&module_id, summary);
                         let capability_detail = self
                             .capability_evaluator
                             .required_problem_detail(&module_id);
@@ -1500,6 +1504,7 @@ impl ControlHandler {
                             status,
                             detail: append_capability_problem_detail(detail, capability_detail),
                             metrics,
+                            summary,
                         };
                         Ok(vec![control_response_body_frame(
                             &frame,

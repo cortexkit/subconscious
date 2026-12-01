@@ -2534,6 +2534,7 @@ async fn config_admission_swap_cutover_does_not_park_stop_behind_owner_publicati
                     status: subc_protocol::session::HealthStatus::Ok,
                     detail: None,
                     metrics: None,
+                    summary: None,
                 },
             ),
         )

@@ -234,7 +234,7 @@ pub(crate) fn draw_with_pending_stops(
         cell(c, 58, y, UP_W, up.as_deref().unwrap_or(MISSING), St::D);
         c.put(61, y, &trunc(&m.build, 10), St::D);
         if l.summary {
-            let text = trunc(&m.summary, (lw - SUMMARY_X).max(0) as usize);
+            let text = trunc(&m.health_line, (lw - SUMMARY_X).max(0) as usize);
             c.put(SUMMARY_X, y, &text, if ok { St::D } else { gst });
         }
         if !stopping && stop_unconfirmed(snap, m) {
@@ -452,9 +452,9 @@ fn pane(c: &mut Canvas, v: &View, sel: usize, lw: i32, stopping: bool) {
     // The tree pane keeps a single health line so process evidence has room;
     // the legacy pane can use the remaining space for the wrapped sentence.
     let summary = if m.resources.is_some() {
-        vec![trunc(&m.summary, dw.max(1) as usize)]
+        vec![trunc(&m.health_line, dw.max(1) as usize)]
     } else {
-        wrap(&m.summary, dw.max(1) as usize)
+        wrap(&m.health_line, dw.max(1) as usize)
     };
     for line in summary {
         if room == 0 {
@@ -464,13 +464,25 @@ fn pane(c: &mut Canvas, v: &View, sel: usize, lw: i32, stopping: bool) {
         y += 1;
         room -= 1;
     }
-    if m.summary.is_empty() && m.metrics.is_empty() {
+    if m.health_line.is_empty() && m.metrics.is_empty() && m.detail.is_empty() {
         // A heading never stands over nothing.
         c.put(x, y, "No details reported", St::D);
         y += 1;
         room -= 1;
-    } else if m.summary.is_empty() {
+    } else if m.health_line.is_empty() {
         y += 1;
+    }
+    // The module's operator note: this pane is where a person asks for
+    // details, so it appears here and never in the table's health line.
+    if !m.detail.is_empty() && room > 0 {
+        c.put(
+            x,
+            y,
+            &trunc(&format!("Details: {}", m.detail), dw.max(1) as usize),
+            St::D,
+        );
+        y += 1;
+        room -= 1;
     }
     // The metrics the module names as its headline: labels in a column wide
     // enough for the longest, at least 18 and leaving the value at least 10

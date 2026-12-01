@@ -32,6 +32,7 @@ pub mod fleet_lint;
 pub mod forwarding;
 #[cfg(unix)]
 mod group_recovery;
+mod health_summary;
 pub mod identity;
 mod live_children;
 pub mod local_listener;

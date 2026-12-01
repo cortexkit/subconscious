@@ -76,6 +76,9 @@ pub struct HealthProbeResponse {
     pub status: subc_protocol::session::HealthStatus,
     pub detail: Option<String>,
     pub metrics: Option<serde_json::Value>,
+    /// The module's plain sentence for a person, when it sent one that passed
+    /// the daemon's summary rule.
+    pub summary: Option<String>,
 }
 
 /// The daemon's acknowledgement of a lifecycle request: whether it changed
@@ -252,11 +255,13 @@ impl SubcConsumer {
                 status,
                 detail,
                 metrics,
+                summary,
             } => Ok(HealthProbeResponse {
                 module_id,
                 status,
                 detail,
                 metrics,
+                summary,
             }),
             _ => Err(unexpected(OP)),
         }

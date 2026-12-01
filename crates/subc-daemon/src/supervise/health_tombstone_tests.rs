@@ -104,6 +104,7 @@ async fn finish_after(harness: &mut ProbeHarness, stall: Duration) -> ModuleCont
                     status: HealthStatus::Ok,
                     detail: None,
                     metrics: None,
+                    summary: None,
                 }),
             )
             .unwrap()
@@ -153,6 +154,7 @@ async fn run_probe_cycle(harness: &mut ProbeHarness, answer: bool) {
                         status: HealthStatus::Ok,
                         detail: None,
                         metrics: Some(serde_json::json!({"ready": true})),
+                        summary: None,
                     }),
                 )
                 .unwrap();

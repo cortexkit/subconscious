@@ -813,11 +813,16 @@ fn the_caches_truncation_marker_is_never_shown_as_metrics() {
             at: now(),
             detail: Some("indexing".into()),
             metrics: Some(json!({ "headline": ["files"], "files": 12 })),
+            summary: None,
         },
     );
     let snap = assemble(&s, now());
     let aft = &snap.modules.data[0];
-    assert_eq!(aft.summary, "indexing");
+    // The probe's operator detail goes to the detail pane; the health line is
+    // the fixed line for the status because the module sent no summary.
+    assert_eq!(aft.detail, "indexing");
+    assert_eq!(aft.summary, "");
+    assert_eq!(aft.health_line, "Running normally");
     let rows: Vec<(&str, &str)> = aft
         .metrics
         .iter()
@@ -1072,6 +1077,7 @@ fn a_truncated_cache_entry_is_read_from_the_modules_direct_probe() {
         ck_ui::live::Probe {
             at: now(),
             detail: Some("80 of 80 permits busy".into()),
+            summary: Some("Every build slot is busy, so builds wait.".into()),
             metrics: Some(json!({
                 "headline": ["build_server", "queue_wait_1h"],
                 "build_server": { "permits_held": 80, "permits_cap": 80, "queue_depth": 21 },
@@ -1086,7 +1092,9 @@ fn a_truncated_cache_entry_is_read_from_the_modules_direct_probe() {
         (Some(80), Some(80), Some(21), Some(180.0))
     );
     let motor = &snap.modules.data[0];
-    assert_eq!(motor.summary, "80 of 80 permits busy");
+    assert_eq!(motor.summary, "Every build slot is busy, so builds wait.");
+    assert_eq!(motor.health_line, motor.summary);
+    assert_eq!(motor.detail, "80 of 80 permits busy");
     let labels: Vec<&str> = motor.metrics.iter().map(|m| m.label.as_str()).collect();
     assert_eq!(labels, ["build_server", "queue_wait_1h"]);
     assert!(motor
@@ -1807,4 +1815,50 @@ fn a_quiet_open_feed_stays_live_and_a_closed_one_ages_against_15_s() {
             "daemon unreachable · retrying · last good reading · 1m ago"
         );
     }
+}
+
+#[test]
+fn the_modules_health_line_is_its_summary_else_the_fixed_status_line() {
+    let mut s = State::empty("This computer");
+    let roster: Vec<subc_control::SupervisorEntry> = serde_json::from_value(json!([
+        { "module_id": "plain", "state": "running", "enabled": true, "live": true, "health": "degraded" },
+        { "module_id": "said", "state": "running", "enabled": true, "live": true, "health": "failing" }
+    ]))
+    .unwrap();
+    s.record_roster(roster, now());
+    let health: Vec<SupervisorHealthEntry> = serde_json::from_value(json!([
+        { "module_id": "plain", "status": "degraded", "detail": "queue {\"depth\":3}", "consecutive_failures": 0 },
+        { "module_id": "said", "status": "failing", "detail": "lock held", "summary": "The vault is locked.", "consecutive_failures": 1 }
+    ]))
+    .unwrap();
+    s.health.set(health, now());
+    let snap = assemble(&s, now());
+    let by_id = |id: &str| {
+        snap.modules
+            .data
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .clone()
+    };
+    let plain = by_id("plain");
+    assert_eq!(plain.summary, "");
+    assert_eq!(plain.health_line, "Working, with a problem");
+    assert_eq!(plain.detail, "queue {\"depth\":3}");
+    let said = by_id("said");
+    assert_eq!(said.summary, "The vault is locked.");
+    assert_eq!(said.health_line, "The vault is locked.");
+    assert_eq!(said.detail, "lock held");
+    assert_eq!(map::health_line(None, None), "");
+    assert_eq!(
+        map::health_line(
+            None,
+            Some(subc_control::SupervisorHealthStatus::Unresponsive)
+        ),
+        "Not responding"
+    );
+    assert_eq!(
+        map::health_line(None, Some(subc_control::SupervisorHealthStatus::Unknown)),
+        "No health report"
+    );
 }

@@ -276,14 +276,15 @@ values in the bounded reply; `ck --json` returns the module's raw object, while
 ### `ck.health/v1`
 
 `health`: `{schema, op:"supervisor.health", generation:number, modules:[Health]}`.
-A health record carries `module_id`, `status` and optional detail, metrics,
-probe timing, counts and policy fields. Metrics retain the module's own JSON
+A health record carries `module_id`, `status` and optional summary, detail,
+metrics, probe timing, counts and policy fields. `summary` is the module's
+plain sentence for people; `detail` is its operator note. Metrics retain the module's own JSON
 shape and units. An empty roster produces `modules:[]`.
 
 ### `ck.health.detail/v1`
 
 `health <module>`: `{schema, op:"supervisor.health_probe", module_id:string,
-status:"ok"|"degraded"|"failing", detail?:string, metrics?:JSON}`. This probes
+status:"ok"|"degraded"|"failing", detail?:string, metrics?:JSON, summary?:string}`. This probes
 one module rather than selecting the overview's cached record. Metrics are
 module-defined JSON. An unknown module is an error on stderr.
 

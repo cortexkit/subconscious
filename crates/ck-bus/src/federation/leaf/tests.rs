@@ -920,6 +920,7 @@ impl ModuleHandler for Inner {
             status: HealthStatus::Failing,
             detail: Some("Message bus is down.".to_string()),
             metrics: Some(json!({"class": "Unavailable", "cause": "broker-unavailable"})),
+            summary: None,
         }
     }
 }

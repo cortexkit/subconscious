@@ -325,6 +325,7 @@ impl<H: ModuleHandler> ModuleHandler for IssuanceHandler<H> {
                     "path": damage.path().display().to_string(),
                     "message": damage.to_string(),
                 })),
+                summary: None,
             }
         } else {
             self.inner.health().await

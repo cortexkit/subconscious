@@ -297,6 +297,7 @@ impl Monitor {
                     status: HealthStatus::Ok,
                     detail: Some("Message bus is up.".to_string()),
                     metrics: Some(metrics),
+                    summary: None,
                 }
             }
             Verdict::Down {
@@ -311,6 +312,7 @@ impl Monitor {
                     status: HealthStatus::Failing,
                     detail: Some("Message bus is down.".to_string()),
                     metrics: Some(metrics),
+                    summary: None,
                 }
             }
         }

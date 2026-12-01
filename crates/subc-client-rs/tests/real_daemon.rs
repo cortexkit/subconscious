@@ -1275,6 +1275,7 @@ async fn clean_subc_client_rs_serves_through_real_daemon() {
             status,
             detail,
             metrics,
+            ..
         } => {
             assert_eq!(module_id, MODULE_ID);
             assert_eq!(status, HealthStatus::Ok);

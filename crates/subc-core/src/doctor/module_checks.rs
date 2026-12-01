@@ -328,12 +328,23 @@ pub(super) fn classify(
             _ => None,
         };
         if let Some((code, severity, description)) = verdict {
-            findings.push(finding(code, severity, format!("Module {id} is {description}"), json!({
+            let mut evidence = json!({
                 "state": state, "health": module.health, "last_probe_ms": module.last_probe_ms,
                 "detail": health.and_then(|entry| entry.detail.as_ref()),
                 "consecutive_failures": health.map(|entry| entry.consecutive_failures),
                 "last_action": health.and_then(|entry| entry.last_action.as_ref()).map(snake_case_value),
-            })));
+            });
+            // Only a module that sent a summary adds the key, so other reports
+            // keep their shape.
+            if let Some(summary) = health.and_then(|entry| entry.summary.as_ref()) {
+                evidence["summary"] = json!(summary);
+            }
+            findings.push(finding(
+                code,
+                severity,
+                format!("Module {id} is {description}"),
+                evidence,
+            ));
         }
     }
 

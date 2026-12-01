@@ -5867,6 +5867,7 @@ mod tests {
                         status: subc_protocol::session::HealthStatus::Ok,
                         detail: None,
                         metrics: None,
+                        summary: None,
                     }),
                 )
                 .unwrap(),

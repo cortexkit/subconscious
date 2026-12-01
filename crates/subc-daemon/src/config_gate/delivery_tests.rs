@@ -4016,6 +4016,7 @@ async fn config_delivery_route_worker_requests_immediate_health_and_uses_deliver
                             status,
                             detail: None,
                             metrics: None,
+                            summary: None,
                         },
                     ),
                 )

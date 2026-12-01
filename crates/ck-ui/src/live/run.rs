@@ -570,6 +570,7 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                                         at: now(),
                                         detail: None,
                                         metrics: None,
+                                        summary: None,
                                     });
                             });
                         }
@@ -629,6 +630,7 @@ fn record_probe(s: &mut State, module: String, p: subc_client_rs::HealthProbeRes
             at: now(),
             detail: p.detail,
             metrics: p.metrics,
+            summary: p.summary,
         },
     );
     record_build_sample(s);

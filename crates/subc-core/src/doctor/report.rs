@@ -1,6 +1,6 @@
 //! Data shared by the human, JSON, and file reports.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::Serialize;
 
@@ -37,6 +37,10 @@ pub struct DoctorReport {
     /// Program outcomes, omitted by the stack-only doctor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modules: Option<Vec<ModuleCheck>>,
+    /// The names modules declare for people, keyed by module id, for the
+    /// readable output only. Not part of the JSON document.
+    #[serde(skip)]
+    pub module_names: BTreeMap<String, String>,
 }
 
 /// Path and privacy status of the full report written locally.

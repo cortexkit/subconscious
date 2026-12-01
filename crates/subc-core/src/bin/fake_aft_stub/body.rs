@@ -1670,6 +1670,7 @@ async fn handle_control_request(
                 status: config.health_status,
                 detail: config.health_detail.clone(),
                 metrics: config.health_metrics.clone(),
+                summary: None,
             })
             .map_err(StubError::Json)?;
             let response = Frame::build_with_version(

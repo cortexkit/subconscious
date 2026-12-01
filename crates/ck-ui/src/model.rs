@@ -304,6 +304,13 @@ pub struct Module {
     pub resources: Option<ResourceUsage>,
     /// The module's own one-sentence health summary; empty when it gave none.
     pub summary: String,
+    /// The health line the module screens show: `summary`, or the fixed line
+    /// for the module's health status when it sent none. Empty when there is
+    /// no health record.
+    pub health_line: String,
+    /// The module's operator note on its health. Shown only in the module's
+    /// detail pane, never in the health line.
+    pub detail: String,
     pub routes: Option<u32>,
     /// Who the module's open routes serve, one name per route; `None` when
     /// the daemon couldn't say.
@@ -1379,6 +1386,8 @@ mod fixture {
                     memory_mb: Some(f(&m["mem"])),
                     resources: None,
                     summary: s(&m["summary"]),
+                    health_line: s(&m["summary"]),
+                    detail: m["detail"].as_str().unwrap_or_default().to_string(),
                     routes: Some(u(&m["routes"])),
                     serving: None,
                     pending_restart: m["pending"].as_str().map(str::to_string),

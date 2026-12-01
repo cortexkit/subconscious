@@ -101,6 +101,17 @@ pub fn health_view(
     }
 }
 
+/// The health line a person sees for a module: its own `summary` when it
+/// sent one, otherwise the fixed line for its health status. Empty when the
+/// daemon has no health record for it.
+pub fn health_line(summary: Option<&str>, status: Option<SupervisorHealthStatus>) -> String {
+    match (summary.filter(|s| !s.trim().is_empty()), status) {
+        (Some(summary), _) => summary.to_string(),
+        (None, Some(status)) => status.plain_line().to_string(),
+        (None, None) => String::new(),
+    }
+}
+
 /// The daemon's cached health view replaces a metrics object over its size
 /// cap with `{"truncated": true, "original_bytes": N}`. That marker is the
 /// daemon's, not the module's, so it is never shown as the module's metrics.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.47.0
+
+- Add optional `summary` to `SupervisorHealthEntry` (`supervisor.health`) and
+  to the `supervisor.health_probe` reply, omitted when absent. Add
+  `SupervisorHealthStatus::plain_line` and `SupervisorHealthEntry::readable_line`
+  for the fixed health line shown when a module sent no summary.
+
 ## 0.46.0
 
 - Expose effective provider declarations on filtered catalog reads and their

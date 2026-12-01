@@ -96,8 +96,11 @@ pub(super) fn health(modules: &[Value], verbose: bool) {
     let columns = terminal_size::terminal_size().map_or(100, |(w, _)| usize::from(w.0));
     for module in rows {
         let id = terminal_safe_string(&display_field(module, "module_id"));
-        let detail = health_operator_detail(module)
-            .unwrap_or_else(|| human_health_status(&display_field(module, "status")));
+        let mut detail = health_readable_line(module);
+        // The module's operator text is shown only with --verbose.
+        if let Some(operator) = health_operator_detail(module).filter(|_| verbose) {
+            detail = format!("{detail} · {operator}");
+        }
         let detail = activity::cell(&detail);
         let id = if env::var_os("NO_COLOR").is_some() {
             id
@@ -111,4 +114,23 @@ pub(super) fn health(modules: &[Value], verbose: bool) {
             trunc(&detail, columns.saturating_sub(id_width + 5))
         );
     }
+}
+
+/// The human-readable health line for a health-list entry or a probe reply:
+/// the module's `summary` when it sent one, otherwise the fixed line for its
+/// status. Never the module's operator `detail`.
+pub(super) fn health_readable_line(entry: &Value) -> String {
+    if let Some(summary) = entry
+        .get("summary")
+        .and_then(Value::as_str)
+        .filter(|summary| !summary.trim().is_empty())
+    {
+        return terminal_safe_string(summary);
+    }
+    serde_json::from_value::<subc_control::SupervisorHealthStatus>(
+        entry.get("status").cloned().unwrap_or(Value::Null),
+    )
+    .unwrap_or(subc_control::SupervisorHealthStatus::Unknown)
+    .plain_line()
+    .to_string()
 }

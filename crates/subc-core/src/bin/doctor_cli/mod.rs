@@ -629,6 +629,7 @@ mod tests {
                 report: None,
                 fix: None,
                 modules: None,
+                module_names: Default::default(),
             },
             log_tails: Vec::new(),
             exit_code,

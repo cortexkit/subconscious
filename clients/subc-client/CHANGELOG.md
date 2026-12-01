@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `HealthReport` gains optional `summary`, one plain sentence for a person,
+  sent beside `detail` in the `health.check` reply and omitted when undefined.
 - Send optional `hosts_third_party_code` in HELLO and expose effective
   declarations and their digest in the catalog and the digest on spawn targets.
 

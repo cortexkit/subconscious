@@ -5641,7 +5641,9 @@ mod tests {
             status: HealthStatus::Ok,
             detail: Some("module gauges healthy".to_string()),
             metrics: Some(json!({"transforms": 64})),
-        };
+            summary: None,
+        }
+        .with_summary(Some("Transforms run normally.".to_string()));
         let mut harness = DispatchHarness::new(own_report.clone());
         harness.saturate().await;
         // A brief burst is not dispatch impairment, even with no slot free.
@@ -5652,6 +5654,8 @@ mod tests {
         let report = harness.health(900).await;
         assert_eq!(report.status, HealthStatus::Degraded);
         assert_eq!(report.metrics, own_report.metrics);
+        // The module's own sentence reaches the reply unchanged.
+        assert_eq!(report.summary, own_report.summary);
         assert_eq!(
             report.detail.as_deref(),
             Some("request dispatch saturated: 64/64 in use, oldest waiting 7.3 s; module gauges healthy")
@@ -5667,6 +5671,7 @@ mod tests {
             status: HealthStatus::Failing,
             detail: Some("module dispatch heartbeat stale".to_string()),
             metrics: Some(json!({"heartbeat_age_s": 12})),
+            summary: None,
         });
         harness.saturate().await;
         advance(Duration::from_millis(7300)).await;
@@ -5691,6 +5696,7 @@ mod tests {
                 status,
                 detail: Some("module's own assessment".to_string()),
                 metrics: Some(json!({"gauge": 42})),
+                summary: None,
             };
             let mut harness = DispatchHarness::new(own_report.clone());
             harness.request(1).await;

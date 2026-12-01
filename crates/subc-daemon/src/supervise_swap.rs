@@ -1717,6 +1717,7 @@ mod tests {
                         status: HealthStatus::Ok,
                         detail: None,
                         metrics: None,
+                        summary: None,
                     },
                 ),
             )
@@ -2148,6 +2149,7 @@ mod tests {
                             status: HealthStatus::Ok,
                             detail: None,
                             metrics: None,
+                            summary: None,
                         },
                     ),
                 )

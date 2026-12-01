@@ -38,12 +38,14 @@ impl Snapshot {
                 status: HealthStatus::Ok,
                 detail: Some("Not this computer's hub; idle".into()),
                 metrics: None,
+                summary: None,
             };
         }
         let mut report = HealthReport {
             status: HealthStatus::Failing,
             detail: Some("Waiting for engine ready and status.".into()),
             metrics: None,
+            summary: None,
         };
         let Some((jetstream, leafs, listener)) = &self.status else {
             return report;
@@ -117,6 +119,7 @@ impl ModuleHandler for Handler {
                 status: HealthStatus::Failing,
                 detail: Some("Starting the engine.".into()),
                 metrics: None,
+                summary: None,
             };
         }
         self.snapshot.read().await.health(self.hub)

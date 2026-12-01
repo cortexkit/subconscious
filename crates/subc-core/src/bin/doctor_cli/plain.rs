@@ -28,7 +28,7 @@ pub(super) fn write_summary(
         count => writeln!(out, "{count} things need attention")?,
     }
     for finding in &attention {
-        write_finding(out, report, finding, "  ! ")?;
+        write_finding(out, report, finding, "  ! ", options.verbose)?;
     }
     if !attention.is_empty() {
         writeln!(out)?;
@@ -52,7 +52,11 @@ pub(super) fn write_summary(
     }
     writeln!(out, "  {}", notes_summary(local_notes))?;
     for (owner, count) in module_notes {
-        writeln!(out, "  {}", module_summary(owner, count))?;
+        writeln!(
+            out,
+            "  {}",
+            module_summary(report_module_name(report, owner), count)
+        )?;
     }
     for note in notes {
         if options.verbose
@@ -61,7 +65,7 @@ pub(super) fn write_summary(
                 "window.closed_low_space" | "window.low_space_blocked"
             )
         {
-            write_finding(out, report, note, "  ")?;
+            write_finding(out, report, note, "  ", options.verbose)?;
         }
     }
 
@@ -72,7 +76,7 @@ pub(super) fn write_summary(
     let names = no_checks
         .by_ref()
         .take(4)
-        .map(|row| module_name(&row.id))
+        .map(|row| report_module_name(report, &row.id))
         .collect::<Vec<_>>();
     if !names.is_empty() {
         write!(out, "\nNo checks yet: {}", names.join(", "))?;
@@ -84,22 +88,34 @@ pub(super) fn write_summary(
     }
     for module in modules {
         if module.outcome == ModuleOutcome::Interrupted {
-            writeln!(out, "{}: full check interrupted.", module_name(&module.id))?;
+            writeln!(
+                out,
+                "{}: full check interrupted.",
+                report_module_name(report, &module.id)
+            )?;
         } else if module.mode == Some(ModuleCheckMode::Quick)
             && module.outcome != ModuleOutcome::NoChecks
         {
             writeln!(
                 out,
                 "{}: full checks are not supported by its helper; ran the quick check instead.",
-                module_name(&module.id)
+                report_module_name(report, &module.id)
             )?;
         }
     }
     Ok(())
 }
 
+/// The name for module `id` when no catalog names were read: ck's built-in
+/// name, else the id.
 pub(super) fn module_name(id: &str) -> &str {
-    super::setup::Component::module_display_name(id).unwrap_or(id)
+    super::setup::Component::module_name(None, id)
+}
+
+/// The name for module `id`: the name it declared in the catalog this pass
+/// read, else ck's built-in name, else the id.
+fn report_module_name<'a>(report: &'a DoctorReport, id: &'a str) -> &'a str {
+    super::setup::Component::module_name(report.module_names.get(id).map(String::as_str), id)
 }
 
 pub(super) fn section(finding: &Finding) -> &'static str {
@@ -138,8 +154,8 @@ pub(super) fn notes_summary(count: usize) -> String {
     format!("{count} {}", plural(count, "note", "notes"))
 }
 
-pub(super) fn module_summary(owner: &str, count: usize) -> String {
-    format!("{} checked: {}", module_name(owner), notes_summary(count))
+pub(super) fn module_summary(name: &str, count: usize) -> String {
+    format!("{name} checked: {}", notes_summary(count))
 }
 
 pub(super) fn write_footer(out: &mut impl Write) -> io::Result<()> {
@@ -170,13 +186,50 @@ fn write_finding(
     report: &DoctorReport,
     finding: &Finding,
     prefix: &str,
+    verbose: bool,
 ) -> io::Result<()> {
     let Presentation { message, commands } = present(report, finding);
     writeln!(out, "{prefix}{}", sentence(&message))?;
     for (label, command) in commands {
         writeln!(out, "      {label}: {command}")?;
     }
+    // The module's operator text stays out of the readable line and is shown
+    // only on request.
+    if verbose {
+        if let Some(detail) = operator_detail(finding) {
+            writeln!(
+                out,
+                "      Details: {}",
+                detail.lines().collect::<Vec<_>>().join(" ")
+            )?;
+        }
+    }
     Ok(())
+}
+
+/// The module's own operator `detail` on a health finding, if it gave one.
+fn operator_detail(finding: &Finding) -> Option<&str> {
+    matches!(finding.id.as_str(), "module.unhealthy" | "module.degraded")
+        .then(|| finding.evidence["detail"].as_str())
+        .flatten()
+        .filter(|detail| !detail.trim().is_empty())
+}
+
+/// The readable health line for a module health finding: the module's
+/// `summary` when it sent one, otherwise the fixed line for its status.
+fn health_line(evidence: &serde_json::Value) -> String {
+    evidence["summary"]
+        .as_str()
+        .filter(|summary| !summary.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            serde_json::from_value::<subc_control::SupervisorHealthStatus>(
+                evidence["health"].clone(),
+            )
+            .unwrap_or(subc_control::SupervisorHealthStatus::Unknown)
+            .plain_line()
+            .to_owned()
+        })
 }
 
 pub(super) fn sentence(message: &str) -> String {
@@ -228,7 +281,7 @@ fn health_command(mut detail: &str) -> Option<&str> {
 pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation {
     use Presentation as P;
     let id = &finding.owner;
-    let owner = module_name(id);
+    let owner = report_module_name(report, id);
     let evidence = &finding.evidence;
     let text = |key| evidence[key].as_str();
     let local = report.connection_override.is_none();
@@ -334,17 +387,13 @@ pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation 
         (Layer::Module, "module.draining") => P::say(format!("{owner} is finishing work before it stops")),
         (Layer::Module, "module.unknown_state") => P::say(format!("{owner} reported a state this version of ck doesn't recognize")).run(module_status()),
         (Layer::Module, "module.unhealthy" | "module.degraded") => {
-            let severity = if finding.id == "module.degraded" { "isn't working normally" } else { "reported a health problem" };
-            let detail = text("detail").filter(|detail| !detail.trim().is_empty());
-            if let Some(detail) = detail {
-                if let Some(command) = health_command(detail) {
-                    return P::say(detail).run(command);
-                }
+            // Never the module's operator `detail`: that is shown only with
+            // --verbose and in --json.
+            let row = P::say(format!("{owner}: {}", health_line(evidence)));
+            match text("summary").and_then(health_command) {
+                Some(command) => row.run(command),
+                None => row.run(module_status()),
             }
-            P::say(match detail {
-                Some(detail) => format!("{owner} {severity}: {detail}"),
-                None => format!("{owner} {severity}"),
-            }).run(module_status())
         }
         (Layer::Module, "module.not_serving") => P::say(format!("{owner} isn't accepting requests")).run(module_status()),
         (Layer::Module, "module.daemon_unavailable") => P::say("Module status isn't available because the daemon didn't answer"),

@@ -67,11 +67,18 @@ impl Default for HealthConfig {
 /// `detail` and `metrics` are `None` when the module published none on this
 /// probe, which does not mean it reported nothing wrong — it is also the shape
 /// when the probe never reached it. `last_probe_ms` is what separates those.
+///
+/// `summary` is `None` when the latest answer carried none, when it broke the
+/// summary rule and was dropped, or when no answer has arrived since the last
+/// failed probe or spawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleHealthStatus {
     pub status: SupervisorHealthStatus,
     pub last_probe_ms: Option<u64>,
     pub detail: Option<String>,
+    /// The module's plain sentence for a person, already checked against
+    /// the summary rule in `crate::health_summary`.
+    pub summary: Option<String>,
     pub metrics: Option<Value>,
     pub consecutive_failures: u32,
     /// Number of replies received after a recurring health probe's deadline.
@@ -92,6 +99,7 @@ impl Default for ModuleHealthStatus {
             status: SupervisorHealthStatus::Unknown,
             last_probe_ms: None,
             detail: None,
+            summary: None,
             metrics: None,
             consecutive_failures: 0,
             late_answer_count: 0,
@@ -245,6 +253,7 @@ impl HealthProbeRuntime {
                     || state.health.consecutive_failures != 0
                     || state.health.last_probe_ms.is_some()
                     || state.health.detail.is_some()
+                    || state.health.summary.is_some()
                     || state.health.metrics.is_some()
                 {
                     state.health.status = SupervisorHealthStatus::Unknown;
@@ -252,6 +261,7 @@ impl HealthProbeRuntime {
                     state.health.consecutive_failures = 0;
                     state.health.last_probe_ms = None;
                     state.health.detail = None;
+                    state.health.summary = None;
                     state.health.metrics = None;
                 }
             });
@@ -271,6 +281,7 @@ impl HealthProbeRuntime {
                 state.last_probe_evidence = None;
                 state.health.consecutive_failures = 0;
                 state.health.detail = None;
+                state.health.summary = None;
                 state.health.metrics = None;
             });
         }
@@ -879,12 +890,15 @@ pub(super) async fn handle_health_report(
     }
     let status = supervisor_health_status(report.status);
     let detail = report.detail.clone();
+    let summary =
+        crate::health_summary::relayed_health_summary(&spec.module_id, report.summary.clone());
     let metrics = truncate_health_metrics(report.metrics);
     let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
         state.health.status = status;
         state.last_probe_evidence = None;
         state.health.last_probe_ms = Some(now_ms);
         state.health.detail = detail.clone();
+        state.health.summary = summary.clone();
         state.health.metrics = metrics.clone();
         state.health.consecutive_failures = 0;
         state.failed_retry.observe_health(
@@ -979,6 +993,9 @@ pub(super) async fn handle_health_probe_failure(
             state.health.consecutive_failures.saturating_add(1)
         };
         state.health.detail = Some(detail.clone());
+        // The failed probe invalidates the module's last sentence along with
+        // the rest of its last report.
+        state.health.summary = None;
         state.health.metrics = None;
         failures = state.health.consecutive_failures;
     });

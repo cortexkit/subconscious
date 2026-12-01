@@ -13,6 +13,14 @@ by the daemon's response frame encoder from fixed test data using subc-daemon
   one whose health has never been reported.
 - `health-disabled` and `list-disabled` show an unprobed, disabled module. Its
   unknown health is not evidence that it is healthy or failing.
+- `health-summary` shows a degraded module's one plain `summary` sentence for
+  people beside its operator `detail`, next to a healthy module that sent no
+  summary, whose entry has no `summary` field at all.
+- `probe-summary` and `probe-no-summary` show the single-module live probe
+  (`supervisor.health_probe`) with and without a `summary`.
+
+Show `summary` as a module's health line when it is present. Without it, show a
+fixed line for `status`. `detail` is operator text; keep it out of that line.
 
 The list replies show health alongside lifecycle information. Cached health
 replies can contain detail and metrics not present in the list. Ignore unknown

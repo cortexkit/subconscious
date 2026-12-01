@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.15
+
+- The module screens show the module's health `summary`, else a fixed line for
+  its health status. The module's operator `detail` appears only in the
+  module's detail pane, as "Details".
+
 ## 0.9.14
 
 - Update workspace dependencies for the new protocol and control wire releases.

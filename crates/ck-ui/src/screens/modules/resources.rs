@@ -337,7 +337,7 @@ pub(super) fn draw(c: &mut Canvas, v: &View, stopping: &impl Fn(&Module) -> bool
                 c.put(
                     83,
                     y,
-                    &trunc(&m.summary, (lw - 83).max(0) as usize),
+                    &trunc(&m.health_line, (lw - 83).max(0) as usize),
                     if ok { St::D } else { gst },
                 );
             }

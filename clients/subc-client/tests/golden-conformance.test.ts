@@ -141,6 +141,7 @@ describe("Rust golden fixtures", () => {
       "module_control_request_route_bind_without_consumer_capabilities",
       "module_control_request_health_check",
       "module_control_response_health_check",
+      "module_control_response_health_check_with_summary",
       "module_control_response_route_bind_ack",
       "principal_direct",
       "principal_reserved",
@@ -324,6 +325,16 @@ describe("Rust golden fixtures", () => {
     expect(response.metrics).toBeDefined();
     expect(request.detail).toBeUndefined();
     expect(request.metrics).toBeUndefined();
+  });
+
+  test("a health report's summary is a plain string field beside detail", () => {
+    // provider.ts folds `summary` in only when defined, under the same name the
+    // daemon decodes. The fixture without it is the one above.
+    const withSummary = loadGolden("module_control_response_health_check_with_summary");
+    expect(withSummary.op).toBe("health.check");
+    expect(typeof withSummary.summary).toBe("string");
+    expect(typeof withSummary.detail).toBe("string");
+    expect(loadGolden("module_control_response_health_check").summary).toBeUndefined();
   });
 
   test("a route bind ack is the bind op echoed back, not a new shape", () => {

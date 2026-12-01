@@ -85,8 +85,17 @@ export type HealthStatus = "ok" | "degraded" | "failing";
 
 export interface HealthReport {
   status: HealthStatus;
+  /** The module's note for operators. It may hold ids, counters and JSON. */
   detail?: string;
   metrics?: unknown;
+  /**
+   * One plain sentence for a person: what the state means for them and what to
+   * do, if anything. At most 200 characters, no control characters or line
+   * breaks, no JSON (`{` or `[`), and no backticks except one `ck …` command in
+   * backticks at the end. The daemon drops a summary that breaks the rule and
+   * still counts the rest of the report. Omitted from the reply when undefined.
+   */
+  summary?: string;
 }
 
 export interface RichUiDescriptor {
@@ -1455,6 +1464,7 @@ export class SubcProvider {
             status: report.status,
             ...(report.detail === undefined ? {} : { detail: report.detail }),
             ...(report.metrics === undefined ? {} : { metrics: report.metrics }),
+            ...(report.summary === undefined ? {} : { summary: report.summary }),
           }),
         ),
       );

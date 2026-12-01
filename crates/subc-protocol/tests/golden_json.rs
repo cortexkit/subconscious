@@ -276,6 +276,19 @@ fn protocol_wire_shapes_match_golden_json_and_round_trip() {
             status: HealthStatus::Degraded,
             detail: Some("warming model".to_string()),
             metrics: Some(serde_json::json!({"queue_depth": 3})),
+            summary: None,
+        },
+    );
+    assert_golden(
+        "module_control_response_health_check_with_summary",
+        &ModuleControlResponse::HealthCheck {
+            status: HealthStatus::Degraded,
+            detail: Some("warming model".to_string()),
+            metrics: None,
+            summary: Some(
+                "The model is still loading, so answers are slow. Run `ck health broca`."
+                    .to_string(),
+            ),
         },
     );
     assert_golden(

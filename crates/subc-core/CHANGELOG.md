@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.24.59
+
+- `ck doctor` names modules by their catalog `display_name`, falling back to
+  ck's built-in names for modules that declare none. Those built-in names gain
+  "Code Tools" (was "AFT"), "Usage Limits", "Memory", "Remote Builds", "Local
+  Models" and "Chat Delivery". Its module health line is the module's `summary`, else a fixed line
+  for the status; the module's `detail` moves to `--verbose` and `--json`.
+- `ck health` and `ck health <id>` show the same health line instead of the
+  module's `detail`, which `--verbose` still shows.
+
 ## 0.24.58
 
 - Test doctor program error classifications separately from the short timeout used by the sleeping fixture.

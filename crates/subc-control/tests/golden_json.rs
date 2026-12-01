@@ -939,6 +939,17 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
                 status: HealthStatus::Degraded,
                 detail: Some("warming model".to_string()),
                 metrics: Some(serde_json::json!({"queue_depth": 3})),
+                summary: None,
+            },
+        ),
+        (
+            "client_control_response_supervisor_health_probe_with_summary",
+            ClientControlResponse::SupervisorHealthProbe {
+                module_id: "aft-tools".to_string(),
+                status: HealthStatus::Degraded,
+                detail: Some("warming model".to_string()),
+                metrics: None,
+                summary: Some(health_summary()),
             },
         ),
         (
@@ -946,6 +957,16 @@ fn client_control_responses() -> Vec<(&'static str, ClientControlResponse)> {
             ClientControlResponse::SupervisorHealth {
                 generation: 7,
                 modules: vec![supervisor_health_entry()],
+            },
+        ),
+        (
+            "client_control_response_supervisor_health_with_summary",
+            ClientControlResponse::SupervisorHealth {
+                generation: 7,
+                modules: vec![SupervisorHealthEntry {
+                    summary: Some(health_summary()),
+                    ..supervisor_health_entry()
+                }],
             },
         ),
         (
@@ -1638,6 +1659,7 @@ fn supervisor_health_entry() -> SupervisorHealthEntry {
         module_id: "aft-tools".to_string(),
         status: SupervisorHealthStatus::Degraded,
         detail: Some("warming model".to_string()),
+        summary: None,
         metrics: Some(serde_json::json!({"queue_depth": 3})),
         consecutive_failures: 0,
         late_answer_count: 2,
@@ -1646,6 +1668,11 @@ fn supervisor_health_entry() -> SupervisorHealthEntry {
         last_action_ms: Some(1_700_000_000_100),
         last_probe_ms: Some(1_700_000_000_050),
     }
+}
+
+fn health_summary() -> String {
+    "Tools are still starting, so the first call may be slow. Run `ck health aft-tools`."
+        .to_string()
 }
 
 fn provider_roles() -> Vec<ProviderRole> {

@@ -23,6 +23,9 @@ const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 static NEXT_CORRELATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
+// A reply lives only until the test reads it, and the sentinel harness
+// matches on the response's fields directly, which a box would prevent.
+#[allow(clippy::large_enum_variant)]
 pub enum ControlReply {
     Response(ClientControlResponse),
     Error(ErrorBody),

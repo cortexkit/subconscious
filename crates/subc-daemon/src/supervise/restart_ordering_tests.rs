@@ -244,6 +244,7 @@ async fn manual_restart_merges_only_before_health_replacement_spawns() {
                     status: HealthStatus::Failing,
                     detail: None,
                     metrics: None,
+                    summary: None,
                 }),
             )
             .unwrap();

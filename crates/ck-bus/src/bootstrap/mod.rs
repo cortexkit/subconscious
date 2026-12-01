@@ -851,6 +851,7 @@ impl SentinelHealth for BootstrapHealth {
             status: HealthStatus::Failing,
             detail: Some(detail),
             metrics: Some(metrics),
+            summary: None,
         })
     }
 }

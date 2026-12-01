@@ -4,7 +4,9 @@
 //! and value wording moved into `ck_ui::metrics`: the default view (headline
 //! metrics) and `--verbose` (the whole tree), for one module that names a
 //! headline and one that doesn't. The expected text was captured from the
-//! code as it was before the move.
+//! code as it was before the move, then changed only where readable health
+//! replaced the module's operator detail with the plain status line: the
+//! detail ("3 runs in flight") now shows only under `--verbose`, after it.
 
 #![cfg(unix)]
 
@@ -163,10 +165,10 @@ fn boot() -> Daemon {
     daemon
 }
 
-const ALPHA_DEFAULT: &str = "hl-alpha: ok\n  3 runs in flight\n  runs_today: 1284\n  rss_bytes: 73.5 KiB\n  catalog_age_ms: 2m\n  lanes: fast=2 · slow=1\n";
-const ALPHA_VERBOSE: &str = "hl-alpha: ok\n  3 runs in flight\n  catalog_age_ms: 2m\n  empty: none\n  enabled: enabled\n  headline:\n    - runs_today\n    - rss_bytes\n    - catalog_age_ms\n    - lanes\n  lanes: fast=2 · slow=1\n  roots:\n    - r1\n      count: 3\n    - r2\n      count: 0\n  rss_bytes: 73.5 KiB\n  runs_today: 1284\n  wait_ms: 250 ms\n";
-const BETA_DEFAULT: &str = "hl-beta: ok\n  3 runs in flight\n  empty_text: none\n  idle_age_secs: 1m ago\n  label: steady\n  missing: unknown\n  queue: 3\n";
-const BETA_VERBOSE: &str = "hl-beta: ok\n  3 runs in flight\n  empty_text: none\n  idle_age_secs: 1m ago\n  label: steady\n  missing: unknown\n  queue: 3\n  sub: a=1 · b=two\n";
+const ALPHA_DEFAULT: &str = "hl-alpha: ok\n  Running normally\n  runs_today: 1284\n  rss_bytes: 73.5 KiB\n  catalog_age_ms: 2m\n  lanes: fast=2 · slow=1\n";
+const ALPHA_VERBOSE: &str = "hl-alpha: ok\n  Running normally\n  3 runs in flight\n  catalog_age_ms: 2m\n  empty: none\n  enabled: enabled\n  headline:\n    - runs_today\n    - rss_bytes\n    - catalog_age_ms\n    - lanes\n  lanes: fast=2 · slow=1\n  roots:\n    - r1\n      count: 3\n    - r2\n      count: 0\n  rss_bytes: 73.5 KiB\n  runs_today: 1284\n  wait_ms: 250 ms\n";
+const BETA_DEFAULT: &str = "hl-beta: ok\n  Running normally\n  empty_text: none\n  idle_age_secs: 1m ago\n  label: steady\n  missing: unknown\n  queue: 3\n";
+const BETA_VERBOSE: &str = "hl-beta: ok\n  Running normally\n  3 runs in flight\n  empty_text: none\n  idle_age_secs: 1m ago\n  label: steady\n  missing: unknown\n  queue: 3\n  sub: a=1 · b=two\n";
 
 #[test]
 fn ck_health_prints_the_same_text_after_the_rule_moved() {

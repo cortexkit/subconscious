@@ -524,6 +524,7 @@ async fn pool_snapshots_and_health_report_each_pool_under_load() {
         status: HealthStatus::Ok,
         detail: Some("module gauges healthy".to_string()),
         metrics: Some(json!({"runs": 2})),
+        summary: None,
     };
     let mut harness = PoolHarness::with_report(two_pools(2), own_report.clone());
     assert_eq!(
@@ -591,6 +592,7 @@ async fn without_a_classifier_every_request_uses_the_default_pool_as_before() {
         status: HealthStatus::Ok,
         detail: Some("module gauges healthy".to_string()),
         metrics: None,
+        summary: None,
     };
     let mut harness = PoolHarness::with_report(RequestPools::new(), own_report.clone());
     for corr in 1..=HANDLER_TASK_CAPACITY as u64 {

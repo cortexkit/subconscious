@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.27
+
+- Update workspace dependencies for the new protocol and control wire releases.
+
 ## 0.2.26
 
 - Update workspace dependencies for the new protocol and control wire releases.

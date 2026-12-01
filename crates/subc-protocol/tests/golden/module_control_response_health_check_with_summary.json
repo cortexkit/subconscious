@@ -1,0 +1,6 @@
+{
+  "detail": "warming model",
+  "op": "health.check",
+  "status": "degraded",
+  "summary": "The model is still loading, so answers are slow. Run `ck health broca`."
+}

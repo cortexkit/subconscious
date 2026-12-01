@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.14
+
+- Update workspace dependencies for the new protocol and control wire releases.
+
 ## 0.9.13
 
 - Update workspace dependencies for the new protocol and control wire releases.

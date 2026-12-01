@@ -472,6 +472,7 @@ impl ModuleHandler for AdapterHandler {
             status: HealthStatus::Ok,
             detail: Some("stdio MCP child lifecycle metrics".to_string()),
             metrics: Some(metrics),
+            summary: None,
         }
     }
 

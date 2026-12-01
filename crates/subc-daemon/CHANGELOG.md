@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.55.0
+
+- Relay a module's health `summary` to `supervisor.health` and
+  `supervisor.health_probe` when it passes the summary rule (one line of at
+  most 200 Unicode scalar values, no control characters, no `{` or `[`, no
+  backticks except one final `ck …` command). Drop one that breaks the rule,
+  log the reason once per module per reason at WARN without the text, and still
+  count the rest of the answer. A failed probe or a new spawn clears it.
+- **Breaking:** `ModuleHealthStatus` gains a public `summary` field, so code
+  building it with a struct literal must set it.
+
 ## 0.54.25
 
 - Deliver `new_sessions` settings exactly like `live` ones: a plan changing only

@@ -3401,6 +3401,7 @@ pub(super) fn set_running(
     state.last_probe_evidence = None;
     state.health.consecutive_failures = 0;
     state.health.detail = None;
+    state.health.summary = None;
     state.health.metrics = None;
     state.health.last_probe_ms = None;
     state.failed_retry.healthy_since = None;

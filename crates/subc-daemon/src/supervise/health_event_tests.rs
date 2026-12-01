@@ -243,8 +243,70 @@ impl Actor {
                     status: HealthStatus::Ok,
                     detail: None,
                     metrics: None,
+                    summary: None,
                 }),
             )
+            .unwrap();
+    }
+
+    fn answer_degraded(
+        &self,
+        connection: u64,
+        frame: crate::router::OutboundFrame,
+        detail: &str,
+        summary: Option<&str>,
+    ) {
+        self.forwarding
+            .complete_module_control_rpc(
+                ConnectionId::new(connection),
+                frame.header.corr,
+                Some(MODULE_CONTROL_OP_HEALTH_CHECK),
+                ModuleControlRpcOutcome::Response(ModuleControlResponse::HealthCheck {
+                    status: HealthStatus::Degraded,
+                    detail: Some(detail.to_owned()),
+                    metrics: None,
+                    summary: summary.map(str::to_owned),
+                }),
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_health_answer_keeps_a_passing_summary_and_drops_a_broken_one() {
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
+    actor.hello(1, true);
+    let mut due = actor
+        .wait_for_select(|checkpoint| {
+            checkpoint.registered_connection == Some(ConnectionId::new(1))
+                && checkpoint.next_probe_at.is_some()
+        })
+        .await
+        .next_probe_at
+        .unwrap();
+    let passing = "Replies are slow while the queue drains. Run `ck health sample`.";
+    for (answer, summary, stored) in [
+        ("first", Some(passing), Some(passing)),
+        // The broken summary is dropped, and it does not keep the previous one.
+        ("second", Some("Queue {\"depth\":3}"), None),
+        ("third", None, None),
+    ] {
+        tokio::time::advance(due - Instant::now()).await;
+        let frame = actor.probe().await;
+        actor.answer_degraded(1, frame, answer, summary);
+        let health = wait_for("the health answer is recorded", || {
+            let health = actor.module.status().unwrap().health;
+            (health.detail.as_deref() == Some(answer)).then_some(health)
+        })
+        .await;
+        // The rest of the answer still counts.
+        assert_eq!(health.status, SupervisorHealthStatus::Degraded, "{answer}");
+        assert_eq!(health.summary.as_deref(), stored, "{answer}");
+        let previous = due;
+        due = actor
+            .wait_for_select(|checkpoint| checkpoint.next_probe_at.is_some_and(|at| at > previous))
+            .await
+            .next_probe_at
             .unwrap();
     }
 }

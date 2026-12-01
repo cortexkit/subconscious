@@ -36,11 +36,24 @@ pub enum HealthStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HealthReport {
     pub status: HealthStatus,
+    /// The module's note for operators. It may hold ids, counters and JSON,
+    /// and is never shown to a person by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<Value>,
+    /// One plain sentence for a person: what the state means for them and
+    /// what to do, if anything. At most [`HEALTH_SUMMARY_MAX_CHARS`] Unicode
+    /// scalar values, no control characters or line breaks, no JSON (`{` or
+    /// `[`), and no backticks except one `ck …` command in backticks at the
+    /// end. The daemon drops a summary that breaks the rule and still counts
+    /// the rest of the report. A healthy module usually sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
+
+/// The longest health `summary` the daemon relays, in Unicode scalar values.
+pub const HEALTH_SUMMARY_MAX_CHARS: usize = 200;
 
 impl HealthReport {
     pub fn ok() -> Self {
@@ -48,7 +61,15 @@ impl HealthReport {
             status: HealthStatus::Ok,
             detail: None,
             metrics: None,
+            summary: None,
         }
+    }
+
+    /// Set or clear `summary`, the plain sentence shown to people.
+    #[must_use]
+    pub fn with_summary(mut self, summary: Option<String>) -> Self {
+        self.summary = summary;
+        self
     }
 }
 
@@ -202,6 +223,9 @@ pub enum ModuleControlResponse {
         detail: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         metrics: Option<Value>,
+        /// See [`HealthReport::summary`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
 }
 
@@ -493,6 +517,7 @@ impl From<HealthReport> for ModuleControlResponse {
             status: report.status,
             detail: report.detail,
             metrics: report.metrics,
+            summary: report.summary,
         }
     }
 }
@@ -504,10 +529,12 @@ impl ModuleControlResponse {
                 status,
                 detail,
                 metrics,
+                summary,
             } => Some(HealthReport {
                 status: *status,
                 detail: detail.clone(),
                 metrics: metrics.clone(),
+                summary: summary.clone(),
             }),
             Self::RouteBindAck {} => None,
         }
@@ -671,6 +698,46 @@ mod tests {
             serde_json::to_vec(&legacy).unwrap(),
             br#"{"op":"module.draining","reason":"restart","deadline_ms":1000}"#
         );
+    }
+
+    #[test]
+    fn health_check_summary_is_additive_and_omitted_when_absent() {
+        // The bytes a module sent before `summary` existed.
+        let without = br#"{"op":"health.check","status":"degraded","detail":"queue 3"}"#;
+        let decoded = serde_json::from_slice::<ModuleControlResponse>(without).unwrap();
+        let report = decoded.health_report().unwrap();
+        assert_eq!(report.summary, None);
+        assert_eq!(
+            serde_json::to_vec(&ModuleControlResponse::from(report)).unwrap(),
+            without
+        );
+
+        let report = HealthReport {
+            status: HealthStatus::Degraded,
+            detail: Some("queue 3".to_string()),
+            ..HealthReport::ok()
+        }
+        .with_summary(Some("Replies are slow right now.".to_string()));
+        let wire = serde_json::to_vec(&ModuleControlResponse::from(report.clone())).unwrap();
+        assert_eq!(
+            wire,
+            br#"{"op":"health.check","status":"degraded","detail":"queue 3","summary":"Replies are slow right now."}"#
+        );
+        let decoded = serde_json::from_slice::<ModuleControlResponse>(&wire).unwrap();
+        assert_eq!(decoded.health_report(), Some(report));
+    }
+
+    #[test]
+    fn health_check_reply_decoder_ignores_fields_it_does_not_know() {
+        // A newer module may add fields to its health answer. The daemon must
+        // keep counting the answer rather than refuse it as malformed.
+        let wire = br#"{"op":"health.check","status":"ok","summary":"Fine.","future":{"x":1}}"#;
+        let report = serde_json::from_slice::<ModuleControlResponse>(wire)
+            .unwrap()
+            .health_report()
+            .unwrap();
+        assert_eq!(report.status, HealthStatus::Ok);
+        assert_eq!(report.summary.as_deref(), Some("Fine."));
     }
     #[test]
     fn catalog_update_role_declarations_wire_round_trip() {

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -449,6 +449,7 @@ pub(super) struct Pass {
     daemon: Option<Arc<dyn DoctorDaemon>>,
     doctor_declarations: BTreeSet<String>,
     running_modules: Option<usize>,
+    module_names: BTreeMap<String, String>,
 }
 
 impl Pass {
@@ -502,6 +503,7 @@ impl Pass {
                 report: None,
                 fix,
                 modules: self.programs.map(|programs| programs.modules),
+                module_names: self.module_names,
             },
             log_tails: self.tails,
             exit_code: exit.unwrap_or(u8::from(!ok)),
@@ -687,6 +689,7 @@ fn pass(
             lost_at,
         },
         running_modules,
+        module_names,
     ) = if let Some(daemon) = daemon {
         // Send the daemon its module-list and health requests now, so they are
         // in flight while the local checks below run.
@@ -700,6 +703,7 @@ fn pass(
             stack_checks::resources(Err("daemon did not answer")),
             module_checks::offline(logs),
             None,
+            BTreeMap::new(),
         )
     };
     findings.extend(daemon_findings);
@@ -782,6 +786,7 @@ fn pass(
             .and_then(|read| check_rpc(read.receive()).ok())
             .unwrap_or_default(),
         running_modules,
+        module_names,
     }
 }
 
@@ -790,10 +795,19 @@ fn online(
     daemon: Arc<dyn DoctorDaemon>,
     cutoff: Instant,
     limits: &Limits,
-) -> (Vec<Finding>, ModuleFindings, Option<usize>) {
+) -> (
+    Vec<Finding>,
+    ModuleFindings,
+    Option<usize>,
+    BTreeMap<String, String>,
+) {
     let list = launch_rpc(limits.budget(Budget::List), {
         let daemon = daemon.clone();
         move |deadline| daemon.list(deadline)
+    });
+    let names = launch_rpc(limits.rpc, {
+        let daemon = daemon.clone();
+        move |deadline| daemon.display_names(deadline)
     });
     let health = launch_rpc(limits.rpc, {
         let daemon = daemon.clone();
@@ -868,7 +882,10 @@ fn online(
     let mut module = reads.findings(&modules, &health, now_ms());
     module.lost_at = first_loss.or(module.lost_at);
     module.findings.extend(module_findings);
-    (cpu_findings(cpu, unmeasured), module, running)
+    // Names only change how findings read, so a failed catalog read leaves
+    // the built-in names in place rather than adding a finding of its own.
+    let names = check_rpc(names.receive()).unwrap_or_default();
+    (cpu_findings(cpu, unmeasured), module, running, names)
 }
 
 fn cpu_findings(

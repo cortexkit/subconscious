@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.45.1"
+version = "0.45.2"
 dependencies = [
  "async-trait",
  "serde",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.59"
+version = "0.1.60"
 dependencies = [
  "libc",
  "rustix",

@@ -671,15 +671,15 @@ fn config_errors_and_override_do_not_run_programs() {
 #[test]
 fn program_errors_affect_status_but_runner_errors_hide_output() {
     let mut rig = Rig::new();
-    rig.config.limits.check = Duration::from_millis(300);
-    rig.config.limits.term_to_kill = Duration::from_millis(10);
-    for (i, check) in ["crash", "invalid", "oversize", "sleep"]
-        .into_iter()
-        .enumerate()
-    {
-        rig.program(&format!("m{i}"), json!({"check":check}));
-    }
-    rig.declare(&["m0", "m1", "m2", "m3"]);
+    rig.program("crash", json!({"check":"crash"}));
+    rig.program("invalid", json!({"check":"invalid"}));
+    // Let the oversized output arrive after the short deadline used by the
+    // separate timeout test, as it can on a slow runner.
+    rig.program(
+        "oversize",
+        json!({"check":"oversize", "check_sleep_ms":500}),
+    );
+    rig.declare(&["crash", "invalid", "oversize"]);
     rig.write_config();
     let run = rig.run(false, &NoTerminal).run;
     assert_eq!(run.exit_code, 0);
@@ -691,11 +691,16 @@ fn program_errors_affect_status_but_runner_errors_hide_output() {
         finding(&run, "module_program.invalid_output").evidence["detail"],
         "not_json"
     );
-    assert_eq!(
-        run.document.modules.as_ref().unwrap()[2].detail.as_deref(),
-        Some("oversize")
-    );
-    assert!(ids(&run).contains(&"module_program.timed_out"));
+    let oversize = run
+        .document
+        .modules
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|row| row.id == "oversize")
+        .unwrap();
+    assert_eq!(oversize.outcome, ModuleOutcome::InvalidOutput);
+    assert_eq!(oversize.detail.as_deref(), Some("oversize"));
     assert!(!serde_json::to_string(&run.document)
         .unwrap()
         .contains("discarded fixture"));
@@ -704,6 +709,23 @@ fn program_errors_affect_status_but_runner_errors_hide_output() {
     let run = rig.run(false, &NoTerminal).run;
     assert_eq!(run.exit_code, 1);
     assert!(!run.document.ok);
+}
+
+#[test]
+fn sleeping_program_times_out_without_affecting_status() {
+    let mut rig = Rig::new();
+    rig.config.limits.check = Duration::from_millis(300);
+    rig.config.limits.term_to_kill = Duration::from_millis(10);
+    rig.program("sleep", json!({"check":"sleep"}));
+    rig.declare(&["sleep"]);
+    rig.write_config();
+    let run = rig.run(false, &NoTerminal).run;
+    assert_eq!(run.exit_code, 0);
+    assert_eq!(
+        run.document.modules.as_ref().unwrap()[0].outcome,
+        ModuleOutcome::TimedOut
+    );
+    assert!(ids(&run).contains(&"module_program.timed_out"));
 }
 
 #[test]

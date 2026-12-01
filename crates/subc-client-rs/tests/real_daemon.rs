@@ -517,6 +517,7 @@ enum PolicyScript {
 struct PolicyModuleHandler {
     scripts: Arc<Mutex<VecDeque<PolicyScript>>>,
     calls: Arc<AtomicU64>,
+    stall_started: Arc<tokio::sync::Notify>,
     routes: Arc<Mutex<HashMap<u16, RouteHandle>>>,
     /// Queued revision bumps served over the HELD policy.subscribe stream --
     /// the live resolver's lane (StreamData on a held-open request), which the
@@ -534,6 +535,7 @@ impl PolicyModuleHandler {
         Self {
             scripts: Arc::new(Mutex::new(scripts.into_iter().collect())),
             calls: Arc::new(AtomicU64::new(0)),
+            stall_started: Arc::new(tokio::sync::Notify::new()),
             routes: Arc::new(Mutex::new(HashMap::new())),
             bump_rx: Arc::new(Mutex::new(Some(bump_rx))),
             bump_tx: Arc::new(Mutex::new(Some(bump_tx))),
@@ -659,6 +661,7 @@ impl ModuleHandler for PolicyModuleHandler {
                 .unwrap(),
             ),
             PolicyScript::Stall { duration } => {
+                self.stall_started.notify_one();
                 sleep(duration).await;
                 HandlerOutcome::Response(
                     serde_json::to_vec(&json!({
@@ -4235,26 +4238,52 @@ async fn policy_resolver_refetches_after_ttl_expiry() {
     harness.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn policy_resolver_hard_timeout_is_a_fault_before_the_provider_stall_finishes() {
     let stall = Duration::from_secs(1);
+    let hard_timeout = Duration::from_millis(200);
     let harness = start_policy_harness([PolicyScript::Stall { duration: stall }]).await;
     let consumer = SubcConsumer::connect(&harness.daemon.connection_file, fast_consumer_options())
         .await
         .unwrap();
-    let resolver = policy_resolver(consumer, Duration::from_millis(200));
+    let resolver = policy_resolver(consumer, hard_timeout);
     let (_project_guard, project_root) = policy_project_root();
 
-    let started = Instant::now();
-    let result = resolver
-        .resolve(
+    // The daemon is a separate process. Keep Tokio from auto-advancing while
+    // waiting for its I/O, and use a wall-clock watchdog to bound test failures.
+    let (release, blocker) = std::sync::mpsc::channel::<()>();
+    let (watchdog_started, watchdog_ready) = tokio::sync::oneshot::channel();
+    let mut watchdog = tokio::task::spawn_blocking(move || {
+        let _ = watchdog_started.send(());
+        let _ = blocker.recv_timeout(READ_TIMEOUT);
+    });
+    watchdog_ready.await.unwrap();
+    tokio::time::pause();
+    let (result, elapsed) = {
+        let started = Instant::now();
+        let resolve = resolver.resolve(
             "approval",
             "plexus.github_write",
             Subject::AgentId("agent-timeout".to_string()),
-            ProjectRef::Root(project_root.clone()),
-        )
-        .await;
-    let elapsed = started.elapsed();
+            ProjectRef::Root(project_root),
+        );
+        tokio::pin!(resolve);
+        tokio::select! {
+            () = harness.handler.stall_started.notified() => {}
+            result = &mut resolve => panic!("resolve finished before the provider stalled: {result:?}"),
+            _ = &mut watchdog => panic!("the provider did not start stalling"),
+        }
+        // Advance past the resolver deadline without letting the provider finish.
+        tokio::time::advance(hard_timeout + Duration::from_millis(1)).await;
+        let result = tokio::select! {
+            result = &mut resolve => result,
+            _ = &mut watchdog => panic!("resolve did not finish at its deadline"),
+        };
+        (result, started.elapsed())
+    };
+    tokio::time::resume();
+    drop(release);
+    watchdog.await.unwrap();
     assert!(
         matches!(result, Err(PolicyResolveError::Fault { .. })),
         "expected a fault, got {result:?}"
@@ -4264,13 +4293,7 @@ async fn policy_resolver_hard_timeout_is_a_fault_before_the_provider_stall_finis
         elapsed < stall,
         "resolve took {elapsed:?}, stall was {stall:?}"
     );
-    assert_eq!(
-        harness
-            .handler
-            .calls_reaching(1, Duration::from_secs(5))
-            .await,
-        1
-    );
+    assert_eq!(harness.handler.calls(), 1);
 
     drop(resolver);
     harness.stop().await;

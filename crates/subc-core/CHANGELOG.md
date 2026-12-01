@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.58
+
+- Test doctor program error classifications separately from the short timeout used by the sleeping fixture.
+
 ## 0.24.57
 
 - Update workspace dependencies for the new protocol and control wire releases.

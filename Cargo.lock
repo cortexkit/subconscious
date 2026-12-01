@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.45.1"
+version = "0.45.2"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.57"
+version = "0.24.58"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

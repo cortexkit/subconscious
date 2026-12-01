@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.45.2
+
+- Make the daemon-backed policy timeout test wait for provider receipt before advancing the deadline.
+
 ## 0.45.1
 
 - Update workspace dependencies for the new protocol and control wire releases.

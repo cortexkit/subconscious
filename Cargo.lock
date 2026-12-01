@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.28"
+version = "0.13.29"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.15"
+version = "0.5.16"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "async-trait",
  "serde",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.9.12"
+version = "0.9.13"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.8.16"
+version = "0.8.17"
 dependencies = [
  "cortexkit-log",
  "cortexkit-store-types",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.45.0"
+version = "0.46.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.56"
+version = "0.24.57"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.54.23"
+version = "0.54.24"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
@@ -3414,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.25"
+version = "0.2.26"
 dependencies = [
  "async-trait",
  "cortexkit-log",
@@ -3485,7 +3485,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.37.12"
+version = "0.38.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -3507,7 +3507,7 @@ dependencies = [
 
 [[package]]
 name = "subc-transport"
-version = "0.18.4"
+version = "0.18.5"
 dependencies = [
  "cortexkit-test-support",
  "getrandom 0.2.17",

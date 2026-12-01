@@ -98,7 +98,11 @@ async fn first_party_mark_healthy_probe_marks_only_the_childs_own_registration()
     // answer is not this child reporting ready.
     for other in ["old spawn", "promoted candidate"] {
         forwarding
-            .bind_target_authority(OWN, SpawnAuthorityRecord::new(other, 99, &spec.module_id))
+            .bind_target_authority(
+                OWN,
+                SpawnAuthorityRecord::new(other, 99, &spec.module_id),
+                None,
+            )
             .unwrap();
         probe!(OWN);
         assert!(!record.first_party(), "{other}");
@@ -112,12 +116,13 @@ async fn first_party_mark_healthy_probe_marks_only_the_childs_own_registration()
     // from an older registration probed before it took over: the answer is
     // that registration's, not this child reporting ready.
     forwarding
-        .bind_target_authority(OWN, record.clone())
+        .bind_target_authority(OWN, record.clone(), None)
         .unwrap();
     forwarding
         .bind_target_authority(
             OLDER,
             SpawnAuthorityRecord::new("older", 98, &spec.module_id),
+            None,
         )
         .unwrap();
     probe!(OLDER);

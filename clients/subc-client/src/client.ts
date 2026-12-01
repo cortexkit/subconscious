@@ -219,10 +219,15 @@ export interface CatalogEntry {
   origin?: CallerOrigin;
   requested_declarations_digest?: string;
   approved_declarations_digest?: string;
+  effective_declarations_digest?: string;
   requested_declarations?: ProviderDeclarations;
   approved_declarations?: ProviderDeclarations;
+  /** Whole effective set, returned only on a module-filtered catalog read. */
+  effective_declarations?: ProviderDeclarations;
   /** Module-declared name; apps fall back to module_id when absent. */
   display_name?: string;
+  /** HELLO declaration; only an explicit false says the module does not host third-party code. */
+  hosts_third_party_code?: boolean;
   /** Build provenance from the registered manifest; absent when undeclared or on older daemons. */
   provenance?: ManifestProvenance;
   roles: unknown[];

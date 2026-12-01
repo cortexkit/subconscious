@@ -6,7 +6,9 @@
 
 use super::*;
 pub(crate) use crate::spawn_authority::declarations_digest;
-use crate::spawn_authority::{ApprovedDeclarations, AuthorityCapture};
+use crate::spawn_authority::{
+    requested_declarations_are_effective, ApprovedDeclarations, AuthorityCapture,
+};
 use subc_control::{CatalogOrigin, CatalogWatchRequest, CatalogWatchResponse};
 use subc_protocol::provider_declarations::validate_hello_provider_declarations;
 
@@ -95,6 +97,7 @@ impl ControlHandler {
             );
             entry.requested_declarations = None;
             entry.approved_declarations = None;
+            entry.effective_declarations = None;
         }
         // Only registered IDs occupy the filtered cache; arbitrary absent filters
         // share the empty reply. No caller-provided value can add cache entries.
@@ -128,6 +131,7 @@ impl ControlHandler {
     pub(super) fn catalog_discovery_entry(
         &self,
         registration: &crate::registry::ModuleRegistration,
+        nonce_verified: bool,
         filtered: bool,
     ) -> Result<CatalogEntry, String> {
         let requested = registration
@@ -144,7 +148,9 @@ impl ControlHandler {
             .map_err(|err| err.to_string())?
             .and_then(|record| record.capture());
         let approved = self.catalog_approved_declarations(authority.as_ref());
-        let mut entry = CatalogEntry::new(&registration.manifest.module_id, vec![], vec![]);
+        let mut entry = CatalogEntry::new(&registration.manifest.module_id, vec![], vec![])
+            .with_nonce_verified(nonce_verified);
+        entry.hosts_third_party_code = registration.manifest.hosts_third_party_code;
         entry.incarnation = Some(authority.as_ref().map_or_else(
             || self.supervisor.spawn_snapshot().cursor.daemon_incarnation,
             |capture| capture.incarnation.clone(),
@@ -161,9 +167,24 @@ impl ControlHandler {
             Some(subc_protocol::peer::CallerOrigin::Release) => CatalogOrigin::Release,
             _ => CatalogOrigin::Other,
         });
-        entry.requested_declarations_digest = Some(declarations_digest(&requested)?);
+        let use_requested =
+            requested_declarations_are_effective(nonce_verified, entry.hosts_third_party_code);
+        let requested_digest = declarations_digest(&requested)?;
+        entry.effective_declarations_digest = nonce_verified.then(|| {
+            if use_requested {
+                requested_digest.clone()
+            } else {
+                approved.digest.clone()
+            }
+        });
+        entry.requested_declarations_digest = Some(requested_digest);
         entry.approved_declarations_digest = Some(approved.digest);
         if filtered {
+            entry.effective_declarations = Some(if use_requested {
+                requested.clone()
+            } else {
+                approved.entries.clone()
+            });
             entry.requested_declarations = Some(requested);
             entry.approved_declarations = Some(approved.entries);
         }
@@ -484,7 +505,7 @@ impl ControlHandler {
             })
             .map(|(registration, nonce_verified)| {
                 let entry = self
-                    .catalog_discovery_entry(&registration, include_declarations)
+                    .catalog_discovery_entry(&registration, nonce_verified, include_declarations)
                     .map_err(|err| RouterError::backend(0, corr, err))?;
                 let not_ready = self.not_ready_reason(&registration);
                 let mut entry = entry;
@@ -505,8 +526,7 @@ impl ControlHandler {
                     .with_operation_deferral(registration.manifest.operation_deferral)
                     .with_confirm_operations(registration.manifest.confirm_operations)
                     .with_rich_ui(registration.manifest.rich_ui)
-                    .with_role_declarations(registration.manifest.role_declarations)
-                    .with_nonce_verified(nonce_verified))
+                    .with_role_declarations(registration.manifest.role_declarations))
             })
             .collect::<Result<Vec<_>, RouterError>>()?;
         Ok(ClientControlResponse::CatalogList {

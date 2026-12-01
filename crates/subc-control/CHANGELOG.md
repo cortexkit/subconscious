@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.46.0
+
+- Expose effective provider declarations on filtered catalog reads and their
+  digest on spawn-bound entries and serving spawn `route.open` targets.
+  Mirror `hosts_third_party_code` on catalog entries. Older replies still decode.
+
 ## 0.45.0
 
 - Add optional `disk` status to `server.describe` and a shared low-space rule.

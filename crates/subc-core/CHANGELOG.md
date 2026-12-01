@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.57
+
+- Update workspace dependencies for the new protocol and control wire releases.
+
 ## 0.24.56
 
 - Protect the `ck-subc` startup thread, Tokio runtime workers and blocking-pool

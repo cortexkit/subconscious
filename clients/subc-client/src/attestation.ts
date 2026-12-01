@@ -23,6 +23,8 @@ export interface RouteOpenTarget {
   spawn?: number;
   authority_epoch?: number;
   approved_declarations_digest?: string;
+  /** Optional digest for paired-device grants; never set on non-spawn targets. */
+  effective_declarations_digest?: string;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -90,5 +92,8 @@ export function readRouteOpenTarget(value: unknown): RouteOpenTarget | undefined
     incarnation: value.incarnation, kind: "spawn", first_party: value.first_party,
     spawn: value.spawn, authority_epoch: value.authority_epoch,
     approved_declarations_digest: value.approved_declarations_digest,
+    ...(typeof value.effective_declarations_digest === "string"
+      ? { effective_declarations_digest: value.effective_declarations_digest }
+      : {}),
   };
 }

@@ -84,11 +84,13 @@ describe("reader skew", () => {
       first_party: true, origin: "future-origin", requested_declarations_digest: "requested",
       approved_declarations_digest: "approved", approved_declarations: { provider: { future: [1, 2] } },
       requested_declarations: { provider: { other: true } },
+      hosts_third_party_code: false, effective_declarations_digest: "requested",
+      effective_declarations: { provider: { other: true } },
     };
     h.setHandler((frame) => h.reply(frame, { op: "catalog.list", modules: [entry, { module_id: "old", roles: [], control_ops: [] }] }));
     const [current, legacy] = await h.client.catalogList("example");
     expect(current).toEqual({ ...entry, origin: "other" });
-    for (const key of ["incarnation", "spawn", "first_party", "origin", "approved_declarations_digest", "requested_declarations_digest", "approved_declarations", "requested_declarations"]) {
+    for (const key of ["incarnation", "spawn", "first_party", "origin", "approved_declarations_digest", "requested_declarations_digest", "approved_declarations", "requested_declarations", "hosts_third_party_code", "effective_declarations_digest", "effective_declarations"]) {
       expect((legacy as any)[key]).toBeUndefined();
     }
   });
@@ -157,6 +159,14 @@ describe("reader skew", () => {
       try { await open(value); } catch (error) { failure = error; }
       expect(failure).toBeInstanceOf(TypeError);
     }
+  });
+
+  test("route open exposes the effective digest only on spawn targets", async () => {
+    const target = { ...attestedTarget, effective_declarations_digest: "effective" };
+    expect((await open(target)).target).toEqual(target);
+    expect((await open(attestedTarget)).target?.effective_declarations_digest).toBeUndefined();
+    expect((await open({ ...target, effective_declarations_digest: 42 })).target).toEqual(attestedTarget);
+    expect((await open({ ...target, kind: "prefix" })).target?.effective_declarations_digest).toBeUndefined();
   });
 
   test("unknown target kind is not spawn and cannot retain spawn authority", async () => {

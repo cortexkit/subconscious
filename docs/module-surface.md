@@ -145,6 +145,12 @@ the daemon predates it, never that the machine has none.
   invalid names; HELLO refuses them with `invalid_manifest` and a message naming
   `display_name`. Unknown top-level manifest fields remain ignored, so older
   daemons accept manifests containing this field but drop the name.
+- Optional `hosts_third_party_code`: `false` declares that the module does not
+  host third-party code. The daemon treats `true`, omission, and non-boolean
+  values as hosting. A module declaring `phone_operations` must also declare
+  `hosts_third_party_code: false` to have its requested operations published for
+  device grants, and its HELLO must be bound to a supervised spawn. See
+  [Provider declarations for paired devices](control-plane.md#provider-declarations-for-paired-devices).
 - `provides`: roles the module serves. The set is closed:
   `tool_provider` (tools with schemas, execution mode and concurrency),
   `management_surface` (operations, config schema, observability),

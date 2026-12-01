@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Send optional `hosts_third_party_code` in HELLO and expose effective
+  declarations and their digest in the catalog and the digest on spawn targets.
+
 ## 0.28.0
 
 - Use `error.isRouteDead()` on `SubcError` and `SubcCallError`, and

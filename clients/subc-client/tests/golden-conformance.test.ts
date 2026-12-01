@@ -221,6 +221,20 @@ describe("Rust golden fixtures", () => {
     expect(normalizeManifest(manifest, undefined)).not.toHaveProperty("rich_ui");
   });
 
+  test("third-party hosting reaches HELLO and effective declarations are mirrored in the catalog", () => {
+    const manifest = managementSurfaceManifest({ moduleId: "phone-provider", operations: ["read"] });
+    const golden = loadGolden<{ hosts_third_party_code: boolean }>("module_manifest_builder_full");
+    expect(golden.hosts_third_party_code).toBe(false);
+    expect(normalizeManifest({ ...manifest, hosts_third_party_code: golden.hosts_third_party_code }, undefined).hosts_third_party_code).toBe(false);
+    expect(normalizeManifest({ ...manifest, hosts_third_party_code: true }, undefined).hosts_third_party_code).toBe(true);
+    expect(normalizeManifest(manifest, undefined)).not.toHaveProperty("hosts_third_party_code");
+
+    const catalog = loadControlGolden("catalog_entry_with_effective_declarations");
+    expect(catalog.hosts_third_party_code).toBe(false);
+    expect(catalog.effective_declarations_digest).toBe("effective");
+    expect(catalog.effective_declarations).toEqual({ provider: { phone_operations: ["read"] } });
+  });
+
   test("role declarations reach HELLO unchanged and omit absent or empty maps", () => {
     const manifest = managementSurfaceManifest({ moduleId: "roles", operations: ["describe"] });
     const role_declarations = {

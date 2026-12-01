@@ -296,7 +296,7 @@ async fn first_party_mark_placement_without_a_qualifying_manifest_lowers_and_rul
         )
         .unwrap();
     forwarding
-        .bind_target_authority(module_connection, marked.clone())
+        .bind_target_authority(module_connection, marked.clone(), None)
         .unwrap();
     let (client_tx, _client_rx) = tokio::sync::mpsc::channel(32);
     let route = forwarding

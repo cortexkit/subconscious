@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.38.0
+
+- Add the optional HELLO manifest field `hosts_third_party_code`. Only an
+  explicit `false` declares that the module does not host third-party code.
+
 ## 0.37.12
 
 - Name the `doctor/v1` manifest capability for modules that implement local

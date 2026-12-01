@@ -956,6 +956,8 @@ impl ControlHandler {
                 .provider_declarations
                 .clone()
                 .unwrap_or_default(),
+            nonce_verified: verification.nonce_verified,
+            hosts_third_party_code: hello.manifest.hosts_third_party_code,
             froze: Default::default(),
         });
         #[cfg(test)]
@@ -1440,6 +1442,20 @@ impl ControlHandler {
         let Some(authority) = authority else {
             return Ok(ProviderDeclarations::new());
         };
+        use crate::forwarding::EffectiveDeclarationsDigest;
+        use crate::spawn_authority::{declarations_digest, requested_declarations_are_effective};
+        let effective = if requested_declarations_are_effective(
+            authority.nonce_verified,
+            authority.hosts_third_party_code,
+        ) {
+            Some(EffectiveDeclarationsDigest::Requested(
+                declarations_digest(&authority.requested).expect("validated HELLO declarations"),
+            ))
+        } else {
+            authority
+                .nonce_verified
+                .then_some(EffectiveDeclarationsDigest::Approved)
+        };
         let froze = authority
             .record
             .freeze_declarations(authority.requested.clone());
@@ -1447,7 +1463,7 @@ impl ControlHandler {
             .froze
             .store(froze.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.forwarding
-            .bind_target_authority(connection, authority.record.clone())
+            .bind_target_authority(connection, authority.record.clone(), effective)
             .inspect_err(|_| self.refuse_hello_authority(connection, Some(authority)))?;
         Ok(froze.unwrap_or_default())
     }
@@ -2235,6 +2251,8 @@ fn negotiate_version(peer_version: u8) -> Result<u8, String> {
 struct HelloAuthority {
     record: Arc<crate::spawn_authority::SpawnAuthorityRecord>,
     requested: ProviderDeclarations,
+    nonce_verified: bool,
+    hosts_third_party_code: Option<bool>,
     /// Whether admitting this HELLO froze the spawn's requested declarations,
     /// so a refusal after admission undoes that freeze and no other.
     froze: std::sync::atomic::AtomicBool,

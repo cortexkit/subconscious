@@ -80,6 +80,10 @@ async fn origins_widening_fences_routes_and_pending_binds() {
         body(&reply)["target"]["approved_declarations_digest"],
         spawn.authority.capture().unwrap().approved.digest
     );
+    assert_eq!(
+        body(&reply)["target"]["effective_declarations_digest"],
+        body(&reply)["target"]["approved_declarations_digest"]
+    );
     assert_eq!(body(&reply)["target"]["first_party"], false);
 }
 
@@ -296,6 +300,7 @@ async fn relay_seams_record_reply_and_catalog_share_approved_declarations() {
     assert_eq!(record.approved.digest, empty_digest);
     let entry = catalog_entry(&rig, "declaration-target").await;
     assert_eq!(entry["approved_declarations"], json!({}));
+    assert_eq!(entry["effective_declarations"], json!({}));
     assert_eq!(
         entry["requested_declarations"],
         json!({"provider": {"version": 1}})
@@ -321,6 +326,11 @@ async fn relay_seams_record_reply_and_catalog_share_approved_declarations() {
         assert_eq!(
             target["approved_declarations_digest"],
             entry["approved_declarations_digest"]
+        );
+        assert_eq!(target["effective_declarations_digest"], empty_digest);
+        assert_eq!(
+            target["effective_declarations_digest"],
+            entry["effective_declarations_digest"]
         );
         assert_eq!(target["spawn"], entry["spawn"]);
         assert_eq!(target["incarnation"], entry["incarnation"]);
@@ -580,7 +590,18 @@ async fn caller_attestation_rides_the_modern_and_the_legacy_bind_encoder() {
 async fn caller_attestation_reply_target_reports_the_reserved_endpoint() {
     let rig = rig().await;
     let mut unsupervised = unsupervised_target(&rig, "plain-target", &[]).await;
-    let (mut supervised, spawn, _module) = supervised_target(&rig, "spawn-target", &[]).await;
+    let (mut supervised, spawn, _module, _) =
+        network_primary_with_hello(&rig, "spawn-target", false).await;
+    let requested = json!({"provider": {"revision": 1}});
+    let declarations = serde_json::from_value(requested.clone()).unwrap();
+    let effective_digest = crate::spawn_authority::declarations_digest(&declarations).unwrap();
+    let mut manifest = tool_manifest("spawn-target", &[], &[]);
+    manifest.hosts_third_party_code = Some(false);
+    manifest.provider_declarations = Some(declarations);
+    hello(&mut supervised, manifest).await;
+    let entry = catalog_entry(&rig, "spawn-target").await;
+    assert_eq!(entry["effective_declarations"], requested);
+    assert_eq!(entry["effective_declarations_digest"], effective_digest);
     let mut opener = Net::new(rig.router.clone()).await;
     let incarnation = rig.handler.supervisor.daemon_incarnation();
     // Both reply constructions: the one prebuilt at reservation, and the one
@@ -612,6 +633,7 @@ async fn caller_attestation_reply_target_reports_the_reserved_endpoint() {
                 "first_party": false,
                 "approved_declarations_digest":
                     "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+                "effective_declarations_digest": effective_digest,
             }),
             "busy_refusals {busy_refusals}: {}",
             text(&reply)
@@ -625,7 +647,16 @@ async fn caller_attestation_reply_target_never_reports_a_prefix_childs_owner() {
     let mut child = super::claims::tests::prefix_connection(&mut rig, "claims:worker").await;
     // The prefix child registers over a claim bound to its owner's spawn,
     // but it is never that spawn's own registration.
-    hello(&mut child, tool_manifest("claims:worker", &[], &[])).await;
+    let mut manifest = tool_manifest("claims:worker", &[], &[]);
+    manifest.hosts_third_party_code = Some(false);
+    let requested = json!({"provider": {"revision": 1}});
+    manifest.provider_declarations = Some(serde_json::from_value(requested.clone()).unwrap());
+    hello(&mut child, manifest).await;
+    let entry = catalog_entry(&rig, "claims:worker").await;
+    assert_eq!(entry["nonce_verified"], true);
+    assert!(entry.get("spawn").is_none());
+    assert_eq!(entry["effective_declarations"], requested);
+    assert!(entry["effective_declarations_digest"].is_string());
     let mut opener = Net::new(rig.router.clone()).await;
     for busy_refusals in [false, true] {
         let (_, reply) = open(&mut opener, &mut child, "claims:worker", busy_refusals).await;
@@ -1048,7 +1079,7 @@ async fn spawn_authority_promoted_candidate_keeps_its_launch_generation() {
         .unwrap();
     let candidate_entry = rig
         .handler
-        .catalog_discovery_entry(&candidate_registration, true)
+        .catalog_discovery_entry(&candidate_registration, true, true)
         .unwrap();
     assert_eq!(candidate_entry.spawn, Some(generation));
     assert_eq!(

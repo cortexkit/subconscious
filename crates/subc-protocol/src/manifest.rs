@@ -46,6 +46,9 @@ pub struct ModuleManifest {
     /// Human-readable module name. Apps fall back to `module_id` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Only an explicit `false` says the module does not host third-party code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts_third_party_code: Option<bool>,
     pub module_version: String,
     pub protocol_ver: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +213,7 @@ pub struct ModuleManifest {
 pub struct ModuleManifestBuilder {
     module_id: String,
     display_name: Option<String>,
+    hosts_third_party_code: Option<bool>,
     module_version: String,
     protocol_ver: u8,
     trust_tier: Option<TrustTier>,
@@ -247,6 +251,7 @@ impl ModuleManifest {
         ModuleManifestBuilder {
             module_id: module_id.into(),
             display_name: None,
+            hosts_third_party_code: None,
             module_version: module_version.into(),
             protocol_ver: PROTOCOL_VERSION,
             trust_tier: None,
@@ -295,6 +300,12 @@ impl ModuleManifestBuilder {
         }
         self.display_name = display_name;
         Ok(self)
+    }
+
+    /// Declares whether the module hosts third-party code.
+    pub fn hosts_third_party_code(mut self, hosts_third_party_code: bool) -> Self {
+        self.hosts_third_party_code = Some(hosts_third_party_code);
+        self
     }
 
     /// Overrides the linked protocol version for compatibility fixtures.
@@ -440,6 +451,7 @@ impl ModuleManifestBuilder {
         ModuleManifest {
             module_id: self.module_id,
             display_name: self.display_name,
+            hosts_third_party_code: self.hosts_third_party_code,
             module_version: self.module_version,
             protocol_ver: self.protocol_ver,
             trust_tier: self.trust_tier,
@@ -488,6 +500,8 @@ struct ModuleManifestWire {
     module_id: String,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default)]
+    hosts_third_party_code: Option<Value>,
     module_version: String,
     protocol_ver: u8,
     #[serde(default)]
@@ -553,6 +567,13 @@ impl<'de> Deserialize<'de> for ModuleManifest {
             .map_err(D::Error::custom)?
             .protocol_ver(wire.protocol_ver)
             .trust_tier(wire.trust_tier);
+        if let Some(hosts) = wire
+            .hosts_third_party_code
+            .as_ref()
+            .and_then(Value::as_bool)
+        {
+            builder = builder.hosts_third_party_code(hosts);
+        }
         if let Some(ready) = wire.ready {
             builder = builder.ready(ready);
         }
@@ -3150,6 +3171,7 @@ mod tests {
         let manifest = ModuleManifest::builder("full-builder", "2.0.0")
             .display_name(Some("Example".to_string()))
             .unwrap()
+            .hosts_third_party_code(false)
             .trust_tier(Some(TrustTier::Reviewed))
             .bindings(Some(Bindings {
                 storage: StorageBinding {
@@ -3211,6 +3233,31 @@ mod tests {
             include_bytes!("../tests/golden/module_manifest_builder_full.json"),
             "the builder must match the fully populated manifest wire bytes"
         );
+    }
+
+    #[test]
+    fn hosts_third_party_code_preserves_booleans_and_ignores_invalid_values() {
+        let legacy =
+            serde_json::to_value(ModuleManifest::builder("provider", "1.0.0").build()).unwrap();
+        assert!(legacy.get("hosts_third_party_code").is_none());
+        for (wire, expected) in [
+            (json!(false), Some(false)),
+            (json!(true), Some(true)),
+            (json!(null), None),
+            (json!("false"), None),
+            (json!(0), None),
+        ] {
+            let mut manifest = legacy.clone();
+            manifest["hosts_third_party_code"] = wire;
+            let decoded: ModuleManifest = serde_json::from_value(manifest).unwrap();
+            assert_eq!(decoded.hosts_third_party_code, expected);
+            assert_eq!(
+                serde_json::to_value(decoded)
+                    .unwrap()
+                    .get("hosts_third_party_code"),
+                expected.map(|value| json!(value)).as_ref()
+            );
+        }
     }
 
     #[test]

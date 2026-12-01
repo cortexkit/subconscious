@@ -99,6 +99,8 @@ export interface RichUiDescriptor {
 export interface ManifestInput {
   registration_channel?: boolean;
   module_id: string;
+  /** Only an explicit false says the module does not host third-party code. */
+  hosts_third_party_code?: boolean;
   module_version: string;
   protocol_ver: number;
   trust_tier: TrustTier;
@@ -2154,6 +2156,7 @@ function bindRejection(
 export function normalizeManifest(manifest: ManifestInput, sentNonce: string | undefined): ManifestInput {
   return {
     module_id: manifest.module_id,
+    ...(manifest.hosts_third_party_code === undefined ? {} : { hosts_third_party_code: manifest.hosts_third_party_code }),
     ...(manifest.registration_channel === undefined ? {} : {registration_channel: manifest.registration_channel}),
     module_version: manifest.module_version,
     protocol_ver: manifest.protocol_ver,

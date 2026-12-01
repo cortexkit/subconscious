@@ -207,17 +207,31 @@ pub(crate) enum TargetAuthority {
     Unsupervised,
     /// A supervised spawn's own registration, at the epoch and with the mark
     /// the forwarding table had published when the endpoint was reserved.
-    Spawn(
-        AuthorityPair,
-        crate::spawn_authority::ApprovedDeclarations,
-        bool,
-    ),
+    Spawn {
+        pair: AuthorityPair,
+        approved_digest: String,
+        effective_digest: Option<String>,
+        first_party: bool,
+    },
+}
+
+/// Which digest a spawn-bound HELLO publishes for paired-device consumers.
+#[derive(Debug)]
+pub(crate) enum EffectiveDeclarationsDigest {
+    Approved,
+    Requested(String),
+}
+
+#[derive(Debug)]
+struct TargetRegistration {
+    record: Arc<SpawnAuthorityRecord>,
+    effective: Option<EffectiveDeclarationsDigest>,
 }
 
 impl TargetAuthority {
     fn pair(&self) -> Option<&AuthorityPair> {
         match self {
-            Self::Spawn(pair, _, _) => Some(pair),
+            Self::Spawn { pair, .. } => Some(pair),
             Self::Prefix | Self::Unsupervised => None,
         }
     }
@@ -225,18 +239,32 @@ impl TargetAuthority {
     /// The `target` key of the `route.open` reply. The approved set is the
     /// serving spawn record's value; the mark is the one published for it.
     fn reply_target(&self, incarnation: &str) -> Result<RouteOpenTarget, ForwardingError> {
-        let (kind, spawn, epoch, first_party, digest) = match self {
-            Self::Prefix => (RouteOpenTargetKind::Prefix, None, None, false, None),
-            Self::Unsupervised => (RouteOpenTargetKind::Unsupervised, None, None, false, None),
-            Self::Spawn(pair, approved, first_party) => (
+        let (kind, spawn, epoch, first_party, approved, effective) = match self {
+            Self::Prefix => (RouteOpenTargetKind::Prefix, None, None, false, None, None),
+            Self::Unsupervised => (
+                RouteOpenTargetKind::Unsupervised,
+                None,
+                None,
+                false,
+                None,
+                None,
+            ),
+            Self::Spawn {
+                pair,
+                approved_digest,
+                effective_digest,
+                first_party,
+            } => (
                 RouteOpenTargetKind::Spawn,
                 Some(pair.key.spawn),
                 Some(pair.epoch),
                 *first_party,
-                Some(approved.digest.clone()),
+                Some(approved_digest.clone()),
+                effective_digest.clone(),
             ),
         };
-        RouteOpenTarget::new(incarnation, kind, spawn, epoch, first_party, digest)
+        RouteOpenTarget::new(incarnation, kind, spawn, epoch, first_party, approved)
+            .map(|target| target.with_effective_declarations_digest(effective))
             .map_err(|err| ForwardingError::RouteOpenBuild(err.to_string()))
     }
 }
@@ -756,7 +784,7 @@ struct ForwardingInner {
     spawn_connections: HashMap<ConnectionId, std::sync::Weak<crate::supervise::RegistrationSpawn>>,
     /// The spawn whose own registration each module connection is, for the
     /// reply's `target`. A prefix child's connection never has an entry.
-    target_authority_by_connection: HashMap<ConnectionId, Arc<SpawnAuthorityRecord>>,
+    target_authority_by_connection: HashMap<ConnectionId, TargetRegistration>,
     spawn_approved: HashMap<SpawnKey, ApprovedDeclarations>,
     /// The authority epoch each spawn's last authority change published. A
     /// spawn with no entry is at the initial epoch. A bind whose captured
@@ -927,13 +955,14 @@ impl ForwardingTable {
         &self,
         connection: ConnectionId,
         record: Arc<SpawnAuthorityRecord>,
+        effective: Option<EffectiveDeclarationsDigest>,
     ) -> Result<(), ForwardingError> {
         let approved = record.approved();
         let mut inner = self.write_inner()?;
         inner.spawn_approved.insert(record.key(), approved);
         inner
             .target_authority_by_connection
-            .insert(connection, record);
+            .insert(connection, TargetRegistration { record, effective });
         Ok(())
     }
 
@@ -957,7 +986,7 @@ impl ForwardingTable {
             .read_inner()?
             .target_authority_by_connection
             .get(&connection)
-            .cloned())
+            .map(|target| target.record.clone()))
     }
 
     /// The module connection that is `key`'s spawn's own registration.
@@ -969,7 +998,7 @@ impl ForwardingTable {
             .read_inner()?
             .target_authority_by_connection
             .iter()
-            .find(|(_, record)| record.key() == *key)
+            .find(|(_, target)| target.record.key() == *key)
             .map(|(connection, _)| *connection))
     }
 
@@ -4293,20 +4322,26 @@ fn target_authority_locked(inner: &ForwardingInner, module: &ModuleConnection) -
         .target_authority_by_connection
         .get(&module.endpoint.connection_id)
     {
-        Some(record) => {
-            let key = record.key();
-            TargetAuthority::Spawn(
-                AuthorityPair {
+        Some(target) => {
+            let key = target.record.key();
+            let approved_digest = inner
+                .spawn_approved
+                .get(&key)
+                .map(|approved| approved.digest.clone())
+                .unwrap_or_else(|| ApprovedDeclarations::none_approved().digest);
+            let effective_digest = target.effective.as_ref().map(|effective| match effective {
+                EffectiveDeclarationsDigest::Approved => approved_digest.clone(),
+                EffectiveDeclarationsDigest::Requested(digest) => digest.clone(),
+            });
+            TargetAuthority::Spawn {
+                pair: AuthorityPair {
                     epoch: published_epoch_locked(inner, &key),
                     key: key.clone(),
                 },
-                inner
-                    .spawn_approved
-                    .get(&record.key())
-                    .cloned()
-                    .unwrap_or_else(ApprovedDeclarations::none_approved),
-                inner.spawn_marks.contains(&key),
-            )
+                approved_digest,
+                effective_digest,
+                first_party: inner.spawn_marks.contains(&key),
+            }
         }
         None => TargetAuthority::Unsupervised,
     }

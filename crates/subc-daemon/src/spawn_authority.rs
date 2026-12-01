@@ -125,6 +125,13 @@ pub(crate) fn declarations_digest(entries: &ProviderDeclarations) -> Result<Stri
     jcs_digest(&serde_json::Value::Object(digests))
 }
 
+pub(crate) fn requested_declarations_are_effective(
+    nonce_verified: bool,
+    hosts_third_party_code: Option<bool>,
+) -> bool {
+    nonce_verified && hosts_third_party_code == Some(false)
+}
+
 fn jcs_digest(value: &serde_json::Value) -> Result<String, String> {
     let bytes = subc_config::canonical_json(value).map_err(|err| err.to_string())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))

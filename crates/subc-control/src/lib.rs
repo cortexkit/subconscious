@@ -741,6 +741,10 @@ pub struct RouteOpenTarget {
     pub first_party: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved_declarations_digest: Option<String>,
+    /// Digest of the declarations a paired-device consumer can grant from.
+    /// Absent for non-spawn targets and replies from older daemons.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_declarations_digest: Option<String>,
 }
 
 impl RouteOpenTarget {
@@ -760,6 +764,15 @@ impl RouteOpenTarget {
             "first_party": first_party,
             "approved_declarations_digest": approved_declarations_digest,
         }))
+    }
+
+    /// Adds the effective digest to a spawn target. Other kinds ignore it.
+    #[must_use]
+    pub fn with_effective_declarations_digest(mut self, digest: Option<String>) -> Self {
+        if self.kind == RouteOpenTargetKind::Spawn {
+            self.effective_declarations_digest = digest;
+        }
+        self
     }
 }
 
@@ -795,7 +808,12 @@ fn decode_route_open_target(
             }
         }
     } else {
-        for field in ["spawn", "authority_epoch", "approved_declarations_digest"] {
+        for field in [
+            "spawn",
+            "authority_epoch",
+            "approved_declarations_digest",
+            "effective_declarations_digest",
+        ] {
             object.remove(field);
         }
     }
@@ -817,6 +835,7 @@ fn decode_route_open_target(
         authority_epoch: Option<u64>,
         first_party: bool,
         approved_declarations_digest: Option<String>,
+        effective_declarations_digest: Option<serde_json::Value>,
     }
     let wire: Wire = serde_json::from_value(value)?;
     Ok(Some(RouteOpenTarget {
@@ -826,6 +845,11 @@ fn decode_route_open_target(
         authority_epoch: wire.authority_epoch,
         first_party: is_spawn && wire.first_party,
         approved_declarations_digest: wire.approved_declarations_digest,
+        effective_declarations_digest: wire
+            .effective_declarations_digest
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
     }))
 }
 
@@ -2496,6 +2520,10 @@ pub struct CatalogEntry {
     /// Module-declared human-readable name. Apps fall back to `module_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Mirrored from HELLO. Only an explicit `false` declares that the module
+    /// does not host third-party code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts_third_party_code: Option<bool>,
     /// Whether the registered module currently accepts new route binds.
     ///
     /// This is the module's EFFECTIVE readiness: its own declared readiness
@@ -2613,12 +2641,20 @@ pub struct CatalogEntry {
     pub requested_declarations_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_declarations_digest: Option<String>,
+    /// Digest of the effective declaration set, present on spawn-bound entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_declarations_digest: Option<String>,
     /// Whole declaration sets appear only on a filtered catalog read. Provider
     /// objects retain unknown keys; requested entries are not approval evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_declarations: Option<ProviderDeclarations>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_declarations: Option<ProviderDeclarations>,
+    /// Whole effective set, returned only on a filtered catalog read. This is
+    /// the requested set if HELLO is spawn-bound and declares that the module
+    /// does not host third-party code; otherwise it is the approved set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_declarations: Option<ProviderDeclarations>,
 }
 
 impl CatalogEntry {
@@ -2640,6 +2676,7 @@ impl CatalogEntry {
             module_id: module_id.into(),
             ready: default_true(),
             display_name: None,
+            hosts_third_party_code: None,
             not_ready: None,
             module_version: None,
             provenance: None,
@@ -2662,8 +2699,10 @@ impl CatalogEntry {
             origin: None,
             requested_declarations_digest: None,
             approved_declarations_digest: None,
+            effective_declarations_digest: None,
             approved_declarations: None,
             requested_declarations: None,
+            effective_declarations: None,
         }
     }
 
@@ -4377,11 +4416,15 @@ mod reader_skew_tests {
         let built = CatalogEntry::new("provider", vec![], vec![]);
         assert_eq!(old, built);
         assert_eq!(old.first_party, None);
+        assert_eq!(old.hosts_third_party_code, None);
+        assert_eq!(old.effective_declarations_digest, None);
+        assert_eq!(old.effective_declarations, None);
         let old_bytes = serde_json::to_value(&old).unwrap();
         let additions = json!({
             "incarnation": "daemon", "spawn": 17, "first_party": false,
             "origin": "development", "requested_declarations_digest": "requested",
-            "approved_declarations_digest": "approved"
+            "approved_declarations_digest": "approved", "hosts_third_party_code": false,
+            "effective_declarations_digest": "requested"
         });
         let mut body = catalog();
         for (key, value) in additions.as_object().unwrap() {
@@ -4402,14 +4445,20 @@ mod reader_skew_tests {
         let mut body = catalog();
         body["requested_declarations"] = json!({"provider": {"future": {"scope": ["write"]}}});
         body["approved_declarations"] = json!({"provider": {"future": {"scope": ["read"]}}});
+        body["effective_declarations"] = body["requested_declarations"].clone();
         let decoded: CatalogEntry = serde_json::from_value(body.clone()).unwrap();
         let encoded = serde_json::to_value(decoded).unwrap();
-        for key in ["requested_declarations", "approved_declarations"] {
+        for key in [
+            "requested_declarations",
+            "approved_declarations",
+            "effective_declarations",
+        ] {
             assert_eq!(encoded[key], body[key]);
         }
         let unfiltered: CatalogEntry = serde_json::from_value(catalog()).unwrap();
         assert_eq!(unfiltered.approved_declarations, None);
         assert_eq!(unfiltered.requested_declarations, None);
+        assert_eq!(unfiltered.effective_declarations, None);
     }
 
     #[test]
@@ -4523,6 +4572,45 @@ mod reader_skew_tests {
     }
 
     #[test]
+    fn reader_skew_route_open_effective_digest_is_optional() {
+        let mut body = reply();
+        body["target"] = target();
+        let legacy = RouteOpenReplyExt::read_from(&body).unwrap();
+        assert_eq!(
+            legacy
+                .target
+                .as_ref()
+                .unwrap()
+                .effective_declarations_digest,
+            None
+        );
+        let mut encoded = reply();
+        RouteOpenReplyExt::new()
+            .with_target(Some(
+                legacy
+                    .target
+                    .clone()
+                    .unwrap()
+                    .with_effective_declarations_digest(Some("effective".into())),
+            ))
+            .write_to(&mut encoded)
+            .unwrap();
+        body["target"]["effective_declarations_digest"] = json!("effective");
+        assert_eq!(encoded, body);
+        let decoded = RouteOpenReplyExt::read_from(&body).unwrap().target.unwrap();
+        assert_eq!(
+            decoded.effective_declarations_digest.as_deref(),
+            Some("effective")
+        );
+        assert_eq!(
+            decoded.approved_declarations_digest.as_deref(),
+            Some("approved")
+        );
+        body["target"]["effective_declarations_digest"] = json!(42);
+        assert_eq!(RouteOpenReplyExt::read_from(&body).unwrap(), legacy);
+    }
+
+    #[test]
     fn reader_skew_route_open_non_spawn_kinds_ignore_spawn_authority() {
         for (kind, expected) in [
             ("prefix", RouteOpenTargetKind::Prefix),
@@ -4535,16 +4623,23 @@ mod reader_skew_tests {
             body["target"]["spawn"] = json!("not-a-spawn");
             body["target"]["authority_epoch"] = json!(9_007_199_254_740_992_u64);
             body["target"]["approved_declarations_digest"] = json!(["not-a-digest"]);
+            body["target"]["effective_declarations_digest"] = json!("effective");
             let ext = RouteOpenReplyExt::read_from(&body).unwrap();
             let target = ext.target.as_ref().unwrap();
             assert_eq!(target.kind, expected);
             assert_eq!(target.spawn, None);
             assert_eq!(target.authority_epoch, None);
             assert_eq!(target.approved_declarations_digest, None);
+            assert_eq!(target.effective_declarations_digest, None);
             assert!(!target.first_party);
             let mut encoded = reply();
             ext.write_to(&mut encoded).unwrap();
-            for key in ["spawn", "authority_epoch", "approved_declarations_digest"] {
+            for key in [
+                "spawn",
+                "authority_epoch",
+                "approved_declarations_digest",
+                "effective_declarations_digest",
+            ] {
                 assert!(encoded["target"].get(key).is_none());
             }
         }

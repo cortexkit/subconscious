@@ -63,6 +63,14 @@ fn control_wire_shapes_match_golden_json_and_round_trip() {
         );
     }
     assert_golden("catalog_entry", &catalog_entry());
+    let mut entry = CatalogEntry::new("phone-provider", vec![], vec![]).with_nonce_verified(true);
+    entry.hosts_third_party_code = Some(false);
+    entry.effective_declarations_digest = Some("effective".into());
+    entry.effective_declarations = Some(
+        serde_json::from_value(serde_json::json!({"provider": {"phone_operations": ["read"]}}))
+            .unwrap(),
+    );
+    assert_golden("catalog_entry_with_effective_declarations", &entry);
     assert_golden(
         "catalog_entry_display_name",
         &CatalogEntry::new("named-provider", vec![], vec![])

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.54.24
+
+- Publish a spawn-bound module's requested provider declarations as effective
+  when its HELLO explicitly declares that it does not host third-party code.
+  Otherwise use the approved set. Report the effective digest on catalog entries
+  and on route replies for the serving spawn.
+
 ## 0.54.23
 
 - Protect the daemon's dedicated worker threads as soon as their entry points

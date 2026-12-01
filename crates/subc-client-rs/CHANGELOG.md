@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.45.1
+
+- Update workspace dependencies for the new protocol and control wire releases.
+
 ## 0.45.0
 
 - `ServerDescription` gains `disk`, the daemon's data-volume status from

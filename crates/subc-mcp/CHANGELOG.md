@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.26
+
+- Update workspace dependencies for the new protocol and control wire releases.
+
 ## 0.2.25
 
 - Require subc-client-rs 0.45.0.

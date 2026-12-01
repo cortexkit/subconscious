@@ -1,0 +1,16 @@
+{
+  "module_id": "phone-provider",
+  "hosts_third_party_code": false,
+  "ready": true,
+  "roles": [],
+  "control_ops": [],
+  "nonce_verified": true,
+  "effective_declarations_digest": "effective",
+  "effective_declarations": {
+    "provider": {
+      "phone_operations": [
+        "read"
+      ]
+    }
+  }
+}

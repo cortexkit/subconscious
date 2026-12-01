@@ -63,9 +63,9 @@ so over a second, client connection. Test:
 | `server.describe` | Protocol version, advertised ops and capabilities, connected client count, counters, build commit and lock digest, capability-requirement status, machine id, data-volume status (`disk`), and the answering daemon's `pid` and `uptime_ms` (including time spent asleep). | `build_git_sha`, `build_lock_digest`, `machine_id`, `disk`, `pid` and `uptime_ms` are absent from daemons that predate them. The daemon's version is in the connection file and the handshake, not here. |
 | `app.open` | Ask the daemon to start a known installed operator app. | Unprivileged; starting an app grants nothing. Standalone request/reply bodies, not variants of the exhaustive control enums. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
-| `catalog.list` | Registered modules with their manifests' roles, capabilities, readiness, optional `display_name` and optional `rich_ui` descriptor. Optional `module_id` narrows the list. | An unregistered id gives an empty list, not an error. This is the wire registry, not the supervised roster. `display_name` is copied from the manifest and omitted when undeclared; apps fall back to the bare `module_id`. It is already-trimmed plain text of 1–40 Unicode scalar values, with no Cc controls or bidi formatting characters (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069); invalid names refuse HELLO as `invalid_manifest`, never silently trimmed or truncated. `rich_ui` is opaque and fixed for the registration's lifetime; `nonce_verified: true` appears only when HELLO passes the launch-nonce check required for a reserved module or swap candidate. Optional fields are omitted when absent/unverified, preserving legacy entry bytes. |
+| `catalog.list` | Registered modules with their manifests' roles, capabilities, readiness, optional `display_name`, `rich_ui` and `hosts_third_party_code`. Optional `module_id` narrows the list. | An unregistered id gives an empty list, not an error. This is the wire registry, not the supervised roster. `display_name` is copied from the manifest and omitted when undeclared; apps fall back to the bare `module_id`. It is already-trimmed plain text of 1–40 Unicode scalar values, with no Cc controls or bidi formatting characters (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069); invalid names refuse HELLO as `invalid_manifest`, never silently trimmed or truncated. `rich_ui` is opaque and fixed for the registration's lifetime. `nonce_verified: true` marks a HELLO bound to supervised code by a private registration channel, prefix claim, or launch nonce. Spawn-bound modules declaring `hosts_third_party_code: false` publish their requested declarations as effective; otherwise the approved set is effective. See [Provider declarations for paired devices](#provider-declarations-for-paired-devices). |
 | `catalog.watch` | Follow catalog generations on channel 0. | The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
-| `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`. |
+| `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
 | `supervisor.list` | Supervised modules with state, health, restart counts and policy. | Each entry's optional `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
 | `supervisor.health` | Cached health for every supervised module. | |
@@ -104,6 +104,35 @@ values. To compare a start or stop with the configuration, read the target's
 configured entry (for example, a daemon without a config file), and on older
 daemons. Absent values are omitted rather than serialized as `null`, preserving
 older list-entry bytes.
+
+### Provider declarations for paired devices
+
+A module's HELLO `provider_declarations` contains its requested provider-owned
+objects. The daemon publishes that requested set as the effective set only when
+the entry is spawn-bound (`nonce_verified: true`) and HELLO explicitly declares
+`hosts_third_party_code: false`. If either condition is missing, the effective
+set is the set the configuration gate approved. The requested and approved sets
+keep their meanings: the set the module declared in its HELLO, and the set
+approved through configuration.
+
+A spawn-bound entry carries `effective_declarations_digest` in `catalog.list`.
+Only a read filtered by `module_id` also returns the whole `effective_declarations`
+set. A non-spawn-bound entry can return the approved set on a filtered read but
+does not carry an effective digest. A new registration advances `catalog.watch`,
+including after a disconnect or a respawn that changes the effective set.
+
+A paired-device consumer such as Callosum grants from `effective_declarations`
+only after it verifies proof that a supported release build established the
+paired session, such as App Attest for a released iPhone app. The daemon does not
+verify that proof. Before dispatching a call based on such a grant, the consumer
+checks that the `route.open` reply's `target` matches
+the catalog entry's daemon incarnation, spawn and `effective_declarations_digest`.
+The digest covers the set, not the spawn identity: a respawn with the same set
+has the same digest but a different spawn. Do not substitute the target's
+`approved_declarations_digest` or the catalog's `first_party` flag for this check.
+Prefix children can have an effective set and digest in the catalog, but their
+`route.open` target carries neither a spawn identity nor an effective digest, so
+their declarations are not usable for device grants.
 
 ### Module settings
 

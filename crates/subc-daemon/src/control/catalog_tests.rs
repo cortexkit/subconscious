@@ -103,7 +103,7 @@ fn catalog_cache_reuses_serialized_replies_and_invalidates_every_catalog_change(
     let authority = crate::spawn_authority::SpawnAuthorityRecord::new("cache-test", 1, "declaring");
     handler
         .forwarding
-        .bind_target_authority(ConnectionId::new(1), authority.clone())
+        .bind_target_authority(ConnectionId::new(1), authority.clone(), None)
         .unwrap();
     registry.catalog_authority_changed().unwrap();
     assert_cached_catalog_matches(&handler);
@@ -500,6 +500,81 @@ async fn catalog_watch_current_appear_leave_promote_and_authority_changes() {
     assert_eq!(generation(&mut rx).await, 3);
     handler.cleanup_connection(ConnectionId::new(2)).unwrap();
     assert_eq!(generation(&mut rx).await, 4);
+    handler.cleanup_connection(ctx.connection_id).unwrap();
+}
+
+#[tokio::test]
+async fn catalog_watch_publishes_effective_declarations_on_reconnect_and_respawn() {
+    use crate::spawn_authority::{SpawnAuthorityRecord, declarations_digest};
+
+    let registry = Arc::new(Registry::default());
+    let handler = ControlHandler::new(registry.clone());
+    let (ctx, mut rx) = route_ctx(ConnectionId::new(90));
+    watch(&handler, &ctx).await;
+    let mut previous_generation = generation(&mut rx).await;
+    let approved: ProviderDeclarations =
+        serde_json::from_value(json!({"provider": {"operation": "read"}})).unwrap();
+    let mut previous_connection = None;
+    let mut observed = Vec::new();
+
+    for (index, (spawn, verified, hosts, revision, effective_is_requested)) in [
+        (1, true, Some(false), 1, true),
+        (1, true, Some(true), 1, false),
+        (1, true, None, 1, false),
+        (2, true, Some(false), 1, true),
+        (3, true, Some(false), 2, true),
+        (4, false, Some(false), 2, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(previous) = previous_connection {
+            registry.deregister_connection(previous).unwrap();
+            previous_generation = generation(&mut rx).await;
+        }
+        let connection = ConnectionId::new(index as u64 + 1);
+        let mut manifest = manifest("declaring", PROTOCOL_VERSION);
+        let requested: ProviderDeclarations = serde_json::from_value(json!({
+            "provider": {"operation": "write", "revision": revision},
+            "another-provider": {"nested": ["opaque", 1]}
+        }))
+        .unwrap();
+        manifest.hosts_third_party_code = hosts;
+        manifest.provider_declarations = Some(requested.clone());
+        registry
+            .register_unpublished_verified_with_control_ops(
+                manifest, PROTOCOL_VERSION, connection, vec![], verified,
+            )
+            .unwrap();
+        let record = SpawnAuthorityRecord::new("effective-test", spawn, "declaring");
+        record.set_approved_for_test(approved.clone());
+        handler.forwarding.bind_target_authority(connection, record, None).unwrap();
+        assert!(registry.publish_registration(connection).unwrap());
+        let published_generation = generation(&mut rx).await;
+        assert!(published_generation > previous_generation);
+
+        let (reply, filtered) = catalog(&handler, Some("declaring"));
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["generation"], published_generation);
+        let entry = &filtered[0];
+        let expected = if effective_is_requested { &requested } else { &approved };
+        assert_eq!(entry.spawn, Some(spawn));
+        assert_eq!(entry.nonce_verified, verified);
+        assert_eq!(entry.hosts_third_party_code, hosts);
+        assert_eq!(entry.effective_declarations.as_ref(), Some(expected));
+        let digest = verified.then(|| declarations_digest(expected).unwrap());
+        assert_eq!(entry.effective_declarations_digest, digest);
+        let (reply, unfiltered) = catalog(&handler, None);
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert!(body["modules"][0].get("effective_declarations").is_none());
+        assert_eq!(unfiltered[0].effective_declarations_digest, digest);
+        observed.push(digest);
+        previous_generation = published_generation;
+        previous_connection = Some(connection);
+    }
+    assert_ne!(observed[0], observed[1], "hosting status changes the effective set");
+    assert_eq!(observed[0], observed[3], "same set on another spawn");
+    assert_ne!(observed[3], observed[4], "different set on another spawn");
     handler.cleanup_connection(ctx.connection_id).unwrap();
 }
 

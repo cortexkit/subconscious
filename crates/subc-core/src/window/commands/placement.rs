@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use super::{
     super::{
@@ -390,21 +393,7 @@ pub(super) fn verify_done(root: &Path, step: &Step, host: &mut impl Host) -> Res
         Action::Activation {
             before: Activation::Daemon { process },
         } => {
-            if !host.manager_live()? {
-                return Err("the manager does not report the daemon live".into());
-            }
-            let now = host
-                .daemon()?
-                .ok_or("the daemon did not report its live incarnation")?;
-            if process
-                .as_ref()
-                .is_some_and(|before| before.same_process(&now))
-            {
-                return Err(format!(
-                    "the daemon is still the recorded incarnation ({})",
-                    now.describe()
-                ));
-            }
+            let now = wait_for_new_daemon(host, process.as_ref())?;
             if host.has_running_image_proof() {
                 let path = host.daemon_path()?;
                 if !host.image_matches(&now, &path) {
@@ -437,6 +426,31 @@ pub(super) fn verify_done(root: &Path, step: &Step, host: &mut impl Host) -> Res
                 return Err(format!("module {id} reports a running-image disagreement"));
             }
             Ok(())
+        }
+    }
+}
+
+fn wait_for_new_daemon(host: &mut impl Host, before: Option<&Owner>) -> Result<Owner, String> {
+    let deadline = host.now() + Duration::from_secs(30);
+    loop {
+        let waiting = if host.manager_live()? {
+            match host.daemon()? {
+                Some(now) if before.is_some_and(|before| before.same_process(&now)) => format!(
+                    "the daemon is still the recorded incarnation ({})",
+                    now.describe()
+                ),
+                Some(now) => return Ok(now),
+                None => "the daemon did not report its live incarnation".into(),
+            }
+        } else {
+            "the manager does not report the daemon live".into()
+        };
+        let remaining = deadline.saturating_duration_since(host.now());
+        if !remaining.is_zero() {
+            host.sleep(Duration::from_secs(1).min(remaining));
+        }
+        if host.now() >= deadline {
+            return Err(waiting);
         }
     }
 }

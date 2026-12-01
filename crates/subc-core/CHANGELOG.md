@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.54
+
+- `ck upgrade` waits for a restarted daemon to publish its identity before
+  marking its activation done.
+
 ## 0.24.53
 
 - Build against the daemon's protected Windows module launcher and verify it

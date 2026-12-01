@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use cortexkit_test_support::ScratchDir;
@@ -10,7 +11,7 @@ use super::{host::ModuleReading, *};
 use crate::stack::host::ProcessReading;
 use crate::{
     setup::install_journal::open_journal,
-    window::journal::{content, Action, Role, SnapshotTransfer},
+    window::journal::{content, Action, Activation, Role, SnapshotTransfer, Step},
 };
 
 const NOW: u64 = 1_709_251_199_123;
@@ -19,7 +20,10 @@ struct Fake {
     stamped: Option<bool>,
     liveness: Liveness,
     manager: Result<bool, String>,
+    manager_reads: usize,
     daemon: Option<Owner>,
+    daemon_unpublished_reads: usize,
+    now: Instant,
     daemon_path: PathBuf,
     module_state: Option<(u64, bool, bool)>,
     image_proof: bool,
@@ -32,7 +36,10 @@ impl Default for Fake {
             stamped: Some(false),
             liveness: Liveness::Alive,
             manager: Ok(false),
+            manager_reads: 0,
             daemon: None,
+            daemon_unpublished_reads: 0,
+            now: Instant::now(),
             daemon_path: PathBuf::new(),
             module_state: None,
             image_proof: false,
@@ -56,13 +63,24 @@ impl Host for Fake {
         self.liveness
     }
     fn manager_live(&mut self) -> Result<bool, String> {
+        self.manager_reads += 1;
         self.manager.clone()
     }
     fn daemon_path(&self) -> Result<PathBuf, String> {
         Ok(self.daemon_path.clone())
     }
     fn daemon(&mut self) -> Result<Option<Owner>, String> {
+        if self.daemon_unpublished_reads > 0 {
+            self.daemon_unpublished_reads -= 1;
+            return Ok(None);
+        }
         Ok(self.daemon.clone())
+    }
+    fn now(&self) -> Instant {
+        self.now
+    }
+    fn sleep(&mut self, duration: Duration) {
+        self.now += duration;
     }
     fn module(&mut self, id: &str) -> Result<ModuleReading, String> {
         let (generation, live, image_disagrees) =
@@ -996,6 +1014,53 @@ async fn reachable_daemon_without_local_endpoint_is_not_offline() {
             .contains("has no endpoint for the requested transport"),
         "{error}"
     );
+}
+
+fn daemon_activation_step() -> Step {
+    Step {
+        target: "daemon".into(),
+        action: Action::Activation {
+            before: Activation::Daemon {
+                process: Some(identity(30, 123)),
+            },
+        },
+        module: None,
+        role: None,
+        owner: identity(10, 123),
+        config_generation: None,
+    }
+}
+
+#[test]
+fn daemon_activation_waits_for_identity_publication() {
+    let mut host = Fake {
+        manager: Ok(true),
+        daemon: Some(identity(30, 124)),
+        daemon_unpublished_reads: 2,
+        ..Fake::default()
+    };
+    let start = host.now;
+
+    placement::verify_done(Path::new("."), &daemon_activation_step(), &mut host).unwrap();
+
+    assert_eq!(host.now - start, Duration::from_secs(2));
+    assert_eq!(host.manager_reads, 3);
+}
+
+#[test]
+fn daemon_activation_times_out_when_identity_stays_unavailable() {
+    let mut host = Fake {
+        manager: Ok(true),
+        ..Fake::default()
+    };
+    let start = host.now;
+
+    let error =
+        placement::verify_done(Path::new("."), &daemon_activation_step(), &mut host).unwrap_err();
+
+    assert_eq!(error, "the daemon did not report its live incarnation");
+    assert_eq!(host.now - start, Duration::from_secs(30));
+    assert_eq!(host.manager_reads, 30);
 }
 
 #[test]

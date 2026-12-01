@@ -142,8 +142,11 @@ fn worker_subprocess() {
 
 #[test]
 fn doctor_nested_fix_refuses_wrong_token_and_argv_before_starting_a_worker() {
-    let (_scratch, path, mut broker) = temp();
     for wrong_token in [true, false] {
+        // A fresh talk per case: the request lock is a whole-file lock, and a
+        // process another test forks in this binary holds a copy of the first
+        // case's lock until it execs, so reusing the talk can see it as busy.
+        let (_scratch, path, mut broker) = temp();
         let mut request = request(&broker);
         if wrong_token {
             request.token = "wrong token".into();

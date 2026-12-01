@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use subc_client_rs::{ConsumerOptions, SubcConsumer, SupervisorListResponse};
@@ -29,6 +29,12 @@ pub(super) trait Host {
     fn manager_live(&mut self) -> Result<bool, String>;
     fn daemon_path(&self) -> Result<PathBuf, String>;
     fn daemon(&mut self) -> Result<Option<Owner>, String>;
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn sleep(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
     fn module(&mut self, id: &str) -> Result<ModuleReading, String>;
     fn has_running_image_proof(&self) -> bool;
     fn image_matches(&self, daemon: &Owner, path: &Path) -> bool;
@@ -145,9 +151,10 @@ impl Host for SystemHost<'_> {
         let Ok(list) = self.list() else {
             return Ok(None);
         };
-        let daemon = list
-            .daemon
-            .ok_or("supervisor.list did not report the daemon's identity")?;
+        let Some(daemon) = list.daemon else {
+            // The daemon can answer before it has published its own identity.
+            return Ok(None);
+        };
         let identity = owner::capture(daemon.pid)?;
         if subc_os::process_start_time_ms(daemon.pid) != Some(daemon.start_time_ms)
             || identity.liveness() != Liveness::Alive

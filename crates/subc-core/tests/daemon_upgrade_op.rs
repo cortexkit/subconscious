@@ -1365,7 +1365,29 @@ async fn candidate_path_replaced_during_final_hash_refuses_exec() {
     let failed = daemon.last_upgrade().await;
     assert_eq!(failed["outcome"], "failed", "{failed}");
     assert_eq!(failed["stage"], "rehash", "{failed}");
-    assert!(daemon_logs(&daemon.root).contains("candidate changed while hashing"));
+    // The refusal must come from the changed candidate, not from the final-hash
+    // fixture gate giving up, which fails the same stage with its own error.
+    let logs = daemon_logs(&daemon.root);
+    assert!(
+        logs.contains(r#"stage=rehash error="candidate changed while hashing""#),
+        "{logs}"
+    );
+    // The phase lines name each step of the attempt, so a stall shows in the log.
+    let phases = [
+        "handover_synced",
+        "final_hash_gate_entered",
+        "final_hash_gate_left",
+        "final_hash_finished",
+        "exec_returned",
+    ];
+    let positions: Vec<_> = phases
+        .iter()
+        .map(|phase| logs.find(&format!("phase={phase} ")))
+        .collect();
+    assert!(
+        positions.iter().all(Option::is_some) && positions.is_sorted(),
+        "phases {phases:?} missing or out of order: {logs}"
+    );
     assert!(!daemon.handover().exists());
     assert!(!daemon.root.join("replacement").exists());
     daemon.assert_local_serving().await;

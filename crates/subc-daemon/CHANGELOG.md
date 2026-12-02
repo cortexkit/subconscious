@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.56.2
+
+- Log one info line per in-place upgrade step from the handover write to
+  exec (handover write, fsync, final hash, exec call and return), with the
+  attempt id and the milliseconds since the request was admitted. The
+  listeners stay paused for the whole attempt, so a stalled step otherwise
+  shows only as client handshake timeouts.
+- Test fixture gates log when they wait and when they give up, and a gate
+  that gives up reports its own error text.
+
 ## 0.56.1
 
 - On macOS, let route binds wait up to five seconds for desktop app evidence

@@ -900,6 +900,24 @@ mod unix {
             .with_detail(serde_json::json!({"reason": reason}))
     }
 
+    /// Logs one info line as an attempt enters each step between writing the
+    /// handover and exec. The listeners stay paused during these steps, so a
+    /// step that stalls shows to clients only as a handshake timeout. These
+    /// lines name the stalled step and its start time (milliseconds since the
+    /// request was admitted).
+    #[derive(Clone, Copy)]
+    struct PhaseLog {
+        attempt_id: HexBytes<16>,
+        admitted: std::time::Instant,
+    }
+
+    impl PhaseLog {
+        fn mark(self, phase: &'static str) {
+            let elapsed_ms = u64::try_from(self.admitted.elapsed().as_millis()).unwrap_or(u64::MAX);
+            info!(attempt_id = ?self.attempt_id, phase, elapsed_ms, "daemon upgrade phase");
+        }
+    }
+
     #[derive(Default)]
     struct Progress {
         // Stop commands may consume the child before returning an error.
@@ -928,6 +946,7 @@ mod unix {
             locks: Vec<LockWitness>,
             checksum: HexBytes<32>,
         ) {
+            let admitted = std::time::Instant::now();
             let candidate = match self.boot.verify(checksum, &self.hooks).await {
                 Ok(candidate) => candidate,
                 Err(body) => {
@@ -956,6 +975,10 @@ mod unix {
                 }
             };
             let started_at_ms = now_ms();
+            let phases = PhaseLog {
+                attempt_id: id,
+                admitted,
+            };
             let mut progress = Progress::default();
             forwarding.upgrade_refusals.begin();
             #[cfg(feature = "test-support")]
@@ -977,6 +1000,7 @@ mod unix {
                     locks,
                     id,
                     started_at_ms,
+                    phases,
                     &mut progress,
                 )
                 .await;
@@ -1056,6 +1080,7 @@ mod unix {
             locks: Vec<LockWitness>,
             id: HexBytes<16>,
             started_at_ms: u64,
+            phases: PhaseLog,
             progress: &mut Progress,
         ) -> (Stage, io::Error) {
             match self.prepare(attempt, forwarding, progress).await {
@@ -1199,6 +1224,7 @@ mod unix {
                             document,
                             &candidate.file,
                             &self.hooks,
+                            phases,
                         )
                     };
                     if tokio::runtime::Handle::current().runtime_flavor()
@@ -1851,6 +1877,7 @@ mod unix {
             mut document: Handover,
             candidate: &File,
             hooks: &Hooks,
+            phases: PhaseLog,
         ) -> (Stage, io::Error) {
             let mut write = || -> io::Result<HandoverFile> {
                 if hooks
@@ -1859,6 +1886,7 @@ mod unix {
                 {
                     return Err(io::Error::other("injected handover write failure"));
                 }
+                phases.mark("handover_write_started");
                 let mut file = OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -1881,7 +1909,9 @@ mod unix {
                     bytes
                 };
                 file.write_all(&bytes)?;
+                phases.mark("handover_fsync_started");
                 file.sync_all()?;
+                phases.mark("handover_synced");
                 Ok(unlink)
             };
             let _handover = match write() {
@@ -1904,7 +1934,7 @@ mod unix {
             } else {
                 ExecTarget::Descriptor(candidate.as_fd())
             };
-            match child_spawn::exec_with_descriptors(
+            let result = child_spawn::exec_with_descriptors(
                 target,
                 &self.exec,
                 &fds,
@@ -1918,15 +1948,22 @@ mod unix {
                     // catch such a change earlier without rereading the image;
                     // only this digest proves the bytes we exec are the ones
                     // the operator approved.
-                    let (stamp, digest) = hash_candidate_after_stamp(candidate, || {
+                    // The gap since the handover was synced is the wait for
+                    // the fork lock plus the descriptor flag changes.
+                    phases.mark("final_hash_started");
+                    let hashed = hash_candidate_after_stamp(candidate, || {
                         // Pause after the first metadata sample so the fixture
                         // can verify that a change during hashing is refused.
                         #[cfg(feature = "test-support")]
                         if let Some(gate) = &hooks.receipt_gate {
+                            phases.mark("final_hash_gate_entered");
                             fixture_tests::wait_at_gate_blocking(gate, 2)?;
+                            phases.mark("final_hash_gate_left");
                         }
                         Ok(())
-                    })?;
+                    });
+                    phases.mark("final_hash_finished");
+                    let (stamp, digest) = hashed?;
                     #[cfg(target_os = "linux")]
                     let _ = (boot, stamp);
                     #[cfg(target_os = "macos")]
@@ -1936,9 +1973,14 @@ mod unix {
                     if digest != expected {
                         return Err(io::Error::other("candidate sha256 changed before exec"));
                     }
+                    phases.mark("exec_call");
                     Ok(())
                 },
-            ) {
+            );
+            // Exec only returns on failure; the unwind warning that follows
+            // carries the stage and error.
+            phases.mark("exec_returned");
+            match result {
                 ExecImageError::DescriptorFlags(error) => (Stage::FdFlags, error),
                 ExecImageError::Recheck(error) => (Stage::Rehash, error),
                 ExecImageError::Exec(error) => (Stage::Exec, error),

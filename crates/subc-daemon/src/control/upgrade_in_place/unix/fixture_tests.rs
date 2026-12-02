@@ -29,22 +29,62 @@ impl Hooks {
     }
 }
 
+/// How long a fixture gate waits for the test to release it. A gate that gives
+/// up fails the upgrade step with an error naming the gate, so a test that
+/// never released it reads that error instead of a generic timeout.
+const GATE_WAIT: Duration = Duration::from_secs(20);
+
+fn gate_gave_up(phase: u8, error: io::Error) -> io::Error {
+    let error = if matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ) {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "upgrade fixture gate {phase} was not released within {} s",
+                GATE_WAIT.as_secs()
+            ),
+        )
+    } else {
+        io::Error::new(
+            error.kind(),
+            format!("upgrade fixture gate {phase} failed: {error}"),
+        )
+    };
+    tracing::warn!(phase, %error, "upgrade fixture gate gave up");
+    error
+}
+
 pub(crate) async fn wait_at_gate(path: &Path, phase: u8) -> io::Result<()> {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tracing::info!(phase, "upgrade fixture gate waiting");
+    let waited = tokio::time::timeout(GATE_WAIT, async {
         let mut stream = tokio::net::UnixStream::connect(path).await?;
         stream.write_u8(phase).await?;
         stream.read_u8().await?;
         Ok(())
     })
-    .await?
+    .await;
+    match waited {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(gate_gave_up(phase, error)),
+        Err(_) => Err(gate_gave_up(
+            phase,
+            io::Error::from(io::ErrorKind::TimedOut),
+        )),
+    }
 }
 
 pub(crate) fn wait_at_gate_blocking(path: &Path, phase: u8) -> io::Result<()> {
     use std::io::{Read, Write};
 
-    let mut stream = std::os::unix::net::UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(20)))?;
-    stream.write_all(&[phase])?;
-    stream.read_exact(&mut [0])
+    tracing::info!(phase, "upgrade fixture gate waiting");
+    let wait = || -> io::Result<()> {
+        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(GATE_WAIT))?;
+        stream.set_write_timeout(Some(GATE_WAIT))?;
+        stream.write_all(&[phase])?;
+        stream.read_exact(&mut [0])
+    };
+    wait().map_err(|error| gate_gave_up(phase, error))
 }

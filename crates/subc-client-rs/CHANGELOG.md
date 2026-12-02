@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.47.1
+
+- Add `request_cancellable_with_reply` and `RequestReservation::send_with_reply`
+  for framed or unframed unary requests sent once on an existing route, without
+  reopening or resending. Both preserve the reply's binary flag, even when the
+  request was not framed. Existing byte-only methods keep their signatures.
+
 ## 0.47.0
 
 - Require `subc-transport` 0.19.0, the minor release for `subc-protocol` 0.39.

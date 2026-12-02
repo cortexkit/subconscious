@@ -184,6 +184,7 @@ impl ModuleHandler for BinaryReplyHandler {
                         serde_json::json!({"method": "chunk", "params": {"offset": 17}})
                     );
                     assert_eq!(payload, binary_body());
+                    ctx.mark_binary_reply();
                     HandlerOutcome::Response(
                         subc_protocol::framed_body::encode(&head, payload).unwrap(),
                     )
@@ -443,6 +444,75 @@ async fn binary_reply_managed_companions_report_terminal_binary_flag() {
             .await
             .unwrap();
         assert_eq!(reply.is_binary(), binary);
+        assert_eq!(reply.into_body(), expected);
+    }
+    consumer.close().await;
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pinned_cancellable_unframed_request_preserves_binary_reply_flag() {
+    let harness = BinaryHarness::start().await;
+    let consumer = harness.consumer().await;
+    let route = consumer
+        .open_route(
+            tool_target(BINARY_MODULE_ID),
+            consumer_identity("pinned-binary-reply"),
+            fast_call_options(),
+        )
+        .await
+        .unwrap();
+    for (body, expected, binary) in [
+        (b"binary".to_vec(), binary_body(), true),
+        (b"{}".to_vec(), b"{}".to_vec(), false),
+    ] {
+        let (_cancel, reply) =
+            consumer.request_cancellable_with_reply(&route, body, false, fast_call_options());
+        let reply = reply.await.unwrap();
+        assert_eq!(reply.is_binary(), binary);
+        assert_eq!(reply.into_body(), expected);
+    }
+    consumer.close().await;
+    harness.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pinned_cancellable_and_reserved_requests_preserve_framed_replies() {
+    let harness = BinaryHarness::start().await;
+    let consumer = harness.consumer().await;
+    let route = consumer
+        .open_route(
+            subc_protocol::RouteTarget::ManagementSurface {
+                module_id: BINARY_MODULE_ID.into(),
+            },
+            consumer_identity("pinned-framed-reply"),
+            fast_call_options(),
+        )
+        .await
+        .unwrap();
+    let head = serde_json::json!({"method": "chunk", "params": {"offset": 17}});
+    let framed = subc_protocol::framed_body::encode(&head, &binary_body()).unwrap();
+    let (_cancel, reply) =
+        consumer.request_cancellable_with_reply(&route, framed.clone(), true, fast_call_options());
+    let reply = reply.await.unwrap();
+    assert!(reply.is_binary());
+    assert_eq!(reply.into_body(), framed);
+
+    for (body, framed_request, expected) in [
+        (framed.clone(), true, framed),
+        (b"binary".to_vec(), false, binary_body()),
+    ] {
+        let opts = fast_call_options();
+        let body = subc_client_rs::RequestBody::new(body).unwrap();
+        let reserved = consumer
+            .reserve(&route, tokio::time::Instant::now() + opts.timeout)
+            .await
+            .unwrap();
+        let corr = reserved.correlation_id();
+        let (sent_corr, reply) = reserved.send_with_reply(body, framed_request, opts);
+        assert_eq!(sent_corr, corr);
+        let reply = reply.await.unwrap();
+        assert!(reply.is_binary());
         assert_eq!(reply.into_body(), expected);
     }
     consumer.close().await;

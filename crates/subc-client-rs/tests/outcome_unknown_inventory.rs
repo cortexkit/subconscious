@@ -130,7 +130,7 @@ fn scan(directory: &Path, inventory: &mut Inventory) {
         } else if path.extension().is_some_and(|extension| extension == "rs") {
             let source = fs::read_to_string(&path).unwrap();
             let expected = if path.file_name().unwrap() == "consumer.rs" {
-                18
+                19
             } else {
                 0
             };

@@ -97,8 +97,11 @@ mod reconnect;
 use reconnect::is_reconnect_transient;
 mod slots;
 use slots::*;
+mod pinned;
 mod reservation;
-pub use reservation::{CorrelationId, PendingReply, RequestBody, RequestReservation};
+pub use reservation::{
+    CorrelationId, PendingCallReply, PendingReply, RequestBody, RequestReservation,
+};
 mod catalog;
 mod config_ops;
 mod supervisor_ops;
@@ -1009,7 +1012,7 @@ impl From<CallError> for AppOpenError {
     }
 }
 
-/// A managed unary reply with the module's raw-body declaration preserved.
+/// A unary reply that keeps the reply frame's binary flag.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallReply {
@@ -2184,7 +2187,9 @@ impl SubcConsumer {
         body: Vec<u8>,
         opts: CallOptions,
     ) -> Result<Vec<u8>, CallError> {
-        self.request_inner(handle, body, opts, None).await
+        self.request_inner(handle, body, false, opts, None, true)
+            .await
+            .map(CallReply::into_body)
     }
 
     /// Like [`Self::request`], with explicit cancellation of the in-flight request.
@@ -2194,6 +2199,8 @@ impl SubcConsumer {
     /// request's route; it does not stop waiting for the provider's Response or Error.
     /// Dropping the handle sends nothing. Dropping the future only removes its
     /// pending registration, **without sending Cancel**.
+    /// Use [`Self::request_cancellable_with_reply`] to inspect the reply's
+    /// binary flag, including for an unframed request.
     ///
     /// ```no_run
     /// # async fn turn(consumer: &subc_client_rs::SubcConsumer,
@@ -2221,71 +2228,33 @@ impl SubcConsumer {
         CancelHandle,
         impl Future<Output = Result<Vec<u8>, CallError>> + Send + '_,
     ) {
-        let consumer = self;
-        let handle = *handle;
-        let (cancel, registration) = CancelRegistration::new(Arc::clone(&self.shared));
-        let future = async move {
-            let guard = registration;
-            consumer
-                .request_inner(&handle, body, opts, Some(Arc::clone(&guard.state)))
-                .await
-        };
-        (cancel, future)
+        let (cancel, reply) = self.request_cancellable_inner(handle, body, false, opts, true);
+        (cancel, async move { reply.await.map(CallReply::into_body) })
     }
 
-    async fn request_inner(
+    /// Send at most once on an already-open route and preserve the reply's
+    /// binary flag. Set `binary` only if `body` is already encoded as a framed
+    /// request. An unframed request can still receive a binary reply.
+    ///
+    /// Unlike managed calls, this never reopens the route or retries even a
+    /// busy refusal. Use it when permission to send depends on the provider
+    /// identity checked at route open. If the route closes after sending and
+    /// before a terminal reply, the error is [`CallError::OutcomeUnknown`].
+    ///
+    /// Sending is lazy and cancellation is advisory, as in
+    /// [`Self::request_cancellable`]. `opts.scope` must be `None`: the scope was
+    /// selected when the handle was opened.
+    pub fn request_cancellable_with_reply(
         &self,
         handle: &RouteHandle,
         body: Vec<u8>,
+        binary: bool,
         opts: CallOptions,
-        cancel: Option<Arc<UnaryCancel>>,
-    ) -> Result<Vec<u8>, CallError> {
-        opts.reject_scope()?;
-        let deadline = Instant::now() + opts.timeout;
-        let route = self.shared.route_state(*handle)?;
-        let permit = route.acquire(false, deadline, cancel.as_ref()).await?;
-        let mut busy_delay = Duration::from_millis(25);
-        loop {
-            let result = self
-                .shared
-                .send_request_with_slot(
-                    RequestSend {
-                        binary: false,
-                        expected_handle: Some(*handle),
-                        channel: handle.channel,
-                        epoch: handle.epoch,
-                        body: body.clone(),
-                        priority: opts.priority,
-                        admission_class: opts.admission_class,
-                        deadline,
-                        retain_late_route_open: false,
-                        route_open_reverse_requests: None,
-                    },
-                    cancel.clone(),
-                    Some(Arc::clone(&permit)),
-                )
-                .await;
-            match result? {
-                TerminalFrame::Response { body, .. } => return Ok(body),
-                TerminalFrame::StreamEnd => return Ok(Vec::new()),
-                TerminalFrame::Error { body, flags }
-                    if error_codes::is_route_busy_retryable(flags, &body.code, route.opted_in) =>
-                {
-                    if !self
-                        .shared
-                        .busy_backoff(deadline, busy_delay, cancel.as_ref())
-                        .await
-                    {
-                        return Err(busy_error(&body));
-                    }
-                    busy_delay = (busy_delay * 2).min(Duration::from_secs(1));
-                    self.shared.validate_current_handle(*handle)?;
-                }
-                TerminalFrame::Error { body, flags } => {
-                    return Err(CallError::from_established_route_error(flags, body));
-                }
-            }
-        }
+    ) -> (
+        CancelHandle,
+        impl Future<Output = Result<CallReply, CallError>> + Send + '_,
+    ) {
+        self.request_cancellable_inner(handle, body, binary, opts, false)
     }
 
     /// Start a held-open request using an already-opened route handle.
@@ -8351,6 +8320,54 @@ mod tests {
             shared: Arc::clone(&shared),
         };
         (shared, consumer, rx, handle, sem)
+    }
+
+    #[tokio::test]
+    async fn pinned_cancellable_route_end_is_outcome_unknown_without_reopening_or_resending() {
+        let (shared, consumer, rx, handle, _) = reservation_stand_in(1, 4);
+        let (writer, mut peer) = tokio::io::duplex(1024);
+        let writer = tokio::spawn(writer_loop(Arc::clone(&shared), writer, rx, 1));
+        let (_cancel, reply) = consumer.request_cancellable_with_reply(
+            &handle,
+            b"once".to_vec(),
+            false,
+            CallOptions::default(),
+        );
+        let close_after_receipt = async {
+            let request = read_frame(&mut peer).await.unwrap().unwrap();
+            assert_eq!(request.header.ty, FrameType::Request);
+            assert_eq!(request.header.channel, handle.channel);
+            assert_eq!(request.header.epoch, handle.epoch);
+            assert_eq!(request.body, b"once");
+            let goodbye = Frame::build(
+                FrameType::Goodbye,
+                Flags(0),
+                handle.channel,
+                handle.epoch,
+                0,
+                Vec::new(),
+            )
+            .unwrap();
+            assert!(dispatch_frame(&shared, 1, goodbye).await);
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(reply, close_after_receipt)
+        })
+        .await
+        .expect("the request must settle after the route closes");
+        let error = result.unwrap_err();
+        assert!(matches!(error, CallError::OutcomeUnknown(_)), "{error:?}");
+        assert_eq!(error.outcome_cause(), Some(OutcomeUnknownCause::RouteEnded));
+
+        // Closing the consumer drains the writer. EOF proves the peer received
+        // neither another data request nor a channel-zero route.open.
+        consumer.close().await;
+        let extra = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut peer))
+            .await
+            .expect("the writer must close its half")
+            .unwrap();
+        assert!(extra.is_none(), "unexpected outbound frame: {extra:?}");
+        writer.await.unwrap();
     }
 
     #[tokio::test]

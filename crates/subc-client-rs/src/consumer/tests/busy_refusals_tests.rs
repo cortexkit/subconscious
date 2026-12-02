@@ -102,6 +102,31 @@ impl Rig {
 }
 
 #[tokio::test(start_paused = true)]
+async fn pinned_cancellable_busy_refusal_does_not_retry() {
+    let mut rig = Rig::new(Some(1), None);
+    let consumer = rig.consumer();
+    let (_cancel, reply) = consumer.request_cancellable_with_reply(
+        &rig.route.handle,
+        b"once".to_vec(),
+        false,
+        CallOptions::default(),
+    );
+    tokio::pin!(reply);
+    assert_pending(reply.as_mut()).await;
+    let request = rig.written().await;
+    assert_eq!(request.frame.header.channel, rig.route.handle.channel);
+    rig.terminal(&request, FrameType::Error, true);
+
+    let error = reply.await.unwrap_err();
+    assert_eq!(error.code(), Some(error_codes::ROUTE_BUSY));
+    assert_eq!(error.never_forwarded(), Some(true));
+    assert!(matches!(
+        rig.rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn busy_saturated_route_poll_does_not_take_a_data_slot() {
     let mut rig = Rig::new(Some(1), None);
     let held = rig.call(b"held");

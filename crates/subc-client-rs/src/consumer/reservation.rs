@@ -32,7 +32,7 @@ impl RequestBody {
 pub struct RequestReservation {
     writer: mpsc::OwnedPermit<WriteCommand>,
     key: PendingKey,
-    reply: PendingReply,
+    reply: PendingCallReply,
 }
 
 impl RequestReservation {
@@ -57,11 +57,31 @@ impl RequestReservation {
     /// entire request, including the reply; `opts.timeout` does not replace it.
     /// A non-`None` `opts.scope` is an argument error returned by the reply,
     /// without queuing a frame. Select the scope when opening the route instead.
+    /// Use [`Self::send_with_reply`] to inspect the reply's binary flag.
     pub fn send(self, body: RequestBody, opts: CallOptions) -> (CorrelationId, PendingReply) {
+        let (corr, reply) = self.send_with_reply(body, false, opts);
+        (corr, PendingReply { reply })
+    }
+
+    /// Like [`Self::send`], but retains the reply's binary flag even for an
+    /// unframed request. Set `binary` only if `body` is already encoded as a
+    /// framed request.
+    ///
+    /// This queues at most one request on the reserved route. It never reopens
+    /// a route or resends, so an authorization check made against the provider
+    /// at route open cannot be reused for a different provider. If the route
+    /// closes after sending and before a terminal reply, the error is
+    /// [`CallError::OutcomeUnknown`].
+    pub fn send_with_reply(
+        self,
+        body: RequestBody,
+        binary: bool,
+        opts: CallOptions,
+    ) -> (CorrelationId, PendingCallReply) {
         if let Err(err) = opts.reject_scope() {
             return (
                 self.key.corr,
-                PendingReply {
+                PendingCallReply {
                     future: Box::pin(async move { Err(err) }),
                 },
             );
@@ -71,7 +91,7 @@ impl RequestReservation {
         frame.header.epoch = self.key.epoch;
         frame.header.corr = self.key.corr;
         frame.header.flags =
-            Flags::new(false, opts.priority, false).with_admission_class(opts.admission_class);
+            Flags::new(binary, opts.priority, false).with_admission_class(opts.admission_class);
         self.writer.send(WriteCommand {
             frame,
             pending: Some(self.key),
@@ -87,11 +107,28 @@ impl RequestReservation {
 /// dropping the reply cannot recall a frame already dequeued.
 #[must_use = "the reply must be awaited to observe the request outcome"]
 pub struct PendingReply {
-    future: Pin<Box<dyn Future<Output = Result<Vec<u8>, CallError>> + Send>>,
+    reply: PendingCallReply,
 }
 
 impl Future for PendingReply {
     type Output = Result<Vec<u8>, CallError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.reply)
+            .poll(cx)
+            .map(|result| result.map(CallReply::into_body))
+    }
+}
+
+/// The flag-preserving reply to [`RequestReservation::send_with_reply`].
+/// Dropping it behaves the same as dropping a [`PendingReply`].
+#[must_use = "the reply must be awaited to observe the request outcome"]
+pub struct PendingCallReply {
+    future: Pin<Box<dyn Future<Output = Result<CallReply, CallError>> + Send>>,
+}
+
+impl Future for PendingCallReply {
+    type Output = Result<CallReply, CallError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         self.future.as_mut().poll(cx)
@@ -104,7 +141,8 @@ impl SubcConsumer {
     /// before opening its transaction, so no write lock is held across a wait.
     /// First validate the body with
     /// [`RequestBody::new`], then await `reserve`, then call
-    /// [`RequestReservation::send`] inside the transaction without awaiting.
+    /// [`RequestReservation::send`] or [`RequestReservation::send_with_reply`]
+    /// inside the transaction without awaiting.
     ///
     /// Checks the route, waits for route credit and writer capacity, and assigns
     /// a correlation id. `deadline` is an absolute Tokio deadline for reservation
@@ -164,25 +202,13 @@ impl SubcConsumer {
         }
         let registration = PendingRegistration::new(Arc::clone(&self.shared), key, false);
         let shared = Arc::clone(&self.shared);
-        let reply = PendingReply {
+        let reply = PendingCallReply {
             future: Box::pin(async move {
                 let _permit = permit;
-                match shared.wait_for_reply(registration, rx, deadline).await? {
-                    TerminalFrame::Response { body, .. } => Ok(body),
-                    TerminalFrame::StreamEnd => Ok(Vec::new()),
-                    TerminalFrame::Error { body, flags }
-                        if error_codes::is_route_busy_retryable(
-                            flags,
-                            &body.code,
-                            state.opted_in,
-                        ) =>
-                    {
-                        Err(busy_error(&body))
-                    }
-                    TerminalFrame::Error { body, flags } => {
-                        Err(CallError::from_established_route_error(flags, body))
-                    }
-                }
+                shared
+                    .wait_for_reply(registration, rx, deadline)
+                    .await?
+                    .into_pinned_reply(state.opted_in)
             }),
         };
         Ok(RequestReservation { writer, key, reply })

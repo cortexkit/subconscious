@@ -55,7 +55,10 @@ async fn config_spawn_async_fifo_executable_refuses_without_stranding_the_gate()
     let gate = owner.module_gate(&spec.module_id).unwrap();
     fifo_at(&program);
     let mut launch = tokio::spawn(async move { supervisor.spawn_async(spec).await });
-    let prompt = tokio::time::timeout(Duration::from_millis(250), &mut launch).await;
+    // A broken implementation blocks on the FIFO's open forever, so any bound
+    // separates it from a refusal; 10 s keeps a loaded CI runner from failing a
+    // correct one, which 250 ms did on the full Ubuntu suite.
+    let prompt = tokio::time::timeout(Duration::from_secs(10), &mut launch).await;
     let refused_promptly = matches!(&prompt, Ok(Ok(Ok(module))) if module.status().is_ok_and(|status| !status.process_alive && status.state == ModuleState::Stopped));
     if prompt.is_err() {
         launch.abort();
@@ -98,7 +101,8 @@ async fn config_spawn_async_cancel_at_fifo_executable_leaves_no_child_or_gate() 
     .unwrap();
     launch.abort();
     let _ = launch.await;
-    let free = tokio::time::timeout(Duration::from_millis(250), gate.lock()).await;
+    // As above: a stranded gate never frees, so the bound only has to outlast load.
+    let free = tokio::time::timeout(Duration::from_secs(10), gate.lock()).await;
     let not_stranded = free.is_ok();
     drop(free);
     if !not_stranded {

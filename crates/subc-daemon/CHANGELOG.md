@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.55.2
+
+- Give the two FIFO-executable spawn tests a 10 s bound instead of 250 ms, so a loaded runner does not fail a correct refusal.
+
 ## 0.55.1
 
 - Record a settings edit plan with a `new_sessions` field and a `live` module transition.

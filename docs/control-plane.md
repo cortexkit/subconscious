@@ -809,6 +809,22 @@ A project NACK (`config.applied` with `result: "nack"`, the module refusing the 
 project's last active view and does not affect other tuples, route policy, or
 process recovery.
 
+**When a `config.applied` gets no reply.** A delivered attempt (user or project)
+belongs to the connection that fetched it. The daemon waits 30 seconds from
+the flushed `config.get` reply for its outcome. If none arrives, it records a
+NACK for that attempt and never offers the same attempt again; a later
+`config.changed` is only a hint to fetch. So a module whose ACK or NACK got no
+usable reply keeps its report and, on the same connection and within those
+30 seconds, fetches the view again with a short backoff. If the view still
+shows the same module or project, generation and attempt as pending, it sends
+the same outcome again. If it shows that generation active, or no attempt or a
+different one, the earlier outcome landed or the attempt has ended, and the
+module follows the view it now has. The daemon ignores a repeated, stale or
+wrong-generation outcome and leaves the active and pending settings unchanged; the reply to a resend does
+not say whether the earlier outcome landed, so read the result from the
+refreshed view. After a reconnect the old
+attempt is gone: apply and report the attempt the new connection receives.
+
 A known project without its own tuple receives the active user view with the
 requested `project_id` and no attempt. On an unstamped install a project get
 reads the current registry entry and layer files, validates the tuple without

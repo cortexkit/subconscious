@@ -64,6 +64,7 @@ fn advisory_peer_facts_cannot_produce_a_stamp() {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
+    use std::time::Duration;
     use subc_os::local_peer::fixture::SignedPeerFixture;
     use subc_os::local_peer::CodeRequirementOutcome;
 
@@ -99,7 +100,7 @@ mod macos {
         policy.test_lane = Some(lane.clone());
         let (started, entered) = tokio::sync::oneshot::channel();
         let (release, blocked) = std::sync::mpsc::channel();
-        let first = stamp.share_route_check(&policy, move || {
+        let first = stamp.share_route_check(&policy, Instant::now() + EVIDENCE_BUDGET, move || {
             started.send(()).unwrap();
             let _ = blocked.recv();
             Ok(true)
@@ -108,7 +109,10 @@ mod macos {
         entered.expect("native work starts").unwrap();
         assert!(matches!(result, Err(RouteStampFailure::Deadline)));
 
-        let second = stamp.share_route_check(&policy, || panic!("do not resubmit hanging work"));
+        let second =
+            stamp.share_route_check(&policy, Instant::now() + BIND_EVIDENCE_BUDGET, || {
+                panic!("do not resubmit hanging work")
+            });
         assert!(matches!(second.await, Err(RouteStampFailure::CheckRunning)));
         assert_eq!(lane.run(|| 42).await, Some(42), "the second worker is free");
 
@@ -121,7 +125,9 @@ mod macos {
         .await
         .expect("completed native check releases the slot");
         assert!(matches!(
-            stamp.share_route_check(&policy, || Ok(true)).await,
+            stamp
+                .share_route_check(&policy, Instant::now() + BIND_EVIDENCE_BUDGET, || Ok(true))
+                .await,
             Ok(true)
         ));
     }
@@ -133,15 +139,62 @@ mod macos {
         policy.test_lane = Some(Arc::new(PeerIdentityLane::start()));
         let (_pending, result) = watch::channel(None);
         *stamp.generation.flight.lock().unwrap() = Some(RouteStampCheck {
-            deadline: Instant::now(),
+            deadline: CheckDeadline::Fixed(Instant::now()),
             revocation_revision: None,
             result,
             running: false,
         });
         assert!(matches!(
-            stamp.share_route_check(&policy, || Ok(true)).await,
+            stamp
+                .share_route_check(&policy, Instant::now() + BIND_EVIDENCE_BUDGET, || Ok(true))
+                .await,
             Ok(true)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_longer_waiter_extends_the_in_flight_route_check() {
+        use std::{
+            future::{poll_fn, Future},
+            pin::pin,
+            task::Poll,
+        };
+
+        let stamp = OperatorAppStamp::fixture("test-app", 42);
+        let mut policy = policy();
+        policy.test_lane = Some(Arc::new(PeerIdentityLane::start()));
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let mut first =
+            pin!(
+                stamp.share_route_check(&policy, Instant::now() + EVIDENCE_BUDGET, move || {
+                    started.send(()).unwrap();
+                    blocked.recv().unwrap();
+                    Ok(true)
+                })
+            );
+        poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        tokio::time::timeout(EVIDENCE_BUDGET, entered)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut joining = pin!(stamp.share_route_check(
+            &policy,
+            Instant::now() + BIND_EVIDENCE_BUDGET,
+            || { panic!("the second waiter should not start another check") }
+        ));
+        poll_fn(|cx| {
+            assert!(joining.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert!(matches!(first.await, Err(RouteStampFailure::Deadline)));
+        release.send(()).unwrap();
+        assert!(matches!(joining.await, Ok(true)));
     }
 
     #[tokio::test]
@@ -157,13 +210,14 @@ mod macos {
         let deadline = Instant::now() + EVIDENCE_BUDGET;
         let (publish, result) = watch::channel(None);
         *stamp.generation.flight.lock().unwrap() = Some(RouteStampCheck {
-            deadline,
+            deadline: CheckDeadline::Fixed(deadline),
             revocation_revision: None,
             result,
             running: false,
         });
         let mut bind =
-            pin!(stamp.share_route_check(&policy, || panic!("bind joins the staged flight")));
+            pin!(stamp
+                .share_route_check(&policy, deadline, || panic!("bind joins the staged flight")));
         poll_fn(|cx| {
             assert!(bind.as_mut().poll(cx).is_pending());
             Poll::Ready(())

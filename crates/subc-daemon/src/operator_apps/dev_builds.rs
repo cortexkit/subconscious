@@ -22,11 +22,9 @@ pub(crate) const MISSING_VERSION: &str = "The app must have a signed CFBundleSho
 
 #[derive(Default, Debug)]
 pub(crate) struct TrustedBuilds {
-    // Never hold this across a presence prompt. The mutation reloads the
-    // authoritative list after approval so unrelated changes are preserved.
-    // This serializes read/modify/write for the one provisioned daemon using
-    // the item. In-place upgrades exec the replacement in the same process.
-    transaction: Mutex<HashMap<String, Instant>>,
+    // Lock only to read or mutate the current list, never across a presence
+    // prompt. This daemon is the only writer of the keychain item.
+    transaction: Mutex<TrustState>,
     pub(crate) approval: tokio::sync::Mutex<()>,
     pub(crate) scan_slots: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>>,
     revocations: AtomicU64,
@@ -34,6 +32,12 @@ pub(crate) struct TrustedBuilds {
     memory: Option<Mutex<Vec<TrustedAppBuild>>>,
     #[cfg(test)]
     pub(crate) fail_reads: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Default, Debug)]
+struct TrustState {
+    entries: Option<Vec<TrustedAppBuild>>,
+    approvals: HashMap<String, Instant>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,8 +69,8 @@ impl TrustedBuilds {
     }
 
     pub(crate) fn list(&self) -> Result<Vec<TrustedAppBuild>, &'static str> {
-        let _guard = self.transaction.lock().unwrap_or_else(|p| p.into_inner());
-        self.load()
+        let mut state = self.transaction.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(self.entries(&mut state)?.to_vec())
     }
 
     pub(crate) fn was_trusted_at(
@@ -74,45 +78,60 @@ impl TrustedBuilds {
         cdhash: &str,
         opened: ConnectionOpened,
     ) -> Result<bool, &'static str> {
-        let approvals = self.transaction.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.transaction.lock().unwrap_or_else(|p| p.into_inner());
         // Native verification may be deferred until the first use of a
         // connection. A later approval cannot upgrade that open socket. Use
         // monotonic time in this process to distinguish opens in the same ms.
-        let entries = self.load()?;
-        Ok(approvals
+        let approved_before_open = state
+            .approvals
             .get(cdhash)
-            .is_none_or(|approved| *approved <= opened.instant)
+            .is_none_or(|approved| *approved <= opened.instant);
+        let entries = self.entries(&mut state)?;
+        Ok(approved_before_open
             && entries
                 .iter()
                 .any(|entry| entry.cdhash == cdhash && entry.added_ms <= opened.wall_ms))
     }
 
     pub(crate) fn add(&self, mut entry: TrustedAppBuild) -> Result<TrustedAppBuild, &'static str> {
-        let mut approvals = self.transaction.lock().unwrap_or_else(|p| p.into_inner());
-        let mut entries = self.load()?;
+        let mut state = self.transaction.lock().unwrap_or_else(|p| p.into_inner());
+        let entries = self.entries(&mut state)?;
         if let Some(existing) = entries.iter().find(|e| e.cdhash == entry.cdhash) {
             return Ok(existing.clone());
         }
-        check_capacity(&entries)?;
+        check_capacity(entries)?;
         entry.added_ms = crate::stderr_tail::unix_ms(SystemTime::now());
+        let mut entries = entries.to_vec();
         entries.push(entry.clone());
-        self.save(entries)?;
-        approvals.insert(entry.cdhash.clone(), Instant::now());
+        self.save(&entries)?;
+        state.entries = Some(entries);
+        state.approvals.insert(entry.cdhash.clone(), Instant::now());
         Ok(entry)
     }
 
     pub(crate) fn remove(&self, cdhash: &str) -> Result<bool, &'static str> {
-        let mut approvals = self.transaction.lock().unwrap_or_else(|p| p.into_inner());
-        let mut entries = self.load()?;
+        let mut state = self.transaction.lock().unwrap_or_else(|p| p.into_inner());
+        let mut entries = self.entries(&mut state)?.to_vec();
         let before = entries.len();
         entries.retain(|e| e.cdhash != cdhash);
         if entries.len() == before {
             return Ok(false);
         }
-        self.save(entries)?;
-        approvals.remove(cdhash);
+        self.save(&entries)?;
+        state.entries = Some(entries);
+        state.approvals.remove(cdhash);
         self.revocations.fetch_add(1, Ordering::AcqRel);
         Ok(true)
+    }
+
+    fn entries<'a>(
+        &self,
+        state: &'a mut TrustState,
+    ) -> Result<&'a [TrustedAppBuild], &'static str> {
+        if state.entries.is_none() {
+            state.entries = Some(self.load()?);
+        }
+        Ok(state.entries.as_deref().expect("trusted builds loaded"))
     }
 
     fn load(&self) -> Result<Vec<TrustedAppBuild>, &'static str> {
@@ -148,13 +167,13 @@ impl TrustedBuilds {
         Ok(entries)
     }
 
-    fn save(&self, entries: Vec<TrustedAppBuild>) -> Result<(), &'static str> {
+    fn save(&self, entries: &[TrustedAppBuild]) -> Result<(), &'static str> {
         #[cfg(test)]
         if let Some(list) = &self.memory {
-            *list.lock().unwrap_or_else(|p| p.into_inner()) = entries;
+            *list.lock().unwrap_or_else(|p| p.into_inner()) = entries.to_vec();
             return Ok(());
         }
-        let bytes = serde_json::to_vec(&entries).map_err(|_| STORE_INVALID)?;
+        let bytes = serde_json::to_vec(entries).map_err(|_| STORE_INVALID)?;
         TrustedBuildKeychain::open()
             .and_then(|store| store.save(&bytes))
             .map_err(|_| STORE_UNAVAILABLE)
@@ -216,4 +235,52 @@ pub(crate) fn build_time(code: &SignedAppBundle) -> Option<&str> {
             !part.is_empty() && part.len() <= 9 && part.bytes().all(|b| b.is_ascii_digit())
         }))
     .then_some(time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_build_cache_retries_failed_load_and_tracks_writes() {
+        let store = TrustedBuilds::memory_for_tests();
+        let entry = |digit| {
+            TrustedAppBuild::new(
+                IDENTIFIER.into(),
+                format!("{digit:040x}"),
+                "1.0.0".into(),
+                None,
+                0,
+            )
+        };
+        let initial = entry(1);
+        *store.memory.as_ref().unwrap().lock().unwrap() = vec![initial.clone()];
+
+        store.fail_reads.store(true, Ordering::Relaxed);
+        assert_eq!(
+            store.was_trusted_at(&initial.cdhash, ConnectionOpened::now()),
+            Err(STORE_UNAVAILABLE)
+        );
+        store.fail_reads.store(false, Ordering::Relaxed);
+        assert_eq!(
+            store.was_trusted_at(&initial.cdhash, ConnectionOpened::now()),
+            Ok(true)
+        );
+
+        // Once the first successful load fills the cache, no operation reads
+        // the backend again, even if it is temporarily unavailable for reads.
+        store.fail_reads.store(true, Ordering::Relaxed);
+        assert_eq!(store.list().unwrap(), vec![initial.clone()]);
+        let added = store.add(entry(2)).unwrap();
+        assert_eq!(
+            store.was_trusted_at(&added.cdhash, ConnectionOpened::now()),
+            Ok(true)
+        );
+        assert!(store.remove(&initial.cdhash).unwrap());
+        assert_eq!(
+            store.was_trusted_at(&initial.cdhash, ConnectionOpened::now()),
+            Ok(false)
+        );
+        assert_eq!(store.list().unwrap(), vec![added]);
+    }
 }

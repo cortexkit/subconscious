@@ -110,6 +110,29 @@ impl Fixture {
             .route_operator_app(CONNECTION, Some(&self.caps), "restarted-module", "test")
             .await
     }
+
+    async fn describe(&self) -> subc_control::ConnectionDescribeReply {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let ctx = RouteCtx {
+            connection_id: CONNECTION,
+            egress: crate::router::FrameSink::new(tx),
+        };
+        let request = Frame::build(
+            FrameType::Request,
+            control_flags(),
+            0,
+            0,
+            1,
+            serde_json::to_vec(&subc_control::ConnectionDescribeRequest::new()).unwrap(),
+        )
+        .unwrap();
+        let reply = self
+            .handler
+            .handle_connection_describe(&ctx, request)
+            .await
+            .unwrap();
+        serde_json::from_slice(&reply[0].body).unwrap()
+    }
 }
 
 struct Hold {
@@ -193,6 +216,110 @@ async fn poll_once<F: Future + ?Sized>(mut future: Pin<&mut F>) -> Poll<F::Outpu
 }
 
 #[tokio::test]
+async fn first_bind_stamps_after_the_describe_budget_elapses() {
+    let hold = Occupancy::new();
+    let fixture =
+        Fixture::with_check_probe(false, hold.check_probe(CheckPoint::RecognitionStarted));
+    let mut bind = pin!(fixture.bind());
+    assert!(poll_once(bind.as_mut()).await.is_pending());
+    hold.entered(1).await;
+
+    let described = tokio::time::timeout(Duration::from_secs(1), fixture.describe())
+        .await
+        .expect("describe must not wait for the full bind budget");
+    assert!(described.operator_app.is_none());
+    hold.release();
+
+    assert!(bind.await.is_some(), "bind should outwait describe");
+    assert_eq!(fixture.checks.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn describe_times_out_but_joining_bind_gets_its_recognition() {
+    let hold = Occupancy::new();
+    let fixture =
+        Fixture::with_check_probe(false, hold.check_probe(CheckPoint::RecognitionStarted));
+    let mut describe = pin!(fixture.describe());
+    assert!(poll_once(describe.as_mut()).await.is_pending());
+    hold.entered(1).await;
+    let mut bind = pin!(fixture.bind());
+    assert!(poll_once(bind.as_mut()).await.is_pending());
+
+    let described = tokio::time::timeout(Duration::from_secs(1), describe)
+        .await
+        .expect("joining bind must not prolong describe's wait");
+    assert!(described.operator_app.is_none());
+    hold.release();
+
+    assert!(
+        bind.await.is_some(),
+        "bind should extend the in-flight check"
+    );
+    assert_eq!(fixture.checks.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn expired_describe_cannot_fall_back_to_the_late_cached_stamp() {
+    let hold = Occupancy::new();
+    let fixture =
+        Fixture::with_check_probe(false, hold.check_probe(CheckPoint::RecognitionStarted));
+    let mut delayed = pin!(fixture.describe());
+    assert!(poll_once(delayed.as_mut()).await.is_pending());
+    hold.entered(1).await;
+    let mut bind = pin!(fixture.bind());
+    assert!(poll_once(bind.as_mut()).await.is_pending());
+
+    // Let another describe exhaust the same budget before polling the earlier
+    // describe again, as if its task was not scheduled until the bind finished.
+    assert!(fixture.describe().await.operator_app.is_none());
+    hold.release();
+    assert!(bind.await.is_some());
+    assert!(delayed.await.operator_app.is_none());
+    assert_eq!(fixture.checks.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn revocation_fences_slow_recognition_before_it_publishes() {
+    let hold = Occupancy::new();
+    let fixture =
+        Fixture::with_check_probe(true, hold.check_probe(CheckPoint::RecognitionReturned));
+    let store = &fixture.handler.operator_app_policy.trusted_builds;
+    let hash = store.list().unwrap().remove(0).cdhash;
+    let mut bind = pin!(fixture.bind());
+    assert!(poll_once(bind.as_mut()).await.is_pending());
+    hold.entered(1).await;
+    assert!(fixture.describe().await.operator_app.is_none());
+
+    assert!(store.remove(&hash).unwrap());
+    hold.release();
+
+    assert!(
+        bind.await.is_none(),
+        "revoked evidence must not stamp the bind"
+    );
+    assert!(!fixture
+        .handler
+        .operator_apps
+        .lock()
+        .unwrap()
+        .contains_key(&CONNECTION));
+    assert_eq!(fixture.checks.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn completed_recognition_of_an_untrusted_peer_does_not_warn() {
+    let fixture = Fixture::with_check_probe(true, |_| {});
+    let store = &fixture.handler.operator_app_policy.trusted_builds;
+    let hash = store.list().unwrap().remove(0).cdhash;
+    assert!(store.remove(&hash).unwrap());
+    let (output, _logs) = log_capture(tracing::Level::WARN);
+
+    assert!(fixture.bind().await.is_none());
+    assert_eq!(fixture.checks.load(Ordering::Relaxed), 1);
+    assert!(!captured_logs(&output).contains("unstamped_binds"));
+}
+
+#[tokio::test]
 async fn concurrent_reopened_binds_share_only_the_in_flight_check() {
     let fixture = Fixture::new();
     let original = fixture.bind().await.expect("recognize stamped peer");
@@ -258,9 +385,11 @@ async fn first_bind_retries_refused_immediate_recognition() {
     occupied.workers_entered().await;
     let _queued = occupied.fill(&fixture.lane, 2).await;
 
-    let mut describe = pin!(fixture
-        .handler
-        .recognize_operator_peer(CONNECTION, Admission::Immediate));
+    let mut describe = pin!(fixture.handler.recognize_operator_peer(
+        CONNECTION,
+        Admission::Immediate,
+        Instant::now() + EVIDENCE_BUDGET
+    ));
     assert!(poll_once(describe.as_mut()).await.is_pending());
     let original_deadline = fixture.handler.captured_peers.lock().unwrap()[&CONNECTION]
         .recognized
@@ -268,9 +397,12 @@ async fn first_bind_retries_refused_immediate_recognition() {
         .unwrap()
         .as_ref()
         .unwrap()
-        .deadline;
+        .deadline
+        .current();
+    let before_bind = Instant::now();
     let mut bind = pin!(fixture.bind());
     assert!(poll_once(bind.as_mut()).await.is_pending());
+    let after_bind = Instant::now();
     let described = describe.await;
     assert!(described.fresh.is_none());
     assert!(poll_once(bind.as_mut()).await.is_pending());
@@ -278,9 +410,12 @@ async fn first_bind_retries_refused_immediate_recognition() {
     {
         let recognition = capture.recognized.lock().unwrap();
         let retry = recognition.as_ref().unwrap();
-        assert_eq!(
-            retry.deadline, original_deadline,
-            "retry shares the first attempt's budget"
+        let retry_deadline = retry.deadline.current();
+        assert!(
+            retry_deadline > original_deadline
+                && (before_bind + BIND_EVIDENCE_BUDGET..=after_bind + BIND_EVIDENCE_BUDGET)
+                    .contains(&retry_deadline),
+            "retry is bounded by the bind's original deadline, not describe's deadline"
         );
         assert!(matches!(
             *retry.verdict.borrow(),
@@ -320,6 +455,7 @@ async fn reopened_binds_fail_closed_and_warn_once_when_admission_expires() {
         "{warning}"
     );
     assert!(warning.contains("reason=\"deadline\""), "{warning}");
+    assert!(warning.contains("unstamped_binds=1"), "{warning}");
     assert!(
         warnings.next().is_none(),
         "concurrent binds should not repeat the warning: {logs}"
@@ -391,9 +527,8 @@ async fn first_recognition_cannot_resubmit_while_its_native_check_hangs() {
     let mut first = Box::pin(fixture.bind());
     assert!(poll_once(first.as_mut()).await.is_pending());
     hold.entered(1).await;
-    assert!(first.await.is_none());
-
     let (output, _logs) = log_capture(tracing::Level::WARN);
+    assert!(first.await.is_none());
     assert!(fixture.bind().await.is_none());
     assert!(fixture.bind().await.is_none());
     assert_eq!(
@@ -402,11 +537,8 @@ async fn first_recognition_cannot_resubmit_while_its_native_check_hangs() {
         "a hung recognition resubmitted native work"
     );
     let logs = captured_logs(&output);
-    assert_eq!(
-        logs.matches("reason=\"check_running\"").count(),
-        1,
-        "{logs}"
-    );
+    assert_eq!(logs.matches("reason=\"deadline\"").count(), 1, "{logs}");
+    assert!(!logs.contains("reason=\"check_running\""), "{logs}");
     assert!(
         logs.contains("connection_id=73") && logs.contains("restarted-module"),
         "{logs}"
@@ -470,16 +602,31 @@ async fn reopened_bind_warns_when_its_previous_native_check_is_still_running() {
     let mut first = Box::pin(fixture.bind());
     assert!(poll_once(first.as_mut()).await.is_pending());
     hold.entered(1).await;
-    assert!(first.await.is_none());
-
     let (output, _logs) = log_capture(tracing::Level::WARN);
+    assert!(first.await.is_none());
     assert!(fixture.bind().await.is_none());
+    assert!(fixture.bind().await.is_none());
+    let logs = captured_logs(&output);
+    assert_eq!(logs.matches("reason=\"deadline\"").count(), 1, "{logs}");
+    assert!(!logs.contains("reason=\"check_running\""), "{logs}");
+
+    // Move the previous warning back to the edge of the quiet period without
+    // waiting out a minute or letting the held native worker finish.
+    let capture = fixture.handler.captured_peers.lock().unwrap()[&CONNECTION].clone();
+    capture.route_fallbacks.lock().unwrap().last_warning =
+        Some(Instant::now() - Duration::from_secs(60));
     assert!(fixture.bind().await.is_none());
     assert_eq!(fixture.checks.load(Ordering::Relaxed), 2);
     let logs = captured_logs(&output);
     assert_eq!(
         logs.matches("reason=\"check_running\"").count(),
         1,
+        "{logs}"
+    );
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("reason=\"check_running\"")
+                && line.contains("unstamped_binds=3")),
         "{logs}"
     );
     assert!(
@@ -497,7 +644,8 @@ fn set_recognition(
     let (publish, verdict) = watch::channel(initial);
     let capture = fixture.handler.captured_peers.lock().unwrap()[&CONNECTION].clone();
     *capture.recognized.lock().unwrap() = Some(Recognition {
-        deadline,
+        deadline: CheckDeadline::Fixed(deadline),
+        admission: Admission::Immediate,
         verdict,
         progress,
     });
@@ -553,12 +701,12 @@ async fn expired_complete_recognition_cannot_be_fresh_on_retry() {
     let handler = fixture.handler.clone();
     let mut waiting = Box::pin(async move {
         handler
-            .recognize_operator_peer(CONNECTION, Admission::Wait)
+            .recognize_operator_peer(CONNECTION, Admission::Wait, deadline)
             .await
             .fresh
     });
     assert!(poll_once(waiting.as_mut()).await.is_pending());
-    publish.send_replace(RecognitionVerdict::AdmissionRefused);
+    publish.send_replace(RecognitionVerdict::Failed(PeerIdentityError::Busy));
     let retrying = tokio::spawn(waiting);
     hold.entered(1).await;
     // Another waiter completes the retry in time, but the original waiter

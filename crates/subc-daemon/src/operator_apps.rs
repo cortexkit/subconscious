@@ -3,17 +3,20 @@
 
 #[cfg(all(test, target_os = "macos"))]
 use crate::peer_identity_lane::CheckPoint;
-#[cfg(any(target_os = "macos", test))]
-use crate::peer_identity_lane::PeerIdentityError;
 #[cfg(target_os = "macos")]
 use crate::peer_identity_lane::PeerIdentityLane;
+#[cfg(any(target_os = "macos", test))]
+use crate::peer_identity_lane::{CheckDeadline, PeerIdentityError};
 use semver::Version;
 #[cfg(target_os = "macos")]
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
-use subc_os::local_peer::{CapturedPeer, ObservedPeer};
+#[cfg(any(target_os = "macos", windows, test))]
+use subc_os::local_peer::CapturedPeer;
+#[cfg(any(target_os = "macos", test))]
+use subc_os::local_peer::ObservedPeer;
 use subc_protocol::peer::OperatorApp;
 #[cfg(target_os = "macos")]
 use tokio::sync::watch;
@@ -26,10 +29,12 @@ pub const WINDOWS_OPERATOR_APP_ENABLED: bool = false;
 pub const LINUX_OPERATOR_APP_ENABLED: bool = false;
 pub const PHONE_OPERATOR_ENABLED: bool = false;
 pub(crate) const EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
+pub(crate) const BIND_EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// No release is admitted until an enabling release replaces this sentinel.
 pub const RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64::MAX);
 
+#[cfg(any(target_os = "macos", windows, test, feature = "dev-desktop-approval"))]
 fn effective_release_floor() -> Version {
     #[cfg(feature = "dev-desktop-approval")]
     {
@@ -145,8 +150,6 @@ pub(crate) struct OperatorAppStamp {
 struct StampGeneration {
     #[cfg(target_os = "macos")]
     flight: Mutex<Option<RouteStampCheck>>,
-    #[cfg(target_os = "macos")]
-    last_warning: Mutex<[Option<Instant>; 4]>,
 }
 
 #[cfg(target_os = "macos")]
@@ -187,7 +190,7 @@ type RouteStampResult = Result<bool, RouteStampFailure>;
 #[cfg(target_os = "macos")]
 #[derive(Clone, Debug)]
 struct RouteStampCheck {
-    deadline: Instant,
+    deadline: CheckDeadline,
     revocation_revision: Option<u64>,
     result: watch::Receiver<Option<RouteStampResult>>,
     running: bool,
@@ -210,7 +213,7 @@ impl RouteStampFlight {
         let current = flight
             .as_mut()
             .filter(|current| current.result.same_channel(&self.result))
-            .filter(|current| Instant::now() < current.deadline)
+            .filter(|current| Instant::now() < current.deadline.current())
             .ok_or(RouteStampFailure::Deadline)?;
         current.running = true;
         Ok(NativeStampCheck(self))
@@ -373,14 +376,18 @@ impl OperatorAppStamp {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) async fn revalidate_route(&self, policy: &OperatorAppPolicy) -> RouteStampResult {
+    pub(crate) async fn revalidate_route(
+        &self,
+        policy: &OperatorAppPolicy,
+        waiter_deadline: Instant,
+    ) -> RouteStampResult {
         if !self.peer.has_audit_token() {
             return Err(RouteStampFailure::CheckFailed);
         }
         let stamp = self.clone();
         #[cfg(test)]
         let lane = policy.test_lane.clone();
-        self.share_route_check(policy, move || {
+        self.share_route_check(policy, waiter_deadline, move || {
             #[cfg(test)]
             if let Some(lane) = &lane {
                 lane.probe_check(CheckPoint::RevalidationStarted);
@@ -399,6 +406,7 @@ impl OperatorAppStamp {
     async fn share_route_check(
         &self,
         policy: &OperatorAppPolicy,
+        waiter_deadline: Instant,
         work: impl FnOnce() -> RouteStampResult + Send + 'static,
     ) -> RouteStampResult {
         let revocation_revision = self.dev_revocation_revision();
@@ -409,21 +417,30 @@ impl OperatorAppStamp {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let now = Instant::now();
-            if let Some(active) = flight.as_ref().filter(|active| now < active.deadline) {
+            if now >= waiter_deadline {
+                return Err(RouteStampFailure::Deadline);
+            }
+            if let Some(active) = flight
+                .as_ref()
+                .filter(|active| now < active.deadline.current())
+            {
                 // A bind starting after a revocation must not reuse a check
                 // that already read the old trust list.
                 if active.revocation_revision != revocation_revision {
                     return Ok(false);
+                }
+                if !active.deadline.join(waiter_deadline) {
+                    return Err(RouteStampFailure::Deadline);
                 }
                 active.clone()
             } else {
                 if flight.as_ref().is_some_and(|expired| expired.running) {
                     return Err(RouteStampFailure::CheckRunning);
                 }
-                let deadline = now + EVIDENCE_BUDGET;
+                let deadline = CheckDeadline::shared(waiter_deadline, now + BIND_EVIDENCE_BUDGET);
                 let (publish, result) = watch::channel(None);
                 let check = RouteStampCheck {
-                    deadline,
+                    deadline: deadline.clone(),
                     revocation_revision,
                     result,
                     running: false,
@@ -440,7 +457,7 @@ impl OperatorAppStamp {
                     let native = flight.clone();
                     let result = policy
                         .peer_identity_lane()
-                        .run_with_admission(deadline, Admission::Wait, move || {
+                        .run_check(deadline, Admission::Wait, move || {
                             let _running = native.start_native()?;
                             work()
                         })
@@ -453,36 +470,19 @@ impl OperatorAppStamp {
                 check
             }
         };
-        let result = tokio::time::timeout_at(
-            check.deadline.into(),
-            check.result.wait_for(Option::is_some),
-        )
-        .await
-        .map_err(|_| RouteStampFailure::Deadline)?
-        .map_err(|_| RouteStampFailure::CheckFailed)?;
-        if Instant::now() >= check.deadline {
+        let deadline = waiter_deadline.min(check.deadline.current());
+        let result =
+            tokio::time::timeout_at(deadline.into(), check.result.wait_for(Option::is_some))
+                .await
+                .map_err(|_| RouteStampFailure::Deadline)?
+                .map_err(|_| RouteStampFailure::CheckFailed)?;
+        if Instant::now() >= deadline {
             return Err(RouteStampFailure::Deadline);
         }
         if self.dev_revocation_revision() != revocation_revision {
             return Ok(false);
         }
         result.expect("only a completed check wakes the waiter")
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn should_warn_route_check(&self, failure: RouteStampFailure) -> bool {
-        let mut warnings = self
-            .generation
-            .last_warning
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let last = &mut warnings[failure as usize];
-        let now = Instant::now();
-        if last.is_some_and(|previous| now.duration_since(previous) < Duration::from_secs(60)) {
-            return false;
-        }
-        *last = Some(now);
-        true
     }
 
     #[cfg(target_os = "macos")]
@@ -511,6 +511,7 @@ impl OperatorAppStamp {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 pub(crate) struct RecognitionEvidence {
     pub stamp: Option<(OperatorAppStamp, ObservedPeer)>,
@@ -522,8 +523,6 @@ pub(crate) enum Admission {
     Immediate,
     Wait,
 }
-
-pub(crate) struct ImmediateAdmissionRefused;
 
 #[cfg(target_os = "macos")]
 #[derive(Debug, Default)]
@@ -542,9 +541,9 @@ pub(crate) struct RecognitionProgress {
 
 #[cfg(target_os = "macos")]
 impl RecognitionProgress {
-    fn start(&self, deadline: Instant) -> Option<RunningRecognition<'_>> {
+    fn start(&self, deadline: &CheckDeadline) -> Option<RunningRecognition<'_>> {
         let mut phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline.current() {
             return None;
         }
         *phase = RecognitionPhase::Running;
@@ -565,7 +564,7 @@ impl RecognitionProgress {
     #[cfg(test)]
     pub(crate) fn complete_for_test(&self, deadline: Instant) {
         drop(
-            self.start(deadline)
+            self.start(&CheckDeadline::Fixed(deadline))
                 .expect("staged check must finish before its deadline"),
         );
     }
@@ -594,6 +593,7 @@ pub(crate) struct OperatorAppPolicy {
     requirement: &'static str,
     #[cfg(target_os = "macos")]
     pub(crate) trusted_builds: std::sync::Arc<dev_builds::TrustedBuilds>,
+    #[cfg(any(target_os = "macos", windows, test))]
     floor: Version,
     #[cfg(all(test, target_os = "macos"))]
     requirement_checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -631,6 +631,7 @@ impl Default for OperatorAppPolicy {
             requirement: MACOS_REQUIREMENT,
             #[cfg(target_os = "macos")]
             trusted_builds: Default::default(),
+            #[cfg(any(target_os = "macos", windows, test))]
             floor: effective_release_floor(),
             #[cfg(all(test, target_os = "macos"))]
             requirement_checks: Default::default(),
@@ -731,6 +732,7 @@ impl OperatorAppPolicy {
         })
     }
 
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn may_recognize(&self, peer: &CapturedPeer) -> bool {
         #[cfg(test)]
         if self.test_lane.is_some() {
@@ -816,38 +818,39 @@ impl OperatorAppPolicy {
         PeerIdentityLane::native()
     }
 
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) async fn recognize(
         &self,
         peer: CapturedPeer,
-        deadline: std::time::Instant,
+        deadline: CheckDeadline,
         admission: Admission,
         #[cfg(target_os = "macos")] opened: dev_builds::ConnectionOpened,
         #[cfg(target_os = "macos")] progress: Arc<RecognitionProgress>,
-    ) -> Result<Option<RecognitionEvidence>, ImmediateAdmissionRefused> {
+    ) -> Result<Option<RecognitionEvidence>, PeerIdentityError> {
         #[cfg(not(target_os = "macos"))]
         let _ = &peer;
         #[cfg(all(test, not(target_os = "macos")))]
-        let result =
+        {
             match &self.test_lane {
                 Some(lane) => {
-                    lane.run_with_admission(deadline, admission, || {
-                        Some(RecognitionEvidence::default())
-                    })
-                    .await
+                    lane.run_check(deadline, admission, || Some(RecognitionEvidence::default()))
+                        .await
                 }
-                None => return Ok(None),
-            };
+                None => Ok(None),
+            }
+        }
         #[cfg(target_os = "macos")]
-        let result = {
+        {
             let policy = self.clone();
+            let native_deadline = deadline.clone();
             self.peer_identity_lane()
-                .run_with_admission(deadline, admission, move || {
+                .run_check(deadline, admission, move || {
                     #[cfg(test)]
                     if !peer.has_audit_token() {
                         return Some(RecognitionEvidence::default());
                     }
                     let result = {
-                        let _running = progress.start(deadline)?;
+                        let _running = progress.start(&native_deadline)?;
                         #[cfg(test)]
                         policy
                             .peer_identity_lane()
@@ -861,20 +864,6 @@ impl OperatorAppPolicy {
                     Some(result)
                 })
                 .await
-        };
-        #[cfg(any(target_os = "macos", test))]
-        {
-            match result {
-                Err(PeerIdentityError::Busy) if admission == Admission::Immediate => {
-                    Err(ImmediateAdmissionRefused)
-                }
-                result => Ok(result.ok().flatten()),
-            }
-        }
-        #[cfg(not(any(target_os = "macos", test)))]
-        {
-            let _ = (deadline, admission);
-            Ok(None)
         }
     }
 }
@@ -915,6 +904,7 @@ impl From<TestOperatorAppPolicy> for OperatorAppPolicy {
             requirement: test.requirement,
             #[cfg(target_os = "macos")]
             trusted_builds: Default::default(),
+            #[cfg(any(target_os = "macos", windows, test))]
             floor: test.floor,
             #[cfg(all(test, target_os = "macos"))]
             requirement_checks: Default::default(),

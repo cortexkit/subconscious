@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.56.1
+
+- On macOS, let route binds wait up to five seconds for desktop app evidence
+  while keeping the shorter deadline for connection descriptions and shortcuts.
+  Binds can extend a shared native check without asking shorter waiters to stay.
+- Cache the trusted development-build list in the daemon and count unstamped
+  binds in rate-limited warnings when desktop app evidence is unavailable.
+
 ## 0.56.0
 
 - Require `subc-transport` 0.19.0, the minor release for `subc-protocol` 0.39.

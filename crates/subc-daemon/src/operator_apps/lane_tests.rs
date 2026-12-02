@@ -90,7 +90,7 @@ async fn expired_popped_job_does_not_count_as_a_second_stuck_worker() {
     }
     let deadline = Instant::now() + BUDGET;
     lane.shared.0.lock().unwrap().queue.push_back(Job {
-        deadline,
+        deadline: CheckDeadline::Fixed(deadline),
         work: Box::new(|| {}),
         after_pop: Some(Box::new({
             let popped = popped.clone();

@@ -2,11 +2,14 @@
 //! caller on a connection; revalidation checks a snapshot without holding locks.
 
 use super::*;
+use crate::operator_apps::{Admission, OperatorAppStamp, BIND_EVIDENCE_BUDGET, EVIDENCE_BUDGET};
 #[cfg(target_os = "macos")]
-use crate::operator_apps::RecognitionProgress;
-use crate::operator_apps::{Admission, OperatorAppStamp, EVIDENCE_BUDGET};
+use crate::operator_apps::{RecognitionProgress, RouteStampFailure};
+#[cfg(any(target_os = "macos", test))]
+use crate::peer_identity_lane::{CheckDeadline, PeerIdentityError};
 use std::time::Instant;
 use subc_os::local_peer::CapturedPeer;
+#[cfg(any(target_os = "macos", test))]
 use tokio::sync::watch;
 
 #[derive(Debug)]
@@ -14,11 +17,19 @@ pub(super) struct PeerCapture {
     peer: CapturedPeer,
     #[cfg(target_os = "macos")]
     opened: crate::operator_apps::dev_builds::ConnectionOpened,
+    #[cfg(any(target_os = "macos", test))]
     recognized: Mutex<Option<Recognition>>,
     #[cfg(target_os = "macos")]
     revoked: std::sync::OnceLock<String>,
     #[cfg(target_os = "macos")]
-    last_running_warning: Mutex<Option<Instant>>,
+    route_fallbacks: Mutex<RouteFallbacks>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Default)]
+struct RouteFallbacks {
+    last_warning: Option<Instant>,
+    count: u64,
 }
 
 impl PeerCapture {
@@ -38,14 +49,17 @@ impl PeerCapture {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Debug)]
 struct Recognition {
-    deadline: Instant,
+    deadline: CheckDeadline,
+    admission: Admission,
     verdict: watch::Receiver<RecognitionVerdict>,
     #[cfg(target_os = "macos")]
     progress: Arc<RecognitionProgress>,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Recognition {
     fn fresh_stamp(
         &self,
@@ -62,10 +76,11 @@ impl Recognition {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug)]
 enum RecognitionVerdict {
     Pending,
-    AdmissionRefused,
+    Failed(PeerIdentityError),
     Retry(Option<subc_control::ConnectionDevBuild>),
     Complete {
         stamp: Option<OperatorAppStamp>,
@@ -78,7 +93,29 @@ struct RecognizedPeer {
     fresh: Option<OperatorAppStamp>,
     dev_build: Option<subc_control::ConnectionDevBuild>,
     #[cfg(target_os = "macos")]
-    check_running: Option<Arc<PeerCapture>>,
+    failure: Option<RouteStampFailure>,
+}
+
+impl RecognizedPeer {
+    #[cfg(any(target_os = "macos", test))]
+    fn incomplete(error: PeerIdentityError) -> Self {
+        #[cfg(not(target_os = "macos"))]
+        let _ = error;
+        Self {
+            #[cfg(target_os = "macos")]
+            failure: Some(error.into()),
+            ..Self::default()
+        }
+    }
+
+    fn check_incomplete(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.failure.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
 }
 
 pub(super) struct RouteOperatorApp {
@@ -107,11 +144,12 @@ impl From<CapturedPeer> for PeerCapture {
             peer,
             #[cfg(target_os = "macos")]
             opened: crate::operator_apps::dev_builds::ConnectionOpened::now(),
+            #[cfg(any(target_os = "macos", test))]
             recognized: Default::default(),
             #[cfg(target_os = "macos")]
             revoked: Default::default(),
             #[cfg(target_os = "macos")]
-            last_running_warning: Default::default(),
+            route_fallbacks: Default::default(),
         }
     }
 }
@@ -150,10 +188,12 @@ impl ControlHandler {
 
     /// A caller joining the initial verification can use that fresh verdict
     /// without submitting a second native check.
+    #[cfg(any(target_os = "macos", test))]
     async fn recognize_peer(
         &self,
         connection: ConnectionId,
         admission: Admission,
+        waiter_deadline: Instant,
     ) -> RecognizedPeer {
         let arrived = Instant::now();
         let capture = self
@@ -167,46 +207,43 @@ impl ControlHandler {
         else {
             return RecognizedPeer::default();
         };
-        let mut retry_deadline = None;
+        let mut retrying = false;
         loop {
             let recognition = {
                 let mut slot = capture.recognized.lock().unwrap_or_else(|p| p.into_inner());
                 let now = Instant::now();
+                if now >= waiter_deadline {
+                    return RecognizedPeer::incomplete(PeerIdentityError::Deadline);
+                }
                 let pending = if let Some(active) = slot.as_ref() {
-                    // A timed-out waiter is not evidence that Security.framework
-                    // returned. Resubmitting here could hang the other worker.
-                    #[cfg(target_os = "macos")]
-                    if now >= active.deadline && active.progress.is_running() {
-                        return RecognizedPeer {
-                            check_running: Some(capture.clone()),
-                            ..Default::default()
-                        };
-                    }
                     match &*active.verdict.borrow() {
                         RecognitionVerdict::Complete { stamp, dev_build } => {
                             return RecognizedPeer {
-                                fresh: if retry_deadline == Some(active.deadline)
-                                    && Instant::now() < active.deadline
-                                {
+                                fresh: if retrying && Instant::now() < active.deadline.current() {
                                     active.fresh_stamp(arrived, stamp)
                                 } else {
                                     None
                                 },
                                 dev_build: dev_build.clone(),
                                 #[cfg(target_os = "macos")]
-                                check_running: None,
+                                failure: None,
                             };
                         }
-                        RecognitionVerdict::Pending if now < active.deadline => {
+                        RecognitionVerdict::Pending if active.deadline.join(waiter_deadline) => {
                             Some(active.clone())
                         }
-                        RecognitionVerdict::AdmissionRefused
-                            if admission == Admission::Wait && now < active.deadline =>
-                        {
-                            retry_deadline.get_or_insert(active.deadline);
+                        _ => {
+                            // A timed-out waiter is not evidence that the native
+                            // call returned. Resubmission could hang both workers.
+                            #[cfg(target_os = "macos")]
+                            if active.progress.is_running() {
+                                return RecognizedPeer {
+                                    failure: Some(RouteStampFailure::CheckRunning),
+                                    ..Default::default()
+                                };
+                            }
                             None
                         }
-                        _ => None,
                     }
                 } else {
                     None
@@ -214,13 +251,15 @@ impl ControlHandler {
                 if let Some(active) = pending {
                     active
                 } else {
-                    let deadline = retry_deadline.unwrap_or(now + EVIDENCE_BUDGET);
-                    if now >= deadline {
-                        return RecognizedPeer::default();
-                    }
+                    #[cfg(target_os = "macos")]
+                    let deadline =
+                        CheckDeadline::shared(waiter_deadline, now + BIND_EVIDENCE_BUDGET);
+                    #[cfg(not(target_os = "macos"))]
+                    let deadline = CheckDeadline::Fixed(waiter_deadline);
                     let (tx, verdict) = watch::channel(RecognitionVerdict::Pending);
                     let active = Recognition {
-                        deadline,
+                        deadline: deadline.clone(),
+                        admission,
                         verdict,
                         #[cfg(target_os = "macos")]
                         progress: Arc::default(),
@@ -252,19 +291,21 @@ impl ControlHandler {
                                 progress,
                             )
                             .await;
-                        if evidence.is_err() {
-                            tx.send_replace(RecognitionVerdict::AdmissionRefused);
-                            return;
-                        }
-                        if let Ok(Some(evidence)) = evidence {
+                        let evidence = match evidence {
+                            Ok(evidence) => evidence,
+                            Err(error) => {
+                                tx.send_replace(RecognitionVerdict::Failed(error));
+                                return;
+                            }
+                        };
+                        if let Some(evidence) = evidence {
                             let captures = handler
                                 .captured_peers
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner());
-                            if Instant::now() < deadline
-                                && captures
-                                    .get(&connection)
-                                    .is_some_and(|live| Arc::ptr_eq(live, &capture))
+                            if captures
+                                .get(&connection)
+                                .is_some_and(|live| Arc::ptr_eq(live, &capture))
                             {
                                 #[cfg(target_os = "macos")]
                                 if evidence
@@ -322,9 +363,7 @@ impl ControlHandler {
                 }
             };
             let mut verdict = recognition.verdict.clone();
-            let deadline = retry_deadline.map_or(recognition.deadline, |retry| {
-                retry.min(recognition.deadline)
-            });
+            let deadline = waiter_deadline.min(recognition.deadline.current());
             let waiting = matches!(*verdict.borrow_and_update(), RecognitionVerdict::Pending);
             if (waiting
                 && !matches!(
@@ -333,28 +372,30 @@ impl ControlHandler {
                 ))
                 || Instant::now() >= deadline
             {
-                return RecognizedPeer::default();
+                return RecognizedPeer::incomplete(PeerIdentityError::Deadline);
             }
             let result = match &*verdict.borrow() {
                 RecognitionVerdict::Complete { stamp, dev_build } => RecognizedPeer {
                     fresh: recognition.fresh_stamp(arrived, stamp),
                     dev_build: dev_build.clone(),
                     #[cfg(target_os = "macos")]
-                    check_running: None,
+                    failure: None,
                 },
                 RecognitionVerdict::Retry(dev_build) => RecognizedPeer {
                     fresh: None,
                     dev_build: dev_build.clone(),
                     #[cfg(target_os = "macos")]
-                    check_running: None,
+                    failure: None,
                 },
-                RecognitionVerdict::AdmissionRefused
-                    if admission == Admission::Wait && Instant::now() < deadline =>
+                RecognitionVerdict::Failed(PeerIdentityError::Busy)
+                    if recognition.admission == Admission::Immediate
+                        && admission == Admission::Wait
+                        && Instant::now() < deadline =>
                 {
                     // A describe request can start recognition with immediate
                     // admission. A bind that shares that attempt can still wait
                     // for capacity, but only for the remainder of its budget.
-                    retry_deadline = Some(deadline);
+                    retrying = true;
                     #[cfg(all(test, target_os = "macos"))]
                     if let Some(lane) = &self.operator_app_policy.test_lane {
                         lane.probe_check(
@@ -363,21 +404,26 @@ impl ControlHandler {
                     }
                     continue;
                 }
-                RecognitionVerdict::Pending | RecognitionVerdict::AdmissionRefused => {
-                    RecognizedPeer::default()
-                }
+                RecognitionVerdict::Failed(error) => RecognizedPeer::incomplete(*error),
+                RecognitionVerdict::Pending => RecognizedPeer::default(),
             };
             return result;
         }
+    }
+
+    #[cfg(not(any(target_os = "macos", test)))]
+    async fn recognize_peer(&self, _: ConnectionId, _: Admission, _: Instant) -> RecognizedPeer {
+        RecognizedPeer::default()
     }
 
     async fn recognize_operator_peer(
         &self,
         connection: ConnectionId,
         admission: Admission,
+        deadline: Instant,
     ) -> RecognizedPeer {
         if self.operator_app_policy.macos_enabled {
-            self.recognize_peer(connection, admission).await
+            self.recognize_peer(connection, admission, deadline).await
         } else {
             RecognizedPeer::default()
         }
@@ -435,20 +481,24 @@ impl ControlHandler {
         connection: ConnectionId,
         delivery_required: bool,
     ) -> Option<OperatorAppStamp> {
-        let fresh = if delivery_required {
-            self.recognize_operator_peer(connection, Admission::Immediate)
+        let deadline = Instant::now() + EVIDENCE_BUDGET;
+        let recognized = if delivery_required {
+            self.recognize_operator_peer(connection, Admission::Immediate, deadline)
                 .await
-                .fresh
         } else {
-            self.recognize_peer(connection, Admission::Immediate)
+            self.recognize_peer(connection, Admission::Immediate, deadline)
                 .await
-                .fresh
         };
+        if recognized.check_incomplete() {
+            return None;
+        }
         let stamp = Self::cached_stamp(stamps, connection)?;
         if delivery_required && !stamp.delivery_enabled(&self.operator_app_policy) {
             return None;
         }
-        let freshly_verified = fresh.is_some_and(|fresh| fresh.same_generation(&stamp));
+        let freshly_verified = recognized
+            .fresh
+            .is_some_and(|fresh| fresh.same_generation(&stamp));
         if !freshly_verified && !stamp.revalidate_with_launches(&self.launch_table).await {
             return None;
         }
@@ -484,40 +534,26 @@ impl ControlHandler {
                 .iter()
                 .any(|cap| cap == OPERATOR_APP_CAPABILITY)
         }) {
+            let deadline = Instant::now() + BIND_EVIDENCE_BUDGET;
             #[cfg(target_os = "macos")]
             let revocation_revision = self
                 .operator_app_policy
                 .trusted_builds
                 .revocation_revision();
             let recognized = self
-                .recognize_operator_peer(connection, Admission::Wait)
+                .recognize_operator_peer(connection, Admission::Wait, deadline)
                 .await;
             #[cfg(target_os = "macos")]
-            if let Some(capture) = recognized.check_running {
-                let warn = {
-                    let mut last = capture
-                        .last_running_warning
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    if last.is_none_or(|previous| previous.elapsed() >= Duration::from_secs(60)) {
-                        *last = Some(Instant::now());
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if warn {
-                    warn!(
-                        connection_id = connection.get(),
-                        module_id = target_module_id,
-                        reason = "check_running",
-                        "route.bind operator app recognition is still running"
-                    );
-                }
+            if let Some(failure) = recognized.failure {
+                self.warn_route_fallback(connection, target_module_id, failure);
                 return None;
             }
             let stamp = self
-                .deliverable_stamp(connection, recognized.fresh, Some(target_module_id))
+                .deliverable_stamp(
+                    connection,
+                    recognized.fresh,
+                    Some((target_module_id, deadline)),
+                )
                 .await;
             #[cfg(feature = "test-support")]
             let stamp =
@@ -544,11 +580,54 @@ impl ControlHandler {
         None
     }
 
+    #[cfg(target_os = "macos")]
+    fn warn_route_fallback(
+        &self,
+        connection: ConnectionId,
+        module_id: &str,
+        failure: RouteStampFailure,
+    ) {
+        let capture = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&connection)
+            .cloned();
+        let Some(capture) =
+            capture.filter(|capture| self.operator_app_policy.may_recognize(&capture.peer))
+        else {
+            return;
+        };
+        let count = {
+            let mut fallbacks = capture
+                .route_fallbacks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            fallbacks.count = fallbacks.count.saturating_add(1);
+            let now = Instant::now();
+            if fallbacks
+                .last_warning
+                .is_some_and(|last| now.duration_since(last) < Duration::from_secs(60))
+            {
+                return;
+            }
+            fallbacks.last_warning = Some(now);
+            std::mem::take(&mut fallbacks.count)
+        };
+        warn!(
+            connection_id = connection.get(),
+            module_id,
+            reason = failure.reason(),
+            unstamped_binds = count,
+            "route.bind operator app stamp could not be revalidated"
+        );
+    }
+
     async fn deliverable_stamp(
         &self,
         connection: ConnectionId,
         fresh: Option<OperatorAppStamp>,
-        target_module_id: Option<&str>,
+        route: Option<(&str, Instant)>,
     ) -> Option<OperatorAppStamp> {
         let stamp = Self::cached_stamp(&self.operator_apps, connection)?;
         if !stamp.delivery_enabled(&self.operator_app_policy) {
@@ -559,23 +638,19 @@ impl ControlHandler {
             return Some(stamp);
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = (fresh, target_module_id);
+        let _ = (fresh, route);
         #[cfg(target_os = "macos")]
         {
             if !fresh.is_some_and(|fresh| fresh.same_generation(&stamp)) {
-                if let Some(module_id) = target_module_id {
-                    match stamp.revalidate_route(&self.operator_app_policy).await {
+                if let Some((module_id, deadline)) = route {
+                    match stamp
+                        .revalidate_route(&self.operator_app_policy, deadline)
+                        .await
+                    {
                         Ok(true) => {}
                         Ok(false) => return None,
                         Err(failure) => {
-                            if stamp.should_warn_route_check(failure) {
-                                warn!(
-                                    connection_id = connection.get(),
-                                    module_id,
-                                    reason = failure.reason(),
-                                    "route.bind operator app stamp could not be revalidated"
-                                );
-                            }
+                            self.warn_route_fallback(connection, module_id, failure);
                             return None;
                         }
                     }
@@ -608,18 +683,28 @@ impl ControlHandler {
             .unwrap_or_else(|p| p.into_inner())
             .contains(&ctx.connection_id);
         let recognized = self
-            .recognize_operator_peer(ctx.connection_id, Admission::Immediate)
+            .recognize_operator_peer(
+                ctx.connection_id,
+                Admission::Immediate,
+                Instant::now() + EVIDENCE_BUDGET,
+            )
             .await;
-        let stamp = self
-            .deliverable_stamp(ctx.connection_id, recognized.fresh, None)
-            .await;
+        // A bind can publish its result after this caller's deadline, before
+        // describe gets to inspect the cache. That result is for later calls.
+        let checked = !recognized.check_incomplete();
+        let stamp = if checked {
+            self.deliverable_stamp(ctx.connection_id, recognized.fresh, None)
+                .await
+        } else {
+            None
+        };
         let operator_app = self.connection_operator_app(stamp.as_ref());
         let mut reply = subc_control::ConnectionDescribeReply::new(local, operator_app);
         if reply.operator_app.is_none() {
             reply.dev_build = recognized.dev_build;
             #[cfg(target_os = "macos")]
             {
-                if reply.dev_build.is_none() {
+                if checked && reply.dev_build.is_none() {
                     if let Some(stamp) = Self::cached_stamp(&self.operator_apps, ctx.connection_id)
                         .filter(OperatorAppStamp::is_dev_build)
                     {

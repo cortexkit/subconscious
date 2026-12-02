@@ -4,10 +4,13 @@
 use crate::operator_apps::{Admission, EVIDENCE_BUDGET as BUDGET};
 use std::{
     collections::VecDeque,
+    future::Future,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, Condvar, Mutex},
     time::Instant,
 };
+#[cfg(target_os = "macos")]
+use tokio::sync::watch;
 use tokio::sync::{oneshot, Notify};
 
 const WORKERS: usize = 2;
@@ -15,8 +18,87 @@ const QUEUE: usize = 2;
 
 type Work = Box<dyn FnOnce() + Send>;
 
+#[derive(Clone, Debug)]
+pub(crate) enum CheckDeadline {
+    Fixed(Instant),
+    #[cfg(target_os = "macos")]
+    Shared {
+        end: watch::Sender<Instant>,
+        limit: Instant,
+    },
+}
+
+impl CheckDeadline {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn shared(initial: Instant, limit: Instant) -> Self {
+        Self::Shared {
+            end: watch::channel(initial.min(limit)).0,
+            limit,
+        }
+    }
+
+    pub(crate) fn current(&self) -> Instant {
+        match self {
+            Self::Fixed(end) => *end,
+            #[cfg(target_os = "macos")]
+            Self::Shared { end, .. } => *end.borrow(),
+        }
+    }
+
+    pub(crate) fn join(&self, waiter: Instant) -> bool {
+        #[cfg(not(target_os = "macos"))]
+        let _ = waiter;
+        match self {
+            Self::Fixed(end) => Instant::now() < *end,
+            #[cfg(target_os = "macos")]
+            Self::Shared { end, limit } => {
+                // Never revive expired work, or let a stream of binds keep
+                // a hung native worker out of stuck-slot accounting forever.
+                let mut live = false;
+                end.send_if_modified(|end| {
+                    live = Instant::now() < *end;
+                    let later = waiter.min(*limit);
+                    if live && later > *end {
+                        *end = later;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                live
+            }
+        }
+    }
+
+    async fn wait_for<F: Future>(&self, future: F) -> Result<F::Output, PeerIdentityError> {
+        match self {
+            Self::Fixed(end) => tokio::time::timeout_at((*end).into(), future)
+                .await
+                .map_err(|_| PeerIdentityError::Deadline),
+            #[cfg(target_os = "macos")]
+            Self::Shared { end, .. } => {
+                let mut updates = end.subscribe();
+                let mut future = std::pin::pin!(future);
+                loop {
+                    let end = *updates.borrow_and_update();
+                    tokio::select! {
+                        biased;
+                        result = &mut future => return Ok(result),
+                        _ = updates.changed() => continue,
+                        _ = tokio::time::sleep_until(end.into()) => {
+                            if self.current() == end {
+                                return Err(PeerIdentityError::Deadline);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct Job {
-    deadline: Instant,
+    deadline: CheckDeadline,
     work: Work,
     #[cfg(test)]
     after_pop: Option<Work>,
@@ -25,7 +107,7 @@ struct Job {
 #[derive(Default)]
 struct State {
     queue: VecDeque<Job>,
-    active: [Option<Instant>; WORKERS],
+    active: [Option<CheckDeadline>; WORKERS],
     closed: bool,
 }
 
@@ -144,15 +226,26 @@ impl PeerIdentityLane {
         admission: Admission,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, PeerIdentityError> {
+        self.run_check(CheckDeadline::Fixed(deadline), admission, work)
+            .await
+    }
+
+    pub(crate) async fn run_check<T: Send + 'static>(
+        &self,
+        deadline: CheckDeadline,
+        admission: Admission,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, PeerIdentityError> {
         let (tx, rx) = oneshot::channel();
         #[cfg(test)]
         let probe = self.probe.clone();
+        let native_deadline = deadline.clone();
         let job = Job {
-            deadline,
+            deadline: deadline.clone(),
             #[cfg(test)]
             after_pop: None,
             work: Box::new(move || {
-                if tx.is_closed() || Instant::now() >= deadline {
+                if tx.is_closed() || Instant::now() >= native_deadline.current() {
                     return;
                 }
                 #[cfg(test)]
@@ -160,7 +253,7 @@ impl PeerIdentityLane {
                     probe();
                 }
                 let result = work();
-                if Instant::now() < deadline {
+                if Instant::now() < native_deadline.current() {
                     let _ = tx.send(result);
                 }
             }),
@@ -173,7 +266,7 @@ impl PeerIdentityLane {
             {
                 let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
                 let now = Instant::now();
-                if now >= deadline {
+                if now >= deadline.current() {
                     return Err(PeerIdentityError::Deadline);
                 }
                 if state.closed || stuck(&state, now) == WORKERS {
@@ -190,17 +283,17 @@ impl PeerIdentityLane {
             }
             #[cfg(all(test, target_os = "macos"))]
             self.waiting_for_capacity.notify_one();
-            tokio::time::timeout_at(deadline.into(), changed)
-                .await
-                .map_err(|_| PeerIdentityError::Deadline)?;
+            deadline.wait_for(changed).await?;
         }
-        let result = tokio::time::timeout_at(deadline.into(), rx).await;
-        if Instant::now() >= deadline {
-            return Err(PeerIdentityError::Deadline);
+        match deadline.wait_for(rx).await? {
+            Ok(_) if matches!(deadline, CheckDeadline::Fixed(end) if Instant::now() >= end) => {
+                Err(PeerIdentityError::Deadline)
+            }
+            // The native worker sent the reply only if it finished on time.
+            Ok(result) => Ok(result),
+            Err(_) if Instant::now() >= deadline.current() => Err(PeerIdentityError::Deadline),
+            Err(_) => Err(PeerIdentityError::CheckFailed),
         }
-        result
-            .map_err(|_| PeerIdentityError::Deadline)?
-            .map_err(|_| PeerIdentityError::CheckFailed)
     }
 
     #[cfg(test)]
@@ -231,7 +324,7 @@ fn stuck(state: &State, now: Instant) -> usize {
         .active
         .iter()
         .flatten()
-        .filter(|&&end| end <= now)
+        .filter(|deadline| deadline.current() <= now)
         .count()
 }
 
@@ -246,9 +339,9 @@ fn worker((state, ready, capacity): &Shared, index: usize) {
             let Some(job) = state.queue.pop_front() else {
                 return;
             };
-            let expired = Instant::now() >= job.deadline;
+            let expired = Instant::now() >= job.deadline.current();
             if !expired {
-                state.active[index] = Some(job.deadline);
+                state.active[index] = Some(job.deadline.clone());
             }
             capacity.notify_waiters();
             (job, expired)

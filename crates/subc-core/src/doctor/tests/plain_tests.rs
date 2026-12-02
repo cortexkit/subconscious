@@ -202,7 +202,11 @@ fn doctor_plain_health_fixed_lines_follow_status() {
         )
         .for_module("claustrum");
         let shown = plain::present(&report(true, vec![], &[]), &finding);
-        assert_eq!(shown.message, format!("Vault: {line}"), "{health}");
+        assert_eq!(
+            shown.message,
+            format!("Credential Vault: {line}"),
+            "{health}"
+        );
         assert_eq!(
             shown.commands,
             [("Run", "ck module status claustrum".to_owned())]
@@ -223,7 +227,7 @@ fn doctor_plain_health_summary_replaces_detail_and_supplies_its_command() {
     )
     .for_module("claustrum");
     let shown = plain::present(&report(true, vec![], &["claustrum"]), &finding);
-    assert_eq!(shown.message, format!("Vault: {summary}"));
+    assert_eq!(shown.message, format!("Credential Vault: {summary}"));
     assert_eq!(shown.commands, [("Run", command.to_owned())]);
 
     // A summary without a command keeps the status command.
@@ -236,7 +240,7 @@ fn doctor_plain_health_summary_replaces_detail_and_supplies_its_command() {
     )
     .for_module("claustrum");
     let shown = plain::present(&report(true, vec![], &["claustrum"]), &finding);
-    assert_eq!(shown.message, "Vault: The vault is locked");
+    assert_eq!(shown.message, "Credential Vault: The vault is locked");
     assert_eq!(
         shown.commands,
         [("Run", "ck module status claustrum".to_owned())]
@@ -255,23 +259,23 @@ fn doctor_plain_prefers_the_catalog_name_over_the_built_in_one() {
     .for_module("claustrum");
     let mut report = report(true, vec![finding], &["claustrum", "sample"]);
     report.module_names = [
-        ("claustrum".to_owned(), "Credential Vault".to_owned()),
+        ("claustrum".to_owned(), "Example Vault".to_owned()),
         ("sample".to_owned(), "Sample Reader".to_owned()),
     ]
     .into();
     let text = String::from_utf8(render(&report, None, false)).unwrap();
     assert!(
         text.contains(
-            "Credential Vault stopped after a failure.\n      Run: ck module stderr claustrum\n"
+            "Example Vault stopped after a failure.\n      Run: ck module stderr claustrum\n"
         ),
         "{text}"
     );
     assert!(
-        text.contains("No checks yet: Credential Vault, Sample Reader\n"),
+        text.contains("No checks yet: Example Vault, Sample Reader\n"),
         "{text}"
     );
     // Without catalog names, the built-in name and then the id stand in.
-    assert_eq!(plain::module_name("claustrum"), "Vault");
+    assert_eq!(plain::module_name("claustrum"), "Credential Vault");
     assert_eq!(plain::module_name("sample"), "sample");
 }
 
@@ -297,7 +301,9 @@ fn doctor_plain_uses_display_names_but_commands_and_unnamed_modules_keep_ids() {
     ))
     .unwrap();
     assert!(
-        text.contains("Vault stopped after a failure.\n      Run: ck module stderr claustrum\n"),
+        text.contains(
+            "Credential Vault stopped after a failure.\n      Run: ck module stderr claustrum\n"
+        ),
         "{text}"
     );
     assert!(
@@ -305,7 +311,7 @@ fn doctor_plain_uses_display_names_but_commands_and_unnamed_modules_keep_ids() {
         "{text}"
     );
     assert!(
-        text.contains("No checks yet: Vault, local-checker\n"),
+        text.contains("No checks yet: Credential Vault, local-checker\n"),
         "{text}"
     );
 }

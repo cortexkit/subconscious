@@ -1730,7 +1730,7 @@ fn doctor_stream_reads_group_start_before_helper_release() {
     let frames = doctor_stream_frames(format!("{}\n", lines.join("\n")).as_bytes());
     assert_eq!(
         frames[0]["groups"][3],
-        json!({"id":"module:claustrum","title":"Vault"})
+        json!({"id":"module:claustrum","title":"Credential Vault"})
     );
     assert_eq!(frames[0]["from"], json!({"module":"claustrum"}));
     assert_eq!(frames.last().unwrap()["exit_code"], status.code().unwrap());
@@ -1750,7 +1750,8 @@ fn doctor_stream_reads_group_start_before_helper_release() {
     assert!(findings
         .iter()
         .any(|event| event["group"] == "module:claustrum"
-            && event["finding"]["sentence"] == "Vault: The fixture state needs repair."
+            && event["finding"]["sentence"]
+                == "Credential Vault: The fixture state needs repair."
             && event["finding"]["explains_from"] == true));
     assert!(findings
         .iter()
@@ -1933,7 +1934,7 @@ fn doctor_stream_groups_summaries_and_duplicate_keys_in_a_successful_check() {
         .collect();
     assert_eq!(repeated.len(), 2);
     assert_eq!(repeated[0]["key"], "claustrum/module.starting");
-    assert_eq!(repeated[0]["sentence"], "Vault is starting.");
+    assert_eq!(repeated[0]["sentence"], "Credential Vault is starting.");
     assert_eq!(repeated[1]["key"], "claustrum/module.starting~2");
     assert!(repeated.iter().all(|row| row["fix"].is_null()));
     assert!(findings
@@ -1967,7 +1968,7 @@ fn doctor_stream_groups_summaries_and_duplicate_keys_in_a_successful_check() {
     for (group, sentence) in [
         ("daemon", "Daemon running"),
         ("modules", "0 modules running"),
-        ("module:claustrum", "Vault checked: 1 note"),
+        ("module:claustrum", "Credential Vault checked: 1 note"),
     ] {
         assert!(events.iter().any(|event| event["type"] == "summary"
             && event["group"] == group

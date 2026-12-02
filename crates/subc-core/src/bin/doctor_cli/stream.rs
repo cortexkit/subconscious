@@ -639,13 +639,13 @@ mod tests {
     #[test]
     fn doctor_stream_module_headings_use_plain_names_without_changing_ids() {
         let expected = [
-            ("aft", "Code Tools"),
-            ("astrocyte", "Spend Records"),
-            ("callosum", "Computers and Phones"),
+            ("aft", "Agent Foundational Toolkit"),
+            ("astrocyte", "Spending Tracker"),
+            ("callosum", "Connected Devices"),
             ("ckbus", "Message Bus"),
-            ("claustrum", "Vault"),
+            ("claustrum", "Credential Vault"),
             ("example", "example"),
-            ("inspect", "Process Inspection"),
+            ("inspect", "Process Inspector"),
             ("nats-hub", "Message Bus Hub"),
             ("nats-server", "Message Bus Server"),
             ("subc-mcp", "MCP Gateway"),

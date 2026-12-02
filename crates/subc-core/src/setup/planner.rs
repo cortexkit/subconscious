@@ -1751,20 +1751,20 @@ mod tests {
 
     #[test]
     fn bare_setup_platform_goldens() {
-        const COMMON: &str = "install core\ninstall aft\ninstall insula — file/API providers; cookies only from vault deposits on every OS, never browser stores\ninstall claustrum\ninstall synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives\ninstall fusiform (Model Catalog)\ninstall cingulate (Approvals)\ninstall entorhinal (Agents and Projects)\ninstall astrocyte (Spend Records)\ninstall striatum (AI Model Routing)\ninstall broca (Model Runner)";
+        const COMMON: &str = "install core\ninstall aft\ninstall insula — file/API providers; cookies only from vault deposits on every OS, never browser stores\ninstall claustrum\ninstall synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives\ninstall fusiform (Model Catalog)\ninstall cingulate (Approvals)\ninstall entorhinal (Agents and Projects)\ninstall astrocyte (Spending Tracker)\ninstall striatum (AI Model Routing)\ninstall broca (Model Runner)";
         const CEREBELLUM: &str = "install cerebellum (Browser and Computer Use)";
-        const PLEXUS: &str = "install plexus (Connectors)";
+        const PLEXUS: &str = "install plexus (Service Connections)";
         const BASAL: &str = "install basal (Automations)";
         const DEVICES: &str =
-            "install callosum (Computers and Phones)\ninstall thalamus (Third-Party Harnesses)";
+            "install callosum (Connected Devices)\ninstall thalamus (Third-Party Harnesses)";
         const PREFRONTAL: &str = "install prefrontal (Agent Coordination)";
-        const APPS: &str = "install occipital (App Chats)\ninstall colliculus (Voice and Media)\ninstall engram (Backups)";
+        const APPS: &str = "install occipital (Chat Views)\ninstall colliculus (Voice and Media)\ninstall engram (Backup and Restore)";
         const CATALOG: &str = "fusiform (Model Catalog): fetching the model catalog";
         let unpublished = format!("mc: left out — {}", super::super::text::MC_UNPUBLISHED_NOTE);
         for (target, expected) in [
             (AlphaTarget::DarwinArm64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}")),
             (AlphaTarget::LinuxX64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): agent browser only on Linux")),
-            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{APPS}\nmc: left out — magic-context is not available on this platform yet\nfusiform (Model Catalog): offered on Windows before its own tests run natively there\n{CATALOG}\nstriatum (AI Model Routing): offered on Windows before its own tests run natively there\nbroca (Model Runner): offered on Windows before its own tests run natively there\ncerebellum (Browser and Computer Use): left out — cerebellum is not offered on Windows\nplexus (Connectors): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet\nprefrontal (Agent Coordination): left out — prefrontal is not offered on Windows yet")),
+            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{APPS}\nmc: left out — magic-context is not available on this platform yet\nfusiform (Model Catalog): offered on Windows before its own tests run natively there\n{CATALOG}\nstriatum (AI Model Routing): offered on Windows before its own tests run natively there\nbroca (Model Runner): offered on Windows before its own tests run natively there\ncerebellum (Browser and Computer Use): left out — cerebellum is not offered on Windows\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet\nprefrontal (Agent Coordination): left out — prefrontal is not offered on Windows yet")),
         ] {
             let mut observed = observed_setup();
             observed.components.clear();

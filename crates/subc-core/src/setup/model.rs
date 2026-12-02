@@ -129,18 +129,18 @@ impl Component {
             Self::Fusiform => Some("Model Catalog"),
             Self::Cingulate => Some("Approvals"),
             Self::Entorhinal => Some("Agents and Projects"),
-            Self::Astrocyte => Some("Spend Records"),
+            Self::Astrocyte => Some("Spending Tracker"),
             Self::Striatum => Some("AI Model Routing"),
             Self::Broca => Some("Model Runner"),
             Self::Cerebellum => Some("Browser and Computer Use"),
-            Self::Plexus => Some("Connectors"),
+            Self::Plexus => Some("Service Connections"),
             Self::Basal => Some("Automations"),
-            Self::Callosum => Some("Computers and Phones"),
+            Self::Callosum => Some("Connected Devices"),
             Self::Thalamus => Some("Third-Party Harnesses"),
             Self::Prefrontal => Some("Agent Coordination"),
-            Self::Occipital => Some("App Chats"),
+            Self::Occipital => Some("Chat Views"),
             Self::Colliculus => Some("Voice and Media"),
-            Self::Engram => Some("Backups"),
+            Self::Engram => Some("Backup and Restore"),
             _ => None,
         }
     }
@@ -148,7 +148,7 @@ impl Component {
     /// Name for display to people. `plain_name` remains the upgrade predicate.
     pub const fn display_name(self) -> Option<&'static str> {
         match self {
-            Self::Claustrum => Some("Vault"),
+            Self::Claustrum => Some("Credential Vault"),
             _ => self.plain_name(),
         }
     }
@@ -160,17 +160,17 @@ impl Component {
     /// module id is expected to declare, so `ck` and the apps agree.
     pub fn module_display_name(id: &str) -> Option<&'static str> {
         match id {
-            "aft" => Some("Code Tools"),
+            "aft" => Some("Agent Foundational Toolkit"),
             "ckbus" => Some("Message Bus"),
-            "inspect" => Some("Process Inspection"),
+            "inspect" => Some("Process Inspector"),
             "insula" => Some("Usage Limits"),
-            "magic-context" => Some("Memory"),
+            "magic-context" => Some("Context and Memory Manager"),
             "motor" => Some("Remote Builds"),
             "nats-hub" => Some("Message Bus Hub"),
             "nats-server" => Some("Message Bus Server"),
             "subc-mcp" => Some("MCP Gateway"),
-            "synapse" => Some("Local Models"),
-            "wernicke" => Some("Chat Delivery"),
+            "synapse" => Some("Local AI Engine"),
+            "wernicke" => Some("Chat Bots"),
             _ => Self::ALL
                 .into_iter()
                 .find(|component| component.module_id() == Some(id))
@@ -1239,11 +1239,17 @@ mod tests {
     fn module_name_prefers_the_declared_name_then_the_built_in_one_then_the_id() {
         use super::Component;
         assert_eq!(
-            Component::module_name(Some("Credential Vault"), "claustrum"),
+            Component::module_name(Some("Example Vault"), "claustrum"),
+            "Example Vault"
+        );
+        assert_eq!(
+            Component::module_name(None, "claustrum"),
             "Credential Vault"
         );
-        assert_eq!(Component::module_name(None, "claustrum"), "Vault");
-        assert_eq!(Component::module_name(Some("  "), "claustrum"), "Vault");
+        assert_eq!(
+            Component::module_name(Some("  "), "claustrum"),
+            "Credential Vault"
+        );
         assert_eq!(Component::module_name(Some("Sample"), "sample"), "Sample");
         assert_eq!(Component::module_name(None, "sample"), "sample");
     }
@@ -1252,33 +1258,33 @@ mod tests {
     fn built_in_module_names_match_the_names_modules_are_expected_to_declare() {
         use super::Component;
         for (id, name) in [
-            ("aft", "Code Tools"),
-            ("astrocyte", "Spend Records"),
+            ("aft", "Agent Foundational Toolkit"),
+            ("astrocyte", "Spending Tracker"),
             ("basal", "Automations"),
             ("broca", "Model Runner"),
-            ("callosum", "Computers and Phones"),
+            ("callosum", "Connected Devices"),
             ("cerebellum", "Browser and Computer Use"),
             ("cingulate", "Approvals"),
             ("ckbus", "Message Bus"),
-            ("claustrum", "Vault"),
+            ("claustrum", "Credential Vault"),
             ("colliculus", "Voice and Media"),
-            ("engram", "Backups"),
+            ("engram", "Backup and Restore"),
             ("entorhinal", "Agents and Projects"),
             ("fusiform", "Model Catalog"),
-            ("inspect", "Process Inspection"),
+            ("inspect", "Process Inspector"),
             ("insula", "Usage Limits"),
-            ("magic-context", "Memory"),
+            ("magic-context", "Context and Memory Manager"),
             ("motor", "Remote Builds"),
             ("nats-hub", "Message Bus Hub"),
             ("nats-server", "Message Bus Server"),
-            ("occipital", "App Chats"),
-            ("plexus", "Connectors"),
+            ("occipital", "Chat Views"),
+            ("plexus", "Service Connections"),
             ("prefrontal", "Agent Coordination"),
             ("striatum", "AI Model Routing"),
             ("subc-mcp", "MCP Gateway"),
-            ("synapse", "Local Models"),
+            ("synapse", "Local AI Engine"),
             ("thalamus-harness", "Third-Party Harnesses"),
-            ("wernicke", "Chat Delivery"),
+            ("wernicke", "Chat Bots"),
         ] {
             assert_eq!(Component::module_display_name(id), Some(name), "{id}");
         }

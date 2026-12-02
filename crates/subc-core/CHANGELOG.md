@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.61
+
+- Refresh eleven built-in module display names in `ck setup` and `ck doctor`
+  without changing module IDs, catalog-name precedence, or upgrade eligibility.
+
 ## 0.24.60
 
 - `ck setup` and `ck doctor` call Thalamus "Third-Party Harnesses", its agreed

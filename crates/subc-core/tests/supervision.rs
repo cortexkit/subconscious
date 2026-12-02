@@ -38,12 +38,17 @@ async fn delayed_call_receipt_precedes_crash_and_client_survives_respawn() {
     let module_id = "delayed-crash-receipt";
     let events = server.temp_dir.join("delayed-crash-events.jsonl");
     let events_path = events.to_string_lossy();
+    // Only the first process crashes; the replacement must stay up for the
+    // second call, however long a slow runner takes to start it.
+    let crash_once = server.temp_dir.join("delayed-crash-once");
+    let crash_once_path = crash_once.to_string_lossy();
     let module = spawn_stub_with_env(
         &server,
         &supervisor,
         module_id,
         [
             ("FAKE_AFT_CRASH_AFTER_MS", "2500"),
+            ("FAKE_AFT_CRASH_ONCE_PATH", crash_once_path.as_ref()),
             ("FAKE_AFT_EVENTS_PATH", events_path.as_ref()),
         ],
     )

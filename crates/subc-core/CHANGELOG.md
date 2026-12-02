@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.63
+
+- The test stub can crash in its first process only (`FAKE_AFT_CRASH_ONCE_PATH`), so the respawn-survival test no longer races the replacement's own crash timer on slow runners.
+
 ## 0.24.62
 
 - Use `subc-daemon` 0.56.0 and update tests and the Rust SDK sample to the

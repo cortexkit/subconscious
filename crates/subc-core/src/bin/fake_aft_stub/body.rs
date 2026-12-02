@@ -40,6 +40,10 @@ use tokio::{
 
 const FAKE_AFT_MODULE_ID_ENV: &str = "FAKE_AFT_MODULE_ID";
 const FAKE_AFT_CRASH_AFTER_MS_ENV: &str = "FAKE_AFT_CRASH_AFTER_MS";
+/// With `FAKE_AFT_CRASH_AFTER_MS`, crash only in the process that creates this
+/// file. A respawned stub finds it and stays up, so a test of what survives a
+/// restart does not race the replacement's own crash timer.
+const FAKE_AFT_CRASH_ONCE_PATH_ENV: &str = "FAKE_AFT_CRASH_ONCE_PATH";
 /// After registration, spawn a descendant that ignores daemon EOF and retains
 /// the module's stderr writer, so only process-tree containment can reap it.
 const FAKE_AFT_CONTAINMENT_WITNESS_ENV: &str = "FAKE_AFT_CONTAINMENT_WITNESS";
@@ -2277,7 +2281,16 @@ impl StubConfig {
                     .map(Duration::from_millis)
                     .map_err(|source| StubError::InvalidCrashAfter { raw, source })
             })
-            .transpose()?;
+            .transpose()?
+            .filter(|_| match env::var_os(FAKE_AFT_CRASH_ONCE_PATH_ENV) {
+                None => true,
+                // Only the first process creates the marker, so only it crashes.
+                Some(path) => std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .is_ok(),
+            });
         let clean_exit_after = env::var(FAKE_AFT_CLEAN_EXIT_AFTER_MS_ENV)
             .ok()
             .map(|raw| {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.61
+
+- Declare the `windows-sys` `Wdk_Foundation` feature the Windows file-replace
+  code uses. Builds of `subc-os` without Tokio failed on Windows, because only
+  Tokio's dependencies had been switching that feature on.
+
 ## 0.1.60
 
 - Add `protect_current_thread` to restrict fresh handles to the calling thread

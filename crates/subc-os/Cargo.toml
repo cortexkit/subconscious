@@ -1,6 +1,6 @@
 [package]
 name = "subc-os"
-version = "0.1.60"
+version = "0.1.61"
 edition = "2021"
 license = "MIT"
 publish = true
@@ -51,6 +51,7 @@ rustix = { version = "1", default-features = false, features = ["fs", "process",
 socket2 = "0.6"
 tokio = { version = "1", optional = true, features = ["net"] }
 windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemInformation",
     "Win32_Foundation",

@@ -17,7 +17,9 @@ Usage: scripts/gate.sh {fast|lint|test|swift|ts|all} [check]
          SHA256SUMS; installer ShellCheck, Unix installer contract, and shell
          self-tests for release and placement scripts. Fails at the first bad check.
   lint   CI's workspace all-targets and release clippy, subc-core all-targets
-         clippy, then both workspace invocations for x86_64-pc-windows-gnu.
+         clippy, then both workspace invocations for x86_64-pc-windows-gnu, and
+         subc-os checked on its own for that target, where no other crate can
+         switch on a windows-sys feature it forgot to declare.
          The untargeted checks use the host: run on Linux for CI's Linux verdict.
          Install the Windows Rust target beforehand; cross-checking is not a
          substitute for CI's native Windows/MSVC lint and execution.
@@ -232,7 +234,9 @@ lint_check() {
     workspace) step 'Workspace clippy (all targets)' cargo clippy --workspace --all-targets --locked -- -D warnings ;;
     release) step 'Workspace clippy (release)' cargo clippy --workspace --release --locked -- -D warnings ;;
     alpha) step 'Alpha clippy' cargo clippy -p subc-core --all-targets --locked -- -D warnings ;;
-    windows) step 'Windows workspace clippy (all targets)' cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings ;;
+    windows)
+      step 'Windows workspace clippy (all targets)' cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings
+      step 'Windows subc-os on its own (declared windows-sys features)' cargo check -p subc-os --locked --no-default-features --target x86_64-pc-windows-gnu ;;
     windows-release) step 'Windows workspace clippy (release)' cargo clippy --workspace --release --locked --target x86_64-pc-windows-gnu -- -D warnings ;;
     *) invalid_check ;;
   esac

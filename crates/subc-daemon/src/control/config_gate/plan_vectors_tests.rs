@@ -97,18 +97,20 @@ async fn refused_call(handler: &ControlHandler, ctx: &RouteCtx, body: Value, cod
     reply
 }
 
-#[tokio::test]
-async fn config_plan_vectors_match_real_handler_bytes() {
-    use sha2::{Digest as _, Sha256};
-    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors");
+fn edit_plan_handler(
+    root: &std::path::Path,
+    user_config: &[u8],
+    properties: Value,
+) -> (
+    ControlHandler,
+    RouteCtx,
+    tokio::sync::mpsc::Receiver<crate::router::OutboundFrame>,
+) {
     std::fs::create_dir_all(root.join("store")).unwrap();
     std::fs::create_dir_all(root.join("cortexkit")).unwrap();
     std::fs::write(root.join("program"), b"example program").unwrap();
-    std::fs::write(
-        root.join("cortexkit/demo.jsonc"),
-        b"{ // Keep this comment.\n \"limit\":1}\n",
-    )
-    .unwrap();
+    let user_file = root.join("cortexkit/demo.jsonc");
+    std::fs::write(&user_file, user_config).unwrap();
     std::fs::write(root.join("subc.jsonc"), serde_json::to_vec(&json!({"version":1,"modules":{"demo":{"program":root.join("program"),"registration_channel":true}}})).unwrap()).unwrap();
     let owner = Arc::new(RuntimeOwner::new_with_startup_env(
         "vector-daemon".into(),
@@ -123,17 +125,47 @@ async fn config_plan_vectors_match_real_handler_bytes() {
         // The status sample includes a startup override even outside systemd.
         |name| name == "INVOCATION_ID",
     ));
-    owner.declare(ConnectionId::new(10), "demo", ConfigDeclareRequest::new(json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","unevaluatedProperties":false,"x-ck-layers":["user"],"x-ck-apply":"live","properties":{"limit":{"type":"integer","description":"Limit","default":1}}}), root.join("cortexkit/demo.jsonc").to_string_lossy(), vec![]), true).unwrap();
-    let mut handler = ControlHandler::new(Arc::new(Registry::default())).with_config_runtime(owner);
+    owner
+        .declare(
+            ConnectionId::new(10),
+            "demo",
+            ConfigDeclareRequest::new(
+                json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "unevaluatedProperties": false,
+                    "x-ck-layers": ["user"],
+                    "x-ck-apply": "live",
+                    "properties": properties,
+                }),
+                user_file.to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap();
+    let handler = ControlHandler::new(Arc::new(Registry::default())).with_config_runtime(owner);
     handler.observed_peers.lock().unwrap().insert(
         ConnectionId::new(11),
         subc_protocol::peer::ObservedPeer::observed_uid(subc_os::effective_uid()),
     );
-    let (tx, _rx) = tokio::sync::mpsc::channel(16);
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
     let ctx = RouteCtx {
         connection_id: ConnectionId::new(11),
         egress: crate::FrameSink::new(tx),
     };
+    (handler, ctx, rx)
+}
+
+#[tokio::test]
+async fn config_plan_vectors_match_real_handler_bytes() {
+    use sha2::{Digest as _, Sha256};
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors");
+    let (mut handler, ctx, _rx) = edit_plan_handler(
+        &root,
+        b"{ // Keep this comment.\n \"limit\":1}\n",
+        json!({"limit":{"type":"integer","description":"Limit","default":1}}),
+    );
     let mut field = subc_config::FieldChange::new(
         "demo",
         "/limit",
@@ -421,6 +453,7 @@ async fn config_plan_vectors_match_real_handler_bytes() {
             json!({"request":{"op":"config.revert","digest":normalized.digest},"reply":reply}),
         );
     }
+    cases.insert("plan-edit-new-sessions.json", new_sessions_edit().await);
     let directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
@@ -472,6 +505,55 @@ async fn config_plan_vectors_match_real_handler_bytes() {
         })
         .collect();
     assert_eq!(format!("{}\n", own_rows.join("\n")), sums);
+}
+
+async fn new_sessions_edit() -> Value {
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-new-sessions");
+    let (mut handler, ctx, _rx) = edit_plan_handler(
+        &root,
+        b"{\"default_model\":\"standard\"}\n",
+        json!({
+            "default_model": {
+                "type": "string",
+                "description": "Model a new session starts with.",
+                "default": "standard",
+                "x-ck-apply": "new_sessions",
+            },
+        }),
+    );
+    let mut field = subc_config::FieldChange::new(
+        "demo",
+        "/default_model",
+        subc_config::RecordedValue::new(json!("standard")),
+        subc_config::RecordedValue::new(json!("compact")),
+        subc_config::ApplyKind::NewSessions,
+    );
+    field.old_source = subc_config::Layer::User;
+    field.new_source = subc_config::Layer::User;
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![field], vec![]));
+    let request = json!({
+        "op": "config.plan",
+        "base_generations": {"demo": 0},
+        "edits": [{"module_id": "demo", "layer": "user", "path": "/default_model", "set": "compact"}],
+    });
+    let reply = call(&handler, &ctx, request.clone()).await;
+    let view = &reply["view"];
+    assert_eq!(view["unstamped"], true);
+    assert!(view.get("refusals").is_none());
+    let changeset = &view["plan"]["changeset"];
+    let fields = changeset["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0]["apply"], "new_sessions");
+    let transition = &changeset["apply_plan"]["module_transitions"]["demo"];
+    assert_eq!(transition["transition"], "live");
+    assert_eq!(transition["waits_for_next_start"], false);
+    assert_eq!(transition["waits_for_daemon_restart"], false);
+    let normalized = normalized_view(
+        serde_json::from_value(view.clone()).unwrap(),
+        root.to_str().unwrap(),
+    );
+    assert_eq!(normalized.digest, normalized.plan.digest().unwrap());
+    json!({"request":request,"reply":{"op":"config.plan","view":normalized}})
 }
 
 fn plan_vector(name: &str) -> bool {

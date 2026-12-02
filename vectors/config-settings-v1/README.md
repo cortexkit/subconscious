@@ -72,6 +72,8 @@ fixed test reply; the daemon still checks its fields against the admitted schema
 and immutable baseline. No module process is started.
 
 - `plan-edit.json`: a user edit request and its view without refusals.
+- `plan-edit-new-sessions.json`: a user edit with a `new_sessions` field and a
+  `live` module transition that waits for neither a next start nor a daemon restart.
 - `plan-refused.json`: an edit refused by the schema, retained in the view. Such
   a plan cannot be applied. Clients read the keyed rows at `view.refusals`, which
   is absent when empty; the digest-bound plan also retains `edit_refusals` so the

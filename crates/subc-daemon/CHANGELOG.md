@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.55.1
+
+- Record a settings edit plan with a `new_sessions` field and a `live` module transition.
+
 ## 0.55.0
 
 - Relay a module's health `summary` to `supervisor.health` and

@@ -1,0 +1,75 @@
+# Publish and yank crates only in CI with the registry secret, never from a person's machine.
+name: Yank crate
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: Crate package name under crates/
+        required: true
+        type: string
+      version:
+        description: Exact crate version (x.y.z)
+        required: true
+        type: string
+      undo:
+        description: Restore a yanked version
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  yank:
+    runs-on: ubuntu-latest
+    env:
+      CRATE: ${{ inputs.crate }}
+      VERSION: ${{ inputs.version }}
+      UNDO: ${{ inputs.undo }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Validate crate and version
+        run: |
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo '::error::Version must be plain x.y.z'
+            exit 1
+          fi
+          if ! cargo metadata --format-version 1 --no-deps | jq -e --arg crate "$CRATE" '
+            .workspace_root as $root
+            | any(.packages[]; .name == $crate
+                and (.manifest_path | startswith($root + "/crates/"))
+                and (.publish == null or (.publish | index("crates-io") != null)))
+          ' > /dev/null; then
+            echo '::error::Crate must be a package under crates/ eligible for crates.io'
+            exit 1
+          fi
+          if ! sed -n '/^wire_crates=(/,/^)/p' scripts/release/unpublished-wire-crates.sh |
+            grep -E '^[[:blank:]]+[a-z0-9-]+[[:blank:]]*$' | tr -d '[:blank:]' | grep -Fx -- "$CRATE" > /dev/null; then
+            echo '::error::Crate must be on the release publisher list'
+            exit 1
+          fi
+
+      - name: Yank or restore version
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [[ "$UNDO" == true ]]; then
+            cargo yank --version "$VERSION" "$CRATE" --undo
+          else
+            cargo yank --version "$VERSION" "$CRATE"
+          fi
+
+      - name: Show crate versions on crates.io
+        run: |
+          curl --fail --silent --show-error --user-agent 'CortexKit subconscious release workflow/1.0' \
+            "https://crates.io/api/v1/crates/$CRATE" |
+            jq -er '.versions[] | "\(.num)\tyanked=\(.yanked)"'

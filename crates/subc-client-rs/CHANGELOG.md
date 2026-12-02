@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.47.0
+
+- Require `subc-transport` 0.19.0, the minor release for `subc-protocol` 0.39.
+
 ## 0.46.0
 
 - Require subc-protocol 0.39.0, whose `HealthReport` gains optional

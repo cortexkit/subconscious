@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.33
+
+- Use `subc-client-rs` 0.47.0 and update the test dependencies to the matching
+  connection SDK releases.
+
 ## 0.13.32
 
 - Test builds take cortexkit-bus-testkit 0.10.0.

@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.32"
+version = "0.13.33"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "async-trait",
  "serde",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.8.18"
+version = "0.8.19"
 dependencies = [
  "cortexkit-log",
  "cortexkit-store-types",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.46.0"
+version = "0.47.0"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.61"
+version = "0.24.62"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.55.2"
+version = "0.56.0"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
@@ -3384,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon-consumer"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "cortexkit-test-support",
  "serde_json",
@@ -3414,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.27"
+version = "0.2.28"
 dependencies = [
  "async-trait",
  "cortexkit-log",
@@ -3507,7 +3507,7 @@ dependencies = [
 
 [[package]]
 name = "subc-transport"
-version = "0.18.6"
+version = "0.19.0"
 dependencies = [
  "cortexkit-test-support",
  "getrandom 0.2.17",

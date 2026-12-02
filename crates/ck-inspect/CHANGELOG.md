@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.18
+
+- Use `subc-client-rs` 0.47.0, which requires the re-released transport.
+
 ## 0.5.17
 
 - Update workspace dependencies for the new protocol and control wire releases.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0
+
+- Re-release the code from 0.18.6 under a new minor version. Patch releases
+  0.18.5 and 0.18.6 moved `subc-protocol` across minor versions and are yanked.
+  Use `subc-transport` 0.18.4 with `subc-protocol` 0.37, or `subc-transport`
+  0.19 with `subc-protocol` 0.39.
+
 ## 0.18.6
 
 - Update workspace dependencies for the new protocol and control wire releases.

@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.46.0"
+version = "0.47.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "regex",
  "ryu",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.60"
+version = "0.1.61"
 dependencies = [
  "libc",
  "rustix",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "subc-transport"
-version = "0.18.6"
+version = "0.19.0"
 dependencies = [
  "getrandom",
  "hmac",

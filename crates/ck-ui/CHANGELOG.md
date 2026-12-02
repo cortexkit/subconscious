@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.16
+
+- Use `subc-client-rs` 0.47.0 and `subc-transport` 0.19.0 for the re-released
+  connection SDK.
+
 ## 0.9.15
 
 - The module screens show the module's health `summary`, else a fixed line for

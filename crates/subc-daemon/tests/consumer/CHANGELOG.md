@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.9
+
+- Test `subc-daemon` 0.56.0 with `subc-transport` 0.19.0.
+
 ## 0.0.8
 
 - Raise the daemon requirement to 0.49.0 for opt-in phone build facts on route

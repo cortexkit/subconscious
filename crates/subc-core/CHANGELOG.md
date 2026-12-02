@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.62
+
+- Use `subc-daemon` 0.56.0 and update tests and the Rust SDK sample to the
+  re-released connection SDK.
+
 ## 0.24.61
 
 - Refresh eleven built-in module display names in `ck setup` and `ck doctor`

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.19
+
+- Use `subc-client-rs` 0.47.0 and update test builds to `subc-daemon` 0.56.0
+  and `subc-transport` 0.19.0.
+
 ## 0.8.18
 
 - Update workspace dependencies for the new protocol and control wire releases.

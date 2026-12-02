@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.56.0
+
+- Require `subc-transport` 0.19.0, the minor release for `subc-protocol` 0.39.
+
 ## 0.55.2
 
 - Give the two FIFO-executable spawn tests a 10 s bound instead of 250 ms, so a loaded runner does not fail a correct refusal.

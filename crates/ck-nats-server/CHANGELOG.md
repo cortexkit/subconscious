@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.9
+
+- Use `subc-client-rs` 0.47.0 and `subc-transport` 0.19.0 for the re-released
+  connection SDK.
+
 ## 0.1.8
 
 - Update workspace dependencies for the new protocol and control wire releases.

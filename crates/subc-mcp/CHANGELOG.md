@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.28
+
+- Use `subc-client-rs` 0.47.0 and `subc-transport` 0.19.0, with
+  `subc-daemon` 0.56.0 in test builds.
+
 ## 0.2.27
 
 - Update workspace dependencies for the new protocol and control wire releases.

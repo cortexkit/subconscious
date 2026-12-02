@@ -136,7 +136,7 @@ impl Component {
             Self::Plexus => Some("Connectors"),
             Self::Basal => Some("Automations"),
             Self::Callosum => Some("Computers and Phones"),
-            Self::Thalamus => Some("Agent Harnesses"),
+            Self::Thalamus => Some("Third-Party Harnesses"),
             Self::Prefrontal => Some("Agent Coordination"),
             Self::Occipital => Some("App Chats"),
             Self::Colliculus => Some("Voice and Media"),
@@ -1277,7 +1277,7 @@ mod tests {
             ("striatum", "AI Model Routing"),
             ("subc-mcp", "MCP Gateway"),
             ("synapse", "Local Models"),
-            ("thalamus-harness", "Agent Harnesses"),
+            ("thalamus-harness", "Third-Party Harnesses"),
             ("wernicke", "Chat Delivery"),
         ] {
             assert_eq!(Component::module_display_name(id), Some(name), "{id}");

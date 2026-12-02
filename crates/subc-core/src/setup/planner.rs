@@ -1756,7 +1756,7 @@ mod tests {
         const PLEXUS: &str = "install plexus (Connectors)";
         const BASAL: &str = "install basal (Automations)";
         const DEVICES: &str =
-            "install callosum (Computers and Phones)\ninstall thalamus (Agent Harnesses)";
+            "install callosum (Computers and Phones)\ninstall thalamus (Third-Party Harnesses)";
         const PREFRONTAL: &str = "install prefrontal (Agent Coordination)";
         const APPS: &str = "install occipital (App Chats)\ninstall colliculus (Voice and Media)\ninstall engram (Backups)";
         const CATALOG: &str = "fusiform (Model Catalog): fetching the model catalog";

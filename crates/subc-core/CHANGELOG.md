@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.60
+
+- `ck setup` and `ck doctor` call Thalamus "Third-Party Harnesses", its agreed
+  plain name, instead of "Agent Harnesses".
+
 ## 0.24.59
 
 - `ck doctor` names modules by their catalog `display_name`, falling back to

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.31
+
+- Test builds take subc-core 0.24.60.
+
 ## 0.13.30
 
 - Update workspace dependencies for the new protocol and control wire releases.

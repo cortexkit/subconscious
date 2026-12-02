@@ -233,7 +233,11 @@ fn setup_releases_its_lock_at_confirmation_and_refuses_a_stale_answer() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    // The fault this guards against is the second setup blocking forever on
+    // the lock the first one holds at its prompt. A full install from the test
+    // index can take several seconds on a loaded CI runner, so the bound only
+    // has to be far above that, not tight.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let status = loop {
         if let Some(status) = second.try_wait().unwrap() {
             break Some(status);

@@ -44,6 +44,9 @@ edition = "2021"
 [dependencies]
 subc-protocol = { path = "../subc-protocol", version = "0.33.1" }
 TOML
+  # The checker reads which crates publish from the publisher's list.
+  mkdir -p scripts/release
+  printf 'wire_crates=(\n  subc-protocol\n  subc-daemon\n)\n' > scripts/release/unpublished-wire-crates.sh
   printf 'pub fn protocol() {}\n' > crates/subc-protocol/src/lib.rs
   printf 'pub fn daemon() {}\n' > crates/subc-daemon/src/lib.rs
   git add .
@@ -263,13 +266,48 @@ published_registry_unrenamed_dev_is_stale() {
   assert_stale_requirement
 }
 
+# subc-protocol takes an incompatible step (0.33 to 0.34) and subc-daemon
+# follows it, bumped to $1.
+incompatible_step_fixture() {
+  new_fixture "$2"
+  replace crates/subc-protocol/Cargo.toml '0.33.1' '0.34.0'
+  printf 'pub fn new_api() {}\n' >> crates/subc-protocol/src/lib.rs
+  replace crates/subc-daemon/Cargo.toml 'version = "0.37.8"' "version = \"$1\""
+  replace crates/subc-daemon/Cargo.toml 'version = "0.33.1"' 'version = "0.34.0"'
+  printf 'pub fn uses_new_api() { subc_protocol::new_api(); }\n' >> crates/subc-daemon/src/lib.rs
+}
+
+incompatible_step_under_patch_bump() {
+  incompatible_step_fixture 0.37.9 incompatible_step_under_patch_bump
+  commit_changes
+  run_check 1
+  if ! printf '%s\n' "$output" | grep -Eq 'subc-daemon: moved subc-protocol from \^?0\.33\.1 to \^?0\.34\.0.*0\.37\.8 -> 0\.37\.9'; then
+    printf 'Missing the incompatible-step diagnostic:\n%s\n' "$output" >&2
+    return 1
+  fi
+}
+
+incompatible_step_under_incompatible_bump() {
+  incompatible_step_fixture 0.38.0 incompatible_step_under_incompatible_bump
+  commit_changes
+  run_check 0
+}
+
+incompatible_step_in_unpublished_crate() {
+  incompatible_step_fixture 0.37.9 incompatible_step_in_unpublished_crate
+  printf 'wire_crates=(\n  subc-protocol\n)\n' > scripts/release/unpublished-wire-crates.sh
+  commit_changes
+  run_check 0
+}
+
 tests=(stale_requirement updated_requirement unchanged_dependent manifest_only_dependent
   comment_only_dependent version_only_dependency_bump no_dependency_bump
   renamed_target_dependency committed_requirements_only requirement_operators
   inherited_dependency dependent_outside_crates published_registry_dev_pin
   published_registry_target_dev_pin published_registry_production_pin_is_stale
   published_path_dev_pin_is_stale published_registry_nonexact_dev_is_stale
-  published_registry_unrenamed_dev_is_stale)
+  published_registry_unrenamed_dev_is_stale incompatible_step_under_patch_bump
+  incompatible_step_under_incompatible_bump incompatible_step_in_unpublished_crate)
 count=0
 for test in "${tests[@]}"; do # nonempty-array: literal test list
   if [ "${1:-all}" != all ] && [ "$1" != "$test" ]; then

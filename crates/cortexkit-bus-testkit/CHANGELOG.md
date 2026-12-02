@@ -1,8 +1,10 @@
 # Changelog
 
-## 0.9.14
+## 0.10.0
 
 - Update workspace dependencies for the new protocol and control wire releases.
+  This takes subc-protocol, subc-control and subc-client-rs to incompatible
+  releases, so the kit takes an incompatible bump too.
 
 ## 0.9.13
 

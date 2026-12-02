@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.32
+
+- Test builds take cortexkit-bus-testkit 0.10.0.
+
 ## 0.13.31
 
 - Test builds take subc-core 0.24.60.

@@ -222,8 +222,29 @@ if [ "${#bumped_crates[@]}" -gt 0 ]; then
     echo "  cargo metadata failed for committed workspace -- refusing" >&2
     exit 2
   fi
+  # The crates that reach crates.io, from the publisher's own list. Workspace
+  # binaries that never publish may still lack publish = false.
+  PUBLISHED_WIRE_CRATES=$(sed -n '/^wire_crates=(/,/^)/p' scripts/release/unpublished-wire-crates.sh \
+    | grep -E '^[[:space:]]+[a-z0-9-]+[[:space:]]*$' | tr -d ' ')
+  if [ -z "$PUBLISHED_WIRE_CRATES" ]; then
+    echo "  could not read the published crate list -- refusing" >&2
+    exit 2
+  fi
+  export PUBLISHED_WIRE_CRATES
+  # The merge base's own manifests, read the same way, show which dependency
+  # requirements a bumped crate moved.
+  mkdir -p "$snapshot/base"
+  if ! git archive "$merge_base" | tar -x -C "$snapshot/base"; then
+    echo "  could not read the merge base's workspace -- refusing" >&2
+    exit 2
+  fi
+  if ! (cd "$snapshot/base" && cargo metadata --format-version 1 --no-deps --offline) > "$snapshot/base-metadata.json"; then
+    echo "  cargo metadata failed for the merge base's workspace -- refusing" >&2
+    exit 2
+  fi
   python3 - "$snapshot" "$merge_base" "${bumped_crates[@]}" <<'PY' # nonempty-array: positive length guard
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -312,6 +333,66 @@ for package in packages:
         if not requirement_at_least(requirement, bumped[name]):
             print(f"  {package['name']}: dependency {name} requires {requirement}, below new version {bumped[name]}")
             print("      raise the sibling requirement when changing dependent source alongside a sibling bump.")
+            violations += 1
+
+
+# A published crate that moves a published sibling to a release Cargo treats
+# as incompatible (0.38 to 0.39, 1.x to 2.x) needs an incompatible bump
+# itself. Otherwise Cargo hands the new release to every consumer of the older
+# line on a fresh resolve, and the sibling's types no longer match theirs. On
+# 2026-12-01 subc-transport 0.18.5 and 0.18.6 each moved subc-protocol a step
+# under a patch bump, and every older subc-client-rs line stopped compiling.
+def requirement_floor(requirement):
+    best = None
+    for comparator in requirement.split(","):
+        match = re.fullmatch(r"\s*(>=|<=|>|<|=|\^|~)?\s*(\d+(?:\.\d+){0,2})(?:\.[*xX])?(-[0-9A-Za-z.-]+)?\s*", comparator)
+        if not match or match.group(1) in ("<", "<="):
+            continue
+        numbers = list(map(int, match.group(2).split(".")))
+        floor = tuple(numbers + [0] * (3 - len(numbers)))
+        best = floor if best is None or floor > best else best
+    return best
+
+
+def compatibility(version):
+    # Cargo's compatible range: the first nonzero component and everything
+    # before it.
+    major, minor, patch = version
+    return (major,) if major else (0, minor) if minor else (0, 0, patch)
+
+
+def release(version):
+    return tuple(map(int, version.split("+", 1)[0].split("-", 1)[0].split(".")))
+
+
+def normal_requirements(package):
+    return {d["name"]: d["req"] for d in package["dependencies"] if d["kind"] is None}
+
+
+base_metadata = json.loads((snapshot / "base-metadata.json").read_text())
+base_packages = {p["name"]: p for p in base_metadata["packages"]
+                 if p["id"] in base_metadata["workspace_members"]}
+# Only crates the publisher releases: a workspace binary that never reaches
+# crates.io has no consumers to break.
+published = set(os.environ["PUBLISHED_WIRE_CRATES"].split())
+for package in packages:
+    name = package["name"]
+    base_package = base_packages.get(name)
+    if name not in bumped or name not in published or base_package is None:
+        continue
+    if compatibility(release(base_package["version"])) != compatibility(release(package["version"])):
+        continue
+    old_requirements = normal_requirements(base_package)
+    for dependency, requirement in normal_requirements(package).items():
+        if dependency not in published or dependency not in old_requirements:
+            continue
+        old_floor = requirement_floor(old_requirements[dependency])
+        new_floor = requirement_floor(requirement)
+        if old_floor and new_floor and compatibility(old_floor) != compatibility(new_floor):
+            print(f"  {name}: moved {dependency} from {old_requirements[dependency]} to {requirement}, an incompatible step,"
+                  f" under the compatible bump {base_package['version']} -> {package['version']}")
+            print("      consumers of the older line would resolve this release on a fresh install and get mismatched types;"
+                  " make it an incompatible bump (0.x+1.0).")
             violations += 1
 sys.exit(1 if violations else 0)
 PY

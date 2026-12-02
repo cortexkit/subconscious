@@ -291,12 +291,7 @@ fn check_broker_rejections(
             .filter(|line| line.contains("Authenticated JWT:") && line.contains(watcher_key))
             .nth(1)
             .map(broker_log_cid);
-        let complete = boundary_cid.is_none_or(|cid| {
-            log.lines().any(|line| {
-                line.contains("Client connection closed: Authentication Expired")
-                    && broker_log_cid(line) == cid
-            })
-        });
+        let complete = boundary_cid.is_none_or(|cid| broker_boundary_close(&log, cid).is_some());
         if complete || std::time::Instant::now() >= read_deadline {
             break log;
         }
@@ -321,13 +316,8 @@ fn check_broker_rejections(
             "wrong second:\n{log}"
         );
         let cid = broker_log_cid(boundary);
-        let closed = log
-            .lines()
-            .find(|line| {
-                line.contains("Client connection closed: Authentication Expired")
-                    && broker_log_cid(line) == cid
-            })
-            .expect("broker closed the boundary connection for expiry");
+        let closed = broker_boundary_close(&log, cid)
+            .unwrap_or_else(|| panic!("no expiry close for boundary connection {cid}:\n{log}"));
         let elapsed = (broker_log_time(closed) - authenticated).abs();
         assert!(
             elapsed <= Duration::from_millis(10),
@@ -360,6 +350,27 @@ fn check_broker_rejections(
     }
 }
 
+fn broker_boundary_close<'a>(log: &'a str, cid: &str) -> Option<&'a str> {
+    let mut expiry_logged = false;
+    for line in log
+        .lines()
+        .filter(|line| line.split_whitespace().any(|word| word == cid))
+    {
+        if line.ends_with(" - Client connection closed: Authentication Expired") {
+            return Some(line);
+        }
+        // The expiry error can make async-nats drop the socket before NATS
+        // records its own close. EOF alone is not evidence of expiry.
+        if line.ends_with(" - Client connection closed: Client Closed") {
+            return expiry_logged.then_some(line);
+        }
+        expiry_logged |= line
+            .split(" - ")
+            .any(|field| field == "User Authentication Expired");
+    }
+    None
+}
+
 fn broker_log_time(line: &str) -> OffsetDateTime {
     let mut parts = line.splitn(4, ' ').skip(1);
     let date = parts.next().expect("broker log date");
@@ -377,6 +388,33 @@ fn broker_log_cid(line: &str) -> &str {
     line.split_whitespace()
         .find(|word| word.starts_with("cid:"))
         .expect("broker log connection id")
+}
+
+#[test]
+fn boundary_client_close_requires_same_connection_expiry() {
+    let expiry = "[4381] 2026/12/02 17:25:28.197301 [DBG] 127.0.0.1:36812 - cid:13 - User Authentication Expired";
+    let closed = "[4381] 2026/12/02 17:25:28.199360 [DBG] 127.0.0.1:36812 - cid:13 - Client connection closed: Client Closed";
+    for suffix in [
+        "",
+        " - jwt:watcher",
+        " - Account:fixture-account - jwt:watcher",
+    ] {
+        assert_eq!(
+            broker_boundary_close(&format!("{expiry}{suffix}\n{closed}"), "cid:13"),
+            Some(closed)
+        );
+    }
+
+    let other_expiry = expiry.replace("cid:13", "cid:10");
+    let auth_failure = closed.replace("Client Closed", "Authentication Failure");
+    for log in [
+        closed.to_owned(),
+        format!("{other_expiry}\n{closed}"),
+        format!("{closed}\n{expiry}"),
+        format!("{expiry}\n{auth_failure}"),
+    ] {
+        assert_eq!(broker_boundary_close(&log, "cid:13"), None, "{log}");
+    }
 }
 
 #[tokio::test]

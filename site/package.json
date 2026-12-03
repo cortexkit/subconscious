@@ -1,10 +1,13 @@
 {
   "name": "cortexkit-docs",
   "private": true,
+  "type": "module",
   "engines": {
     "node": "24.x"
   },
   "scripts": {
+    "assemble": "node scripts/assemble.ts",
+    "prebuild": "npm run assemble",
     "build": "next build",
     "dev": "next dev",
     "start": "serve out",

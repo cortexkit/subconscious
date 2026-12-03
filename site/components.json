@@ -1,0 +1,120 @@
+[
+  {
+    "id": "ckbus",
+    "repository": "cortexkit/subconscious",
+    "name": "Message Bus",
+    "description": "Carries messages between modules and between your computers.",
+    "tagPrefix": "subc-core-v"
+  },
+  {
+    "id": "subc-mcp",
+    "repository": "cortexkit/subconscious",
+    "name": "MCP Gateway",
+    "description": "Lets MCP clients use the tools CortexKit modules offer.",
+    "tagPrefix": "subc-core-v"
+  },
+  {
+    "id": "inspect",
+    "repository": "cortexkit/subconscious",
+    "name": "Process Inspector",
+    "description": "Shows what each module's processes use, such as CPU and memory.",
+    "tagPrefix": "subc-core-v"
+  },
+  {
+    "id": "aft",
+    "repository": "cortexkit/aft",
+    "name": "Agent Foundational Toolkit",
+    "description": "Gives agents fast code search, reading, editing and shell tools."
+  },
+  {
+    "id": "insula",
+    "repository": "cortexkit/insula",
+    "name": "Usage Limits",
+    "description": "Tracks your provider usage limits and keeps agents within them."
+  },
+  {
+    "id": "claustrum",
+    "repository": "cortexkit/claustrum",
+    "name": "Credential Vault",
+    "description": "Keeps your keys, tokens and logins, and hands them out under your rules."
+  },
+  {
+    "id": "synapse",
+    "repository": "cortexkit/synapse",
+    "name": "Local AI Engine",
+    "description": "Runs embedding and reranking models on your own computer."
+  },
+  {
+    "id": "magic-context",
+    "repository": "cortexkit/magic-context",
+    "name": "Context and Memory Manager",
+    "description": "Keeps each agent's context in shape and remembers what matters.",
+    "tagPrefix": "ck-mc-"
+  },
+  {
+    "id": "fusiform",
+    "repository": "cortexkit/fusiform",
+    "name": "Model Catalog",
+    "description": "Knows each AI model's limits, prices and features."
+  },
+  {
+    "id": "astrocyte",
+    "repository": "cortexkit/astrocyte",
+    "name": "Spending Tracker",
+    "description": "Records what each model call cost."
+  },
+  {
+    "id": "striatum",
+    "repository": "cortexkit/striatum",
+    "name": "AI Model Routing",
+    "description": "Chooses the model and the account for each request."
+  },
+  {
+    "id": "broca",
+    "repository": "cortexkit/broca",
+    "name": "Model Runner",
+    "description": "Runs CortexKit's own agents against AI models."
+  },
+  {
+    "id": "cingulate",
+    "repository": "cortexkit/cingulate",
+    "name": "Approvals",
+    "description": "Shows approval requests in the desktop and phone apps and records your answers."
+  },
+  {
+    "id": "entorhinal",
+    "repository": "cortexkit/entorhinal",
+    "name": "Agents and Projects",
+    "description": "Keeps the list of your projects, workspaces and agents on every computer."
+  },
+  {
+    "id": "cerebellum",
+    "repository": "cortexkit/cerebellum",
+    "name": "Browser and Computer Use",
+    "description": "Lets agents use a browser and desktop apps, with your permission."
+  },
+  {
+    "id": "plexus",
+    "repository": "cortexkit/plexus",
+    "name": "Service Connections",
+    "description": "Connects agents to services such as GitHub and Google under your rules."
+  },
+  {
+    "id": "basal",
+    "repository": "cortexkit/basal",
+    "name": "Automations",
+    "description": "Runs the automations you approve, on a schedule or when something happens."
+  },
+  {
+    "id": "callosum",
+    "repository": "cortexkit/callosum",
+    "name": "Connected Devices",
+    "description": "Pairs your phone, apps and other computers with this one."
+  },
+  {
+    "id": "occipital",
+    "repository": "cortexkit/occipital",
+    "name": "Chat Views",
+    "description": "Serves chat history to the desktop and phone apps."
+  }
+]

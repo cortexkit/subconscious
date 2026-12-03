@@ -37,13 +37,15 @@ for (const name of wireVectors) {
           const error: ConfigFileError | undefined = row.file_error;
           expect(error?.layer).toBe("project");
           expect(error?.path).toBe("/home/example/repos/private/.cortexkit/a.jsonc");
+          expect(error?.pointer).toBe("/limit");
         }
         if (name === "project-status-workspace-file-error.json" && ty === FrameType.Response) {
           const errors: ConfigStatusFileError[] = decoded.status.file_errors;
           expect(errors.map(({ project_id }) => project_id)).toEqual(["A", "B"]);
-          for (const { layer, path } of errors) {
+          for (const { layer, path, pointer } of errors) {
             expect(layer).toBe("workspace");
             expect(path).toBe("/home/example/repos/workspace/.cortexkit/a.jsonc");
+            expect(pointer).toBe("/consumers");
           }
         }
         if (name === "settings-card-open.json" && ty === FrameType.Response) {

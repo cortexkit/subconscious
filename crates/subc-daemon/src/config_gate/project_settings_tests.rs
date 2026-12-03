@@ -283,7 +283,8 @@ async fn project_settings_status_reports_fresh_file_errors_without_owner_lock() 
         invalid["status"]["file_errors"],
         json!([{
             "module_id":"a", "project_id":"A", "workspace_id":"W",
-            "code":"bound_violated", "message":"/limit is not valid here (bound_violated)", "layer":"project", "path":file
+            "code":"bound_violated", "message":"/limit is not valid here (bound_violated)",
+            "layer":"project", "path":file, "pointer":"/limit"
         }])
     );
     assert!(invalid["status"].get("file_errors_incomplete").is_none());
@@ -323,7 +324,7 @@ async fn project_settings_status_attributes_forbidden_workspace_field() {
         json!({
             "module_id":"a", "project_id":project, "workspace_id":"W",
             "code":"layer_forbidden", "message":"/consumers can't be set in workspace files",
-            "layer":"workspace", "path":workspace
+            "layer":"workspace", "path":workspace, "pointer":"/consumers"
         })
     });
     assert_eq!(invalid["status"]["file_errors"], json!(expected));
@@ -426,7 +427,10 @@ async fn project_settings_stamped_user_file_refusal_logs_across_status_and_watch
 
     let (logs, _guard) = log_capture(tracing::Level::INFO);
     std::fs::write(path, br#"{"limit":3,"not/declared":true}"#).unwrap();
-    let expected = json!({"code":"value_invalid", "message":"a: /not~1declared", "path":path});
+    let expected = json!({
+        "code":"value_invalid", "message":"a: /not~1declared", "path":path,
+        "pointer":"/not~1declared"
+    });
     assert_eq!(
         serde_json::to_value(watch_row().file_error).unwrap(),
         expected
@@ -442,7 +446,8 @@ async fn project_settings_stamped_user_file_refusal_logs_across_status_and_watch
     assert_eq!(
         status["status"]["file_errors"],
         json!([{
-            "module_id":"a", "code":"value_invalid", "message":"a: /not~1declared", "path":path
+            "module_id":"a", "code":"value_invalid", "message":"a: /not~1declared", "path":path,
+            "pointer":"/not~1declared"
         }])
     );
     let text = captured_logs(&logs);
@@ -524,7 +529,7 @@ async fn project_settings_status_keeps_completed_rows_when_a_root_stalls() {
         json!([{
             "module_id":"a", "project_id":"fast", "workspace_id":"W",
             "code":"bound_violated", "message":"/limit is not valid here (bound_violated)",
-            "layer":"project", "path":fast_file
+            "layer":"project", "path":fast_file, "pointer":"/limit"
         }])
     );
 }
@@ -635,6 +640,7 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     assert!(invalid_b["file_error"].is_object());
     assert_eq!(invalid_b["file_error"]["layer"], "project");
     assert_eq!(invalid_b["file_error"]["path"], json!(project_file));
+    assert_eq!(invalid_b["file_error"]["pointer"], "/limit");
     assert_eq!(invalid_b["status"], rows[2]["status"]);
     assert!(matches!(legacy_rx.try_recv(), Err(TryRecvError::Empty)));
 
@@ -646,6 +652,7 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
         assert_eq!(invalid_file["file_error"]["code"], "value_invalid");
         assert_eq!(invalid_file["file_error"]["layer"], "workspace");
         assert_eq!(invalid_file["file_error"]["path"], json!(workspace));
+        assert!(invalid_file["file_error"].get("pointer").is_none());
     }
     assert!(matches!(legacy_rx.try_recv(), Err(TryRecvError::Empty)));
     assert!(matches!(opted_rx.try_recv(), Err(TryRecvError::Empty)));

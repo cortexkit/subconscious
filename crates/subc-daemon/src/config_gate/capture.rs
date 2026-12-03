@@ -853,7 +853,8 @@ impl ConfigCapturer {
                 let refusal = GateError::new(
                     refusal_code(error.refusal.code),
                     format!("{module}: {}", error.refusal.path),
-                );
+                )
+                .with_settings_pointer(error.refusal.path);
                 match error.layer {
                     Some(Layer::User) => at_user_file(refusal),
                     _ => refusal,
@@ -1098,7 +1099,8 @@ pub(super) fn refusal_code(code: subc_config::RefusalCode) -> &'static str {
 pub(super) fn refuse_expansions(value: &Value, module: &str, path: &str) -> Result<()> {
     match value {
         Value::String(text) if text.contains("{env:") || text.contains("{file:") => {
-            Err(GateError::new("value_invalid", format!("{module}: {path}")))
+            Err(GateError::new("value_invalid", format!("{module}: {path}"))
+                .with_settings_pointer(path.to_owned()))
         }
         Value::Object(values) => {
             for (key, value) in values {

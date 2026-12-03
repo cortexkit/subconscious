@@ -54,6 +54,7 @@ pub struct GateError {
     capture_race: bool,
     restore_installed: bool,
     settings_file: Option<Box<SettingsFile>>,
+    settings_pointer: Option<String>,
     pub(crate) wire_detail: Option<Box<serde_json::Value>>,
     pub(crate) settings_review_paths: Vec<std::path::PathBuf>,
 }
@@ -74,6 +75,7 @@ impl GateError {
             capture_race: false,
             restore_installed: false,
             settings_file: None,
+            settings_pointer: None,
             wire_detail: None,
             settings_review_paths: Vec::new(),
         }
@@ -117,8 +119,15 @@ impl GateError {
         self
     }
 
+    fn with_settings_pointer(mut self, pointer: String) -> Self {
+        // An empty pointer means the refusal is about the document as a whole.
+        self.settings_pointer = (!pointer.is_empty()).then_some(pointer);
+        self
+    }
+
     fn into_settings_file_error(self) -> ConfigFileError {
         let mut error = ConfigFileError::new(self.code, self.detail);
+        error.pointer = self.settings_pointer;
         if let Some(file) = self.settings_file {
             error.layer = match file.layer {
                 Layer::Project => Some(ConfigFileErrorLayer::Project),

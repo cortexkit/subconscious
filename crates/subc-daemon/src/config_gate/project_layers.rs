@@ -136,7 +136,8 @@ impl ProjectLayerSchema {
                         capture::refusal_code(refusal.code)
                     )
                 };
-                let error = GateError::new(capture::refusal_code(refusal.code), detail);
+                let error = GateError::new(capture::refusal_code(refusal.code), detail)
+                    .with_settings_pointer(refusal.path);
                 match attributed.layer {
                     Some(layer) => error.at_settings_layer(layer),
                     None => error,
@@ -155,7 +156,11 @@ impl ProjectLayerSchema {
             return Err(GateError::new(
                 "credential_layer_unsupported",
                 format!("{section} can be set only in the user settings file"),
-            ));
+            )
+            .with_settings_pointer(format!(
+                "/{}",
+                section.replace('~', "~0").replace('/', "~1")
+            )));
         }
         if value.as_object().is_some_and(|fields| {
             fields.keys().any(|key| {
@@ -248,7 +253,8 @@ pub fn refuse_project_apply_kinds(
                     "project_apply_kind_unsupported",
                     format!("{path} can't be set in a project or workspace file, because changing it restarts the module or reconnects its routes"),
                 )
-                .at_settings_layer(layer));
+                .at_settings_layer(layer)
+                .with_settings_pointer(path));
             }
         }
         Ok(())

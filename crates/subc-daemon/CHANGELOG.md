@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.3
+
+- Include a setting JSON pointer in file errors when a refusal identifies one
+  setting. Whole-file errors omit it.
+
 ## 0.56.2
 
 - Log one info line per in-place upgrade step from the handover write to

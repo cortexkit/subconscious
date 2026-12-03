@@ -14,6 +14,7 @@
           "message": "/consumers can't be set in workspace files",
           "module_id": "a",
           "path": "/home/example/repos/workspace/.cortexkit/a.jsonc",
+          "pointer": "/consumers",
           "project_id": "A",
           "workspace_id": "W"
         },
@@ -23,6 +24,7 @@
           "message": "/consumers can't be set in workspace files",
           "module_id": "a",
           "path": "/home/example/repos/workspace/.cortexkit/a.jsonc",
+          "pointer": "/consumers",
           "project_id": "B",
           "workspace_id": "W"
         }

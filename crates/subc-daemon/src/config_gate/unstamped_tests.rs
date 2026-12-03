@@ -266,7 +266,8 @@ fn config_gate_unstamped_user_file_refusal_logs_once_and_reports_path() {
     assert_eq!(
         serde_json::to_value(owner.polled_status().unwrap()).unwrap()["file_errors"],
         json!([{
-            "module_id":"a", "code":"value_invalid", "message":"a: /not~1declared", "path":path
+            "module_id":"a", "code":"value_invalid", "message":"a: /not~1declared", "path":path,
+            "pointer":"/not~1declared"
         }])
     );
     assert_eq!(

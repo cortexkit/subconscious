@@ -195,6 +195,9 @@ pub struct ConfigFileError {
     /// The absolute file path resolved by the daemon, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The JSON pointer of the setting at fault, if the error singles out one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<String>,
 }
 
 impl ConfigFileError {
@@ -204,6 +207,7 @@ impl ConfigFileError {
             message: message.into(),
             layer: None,
             path: None,
+            pointer: None,
         }
     }
 }
@@ -913,20 +917,24 @@ mod tests {
                 ..
             }
         ));
-        shown["file_error"] = serde_json::to_value(&error).unwrap();
+        let mut error = error;
+        error.pointer = Some("/count".into());
+        shown["file_error"] = json!({
+            "code":"value_invalid", "message":"invalid settings", "pointer":"/count"
+        });
         assert!(
             matches!(serde_json::from_value::<ConfigControlResponse>(shown).unwrap(), ConfigControlResponse::Show {file_error:Some(found), ..} if found == error)
         );
     }
 
     #[test]
-    fn config_wire_project_file_errors_keep_layer_and_path() {
+    fn config_wire_project_file_errors_keep_layer_path_and_pointer() {
         let mut status = serde_json::to_value(ConfigStatus::default()).unwrap();
         let path = "/home/example/workspace/.cortexkit/demo.jsonc";
         status["file_errors"] = json!([
             {"module_id":"demo","code":"value_invalid","message":"legacy"},
             {"module_id":"demo","project_id":"p","workspace_id":"w","code":"value_invalid",
-                "message":"new","layer":"workspace","path":path,"future":true}
+                "message":"new","layer":"workspace","path":path,"pointer":"/consumers","future":true}
         ]);
         let response: ConfigControlResponse =
             serde_json::from_value(json!({"op":"config.status","status":status})).unwrap();
@@ -935,16 +943,23 @@ mod tests {
         };
         assert_eq!(status.file_errors[0].error.layer, None);
         assert_eq!(status.file_errors[0].error.path, None);
+        assert_eq!(status.file_errors[0].error.pointer, None);
         assert_eq!(
             status.file_errors[1].error.layer,
             Some(ConfigFileErrorLayer::Workspace)
         );
         assert_eq!(status.file_errors[1].error.path.as_deref(), Some(path));
+        assert_eq!(
+            status.file_errors[1].error.pointer.as_deref(),
+            Some("/consumers")
+        );
         let wire = serde_json::to_value(response).unwrap();
         assert!(wire["status"]["file_errors"][0].get("layer").is_none());
         assert!(wire["status"]["file_errors"][0].get("path").is_none());
+        assert!(wire["status"]["file_errors"][0].get("pointer").is_none());
         assert_eq!(wire["status"]["file_errors"][1]["layer"], "workspace");
         assert_eq!(wire["status"]["file_errors"][1]["path"], path);
+        assert_eq!(wire["status"]["file_errors"][1]["pointer"], "/consumers");
     }
 
     #[test]

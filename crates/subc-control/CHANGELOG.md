@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.47.1
+
+- Add optional `ConfigFileError::pointer` for the setting at fault, distinct
+  from the absolute file `path`.
+
 ## 0.47.0
 
 - Add optional `summary` to `SupervisorHealthEntry` (`supervisor.health`) and

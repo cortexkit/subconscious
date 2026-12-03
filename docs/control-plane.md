@@ -254,9 +254,13 @@ example `value_invalid` or `input_unavailable`, and does not change the row's
 absolute settings path. Project and workspace files also include `layer`
 (`"project"` or `"workspace"`). Without `layer`, `path` names the module's own
 user settings file; without either field, the error concerns the combined
-settings. A shared workspace file can produce a row for each project that reads
-it, with the same layer and path. A file that fails validation for one module
-and project marks only that module and project's row.
+settings. `pointer` is the JSON pointer of the setting at fault, omitted for
+errors that do not single out a setting, such as a whole-file parse error.
+Apps should use `code` and `pointer` to interpret a diagnostic and display
+`message` as human-readable text, never parse it. A shared workspace file can
+produce a row for each project that reads it, with the same layer and path.
+A file that fails validation for one module and project marks only that
+module and project's row.
 Approved effective values, sources and layer documents are
 not replaced by the broken file. One-shot `config.modules` and `config.show`
 reads report this diagnostic without a settling grace.
@@ -426,8 +430,9 @@ plan digest. In edit plans, path and root failures appear in the blocking
 by `(module_id, project_id)`. Each row has `module_id`, `code`, and `message`;
 project rows also have `project_id` and, when known, `workspace_id`. When the
 daemon can identify a particular file, `path` names it and `layer` identifies
-project or workspace files. A row without `layer` concerns the module's own
-user settings file, or the combined settings if the row also has no `path`.
+project or workspace files. As in `config.show`, `pointer` identifies a
+single offending setting when known. A row without `layer` concerns the
+module's own user settings file, or the combined settings if there is no `path`.
 The list is omitted when empty. Like `config.show`, this one-shot read does not
 apply the watch's save-settling grace. If project observations are incomplete, the reply
 keeps any rows already read and adds `status.file_errors_incomplete` with a

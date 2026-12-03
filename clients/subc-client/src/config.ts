@@ -23,6 +23,8 @@ export interface ConfigFileError {
   layer?: "project" | "workspace";
   /** Absolute file path resolved by the daemon, when known. */
   path?: string;
+  /** JSON pointer of the setting at fault, when the error singles out one. */
+  pointer?: string;
 }
 
 /** File diagnostic fields on a config.watch change or resync module row. */

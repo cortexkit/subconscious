@@ -6,7 +6,9 @@
 mod canonical;
 mod records;
 mod schema;
+mod settings_coverage;
 
 pub use canonical::*;
 pub use records::*;
 pub use schema::*;
+pub use settings_coverage::{settings_coverage, SettingsCoverage, SettingsCoverageError};

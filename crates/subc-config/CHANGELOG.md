@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.14
+
+- Add `settings_coverage` to check a module page's Settings headings against its
+  schema, using index-free keys for fields in arrays and maps.
+
 ## 0.1.13
 
 - Add the `new_sessions` apply kind (`ApplyKind::NewSessions`): a change is

@@ -288,7 +288,7 @@ fn schema_error(path: &str) -> Refusal {
 fn refusal(code: RefusalCode, path: &str, c: &ValidationContext) -> Refusal {
     Refusal::new(code, path, c.project_id.clone())
 }
-fn pointer(path: &str, key: &str) -> String {
+pub(super) fn pointer(path: &str, key: &str) -> String {
     format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 fn credential(s: &Value) -> bool {

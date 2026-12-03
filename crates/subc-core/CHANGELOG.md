@@ -4,7 +4,7 @@
 
 - The `ck doctor` GitHub HTTPS check now offers hybrid post-quantum
   `X25519MLKEM768` first, with classical `X25519` as a fallback.
-- Build against subc-protocol 0.39.2, subc-control 0.47.3 and subc-daemon 0.56.9.
+- Build against subc-protocol 0.39.2, subc-control 0.47.3 and subc-daemon 0.56.10.
 
 ## 0.24.70
 

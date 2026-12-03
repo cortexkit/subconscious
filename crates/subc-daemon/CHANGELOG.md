@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.56.10
+
+- Log one `subc.control` WARN (not for `anchor_pending`, a normal wait) per refused module settings operation
+  (`config.declare`/`config.get`/`config.applied`) with the daemon's refusal
+  code and message, and one INFO per admitted `config.declare`.
+
 ## 0.56.9
 
 - Accept the `x-ck-ordered` settings display hint on arrays and preserve it in

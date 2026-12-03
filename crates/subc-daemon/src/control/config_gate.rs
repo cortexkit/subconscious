@@ -50,6 +50,40 @@ pub(super) fn is_module_config_op(op: &str) -> bool {
     matches!(op, "config.declare" | "config.get" | "config.applied")
 }
 
+/// One WARN per refused module settings operation, naming the daemon's own
+/// refusal code and message so a module owner can see in the daemon log why
+/// their declaration was not admitted. Request bodies and settings values are
+/// never logged.
+fn log_module_config_refused(
+    op: &str,
+    module_id: &str,
+    code: &str,
+    message: &str,
+    connection_id: ConnectionId,
+) {
+    warn!(
+        target: "control",
+        op,
+        module_id = ?module_id,
+        code,
+        message = ?message,
+        connection_id = connection_id.get(),
+        "module config op refused"
+    );
+}
+
+/// One INFO per admitted settings declaration. Admissions are rare (once per
+/// connection), unlike `config.get`/`config.applied` which stay quiet.
+fn log_module_config_admitted(module_id: &str, active: bool, connection_id: ConnectionId) {
+    info!(
+        target: "control",
+        module_id = ?module_id,
+        active,
+        connection_id = connection_id.get(),
+        "module settings declaration admitted"
+    );
+}
+
 impl PrivilegedRequest for ConfigControlRequest {
     fn privileged_operation(&self) -> Option<PrivilegedOperation<'_>> {
         // The config gate binds trusted review and presence to its digest. The
@@ -153,6 +187,13 @@ impl ControlHandler {
         op: &str,
     ) -> Result<Vec<Frame>, RouterError> {
         let Some(runtime) = self.config_runtime.clone() else {
+            log_module_config_refused(
+                op,
+                "unknown",
+                "config_gate_inactive",
+                "no config store configured",
+                ctx.connection_id,
+            );
             return Ok(vec![control_error_frame(
                 &frame,
                 "config_gate_inactive",
@@ -164,6 +205,13 @@ impl ControlHandler {
             .get_module_by_connection(ctx.connection_id)
             .map_err(|error| RouterError::backend(0, frame.header.corr, error.to_string()))?;
         let Some(registration) = registration else {
+            log_module_config_refused(
+                op,
+                "unknown",
+                "not_registered",
+                "module config operations require a registered connection",
+                ctx.connection_id,
+            );
             return Ok(vec![control_error_frame(
                 &frame,
                 "not_registered",
@@ -191,6 +239,13 @@ impl ControlHandler {
             .map_err(|error| RouterError::backend(0, frame.header.corr, error.to_string()))?
             .is_some_and(|r| r.connection_id == ctx.connection_id);
         if !active && !candidate {
+            log_module_config_refused(
+                op,
+                &module,
+                "not_delivery_target",
+                "connection is no longer the active or candidate delivery target",
+                ctx.connection_id,
+            );
             return Ok(vec![control_error_frame(
                 &frame,
                 "not_delivery_target",
@@ -288,6 +343,13 @@ impl ControlHandler {
         };
         match result {
             Ok(response) => {
+                if op == "config.declare" {
+                    log_module_config_admitted(
+                        &registration.manifest.module_id,
+                        active,
+                        connection,
+                    );
+                }
                 let response =
                     control_response_body_frame(&frame, &response, "module config response")?;
                 if let Some(view) = delivered_view {
@@ -443,6 +505,16 @@ impl ControlHandler {
                         owner.anchor_pending_served(connection)
                     })
                     .await;
+                }
+                // anchor_pending is an expected wait that the module retries, not a refusal.
+                if error.code != "anchor_pending" {
+                    log_module_config_refused(
+                        op,
+                        &registration.manifest.module_id,
+                        &error.code,
+                        &error.detail,
+                        connection,
+                    );
                 }
                 Ok(vec![
                     self.config_request_error_frame(&frame, op, true, error)?

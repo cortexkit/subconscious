@@ -1408,3 +1408,34 @@ async fn config_settings_vectors_match_real_handler_bytes() {
         assert!(saved.lines().any(|saved| saved == row), "{row}");
     }
 }
+
+#[tokio::test]
+async fn module_config_declare_refusal_logs_warn_with_code() {
+    use crate::router::test_log::{captured_logs, log_capture};
+
+    let rig = SettingsRig::new();
+    let handler = handler(&rig);
+    // Connection 77 is observed but never registered as a module, so the
+    // declare is refused before the body is even parsed.
+    let (ctx, _rx) = context();
+    let (output, _guard) = log_capture(tracing::Level::WARN);
+    let reply = handler
+        .handle_control_frame(&ctx, request(json!({"op": "config.declare"})))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Error);
+    let body: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_eq!(body["code"], "not_registered");
+    let logs = captured_logs(&output);
+    let line = logs
+        .lines()
+        .find(|line| line.contains("module config op refused"))
+        .unwrap_or_else(|| panic!("a refused declare logs one WARN line: {logs}"));
+    for field in [
+        "op=\"config.declare\"",
+        "module_id=\"unknown\"",
+        "code=\"not_registered\"",
+    ] {
+        assert!(line.contains(field), "missing {field} in {line}");
+    }
+}

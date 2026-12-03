@@ -15,6 +15,30 @@
           "workspace"
         ]
       },
+      "model_ladder": {
+        "default": [
+          "sample/standard"
+        ],
+        "description": "Models to try in order.",
+        "items": {
+          "description": "A model to try.",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-kind": "model_ref",
+          "x-ck-layers": [
+            "user",
+            "workspace"
+          ],
+          "x-ck-required": false
+        },
+        "type": "array",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user",
+          "workspace"
+        ],
+        "x-ck-ordered": true
+      },
       "output_limits": {
         "patternProperties": {
           "^[a-z][a-z0-9_/-]*$": {
@@ -94,5 +118,5 @@
       "workspace"
     ]
   },
-  "schema_digest": "sha256:d157b221981d1310ec93f24dd997b825354035ad0594e7e7f8fdbec94a3faa70"
+  "schema_digest": "sha256:ac66e451faf3e2ae8685b93f98b87ab591e9b07b08c42ad971efce6c8f909211"
 }

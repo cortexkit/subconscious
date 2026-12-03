@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.9
+
+- Accept the `x-ck-ordered` settings display hint on arrays and preserve it in
+  `config.schema` replies.
+
 ## 0.56.8
 
 - Accept settings schema display hints for tables, model keys and filesystem

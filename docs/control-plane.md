@@ -199,14 +199,22 @@ annotations give apps more display hints:
 - `x-ck-path: "folder"` or `"file"` tells apps which system picker to offer.
   It requires a string leaf with `x-ck-kind: "path"`. An array of string items
   annotated as folders is shown as one row per folder.
+- `x-ck-ordered: true` marks an array whose item order changes behaviour, for
+  example a fallback ladder of models or runners. The desktop Settings form
+  shows reorder controls only for such lists. Absent means the order carries no
+  meaning: apps keep the stored order when saving and show no reorder controls.
 
 `x-ck-table` and `x-ck-key-kind` are allowed only on dynamic maps: objects
 with `patternProperties` and no named `properties`. Maps sharing a table id
 must use the exact same `patternProperties` key pattern string and the same
-`x-ck-key-kind` (or all omit it). A bad value, placement or conflicting column
-refuses the declaration as `schema_invalid` at the offending node. The three
+`x-ck-key-kind` (or all omit it). `x-ck-ordered` is allowed only on a schema
+whose `type` is `"array"`, and only the value `true` is admitted: `false` and
+any other value are refused, since absence is the only way to say unordered.
+A bad value, placement or conflicting column
+refuses the declaration as `schema_invalid` at the offending node. The four
 annotations are forbidden inside opaque `x-ck-kind: "json"` schemas. They do
-not affect value validation or approval semantics and never appear in review
+not affect value validation or layer merging (arrays still replace wholesale)
+or approval semantics and never appear in review
 text. A core that predates them refuses them and with them the module's whole
 declaration, so use them only after the running core accepts them.
 

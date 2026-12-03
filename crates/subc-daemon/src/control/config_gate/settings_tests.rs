@@ -1316,6 +1316,14 @@ async fn config_settings_vectors_match_real_handler_bytes() {
                                 "type":"string","description":"A folder to search.",
                                 "x-ck-required":false,"x-ck-kind":"path","x-ck-path":"folder"
                             }
+                        },
+                        "model_ladder":{
+                            "type":"array","description":"Models to try in order.",
+                            "default":["sample/standard"],"x-ck-ordered":true,
+                            "items":{
+                                "type":"string","description":"A model to try.",
+                                "x-ck-required":false,"x-ck-kind":"model_ref"
+                            }
                         }
                     }
                 }),
@@ -1345,6 +1353,7 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     }
     assert_eq!(fields["default_model"]["x-ck-kind"], "model_ref");
     assert_eq!(fields["workspace_folders"]["items"]["x-ck-path"], "folder");
+    assert_eq!(fields["model_ladder"]["x-ck-ordered"], true);
     samples.push(("schema-display-hints.request.json".into(), body));
     samples.push(("schema-display-hints.reply.json".into(), reply));
 

@@ -12,6 +12,7 @@
     "x-ck-table": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$" },
     "x-ck-key-kind": { "enum": ["model_ref"] },
     "x-ck-path": { "enum": ["folder", "file"] },
+    "x-ck-ordered": { "enum": [true] },
     "type": {
       "oneOf": [
         { "enum": ["string", "number", "integer", "boolean", "object", "array"] },

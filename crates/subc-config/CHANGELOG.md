@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.16
+
+- Admit the `x-ck-ordered` settings display hint: `true` on a `type: "array"`
+  setting marks item order as behaviour (for example a fallback ladder), so the
+  Settings form shows reorder controls only for such lists. It changes neither
+  value validation nor layer merging.
+
 ## 0.1.15
 
 - Admit `x-ck-table`, `x-ck-key-kind` and `x-ck-path` settings display hints for

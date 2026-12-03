@@ -71,12 +71,19 @@ let apps present tables and pickers:
 - `x-ck-path` must be `"folder"` or `"file"` on a string leaf with `x-ck-kind: "path"`.
   It selects the system picker. An array whose string items carry `"folder"` is
   shown as one row per folder.
+- `x-ck-ordered: true` marks an array whose item order carries behaviour, such as
+  a fallback ladder of models or runners. The Settings form shows reorder controls
+  only for such lists. Absent means the order carries no meaning: apps keep the
+  stored order when saving and show no reorder controls.
 
 `x-ck-table` and `x-ck-key-kind` require a dynamic map (an object with `patternProperties`
 and no named `properties`). All columns of a table must have the exact same key pattern
-string and the same `x-ck-key-kind`, or all omit the key kind. Invalid values, placements
-and conflicting columns are refused as `schema_invalid` at the offending node. All three
-annotations are display hints only: they do not change value validation or approval semantics
+string and the same `x-ck-key-kind`, or all omit the key kind. `x-ck-ordered` requires
+`type: "array"`, and only the value `true` is admitted: `false` or any other value is
+refused, since absence is the only way to say unordered. Invalid values, placements
+and conflicting columns are refused as `schema_invalid` at the offending node. All four
+annotations are display hints only: they do not change value validation, layer merging
+(arrays still replace wholesale) or approval semantics
 and are never part of review text. Earlier cores refuse the annotations and the module's whole
 declaration; use them only once the running core accepts them.
 
@@ -115,7 +122,7 @@ lengths and regex patterns, numeric ranges, object properties, patterns, names, 
 keys, and array items, prefix items, lengths and uniqueness. Boolean subschemas and acyclic local
 JSON Pointer `$ref`s are supported. Unsupported keywords refuse the schema at the keyword's path.
 Do not put `x-ck-kind`, `x-ck-bound`, `x-ck-options`, `x-ck-action`, `x-ck-table`, `x-ck-key-kind`,
-or `x-ck-path` inside the opaque schema.
+`x-ck-path`, or `x-ck-ordered` inside the opaque schema.
 
 `x-ck-bound` restricts only workspace and project writes. Each is compared against the effective
 value from lower layers, or the schema default if no lower layer supplied a value. An optional

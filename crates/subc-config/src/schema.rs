@@ -617,6 +617,11 @@ fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
     {
         return Err(schema_error(path));
     }
+    if node.get("x-ck-ordered").is_some()
+        && (node["x-ck-ordered"] != true || node["type"] != "array" || node.get("oneOf").is_some())
+    {
+        return Err(schema_error(path));
+    }
     Ok(())
 }
 
@@ -1872,19 +1877,76 @@ mod tests {
     }
 
     #[test]
+    fn display_hints_ordered_accepts_an_array_marked_true() {
+        let mut ladder = field("array", json!(["first", "second"]));
+        ladder["x-ck-ordered"] = json!(true);
+        ladder["items"] = field("string", json!("first"));
+        let schema = schema(json!({"ladder":ladder}));
+        assert_eq!(
+            schema.normalized()["properties"]["ladder"]["x-ck-ordered"],
+            true
+        );
+        schema
+            .validate_layer(Layer::User, &json!({"ladder":["second"]}), &context())
+            .unwrap();
+        let reviewed = schema
+            .review_tuple(
+                &[
+                    LayerValue::new(Layer::User, json!({"ladder":["second"]})),
+                    LayerValue::new(Layer::Workspace, json!({"ladder":["third"]})),
+                ],
+                &context(),
+            )
+            .unwrap();
+        assert_eq!(reviewed.effective["ladder"], json!(["third"]));
+    }
+
+    #[test]
+    fn display_hints_ordered_refuses_anything_but_true() {
+        for value in [json!(false), json!(0), json!("true"), json!([])] {
+            let mut ladder = field("array", json!([]));
+            ladder["items"] = field("string", json!("first"));
+            ladder["x-ck-ordered"] = value;
+            display_refused_at(display_schema(json!({"ladder":ladder})), "/ladder");
+        }
+    }
+
+    #[test]
+    fn display_hints_ordered_requires_an_array() {
+        for mut node in [
+            field("string", json!("first")),
+            field("integer", json!(1)),
+            object(json!({})),
+            display_map("^[a-z]+$"),
+        ] {
+            node["x-ck-ordered"] = json!(true);
+            display_refused_at(display_schema(json!({"ladder":node})), "/ladder");
+        }
+        let mut union = field("string", json!("first"));
+        union["type"] = json!(["string", "boolean"]);
+        union["x-ck-ordered"] = json!(true);
+        display_refused_at(display_schema(json!({"ladder":union})), "/ladder");
+    }
+
+    #[test]
     fn display_hints_are_refused_in_opaque_schemas() {
         let mut opaque = field("object", json!({}));
         opaque["x-ck-kind"] = json!("json");
         for (hint, value, mut inner) in [
-            ("x-ck-table", "models", display_map("^[a-z]+$")),
-            ("x-ck-key-kind", "model_ref", display_map("^[a-z]+$")),
-            ("x-ck-path", "folder", json!({"type":"string"})),
+            ("x-ck-table", json!("models"), display_map("^[a-z]+$")),
+            ("x-ck-key-kind", json!("model_ref"), display_map("^[a-z]+$")),
+            ("x-ck-path", json!("folder"), json!({"type":"string"})),
+            (
+                "x-ck-ordered",
+                json!(true),
+                json!({"type":"array","items":{"type":"string"}}),
+            ),
         ] {
             inner
                 .as_object_mut()
                 .unwrap()
                 .remove("unevaluatedProperties");
-            inner[hint] = json!(value);
+            inner[hint] = value.clone();
             let mut declaration = opaque.clone();
             declaration["properties"] = json!({"inner":inner});
             display_refused_at(
@@ -1893,7 +1955,7 @@ mod tests {
             );
 
             let mut declaration = opaque.clone();
-            declaration[hint] = json!(value);
+            declaration[hint] = value.clone();
             display_refused_at(
                 display_schema(json!({"opaque":declaration})),
                 &format!("/opaque/{hint}"),

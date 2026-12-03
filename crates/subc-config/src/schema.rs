@@ -110,6 +110,7 @@ impl Schema {
         {
             return Err(schema_error(""));
         }
+        validate_table_groups(&normalized, "", &mut BTreeMap::new())?;
         let result = Self { normalized };
         // A malformed or out-of-picker default is a declaration error, not a late
         // runtime surprise. Dynamic closed sets are checked when supplied to review.
@@ -418,6 +419,9 @@ fn normalize(
     }
     let policy = Value::Object(node.clone());
     validate_vocabulary(&policy, path)?;
+    if !opaque {
+        validate_display_hints(&policy, path)?;
+    }
     if let Some(layers) = node.get("x-ck-layers") {
         let values = layers.as_array().ok_or_else(|| schema_error(path))?;
         if values.is_empty()
@@ -594,6 +598,70 @@ fn normalize(
 fn node_has_open_map(node: &Value) -> bool {
     node.get("additionalProperties")
         .is_some_and(|v| v != &Value::Bool(false))
+}
+
+fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
+    if (node.get("x-ck-table").is_some() || node.get("x-ck-key-kind").is_some())
+        && (node["type"] != "object"
+            || node.get("oneOf").is_some()
+            || credential(node)
+            || node.get("patternProperties").is_none()
+            || node
+                .get("properties")
+                .is_some_and(|p| p.as_object().is_none_or(|named| !named.is_empty())))
+    {
+        return Err(schema_error(path));
+    }
+    if node.get("x-ck-path").is_some()
+        && (node["type"] != "string" || node["x-ck-kind"] != "path" || node.get("oneOf").is_some())
+    {
+        return Err(schema_error(path));
+    }
+    Ok(())
+}
+
+fn validate_table_groups<'a>(
+    node: &'a Value,
+    path: &str,
+    tables: &mut BTreeMap<&'a str, (&'a str, Option<&'a str>)>,
+) -> Result<(), Refusal> {
+    if is_opaque(node) {
+        return Ok(());
+    }
+    // Group maps after resolving references, which may override table ids or
+    // key hints. Unused definitions do not contribute columns.
+    if let Some(id) = node["x-ck-table"].as_str() {
+        let pattern = node["patternProperties"]
+            .as_object()
+            .and_then(|patterns| patterns.keys().next())
+            .ok_or_else(|| schema_error(path))?;
+        let signature = (pattern.as_str(), node["x-ck-key-kind"].as_str());
+        if *tables.entry(id).or_insert(signature) != signature {
+            return Err(schema_error(path));
+        }
+    }
+    if let Some(branches) = node["oneOf"].as_array() {
+        for branch in branches {
+            validate_table_groups(branch, path, tables)?;
+        }
+    } else if node["type"] == "object" && !credential(node) {
+        if let Some(properties) = node["properties"].as_object() {
+            // Report the same conflicting column even with serde_json's preserve_order feature.
+            let mut sorted: Vec<_> = properties.iter().collect();
+            sorted.sort_unstable_by_key(|(key, _)| *key);
+            for (key, child) in sorted {
+                validate_table_groups(child, &pointer(path, key), tables)?;
+            }
+        }
+        if let Some(patterns) = node["patternProperties"].as_object() {
+            for child in patterns.values() {
+                validate_table_groups(child, &pointer(path, "*"), tables)?;
+            }
+        }
+    } else if node["type"] == "array" {
+        validate_table_groups(&node["items"], &pointer(path, "*"), tables)?;
+    }
+    Ok(())
 }
 
 fn discriminator(branches: &[Value]) -> Option<String> {
@@ -1476,6 +1544,12 @@ fn validate_vocabulary(node: &Value, path: &str) -> Result<(), Refusal> {
                 return Err(schema_error(path));
             }
         }
+        if let Some(pattern) = definition["pattern"].as_str() {
+            let regex = schema_regex(pattern).expect("committed vocabulary pattern");
+            if !value.as_str().is_some_and(|s| regex.is_match(s)) {
+                return Err(schema_error(path));
+            }
+        }
     }
     if let Some(options) = node.get("x-ck-options") {
         let o = options.as_object().ok_or_else(|| schema_error(path))?;
@@ -1617,6 +1691,214 @@ mod tests {
     }
     fn context() -> ValidationContext {
         ValidationContext::new("module", Some("project-one".into()))
+    }
+
+    fn display_map(pattern: &str) -> Value {
+        json!({
+            "type":"object","unevaluatedProperties":false,
+            "patternProperties":{pattern: field("integer", json!(1))}
+        })
+    }
+
+    fn display_schema(properties: Value) -> Value {
+        let mut declaration = object(properties);
+        declaration["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+        declaration
+    }
+
+    fn display_refused_at(declaration: Value, path: &str) {
+        let refusal = Schema::new(declaration).unwrap_err();
+        assert_eq!(refusal.code, RefusalCode::SchemaInvalid);
+        assert_eq!(refusal.path, path);
+    }
+
+    #[test]
+    fn display_hints_table_accepts_matching_columns() {
+        let id = "a0_".repeat(13) + "z";
+        let mut column = display_map("^[a-z]+$");
+        column["x-ck-table"] = json!(id);
+        column["x-ck-key-kind"] = json!("model_ref");
+        column["properties"] = json!({});
+
+        let mut other = display_map("^[0-9]+$");
+        other["x-ck-table"] = json!("other");
+        let mut declaration = display_schema(json!({
+            "limit": {"$ref":"#/$defs/column"},
+            "retries": {"$ref":"#/$defs/column"},
+            "other": other
+        }));
+        declaration["$defs"] = json!({"column": column});
+        let schema = Schema::new(declaration).unwrap();
+        for field in ["limit", "retries"] {
+            assert_eq!(schema.normalized()["properties"][field]["x-ck-table"], id);
+        }
+    }
+
+    #[test]
+    fn display_hints_table_refuses_malformed_ids() {
+        for id in [
+            json!(""),
+            json!("Model"),
+            json!("1model"),
+            json!("_model"),
+            json!("model-id"),
+            json!("model\n"),
+            json!("a".repeat(41)),
+            json!(42),
+        ] {
+            let mut map = display_map("^[a-z]+$");
+            map["x-ck-table"] = id;
+            display_refused_at(display_schema(json!({"models":map})), "/models");
+        }
+    }
+
+    fn assert_display_hint_requires_dynamic_map(hint: &str, value: Value) {
+        let mut mixed = display_map("^[a-z]+$");
+        mixed["properties"] = json!({"fixed":field("integer", json!(1))});
+        for mut node in [
+            mixed,
+            object(json!({})),
+            field("string", json!("example")),
+            field("integer", json!(1)),
+        ] {
+            node[hint] = value.clone();
+            display_refused_at(display_schema(json!({"models":node})), "/models");
+        }
+    }
+
+    #[test]
+    fn display_hints_table_requires_a_dynamic_map() {
+        assert_display_hint_requires_dynamic_map("x-ck-table", json!("models"));
+    }
+
+    #[test]
+    fn display_hints_table_refuses_different_pattern_strings() {
+        let mut first = display_map("^[a-z]+$");
+        let mut second = display_map("^(?:[a-z]+)$");
+        first["x-ck-table"] = json!("models");
+        second["x-ck-table"] = json!("models");
+        let declaration = display_schema(json!({
+            "later":{"type":"object","unevaluatedProperties":false,"properties":{"map":second}},
+            "earlier":first
+        }));
+        display_refused_at(declaration, "/later/map");
+    }
+
+    #[test]
+    fn display_hints_table_refuses_inconsistent_key_kind() {
+        let mut plain = display_map("^[a-z]+$");
+        plain["x-ck-table"] = json!("models");
+        let mut model_keys = plain.clone();
+        model_keys["x-ck-key-kind"] = json!("model_ref");
+        for (first, second) in [(&plain, &model_keys), (&model_keys, &plain)] {
+            display_refused_at(
+                display_schema(json!({"first":first,"second":second})),
+                "/second",
+            );
+        }
+    }
+
+    #[test]
+    fn display_hints_key_kind_does_not_validate_keys_against_a_catalog() {
+        let mut map = display_map("^[a-z]+$");
+        map["x-ck-key-kind"] = json!("model_ref");
+        let schema = schema(json!({"limits":map}));
+        assert_eq!(
+            schema.normalized()["properties"]["limits"]["x-ck-key-kind"],
+            "model_ref"
+        );
+        schema
+            .validate_layer(Layer::User, &json!({"limits":{"unlisted":9}}), &context())
+            .unwrap();
+    }
+
+    #[test]
+    fn display_hints_key_kind_refuses_unknown_values() {
+        let mut map = display_map("^[a-z]+$");
+        map["x-ck-key-kind"] = json!("project_ref");
+        display_refused_at(display_schema(json!({"models":map})), "/models");
+    }
+
+    #[test]
+    fn display_hints_key_kind_requires_a_dynamic_map() {
+        assert_display_hint_requires_dynamic_map("x-ck-key-kind", json!("model_ref"));
+    }
+
+    #[test]
+    fn display_hints_path_accepts_files_and_folder_items() {
+        let mut file = field("string", json!("settings.json"));
+        file["x-ck-kind"] = json!("path");
+        file["x-ck-path"] = json!("file");
+        let mut folder = file.clone();
+        folder["default"] = json!("/workspace");
+        folder["x-ck-path"] = json!("folder");
+        let mut folders = field("array", json!([]));
+        folders["items"] = folder;
+        let schema = schema(json!({"file":file,"folders":folders}));
+        let fields = &schema.normalized()["properties"];
+        assert_eq!(fields["file"]["x-ck-path"], "file");
+        assert_eq!(fields["folders"]["items"]["x-ck-path"], "folder");
+    }
+
+    #[test]
+    fn display_hints_path_refuses_unknown_values() {
+        let mut path = field("string", json!("/workspace"));
+        path["x-ck-kind"] = json!("path");
+        path["x-ck-path"] = json!("directory");
+        display_refused_at(display_schema(json!({"path":path})), "/path");
+    }
+
+    #[test]
+    fn display_hints_path_requires_path_kind() {
+        let mut path = field("string", json!("/workspace"));
+        path["x-ck-path"] = json!("folder");
+        display_refused_at(display_schema(json!({"path":path})), "/path");
+        path["x-ck-kind"] = json!("model_ref");
+        display_refused_at(display_schema(json!({"path":path})), "/path");
+    }
+
+    #[test]
+    fn display_hints_path_requires_a_string_leaf() {
+        let mut integer = field("integer", json!(1));
+        let mut array = field("array", json!([]));
+        array["items"] = field("string", json!("/workspace"));
+        let mut union = field("string", json!("/workspace"));
+        union["type"] = json!(["string", "boolean"]);
+        for node in [&mut integer, &mut array, &mut union] {
+            node["x-ck-kind"] = json!("path");
+            node["x-ck-path"] = json!("folder");
+            display_refused_at(display_schema(json!({"path":node})), "/path");
+        }
+    }
+
+    #[test]
+    fn display_hints_are_refused_in_opaque_schemas() {
+        let mut opaque = field("object", json!({}));
+        opaque["x-ck-kind"] = json!("json");
+        for (hint, value, mut inner) in [
+            ("x-ck-table", "models", display_map("^[a-z]+$")),
+            ("x-ck-key-kind", "model_ref", display_map("^[a-z]+$")),
+            ("x-ck-path", "folder", json!({"type":"string"})),
+        ] {
+            inner
+                .as_object_mut()
+                .unwrap()
+                .remove("unevaluatedProperties");
+            inner[hint] = json!(value);
+            let mut declaration = opaque.clone();
+            declaration["properties"] = json!({"inner":inner});
+            display_refused_at(
+                display_schema(json!({"opaque":declaration})),
+                &format!("/opaque/properties/inner/{hint}"),
+            );
+
+            let mut declaration = opaque.clone();
+            declaration[hint] = json!(value);
+            display_refused_at(
+                display_schema(json!({"opaque":declaration})),
+                &format!("/opaque/{hint}"),
+            );
+        }
     }
 
     /// A one-field schema whose structural parent declares `parent` and whose

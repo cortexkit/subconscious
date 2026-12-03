@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.56.8
+
+- Accept settings schema display hints for tables, model keys and filesystem
+  pickers and preserve them in `config.schema` replies.
+- Name the schema root in declaration errors and tell module owners when the
+  `$schema` declaration must specify draft 2020-12.
+
 ## 0.56.7
 
 - Refuse malformed module icon names at HELLO with `invalid_manifest`, and

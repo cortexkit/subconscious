@@ -819,7 +819,7 @@ impl ConfigCapturer {
     ) -> Result<(CapturedModule, CapturedInput)> {
         let expected = self.module_settings_path(module, declaration)?;
         let schema = Schema::new(declaration.schema.clone()).map_err(|refusal| {
-            GateError::new("schema_invalid", format!("{module}: {}", refusal.path))
+            GateError::invalid_declaration_schema(module, &declaration.schema, &refusal)
         })?;
         let file_context = |mut error: GateError| {
             error.detail = format!("{module}: {}: {}", expected.display(), error.detail);

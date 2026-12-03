@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.15
+
+- Admit `x-ck-table`, `x-ck-key-kind` and `x-ck-path` settings display hints for
+  grouped map editors, model key pickers and file or folder pickers.
+
 ## 0.1.14
 
 - Add `settings_coverage` to check a module page's Settings headings against its

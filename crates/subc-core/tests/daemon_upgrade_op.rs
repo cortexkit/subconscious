@@ -368,15 +368,26 @@ impl Daemon {
                 }
                 None => "no poll completed".to_owned(),
             };
-            let logs = daemon_logs(&self.root);
-            let logs = logs.trim_end_matches('\n');
-            let tail_start = logs.rmatch_indices('\n').nth(39).map_or(0, |(i, _)| i + 1);
             panic!(
                 "unwound daemon did not publish last_upgrade after {elapsed:?} ({polls} describe polls started); \
-                 last completed describe: {last}\ndaemon log tail:\n{}",
-                &logs[tail_start..]
+                 last completed describe: {last}\n{}",
+                self.timeout_diagnostics()
             );
         })
+    }
+
+    fn timeout_diagnostics(&self) -> String {
+        let mut details = String::new();
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = self.process.id() {
+            details = daemon_thread_states(pid);
+        }
+        let logs = daemon_logs(&self.root);
+        let logs = logs.trim_end_matches('\n');
+        let tail_start = logs.rmatch_indices('\n').nth(39).map_or(0, |(i, _)| i + 1);
+        details.push_str("daemon log tail:\n");
+        details.push_str(&logs[tail_start..]);
+        details
     }
 
     fn handover(&self) -> PathBuf {
@@ -487,10 +498,43 @@ async fn wait_for_daemon(
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "daemon did not answer on fresh discovery: {}",
-            daemon_logs(&daemon.root)
+            "daemon did not answer on fresh discovery:\n{}",
+            daemon.timeout_diagnostics()
         )
     })
+}
+
+#[cfg(target_os = "linux")]
+fn daemon_thread_states(pid: u32) -> String {
+    use std::fmt::Write as _;
+
+    let mut snapshot = format!("daemon {pid} thread snapshot:\n");
+    match fs::read_dir(format!("/proc/{pid}/task")) {
+        Ok(tasks) => {
+            for entry in tasks.flatten() {
+                let path = entry.path();
+                let comm = fs::read_to_string(path.join("comm")).unwrap_or_else(|_| "?".into());
+                let stat = fs::read_to_string(path.join("stat")).unwrap_or_default();
+                // The parenthesized comm can itself contain spaces or ')'.
+                let state = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, fields)| fields.split_whitespace().next());
+                let wchan = fs::read_to_string(path.join("wchan")).unwrap_or_else(|_| "?".into());
+                let _ = writeln!(
+                    snapshot,
+                    "  tid={} comm={:?} state={} wchan={}",
+                    entry.file_name().to_string_lossy(),
+                    comm.trim_end(),
+                    state.unwrap_or("?"),
+                    wchan.trim_end()
+                );
+            }
+        }
+        Err(error) => {
+            let _ = writeln!(snapshot, "  unavailable: {error}");
+        }
+    }
+    snapshot
 }
 
 fn daemon_logs(root: &ShortRoot) -> String {
@@ -849,7 +893,7 @@ async fn real_resume_keeps_a_restarted_carried_module_and_its_helper() {
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("child did not resume: {}", daemon_logs(&daemon.root)));
+    .unwrap_or_else(|_| panic!("child did not resume:\n{}", daemon.timeout_diagnostics()));
     assert_eq!(
         outcome["modules"],
         json!([{"id":"upgrade-child", "disposition":"resumed"}]),
@@ -926,7 +970,7 @@ async fn assert_real_resume(module_config: Value) {
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("child did not resume: {}", daemon_logs(&daemon.root)));
+    .unwrap_or_else(|_| panic!("child did not resume:\n{}", daemon.timeout_diagnostics()));
     assert_eq!(outcome["attempt_id"], receipt["attempt_id"]);
     assert_eq!(outcome["outcome"], "upgraded");
     assert_eq!(
@@ -1306,7 +1350,9 @@ async fn receipt_checkpoint(
 #[cfg(target_os = "linux")]
 fn stage_racing_placement(daemon: &Daemon) -> PathBuf {
     let next = daemon.root.join("racing-placement");
-    copy_executable(&common::ckdev_subc(), &next);
+    // The verified descriptor is either executed or refused. Only the inode
+    // at the pathname changes here; this file never needs to be executable.
+    fs::write(&next, b"unverified replacement\n").unwrap();
     next
 }
 
@@ -1337,7 +1383,10 @@ async fn stalled_receipt_and_caller_disconnect_do_not_cancel_exec() {
         .unwrap();
     assert!(timeout(UPGRADE_WAIT, daemon.process.wait())
         .await
-        .unwrap_or_else(|_| panic!("replacement did not exit: {}", daemon_logs(&daemon.root)))
+        .unwrap_or_else(|_| panic!(
+            "replacement did not exit:\n{}",
+            daemon.timeout_diagnostics()
+        ))
         .unwrap()
         .success());
     assert!(daemon.root.join("replacement").is_file());

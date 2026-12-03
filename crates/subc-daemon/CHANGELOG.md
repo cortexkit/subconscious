@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.4
+
+- Refuse an in-place upgrade before rereading the executable when its file
+  metadata has already changed before the final digest.
+
 ## 0.56.3
 
 - Include a setting JSON pointer in file errors when a refusal identifies one

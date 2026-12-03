@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.67
+
+- Build against subc-daemon 0.56.4. The Linux upgrade race tests use small
+  pathname replacements and report the daemon's thread states on timeout.
+
 ## 0.24.66
 
 - `ck hub join --cancel` cancels a confirmed hub join before it starts changing keys or records.

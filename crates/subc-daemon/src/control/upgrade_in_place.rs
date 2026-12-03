@@ -1688,11 +1688,29 @@ mod unix {
     ) -> io::Result<(ImageStamp, HexBytes<32>)> {
         let stamp = ImageStamp::read(file)?;
         after_stamp()?;
+        // A change already visible in the stamp makes the digest unnecessary.
+        if ImageStamp::read(file)? != stamp {
+            return Err(io::Error::other("candidate changed while hashing"));
+        }
         let digest = hash_file(file)?;
         if ImageStamp::read(file)? != stamp {
             return Err(io::Error::other("candidate changed while hashing"));
         }
         Ok((stamp, digest))
+    }
+
+    #[test]
+    fn changed_candidate_is_refused_without_reading_it() {
+        let scratch = cortexkit_test_support::ScratchDir::new("upgrade-rehash");
+        let mut file = File::create_new(scratch.path().join("candidate")).unwrap();
+        file.set_len(8).unwrap();
+        // Change the size after the stamp so the test need not wait for a
+        // filesystem timestamp to tick. Resizing does not move the offset.
+        let error = hash_candidate_after_stamp(&file, || file.set_len(16))
+            .err()
+            .expect("a changed candidate must be refused");
+        assert_eq!(error.to_string(), "candidate changed while hashing");
+        assert_eq!(file.stream_position().unwrap(), 0, "candidate was read");
     }
 
     async fn bounded_output(mut command: tokio::process::Command) -> io::Result<Output> {

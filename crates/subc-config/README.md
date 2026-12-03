@@ -59,6 +59,27 @@ The apply kinds are `live`, `module_restart`, `daemon_restart`, `next_supervisio
 applies it only to sessions that start afterwards. Earlier versions refuse it as an unknown kind
 and refuse the module's whole declaration, so a module declares `new_sessions` only after the
 core it runs under accepts it.
+
+`x-ck-kind: "model_ref"` marks a single value as a model id. Optional display annotations
+let apps present tables and pickers:
+
+- `x-ck-table` is a table id matching `^[a-z][a-z0-9_]{0,39}$`. Maps with the same id
+  in one module form a table whose rows are the union of their keys. Each map is a
+  separate column with its own settings path, layers and apply class.
+- `x-ck-key-kind: "model_ref"` is the only supported key kind. It tells apps to offer
+  the model catalog picker for new keys, without validating keys against a catalog.
+- `x-ck-path` must be `"folder"` or `"file"` on a string leaf with `x-ck-kind: "path"`.
+  It selects the system picker. An array whose string items carry `"folder"` is
+  shown as one row per folder.
+
+`x-ck-table` and `x-ck-key-kind` require a dynamic map (an object with `patternProperties`
+and no named `properties`). All columns of a table must have the exact same key pattern
+string and the same `x-ck-key-kind`, or all omit the key kind. Invalid values, placements
+and conflicting columns are refused as `schema_invalid` at the offending node. All three
+annotations are display hints only: they do not change value validation or approval semantics
+and are never part of review text. Earlier cores refuse the annotations and the module's whole
+declaration; use them only once the running core accepts them.
+
 Allowed layers are user, workspace, project, in that order; defaults sit below user. There is no
 agent layer. Canonical project/workspace root identity, registry mappings, shared-root deduplication
 and completeness of the affected project set are snapshot responsibilities of the caller, not path
@@ -93,7 +114,8 @@ Supported assertions include `type`, `enum`, `const`, `oneOf`, `anyOf`, `allOf`,
 lengths and regex patterns, numeric ranges, object properties, patterns, names, sizes and required
 keys, and array items, prefix items, lengths and uniqueness. Boolean subschemas and acyclic local
 JSON Pointer `$ref`s are supported. Unsupported keywords refuse the schema at the keyword's path.
-Do not put `x-ck-kind`, `x-ck-bound`, `x-ck-options`, or `x-ck-action` inside the opaque schema.
+Do not put `x-ck-kind`, `x-ck-bound`, `x-ck-options`, `x-ck-action`, `x-ck-table`, `x-ck-key-kind`,
+or `x-ck-path` inside the opaque schema.
 
 `x-ck-bound` restricts only workspace and project writes. Each is compared against the effective
 value from lower layers, or the schema default if no lower layer supplied a value. An optional

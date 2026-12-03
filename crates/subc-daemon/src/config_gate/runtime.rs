@@ -1372,8 +1372,9 @@ impl RuntimeOwner {
     ) -> Result<()> {
         super::strict_json::check_canonical(&declaration.schema, "/schema")
             .map_err(|error| GateError::new(&error.code, format!("{module}: {}", error.detail)))?;
-        let schema = subc_config::Schema::new(declaration.schema.clone())
-            .map_err(|r| GateError::new("schema_invalid", format!("{module}: {}", r.path)))?;
+        let schema = subc_config::Schema::new(declaration.schema.clone()).map_err(|refusal| {
+            GateError::invalid_declaration_schema(module, &declaration.schema, &refusal)
+        })?;
         let live_schema = self
             .project_settings_enabled()
             .then(|| std::sync::Arc::new(super::project_layers::ProjectLayerSchema::new(schema)));

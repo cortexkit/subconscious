@@ -42,7 +42,7 @@ pub(crate) fn module_base_generation(body: &crate::config_store::StoreBody, modu
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use subc_config::{Changeset, Digest, Generation, Layer, Plan};
+use subc_config::{Changeset, Digest, Generation, Layer, Plan, Refusal};
 use subc_control::config::{ConfigFileError, ConfigFileErrorLayer, ConfigPlanView};
 
 use crate::config_store::{CommitKind, ConfigStore, HistoryEntry, StoreError, StoreState, Tuple};
@@ -79,6 +79,23 @@ impl GateError {
             wire_detail: None,
             settings_review_paths: Vec::new(),
         }
+    }
+
+    fn invalid_declaration_schema(
+        module: &str,
+        schema: &serde_json::Value,
+        refusal: &Refusal,
+    ) -> Self {
+        let detail = if !refusal.path.is_empty() {
+            &refusal.path
+        } else if schema.get("$schema").and_then(serde_json::Value::as_str)
+            != Some("https://json-schema.org/draft/2020-12/schema")
+        {
+            "the schema root must declare $schema draft 2020-12"
+        } else {
+            "the schema root"
+        };
+        Self::new("schema_invalid", format!("{module}: {detail}"))
     }
 
     pub(crate) fn with_wire_detail(mut self, detail: serde_json::Value) -> Self {

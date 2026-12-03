@@ -1277,6 +1277,77 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     samples.push(("schema-new-sessions.request.json".into(), body));
     samples.push(("schema-new-sessions.reply.json".into(), reply));
 
+    let display_rig = SettingsRig::new();
+    let model_pattern = "^[a-z][a-z0-9_/-]*$";
+    display_rig
+        .owner
+        .declare(
+            ConnectionId::new(16),
+            "sample-display-hints",
+            subc_protocol::config::ConfigDeclareRequest::new(
+                json!({
+                    "$schema":"https://json-schema.org/draft/2020-12/schema",
+                    "type":"object","unevaluatedProperties":false,
+                    "x-ck-layers":["user","workspace"],"x-ck-apply":"live",
+                    "properties":{
+                        "output_limits":{
+                            "title":"Output limit","type":"object","unevaluatedProperties":false,
+                            "x-ck-table":"model_settings","x-ck-key-kind":"model_ref",
+                            "x-ck-layers":["user"],"x-ck-apply":"new_sessions",
+                            "patternProperties":{model_pattern:{
+                                "type":"integer","description":"Maximum output tokens.","default":4096
+                            }}
+                        },
+                        "streaming":{
+                            "title":"Streaming","type":"object","unevaluatedProperties":false,
+                            "x-ck-table":"model_settings","x-ck-key-kind":"model_ref",
+                            "patternProperties":{model_pattern:{
+                                "type":"boolean","description":"Show output as it arrives.","default":true
+                            }}
+                        },
+                        "default_model":{
+                            "type":"string","description":"Model for new sessions.",
+                            "default":"sample/standard","x-ck-kind":"model_ref"
+                        },
+                        "workspace_folders":{
+                            "type":"array","description":"Folders to search for notes.",
+                            "default":["/workspace/notes"],
+                            "items":{
+                                "type":"string","description":"A folder to search.",
+                                "x-ck-required":false,"x-ck-kind":"path","x-ck-path":"folder"
+                            }
+                        }
+                    }
+                }),
+                display_rig
+                    .root
+                    .join("cortexkit/sample-display-hints.jsonc")
+                    .to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap();
+    let body = json!({"op":"config.schema","module_id":"sample-display-hints"});
+    let reply = self::handler(&display_rig)
+        .handle_control_frame(&ctx, request(body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    let fields = &reply["schema"]["properties"];
+    for column in ["output_limits", "streaming"] {
+        assert_eq!(fields[column]["x-ck-table"], "model_settings");
+        assert_eq!(fields[column]["x-ck-key-kind"], "model_ref");
+        assert!(fields[column]["patternProperties"]
+            .get(model_pattern)
+            .is_some());
+    }
+    assert_eq!(fields["default_model"]["x-ck-kind"], "model_ref");
+    assert_eq!(fields["workspace_folders"]["items"]["x-ck-path"], "folder");
+    samples.push(("schema-display-hints.request.json".into(), body));
+    samples.push(("schema-display-hints.reply.json".into(), reply));
+
     let (modules, watch) = bad_number_rows().await;
     samples.push(("modules.declaration-error.reply.json".into(), modules));
     samples.push(("watch.declaration-error.resync.json".into(), watch));

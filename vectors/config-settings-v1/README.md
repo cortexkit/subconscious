@@ -20,6 +20,8 @@ invented. The credential reference is a reference, never a secret.
 | `schema-flexible.reply.json` | An opaque `x-ck-kind: json` field (true or an object), a scalar type list, and an optional field with no default |
 | `schema-new-sessions.request.json` | Read the invented module whose field applies to new sessions |
 | `schema-new-sessions.reply.json` | A `live` schema holding a field declared `x-ck-apply: new_sessions` |
+| `schema-display-hints.request.json` | Read the invented module whose schema describes a table and pickers |
+| `schema-display-hints.reply.json` | Two per-model columns sharing a table id, a model reference, and an array of folder paths |
 | `show.request.json` | Read the complete approved settings |
 | `show.reply.json` | Effective settings, sources and default/user documents |
 | `show.file-error.reply.json` | Approved settings retained alongside an invalid user-file diagnostic |

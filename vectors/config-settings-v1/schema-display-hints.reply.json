@@ -1,0 +1,98 @@
+{
+  "module_id": "sample-display-hints",
+  "op": "config.schema",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "default_model": {
+        "default": "sample/standard",
+        "description": "Model for new sessions.",
+        "type": "string",
+        "x-ck-apply": "live",
+        "x-ck-kind": "model_ref",
+        "x-ck-layers": [
+          "user",
+          "workspace"
+        ]
+      },
+      "output_limits": {
+        "patternProperties": {
+          "^[a-z][a-z0-9_/-]*$": {
+            "default": 4096,
+            "description": "Maximum output tokens.",
+            "type": "integer",
+            "x-ck-apply": "new_sessions",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        },
+        "title": "Output limit",
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "new_sessions",
+        "x-ck-key-kind": "model_ref",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-table": "model_settings"
+      },
+      "streaming": {
+        "patternProperties": {
+          "^[a-z][a-z0-9_/-]*$": {
+            "default": true,
+            "description": "Show output as it arrives.",
+            "type": "boolean",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user",
+              "workspace"
+            ]
+          }
+        },
+        "title": "Streaming",
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "live",
+        "x-ck-key-kind": "model_ref",
+        "x-ck-layers": [
+          "user",
+          "workspace"
+        ],
+        "x-ck-table": "model_settings"
+      },
+      "workspace_folders": {
+        "default": [
+          "/workspace/notes"
+        ],
+        "description": "Folders to search for notes.",
+        "items": {
+          "description": "A folder to search.",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-kind": "path",
+          "x-ck-layers": [
+            "user",
+            "workspace"
+          ],
+          "x-ck-path": "folder",
+          "x-ck-required": false
+        },
+        "type": "array",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user",
+          "workspace"
+        ]
+      }
+    },
+    "type": "object",
+    "unevaluatedProperties": false,
+    "x-ck-apply": "live",
+    "x-ck-layers": [
+      "user",
+      "workspace"
+    ]
+  },
+  "schema_digest": "sha256:d157b221981d1310ec93f24dd997b825354035ad0594e7e7f8fdbec94a3faa70"
+}

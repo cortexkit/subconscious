@@ -186,6 +186,30 @@ show it as "Applies to new sessions". A core that predates `new_sessions`
 refuses it as an unknown value and with it the module's whole declaration, so a
 module declares `new_sessions` only after the core it runs under accepts it.
 
+`x-ck-kind: "model_ref"` marks a single value as a model id. The following
+annotations give apps more display hints:
+
+- `x-ck-table` names a table by an id matching `^[a-z][a-z0-9_]{0,39}$`. Apps
+  display maps with the same id in the same module as one table. The rows are
+  the union of the maps' keys, and each map supplies one column with its own
+  settings path, layers and apply class.
+- `x-ck-key-kind: "model_ref"` tells apps to offer the model catalog picker when
+  adding a map key. It is the only supported key kind and does not check keys
+  against the catalog.
+- `x-ck-path: "folder"` or `"file"` tells apps which system picker to offer.
+  It requires a string leaf with `x-ck-kind: "path"`. An array of string items
+  annotated as folders is shown as one row per folder.
+
+`x-ck-table` and `x-ck-key-kind` are allowed only on dynamic maps: objects
+with `patternProperties` and no named `properties`. Maps sharing a table id
+must use the exact same `patternProperties` key pattern string and the same
+`x-ck-key-kind` (or all omit it). A bad value, placement or conflicting column
+refuses the declaration as `schema_invalid` at the offending node. The three
+annotations are forbidden inside opaque `x-ck-kind: "json"` schemas. They do
+not affect value validation or approval semantics and never appear in review
+text. A core that predates them refuses them and with them the module's whole
+declaration, so use them only after the running core accepts them.
+
 A managed value can list scalar types (`string`, `number`, `integer`, `boolean`).
 An overlay replaces it and may use a different listed type. For arbitrary JSON
 shapes, declare `x-ck-kind: json`: the user layer sets the whole field, optionally

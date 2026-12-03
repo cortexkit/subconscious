@@ -9,6 +9,33 @@ pub(crate) struct SettingsRig {
 }
 
 #[test]
+fn config_declaration_names_the_required_schema_draft() {
+    let rig = SettingsRig::new();
+    let mut missing = json!({"type":"object","unevaluatedProperties":false});
+    let mut wrong = missing.clone();
+    wrong["$schema"] = json!("unrecognized draft");
+    missing["description"] = json!("submitted schema text");
+    for schema in [missing, wrong] {
+        let declaration = subc_protocol::config::ConfigDeclareRequest::new(
+            schema,
+            rig.root
+                .join("cortexkit/sample-draft.jsonc")
+                .to_string_lossy(),
+            vec![],
+        );
+        let error = rig
+            .owner
+            .declare(ConnectionId::new(11), "sample-draft", declaration, true)
+            .unwrap_err();
+        assert_eq!(error.code, "schema_invalid");
+        assert_eq!(
+            error.detail,
+            "sample-draft: the schema root must declare $schema draft 2020-12"
+        );
+    }
+}
+
+#[test]
 fn config_bad_number_declaration_is_refused_with_pointer_before_storage() {
     let rig = SettingsRig::new();
     let (module, declaration) = rig.bad_number_declaration();

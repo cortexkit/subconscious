@@ -57,7 +57,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["io-util", "net", "test-util"] }
 subc-control = { path = "../subc-control", version = "0.47.3" }
 subc-core = { path = "../subc-core", version = "0.24.61", features = ["test-support"] }
-subc-daemon = { path = "../subc-daemon", version = "0.56.7", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.56.8", features = ["test-support"] }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.0" }
 subc-transport = { path = "../subc-transport", version = "0.19.0" }
 tracing = "0.1"

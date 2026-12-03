@@ -1,3 +1,8 @@
+use std::cell::{Cell, RefCell};
+
+use serde::Deserialize;
+
+use super::super::join::{write_id_changes, IdChange};
 use super::*;
 
 const FLEET: &str = "dddddddddddddddddddddddddddddddd";
@@ -391,6 +396,74 @@ async fn join_stops_when_the_confirmation_prompt_cannot_be_shown() {
     assert_eq!(result.unwrap_err().to_string(), "The join confirmation prompt couldn't be shown. Try again when you can confirm the join on this computer.");
 }
 
+async fn assert_join_refusal_messages(code: &str, report_message: &str, apply_message: &str) {
+    let mut calls = Calls::default();
+    calls.join_linked();
+    calls.join_report(Err(refusal(code, None)));
+    let (result, out, _) = calls.run(join_target("Studio"), false).await;
+    assert_eq!(result.unwrap_err().to_string(), report_message);
+    assert!(out.is_empty());
+
+    let mut calls = Calls::default();
+    calls.join_linked();
+    calls.join_report(Ok(report("review", FIRST_DIGEST, &[])));
+    calls.join_apply(FIRST_DIGEST, Err(refusal(code, None)));
+    let (result, _, _) = calls.run(join_target("Studio"), false).await;
+    assert_eq!(result.unwrap_err().to_string(), apply_message);
+}
+
+macro_rules! join_refusal_test {
+    ($code:ident, $message:literal) => {
+        #[tokio::test(start_paused = true)]
+        async fn $code() {
+            assert_join_refusal_messages(stringify!($code), $message, $message).await;
+        }
+    };
+}
+
+join_refusal_test!(
+    join_residence_unknown,
+    "This computer hasn't confirmed where its agents run yet, so run `ck hub join` again shortly."
+);
+join_refusal_test!(
+    join_agent_retired_in_fleet,
+    "An agent that's live on this computer is already retired in the selected fleet."
+);
+join_refusal_test!(
+    join_agent_conflict,
+    "An agent's role or relationships conflict with the selected fleet's records."
+);
+join_refusal_test!(
+    join_agent_held_in_fleet,
+    "Another computer in the selected fleet already holds an agent this computer would carry."
+);
+join_refusal_test!(
+    join_agent_name_unavailable,
+    "There is no available name for one of the agents in the selected fleet."
+);
+join_refusal_test!(
+    join_record_refused,
+    "The selected fleet would not accept one of this computer's records."
+);
+join_refusal_test!(
+    join_hub_replaced,
+    "The hub has changed, so switch back to the hub this join was for before trying again."
+);
+join_refusal_test!(
+    join_not_cancellable,
+    "The join has already started changing this computer and can only finish."
+);
+
+#[tokio::test(start_paused = true)]
+async fn join_unknown_refusals_keep_the_generic_messages() {
+    assert_join_refusal_messages(
+        "some_future_refusal",
+        "Could not read the join report. Try again shortly.",
+        "Could not confirm the join. Check `ck hub status` before retrying.",
+    )
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn join_json_prints_only_one_final_object_with_the_structured_report() {
     let mut calls = Calls::default();
@@ -488,6 +561,55 @@ impl Calls {
     }
 }
 
+#[derive(Default)]
+struct ReportOutput {
+    bytes: RefCell<Vec<u8>>,
+    flushed: Cell<usize>,
+}
+
+impl Write for &ReportOutput {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes.borrow_mut().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushed.set(self.bytes.borrow().len());
+        Ok(())
+    }
+}
+
+struct CheckReportBeforeApply<'a> {
+    calls: Calls,
+    out: &'a ReportOutput,
+}
+
+impl ModuleCalls for CheckReportBeforeApply<'_> {
+    async fn call(
+        &mut self,
+        module: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, CallFailure> {
+        if method == "hub.join_apply" {
+            let bytes = self.out.bytes.borrow();
+            let visible = std::str::from_utf8(&bytes[..self.out.flushed.get()]).unwrap();
+            assert!(
+                visible.contains("Agents carried (location checked "),
+                "{visible}"
+            );
+            assert!(
+                visible.ends_with(concat!(
+                    "  Local head\n  Robin\n  Retired\n",
+                    "These agents stay in the old fleet:\n",
+                    "  Wren (held by fedcba9876543210fedcba9876543210)\n",
+                )),
+                "{visible}"
+            );
+        }
+        self.calls.call(module, method, params).await
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
     let review = join_review_report();
@@ -499,7 +621,7 @@ async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
     let summary = report["summary"]
         .as_array()
         .expect("recorded report carries its summary");
-    assert_eq!(summary.len(), 9);
+    assert_eq!(summary.len(), 10);
     let renamed = report["agents"]
         .as_array()
         .expect("recorded report lists its agents")
@@ -536,14 +658,31 @@ async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
     calls.join_report_sample(&review);
     calls.join_apply_sample(digest, &applied);
     calls.join_status_sample(&done);
-    let (result, out, err) = calls.run(join_target("Studio"), false).await;
+    let stdout = ReportOutput::default();
+    let mut calls = CheckReportBeforeApply {
+        calls,
+        out: &stdout,
+    };
+    let mut err = Vec::new();
+    let result = run_with(
+        &mut calls,
+        join_target("Studio"),
+        false.into(),
+        &mut &stdout,
+        &mut err,
+    )
+    .await;
     result.unwrap();
+    assert!(calls.calls.0.is_empty());
     assert!(err.is_empty());
+    let out = String::from_utf8(stdout.bytes.into_inner()).unwrap();
+    println!("{out}");
+    let (summary, lists) = out.split_once("Agents carried (location checked ").unwrap();
     assert_eq!(
-        out,
+        summary,
         concat!(
             "Joining the hub on Studio:\n",
-            "Add this computer's 3 agents and 2 projects to the fleet with Studio?\n",
+            "Add this computer's 3 agents and 2 projects to the fleet with Studio? 1 agent stays in the old fleet.\n",
             "Merge workspace Work; keep the fleet's document\n",
             "Match project Local project (pj-0000000000000001) to pj-0000000000000002 in the fleet's workspace\n",
             "Add project Side project (pj-0000000000000003)\n",
@@ -551,11 +690,103 @@ async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
             "1 packages of Local head aren't carried over; install them on Fleet head if they're needed\n",
             "Rename agent Robin to Robin-Workshop-2\n",
             "Carry retired agent Retired\n",
+            "Leave agent Wren in the old fleet\n",
             "Keep the fleet's profile\n",
+        )
+    );
+    let (age, lists) = lists.split_once("):\n").unwrap();
+    assert!(age.ends_with(" ago"), "{age}");
+    assert_eq!(
+        lists,
+        concat!(
+            "  Local head\n  Robin\n  Retired\n",
+            "These agents stay in the old fleet:\n",
+            "  Wren (held by fedcba9876543210fedcba9876543210)\n",
             "Project ID changes: 1; agent ID changes: 1.\n",
             "done\n",
         )
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_join_vectors_report_marks_returning_agents_and_named_holders() {
+    let mut review = join_review_report();
+    // The sample has no returning agent and knows its holder only by ID.
+    let report = &mut review["reply"]["result"];
+    report["agents"][1]["returning"] = json!(true);
+    report["staying"][0]["holder_name"] = json!("Desk");
+    let digest = report["report_digest"].as_str().unwrap().to_owned();
+
+    let mut calls = Calls::default();
+    calls.join_linked_to(JOIN_HUB);
+    calls.join_report_sample(&review);
+    calls.join_apply_sample(&digest, &join_apply_success());
+    calls.join_status_sample(&join_sample("join-status.json", "done"));
+    let (result, out, err) = calls.run(join_target("Studio"), false).await;
+    result.unwrap();
+    assert!(err.is_empty());
+    assert!(
+        out.contains("  Local head\n  Robin (returning)\n  Retired\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("These agents stay in the old fleet:\n  Wren (held by Desk)\n"),
+        "{out}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_join_vectors_removed_member_must_be_readmitted() {
+    let samples = hub_join_samples("join-report-removed.json");
+    let mut calls = Calls::default();
+    calls.join_linked();
+    calls.join_report_sample(&samples[0]);
+    let (result, out, _) = calls.run(join_target("Studio"), false).await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "This computer was removed from that fleet and must be readmitted there before it can join."
+    );
+    assert!(out.is_empty());
+}
+
+const RENAME_OUTPUTS: [&str; 2] = [
+    "Project ID changes: 1; agent ID changes: 1.\nagent Robin is renamed Robin-Workshop\n",
+    "Project ID changes: 0; agent ID changes: 0.\nagent Robin-Workshop is renamed Robin-Workshop-Workshop\n",
+];
+
+#[tokio::test(start_paused = true)]
+async fn entorhinal_join_vectors_status_displays_agent_name_changes() {
+    let samples = hub_join_samples("join-status-agent-names.json");
+    assert_eq!(samples.len(), RENAME_OUTPUTS.len());
+    for (sample, expected) in samples.iter().zip(RENAME_OUTPUTS) {
+        let hub = sample["reply"]["result"]["hub_id"].as_str().unwrap();
+        let mut calls = Calls::default();
+        calls.join_linked_to(hub);
+        let mut report = report("applying", FIRST_DIGEST, &[]);
+        report["hub_id"] = json!(hub);
+        calls.join_report(Ok(report));
+        calls.join_status_sample(sample);
+        let (result, out, err) = calls.run(join_target("Studio"), false).await;
+        result.unwrap();
+        assert!(err.is_empty());
+        assert_eq!(out, format!("Joining the hub on Studio:\n{expected}done\n"));
+    }
+}
+
+#[test]
+fn entorhinal_join_vectors_history_displays_agent_name_changes_in_order() {
+    let samples = hub_join_samples("join-history-agent-names.json");
+    let reply = hub_join_reply(&samples[0]).ok().unwrap();
+    let joins = reply["result"]["joins"].as_array().unwrap();
+    assert_eq!(joins.len(), RENAME_OUTPUTS.len());
+    let mut out = Vec::new();
+    for join in joins {
+        let wire = &join["id_changes"];
+        let decoded = Vec::<IdChange>::deserialize(wire).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), *wire);
+        write_id_changes(&mut out, &decoded).unwrap();
+    }
+    assert_eq!(String::from_utf8(out).unwrap(), RENAME_OUTPUTS.concat());
 }
 
 #[tokio::test(start_paused = true)]

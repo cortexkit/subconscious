@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -28,20 +30,48 @@ struct Report {
     hub_id: String,
     report_digest: String,
     summary: Vec<String>,
+    #[serde(default)]
+    agents: Vec<CarriedAgent>,
+    #[serde(default)]
+    staying: Vec<StayingAgent>,
+    residence: Option<Residence>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum ChangeKind {
-    Project,
-    Agent,
+#[derive(Deserialize)]
+struct CarriedAgent {
+    name: String,
+    #[serde(default)]
+    returning: bool,
+}
+
+#[derive(Deserialize)]
+struct StayingAgent {
+    name: String,
+    holder: String,
+    holder_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Residence {
+    read_at_ms: u64,
 }
 
 #[derive(Deserialize, Serialize)]
-struct IdChange {
-    kind: ChangeKind,
-    old_id: String,
-    new_id: String,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum IdChange {
+    Project {
+        old_id: String,
+        new_id: String,
+    },
+    Agent {
+        old_id: String,
+        new_id: String,
+    },
+    AgentName {
+        agent_id: String,
+        old_name: String,
+        new_name: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -249,7 +279,7 @@ async fn await_report(
                         "The fleet's hub did not answer. Try again when it reconnects.",
                     ))
                 }
-                _ => return Err(unreadable()),
+                code => return Err(join_refusal(code).map_or_else(unreadable, message)),
             },
             Err(_) => return Err(unreadable()),
         }
@@ -272,10 +302,7 @@ async fn join(
         };
         snapshot.report = Some(value);
         if !output.json_output.enabled {
-            output_line(output.out, format_args!("Joining the hub on {name}:"))?;
-            for line in report.summary {
-                output_line(output.out, format_args!("{line}"))?;
-            }
+            write_report(output.out, name, &report)?;
             // The report must be visible before the confirmation prompt appears.
             output
                 .out
@@ -311,17 +338,84 @@ async fn join(
     snapshot.state = JoinState::Done;
     snapshot.id_changes = changes;
     if !output.json_output.enabled {
-        let projects = snapshot
-            .id_changes
-            .iter()
-            .filter(|change| change.kind == ChangeKind::Project)
-            .count();
-        let agents = snapshot.id_changes.len() - projects;
-        output_line(
-            output.out,
-            format_args!("Project ID changes: {projects}; agent ID changes: {agents}."),
-        )?;
+        write_id_changes(output.out, &snapshot.id_changes)?;
         output_line(output.out, format_args!("done"))?;
+    }
+    Ok(())
+}
+
+fn write_report(out: &mut impl Write, name: &str, report: &Report) -> Result<(), CkError> {
+    output_line(out, format_args!("Joining the hub on {name}:"))?;
+    for line in &report.summary {
+        output_line(out, format_args!("{line}"))?;
+    }
+    if !report.agents.is_empty() {
+        if let Some(residence) = &report.residence {
+            let age = location_age(residence.read_at_ms, SystemTime::now());
+            output_line(
+                out,
+                format_args!("Agents carried (location checked {age}):"),
+            )?;
+        } else {
+            output_line(out, format_args!("Agents carried:"))?;
+        }
+        for agent in &report.agents {
+            let name = terminal_safe_string(&agent.name);
+            let returning = if agent.returning { " (returning)" } else { "" };
+            output_line(out, format_args!("  {name}{returning}"))?;
+        }
+    }
+    if !report.staying.is_empty() {
+        output_line(out, format_args!("These agents stay in the old fleet:"))?;
+        for agent in &report.staying {
+            let name = terminal_safe_string(&agent.name);
+            let holder =
+                terminal_safe_string(agent.holder_name.as_deref().unwrap_or(&agent.holder));
+            output_line(out, format_args!("  {name} (held by {holder})"))?;
+        }
+    }
+    Ok(())
+}
+
+fn location_age(read_at_ms: u64, now: SystemTime) -> String {
+    let age = now
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .saturating_sub(Duration::from_millis(read_at_ms))
+        .as_secs();
+    match age {
+        0 => "just now".to_owned(),
+        1..=59 => format!("{age} sec ago"),
+        60..=3_599 => format!("{} min ago", age / 60),
+        3_600..=86_399 => format!("{} hr ago", age / 3_600),
+        86_400..=172_799 => "1 day ago".to_owned(),
+        _ => format!("{} days ago", age / 86_400),
+    }
+}
+
+pub(super) fn write_id_changes(out: &mut impl Write, changes: &[IdChange]) -> Result<(), CkError> {
+    let mut projects = 0;
+    let mut agents = 0;
+    for change in changes {
+        match change {
+            IdChange::Project { .. } => projects += 1,
+            IdChange::Agent { .. } => agents += 1,
+            IdChange::AgentName { .. } => {}
+        }
+    }
+    output_line(
+        out,
+        format_args!("Project ID changes: {projects}; agent ID changes: {agents}."),
+    )?;
+    for change in changes {
+        if let IdChange::AgentName {
+            old_name, new_name, ..
+        } = change
+        {
+            let old = terminal_safe_string(old_name);
+            let new = terminal_safe_string(new_name);
+            output_line(out, format_args!("agent {old} is renamed {new}"))?;
+        }
     }
     Ok(())
 }
@@ -340,7 +434,22 @@ fn apply_failure(error: CallFailure, previous: Option<&str>) -> CkError {
         "join_report_changed" => "The join report changed again. Run `ck hub join` again to review it.",
         "operator_declined" => "Not joined. This computer is on the fleet's hub, but its shared records wait until you run `ck hub join` again.",
         "operator_presence_unavailable" => "The join confirmation prompt couldn't be shown. Try again when you can confirm the join on this computer.",
-        _ => return unconfirmed(),
+        code => return join_refusal(code).map_or_else(unconfirmed, message),
+    })
+}
+
+fn join_refusal(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "join_residence_unknown" => "This computer hasn't confirmed where its agents run yet, so run `ck hub join` again shortly.",
+        "join_agent_retired_in_fleet" => "An agent that's live on this computer is already retired in the selected fleet.",
+        "join_agent_conflict" => "An agent's role or relationships conflict with the selected fleet's records.",
+        "join_agent_held_in_fleet" => "Another computer in the selected fleet already holds an agent this computer would carry.",
+        "join_agent_name_unavailable" => "There is no available name for one of the agents in the selected fleet.",
+        "join_record_refused" => "The selected fleet would not accept one of this computer's records.",
+        "join_hub_replaced" => "The hub has changed, so switch back to the hub this join was for before trying again.",
+        "join_not_cancellable" => "The join has already started changing this computer and can only finish.",
+        "join_member_removed" => "This computer was removed from that fleet and must be readmitted there before it can join.",
+        _ => return None,
     })
 }
 
@@ -371,4 +480,17 @@ async fn wait_for_completion(calls: &mut impl ModuleCalls, hub_id: &str) -> Opti
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn location_age_uses_the_report_timestamp_in_milliseconds() {
+        let now = UNIX_EPOCH + Duration::from_millis(182_000);
+        assert_eq!(location_age(700, now), "3 min ago");
+        assert_eq!(location_age(180_900, now), "1 sec ago");
+        assert_eq!(location_age(185_000, now), "just now");
+    }
 }

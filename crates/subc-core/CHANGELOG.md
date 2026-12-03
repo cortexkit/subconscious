@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.64
+
+- `ck hub join` lists the agents staying in the old fleet, marks returning agents, and shows how recently agent locations were checked. It reports agent renames and explains additional join refusals.
+
 ## 0.24.63
 
 - The test stub can crash in its first process only (`FAKE_AFT_CRASH_ONCE_PATH`), so the respawn-survival test no longer races the replacement's own crash timer on slow runners.

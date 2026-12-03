@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.1
+
+- Tests: Require short-key errors at both handshake peers and a fresh client nonce for each handshake.
+
 ## 0.19.0
 
 - Re-release the code from 0.18.6 under a new minor version. Patch releases

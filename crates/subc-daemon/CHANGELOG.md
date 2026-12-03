@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.56.6
+
+- Tests: Keep caller attestations off binds to targets with unrelated capabilities, and scope bind proofs tied to the live epoch.
+
 ## 0.56.5
 
 - Validate optional management operation titles, groups, and dependencies at

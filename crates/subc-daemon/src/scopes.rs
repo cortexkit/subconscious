@@ -2886,6 +2886,29 @@ mod tests {
     }
 
     #[test]
+    fn scope_bind_proof_does_not_constrain_a_non_live_epoch() {
+        // A proof belongs to the live epoch. The proof check must not refuse
+        // a selector for another epoch on account of the live epoch's hash.
+        let mut table = table();
+        let mut record = head("s", 1).with_bind_proof_sha256(Some("a".repeat(64)));
+        record.carriers.push(ScopeCarrier::new(Principal::Direct));
+        sync(&mut table, PREFRONTAL, conn(1), 1, vec![record]);
+
+        let live = ScopeSelector::new(reserved(PREFRONTAL), "s", Some(1));
+        assert_eq!(
+            table
+                .check_bind_proof(&Principal::Direct, &live)
+                .unwrap_err()
+                .code,
+            error_codes::SCOPE_BIND_PROOF_REQUIRED
+        );
+        let other = ScopeSelector::new(reserved(PREFRONTAL), "s", Some(2));
+        table
+            .check_bind_proof(&Principal::Direct, &other)
+            .expect("a different epoch should not require the live epoch's proof");
+    }
+
+    #[test]
     fn scope_record_validation_refuses_malformed_bind_proof_hashes() {
         for hash in ["A".repeat(64), "a".repeat(63), "g".repeat(64)] {
             let mut table = table();

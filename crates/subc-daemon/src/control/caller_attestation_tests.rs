@@ -560,6 +560,17 @@ async fn caller_attestation_is_absent_for_direct_callers_and_undeclared_targets(
 }
 
 #[tokio::test]
+async fn caller_attestation_is_absent_for_an_unrelated_capability() {
+    // A module opts in to receiving caller information by declaring the
+    // caller-attestation capability, not just by declaring a capability.
+    let mut rig = rig().await;
+    let mut target = unsupervised_target(&rig, "other-target", &["other-capability/v1"]).await;
+    let mut own = claimed(&mut rig, ClaimPurpose::SelfConnection).await;
+    let (bind, _) = open(&mut own, &mut target, "other-target", false).await;
+    assert!(bind.get("caller").is_none(), "unexpected caller: {bind}");
+}
+
+#[tokio::test]
 async fn caller_attestation_rides_the_modern_and_the_legacy_bind_encoder() {
     let mut rig = rig().await;
     let mut modern = unsupervised_target(

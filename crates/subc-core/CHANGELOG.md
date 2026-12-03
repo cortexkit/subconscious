@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.70
+
+- Build against subc-transport 0.19.1 and subc-daemon 0.56.6.
+
 ## 0.24.69
 
 - Build against subc-protocol 0.39.1, subc-control 0.47.2 and subc-daemon 0.56.5

@@ -579,6 +579,83 @@ mod tests {
 
     const TEST_DAEMON_VER: &str = "subc-auth-test-1";
 
+    fn test_connection(key: Vec<u8>) -> ConnectionInfo {
+        ConnectionInfo {
+            schema: 1,
+            wire_version: None,
+            endpoints: vec![Endpoint {
+                host: "127.0.0.1".to_owned(),
+                port: 1,
+            }],
+            key,
+            daemon_id: [0x6b; DAEMON_ID_LEN],
+            pid: 1,
+            daemon_ver: TEST_DAEMON_VER.to_owned(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn short_key_is_rejected_by_both_handshake_peers() {
+        // A short key is a local error at either end. Neither peer should
+        // need to exchange auth messages to report the bad key length.
+        let len = MIN_KEY_LEN - 1;
+        let conn = test_connection(vec![0x5a; len]);
+        let deadline = Duration::from_secs(1);
+
+        let (mut server, client) = duplex(64);
+        drop(client);
+        let server_err = authenticate_server(
+            &mut server,
+            &conn.key,
+            &conn.daemon_id,
+            TEST_DAEMON_VER,
+            deadline,
+        )
+        .await
+        .expect_err("server accepted a short key");
+
+        let (mut client, server) = duplex(64);
+        drop(server);
+        let client_err = authenticate_client(&mut client, &conn, deadline)
+            .await
+            .expect_err("client accepted a short key");
+
+        for (peer, err) in [("server", server_err), ("client", client_err)] {
+            assert!(
+                matches!(err, AuthError::KeyTooShort { len: actual, min: MIN_KEY_LEN } if actual == len),
+                "{peer} should report KeyTooShort (len {len}, min {MIN_KEY_LEN}), got {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn client_hello_uses_a_fresh_nonce_for_each_handshake() {
+        // The server proof includes the ClientHello nonce. Reusing the nonce
+        // would let a peer replay a recorded server proof to the client.
+        async fn hello_nonce(conn: &ConnectionInfo) -> [u8; NONCE_LEN] {
+            let (mut client, mut server) = duplex(4096);
+            let (result, hello) = tokio::join!(
+                async move { authenticate_client(&mut client, conn, Duration::from_secs(1)).await },
+                // Close the peer after reading ClientHello, without sending a proof.
+                async move { read_auth_json::<ClientHello>(&mut server).await },
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(AuthError::UnexpectedEof {
+                        stage: AuthStage::ServerProof,
+                        ..
+                    })
+                ),
+                "expected the peer to close before sending a proof: {result:?}"
+            );
+            hello.client_nonce
+        }
+
+        let conn = test_connection(vec![0x5a; MIN_KEY_LEN]);
+        assert_ne!(hello_nonce(&conn).await, hello_nonce(&conn).await);
+    }
+
     /// The Swift client asserts its handshake against a committed vector file, so
     /// that file is a cross-language contract with two authors and no shared
     /// compiler between them. Until this test existed it was only a SNAPSHOT: it

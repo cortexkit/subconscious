@@ -7,6 +7,8 @@ pub(crate) fn supervision_manifest(module_id: String) -> ModuleManifest {
     ModuleManifest::builder(module_id, env!("CARGO_PKG_VERSION"))
         .display_name(Some("MCP Gateway".to_string()))
         .expect("MCP gateway display name is valid")
+        .icon("plug")
+        .expect("MCP gateway icon name is valid")
         .provenance(Some(
             subc_protocol::manifest::build_provenance(
                 option_env!("CK_BUILD_REV"),
@@ -46,9 +48,10 @@ mod tests {
     use crate::MANIFEST_MODULE_ID;
 
     #[test]
-    fn supervision_manifest_declares_mcp_gateway_display_name() {
+    fn supervision_manifest_declares_mcp_gateway_display_name_and_icon() {
         let manifest = supervision_manifest("subc-mcp".to_string());
         assert_eq!(manifest.display_name.as_deref(), Some("MCP Gateway"));
+        assert_eq!(manifest.icon.as_deref(), Some("plug"));
     }
 
     #[test]

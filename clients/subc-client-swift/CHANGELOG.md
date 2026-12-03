@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read a module's optional Lucide icon name on `CatalogEntry`.
+
 - Read management operation titles, groups, and dependencies on `CatalogEntry`
   when the daemon includes them.
 

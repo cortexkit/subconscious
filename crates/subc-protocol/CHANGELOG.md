@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.39.2
+
+- Declare an optional Lucide icon name with `ModuleManifestBuilder::icon`.
+  Older daemons ignore the field; manifests without it keep their wire shape.
+
 ## 0.39.1
 
 - Declare management operation titles, groups, and dependencies in optional

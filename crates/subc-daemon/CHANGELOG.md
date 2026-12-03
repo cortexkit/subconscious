@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.7
+
+- Refuse malformed module icon names at HELLO with `invalid_manifest`, and
+  mirror valid declarations in `catalog.list`.
+
 ## 0.56.6
 
 - Tests: Keep caller attestations off binds to targets with unrelated capabilities, and scope bind proofs tied to the live epoch.

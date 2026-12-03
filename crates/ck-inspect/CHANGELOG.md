@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.20
+
+- Declare the `activity` icon for Process Inspector.
+
 ## 0.5.19
 
 - Declare the `Process Inspector` display name in the inspect HELLO manifest.

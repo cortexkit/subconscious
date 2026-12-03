@@ -1158,6 +1158,69 @@ fn hello_display_name_refuses_invalid_manifest_by_field() {
 }
 
 #[test]
+fn hello_validates_icon_and_catalog_mirrors_it() {
+    let registry = Arc::new(Registry::default());
+    let handler = ControlHandler::new(Arc::clone(&registry));
+    let cases = [
+        ("with-icon", Some(json!("future-lucide-icon-123")), true),
+        ("without-icon", None, true),
+        ("empty-icon", Some(json!("")), false),
+        ("uppercase-icon", Some(json!("Shield")), false),
+        ("space-in-icon", Some(json!("shield check")), false),
+        ("long-icon", Some(json!("a".repeat(65))), false),
+        ("leading-dash", Some(json!("-shield")), false),
+        ("trailing-dash", Some(json!("shield-")), false),
+        ("number-icon", Some(json!(7)), false),
+    ];
+    for (index, (id, icon, accepts)) in cases.into_iter().enumerate() {
+        let hello = hello_frame(id, PROTOCOL_VERSION, 7);
+        let hello = if let Some(icon) = icon {
+            let mut body: Value = serde_json::from_slice(&hello.body).unwrap();
+            body["manifest"]["icon"] = icon;
+            Frame::build(
+                FrameType::Hello,
+                control_flags(),
+                0,
+                0,
+                7,
+                serde_json::to_vec(&body).unwrap(),
+            )
+            .unwrap()
+        } else {
+            hello
+        };
+        let responses = handler
+            .handle_control(ConnectionId::new(100 + index as u64), hello)
+            .unwrap();
+        if accepts {
+            assert_eq!(responses[0].header.ty, FrameType::HelloAck, "{id}");
+        } else {
+            assert_eq!(responses[0].header.ty, FrameType::Error, "{id}");
+            let error = parse_error(&responses[0]);
+            assert_eq!(error["code"], "invalid_manifest", "{id}");
+            assert!(error["message"].as_str().unwrap().contains("icon"), "{id}");
+            assert!(registry.get_module(id).unwrap().is_none(), "{id}");
+        }
+    }
+
+    let request = Frame::build(
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        100,
+        serde_json::to_vec(&ClientControlRequest::CatalogList { module_id: None }).unwrap(),
+    )
+    .unwrap();
+    let responses = handler.handle_catalog_list(request, None).unwrap();
+    let body: Value = serde_json::from_slice(&responses[0].body).unwrap();
+    let entries = body["modules"].as_array().unwrap();
+    let entry = |id: &str| entries.iter().find(|row| row["module_id"] == id).unwrap();
+    assert_eq!(entry("with-icon")["icon"], "future-lucide-icon-123");
+    assert!(entry("without-icon").get("icon").is_none());
+}
+
+#[test]
 fn hello_operation_titles_refuses_invalid_manifest_by_field() {
     assert_hello_refuses_operation_metadata(
         "operation_titles",

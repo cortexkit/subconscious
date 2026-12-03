@@ -208,7 +208,7 @@ describe("Rust golden fixtures", () => {
     expect(normalizeManifest({ ...manifest, operation_delivery: {} }, undefined)).not.toHaveProperty("operation_delivery");
   });
 
-  test("operation titles, groups and dependencies reach HELLO in top-level maps", () => {
+  test("the module icon and operation metadata reach HELLO as top-level fields", () => {
     const operationGroups = {
       records_1: {
         title: "Manage records", description: "Find and organize your saved records.", operations: ["records.list"],
@@ -217,6 +217,7 @@ describe("Rust golden fixtures", () => {
     const operationRequires = { "records.list": ["media-provider/upload.begin"] };
     const manifest = managementSurfaceManifest({
       moduleId: "records-provider",
+      icon: "file-text",
       operations: [{ name: "records.list", kind: "query", title: "List records" }, "records.count"],
       operationGroups,
       operationRequires,
@@ -229,6 +230,11 @@ describe("Rust golden fixtures", () => {
     const catalog = loadControlGolden("catalog_entry_with_operation_metadata");
     const empty = { operation_titles: {}, operation_groups: {}, operation_requires: {} };
     const legacy = managementSurfaceManifest({ moduleId: "legacy", operations: ["read"], operationGroups: {}, operationRequires: {} });
+    expect(normalized.icon).toBe("file-text");
+    expect(protocol.icon).toBe(normalized.icon);
+    expect(catalog.icon).toBe(normalized.icon);
+    expect(legacy).not.toHaveProperty("icon");
+    expect(normalizeManifest(legacy, undefined)).not.toHaveProperty("icon");
     for (const field of ["operation_titles", "operation_groups", "operation_requires"] as const) {
       expect(protocol[field]).toEqual(normalized[field]);
       expect(catalog[field]).toEqual(normalized[field]);

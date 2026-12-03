@@ -188,14 +188,24 @@ fn settings_declaration(module_id: &str) -> ConfigDeclareRequest {
     )
 }
 
+fn manifest(module_id: &str) -> ModuleManifest {
+    ModuleManifest::builder(module_id, env!("CARGO_PKG_VERSION"))
+        .registration_channel(true)
+        .display_name(Some(display_name(module_id).to_string()))
+        .expect("message bus display names are valid")
+        .icon(if module_id == "nats-hub" {
+            "share-2"
+        } else {
+            "server"
+        })
+        .expect("message bus icon names are valid")
+        .build()
+}
+
 pub async fn run(config: PathBuf, executable: PathBuf, connection: PathBuf) -> Result<(), String> {
     let module_id = std::env::var("SUBC_MODULE_ID").map_err(|_| "SUBC_MODULE_ID is required")?;
     let hub = module_id == "nats-hub";
-    let manifest = ModuleManifest::builder(&module_id, env!("CARGO_PKG_VERSION"))
-        .registration_channel(true)
-        .display_name(Some(display_name(&module_id).to_string()))
-        .expect("message bus display names are valid")
-        .build();
+    let manifest = manifest(&module_id);
     let snapshot = Arc::new(RwLock::new(Snapshot::default()));
     let bus = Arc::new(RwLock::new(None));
     let engine_slot = Arc::new(OnceLock::new());
@@ -242,9 +252,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn display_name_follows_the_module_id() {
-        assert_eq!(display_name("nats-hub"), "Message Bus Hub");
-        assert_eq!(display_name("nats-server"), "Message Bus Server");
+    fn manifest_display_name_and_icon_follow_the_module_id() {
+        let hub = manifest("nats-hub");
+        assert_eq!(hub.display_name.as_deref(), Some("Message Bus Hub"));
+        assert_eq!(hub.icon.as_deref(), Some("share-2"));
+        let server = manifest("nats-server");
+        assert_eq!(server.display_name.as_deref(), Some("Message Bus Server"));
+        assert_eq!(server.icon.as_deref(), Some("server"));
     }
 
     fn status() -> Snapshot {

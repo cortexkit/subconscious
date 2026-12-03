@@ -107,6 +107,8 @@ export interface RichUiDescriptor {
 
 export interface ManifestInput {
   registration_channel?: boolean;
+  /** Lucide icon name. Older daemons ignore it. */
+  icon?: string;
   module_id: string;
   /** Only an explicit false says the module does not host third-party code. */
   hosts_third_party_code?: boolean;
@@ -253,6 +255,8 @@ export interface IdentityBindingInput {
 
 export interface ManagementSurfaceManifestOptions {
   moduleId: string;
+  /** Lucide icon name to send in HELLO. */
+  icon?: string;
   operations: Array<string | ManagementOperationInput>;
   moduleVersion?: string;
   concurrency?: Concurrency;
@@ -580,6 +584,7 @@ export function managementSurfaceManifest(opts: ManagementSurfaceManifestOptions
 
   return {
     module_id: opts.moduleId,
+    ...(opts.icon === undefined ? {} : { icon: opts.icon }),
     module_version: opts.moduleVersion ?? "0.0.0",
     protocol_ver: PROTOCOL_VERSION,
     trust_tier: "first_party",
@@ -2188,6 +2193,7 @@ function bindRejection(
 export function normalizeManifest(manifest: ManifestInput, sentNonce: string | undefined): ManifestInput {
   return {
     module_id: manifest.module_id,
+    ...(manifest.icon === undefined ? {} : { icon: manifest.icon }),
     ...(manifest.hosts_third_party_code === undefined ? {} : { hosts_third_party_code: manifest.hosts_third_party_code }),
     ...(manifest.registration_channel === undefined ? {} : {registration_channel: manifest.registration_channel}),
     module_version: manifest.module_version,

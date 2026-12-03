@@ -2524,6 +2524,9 @@ pub struct CatalogEntry {
     /// Module-declared human-readable name. Apps fall back to `module_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Module-declared Lucide icon name. Apps fall back to a generic icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     /// Mirrored from HELLO. Only an explicit `false` declares that the module
     /// does not host third-party code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2678,6 +2681,12 @@ impl CatalogEntry {
         self
     }
 
+    /// Mirrors the module's validated icon name without inventing a default.
+    pub fn with_icon(mut self, icon: Option<String>) -> Self {
+        self.icon = icon;
+        self
+    }
+
     /// Construct an entry with its required fields and wire-compatible defaults.
     #[must_use]
     pub fn new(
@@ -2689,6 +2698,7 @@ impl CatalogEntry {
             module_id: module_id.into(),
             ready: default_true(),
             display_name: None,
+            icon: None,
             hosts_third_party_code: None,
             not_ready: None,
             module_version: None,

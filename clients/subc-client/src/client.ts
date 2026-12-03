@@ -226,6 +226,8 @@ export interface CatalogEntry {
   effective_declarations?: ProviderDeclarations;
   /** Module-declared name; apps fall back to module_id when absent. */
   display_name?: string;
+  /** Module-declared Lucide icon name; apps fall back to a generic icon. */
+  icon?: string;
   /** HELLO declaration; only an explicit false says the module does not host third-party code. */
   hosts_third_party_code?: boolean;
   /** Build provenance from the registered manifest; absent when undeclared or on older daemons. */

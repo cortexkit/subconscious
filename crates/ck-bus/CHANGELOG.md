@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.35
+
+- Declare the `network` icon for Message Bus.
+
 ## 0.13.34
 
 - Declare the `Message Bus` display name in the ck-bus HELLO manifest.

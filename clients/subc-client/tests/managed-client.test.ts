@@ -417,12 +417,12 @@ describe("SubcClient capability resolution", () => {
     }
   });
 
-  test("catalogList exposes operation titles, groups and dependencies when present", async () => {
+  test("catalogList exposes the module icon and operation metadata when present", async () => {
     const { connFile } = tempConnectionFile();
     const operation_titles = { "records.list": "List records" };
     const operation_groups = { records: { title: "Manage records", operations: ["records.list"] } };
     const operation_requires = { "records.list": ["media-provider/upload.begin"] };
-    const titled = { ...catalogEntry("titled-provider", undefined), operation_titles, operation_groups, operation_requires };
+    const titled = { ...catalogEntry("titled-provider", undefined), icon: "file-text", operation_titles, operation_groups, operation_requires };
     const legacy = catalogEntry("legacy-provider", undefined);
     const daemon = await startFakeDaemon({ stats: newStats(), catalogModules: [titled, legacy] });
     writeConnectionFile(connFile, daemon.port);
@@ -430,11 +430,13 @@ describe("SubcClient capability resolution", () => {
     try {
       const modules = await client.catalogList();
       const withMetadata = modules.find((module) => module.module_id === "titled-provider");
+      expect(withMetadata?.icon).toBe("file-text");
       expect(withMetadata?.operation_titles).toEqual(operation_titles);
       expect(withMetadata?.operation_groups).toEqual(operation_groups);
       expect(withMetadata?.operation_requires).toEqual(operation_requires);
       const withoutMetadata = modules.find((module) => module.module_id === "legacy-provider");
       expect(withoutMetadata).toBeDefined();
+      expect(withoutMetadata).not.toHaveProperty("icon");
       expect(withoutMetadata?.operation_titles).toBeUndefined();
       expect(withoutMetadata?.operation_groups).toBeUndefined();
       expect(withoutMetadata?.operation_requires).toBeUndefined();

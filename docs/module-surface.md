@@ -149,6 +149,16 @@ the daemon predates it, never that the machine has none.
   same name for it. `ck` keeps built-in names for the modules it installs
   (`Component::module_display_name` in `crates/subc-core/src/setup/model.rs`)
   and uses them only for a module that doesn't declare a name yet.
+- Optional `icon`: a [Lucide icon](https://lucide.dev/icons) name such as `brain`,
+  `message-square`, or `shield-check`. Pick the icon that names what the module
+  does for the person. The name must be 1–64 characters and match
+  `^[a-z0-9]+(-[a-z0-9]+)*$`. Set it with `ModuleManifestBuilder::icon` in Rust
+  or `icon` in `managementSurfaceManifest` in TypeScript. HELLO refuses malformed
+  names with `invalid_manifest` and a message naming `icon`. The daemon does not
+  check the name against Lucide's list. `catalog.list` mirrors the name when
+  present; older daemons ignore the field. Apps render it from their own Lucide
+  copy and show a generic icon if the name is missing or unknown. The name is
+  the whole contract.
 - Optional `operation_titles`: a map from declared management operation names to
   human-readable titles. In Rust, declare the operation before calling
   `ModuleManifestBuilder::operation_title`, for example

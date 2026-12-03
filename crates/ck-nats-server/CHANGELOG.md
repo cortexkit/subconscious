@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12
+
+- Declare `server` for Message Bus Server and `share-2` for Message Bus Hub.
+
 ## 0.1.11
 
 - Declare an empty settings schema per instance (`nats-server`, `nats-hub`) at

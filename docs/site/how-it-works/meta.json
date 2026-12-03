@@ -1,0 +1,12 @@
+{
+  "title": "How it works",
+  "pages": [
+    "modules-and-daemon",
+    "approvals",
+    "settings",
+    "vault",
+    "message-bus",
+    "updates",
+    "security-model"
+  ]
+}

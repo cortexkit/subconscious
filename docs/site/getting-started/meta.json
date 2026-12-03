@@ -1,0 +1,13 @@
+{
+  "title": "Getting started",
+  "pages": [
+    "index",
+    "install-macos",
+    "install-linux",
+    "install-windows",
+    "first-setup",
+    "desktop-app",
+    "phone",
+    "second-computer"
+  ]
+}

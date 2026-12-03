@@ -1,5 +1,6 @@
 import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { releasePages } from './release-page.ts';
 
 type Component = {
   id: string;
@@ -20,7 +21,8 @@ function writeJson(path: string, value: unknown) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function writePlaceholder(component: Component, reason: string) {
+function writeModule(component: Component, body: string) {
+  // Fumadocs compiles .md as CommonMark; release bodies must never become .mdx.
   // JSON string literals are also YAML double-quoted scalars, so punctuation in
   // a component name or description cannot create another front matter field.
   writeFileSync(join(modules, `${component.id}.md`), [
@@ -29,10 +31,12 @@ function writePlaceholder(component: Component, reason: string) {
     `description: ${JSON.stringify(component.description)}`,
     '---',
     '',
-    "This module's page is not published yet.",
+    body,
     '',
   ].join('\n'));
+}
 
+function reportPlaceholder(component: Component, reason: string) {
   const report = `module ${component.id}: ${reason}`;
   console.log(report);
   if (process.env.GITHUB_STEP_SUMMARY) {
@@ -54,11 +58,19 @@ writeJson(join(modules, 'meta.json'), {
   pages: components.map(({ id }) => id),
 });
 
-const outcomes = Object.fromEntries(components.map((component) => {
-  const reason = 'no release page available';
-  writePlaceholder(component, reason);
-  return [component.id, { reason }];
-}));
+const findPage = releasePages();
+const outcomes: Record<string, { reason: string } | { tag: string; digest: string }> = {};
+for (const component of components) {
+  const page = await findPage(component);
+  if ('reason' in page) {
+    writeModule(component, "This module's page is not published yet.");
+    reportPlaceholder(component, page.reason);
+    outcomes[component.id] = { reason: page.reason };
+  } else {
+    writeModule(component, page.body);
+    outcomes[component.id] = { tag: page.tag, digest: page.digest };
+  }
+}
 
 mkdirSync(assembled, { recursive: true });
 writeJson(join(assembled, 'manifest.json'), { modules: outcomes });

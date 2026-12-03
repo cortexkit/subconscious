@@ -241,7 +241,9 @@ impl Daemon {
 
     async fn named_module_pid(&self, id: &str, previous: Option<u32>) -> u32 {
         let marker = self.root.join(format!("{id}.registered"));
-        timeout(WAIT, async {
+        // After a resume this wait spans the new image's start and the module's
+        // re-registration, so it takes the upgrade budget, not WAIT.
+        timeout(UPGRADE_WAIT, async {
             loop {
                 if let Some(pid) = fs::read_to_string(&marker)
                     .ok()

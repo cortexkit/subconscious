@@ -31,8 +31,11 @@ impl Hooks {
 
 /// How long a fixture gate waits for the test to release it. A gate that gives
 /// up fails the upgrade step with an error naming the gate, so a test that
-/// never released it reads that error instead of a generic timeout.
-const GATE_WAIT: Duration = Duration::from_secs(20);
+/// never released it reads that error instead of a generic timeout. No test
+/// waits for a gate to give up, so the budget only has to outlast a starved
+/// test task: on a slow CI runner the upgrade cases took about six times their
+/// usual time, and 20 s was not enough.
+const GATE_WAIT: Duration = Duration::from_secs(60);
 
 fn gate_gave_up(phase: u8, error: io::Error) -> io::Error {
     let error = if matches!(

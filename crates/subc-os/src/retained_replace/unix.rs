@@ -36,6 +36,37 @@ pub(super) fn regular_file_at(parent: &File, leaf: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
+/// Fills `bytes` from the kernel's random source.
+///
+/// Linux uses `getrandom` because the libc crate declares `getentropy` for
+/// glibc but not for musl, so a static musl build would not compile. Other Unix
+/// targets keep `getentropy`.
+#[cfg(target_os = "linux")]
+pub(super) fn random(bytes: &mut [u8; 16]) -> io::Result<()> {
+    loop {
+        // SAFETY: The output buffer is writable for the supplied length, and
+        // the call doesn't retain the pointer.
+        let filled = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+        if filled < 0 {
+            let error = io::Error::last_os_error();
+            // A signal can interrupt the wait for the pool's first seeding.
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        // Requests of up to 256 bytes are never short once the pool is seeded;
+        // refuse rather than use a partly filled buffer.
+        if filled as usize != bytes.len() {
+            return Err(io::Error::other(
+                "getrandom returned fewer bytes than requested",
+            ));
+        }
+        return Ok(());
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(super) fn random(bytes: &mut [u8; 16]) -> io::Result<()> {
     // SAFETY: The output buffer is writable for the supplied length, below
     // getentropy's 256-byte limit, and the call doesn't retain the pointer.

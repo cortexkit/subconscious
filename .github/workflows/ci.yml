@@ -319,6 +319,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/gate.sh lint release
 
+      # Modules link subc-os into static musl binaries, and the libc crate
+      # declares fewer functions for musl than for glibc, so a call that builds
+      # on glibc can fail to compile there.
+      - name: subc-os builds for linux-musl
+        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          bash scripts/gate.sh lint musl
+
       # Runs even when a lint step above failed, because a lint failure must not
       # silently suppress the test signal. A sibling repo lost twenty commits of
       # test coverage to exactly that: a tolerated clippy failure kept the job

@@ -19,7 +19,9 @@ Usage: scripts/gate.sh {fast|lint|test|swift|ts|all} [check]
   lint   CI's workspace all-targets and release clippy, subc-core all-targets
          clippy, then both workspace invocations for x86_64-pc-windows-gnu, and
          subc-os checked on its own for that target, where no other crate can
-         switch on a windows-sys feature it forgot to declare.
+         switch on a windows-sys feature it forgot to declare, and subc-os checked
+         for x86_64-unknown-linux-musl, because the libc crate declares fewer
+         functions for musl and modules link subc-os into static musl binaries.
          The untargeted checks use the host: run on Linux for CI's Linux verdict.
          Install the Windows Rust target beforehand; cross-checking is not a
          substitute for CI's native Windows/MSVC lint and execution.
@@ -64,7 +66,7 @@ CI adapters (optional [check], for the existing job boundaries and conditions):
   fast: fmt, versions, metadata, metadata-online, paths, layout, links,
         citations, file-size, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
         installer, shell-tests
-  lint: workspace, release, alpha, windows, windows-release
+  lint: workspace, release, alpha, windows, windows-release, musl
   test: workspace, workspace-without-daemon, daemon, published-wire-compat, docs, alpha-setup,
         alpha-cli, alpha-inode
   swift: test, ios, macos
@@ -238,6 +240,7 @@ lint_check() {
       step 'Windows workspace clippy (all targets)' cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings
       step 'Windows subc-os on its own (declared windows-sys features)' cargo check -p subc-os --locked --no-default-features --target x86_64-pc-windows-gnu ;;
     windows-release) step 'Windows workspace clippy (release)' cargo clippy --workspace --release --locked --target x86_64-pc-windows-gnu -- -D warnings ;;
+    musl) step 'subc-os for linux-musl' cargo check -p subc-os --locked --target x86_64-unknown-linux-musl ;;
     *) invalid_check ;;
   esac
 }
@@ -411,7 +414,7 @@ case "$STAGE" in
       for check in fmt versions metadata paths layout links citations file-size core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
     fi ;;
   lint)
-    if [ -n "$CHECK" ]; then lint_check "$CHECK"; else collect workspace release alpha windows windows-release; fi ;;
+    if [ -n "$CHECK" ]; then lint_check "$CHECK"; else collect workspace release alpha windows windows-release musl; fi ;;
   test)
     if [ -n "$CHECK" ]; then test_check "$CHECK"; else
       CURRENT_STEP='Linux build-server prerequisite'

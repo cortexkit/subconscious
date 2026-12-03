@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.62
+
+- Build for `x86_64-unknown-linux-musl` again: on Linux, the retained-replace
+  name suffix reads its random bytes with `getrandom`, because the libc crate
+  declares `getentropy` for glibc but not for musl. Other Unix targets keep
+  `getentropy`.
+
 ## 0.1.61
 
 - Declare the `windows-sys` `Wdk_Foundation` feature the Windows file-replace

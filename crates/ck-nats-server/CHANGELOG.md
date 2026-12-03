@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.10
+
+- Declare the plain name the apps show: "Message Bus Hub" for the hub and
+  "Message Bus Server" for the local server, matching `ck` and setup.
+
 ## 0.1.9
 
 - Use `subc-client-rs` 0.47.0 and `subc-transport` 0.19.0 for the re-released

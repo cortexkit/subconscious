@@ -145,11 +145,24 @@ impl ModuleHandler for Handler {
     }
 }
 
+/// The plain name the apps show for this instance. One program runs both the
+/// local message-bus server and the hub, so the name follows the module id the
+/// daemon started it under; the names match the ones `ck` and setup show.
+fn display_name(module_id: &str) -> &'static str {
+    if module_id == "nats-hub" {
+        "Message Bus Hub"
+    } else {
+        "Message Bus Server"
+    }
+}
+
 pub async fn run(config: PathBuf, executable: PathBuf, connection: PathBuf) -> Result<(), String> {
     let module_id = std::env::var("SUBC_MODULE_ID").map_err(|_| "SUBC_MODULE_ID is required")?;
     let hub = module_id == "nats-hub";
     let manifest = ModuleManifest::builder(&module_id, env!("CARGO_PKG_VERSION"))
         .registration_channel(true)
+        .display_name(Some(display_name(&module_id).to_string()))
+        .expect("message bus display names are valid")
         .build();
     let snapshot = Arc::new(RwLock::new(Snapshot::default()));
     let bus = Arc::new(RwLock::new(None));
@@ -194,6 +207,12 @@ fn state_frame(generation: u64, remotes: Vec<Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_name_follows_the_module_id() {
+        assert_eq!(display_name("nats-hub"), "Message Bus Hub");
+        assert_eq!(display_name("nats-server"), "Message Bus Server");
+    }
 
     fn status() -> Snapshot {
         Snapshot {

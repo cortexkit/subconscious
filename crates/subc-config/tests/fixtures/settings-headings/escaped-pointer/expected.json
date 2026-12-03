@@ -1,0 +1,9 @@
+{
+  "heading_ids": [{ "line": 3, "id": "/cache~1path" }],
+  "coverage": {
+    "section_found": true,
+    "missing": [],
+    "unknown": [],
+    "duplicate": []
+  }
+}

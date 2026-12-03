@@ -1,0 +1,9 @@
+{
+  "heading_ids": [],
+  "coverage": {
+    "section_found": true,
+    "missing": ["/enabled"],
+    "unknown": [],
+    "duplicate": []
+  }
+}

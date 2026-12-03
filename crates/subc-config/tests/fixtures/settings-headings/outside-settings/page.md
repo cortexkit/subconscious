@@ -1,0 +1,5 @@
+## Settings
+
+## Commands
+
+### `/enabled`

@@ -1,0 +1,5 @@
+## Settings
+
+### `/enabled`
+
+### `/enabled`

@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "preload_models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "engine": { "type": "string" },
+          "name": { "type": "string" }
+        }
+      }
+    }
+  }
+}

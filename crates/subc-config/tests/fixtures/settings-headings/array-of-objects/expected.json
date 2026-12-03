@@ -1,0 +1,12 @@
+{
+  "heading_ids": [
+    { "line": 3, "id": "/preload_models/engine" },
+    { "line": 5, "id": "/preload_models/name" }
+  ],
+  "coverage": {
+    "section_found": true,
+    "missing": [],
+    "unknown": [],
+    "duplicate": []
+  }
+}

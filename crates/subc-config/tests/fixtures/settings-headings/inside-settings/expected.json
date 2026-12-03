@@ -1,0 +1,12 @@
+{
+  "heading_ids": [
+    { "line": 3, "id": "/enabled" },
+    { "line": 5, "id": "/obsolete" }
+  ],
+  "coverage": {
+    "section_found": true,
+    "missing": ["/retry/delay"],
+    "unknown": ["/obsolete"],
+    "duplicate": []
+  }
+}

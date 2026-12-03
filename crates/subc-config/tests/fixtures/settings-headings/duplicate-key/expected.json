@@ -1,0 +1,9 @@
+{
+  "heading_ids": [{ "line": 3, "id": "/enabled" }],
+  "coverage": {
+    "section_found": true,
+    "missing": [],
+    "unknown": [],
+    "duplicate": ["/enabled"]
+  }
+}

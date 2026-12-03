@@ -1,0 +1,4 @@
+{
+  "type": "object",
+  "properties": { "cache/path": { "type": "string" } }
+}

@@ -1,0 +1,12 @@
+{
+  "heading_ids": [
+    { "line": 3, "id": "/providers/base_url" },
+    { "line": 5, "id": "/providers/timeout" }
+  ],
+  "coverage": {
+    "section_found": true,
+    "missing": [],
+    "unknown": [],
+    "duplicate": []
+  }
+}

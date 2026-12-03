@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.35
+
+- Keep the NATS TLS client on ring when a workspace or release build also
+  enables rustls's AWS-LC provider for `ck`.
+
 ## 0.13.34
 
 - Declare the `Message Bus` display name in the ck-bus HELLO manifest.

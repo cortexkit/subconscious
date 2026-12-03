@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.70"
+version = "0.24.71"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -96,6 +96,7 @@ hex-literal = "0.4"
 plist = { version = "1", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum"] }
 roxmltree = "0.20"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -113,7 +114,7 @@ subc-transport = { path = "../subc-transport", version = "0.19.1" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tempfile = "3"

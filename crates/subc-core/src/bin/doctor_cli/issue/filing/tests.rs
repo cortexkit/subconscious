@@ -12,6 +12,25 @@ use subc_core::doctor::{LogFallbackRead, LogTail};
 use super::*;
 use presence::Confirmation;
 
+#[test]
+fn public_check_prefers_hybrid_tls_with_x25519_fallback() {
+    use rustls::NamedGroup::{X25519, X25519MLKEM768};
+
+    let agent = public_check_agent();
+    let tls = agent.config().tls_config();
+    assert_eq!(tls.provider(), ureq::tls::TlsProvider::Rustls);
+    let groups = &tls
+        .unversioned_rustls_crypto_provider()
+        .as_ref()
+        .expect("GitHub HTTPS check must select a rustls crypto provider")
+        .kx_groups;
+    assert_eq!(
+        groups.first().map(|group| group.name()),
+        Some(X25519MLKEM768)
+    );
+    assert!(groups.iter().any(|group| group.name() == X25519));
+}
+
 // The issue sample generator reuses the fixture module, manifest, logs and GitHub response.
 mod vectors {
     include!(concat!(

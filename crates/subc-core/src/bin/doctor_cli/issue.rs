@@ -699,6 +699,26 @@ mod filing {
         (part(owner) && part(repo)).then_some(slug)
     }
 
+    fn public_check_agent() -> ureq::Agent {
+        use ureq::tls::{TlsConfig, TlsProvider};
+
+        ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .max_redirects(0)
+                .proxy(None)
+                .timeout_global(Some(PUBLIC_CHECK_LIMIT))
+                .tls_config(
+                    TlsConfig::builder()
+                        .provider(TlsProvider::Rustls)
+                        .unversioned_rustls_crypto_provider(Arc::new(
+                            rustls::crypto::aws_lc_rs::default_provider(),
+                        ))
+                        .build(),
+                )
+                .build(),
+        )
+    }
+
     fn is_public(repository: &str, test_api: Option<&OsStr>) -> bool {
         #[derive(serde::Deserialize)]
         struct Repository {
@@ -709,14 +729,7 @@ mod filing {
             .and_then(OsStr::to_str)
             .unwrap_or("https://api.github.com");
         let url = format!("{}/repos/{repository}", base.trim_end_matches('/'));
-        let agent = ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .max_redirects(0)
-                .proxy(None)
-                .timeout_global(Some(PUBLIC_CHECK_LIMIT))
-                .build(),
-        );
-        let Ok(mut response) = agent
+        let Ok(mut response) = public_check_agent()
             .get(&url)
             .header("User-Agent", concat!("ck/", env!("CARGO_PKG_VERSION")))
             .call()

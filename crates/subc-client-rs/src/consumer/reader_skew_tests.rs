@@ -103,6 +103,7 @@ async fn reader_skew_close_reason_declaration_is_gated_on_each_connection_and_ev
             consumer
                 .shared
                 .install_reconnected(OpenedConnection {
+                    claim_bound: false,
                     stream: Box::new(client),
                     daemon_origin_trusted: true,
                     daemon_ver: "0.39.0".into(),

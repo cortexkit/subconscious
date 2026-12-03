@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.47.2
+
+- Use the actual connection's claim binding for route opens and activity reads,
+  including when a nonce-launched consumer reconnects after an in-place daemon
+  upgrade. Managed routes opened with the default identity and with an explicit
+  nonce have separate cache entries, even if they identify the same caller.
+
 ## 0.47.1
 
 - Add `request_cancellable_with_reply` and `RequestReservation::send_with_reply`

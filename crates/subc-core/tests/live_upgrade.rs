@@ -28,6 +28,7 @@ const WAIT: Duration = Duration::from_secs(24);
 const CARRY: &str = "carried-stub";
 const AUTO: &str = "auto-stub";
 const MANUAL: &str = "manual-stub";
+const NONCE_CONSUMER: &str = "nonce-consumer-stub";
 
 fn isolated(program: impl AsRef<Path>, root: &Path) -> Command {
     let mut command = Command::new(program.as_ref());
@@ -54,12 +55,18 @@ struct Rig {
     executable: PathBuf,
 }
 
+enum UpgradeFixture {
+    Standard,
+    ResumeBindGate,
+    NonceConsumer,
+}
+
 impl Rig {
     async fn start() -> Self {
-        Self::start_with_resume_bind_gate(false).await
+        Self::start_with(UpgradeFixture::Standard).await
     }
 
-    async fn start_with_resume_bind_gate(pause_at_bind: bool) -> Self {
+    async fn start_with(fixture: UpgradeFixture) -> Self {
         let root = ShortRoot::create_short_socket_root();
         let executable = root.join("ckdev-subc-upgrade-fixture");
         let connection = root
@@ -67,10 +74,10 @@ impl Rig {
             .join(subc_transport::CONNECTION_FILE_NAME);
         fs::create_dir_all(root.join("runtime")).unwrap();
         fs::create_dir_all(root.join("config/cortexkit")).unwrap();
-        let module = |fixture: &str, enabled: bool| {
+        let module = |fixture: &str, enabled: bool, registration_channel: bool| {
             json!({
                 "program": env!("CARGO_BIN_EXE_channel-module-rs"),
-                "enabled":enabled,"reserved":true,"registration_channel":true,
+                "enabled":enabled,"reserved":true,"registration_channel":registration_channel,
                 "restart":{"max_restarts":0},"drain_timeout_ms":900,
                 "env":{
                     "CHANNEL_MODULE_ROOT":root.path(),"CHANNEL_MODULE_UPGRADE_FIXTURE":fixture,
@@ -79,10 +86,16 @@ impl Rig {
                 },
             })
         };
-        let modules = if pause_at_bind {
-            json!({})
-        } else {
-            json!({ CARRY:module("e2e-carry", true), AUTO:module("slow-stop", true), MANUAL:module("plain", false) })
+        let modules = match fixture {
+            UpgradeFixture::Standard => json!({
+                CARRY:module("e2e-carry", true, true),
+                AUTO:module("slow-stop", true, true),
+                MANUAL:module("plain", false, true),
+            }),
+            UpgradeFixture::ResumeBindGate => json!({}),
+            UpgradeFixture::NonceConsumer => json!({
+                NONCE_CONSUMER:module("nonce-consumer", true, false),
+            }),
         };
         fs::write(
             root.join("config/cortexkit/subc.jsonc"),
@@ -110,9 +123,9 @@ impl Rig {
             .unwrap()
             .success());
         let mut command = isolated(&executable, root.path());
-        if pause_at_bind {
+        if matches!(fixture, UpgradeFixture::ResumeBindGate) {
             command.env("SUBC_TEST_RESUME_BIND_GATE", root.join("bind.sock"));
-        } else {
+        } else if matches!(fixture, UpgradeFixture::Standard) {
             command
                 .env("SUBC_TEST_RESUME_PAUSE_MODULE", CARRY)
                 .env("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER", "1");
@@ -343,7 +356,7 @@ async fn control(
 
 #[tokio::test]
 async fn live_upgrade_keeps_loopback_ports_reserved_across_exec() {
-    let mut rig = Rig::start_with_resume_bind_gate(true).await;
+    let mut rig = Rig::start_with(UpgradeFixture::ResumeBindGate).await;
     let gate = UnixListener::bind(rig.root.join("bind.sock")).unwrap();
     let old = subc_transport::read_for_client(&rig.connection).unwrap();
     let described = rig.describe().await.unwrap();
@@ -407,6 +420,71 @@ async fn live_upgrade_keeps_loopback_ports_reserved_across_exec() {
         subc_transport::authenticate_client(&mut tcp, &current, WAIT)
             .await
             .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn live_upgrade_retained_nonce_consumer_opens_routes_as_the_reserved_module() {
+    let mut rig = Rig::start_with(UpgradeFixture::NonceConsumer).await;
+    let pid = rig.registered_pid(NONCE_CONSUMER, None).await;
+    let assert_route = |event: &Value, phase: &str, epoch: u64| {
+        assert_eq!(event["phase"], phase);
+        assert_eq!(event["epoch"], epoch);
+        assert_eq!(event["pid"], pid);
+        assert_eq!(event["opened"], true, "{phase} route failed: {event}");
+    };
+    let before = rig
+        .wait_for_event(NONCE_CONSUMER, "retained_route", 1)
+        .await;
+    assert_route(&before[0], "before-exec", 1);
+
+    rig.stage().await;
+    let output = timeout(WAIT, rig.upgrade().wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    let result = report(output, 0);
+    assert_eq!(result["carried"], json!([NONCE_CONSUMER]));
+    assert_eq!(result["restarted"], json!([]));
+    let after = rig
+        .wait_for_event(NONCE_CONSUMER, "retained_route", 2)
+        .await;
+    let binds: Vec<_> = rig
+        .events(NONCE_CONSUMER)
+        .into_iter()
+        .filter(|event| event["event"] == "bind")
+        .collect();
+
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(rig.process.id().unwrap() as i32).unwrap(),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
+    assert!(timeout(WAIT, rig.process.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+
+    assert_route(&after[1], "after-resume", 2);
+    assert_eq!(
+        binds.len(),
+        2,
+        "expected a fresh bind on each transport: {binds:?}"
+    );
+    for (bind, (phase, claim)) in binds
+        .iter()
+        .zip([("before-exec", "legacy"), ("after-resume", "own")])
+    {
+        assert_eq!(
+            bind["principal"],
+            json!({"kind":"reserved","module_id":NONCE_CONSUMER})
+        );
+        assert_eq!(bind["claim"], claim, "{phase} attestation: {bind}");
+        assert_eq!(
+            bind["identity"],
+            serde_json::to_value(BindIdentity::new(phase, "live-upgrade")).unwrap()
+        );
     }
 }
 

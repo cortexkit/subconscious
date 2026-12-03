@@ -224,7 +224,10 @@ async fn child_case(scenario: &str, test: &str, path: &Path) {
             take_stream().unwrap().is_none(),
             "transport lookup adopted before serving"
         );
-        assert!(!bound(), "consumer identity lookup adopted before serving");
+        assert!(
+            OWNER.get().is_none(),
+            "consumer identity lookup adopted before serving"
+        );
     }
     let mut peers = Vec::new();
     let early_peer = if scenario == "peer_first" {
@@ -1107,6 +1110,14 @@ async fn run(scenario: &'static str, test: &str) {
                 while let Some(request) = next_request(&mut stream).await {
                     if request.header.ty == FrameType::Goodbye { break; }
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    // The refused route.open still asks for the daemon's close
+                    // reasons first: the identity is checked when the request is
+                    // written, after that probe. The route.open itself never arrives.
+                    if body["op"] == "server.describe" {
+                        send(&mut stream, FrameType::Error, request.header.corr,
+                            json!({"code":"unsupported","message":"not needed"})).await;
+                        continue;
+                    }
                     assert_eq!(body["op"], "activity.query");
                     assert!(body.get("consumer_identity").is_none(), "connection binding leaked a nonce identity");
                     send(&mut stream, FrameType::Response, request.header.corr,
@@ -1432,10 +1443,39 @@ async fn send_upgrade_notice<S: AsyncWrite + Unpin>(stream: &mut S) {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn live_upgrade_nonce_primary_claim_binds_new_consumer() {
+    nonce_primary_claim_binds_consumer(NonceConsumerCase::NewActivity).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn live_upgrade_nonce_route_open_racing_consumer_reconnect_uses_claim_binding() {
+    nonce_primary_claim_binds_consumer(NonceConsumerCase::RetainedRoute).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn live_upgrade_nonce_activity_read_on_retained_consumer_uses_claim_binding() {
+    nonce_primary_claim_binds_consumer(NonceConsumerCase::RetainedActivity).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy)]
+enum NonceConsumerCase {
+    NewActivity,
+    RetainedRoute,
+    RetainedActivity,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn nonce_primary_claim_binds_consumer(case: NonceConsumerCase) {
     use subc_transport::connection_file::LocalEndpoint;
     use tokio::net::UnixListener;
 
-    struct NonceOwner(PathBuf);
+    struct NonceOwner {
+        path: PathBuf,
+        retained: Option<SubcConsumer>,
+        case: NonceConsumerCase,
+    }
     #[async_trait]
     impl ModuleHandler for NonceOwner {
         async fn handle(&self, _: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
@@ -1446,22 +1486,82 @@ async fn live_upgrade_nonce_primary_claim_binds_new_consumer() {
             handle: &ModuleHandle,
             _: Option<Result<ScopeSyncReply, ScopeCallError>>,
         ) {
-            let consumer = handle.consumer_local(&self.0, options()).await.unwrap();
-            query(&consumer).await;
+            if matches!(self.case, NonceConsumerCase::RetainedRoute) {
+                let consumer = self.retained.as_ref().unwrap();
+                consumer
+                    .open_route(
+                        RouteTarget::ToolProvider {
+                            module_id: "target".into(),
+                        },
+                        BindIdentity::new("after-resume", "test"),
+                        CallOptions::default(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(consumer.current_epoch(), 2);
+                let explicit = CallOptions {
+                    consumer_identity: Some(subc_control::ConsumerIdentity {
+                        module_id: "channel-worker".into(),
+                        launch_nonce: "legacy-test-nonce".into(),
+                    }),
+                    ..CallOptions::default()
+                };
+                let error = consumer
+                    .open_route(
+                        RouteTarget::ToolProvider {
+                            module_id: "target".into(),
+                        },
+                        BindIdentity::new("after-resume", "test"),
+                        explicit,
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("consumer identity conflicts with connection binding"),
+                    "{error}"
+                );
+            } else if let Some(consumer) = &self.retained {
+                // Tell the peer it can drop the old consumer socket now that
+                // the resumed module can answer claim mint requests.
+                handle.catalog_update(vec![]).await.unwrap();
+                timeout(BUDGET, async {
+                    while consumer.current_epoch() == 1 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                query(consumer).await;
+            } else {
+                let consumer = handle.consumer_local(&self.path, options()).await.unwrap();
+                query(&consumer).await;
+            }
             println!("CLAIM_BOUND");
             let _ = handle.catalog_update(vec![]).await;
         }
     }
 
+    let retain_consumer = !matches!(case, NonceConsumerCase::NewActivity);
     if env::var_os(ROLE).is_some() {
         let path = PathBuf::from(env::var_os("SUBC_SDK_CHANNEL_TEST_PATH").unwrap());
-        assert!(!bound());
+        assert!(!supervised() && OWNER.get().is_none());
+        let consumer = if retain_consumer {
+            Some(SubcConsumer::connect_local(&path, options()).await.unwrap())
+        } else {
+            None
+        };
         ServeOptions::default()
             .with_live_upgrade(true)
             .serve_with(
                 &path,
                 ModuleManifest::builder("channel-worker", "1").build(),
-                NonceOwner(path.clone()),
+                NonceOwner {
+                    path: path.clone(),
+                    retained: consumer,
+                    case,
+                },
             )
             .await
             .unwrap();
@@ -1482,7 +1582,7 @@ async fn live_upgrade_nonce_primary_claim_binds_new_consumer() {
         key: vec![0x67; 32],
         daemon_id: [0x40; 16],
         pid: std::process::id(),
-        daemon_ver: "1".into(),
+        daemon_ver: "0.39.0".into(),
     };
     connection_file::write_atomic_with_local_endpoint(
         &path,
@@ -1491,7 +1591,11 @@ async fn live_upgrade_nonce_primary_claim_binds_new_consumer() {
     )
     .unwrap();
     let mut child = command(
-        "registration::registration_contract::live_upgrade_nonce_primary_claim_binds_new_consumer",
+        match case {
+            NonceConsumerCase::NewActivity => "registration::registration_contract::live_upgrade_nonce_primary_claim_binds_new_consumer",
+            NonceConsumerCase::RetainedRoute => "registration::registration_contract::live_upgrade_nonce_route_open_racing_consumer_reconnect_uses_claim_binding",
+            NonceConsumerCase::RetainedActivity => "registration::registration_contract::live_upgrade_nonce_activity_read_on_retained_consumer_uses_claim_binding",
+        },
         "module",
         &path,
     )
@@ -1505,6 +1609,13 @@ async fn live_upgrade_nonce_primary_claim_binds_new_consumer() {
     .spawn()
     .unwrap();
 
+    let old_consumer = if retain_consumer {
+        let (mut stream, _) = timeout(BUDGET, local.accept()).await.unwrap().unwrap();
+        auth(&mut stream, &info).await;
+        Some(stream)
+    } else {
+        None
+    };
     let (mut old, _) = timeout(BUDGET, tcp.accept()).await.unwrap().unwrap();
     auth(&mut old, &info).await;
     let frame = receive(&mut old).await;
@@ -1527,6 +1638,19 @@ async fn live_upgrade_nonce_primary_claim_binds_new_consumer() {
         Some("nonce-test-resume-token"),
     );
     send_upgrade_ack(&mut primary, "nonce-test-rotated-token").await;
+    if let Some(mut old_consumer) = old_consumer {
+        if matches!(case, NonceConsumerCase::RetainedRoute) {
+            // Drop the old connection after route.open has started preparing
+            // its request, but before it can send it on that connection.
+            let describe = receive(&mut old_consumer).await;
+            assert_eq!(
+                serde_json::from_slice::<Value>(&describe.body).unwrap()["op"],
+                "server.describe"
+            );
+        } else {
+            acknowledge_catalog_update_marker(&mut primary).await;
+        }
+    }
     let (mut consumer, _) = timeout(BUDGET, local.accept()).await.unwrap().unwrap();
     auth(&mut consumer, &info).await;
     let mint = receive(&mut primary).await;
@@ -1552,22 +1676,55 @@ async fn live_upgrade_nonce_primary_claim_binds_new_consumer() {
         ClaimPresentReply::new(),
     )
     .await;
-    let query = receive(&mut consumer).await;
-    let query_body: Value = serde_json::from_slice(&query.body).unwrap();
-    assert_eq!(query_body["op"], "activity.query");
-    assert!(query_body.get("consumer_identity").is_none());
-    send(&mut consumer, FrameType::Response, query.header.corr,
-        json!({"op":"activity.query","entries":[],"cursor":null,"head":{"daemon_incarnation":"new","seq":0}})).await;
-    let marker = receive(&mut primary).await;
+    let request = receive(&mut consumer).await;
+    let request_body: Value = serde_json::from_slice(&request.body).unwrap();
+    if matches!(case, NonceConsumerCase::RetainedRoute) {
+        assert_eq!(request_body["op"], "server.describe");
+        send(
+            &mut consumer,
+            FrameType::Error,
+            request.header.corr,
+            json!({"code":"unsupported","message":"not needed"}),
+        )
+        .await;
+        let open = receive(&mut consumer).await;
+        let open_body: Value = serde_json::from_slice(&open.body).unwrap();
+        assert_eq!(open_body["op"], "route.open");
+        assert!(
+            open_body.get("consumer_identity").is_none(),
+            "claim-bound route.open must omit consumer_identity: {open_body}"
+        );
+        send(
+            &mut consumer,
+            FrameType::Response,
+            open.header.corr,
+            json!({"op":"route.open","route_channel":2,"route_epoch":1}),
+        )
+        .await;
+    } else {
+        assert_eq!(request_body["op"], "activity.query");
+        assert!(
+            request_body.get("consumer_identity").is_none(),
+            "claim-bound activity.query must omit consumer_identity: {request_body}"
+        );
+        send(&mut consumer, FrameType::Response, request.header.corr,
+            json!({"op":"activity.query","entries":[],"cursor":null,"head":{"daemon_incarnation":"new","seq":0}})).await;
+    }
+    acknowledge_catalog_update_marker(&mut primary).await;
+    drop(primary);
+    assert!(assert_child(&mut child).await.contains("CLAIM_BOUND"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn acknowledge_catalog_update_marker<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
+    let marker = receive(stream).await;
     let marker_body: Value = serde_json::from_slice(&marker.body).unwrap();
     assert_eq!(marker_body["op"], "catalog.update");
     send(
-        &mut primary,
+        stream,
         FrameType::Response,
         marker.header.corr,
         json!({"op":"catalog.update"}),
     )
     .await;
-    drop(primary);
-    assert!(assert_child(&mut child).await.contains("CLAIM_BOUND"));
 }

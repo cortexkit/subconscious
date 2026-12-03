@@ -3,7 +3,8 @@
 use std::{
     fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -16,14 +17,18 @@ use subc_client_rs::{
     RequestCtx, RouteBindRequest, ScopeCallError, ScopeSyncReply, ServeOptions, SubcConsumer,
 };
 use subc_protocol::{
-    manifest::{Concurrency, ModuleManifest, ProviderRole},
-    BindIdentity, ModuleHelloAckBody, RouteTarget,
+    manifest::{CapabilityDeclarations, Concurrency, ModuleManifest, ProviderRole},
+    peer::CALLER_ATTESTATION_CAPABILITY,
+    BindIdentity, ModuleHelloAckBody, Principal, RouteTarget,
 };
+use tokio::sync::Notify;
 
+#[derive(Clone)]
 struct Module {
     root: PathBuf,
     id: String,
     upgrade_fixture: Option<String>,
+    resumed: Arc<Notify>,
 }
 
 impl Module {
@@ -38,6 +43,10 @@ impl Module {
 
     fn e2e_carried(&self) -> bool {
         self.upgrade_fixture.as_deref() == Some("e2e-carry")
+    }
+
+    fn retains_nonce_consumer(&self) -> bool {
+        self.upgrade_fixture.as_deref() == Some("nonce-consumer")
     }
 
     async fn attest_principal(&self, handle: &ModuleHandle, phase: &str) {
@@ -66,6 +75,48 @@ impl Module {
         assert_eq!(reply, payload);
         self.event(json!({"event":phase}));
     }
+
+    async fn retained_nonce_consumer(&self) {
+        let current = self.root.join("runtime/subc-connection.json");
+        let retained = current.with_file_name("retained-consumer.json");
+        copy_connection(&current, &retained);
+        let consumer = SubcConsumer::connect(&retained, Default::default())
+            .await
+            .unwrap();
+        self.retained_route(&consumer, "before-exec").await;
+        self.resumed.notified().await;
+        // The daemon rotates its handshake keys at exec. Only expose the new
+        // keys after the module has resumed and can mint this consumer's claim.
+        copy_connection(&current, &retained);
+        self.retained_route(&consumer, "after-resume").await;
+    }
+
+    async fn retained_route(&self, consumer: &SubcConsumer, phase: &str) {
+        let result = consumer
+            .open_route(
+                RouteTarget::ToolProvider {
+                    module_id: self.id.clone(),
+                },
+                BindIdentity::new(phase, "live-upgrade"),
+                CallOptions {
+                    timeout: Duration::from_secs(8),
+                    ..Default::default()
+                },
+            )
+            .await;
+        self.event(json!({
+            "event":"retained_route", "phase":phase, "pid":std::process::id(),
+            "epoch":consumer.current_epoch(), "opened":result.is_ok(),
+            "refusal":result.as_ref().err().and_then(|error| error.route_open_refusal()),
+            "error":result.err().map(|error| error.to_string()),
+        }));
+    }
+}
+
+fn copy_connection(current: &Path, retained: &Path) {
+    let staging = retained.with_extension("staging");
+    fs::copy(current, &staging).unwrap();
+    fs::rename(staging, retained).unwrap();
 }
 
 #[async_trait]
@@ -105,6 +156,9 @@ impl ModuleHandler for Module {
         if self.e2e_carried() {
             self.attest_principal(handle, "reconnected").await;
         }
+        if self.retains_nonce_consumer() {
+            self.resumed.notify_one();
+        }
     }
 
     async fn on_connection_end(&self, end: ConnectionEnd) {
@@ -119,9 +173,18 @@ impl ModuleHandler for Module {
     }
 
     async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
-        self.event(
-            json!({"event":"bind", "principal":request.principal, "identity":request.identity}),
-        );
+        self.event(json!({
+            "event":"bind", "principal":request.principal, "identity":request.identity,
+            "claim":request.peer.caller.as_ref().map(|caller| &caller.claim),
+        }));
+        if self.retains_nonce_consumer()
+            && !matches!(&request.principal, Some(Principal::Reserved { module_id }) if module_id == &self.id)
+        {
+            return BindDecision::reject(
+                "fixture_principal_required",
+                "only the reserved fixture can bind",
+            );
+        }
         BindDecision::accept()
     }
 
@@ -152,8 +215,12 @@ impl ModuleHandler for Module {
 
 fn main() {
     // The control deliberately models an older SDK that registers with its
-    // nonce even though the daemon also supplied a registration channel.
-    if std::env::var_os("CHANNEL_MODULE_LEGACY").is_some() {
+    // nonce even though the daemon also supplied a registration channel. The
+    // nonce-consumer upgrade fixture registers the same way, so its consumers
+    // start without a claim and gain one only after the module's first resume.
+    if std::env::var_os("CHANNEL_MODULE_LEGACY").is_some()
+        || std::env::var("CHANNEL_MODULE_UPGRADE_FIXTURE").as_deref() == Ok("nonce-consumer")
+    {
         std::env::remove_var("SUBC_REGISTRATION_FD");
         std::env::remove_var("SUBC_REGISTRATION_PIPE");
     }
@@ -168,6 +235,7 @@ async fn run() {
             fs::write(root.join("caller.nonce"), nonce.value()).unwrap();
         }
     }
+    let upgrade_fixture = std::env::var("CHANNEL_MODULE_UPGRADE_FIXTURE").ok();
     let manifest = ModuleManifest::builder(&id, "1.0.0")
         .provides(vec![ProviderRole::ToolProvider {
             tools: vec![],
@@ -176,22 +244,29 @@ async fn run() {
             emits_push: false,
             sub_supervises: false,
         }])
+        .capabilities(
+            (upgrade_fixture.as_deref() == Some("nonce-consumer")).then(|| {
+                CapabilityDeclarations {
+                    provides: vec![CALLER_ATTESTATION_CAPABILITY.into()],
+                    requires: vec![],
+                    must_never_reach: vec![],
+                }
+            }),
+        )
         .build();
-    let upgrade_fixture = std::env::var("CHANNEL_MODULE_UPGRADE_FIXTURE").ok();
     let live_upgrade = matches!(
         upgrade_fixture.as_deref(),
-        Some("carry" | "e2e-carry" | "carry-helper")
+        Some("carry" | "e2e-carry" | "carry-helper" | "nonce-consumer")
     );
+    let module = Module {
+        root: root.clone(),
+        id: id.clone(),
+        upgrade_fixture: upgrade_fixture.clone(),
+        resumed: Arc::new(Notify::new()),
+    };
     let (handle, serving) = ServeOptions::default()
         .with_live_upgrade(live_upgrade)
-        .serve_from_env_with_handle(
-            manifest,
-            Module {
-                root: root.clone(),
-                id: id.clone(),
-                upgrade_fixture: upgrade_fixture.clone(),
-            },
-        )
+        .serve_from_env_with_handle(manifest, module.clone())
         .await
         .unwrap()
         .unwrap();
@@ -220,14 +295,11 @@ async fn run() {
         .unwrap();
     }
     let task = tokio::spawn(serving);
-    if upgrade_fixture.as_deref() == Some("e2e-carry") {
-        Module {
-            root: root.clone(),
-            id: id.clone(),
-            upgrade_fixture,
-        }
-        .attest_principal(&handle, "connected")
-        .await;
+    if module.e2e_carried() {
+        module.attest_principal(&handle, "connected").await;
+    }
+    if module.retains_nonce_consumer() {
+        module.retained_nonce_consumer().await;
     }
     if id == "caller" {
         while !root.join("go").exists() {

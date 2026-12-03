@@ -92,6 +92,8 @@ const ACTIVITY_EVENT_BUFFER: usize = 2048;
 mod activity_consumer_tests;
 
 mod cancellation;
+mod identity;
+use identity::{activity_read_body, CONSUMER_IDENTITY_CONFLICT};
 mod reconnect;
 #[cfg(test)]
 use reconnect::is_reconnect_transient;
@@ -522,11 +524,9 @@ pub struct CloseRouteOptions {
     pub drain: bool,
     /// Upper bound on the drain wait (ignored when `drain` is false).
     pub drain_timeout: Duration,
-    /// Override for the consumer identity used to locate the route being closed;
-    /// when absent, the supervised launch identity identifies the route, except
-    /// on connections created by [`SubcConsumer::connect_operator_app`].
-    /// On claim-bound connections, a legacy nonce identity conflicts with the
-    /// binding; `close_route` refuses it by doing nothing.
+    /// Explicit consumer identity of the route being closed. Use `None` for a
+    /// route opened without an explicit override, even if the SDK used the
+    /// supervised launch identity on the wire.
     pub consumer_identity: Option<ConsumerIdentity>,
     /// Reverse-request handlers plus extra capability strings added through
     /// [`Self::with_consumer_capability`]. Together, they identify the route being closed.
@@ -600,11 +600,11 @@ pub struct CallOptions {
     /// Bounds the whole route open, including the first attempt: a zero budget
     /// means no open is attempted. For a single attempt, allow that attempt's time.
     pub route_retry_deadline: Duration,
-    /// Explicit consumer identity for route.open; when absent, the supervised
-    /// launch identity is used, except on [`SubcConsumer::connect_operator_app`]
-    /// connections, which omit implicit identity.
-    /// A claim-bound connection rejects legacy nonce identity overrides as not
-    /// sent, rather than changing the connection's authority.
+    /// Explicit nonce identity for route.open. When absent, the connection's
+    /// claim binding or the supervised launch identity is used when available.
+    /// Operator-app connections never use the launch identity implicitly.
+    /// A claim-bound connection rejects an explicit nonce as not sent. Managed
+    /// routes with an explicit nonce never share a cache entry with `None`.
     pub consumer_identity: Option<ConsumerIdentity>,
     /// Reverse-request handlers plus extra capability strings added with
     /// [`Self::with_consumer_capability`]. For example, `tool-result/v1` declares
@@ -705,9 +705,7 @@ pub struct SubscribeOptions {
     /// Deadline for opening the managed route and queuing the held-open request.
     /// The subscription itself has no response timeout once the request is sent.
     pub route_open_timeout: Duration,
-    /// Explicit consumer identity for route.open; when absent, the supervised
-    /// launch identity is used, except on [`SubcConsumer::connect_operator_app`]
-    /// connections, which omit implicit identity.
+    /// Explicit nonce identity for route.open. See [`CallOptions::consumer_identity`].
     /// Claim-bound connections reject legacy nonce identity overrides as not sent.
     pub consumer_identity: Option<ConsumerIdentity>,
     /// Reverse-request handlers plus extra capability strings added with
@@ -1490,20 +1488,18 @@ impl SubcConsumer {
     ) -> Result<RouteHandle, CallError> {
         opts.reject_scope()?;
         let deadline = Instant::now() + opts.timeout;
-        let consumer_identity = self.shared.route_open_consumer_identity(&opts)?;
         let consumer_capabilities = route_open_consumer_capabilities(&opts);
         let role_versions = route_open_role_versions(opts.role_versions.as_ref());
         let key = RouteKey::new(
             &target,
             &identity,
-            consumer_identity.as_ref(),
+            opts.consumer_identity.as_ref(),
             consumer_capabilities.as_deref(),
         )
         .with_role_versions(role_versions.as_ref());
         let params = RouteOpenParams {
             target: &target,
             identity: &identity,
-            consumer_identity: &consumer_identity,
             consumer_capabilities: &consumer_capabilities,
             role_versions: &role_versions,
             reverse_requests: &opts.reverse_requests,
@@ -1568,13 +1564,12 @@ impl SubcConsumer {
             ));
         }
         let deadline = Instant::now() + opts.timeout;
-        let consumer_identity = self.shared.route_open_consumer_identity(&opts)?;
         let consumer_capabilities = route_open_consumer_capabilities(&opts);
         let role_versions = route_open_role_versions(opts.role_versions.as_ref());
         let key = RouteKey::new(
             &target,
             &identity,
-            consumer_identity.as_ref(),
+            opts.consumer_identity.as_ref(),
             consumer_capabilities.as_deref(),
         )
         .with_role_versions(role_versions.as_ref())
@@ -1582,7 +1577,6 @@ impl SubcConsumer {
         let params = RouteOpenParams {
             target: &target,
             identity: &identity,
-            consumer_identity: &consumer_identity,
             consumer_capabilities: &consumer_capabilities,
             role_versions: &role_versions,
             reverse_requests: &opts.reverse_requests,
@@ -1678,7 +1672,7 @@ impl SubcConsumer {
             busy_refusals: Some(true),
             target,
             identity,
-            consumer_identity: self.shared.route_open_consumer_identity(opts)?,
+            consumer_identity: opts.consumer_identity.clone(),
             consumer_capabilities,
             role_versions: route_open_role_versions(opts.role_versions.as_ref()),
             admission_facts: Some(facts),
@@ -2000,24 +1994,21 @@ impl SubcConsumer {
 
     /// Query the newest-first activity ledger. The reply preserves entries, the
     /// continuation cursor and the head to subscribe from without a query/follow gap.
-    /// Except for operator-app connections, identity is filled from the supervised
-    /// launch environment, as for route.open; without one the daemon treats the
-    /// caller as Direct. Refusals retain their code
+    /// Like route.open, a claim-bound connection uses its binding. Other
+    /// connections use the launch identity when available, except operator-app
+    /// connections. Without either identity the daemon treats the caller as Direct.
+    /// Refusals retain their code
     /// through [`CallError::code`]. Transport retries are paced to the call deadline.
     pub async fn query_activity(
         &self,
         request: ActivityQueryRequest,
     ) -> Result<ActivityQueryResponse, CallError> {
         let deadline = Instant::now() + self.shared.opts.call_timeout;
-        let body = self.shared.activity_read_body(request)?;
+        let body = activity_read_body(request)?;
         let mut attempt = 0usize;
         loop {
             attempt = attempt.saturating_add(1);
-            match self
-                .shared
-                .control_call(body.clone(), deadline, false, None)
-                .await
-            {
+            match self.shared.activity_read_call(body.clone(), deadline).await {
                 Ok(TerminalFrame::Response { body, .. }) => {
                     return serde_json::from_slice(&body).map_err(|err| {
                         CallError::invalid_response(format!(
@@ -2057,9 +2048,7 @@ impl SubcConsumer {
         since: Option<ActivityCursor>,
     ) -> Result<ActivitySubscription, CallError> {
         let deadline = Instant::now() + self.shared.opts.call_timeout;
-        let body = self
-            .shared
-            .activity_read_body(ActivitySubscribeRequest { since })?;
+        let body = activity_read_body(ActivitySubscribeRequest { since })?;
         loop {
             self.shared.ensure_connected_for_call(deadline).await?;
             let permit = Arc::new(Semaphore::new(1))
@@ -2068,17 +2057,20 @@ impl SubcConsumer {
                 .map_err(|_| CallError::not_sent("activity subscription permit closed"))?;
             match self
                 .shared
-                .send_subscription(SubscriptionSend {
-                    expected_handle: None,
-                    channel: 0,
-                    epoch: 0,
-                    body: body.clone(),
-                    priority: Priority::Interactive,
-                    admission_class: AdmissionClass::Normal,
-                    event_buffer: ACTIVITY_EVENT_BUFFER,
-                    deadline,
-                    permit: RoutePermit::legacy(permit),
-                })
+                .send_subscription_with_identity(
+                    SubscriptionSend {
+                        expected_handle: None,
+                        channel: 0,
+                        epoch: 0,
+                        body: body.clone(),
+                        priority: Priority::Interactive,
+                        admission_class: AdmissionClass::Normal,
+                        event_buffer: ACTIVITY_EVENT_BUFFER,
+                        deadline,
+                        permit: RoutePermit::legacy(permit),
+                    },
+                    true,
+                )
                 .await
             {
                 Ok(inner) => {
@@ -2590,13 +2582,12 @@ impl SubcConsumer {
         // Preserve the single resend policy even for older daemons whose
         // unmarked refusals cannot prove that the module never saw the request.
         let mut resent_after_unsent_refusal = false;
-        let consumer_identity = self.shared.route_open_consumer_identity(&opts)?;
         let consumer_capabilities = route_open_consumer_capabilities(&opts);
         let role_versions = route_open_role_versions(opts.role_versions.as_ref());
         let route_key = RouteKey::new(
             &target,
             &identity,
-            consumer_identity.as_ref(),
+            opts.consumer_identity.as_ref(),
             consumer_capabilities.as_deref(),
         )
         .with_role_versions(role_versions.as_ref())
@@ -2605,7 +2596,6 @@ impl SubcConsumer {
         let route_open = RouteOpenParams {
             target: &target,
             identity: &identity,
-            consumer_identity: &consumer_identity,
             consumer_capabilities: &consumer_capabilities,
             role_versions: &role_versions,
             reverse_requests: &opts.reverse_requests,
@@ -2801,13 +2791,12 @@ impl SubcConsumer {
             reverse_requests: opts.reverse_requests.clone(),
             role_versions: opts.role_versions.clone(),
         };
-        let consumer_identity = self.shared.route_open_consumer_identity(&route_opts)?;
         let consumer_capabilities = route_open_consumer_capabilities(&route_opts);
         let role_versions = route_open_role_versions(route_opts.role_versions.as_ref());
         let route_key = RouteKey::new(
             &target,
             &identity,
-            consumer_identity.as_ref(),
+            route_opts.consumer_identity.as_ref(),
             consumer_capabilities.as_deref(),
         )
         .with_role_versions(role_versions.as_ref())
@@ -2816,7 +2805,6 @@ impl SubcConsumer {
         let route_open = RouteOpenParams {
             target: &target,
             identity: &identity,
-            consumer_identity: &consumer_identity,
             consumer_capabilities: &consumer_capabilities,
             role_versions: &role_versions,
             reverse_requests: &opts.reverse_requests,
@@ -2903,14 +2891,11 @@ impl SubcConsumer {
         identity: BindIdentity,
         opts: CloseRouteOptions,
     ) {
-        let Ok(consumer_identity) = self.shared.close_route_consumer_identity(&opts) else {
-            return;
-        };
         let consumer_capabilities = close_route_consumer_capabilities(&opts);
         let key = RouteKey::new(
             &target,
             &identity,
-            consumer_identity.as_ref(),
+            opts.consumer_identity.as_ref(),
             consumer_capabilities.as_deref(),
         )
         .with_role_versions(route_open_role_versions(opts.role_versions.as_ref()).as_ref())
@@ -3590,7 +3575,6 @@ struct Opening {
 }
 
 struct Shared {
-    claim_bound: bool,
     connection_file: PathBuf,
     operator_app_candidates: Option<Vec<PathBuf>>,
     opts: ConsumerOptions,
@@ -3634,6 +3618,7 @@ struct Shared {
 
 struct Inner {
     generation: u64,
+    claim_bound: bool,
     daemon_origin_trusted: bool,
     daemon_ver: String,
     accepts_close_reasons: Option<bool>,
@@ -3919,7 +3904,6 @@ impl Shared {
         transport: ConsumerTransport,
     ) -> Self {
         Self {
-            claim_bound: crate::registration::bound(),
             connection_file,
             operator_app_candidates: None,
             opts,
@@ -3927,6 +3911,7 @@ impl Shared {
             identity_from_environment: true,
             inner: Mutex::new(Inner {
                 generation: 1,
+                claim_bound: false,
                 daemon_origin_trusted: false,
                 daemon_ver: String::new(),
                 accepts_close_reasons: None,
@@ -4065,6 +4050,7 @@ impl Shared {
             inner.legacy_channel_reasons.clear();
             inner.next_corr = Some(1);
             inner.writer = Some(tx);
+            inner.claim_bound = opened.claim_bound;
             inner.daemon_origin_trusted = opened.daemon_origin_trusted;
             inner.daemon_ver = opened.daemon_ver;
             inner.accepts_close_reasons = None;
@@ -4448,7 +4434,7 @@ impl Shared {
                 busy_refusals: Some(true),
                 target: route_open.target.clone(),
                 identity: route_open.identity.clone(),
-                consumer_identity: route_open.consumer_identity.clone(),
+                consumer_identity: opts.consumer_identity.clone(),
                 consumer_capabilities: route_open.consumer_capabilities.clone(),
                 role_versions: route_open.role_versions.clone(),
                 admission_facts: None,
@@ -4570,6 +4556,13 @@ impl Shared {
                         NotSentCause::RouteOpenAbandoned,
                     ));
                 }
+                Err(CallError::NotSent(source))
+                    if source
+                        .downcast_ref::<NotSentSource>()
+                        .is_some_and(|source| source.message == CONSUMER_IDENTITY_CONFLICT) =>
+                {
+                    return Err(CallError::NotSent(source));
+                }
                 Err(err) if err.is_not_sent() && Instant::now() < route_deadline => {
                     let delay = self.jittered(opts.route_retry.delay_after_attempt(attempt));
                     if let Err(err) = self.sleep_until_retry(route_deadline, delay).await {
@@ -4617,18 +4610,24 @@ impl Shared {
             }
             self.describe_route_close_reasons(deadline).await?;
         }
-        self.send_request(RequestSend {
-            binary: false,
-            expected_handle: None,
-            channel: 0,
-            epoch: 0,
-            body,
-            priority: Priority::Interactive,
-            admission_class: AdmissionClass::Normal,
-            deadline,
-            retain_late_route_open,
-            route_open_reverse_requests,
-        })
+        let mut request = RequestSend::control(body, deadline);
+        request.retain_late_route_open = retain_late_route_open;
+        request.route_open_reverse_requests = route_open_reverse_requests;
+        self.send_request(request).await
+    }
+
+    async fn activity_read_call(
+        self: &Arc<Self>,
+        body: Vec<u8>,
+        deadline: Instant,
+    ) -> Result<TerminalFrame, CallError> {
+        self.ensure_connected_for_call(deadline).await?;
+        self.send_request_with_slot_and_identity(
+            RequestSend::control(body, deadline),
+            None,
+            None,
+            true,
+        )
         .await
     }
 
@@ -4693,6 +4692,17 @@ impl Shared {
         channel: u16,
         epoch: u32,
     ) -> Result<(PendingKey, mpsc::Sender<WriteCommand>), CallError> {
+        let (key, writer, _) =
+            self.allocate_request_with_binding(expected_handle, channel, epoch)?;
+        Ok((key, writer))
+    }
+
+    fn allocate_request_with_binding(
+        self: &Arc<Self>,
+        expected_handle: Option<RouteHandle>,
+        channel: u16,
+        epoch: u32,
+    ) -> Result<(PendingKey, mpsc::Sender<WriteCommand>, bool), CallError> {
         let mut inner = self.lock_inner();
         if inner.closed {
             return Err(CallError::not_sent("consumer closed"));
@@ -4731,6 +4741,7 @@ impl Shared {
                 corr,
             },
             writer,
+            inner.claim_bound,
         ))
     }
 
@@ -4747,6 +4758,17 @@ impl Shared {
         request: RequestSend,
         cancel: Option<Arc<UnaryCancel>>,
         slot: Option<Arc<RoutePermit>>,
+    ) -> Result<TerminalFrame, CallError> {
+        self.send_request_with_slot_and_identity(request, cancel, slot, false)
+            .await
+    }
+
+    async fn send_request_with_slot_and_identity(
+        self: &Arc<Self>,
+        request: RequestSend,
+        cancel: Option<Arc<UnaryCancel>>,
+        slot: Option<Arc<RoutePermit>>,
+        activity_read: bool,
     ) -> Result<TerminalFrame, CallError> {
         let RequestSend {
             expected_handle,
@@ -4775,20 +4797,15 @@ impl Shared {
             },
             (None, _) => None,
         };
-        let (key, writer) = self.allocate_request(expected_handle, channel, epoch)?;
+        let (key, writer, claim_bound) =
+            self.allocate_request_with_binding(expected_handle, channel, epoch)?;
         let generation = key.generation;
-
-        let mut frame = Frame::build(
-            FrameType::Request,
-            Flags::new(binary, priority, false).with_admission_class(admission_class),
-            channel,
-            epoch,
-            key.corr,
-            body,
-        )
-        .map_err(|err| CallError::not_sent(format!("failed to build request frame: {err}")))?;
+        // Resolve the identity for the same generation that supplied the
+        // writer, without holding the lock while reading launch credentials.
+        let control_body = (retain_late_route_open || activity_read)
+            .then(|| self.control_body_with_identity(&body, claim_bound));
         let (tx, rx) = oneshot::channel();
-        {
+        let frame = {
             let mut inner = self.lock_inner();
             if inner.closed || inner.generation != generation || inner.writer.is_none() {
                 return Err(CallError::not_sent(
@@ -4803,32 +4820,30 @@ impl Shared {
                     daemon_ver: inner.daemon_ver.clone(),
                 });
             }
-            if retain_late_route_open {
-                let supported = inner.accepts_close_reasons.ok_or_else(|| {
-                    CallError::not_sent("connection changed before route.open capability discovery")
-                })?;
-                let mut body: serde_json::Value = serde_json::from_slice(&frame.body)
-                    .map_err(|err| CallError::not_sent(format!("invalid route.open: {err}")))?;
-                RouteOpenRequestExt::new()
-                    .with_accepts_close_reasons(supported.then(|| {
-                        ACCEPTED_CLOSE_REASONS
-                            .iter()
-                            .map(|reason| (*reason).to_string())
-                            .collect()
-                    }))
-                    .write_to(&mut body)
-                    .map_err(|err| CallError::not_sent(format!("invalid route.open: {err}")))?;
-                frame = Frame::build(
-                    FrameType::Request,
-                    frame.header.flags,
-                    channel,
-                    epoch,
-                    key.corr,
-                    serde_json::to_vec(&body)
-                        .map_err(|err| CallError::not_sent(err.to_string()))?,
-                )
-                .map_err(|err| CallError::not_sent(err.to_string()))?;
-            }
+            let mut route_open_module = None;
+            let body = if let Some(control_body) = control_body {
+                let mut body = control_body?;
+                if retain_late_route_open {
+                    let supported = inner.accepts_close_reasons.ok_or_else(|| {
+                        CallError::not_sent(
+                            "connection changed before route.open capability discovery",
+                        )
+                    })?;
+                    RouteOpenRequestExt::new()
+                        .with_accepts_close_reasons(supported.then(|| {
+                            ACCEPTED_CLOSE_REASONS
+                                .iter()
+                                .map(|reason| (*reason).to_string())
+                                .collect()
+                        }))
+                        .write_to(&mut body)
+                        .map_err(|err| CallError::not_sent(format!("invalid route.open: {err}")))?;
+                    route_open_module = body["target"]["module_id"].as_str().map(str::to_string);
+                }
+                serde_json::to_vec(&body).map_err(|err| CallError::not_sent(err.to_string()))?
+            } else {
+                body
+            };
             if let Some(expected) = expected_handle {
                 if inner.route_epochs.get(&expected.channel) != Some(&expected)
                     || inner.retired_routes.contains(&expected)
@@ -4839,30 +4854,28 @@ impl Shared {
             let expected_control_handle = (channel == 0 && !retain_late_route_open)
                 .then_some(expected_handle)
                 .flatten();
-            inner.pending.insert(
-                key,
-                PendingEntry::unary(
-                    tx,
-                    retain_late_route_open,
-                    expected_control_handle,
-                    route_open_reverse_requests,
-                ),
+            let frame = Frame::build(
+                FrameType::Request,
+                Flags::new(binary, priority, false).with_admission_class(admission_class),
+                channel,
+                epoch,
+                key.corr,
+                body,
+            )
+            .map_err(|err| CallError::not_sent(format!("failed to build request frame: {err}")))?;
+            let mut entry = PendingEntry::unary(
+                tx,
+                retain_late_route_open,
+                expected_control_handle,
+                route_open_reverse_requests,
             );
+            entry.route_open_module = route_open_module;
+            inner.pending.insert(key, entry);
             if let Some(slot) = slot.filter(|slot| slot.opted_in()) {
                 inner.wire_slots.insert(key, slot);
             }
-            if retain_late_route_open {
-                inner.pending.get_mut(&key).unwrap().route_open_module =
-                    serde_json::from_slice::<serde_json::Value>(&frame.body)
-                        .ok()
-                        .and_then(|body| {
-                            body.get("target")?
-                                .get("module_id")?
-                                .as_str()
-                                .map(str::to_string)
-                        });
-            }
-        }
+            frame
+        };
         let mut registration =
             PendingRegistration::new(Arc::clone(self), key, retain_late_route_open);
         registration.unary_cancel = cancel.clone();
@@ -5067,6 +5080,15 @@ impl Shared {
         self: &Arc<Self>,
         subscription: SubscriptionSend,
     ) -> Result<Subscription, CallError> {
+        self.send_subscription_with_identity(subscription, false)
+            .await
+    }
+
+    async fn send_subscription_with_identity(
+        self: &Arc<Self>,
+        subscription: SubscriptionSend,
+        activity_read: bool,
+    ) -> Result<Subscription, CallError> {
         let SubscriptionSend {
             expected_handle,
             channel,
@@ -5083,7 +5105,7 @@ impl Shared {
                 "subscription deadline elapsed before request was sent",
             ));
         }
-        let (generation, corr, writer) = {
+        let (generation, corr, writer, claim_bound) = {
             let mut inner = self.lock_inner();
             if inner.closed {
                 return Err(CallError::not_sent("consumer closed"));
@@ -5113,7 +5135,14 @@ impl Shared {
                 ));
             };
             inner.next_corr = corr.checked_add(1);
-            (generation, corr, writer)
+            (generation, corr, writer, inner.claim_bound)
+        };
+
+        let body = if activity_read {
+            let body = self.control_body_with_identity(&body, claim_bound)?;
+            serde_json::to_vec(&body).map_err(|err| CallError::not_sent(err.to_string()))?
+        } else {
+            body
         };
 
         // Mark held subscriptions so module drains leave them out of the quiescence wait.
@@ -6054,7 +6083,6 @@ enum RouteOpenAction {
 struct RouteOpenParams<'a> {
     target: &'a RouteTarget,
     identity: &'a BindIdentity,
-    consumer_identity: &'a Option<ConsumerIdentity>,
     consumer_capabilities: &'a Option<Vec<String>>,
     /// Already normalized: an empty map is `None` here, as in the route key.
     role_versions: &'a Option<BTreeMap<String, String>>,
@@ -6080,6 +6108,23 @@ struct RequestSend {
     deadline: Instant,
     retain_late_route_open: bool,
     route_open_reverse_requests: Option<ReverseRequestRegistry>,
+}
+
+impl RequestSend {
+    fn control(body: Vec<u8>, deadline: Instant) -> Self {
+        Self {
+            binary: false,
+            expected_handle: None,
+            channel: 0,
+            epoch: 0,
+            body,
+            priority: Priority::Interactive,
+            admission_class: AdmissionClass::Normal,
+            deadline,
+            retain_late_route_open: false,
+            route_open_reverse_requests: None,
+        }
+    }
 }
 
 struct SubscriptionSend {
@@ -6245,6 +6290,9 @@ struct RouteKey {
     target: RouteTargetKey,
     harness: String,
     session: String,
+    // Key by the requested override, not the identity sent on the wire. An
+    // implicit caller may use a launch nonce or a claim depending on which
+    // connection sends the open, and never shares an explicit nonce's route.
     consumer_identity: Option<ConsumerIdentityKey>,
     consumer_capabilities: Option<ConsumerCapabilitiesKey>,
     /// The role versions the route was opened with; `None` for a route that
@@ -6782,6 +6830,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> ConsumerStream for T {}
 
 struct OpenedConnection {
     stream: Box<dyn ConsumerStream>,
+    claim_bound: bool,
     daemon_origin_trusted: bool,
     daemon_ver: String,
 }
@@ -6829,11 +6878,12 @@ async fn open_connection(
                 endpoint: label,
                 source,
             })?;
-        crate::registration::bind_consumer(&mut stream, deadline)
+        let claim_bound = crate::registration::bind_consumer(&mut stream, deadline)
             .await
             .map_err(ConsumerError::claim)?;
         return Ok(OpenedConnection {
             stream,
+            claim_bound,
             daemon_origin_trusted: trusts_daemon_origin(&read.info.daemon_ver),
             daemon_ver: read.info.daemon_ver,
         });
@@ -6900,11 +6950,12 @@ async fn open_connection_with_info(
             endpoint: endpoint_label,
             source,
         })?;
-    crate::registration::bind_consumer(&mut stream, deadline)
+    let claim_bound = crate::registration::bind_consumer(&mut stream, deadline)
         .await
         .map_err(ConsumerError::claim)?;
     Ok(OpenedConnection {
         stream: Box::new(stream),
+        claim_bound,
         daemon_origin_trusted: trusts_daemon_origin(&conn.daemon_ver),
         daemon_ver: conn.daemon_ver.clone(),
     })
@@ -7396,64 +7447,6 @@ async fn writer_loop<W>(
     }
 }
 
-impl Shared {
-    fn implicit_consumer_identity(&self) -> Option<ConsumerIdentity> {
-        // Operator-app connections must not even consult the launch environment:
-        // the nonce accessor can consume an inherited credential descriptor.
-        if self.identity_from_environment && !self.claim_bound {
-            consumer_identity_from_env()
-        } else {
-            None
-        }
-    }
-
-    fn activity_read_body(&self, request: impl serde::Serialize) -> Result<Vec<u8>, CallError> {
-        #[derive(serde::Serialize)]
-        struct ReadRequest<T> {
-            #[serde(flatten)]
-            request: T,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            consumer_identity: Option<ConsumerIdentity>,
-        }
-        serde_json::to_vec(&ReadRequest {
-            request,
-            consumer_identity: self.implicit_consumer_identity(),
-        })
-        .map_err(|err| CallError::not_sent(format!("failed to encode activity read: {err}")))
-    }
-
-    fn route_open_consumer_identity(
-        &self,
-        opts: &CallOptions,
-    ) -> Result<Option<ConsumerIdentity>, CallError> {
-        if self.claim_bound && opts.consumer_identity.is_some() {
-            // Legacy nonce identities cannot describe a claim-bound connection.
-            return Err(CallError::not_sent(
-                "consumer identity conflicts with connection binding",
-            ));
-        }
-        Ok(opts
-            .consumer_identity
-            .clone()
-            .or_else(|| self.implicit_consumer_identity()))
-    }
-
-    fn close_route_consumer_identity(
-        &self,
-        opts: &CloseRouteOptions,
-    ) -> Result<Option<ConsumerIdentity>, CallError> {
-        if self.claim_bound && opts.consumer_identity.is_some() {
-            return Err(CallError::not_sent(
-                "consumer identity conflicts with connection binding",
-            ));
-        }
-        Ok(opts
-            .consumer_identity
-            .clone()
-            .or_else(|| self.implicit_consumer_identity()))
-    }
-}
-
 fn route_open_consumer_capabilities(opts: &CallOptions) -> Option<Vec<String>> {
     opts.reverse_requests.seal();
     let mut capabilities = opts.reverse_requests.capabilities();
@@ -7482,26 +7475,6 @@ fn close_route_consumer_capabilities(opts: &CloseRouteOptions) -> Option<Vec<Str
     capabilities.sort();
     capabilities.dedup();
     (!capabilities.is_empty()).then_some(capabilities)
-}
-
-fn consumer_identity_from_env() -> Option<ConsumerIdentity> {
-    let module_id = std::env::var(SUBC_MODULE_ID_ENV)
-        .ok()
-        .filter(|value| !value.is_empty())?;
-    // Through the process's one cached accessor, never a second read of the
-    // descriptor. An accessor error (for example a process a module spawned,
-    // which inherits the descriptor variable but not the pipe) opens the
-    // route without identity: it never falls back to the environment copy,
-    // because presenting the module's nonce is exactly what such a process
-    // must no longer be able to do.
-    let launch_nonce = crate::launch_nonce()
-        .ok()
-        .flatten()
-        .map(|nonce| nonce.value().to_string())?;
-    Some(ConsumerIdentity {
-        module_id,
-        launch_nonce,
-    })
 }
 
 fn validate_capability_for_resolution(capability: &str) -> Result<(), CallError> {
@@ -10161,6 +10134,7 @@ mod tests {
         let (stream, peer) = tokio::io::duplex(1024);
         shared
             .install_initial(OpenedConnection {
+                claim_bound: false,
                 stream: Box::new(stream),
                 daemon_origin_trusted: true,
                 daemon_ver: "0.39.0".into(),

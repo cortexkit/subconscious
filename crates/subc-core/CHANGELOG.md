@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.65
+
+- Builds against subc-client-rs 0.47.2, subc-control 0.47.1 and subc-daemon 0.56.3.
+
 ## 0.24.64
 
 - `ck hub join` lists the agents staying in the old fleet, marks returning agents, and shows how recently agent locations were checked. It reports agent renames and explains additional join refusals.

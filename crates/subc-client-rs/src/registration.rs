@@ -13,7 +13,6 @@ use subc_protocol::claim::{
 
 static OWNER: OnceLock<RegistrationOwner> = OnceLock::new();
 static OWNER_READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
-static HELPER_BOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SUPERVISED: OnceLock<bool> = OnceLock::new();
 static CHANNEL_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CHANNEL_ADOPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -573,10 +572,6 @@ fn claim_send_error(error: CatalogUpdateError) -> ClaimError {
     }
 }
 
-pub(crate) fn bound() -> bool {
-    supervised() || OWNER.get().is_some() || HELPER_BOUND.load(Ordering::Acquire)
-}
-
 async fn mint_claim(minter: &dyn ClaimMinter, purpose: ClaimPurpose) -> Result<Claim, ClaimError> {
     timeout(
         CATALOG_UPDATE_TIMEOUT,
@@ -590,7 +585,7 @@ async fn mint_claim(minter: &dyn ClaimMinter, purpose: ClaimPurpose) -> Result<C
 pub(crate) async fn bind_consumer<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     deadline: Duration,
-) -> Result<(), ClaimError> {
+) -> Result<bool, ClaimError> {
     let claim = if let Some(owner) = OWNER.get() {
         Some(mint_claim(owner.minter(), ClaimPurpose::SelfConnection).await?)
     } else if supervised() {
@@ -598,15 +593,13 @@ pub(crate) async fn bind_consumer<S: AsyncRead + AsyncWrite + Unpin>(
     } else {
         os::helper_claim()
             .map_err(|_| ClaimError::Handoff)?
-            .map(|claim| {
-                HELPER_BOUND.store(true, Ordering::Release);
-                Claim::new(claim.value())
-            })
+            .map(|claim| Claim::new(claim.value()))
     };
     let Some(claim) = claim else {
-        return Ok(());
+        return Ok(false);
     };
-    present_claim(stream, claim, deadline).await
+    present_claim(stream, claim, deadline).await?;
+    Ok(true)
 }
 
 pub(crate) async fn present_claim<S: AsyncRead + AsyncWrite + Unpin>(

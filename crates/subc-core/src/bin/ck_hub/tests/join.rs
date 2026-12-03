@@ -33,9 +33,26 @@ fn report(state: &str, digest: &str, lines: &[&str]) -> Value {
 impl Calls {
     fn join_cancel(&mut self, code: Option<&str>) {
         let reply = match code {
-            None => Ok(json!({"result":{"cancelled":true,"hub_id":NEW}})),
-            Some(code) => Err(refusal(code, None)),
+            // Neither the connection refusal nor an unrecognized code was recorded.
+            Some(code @ ("hub_unavailable" | "unknown_refusal")) => Err(refusal(code, None)),
+            _ => {
+                let file = if code == Some("join_not_cancellable") {
+                    "join-cancel-not-cancellable.json"
+                } else {
+                    "join-cancel.json"
+                };
+                let entry = hub_join_samples(file)
+                    .into_iter()
+                    .find(|entry| match code {
+                        None => entry["reply"].get("result").is_some(),
+                        Some(code) => entry["reply"]["code"] == code,
+                    })
+                    .unwrap_or_else(|| panic!("{file} has no cancel sample for {code:?}"));
+                hub_join_reply(&entry)
+            }
         };
+        // Replay only the reply: ck sends no parameters, even though the
+        // invalid_params sample was recorded with an unexpected field.
         self.expect("entorhinal", "hub.join_cancel", json!({}), reply);
     }
 
@@ -126,7 +143,7 @@ async fn join_cancel_reports_success_in_text_and_json() {
     result.unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&out).unwrap(),
-        json!({"cancelled":true,"hub_id":NEW})
+        json!({"cancelled":true,"hub_id":JOIN_HUB})
     );
     assert!(err.is_empty());
 }
@@ -148,6 +165,10 @@ async fn join_cancel_explains_refusals_and_preserves_codes_in_json() {
             "This computer couldn't show the confirmation prompt, so nothing was cancelled.",
         ),
         ("hub_unavailable", "The hub connection isn't ready yet; try again shortly."),
+        (
+            "invalid_params",
+            "Could not confirm the cancellation; check `ck hub status` before retrying.",
+        ),
         (
             "unknown_refusal",
             "Could not confirm the cancellation; check `ck hub status` before retrying.",
@@ -988,15 +1009,6 @@ async fn entorhinal_join_vectors_apply_refusals_stop_with_advice() {
 
 #[tokio::test(start_paused = true)]
 async fn entorhinal_join_vectors_status_states_gate_resume() {
-    let pending = join_sample("join-status.json", "join_pending");
-    assert_eq!(pending["reply"]["result"]["hub_id"], JOIN_HUB);
-    assert_eq!(
-        pending["reply"]["result"]["id_changes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
     // A settled join has nothing to resume: the command stops without
     // switching or reading a report.
     for state in ["none", "done"] {
@@ -1011,8 +1023,8 @@ async fn entorhinal_join_vectors_status_states_gate_resume() {
         );
         assert!(out.is_empty(), "{state}");
     }
-    // A pending join resumes without a second switch and follows the
-    // recorded review to the recorded done state.
+    // A pending join, including one whose review was cancelled, can start a
+    // fresh review and finish without switching hubs again.
     let review = join_review_report();
     let digest = review["reply"]["result"]["report_digest"]
         .as_str()
@@ -1020,16 +1032,31 @@ async fn entorhinal_join_vectors_status_states_gate_resume() {
         .to_owned();
     let applied = join_apply_success();
     let done = join_sample("join-status.json", "done");
-    let mut calls = Calls::default();
-    calls.join_resume_sample(JOIN_HUB, &pending);
-    calls.join_report_sample(&review);
-    calls.join_apply_sample(&digest, &applied);
-    calls.join_status_sample(&done);
-    let (result, out, err) = calls.run(join_target("Studio"), false).await;
-    result.unwrap();
-    assert!(err.is_empty());
-    assert!(out.contains("Rename agent Robin to Robin-Workshop-2\n"));
-    assert!(out.ends_with("Project ID changes: 1; agent ID changes: 1.\ndone\n"));
+    for file in ["join-status.json", "join-status-after-cancel.json"] {
+        let pending = join_sample(file, "join_pending");
+        assert_eq!(pending["reply"]["result"]["hub_id"], JOIN_HUB, "{file}");
+        assert_eq!(
+            pending["reply"]["result"]["id_changes"],
+            json!([]),
+            "{file}"
+        );
+        let mut calls = Calls::default();
+        calls.join_resume_sample(JOIN_HUB, &pending);
+        calls.join_report_sample(&review);
+        calls.join_apply_sample(&digest, &applied);
+        calls.join_status_sample(&done);
+        let (result, out, err) = calls.run(join_target("Studio"), false).await;
+        result.unwrap();
+        assert!(err.is_empty(), "{file}");
+        assert!(
+            out.contains("Rename agent Robin to Robin-Workshop-2\n"),
+            "{file}"
+        );
+        assert!(
+            out.ends_with("Project ID changes: 1; agent ID changes: 1.\ndone\n"),
+            "{file}"
+        );
+    }
 }
 
 #[tokio::test]

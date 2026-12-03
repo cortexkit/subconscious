@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.68
+
+- Test `ck hub join --cancel` against recorded replies and check that a cancelled join can be reviewed again without switching hubs.
+
 ## 0.24.67
 
 - Build against subc-daemon 0.56.4. The Linux upgrade race tests use small

@@ -1,0 +1,7 @@
+[
+  {"op":"hub.join_cancel","request":{"unexpected":true},"principal":{"kind":"direct"},"reply":{"code":"invalid_params","detail":null,"message":"unknown field `unexpected`, there are no fields"}},
+  {"op":"hub.join_cancel","request":{},"principal":{"kind":"direct"},"reply":{"code":"operator_declined","detail":null,"message":"the operator declined this write at the prompt"}},
+  {"op":"hub.join_cancel","request":{},"principal":{"kind":"direct"},"reply":{"code":"operator_presence_unavailable","detail":null,"message":"operator confirmation is unavailable on this machine"}},
+  {"op":"hub.join_cancel","request":{},"principal":{"kind":"direct"},"reply":{"result":{"cancelled":true,"hub_id":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}}},
+  {"op":"hub.join_cancel","request":{},"principal":{"kind":"direct"},"reply":{"code":"no_join_pending","detail":null,"message":"there is no hub join waiting for review"}}
+]

@@ -1,0 +1,62 @@
+{
+  "bindings": {
+    "identity": {
+      "optional": [],
+      "requires": [
+        "project"
+      ]
+    },
+    "storage": {
+      "kind": "sqlite",
+      "owns_schema": false,
+      "scope": "project"
+    },
+    "vault_grants": []
+  },
+  "module_id": "management-surface",
+  "module_version": "1.2.3",
+  "operation_groups": {
+    "records_1": {
+      "description": "Find and organize your saved records.",
+      "operations": [
+        "records.list"
+      ],
+      "title": "Manage records"
+    }
+  },
+  "operation_requires": {
+    "records.list": [
+      "media-provider/upload.begin"
+    ]
+  },
+  "operation_titles": {
+    "records.list": "List records"
+  },
+  "protocol_ver": 2,
+  "provides": [
+    {
+      "concurrency": "module_managed",
+      "config_schema": {
+        "type": "object"
+      },
+      "identity_scope": [
+        "project"
+      ],
+      "observability": [
+        {
+          "kind": "snapshot",
+          "name": "records.stats"
+        }
+      ],
+      "operations": [
+        {
+          "description": "Show your saved records.",
+          "kind": "query",
+          "name": "records.list"
+        }
+      ],
+      "role": "management_surface"
+    }
+  ],
+  "trust_tier": "first_party"
+}

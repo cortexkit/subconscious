@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.5
+
+- Validate optional management operation titles, groups, and dependencies at
+  HELLO, and mirror them in `catalog.list` when declared.
+
 ## 0.56.4
 
 - Refuse an in-place upgrade before rereading the executable when its file

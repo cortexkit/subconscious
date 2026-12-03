@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.47.2
+
+- Expose management operation titles, groups, and dependencies on `CatalogEntry`
+  without changing entries from manifests that omit the new maps.
+
 ## 0.47.1
 
 - Add optional `ConfigFileError::pointer` for the setting at fault, distinct

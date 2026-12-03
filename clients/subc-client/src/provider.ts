@@ -124,6 +124,12 @@ export interface ManifestInput {
   provenance?: ManifestProvenance;
   /** Open delivery strings by management operation; only `"watch"` on a query is subscribable. */
   operation_delivery?: Record<string, string>;
+  /** Human-readable titles keyed by declared management operation name. */
+  operation_titles?: Record<string, string>;
+  /** Groups of declared management operations, keyed by group id. */
+  operation_groups?: Record<string, OperationGroup>;
+  /** Required local operation names or foreign module_id/operation references. */
+  operation_requires?: Record<string, string[]>;
   /** Opaque rich-UI manifest descriptor relayed to `catalog.list`. */
   rich_ui?: RichUiDescriptor;
   /** Opaque per-role objects; each role owns its schema, and older daemons drop this field. */
@@ -173,7 +179,7 @@ export type ProviderRoleInput =
     }
   | {
       role: "management_surface";
-      operations: ManagementOperationInput[];
+      operations: Omit<ManagementOperationInput, "title">[];
       config_schema: unknown;
       observability: ObservabilitySurfaceInput[];
       identity_scope: IdentityScope[];
@@ -202,6 +208,14 @@ export interface PipelineAppliesToInput {
 export interface ManagementOperationInput {
   name: string;
   kind: ManagementOperationKind;
+  /** Title emitted by managementSurfaceManifest in the top-level operation_titles map. */
+  title?: string;
+}
+
+export interface OperationGroup {
+  title: string;
+  description?: string;
+  operations: string[];
 }
 
 export interface ObservabilitySurfaceInput {
@@ -242,6 +256,8 @@ export interface ManagementSurfaceManifestOptions {
   operations: Array<string | ManagementOperationInput>;
   moduleVersion?: string;
   concurrency?: Concurrency;
+  operationGroups?: Record<string, OperationGroup>;
+  operationRequires?: Record<string, string[]>;
 }
 
 /**
@@ -555,17 +571,23 @@ export class SubcProviderError extends Error {
 }
 
 export function managementSurfaceManifest(opts: ManagementSurfaceManifestOptions): ManifestInput {
-  const operations = opts.operations.map((operation) =>
-    typeof operation === "string"
-      ? { name: operation, kind: "query" as const }
-      : { name: operation.name, kind: operation.kind },
-  );
+  const titles: [string, string][] = [];
+  const operations = opts.operations.map((operation) => {
+    if (typeof operation === "string") return { name: operation, kind: "query" as const };
+    if (operation.title !== undefined) titles.push([operation.name, operation.title]);
+    return { name: operation.name, kind: operation.kind };
+  });
 
   return {
     module_id: opts.moduleId,
     module_version: opts.moduleVersion ?? "0.0.0",
     protocol_ver: PROTOCOL_VERSION,
     trust_tier: "first_party",
+    ...(titles.length > 0 ? { operation_titles: Object.fromEntries(titles) } : {}),
+    ...(opts.operationGroups && Object.keys(opts.operationGroups).length > 0
+      ? { operation_groups: opts.operationGroups } : {}),
+    ...(opts.operationRequires && Object.keys(opts.operationRequires).length > 0
+      ? { operation_requires: opts.operationRequires } : {}),
     provides: [
       {
         role: "management_surface",
@@ -2194,6 +2216,19 @@ export function normalizeManifest(manifest: ManifestInput, sentNonce: string | u
     ...(manifest.operation_delivery === undefined || Object.keys(manifest.operation_delivery).length === 0
       ? {}
       : { operation_delivery: { ...manifest.operation_delivery } }),
+    ...(manifest.operation_titles === undefined || Object.keys(manifest.operation_titles).length === 0
+      ? {}
+      : { operation_titles: { ...manifest.operation_titles } }),
+    ...(manifest.operation_groups === undefined || Object.keys(manifest.operation_groups).length === 0
+      ? {}
+      : { operation_groups: Object.fromEntries(Object.entries(manifest.operation_groups).map(([id, group]) => [id, {
+        title: group.title,
+        ...(group.description === undefined ? {} : { description: group.description }),
+        operations: [...group.operations],
+      }])) }),
+    ...(manifest.operation_requires === undefined || Object.keys(manifest.operation_requires).length === 0
+      ? {}
+      : { operation_requires: Object.fromEntries(Object.entries(manifest.operation_requires).map(([name, requires]) => [name, [...requires]])) }),
     ...(manifest.rich_ui === undefined ? {} : { rich_ui: { ...manifest.rich_ui } }),
     ...(manifest.role_declarations === undefined || Object.keys(manifest.role_declarations).length === 0
       ? {}

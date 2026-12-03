@@ -139,6 +139,15 @@ pub struct ModuleManifest {
     /// than refusing HELLO. Older daemons silently drop this field.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub operation_delivery: BTreeMap<String, OperationDelivery>,
+    /// Human-readable titles keyed by declared management operation name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_titles: BTreeMap<String, String>,
+    /// Groups of declared management operations, keyed by group id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_groups: BTreeMap<String, OperationGroup>,
+    /// Additional operations a caller needs, keyed by declared operation name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_requires: BTreeMap<String, Vec<String>>,
     /// Raw request payload limits keyed by declared management operation name.
     /// Watch operations cannot accept payloads. Empty maps preserve legacy bytes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -227,6 +236,9 @@ pub struct ModuleManifestBuilder {
     self_signals: Option<Vec<SelfSignalDeclaration>>,
     provenance: Option<ManifestProvenance>,
     operation_delivery: BTreeMap<String, OperationDelivery>,
+    operation_titles: BTreeMap<String, String>,
+    operation_groups: BTreeMap<String, OperationGroup>,
+    operation_requires: BTreeMap<String, Vec<String>>,
     operation_payload: BTreeMap<String, OperationPayload>,
     flow_operations: Option<Vec<String>>,
     operation_deferral: Option<BTreeMap<String, bool>>,
@@ -265,6 +277,9 @@ impl ModuleManifest {
             self_signals: None,
             provenance: None,
             operation_delivery: BTreeMap::new(),
+            operation_titles: BTreeMap::new(),
+            operation_groups: BTreeMap::new(),
+            operation_requires: BTreeMap::new(),
             operation_payload: BTreeMap::new(),
             flow_operations: None,
             operation_deferral: None,
@@ -387,6 +402,52 @@ impl ModuleManifestBuilder {
         self
     }
 
+    /// Sets a human-readable title without normalizing it. Set the management
+    /// operations with [`Self::provides`] before adding their titles.
+    pub fn operation_title(
+        mut self,
+        name: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Result<Self, OperationTitleError> {
+        let name = name.into();
+        let title = title.into();
+        validate_operation_title(&self.provides, &name, &title)?;
+        self.operation_titles.insert(name, title);
+        Ok(self)
+    }
+
+    /// Adds or replaces a group after its management operations have been set
+    /// with [`Self::provides`]. An operation can belong to at most one group.
+    pub fn operation_group(
+        mut self,
+        id: impl Into<String>,
+        group: OperationGroup,
+    ) -> Result<Self, OperationMetadataError> {
+        let id = id.into();
+        let assigned = self
+            .operation_groups
+            .iter()
+            .filter(|(other_id, _)| other_id.as_str() != id)
+            .flat_map(|(_, other)| other.operations.iter().map(String::as_str))
+            .collect();
+        validate_operation_group(&self.provides, &id, &group, &assigned)?;
+        self.operation_groups.insert(id, group);
+        Ok(self)
+    }
+
+    /// Declares the operations required by a management operation already set
+    /// with [`Self::provides`]. Foreign references use `module_id/operation`.
+    pub fn operation_requires(
+        mut self,
+        name: impl Into<String>,
+        requires: Vec<String>,
+    ) -> Result<Self, OperationMetadataError> {
+        let name = name.into();
+        validate_operation_requires(&self.provides, &name, &requires)?;
+        self.operation_requires.insert(name, requires);
+        Ok(self)
+    }
+
     /// Sets raw request payload limits; an empty map preserves legacy wire bytes.
     pub fn operation_payload(
         mut self,
@@ -465,6 +526,9 @@ impl ModuleManifestBuilder {
             self_signals: self.self_signals,
             provenance: self.provenance,
             operation_delivery: self.operation_delivery,
+            operation_titles: self.operation_titles,
+            operation_groups: self.operation_groups,
+            operation_requires: self.operation_requires,
             operation_payload: self.operation_payload,
             flow_operations: self.flow_operations,
             operation_deferral: self.operation_deferral,
@@ -526,6 +590,12 @@ struct ModuleManifestWire {
     #[serde(default)]
     operation_delivery: Option<Value>,
     #[serde(default)]
+    operation_titles: BTreeMap<String, String>,
+    #[serde(default)]
+    operation_groups: BTreeMap<String, OperationGroup>,
+    #[serde(default)]
+    operation_requires: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
     operation_payload: BTreeMap<String, OperationPayload>,
     // Kept raw so an invalid list can be dropped rather than refusing HELLO.
     #[serde(default)]
@@ -580,8 +650,18 @@ impl<'de> Deserialize<'de> for ModuleManifest {
         if let Some(supported) = wire.registration_channel {
             builder = builder.registration_channel(supported);
         }
+        builder = builder.provides(wire.provides);
+        validate_operation_metadata(
+            &builder.provides,
+            &wire.operation_titles,
+            &wire.operation_groups,
+            &wire.operation_requires,
+        )
+        .map_err(D::Error::custom)?;
+        builder.operation_titles = wire.operation_titles;
+        builder.operation_groups = wire.operation_groups;
+        builder.operation_requires = wire.operation_requires;
         let mut manifest = builder
-            .provides(wire.provides)
             .consumes(wire.consumes)
             .bindings(wire.bindings)
             .capabilities(wire.capabilities)
@@ -796,6 +876,210 @@ pub fn validate_hello_display_name(hello: &Value) -> Result<(), DisplayNameError
         Some(Value::String(value)) => validate_display_name(value),
         Some(_) => Err(DisplayNameError("must be a string")),
     }
+}
+
+/// A malformed operation title, reported without echoing untrusted text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationTitleError(&'static str);
+
+impl fmt::Display for OperationTitleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid manifest operation_titles: {}", self.0)
+    }
+}
+
+impl std::error::Error for OperationTitleError {}
+
+fn validate_operation_title(
+    provides: &[ProviderRole],
+    name: &str,
+    title: &str,
+) -> Result<(), OperationTitleError> {
+    validate_display_name(title).map_err(|error| OperationTitleError(error.0))?;
+    if !declares_management_operation(provides, name) {
+        return Err(OperationTitleError(
+            "keys must name declared management operations",
+        ));
+    }
+    Ok(())
+}
+
+/// A group of management operations presented together to a person.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OperationGroup {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub operations: Vec<String>,
+}
+
+impl OperationGroup {
+    /// Constructs a group. The manifest builder validates it against the other
+    /// groups and the manifest's declared management operations.
+    pub fn new(
+        title: impl Into<String>,
+        description: Option<String>,
+        operations: Vec<String>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            description,
+            operations,
+        }
+    }
+}
+
+/// A malformed operation metadata field, without untrusted values in the error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationMetadataError {
+    field: &'static str,
+    reason: &'static str,
+}
+
+impl fmt::Display for OperationMetadataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid manifest {}: {}", self.field, self.reason)
+    }
+}
+
+impl std::error::Error for OperationMetadataError {}
+
+fn validate_operation_group(
+    provides: &[ProviderRole],
+    id: &str,
+    group: &OperationGroup,
+    assigned: &HashSet<&str>,
+) -> Result<(), OperationMetadataError> {
+    let invalid = |reason| OperationMetadataError {
+        field: "operation_groups",
+        reason,
+    };
+    if !(1..=40).contains(&id.len())
+        || !id
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+    {
+        return Err(invalid(
+            "ids must contain 1 to 40 lowercase ASCII letters, digits or underscores",
+        ));
+    }
+    validate_display_name(&group.title).map_err(|error| invalid(error.0))?;
+    if group.operations.is_empty() {
+        return Err(invalid("each group must contain at least one operation"));
+    }
+    for operation in &group.operations {
+        if !declares_management_operation(provides, operation) {
+            return Err(invalid(
+                "groups may contain only declared management operations",
+            ));
+        }
+        if assigned.contains(operation.as_str()) {
+            return Err(invalid("an operation may belong to at most one group"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_operation_requires(
+    provides: &[ProviderRole],
+    name: &str,
+    requires: &[String],
+) -> Result<(), OperationMetadataError> {
+    let invalid = |reason| OperationMetadataError {
+        field: "operation_requires",
+        reason,
+    };
+    if !declares_management_operation(provides, name) {
+        return Err(invalid("keys must name declared management operations"));
+    }
+    for dependency in requires {
+        if let Some((module_id, operation)) = dependency.split_once('/') {
+            if module_id.is_empty() || operation.is_empty() {
+                return Err(invalid(
+                    "foreign references must have a module id and operation name",
+                ));
+            }
+        } else if dependency == name {
+            return Err(invalid("an operation cannot require itself"));
+        } else if !declares_management_operation(provides, dependency) {
+            return Err(invalid(
+                "local references must name declared management operations",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_operation_metadata(
+    provides: &[ProviderRole],
+    titles: &BTreeMap<String, String>,
+    groups: &BTreeMap<String, OperationGroup>,
+    requires: &BTreeMap<String, Vec<String>>,
+) -> Result<(), OperationMetadataError> {
+    for (name, title) in titles {
+        validate_operation_title(provides, name, title).map_err(|error| {
+            OperationMetadataError {
+                field: "operation_titles",
+                reason: error.0,
+            }
+        })?;
+    }
+    let mut assigned = HashSet::new();
+    for (id, group) in groups {
+        validate_operation_group(provides, id, group, &assigned)?;
+        assigned.extend(group.operations.iter().map(String::as_str));
+    }
+    for (name, dependencies) in requires {
+        validate_operation_requires(provides, name, dependencies)?;
+    }
+    Ok(())
+}
+
+fn decode_hello_operation_map<T: serde::de::DeserializeOwned>(
+    manifest: &Value,
+    field: &'static str,
+    reason: &'static str,
+) -> Result<BTreeMap<String, T>, OperationMetadataError> {
+    match manifest.get(field) {
+        Some(value) => {
+            BTreeMap::deserialize(value).map_err(|_| OperationMetadataError { field, reason })
+        }
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+/// Checks operation metadata before HELLO decoding so refusals name the field.
+pub fn validate_hello_operation_metadata(hello: &Value) -> Result<(), OperationMetadataError> {
+    let Some(manifest) = hello.get("manifest") else {
+        return Ok(());
+    };
+    let titles = decode_hello_operation_map(
+        manifest,
+        "operation_titles",
+        "must be an object with string titles",
+    )?;
+    let groups = decode_hello_operation_map(
+        manifest,
+        "operation_groups",
+        "must be an object with group values",
+    )?;
+    let requires = decode_hello_operation_map(
+        manifest,
+        "operation_requires",
+        "must be an object with lists of operation names",
+    )?;
+    if titles.is_empty() && groups.is_empty() && requires.is_empty() {
+        return Ok(());
+    }
+    // Let normal HELLO decoding report malformed role declarations.
+    let Some(provides) = manifest
+        .get("provides")
+        .and_then(|value| Vec::<ProviderRole>::deserialize(value).ok())
+    else {
+        return Ok(());
+    };
+    validate_operation_metadata(&provides, &titles, &groups, &requires)
 }
 
 /// A safe-to-report rich-UI descriptor failure, without echoing untrusted values.
@@ -2852,7 +3136,7 @@ fn check_confirm_operations(
                 operation: operation.clone(),
             });
         }
-        if !declares_management_operation(manifest, operation) {
+        if !declares_management_operation(&manifest.provides, operation) {
             return Err(ConfirmOperationsError::UnknownOperation {
                 operation: operation.clone(),
             });
@@ -2861,8 +3145,8 @@ fn check_confirm_operations(
     Ok(())
 }
 
-fn declares_management_operation(manifest: &ModuleManifest, operation: &str) -> bool {
-    manifest.provides.iter().any(|role| match role {
+fn declares_management_operation(provides: &[ProviderRole], operation: &str) -> bool {
+    provides.iter().any(|role| match role {
         ProviderRole::ManagementSurface { operations, .. } => {
             operations.iter().any(|op| op.name == operation)
         }

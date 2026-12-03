@@ -423,6 +423,34 @@ final class ClientWireRevisionTests: XCTestCase {
         XCTAssertNil(modules[1].displayName)
     }
 
+    func testCatalogListReadsOperationMetadataAndToleratesAbsence() throws {
+        let transport = ScriptedTransport()
+        try transport.append(makeFrame(
+            ty: .response, channel: 0, epoch: 0, corr: 1,
+            json: ["modules": [
+                ["module_id": "titled-provider", "roles": [], "control_ops": [],
+                 "operation_titles": ["records.list": "List records"],
+                 "operation_groups": ["records": [
+                    "title": "Manage records", "description": "Find and organize your saved records.",
+                    "operations": ["records.list"], "future_field": true,
+                 ]],
+                 "operation_requires": ["records.list": ["media-provider/upload.begin"]]],
+                ["module_id": "legacy-provider", "roles": [], "control_ops": []],
+            ]]
+        ))
+        let modules = try SubcClient(transport: transport).catalogList()
+        XCTAssertEqual(modules.count, 2)
+        XCTAssertEqual(modules[0].operationTitles, ["records.list": "List records"])
+        XCTAssertNil(modules[1].operationTitles)
+        let group = try XCTUnwrap(modules[0].operationGroups?["records"])
+        XCTAssertEqual(group.title, "Manage records")
+        XCTAssertEqual(group.description, "Find and organize your saved records.")
+        XCTAssertEqual(group.operations, ["records.list"])
+        XCTAssertNil(modules[1].operationGroups)
+        XCTAssertEqual(modules[0].operationRequires, ["records.list": ["media-provider/upload.begin"]])
+        XCTAssertNil(modules[1].operationRequires)
+    }
+
     func testCatalogListMirrorsOperationDeferral() throws {
         let transport = ScriptedTransport()
         try transport.append(makeFrame(

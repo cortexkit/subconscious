@@ -1,0 +1,42 @@
+{
+  "control_ops": [],
+  "module_id": "records-provider",
+  "module_version": "0.7.0",
+  "operation_groups": {
+    "records_1": {
+      "description": "Find and organize your saved records.",
+      "operations": [
+        "records.list"
+      ],
+      "title": "Manage records"
+    }
+  },
+  "operation_requires": {
+    "records.list": [
+      "media-provider/upload.begin"
+    ]
+  },
+  "operation_titles": {
+    "records.list": "List records"
+  },
+  "ready": true,
+  "roles": [
+    {
+      "concurrency": "module_managed",
+      "config_schema": {
+        "type": "object"
+      },
+      "identity_scope": [
+        "project"
+      ],
+      "observability": [],
+      "operations": [
+        {
+          "kind": "query",
+          "name": "records.list"
+        }
+      ],
+      "role": "management_surface"
+    }
+  ]
+}

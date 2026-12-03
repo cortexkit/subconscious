@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Declare management operation titles, groups, and dependencies with
+  `managementSurfaceManifest` and read the maps on `CatalogEntry`.
+
 - `ConfigFileError` includes an optional `pointer` for the setting at fault.
 - `HealthReport` gains optional `summary`, one plain sentence for a person,
   sent beside `detail` in the `health.check` reply and omitted when undefined.

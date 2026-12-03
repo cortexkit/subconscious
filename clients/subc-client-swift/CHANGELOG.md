@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read management operation titles, groups, and dependencies on `CatalogEntry`
+  when the daemon includes them.
+
 - An optional `relayCandidate` provider can open a fresh relay in the same
   dial cycle after direct candidates fail, including during lost-answer recovery.
   A successful direct connection does not request a relay grant.

@@ -30,6 +30,30 @@ use subc_protocol::{
     BindIdentity, ErrorBody, RouteTarget, PROTOCOL_VERSION,
 };
 
+#[test]
+fn operation_metadata_matches_golden_json_and_round_trips() {
+    let mut entry = catalog_entry_without_operation_description();
+    entry.module_id = "records-provider".to_string();
+    let entry = entry
+        .with_operation_titles(BTreeMap::from([(
+            "records.list".into(),
+            "List records".into(),
+        )]))
+        .with_operation_groups(BTreeMap::from([(
+            "records_1".into(),
+            subc_protocol::manifest::OperationGroup::new(
+                "Manage records",
+                Some("Find and organize your saved records.".into()),
+                vec!["records.list".into()],
+            ),
+        )]))
+        .with_operation_requires(BTreeMap::from([(
+            "records.list".into(),
+            vec!["media-provider/upload.begin".into()],
+        )]));
+    assert_golden("catalog_entry_with_operation_metadata", &entry);
+}
+
 // Drift-prevention contract: UPDATE_GOLDEN=1 rewrites the committed JSON
 // when a wire-shape change is intentional and the TS mirror is updated too.
 #[test]

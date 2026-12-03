@@ -208,6 +208,39 @@ describe("Rust golden fixtures", () => {
     expect(normalizeManifest({ ...manifest, operation_delivery: {} }, undefined)).not.toHaveProperty("operation_delivery");
   });
 
+  test("operation titles, groups and dependencies reach HELLO in top-level maps", () => {
+    const operationGroups = {
+      records_1: {
+        title: "Manage records", description: "Find and organize your saved records.", operations: ["records.list"],
+      },
+    };
+    const operationRequires = { "records.list": ["media-provider/upload.begin"] };
+    const manifest = managementSurfaceManifest({
+      moduleId: "records-provider",
+      operations: [{ name: "records.list", kind: "query", title: "List records" }, "records.count"],
+      operationGroups,
+      operationRequires,
+    });
+    const normalized = normalizeManifest(manifest, undefined);
+    expect(normalized.operation_titles).toEqual({ "records.list": "List records" });
+    expect(normalized.operation_groups).toEqual(operationGroups);
+    expect(normalized.operation_requires).toEqual(operationRequires);
+    const protocol = loadGolden("management_surface_manifest_with_operation_metadata");
+    const catalog = loadControlGolden("catalog_entry_with_operation_metadata");
+    const empty = { operation_titles: {}, operation_groups: {}, operation_requires: {} };
+    const legacy = managementSurfaceManifest({ moduleId: "legacy", operations: ["read"], operationGroups: {}, operationRequires: {} });
+    for (const field of ["operation_titles", "operation_groups", "operation_requires"] as const) {
+      expect(protocol[field]).toEqual(normalized[field]);
+      expect(catalog[field]).toEqual(normalized[field]);
+      expect(legacy).not.toHaveProperty(field);
+      expect(normalizeManifest({ ...manifest, ...empty }, undefined)).not.toHaveProperty(field);
+    }
+    expect(normalized.provides[0]).toHaveProperty("operations", [
+      { name: "records.list", kind: "query" },
+      { name: "records.count", kind: "query" },
+    ]);
+  });
+
   test("rich-UI descriptors reach HELLO and are omitted when absent", () => {
     const manifest = managementSurfaceManifest({ moduleId: "rich-ui", operations: ["describe"] });
     const rich_ui = {

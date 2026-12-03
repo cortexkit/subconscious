@@ -1158,6 +1158,93 @@ fn hello_display_name_refuses_invalid_manifest_by_field() {
 }
 
 #[test]
+fn hello_operation_titles_refuses_invalid_manifest_by_field() {
+    assert_hello_refuses_operation_metadata(
+        "operation_titles",
+        [
+            json!({"records.list": ""}),
+            json!({"records.list": "a".repeat(41)}),
+            json!({"records.list": " List records"}),
+            json!({"records.list": "List\nrecords"}),
+            json!({"records.list": "List\u{202e} records"}),
+            json!({"records.list": 7}),
+            json!({"records.missing": "List records"}),
+            json!(["List records"]),
+            Value::Null,
+        ],
+    );
+}
+
+#[test]
+fn hello_operation_groups_refuses_invalid_manifest_by_field() {
+    let group = json!({"title": "Manage records", "operations": ["records.list"]});
+    assert_hello_refuses_operation_metadata(
+        "operation_groups",
+        [
+            json!({"Bad-id": group}),
+            json!({"records": {"title": "", "operations": ["records.list"]}}),
+            json!({"records": {"title": "Manage records", "operations": []}}),
+            json!({"records": {"title": "Manage records", "operations": ["records.missing"]}}),
+            json!({"one": group, "two": group}),
+            json!({"records": true}),
+        ],
+    );
+}
+
+#[test]
+fn hello_operation_requires_refuses_invalid_manifest_by_field() {
+    assert_hello_refuses_operation_metadata(
+        "operation_requires",
+        [
+            json!({"records.missing": ["records.list"]}),
+            json!({"records.list": ["records.missing"]}),
+            json!({"records.list": ["records.list"]}),
+            json!({"records.list": ["/upload.begin"]}),
+            json!({"records.list": ["media-provider/"]}),
+            json!({"records.list": [true]}),
+        ],
+    );
+}
+
+fn assert_hello_refuses_operation_metadata(field: &str, cases: impl IntoIterator<Item = Value>) {
+    let registry = Arc::new(Registry::default());
+    let handler = ControlHandler::new(Arc::clone(&registry));
+    for (index, invalid) in cases.into_iter().enumerate() {
+        let module_id = format!("bad-{field}-{index}");
+        let manifest = ModuleManifest::builder(&module_id, "0.1.0")
+            .provides(vec![records_management_role("Show your saved records.")])
+            .build();
+        let mut body = serde_json::to_value(ModuleHelloBody {
+            module_capabilities: None,
+            resume_token: None,
+            manifest,
+            protocol_ver: PROTOCOL_VERSION,
+            control_ops: None,
+            launch_nonce: None,
+        })
+        .unwrap();
+        body["manifest"][field] = invalid;
+        let hello = Frame::build(
+            FrameType::Hello,
+            control_flags(),
+            0,
+            0,
+            7,
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        let response = handler
+            .handle_control(ConnectionId::new(100 + index as u64), hello)
+            .unwrap();
+        assert_eq!(response[0].header.ty, FrameType::Error, "case {index}");
+        let error = parse_error(&response[0]);
+        assert_eq!(error["code"], "invalid_manifest", "case {index}: {error}");
+        assert!(error["message"].as_str().unwrap().contains(field));
+        assert!(registry.get_module(&module_id).unwrap().is_none());
+    }
+}
+
+#[test]
 fn capability_grammar_refusals_name_the_field_and_leave_no_catalog_entry() {
     let invalid_identifiers = [
         ("case_change", "credentials-Provider/v1"),
@@ -1347,13 +1434,8 @@ fn legal_runtime_pointer_and_capabilities_are_mirrored_in_catalog_list() {
     );
 }
 
-#[test]
-fn catalog_list_mirrors_management_operation_description() {
-    let registry = Arc::new(Registry::default());
-    let handler = ControlHandler::new(Arc::clone(&registry));
-    let description = "List managed records and return their identifiers and metadata.";
-    let mut manifest = manifest("described-management", PROTOCOL_VERSION);
-    manifest.provides = vec![ProviderRole::ManagementSurface {
+fn records_management_role(description: &str) -> ProviderRole {
+    ProviderRole::ManagementSurface {
         operations: vec![ManagementOperation {
             name: "records.list".to_string(),
             kind: ManagementOperationKind::Query,
@@ -1366,7 +1448,16 @@ fn catalog_list_mirrors_management_operation_description() {
         }],
         identity_scope: vec![IdentityScope::Project],
         concurrency: Concurrency::ModuleManaged,
-    }];
+    }
+}
+
+#[test]
+fn catalog_list_mirrors_management_operation_description() {
+    let registry = Arc::new(Registry::default());
+    let handler = ControlHandler::new(Arc::clone(&registry));
+    let description = "List managed records and return their identifiers and metadata.";
+    let mut manifest = manifest("described-management", PROTOCOL_VERSION);
+    manifest.provides = vec![records_management_role(description)];
     registry
         .register_with_control_ops(
             manifest,
@@ -1394,6 +1485,96 @@ fn catalog_list_mirrors_management_operation_description() {
         body["modules"][0]["roles"][0]["operations"][0]["description"], description,
         "catalog.list must preserve the declared operation description verbatim"
     );
+}
+
+#[test]
+fn catalog_list_mirrors_operation_metadata_and_omits_empty_maps() {
+    let handler = ControlHandler::new(Arc::new(Registry::default()));
+    let titled = ModuleManifest::builder("titled", "0.1.0")
+        .provides(vec![records_management_role("Show your saved records.")])
+        .operation_title("records.list", "List records")
+        .unwrap()
+        .operation_group(
+            "records",
+            subc_protocol::manifest::OperationGroup::new(
+                "Manage records",
+                None,
+                vec!["records.list".to_string()],
+            ),
+        )
+        .unwrap()
+        .operation_requires(
+            "records.list",
+            vec!["media-provider/upload.begin".to_string()],
+        )
+        .unwrap()
+        .build();
+    let mut untitled = titled.clone();
+    untitled.module_id = "untitled".to_string();
+    untitled.operation_titles.clear();
+    untitled.operation_groups.clear();
+    untitled.operation_requires.clear();
+    for (index, manifest) in [titled, untitled].into_iter().enumerate() {
+        let hello = Frame::build(
+            FrameType::Hello,
+            control_flags(),
+            0,
+            0,
+            7,
+            serde_json::to_vec(&ModuleHelloBody {
+                module_capabilities: None,
+                resume_token: None,
+                manifest,
+                protocol_ver: PROTOCOL_VERSION,
+                control_ops: None,
+                launch_nonce: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let response = handler
+            .handle_control(ConnectionId::new(100 + index as u64), hello)
+            .unwrap();
+        assert_eq!(response[0].header.ty, FrameType::HelloAck);
+    }
+
+    let request = Frame::build(
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        100,
+        serde_json::to_vec(&ClientControlRequest::CatalogList { module_id: None }).unwrap(),
+    )
+    .unwrap();
+    let response = handler.handle_catalog_list(request, None).unwrap();
+    let body: Value = serde_json::from_slice(&response[0].body).unwrap();
+    let entries = body["modules"].as_array().unwrap();
+    let entry = |id: &str| {
+        entries
+            .iter()
+            .find(|entry| entry["module_id"] == id)
+            .unwrap()
+    };
+    assert_eq!(
+        entry("titled")["operation_titles"],
+        json!({"records.list": "List records"})
+    );
+    assert_eq!(
+        entry("titled")["operation_groups"],
+        json!({
+            "records": {"title": "Manage records", "operations": ["records.list"]}
+        })
+    );
+    assert_eq!(
+        entry("titled")["operation_requires"],
+        json!({
+            "records.list": ["media-provider/upload.begin"]
+        })
+    );
+    for field in ["operation_titles", "operation_groups", "operation_requires"] {
+        assert!(entry("untitled").get(field).is_none(), "unexpected {field}");
+    }
 }
 
 #[test]

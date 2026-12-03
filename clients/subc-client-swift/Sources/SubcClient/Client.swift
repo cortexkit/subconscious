@@ -19,12 +19,24 @@ public struct CatalogRichUiDescriptor {
     public let chunks: UInt32
 }
 
+public struct CatalogOperationGroup {
+    public let title: String
+    public let description: String?
+    public let operations: [String]
+}
+
 public struct CatalogEntry {
     public let moduleId: String
     /// Module-declared name; apps fall back to moduleId when absent.
     public let displayName: String?
     public let roles: [String]
     public let controlOps: [String]
+    /// Module-declared titles; apps fall back to the operation name when absent.
+    public let operationTitles: [String: String]?
+    /// Module-declared groups, keyed by group id.
+    public let operationGroups: [String: CatalogOperationGroup]?
+    /// Module-declared dependencies, keyed by management operation name.
+    public let operationRequires: [String: [String]]?
     /// Deferred-operation declarations mirrored from the provider manifest.
     public let operationDeferral: [String: Bool]?
     public let events: [CatalogEventDeclaration]?
@@ -214,6 +226,9 @@ public final class SubcClient {
                 displayName: module["display_name"] as? String,
                 roles: rolesOf(module["roles"]),
                 controlOps: module["control_ops"] as? [String] ?? [],
+                operationTitles: module["operation_titles"] as? [String: String],
+                operationGroups: operationGroupsOf(module["operation_groups"]),
+                operationRequires: module["operation_requires"] as? [String: [String]],
                 operationDeferral: module["operation_deferral"] as? [String: Bool],
                 events: eventsOf(module["events"]),
                 richUi: richUiOf(module["rich_ui"]),
@@ -992,6 +1007,17 @@ private func extractText(type: String, unit: [String: Any]) -> String? {
     default:
         return nil
     }
+}
+
+private func operationGroupsOf(_ value: Any?) -> [String: CatalogOperationGroup]? {
+    guard let groups = value as? [String: [String: Any]] else { return nil }
+    var decoded: [String: CatalogOperationGroup] = [:]
+    for (id, group) in groups {
+        guard let title = group["title"] as? String,
+              let operations = group["operations"] as? [String] else { return nil }
+        decoded[id] = CatalogOperationGroup(title: title, description: group["description"] as? String, operations: operations)
+    }
+    return decoded
 }
 
 private func richUiOf(_ value: Any?) -> CatalogRichUiDescriptor? {

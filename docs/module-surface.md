@@ -149,6 +149,34 @@ the daemon predates it, never that the machine has none.
   same name for it. `ck` keeps built-in names for the modules it installs
   (`Component::module_display_name` in `crates/subc-core/src/setup/model.rs`)
   and uses them only for a module that doesn't declare a name yet.
+- Optional `operation_titles`: a map from declared management operation names to
+  human-readable titles. In Rust, declare the operation before calling
+  `ModuleManifestBuilder::operation_title`, for example
+  `.operation_title("chat.send", "Send a message")?`. In the
+  TypeScript management surface helper, set `title: "Send a message"` on the
+  operation input. Titles follow the same text rules as `display_name`. Use
+  sentence case, start with a verb, and say what the operation does for the person.
+  HELLO refuses invalid titles or undeclared operation names with `invalid_manifest`
+  and a message naming `operation_titles`. `catalog.list` omits the map when it
+  is empty; apps fall back to the operation name when a title is missing.
+- Optional `operation_groups`: a map from group ids to objects with a `title`,
+  an optional `description`, and a list of `operations`. Group ids contain 1–40
+  lowercase ASCII letters, digits, or underscores. Titles follow the same text
+  rules as `display_name`. A group must list at least one declared management
+  operation; an operation can belong to at most one group. In Rust, pass an
+  `OperationGroup::new(title, description, operations)` to
+  `ModuleManifestBuilder::operation_group` after declaring the operations. In
+  TypeScript, pass `operationGroups` to `managementSurfaceManifest`.
+- Optional `operation_requires`: a map from declared management operation names
+  to the additional operations they require. Bare names refer to declared
+  operations of the same module, and a bare name cannot refer to the requiring
+  operation itself. A reference such as `media-provider/upload.begin` names a
+  foreign operation. The daemon splits it at the first `/` and checks only that
+  neither side is empty. Declare dependencies with
+  `ModuleManifestBuilder::operation_requires` after declaring operations, or
+  pass `operationRequires` to `managementSurfaceManifest` in TypeScript.
+  HELLO refuses invalid groups or dependencies with `invalid_manifest` and
+  names the relevant field. Older daemons ignore the new maps.
 - Optional `hosts_third_party_code`: `false` declares that the module does not
   host third-party code. The daemon treats `true`, omission, and non-boolean
   values as hosting. A module declaring `phone_operations` must also declare
@@ -160,6 +188,9 @@ the daemon predates it, never that the machine has none.
   `management_surface` (operations, config schema, observability),
   `internal_service` (a named service), and `pipeline_stage`, which is never
   routable. A client can open a route only to a role the module provides.
+  Write each operation's optional `description` as one plain sentence saying what
+  it does for the person. Leave out ids, module names, wire terms, and implementation
+  notes. The description's wire shape and validation are unchanged.
 - `consumes`: what the module calls (`tool_client`, `llm_client`,
   `service_client`).
 - `capabilities`: `provides`, `requires` (each `required` or `optional`) and

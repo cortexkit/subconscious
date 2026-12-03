@@ -17,7 +17,7 @@ use serde::{
 use subc_protocol::{
     manifest::{
         CapabilityDeclarations, EventDeclaration, ManifestProvenance, OperationDelivery,
-        OperationPayload, ProviderRole, RichUiDescriptor, SelfSignalDeclaration,
+        OperationGroup, OperationPayload, ProviderRole, RichUiDescriptor, SelfSignalDeclaration,
     },
     scope::ScopeSelector,
     session::HealthStatus,
@@ -2592,6 +2592,15 @@ pub struct CatalogEntry {
     /// only `"watch"` on a declared management query is subscribable.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub operation_delivery: BTreeMap<String, OperationDelivery>,
+    /// Management operation titles mirrored from the registered manifest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_titles: BTreeMap<String, String>,
+    /// Management operation groups mirrored from the registered manifest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_groups: BTreeMap<String, OperationGroup>,
+    /// Management operation dependencies mirrored from the registered manifest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operation_requires: BTreeMap<String, Vec<String>>,
     /// Raw request payload limits mirrored from the module manifest by operation
     /// name. Empty maps preserve catalog bytes from before payload declarations.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2690,6 +2699,9 @@ impl CatalogEntry {
             self_signals: None,
             events: None,
             operation_delivery: BTreeMap::new(),
+            operation_titles: BTreeMap::new(),
+            operation_groups: BTreeMap::new(),
+            operation_requires: BTreeMap::new(),
             operation_payload: BTreeMap::new(),
             flow_operations: None,
             operation_deferral: None,
@@ -2800,6 +2812,30 @@ impl CatalogEntry {
         operation_delivery: BTreeMap<String, OperationDelivery>,
     ) -> Self {
         self.operation_delivery = operation_delivery;
+        self
+    }
+
+    /// Sets management operation titles mirrored from the registered manifest.
+    pub fn with_operation_titles(mut self, operation_titles: BTreeMap<String, String>) -> Self {
+        self.operation_titles = operation_titles;
+        self
+    }
+
+    /// Sets management operation groups mirrored from the registered manifest.
+    pub fn with_operation_groups(
+        mut self,
+        operation_groups: BTreeMap<String, OperationGroup>,
+    ) -> Self {
+        self.operation_groups = operation_groups;
+        self
+    }
+
+    /// Sets management operation dependencies mirrored from the registered manifest.
+    pub fn with_operation_requires(
+        mut self,
+        operation_requires: BTreeMap<String, Vec<String>>,
+    ) -> Self {
+        self.operation_requires = operation_requires;
         self
     }
 

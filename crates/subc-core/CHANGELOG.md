@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.69
+
+- Build against subc-protocol 0.39.1, subc-control 0.47.2 and subc-daemon 0.56.5
+  (optional operation titles, groups and dependencies).
+
 ## 0.24.68
 
 - Test `ck hub join --cancel` against recorded replies and check that a cancelled join can be reviewed again without switching hubs.

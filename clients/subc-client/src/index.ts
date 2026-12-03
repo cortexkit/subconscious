@@ -144,6 +144,7 @@ export {
   type IdentityScope,
   type InternalTransport,
   type ManagementOperationInput,
+  type OperationGroup,
   type ManagementOperationKind,
   type ManagementSurfaceManifestOptions,
   type ManifestInput,

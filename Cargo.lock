@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.47.1"
+version = "0.47.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.68"
+version = "0.24.69"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.56.4"
+version = "0.56.5"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
@@ -3485,7 +3485,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.39.0"
+version = "0.39.1"
 dependencies = [
  "base64 0.22.1",
  "serde",

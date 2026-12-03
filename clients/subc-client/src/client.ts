@@ -32,7 +32,7 @@ import {
 import { launchNonceOrUndefinedAsync } from "./launch-nonce.js";
 import { bindConsumer, boundIdentityOverride, hasClaimBinding } from "./registration-channel.js";
 import { RequestGate, type RequestSlot } from "./request-gate.js";
-import type { ManifestProvenance, Principal } from "./provider.js";
+import type { ManifestProvenance, OperationGroup, Principal } from "./provider.js";
 import {
   belongsToConnection,
   createRouteHandle,
@@ -240,6 +240,12 @@ export interface CatalogEntry {
   events?: CatalogEventDeclaration[] | null;
   /** Open delivery strings mirrored from the manifest; absent entries are unary. */
   operation_delivery?: Record<string, string>;
+  /** Module-declared titles; apps fall back to the operation name when absent. */
+  operation_titles?: Record<string, string>;
+  /** Module-declared groups, keyed by group id. */
+  operation_groups?: Record<string, OperationGroup>;
+  /** Module-declared dependencies, keyed by management operation name. */
+  operation_requires?: Record<string, string[]>;
   /** Operations declared safe to defer, keyed by tool:<name> or management:<name>. */
   operation_deferral?: Record<string, true>;
   /** Opaque rich-UI descriptor for the provider's manifest, mirrored from HELLO. */

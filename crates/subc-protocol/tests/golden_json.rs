@@ -1836,6 +1836,12 @@ fn module_manifest(module_id: &str) -> ModuleManifest {
 }
 
 fn management_surface_manifest(description: Option<&str>) -> ModuleManifest {
+    management_surface_builder(description).build()
+}
+
+fn management_surface_builder(
+    description: Option<&str>,
+) -> subc_protocol::manifest::ModuleManifestBuilder {
     ModuleManifest::builder("management-surface", "1.2.3")
         .trust_tier(Some(TrustTier::FirstParty))
         .bindings(Some(Bindings {
@@ -1864,7 +1870,169 @@ fn management_surface_manifest(description: Option<&str>) -> ModuleManifest {
             identity_scope: vec![IdentityScope::Project],
             concurrency: Concurrency::ModuleManaged,
         }])
-        .build()
+}
+
+#[test]
+fn operation_metadata_matches_golden_json_and_round_trips() {
+    let titled = management_surface_builder(Some("Show your saved records."))
+        .operation_title("records.list", "List records")
+        .unwrap()
+        .operation_group(
+            "records_1",
+            records_group("Manage records", &["records.list"]),
+        )
+        .unwrap()
+        .operation_requires(
+            "records.list",
+            vec!["media-provider/upload.begin".to_string()],
+        )
+        .unwrap()
+        .build();
+    assert_eq!(titled.operation_titles["records.list"], "List records");
+    assert_golden(
+        "management_surface_manifest_with_operation_metadata",
+        &titled,
+    );
+
+    let legacy: ModuleManifest = serde_json::from_str(include_str!(
+        "golden/management_surface_manifest_without_description.json"
+    ))
+    .unwrap();
+    assert!(legacy.operation_titles.is_empty());
+    assert!(legacy.operation_groups.is_empty());
+    assert!(legacy.operation_requires.is_empty());
+    let legacy = serde_json::to_value(&legacy).unwrap();
+    for field in ["operation_titles", "operation_groups", "operation_requires"] {
+        assert!(legacy.get(field).is_none());
+    }
+}
+
+#[test]
+fn operation_titles_builder_checks_text_and_declared_management_names() {
+    let builder = management_surface_builder(None);
+    let unicode_boundary = "🧩".repeat(40);
+    assert!(builder
+        .clone()
+        .operation_title("records.list", unicode_boundary)
+        .is_ok());
+    for invalid in [
+        "".to_string(),
+        "a".repeat(41),
+        " List records".into(),
+        "a\nb".into(),
+        "a\u{202e}b".into(),
+    ] {
+        assert!(
+            builder
+                .clone()
+                .operation_title("records.list", &invalid)
+                .is_err(),
+            "accepted {invalid:?}"
+        );
+    }
+    assert!(builder
+        .operation_title("records.missing", "List records")
+        .is_err());
+}
+
+fn records_group(title: &str, operations: &[&str]) -> subc_protocol::manifest::OperationGroup {
+    subc_protocol::manifest::OperationGroup::new(
+        title,
+        Some("Find and organize your saved records.".to_string()),
+        operations.iter().map(|name| (*name).to_string()).collect(),
+    )
+}
+
+#[test]
+fn operation_groups_builder_checks_id_title_and_membership() {
+    let builder = management_surface_builder(None);
+    let group = records_group("Manage records", &["records.list"]);
+    for id in [
+        "".to_string(),
+        "a".repeat(41),
+        "Records".into(),
+        "records-list".into(),
+        "récords".into(),
+    ] {
+        assert!(
+            builder.clone().operation_group(&id, group.clone()).is_err(),
+            "accepted {id:?}"
+        );
+    }
+    for invalid in [
+        "".to_string(),
+        "a".repeat(41),
+        " Leading space".into(),
+        "a\nb".into(),
+        "a\u{202e}b".into(),
+    ] {
+        assert!(
+            builder
+                .clone()
+                .operation_group("records", records_group(&invalid, &["records.list"]))
+                .is_err(),
+            "accepted {invalid:?}"
+        );
+    }
+    for operations in [&[][..], &["records.missing"][..]] {
+        assert!(builder
+            .clone()
+            .operation_group("records", records_group("Manage records", operations))
+            .is_err());
+    }
+    let id = "a".repeat(40);
+    let grouped = builder.operation_group(&id, group.clone()).unwrap();
+    assert!(grouped
+        .clone()
+        .operation_group("other_group", group.clone())
+        .is_err());
+    assert_eq!(
+        grouped
+            .operation_group(&id, group.clone())
+            .unwrap()
+            .build()
+            .operation_groups[&id],
+        group
+    );
+}
+
+#[test]
+fn operation_requires_builder_checks_local_and_foreign_references() {
+    let mut existing = management_surface_manifest(None);
+    let ProviderRole::ManagementSurface { operations, .. } = &mut existing.provides[0] else {
+        panic!("expected a management surface");
+    };
+    operations.push(ManagementOperation {
+        name: "records.open".into(),
+        kind: ManagementOperationKind::Query,
+        description: None,
+    });
+    let builder = management_surface_builder(None).provides(existing.provides);
+    for (name, invalid) in [
+        ("records.missing", "records.list"),
+        ("records.open", "records.missing"),
+        ("records.open", "records.open"),
+        ("records.open", "/upload.begin"),
+        ("records.open", "media-provider/"),
+        ("records.open", ""),
+    ] {
+        assert!(
+            builder
+                .clone()
+                .operation_requires(name, vec![invalid.into()])
+                .is_err(),
+            "accepted {name:?} requiring {invalid:?}"
+        );
+    }
+    let requires = vec![
+        "records.list".to_string(),
+        "media-provider/upload/begin".to_string(),
+    ];
+    let manifest = builder
+        .operation_requires("records.open", requires.clone())
+        .unwrap()
+        .build();
+    assert_eq!(manifest.operation_requires["records.open"], requires);
 }
 
 fn provider_roles() -> Vec<ProviderRole> {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.39.1
+
+- Declare management operation titles, groups, and dependencies in optional
+  manifest maps with `ModuleManifestBuilder`. Older daemons ignore the new
+  fields, and manifests without these declarations keep their wire shape.
+
 ## 0.39.0
 
 - Add optional `summary` to the module's `health.check` answer

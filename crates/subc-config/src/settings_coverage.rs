@@ -37,10 +37,14 @@ impl std::error::Error for SettingsCoverageError {}
 /// Compare schema keys with `###` headings containing only a code span in the
 /// page's Settings section.
 /// Containers may have headings but don't require them. Array indices and map
-/// keys do not appear in setting keys. This check does not validate the schema.
-/// A tagged `oneOf` or `anyOf` (object branches with distinct values for a
-/// shared discriminator) requires only its own heading, unless it is the root.
-/// For other `oneOf` and `anyOf` unions, shared keys in sibling branches count once.
+/// keys do not appear in setting keys. Collection entries with `properties`,
+/// `oneOf`, `anyOf`, or `allOf` are walked for setting keys unless their
+/// `x-ck-kind` is `json` or `credential_ref`.
+/// A tagged `oneOf` or `anyOf` (object branches with distinct values for a shared
+/// discriminator) is covered by its own heading or any heading below it. Its
+/// branch keys may have headings but are not individually required. A tagged
+/// union at the schema root requires no headings. In `oneOf` and `anyOf`, shared
+/// keys in sibling branches count once. This check does not validate the schema.
 pub fn settings_coverage(
     schema: &Value,
     page: &str,
@@ -50,16 +54,24 @@ pub fn settings_coverage(
     }
 
     let mut keys = SchemaKeys::default();
-    keys.walk(schema, "");
+    keys.walk(schema, "", true);
     let (section_found, headings) = scan_headings(page, &mut keys.duplicate);
+    let mut missing = keys.required;
+    missing.retain(|key| !headings.contains(key.as_str()));
+    missing.extend(keys.required_unions.into_iter().filter(|key| {
+        if headings.contains(key.as_str()) {
+            return false;
+        }
+        let prefix = format!("{key}/");
+        !headings
+            .range(prefix.as_str()..)
+            .next()
+            .is_some_and(|heading| heading.starts_with(&prefix))
+    }));
 
     Ok(SettingsCoverage {
         section_found,
-        missing: keys
-            .required
-            .into_iter()
-            .filter(|key| !headings.contains(key.as_str()))
-            .collect(),
+        missing: missing.into_iter().collect(),
         unknown: headings
             .into_iter()
             .filter(|key| !keys.known.contains(*key))
@@ -73,34 +85,36 @@ pub fn settings_coverage(
 struct SchemaKeys {
     known: BTreeSet<String>,
     required: BTreeSet<String>,
+    required_unions: BTreeSet<String>,
     duplicate: BTreeSet<String>,
 }
 
 impl SchemaKeys {
-    /// Returns whether this node describes a container at `path`.
-    fn walk(&mut self, schema: &Value, path: &str) -> bool {
-        if ["oneOf", "anyOf"]
-            .into_iter()
-            .filter_map(|keyword| schema.get(keyword).and_then(Value::as_array))
-            .any(|branches| is_tagged_union(branches))
-        {
-            self.known.insert(path.to_owned());
-            if !path.is_empty() {
-                self.required.insert(path.to_owned());
-            }
-            return false;
-        }
+    /// Returns whether this node describes a container or a tagged union at `path`.
+    fn walk(&mut self, schema: &Value, path: &str, require_headings: bool) -> bool {
         if is_atomic(schema) {
             return false;
         }
+        let tagged = ["oneOf", "anyOf"]
+            .into_iter()
+            .filter_map(|keyword| schema.get(keyword).and_then(Value::as_array))
+            .any(|branches| is_tagged_union(branches));
+        if tagged {
+            self.known.insert(path.to_owned());
+            if require_headings && !path.is_empty() {
+                self.required_unions.insert(path.to_owned());
+            }
+        }
+        // Documenting a tagged union does not require separate headings for its branch keys.
+        let require_headings = require_headings && !tagged;
 
-        let mut container = false;
+        let mut container = tagged;
         if let Some(fields) = schema.get("properties").and_then(Value::as_object) {
             container = true;
             for (name, child) in fields {
                 let key = pointer(path, name);
                 self.record_key(key.clone());
-                if !self.walk(child, &key) {
+                if !self.walk(child, &key, require_headings) && require_headings {
                     self.required.insert(key);
                 }
             }
@@ -118,34 +132,44 @@ impl SchemaKeys {
             .chain(schema.get("additionalProperties"))
         {
             // Collection entries don't contribute a segment of their own.
-            if entry.get("properties").is_some_and(Value::is_object) && !is_atomic(entry) {
-                self.walk(entry, path);
-                container = true;
+            if !is_atomic(entry)
+                && (entry.get("properties").is_some_and(Value::is_object)
+                    || ["oneOf", "anyOf", "allOf"]
+                        .into_iter()
+                        .any(|keyword| entry.get(keyword).is_some_and(Value::is_array)))
+            {
+                container |= self.walk(entry, path, require_headings);
             }
         }
 
         for keyword in ["oneOf", "anyOf"] {
             if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
-                container |= self.walk_alternatives(branches, path);
+                container |= self.walk_alternatives(branches, path, require_headings);
             }
         }
         if let Some(branches) = schema.get("allOf").and_then(Value::as_array) {
             for branch in branches {
-                container |= self.walk(branch, path);
+                container |= self.walk(branch, path, require_headings);
             }
         }
         container
     }
 
-    fn walk_alternatives(&mut self, branches: &[Value], path: &str) -> bool {
+    fn walk_alternatives(
+        &mut self,
+        branches: &[Value],
+        path: &str,
+        require_headings: bool,
+    ) -> bool {
         let mut container = false;
         let mut known = BTreeSet::new();
         for branch in branches {
             let mut keys = Self::default();
-            container |= keys.walk(branch, path);
+            container |= keys.walk(branch, path, require_headings);
             // Count a key only once across siblings, but keep collisions inside each branch.
             known.extend(keys.known);
             self.required.extend(keys.required);
+            self.required_unions.extend(keys.required_unions);
             self.duplicate.extend(keys.duplicate);
         }
         for key in known {
@@ -407,6 +431,51 @@ mod tests {
     }
 
     #[test]
+    fn map_of_one_of_omits_map_keys_and_merges_shared_branch_keys() {
+        let schema = json!({"properties": {"ttl": {"type": "object", "patternProperties": {
+            "^.+$": {"oneOf": [
+                {"properties": {"kind": {}}},
+                {"properties": {"kind": {}, "retention": {}}}
+            ]}
+        }}}});
+        assert_complete(
+            &schema,
+            "## Settings\n### `/ttl`\n### `/ttl/kind`\n### `/ttl/retention`",
+        );
+
+        let coverage = settings_coverage(&schema, "## Settings\n### `/ttl`").unwrap();
+        assert_eq!(coverage.missing, ["/ttl/kind", "/ttl/retention"]);
+    }
+
+    #[test]
+    fn collection_entries_walk_compositions_but_not_opaque_or_scalar_entries() {
+        let schema = json!({"properties": {
+            "scalar_map": {"patternProperties": {"^.+$": {"type": "string"}}},
+            "opaque_map": {"patternProperties": {"^.+$": {"x-ck-kind": "json", "oneOf": [
+                {"properties": {"ignored": {}}}
+            ]}}},
+            "list": {"items": {"anyOf": [{"properties": {"name": {}}}]}},
+            "open_map": {"additionalProperties": {"allOf": [{"properties": {"enabled": {}}}]}}
+        }});
+        let coverage = settings_coverage(
+            &schema,
+            "## Settings\n### `/scalar_map/key`\n### `/opaque_map/ignored`",
+        )
+        .unwrap();
+        assert_eq!(coverage.unknown, ["/opaque_map/ignored", "/scalar_map/key"]);
+        assert_eq!(
+            coverage.missing,
+            [
+                "/list/name",
+                "/opaque_map",
+                "/open_map/enabled",
+                "/scalar_map"
+            ]
+        );
+        assert!(coverage.duplicate.is_empty());
+    }
+
+    #[test]
     fn scalar_collections_and_annotated_values_stay_single_keys() {
         let schema = json!({"properties": {
             "list": {"type": "array", "items": {"type": "string"}},
@@ -485,12 +554,51 @@ mod tests {
 
             let schema = json!({"properties": {"protected_tokens": union}});
             assert_complete(&schema, "## Settings\n### `/protected_tokens`");
-            let coverage =
-                settings_coverage(&schema, "## Settings\n### `/protected_tokens/tokens`").unwrap();
+            assert_complete(&schema, "## Settings\n### `/protected_tokens/tokens`");
+            let coverage = settings_coverage(&schema, "## Settings").unwrap();
             assert_eq!(coverage.missing, ["/protected_tokens"]);
-            assert_eq!(coverage.unknown, ["/protected_tokens/tokens"]);
+            assert!(coverage.unknown.is_empty());
             assert!(coverage.duplicate.is_empty());
+            assert_complete(&union, "## Settings\n### `/tokens`");
         }
+    }
+
+    #[test]
+    fn alternatives_accept_shared_keys_with_or_without_a_discriminator() {
+        let page = "## Settings\n### `/wait/kind`\n### `/wait/minutes`";
+        let untagged = json!({"properties": {"wait": {"oneOf": [
+            {"properties": {"kind": {}, "minutes": {}}},
+            {"properties": {"kind": {}}}
+        ]}}});
+        assert_complete(&untagged, page);
+        let coverage = settings_coverage(&untagged, "## Settings\n### `/wait`").unwrap();
+        assert_eq!(coverage.missing, ["/wait/kind", "/wait/minutes"]);
+
+        let tagged = json!({"properties": {"wait": {"oneOf": [
+            {"properties": {"kind": {"const": "a"}, "minutes": {}}},
+            {"properties": {"kind": {"const": "b"}}}
+        ]}}});
+        assert_complete(&tagged, "## Settings\n### `/wait`");
+        assert_complete(&tagged, page);
+    }
+
+    #[test]
+    fn tagged_union_in_map_entries_is_covered_at_the_map_pointer_or_below() {
+        let schema = json!({"properties": {
+            "ttl": {"patternProperties": {"^.+$": {"oneOf": [
+                {"properties": {"kind": {"const": "none"}}},
+                {"properties": {"kind": {"const": "keep"}, "retention": {"properties": {"days": {}}}}}
+            ]}}},
+            "ttl_extra": {"properties": {"enable": {}}}
+        }});
+        let page = "## Settings\n### `/ttl_extra/enable`";
+        assert_complete(&schema, &format!("{page}\n### `/ttl`"));
+        assert_complete(&schema, &format!("{page}\n### `/ttl/retention/days`"));
+
+        let coverage = settings_coverage(&schema, page).unwrap();
+        assert_eq!(coverage.missing, ["/ttl"]);
+        assert!(coverage.unknown.is_empty());
+        assert!(coverage.duplicate.is_empty());
     }
 
     #[test]

@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "ttl": {
+      "type": "object",
+      "patternProperties": {
+        "^.+$": {
+          "oneOf": [
+            { "properties": { "kind": {} } },
+            { "properties": { "kind": {}, "retention": {} } }
+          ]
+        }
+      }
+    }
+  }
+}

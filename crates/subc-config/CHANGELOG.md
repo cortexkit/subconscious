@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.18
+
+- Check Settings headings for fields in collection entries defined by `oneOf`,
+  `anyOf`, or `allOf`, without including map keys or array indices.
+- Accept a tagged union's own Settings heading or a heading below it. Its
+  branch fields can have headings but don't need one each.
+
 ## 0.1.17
 
 - Require one Settings heading for a tagged union and count keys shared by untagged alternatives only once.

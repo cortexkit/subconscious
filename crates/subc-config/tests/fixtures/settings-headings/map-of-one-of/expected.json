@@ -1,0 +1,13 @@
+{
+  "heading_ids": [
+    { "line": 3, "id": "/ttl" },
+    { "line": 5, "id": "/ttl/kind" },
+    { "line": 7, "id": "/ttl/retention" }
+  ],
+  "coverage": {
+    "section_found": true,
+    "missing": [],
+    "unknown": [],
+    "duplicate": []
+  }
+}

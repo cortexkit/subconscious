@@ -460,6 +460,9 @@ impl RequestDispatcher {
         if let Some(saturation) = self.pools.saturation() {
             if report.status == HealthStatus::Ok {
                 report.status = HealthStatus::Degraded;
+                if report.summary.is_none() {
+                    report.summary = Some("Busy: requests are waiting.".to_string());
+                }
             }
             report.detail = Some(match report.detail {
                 Some(detail) => format!("{saturation}; {detail}"),
@@ -5666,6 +5669,53 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn health_check_adds_busy_summary_when_promoting_under_saturation() {
+        let mut harness = DispatchHarness::new(HealthReport {
+            status: HealthStatus::Ok,
+            detail: None,
+            metrics: None,
+            summary: None,
+        });
+        harness.saturate().await;
+        advance(Duration::from_millis(7300)).await;
+
+        let report = harness.health(900).await;
+        assert_eq!(report.status, HealthStatus::Degraded);
+        assert_eq!(
+            report.detail.as_deref(),
+            Some("request dispatch saturated: 64/64 in use, oldest waiting 7.3 s")
+        );
+        assert_eq!(
+            report.summary.as_deref(),
+            Some("Busy: requests are waiting.")
+        );
+        harness.release(HANDLER_TASK_CAPACITY + 1).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn health_check_preserves_degraded_summary_under_saturation() {
+        for summary in [None, Some("Storage is read-only.")] {
+            let mut harness = DispatchHarness::new(HealthReport {
+                status: HealthStatus::Degraded,
+                detail: Some("module storage is read-only".to_string()),
+                metrics: None,
+                summary: summary.map(str::to_string),
+            });
+            harness.saturate().await;
+            advance(Duration::from_millis(7300)).await;
+
+            let report = harness.health(900).await;
+            assert_eq!(report.status, HealthStatus::Degraded);
+            assert_eq!(report.summary.as_deref(), summary);
+            assert_eq!(
+                report.detail.as_deref(),
+                Some("request dispatch saturated: 64/64 in use, oldest waiting 7.3 s; module storage is read-only")
+            );
+            harness.release(HANDLER_TASK_CAPACITY + 1).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn health_check_preserves_failing_under_saturation() {
         let mut harness = DispatchHarness::new(HealthReport {
             status: HealthStatus::Failing,
@@ -5678,6 +5728,7 @@ mod tests {
         let report = harness.health(900).await;
         assert_eq!(report.status, HealthStatus::Failing);
         assert_eq!(report.metrics, Some(json!({"heartbeat_age_s": 12})));
+        assert!(report.summary.is_none());
         assert_eq!(
             report.detail.as_deref(),
             Some("request dispatch saturated: 64/64 in use, oldest waiting 7.3 s; module dispatch heartbeat stale")

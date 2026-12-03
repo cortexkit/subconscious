@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.47.3
+
+- Add a plain summary when queued requests make the SDK report degraded health
+  instead of healthy, unless the module already provided a summary.
+
 ## 0.47.2
 
 - Use the actual connection's claim binding for route opens and activity reads,

@@ -20,7 +20,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 
-pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub status [--json]\n\nUse a computer name or fingerprint. Callosum asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
+pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub status [--json]\n\nUse a computer name or fingerprint. Callosum asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
 
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY: &str = "entorhinal";
@@ -34,6 +34,7 @@ const HOSTED_UNAVAILABLE: &str = "The hosted hub isn't available yet.";
 pub(super) enum Action {
     Move { computer: String, wait: Duration },
     Join { computer: String },
+    CancelJoin,
     Status,
 }
 
@@ -54,6 +55,10 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     };
     let action = match tail {
         [verb] if verb == "status" => Action::Status,
+        [verb, flag] if verb == "join" && flag == "--cancel" => Action::CancelJoin,
+        [verb, flag, option] if verb == "join" && flag == "--cancel" && option == "--verbose" => {
+            Action::CancelJoin
+        }
         [verb, target] if verb == "join" => Action::Join {
             computer: computer(target)?,
         },
@@ -123,7 +128,7 @@ impl ModuleCalls for CkClient {
                 CkError::Rejected { .. } => CallFailure::RouteUnavailable,
                 _ => CallFailure::NoReply,
             })?;
-        let timeout = if matches!(method, HUB_SET | join::APPLY) {
+        let timeout = if matches!(method, HUB_SET | join::APPLY | join::CANCEL) {
             CONTROL_RESPONSE_TIMEOUT + response_budget::operator()
         } else {
             CONTROL_RESPONSE_TIMEOUT
@@ -229,6 +234,7 @@ pub(super) async fn run(
     action: Action,
     subc: Option<&Path>,
     json_output: JsonOutput,
+    verbose: bool,
 ) -> Result<(), CkError> {
     if matches!(&action, Action::Move { computer, .. } if computer == "hosted") {
         return Err(message(HOSTED_UNAVAILABLE));
@@ -238,6 +244,7 @@ pub(super) async fn run(
         &mut calls,
         action,
         json_output,
+        verbose,
         &mut io::stdout(),
         &mut io::stderr(),
     )
@@ -248,9 +255,18 @@ async fn run_with(
     calls: &mut impl ModuleCalls,
     action: Action,
     json_output: JsonOutput,
+    verbose: bool,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<(), CkError> {
+    if matches!(action, Action::CancelJoin) {
+        let output = Output {
+            json_output,
+            out,
+            err,
+        };
+        return join::cancel(calls, output, verbose).await;
+    }
     let roster = status::read_roster(calls).await?;
     let action = match action {
         Action::Join { computer } => {

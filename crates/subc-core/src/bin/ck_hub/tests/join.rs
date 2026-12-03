@@ -31,6 +31,14 @@ fn report(state: &str, digest: &str, lines: &[&str]) -> Value {
 }
 
 impl Calls {
+    fn join_cancel(&mut self, code: Option<&str>) {
+        let reply = match code {
+            None => Ok(json!({"result":{"cancelled":true,"hub_id":NEW}})),
+            Some(code) => Err(refusal(code, None)),
+        };
+        self.expect("entorhinal", "hub.join_cancel", json!({}), reply);
+    }
+
     fn inventory(&mut self, devices: Value) {
         self.expect("callosum", "callosum.devices_read", json!({}), Ok(devices));
     }
@@ -91,6 +99,110 @@ impl Calls {
         self.join_bus(bus(Some(NEW), "ok"));
         self.join_status(state, Some(NEW), json!([]));
     }
+}
+
+async fn run_join_cancel(
+    argv: &[&str],
+    code: Option<&str>,
+) -> (Result<(), CkError>, String, String) {
+    let args = super::super::super::parse_args(argv.iter().map(OsString::from)).unwrap();
+    let Command::Hub(action) = args.command else {
+        panic!("expected a hub command");
+    };
+    let mut calls = Calls::default();
+    calls.join_cancel(code);
+    calls.run_verbose(action, args.json, args.verbose).await
+}
+
+#[tokio::test]
+async fn join_cancel_reports_success_in_text_and_json() {
+    let (result, out, err) = run_join_cancel(&["ck", "hub", "join", "--cancel"], None).await;
+    result.unwrap();
+    assert_eq!(out, "Hub join cancelled. This computer keeps using its current hub records; run `ck hub status` to check.\n");
+    assert!(err.is_empty());
+
+    let (result, out, err) =
+        run_join_cancel(&["ck", "hub", "join", "--cancel", "--json"], None).await;
+    result.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({"cancelled":true,"hub_id":NEW})
+    );
+    assert!(err.is_empty());
+}
+
+#[tokio::test]
+async fn join_cancel_explains_refusals_and_preserves_codes_in_json() {
+    for (code, reason) in [
+        (
+            "no_join_pending",
+            "No confirmed hub join is waiting, so there is nothing to cancel.",
+        ),
+        (
+            "join_not_cancellable",
+            "The join has already started changing keys or records and can only finish now. Run `ck hub status` to follow it.",
+        ),
+        ("operator_declined", "You declined the prompt; the join continues."),
+        (
+            "operator_presence_unavailable",
+            "This computer couldn't show the confirmation prompt, so nothing was cancelled.",
+        ),
+        ("hub_unavailable", "The hub connection isn't ready yet; try again shortly."),
+        (
+            "unknown_refusal",
+            "Could not confirm the cancellation; check `ck hub status` before retrying.",
+        ),
+    ] {
+        let (result, out, err) = run_join_cancel(&["ck", "hub", "join", "--cancel"], Some(code)).await;
+        let error = result.unwrap_err();
+        assert_eq!(error.exit_code(), 1);
+        assert_eq!(error.to_string(), reason, "{code}");
+        assert!(out.is_empty() && err.is_empty(), "{code}");
+
+        let (result, out, err) =
+            run_join_cancel(&["ck", "hub", "join", "--cancel", "--json"], Some(code)).await;
+        assert!(matches!(result, Err(CkError::RenderedExit { exit_code: 1 })));
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            json!({"code":code,"message":reason})
+        );
+        assert!(err.is_empty(), "{code}");
+    }
+}
+
+#[tokio::test]
+async fn join_cancel_prints_the_refusal_code_with_either_placement_of_verbose() {
+    for args in [
+        ["ck", "--verbose", "hub", "join", "--cancel"],
+        ["ck", "hub", "join", "--cancel", "--verbose"],
+    ] {
+        let (result, out, err) = run_join_cancel(&args, Some("operator_declined")).await;
+        assert!(matches!(
+            result,
+            Err(CkError::RenderedExit { exit_code: 1 })
+        ));
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            "You declined the prompt; the join continues.\nRefusal code: operator_declined\n"
+        );
+    }
+}
+
+#[test]
+fn join_cancel_requires_no_computer_and_appears_in_help() {
+    let parse_args =
+        |argv: &[&str]| super::super::super::parse_args(argv.iter().map(OsString::from));
+    for args in [
+        ["ck", "hub", "join", "--cancel", "Studio"],
+        ["ck", "hub", "join", "Studio", "--cancel"],
+    ] {
+        assert!(matches!(parse_args(&args), Err(CkError::Usage(_))));
+    }
+    assert!(matches!(
+        parse_args(&["ck", "hub", "--help"]).unwrap().command,
+        Command::Help(text) if text.contains("ck hub join --cancel [--json]")
+    ));
 }
 
 #[tokio::test]
@@ -668,6 +780,7 @@ async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
         &mut calls,
         join_target("Studio"),
         false.into(),
+        false,
         &mut &stdout,
         &mut err,
     )

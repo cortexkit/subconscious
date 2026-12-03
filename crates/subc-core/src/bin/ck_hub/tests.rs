@@ -114,9 +114,18 @@ impl Calls {
     }
 
     async fn run(&mut self, action: Action, json: bool) -> (Result<(), CkError>, String, String) {
+        self.run_verbose(action, json, false).await
+    }
+
+    async fn run_verbose(
+        &mut self,
+        action: Action,
+        json: bool,
+        verbose: bool,
+    ) -> (Result<(), CkError>, String, String) {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let result = run_with(self, action, json.into(), &mut stdout, &mut stderr).await;
+        let result = run_with(self, action, json.into(), verbose, &mut stdout, &mut stderr).await;
         assert!(
             self.0.is_empty(),
             "did not call {} {}",
@@ -588,6 +597,7 @@ async fn hosted_fails_before_opening_a_connection() {
         move_to("hosted"),
         Some(Path::new("no-such-connection-file")),
         false.into(),
+        false,
     )
     .await
     .unwrap_err();

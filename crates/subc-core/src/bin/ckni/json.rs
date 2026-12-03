@@ -52,6 +52,7 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
             ck_hub::Action::Status => JsonForm::Schema("ck.hub.status/v1"),
             ck_hub::Action::Move { .. } => JsonForm::Schema("ck.hub.move/v1"),
             ck_hub::Action::Join { .. } => JsonForm::Schema("ck.hub.join/v1"),
+            ck_hub::Action::CancelJoin => JsonForm::Schema("ck.hub.join.cancel/v1"),
         },
         Command::Quota { .. } => JsonForm::Schema("ck.quota/v1"),
         Command::Setup(_) | Command::SetupExtra(_) => JsonForm::None("setup"),
@@ -399,6 +400,11 @@ mod tests {
                 "hub join studio",
                 PlainOutput::PipedText,
                 JsonForm::Schema("ck.hub.join/v1"),
+            ),
+            (
+                "hub join --cancel",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.hub.join.cancel/v1"),
             ),
             (
                 "setup --dry-run",

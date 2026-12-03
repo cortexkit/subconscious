@@ -573,7 +573,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         return stack_cli::run(action, args.subc, json_output).await;
     }
     if let Command::Hub(action) = args.command {
-        return ck_hub::run(action, args.subc.as_deref(), json_output)
+        return ck_hub::run(action, args.subc.as_deref(), json_output, args.verbose)
             .await
             .map_err(|error| decorate_error(error, args.json, args.subc.as_deref()));
     }

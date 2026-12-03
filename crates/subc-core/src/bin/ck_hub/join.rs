@@ -10,6 +10,7 @@ use super::{
 
 const REPORT: &str = "hub.join_report";
 pub(super) const APPLY: &str = "hub.join_apply";
+pub(super) const CANCEL: &str = "hub.join_cancel";
 const STATUS: &str = "hub.join_status";
 const REPORT_WAIT: Duration = Duration::from_secs(60);
 const STILL_CONNECTING: &str = "This computer is still connecting to the hub. Try again shortly.";
@@ -170,6 +171,59 @@ pub(super) async fn run(
         output_line(output.out, format_args!("{}", format_json_output(&value)?))?;
     }
     result
+}
+
+pub(super) async fn cancel(
+    calls: &mut impl ModuleCalls,
+    output: Output<'_, impl Write, impl Write>,
+    verbose: bool,
+) -> Result<(), CkError> {
+    const UNCONFIRMED: &str =
+        "Could not confirm the cancellation; check `ck hub status` before retrying.";
+    let result = match registry_call(calls, CANCEL, json!({})).await {
+        Ok(result) => result,
+        Err(CallFailure::Refused(refusal)) => {
+            let code = refusal.code.as_str();
+            let reason = match code {
+                "no_join_pending" => "No confirmed hub join is waiting, so there is nothing to cancel.",
+                "join_not_cancellable" => "The join has already started changing keys or records and can only finish now. Run `ck hub status` to follow it.",
+                "operator_declined" => "You declined the prompt; the join continues.",
+                "operator_presence_unavailable" => "This computer couldn't show the confirmation prompt, so nothing was cancelled.",
+                "hub_unavailable" => "The hub connection isn't ready yet; try again shortly.",
+                _ => UNCONFIRMED,
+            };
+            if output.json_output.enabled {
+                let value = output
+                    .json_output
+                    .value(&json!({"code": code, "message": reason}));
+                output_line(output.out, format_args!("{}", format_json_output(&value)?))?;
+            } else if verbose {
+                output_line(output.err, format_args!("{reason}"))?;
+            } else {
+                return Err(message(reason));
+            }
+            if verbose {
+                let code = terminal_safe_string(code);
+                output_line(output.err, format_args!("Refusal code: {code}"))?;
+            }
+            return Err(CkError::RenderedExit { exit_code: 1 });
+        }
+        Err(_) => return Err(message(UNCONFIRMED)),
+    };
+    let hub_id = result["hub_id"]
+        .as_str()
+        .filter(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let Some(hub_id) = hub_id.filter(|_| result["cancelled"] == true) else {
+        return Err(message(UNCONFIRMED));
+    };
+    if output.json_output.enabled {
+        let value = output
+            .json_output
+            .value(&json!({"cancelled": true, "hub_id": hub_id}));
+        output_line(output.out, format_args!("{}", format_json_output(&value)?))
+    } else {
+        output_line(output.out, format_args!("Hub join cancelled. This computer keeps using its current hub records; run `ck hub status` to check."))
+    }
 }
 
 async fn resume(calls: &mut impl ModuleCalls) -> Result<(String, JoinState), CkError> {

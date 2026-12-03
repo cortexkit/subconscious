@@ -255,6 +255,13 @@ Before the link has been confirmed, `hub_id` is null. The completed result
 lists changed IDs; an agent ID appears only if the agent was merged into the
 fleet's agent.
 
+### `ck.hub.join.cancel/v1`
+
+`hub join --cancel` returns `{cancelled:true, hub_id:string}` on success. The
+hub ID is 64 hexadecimal digits. If Entorhinal refuses cancellation, the command
+returns `{code:string, message:string}` and exits with status 1. `ckni --json` adds
+`schema:"ck.hub.join.cancel/v1"`; `ck --json` does not add a schema field.
+
 ### `ck.module.resources/v1`
 
 `module resources`: `{schema, modules:[{module_id, state, spawn_generation?,

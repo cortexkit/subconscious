@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.66
+
+- `ck hub join --cancel` cancels a confirmed hub join before it starts changing keys or records.
+
 ## 0.24.65
 
 - Builds against subc-client-rs 0.47.2, subc-control 0.47.1 and subc-daemon 0.56.3.

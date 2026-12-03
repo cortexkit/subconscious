@@ -38,6 +38,9 @@ impl std::error::Error for SettingsCoverageError {}
 /// page's Settings section.
 /// Containers may have headings but don't require them. Array indices and map
 /// keys do not appear in setting keys. This check does not validate the schema.
+/// A tagged `oneOf` or `anyOf` (object branches with distinct values for a
+/// shared discriminator) requires only its own heading, unless it is the root.
+/// For other `oneOf` and `anyOf` unions, shared keys in sibling branches count once.
 pub fn settings_coverage(
     schema: &Value,
     page: &str,
@@ -76,6 +79,17 @@ struct SchemaKeys {
 impl SchemaKeys {
     /// Returns whether this node describes a container at `path`.
     fn walk(&mut self, schema: &Value, path: &str) -> bool {
+        if ["oneOf", "anyOf"]
+            .into_iter()
+            .filter_map(|keyword| schema.get(keyword).and_then(Value::as_array))
+            .any(|branches| is_tagged_union(branches))
+        {
+            self.known.insert(path.to_owned());
+            if !path.is_empty() {
+                self.required.insert(path.to_owned());
+            }
+            return false;
+        }
         if is_atomic(schema) {
             return false;
         }
@@ -85,9 +99,7 @@ impl SchemaKeys {
             container = true;
             for (name, child) in fields {
                 let key = pointer(path, name);
-                if !self.known.insert(key.clone()) {
-                    self.duplicate.insert(key.clone());
-                }
+                self.record_key(key.clone());
                 if !self.walk(child, &key) {
                     self.required.insert(key);
                 }
@@ -112,14 +124,47 @@ impl SchemaKeys {
             }
         }
 
-        for keyword in ["oneOf", "anyOf", "allOf"] {
+        for keyword in ["oneOf", "anyOf"] {
             if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
-                for branch in branches {
-                    container |= self.walk(branch, path);
-                }
+                container |= self.walk_alternatives(branches, path);
+            }
+        }
+        if let Some(branches) = schema.get("allOf").and_then(Value::as_array) {
+            for branch in branches {
+                container |= self.walk(branch, path);
             }
         }
         container
+    }
+
+    fn walk_alternatives(&mut self, branches: &[Value], path: &str) -> bool {
+        let mut container = false;
+        let mut known = BTreeSet::new();
+        for branch in branches {
+            let mut keys = Self::default();
+            container |= keys.walk(branch, path);
+            // Count a key only once across siblings, but keep collisions inside each branch.
+            known.extend(keys.known);
+            self.required.extend(keys.required);
+            self.duplicate.extend(keys.duplicate);
+        }
+        for key in known {
+            if key == path {
+                // A tagged branch describes the current setting, not a second declaration.
+                self.known.insert(key);
+            } else {
+                self.record_key(key);
+            }
+        }
+        container
+    }
+
+    fn record_key(&mut self, key: String) {
+        if self.known.contains(&key) {
+            self.duplicate.insert(key);
+        } else {
+            self.known.insert(key);
+        }
     }
 }
 
@@ -128,6 +173,53 @@ fn is_atomic(schema: &Value) -> bool {
         schema.get("x-ck-kind").and_then(Value::as_str),
         Some("json" | "credential_ref")
     )
+}
+
+fn is_tagged_union(branches: &[Value]) -> bool {
+    if branches.len() < 2 {
+        return false;
+    }
+    let Some(properties) = branches
+        .iter()
+        .map(|branch| {
+            if branch.get("type").is_some_and(|kind| {
+                let kind = match kind.as_array().map(Vec::as_slice) {
+                    Some([only]) => only,
+                    _ => kind,
+                };
+                kind.as_str() != Some("object")
+            }) {
+                return None;
+            }
+            branch.get("properties")?.as_object()
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+
+    properties[0].keys().any(|name| {
+        let mut seen = Vec::with_capacity(properties.len());
+        properties.iter().all(|fields| {
+            let Some(tag) = fields.get(name).and_then(tag_value) else {
+                return false;
+            };
+            if seen.contains(&tag) {
+                return false;
+            }
+            seen.push(tag);
+            true
+        })
+    })
+}
+
+fn tag_value(schema: &Value) -> Option<&Value> {
+    schema.get("const").or_else(|| {
+        let [tag] = schema.get("enum")?.as_array()?.as_slice() else {
+            return None;
+        };
+        Some(tag)
+    })
 }
 
 fn scan_headings<'a>(page: &'a str, duplicate: &mut BTreeSet<String>) -> (bool, BTreeSet<&'a str>) {
@@ -368,6 +460,76 @@ mod tests {
             &schema,
             "## Settings\n### `/mode/alpha`\n### `/mode/beta`\n### `/mode/gamma`",
         );
+    }
+
+    #[test]
+    fn tagged_unions_are_required_as_single_settings() {
+        for (keyword, variants) in [
+            (
+                "oneOf",
+                json!([
+                    {"type": "object", "properties": {"kind": {"const": "none"}}},
+                    {"type": "object", "properties": {"kind": {"const": "list"}, "tokens": {}}}
+                ]),
+            ),
+            (
+                "anyOf",
+                json!([
+                    {"properties": {"kind": {"enum": ["none"]}}},
+                    {"type": ["object"], "properties": {"kind": {"const": "list"}, "tokens": {}}}
+                ]),
+            ),
+        ] {
+            let union = json!({(keyword): variants});
+            assert_complete(&union, "## Settings");
+
+            let schema = json!({"properties": {"protected_tokens": union}});
+            assert_complete(&schema, "## Settings\n### `/protected_tokens`");
+            let coverage =
+                settings_coverage(&schema, "## Settings\n### `/protected_tokens/tokens`").unwrap();
+            assert_eq!(coverage.missing, ["/protected_tokens"]);
+            assert_eq!(coverage.unknown, ["/protected_tokens/tokens"]);
+            assert!(coverage.duplicate.is_empty());
+        }
+    }
+
+    #[test]
+    fn untagged_alternatives_merge_shared_keys() {
+        for branches in [
+            json!([{"properties": {"kind": {}}}, {"properties": {"kind": {}}}]),
+            json!([
+                {"properties": {"kind": {"const": "same"}}},
+                {"properties": {"kind": {"enum": ["same"]}}}
+            ]),
+            json!([
+                {"properties": {"kind": {"const": "one"}}},
+                {"properties": {"kind": {"enum": ["two", "three"]}}}
+            ]),
+            json!([
+                {"type": ["object", "null"], "properties": {"kind": {"const": "one"}}},
+                {"properties": {"kind": {"const": "two"}}}
+            ]),
+            json!([{"properties": {"kind": {"const": "only"}}}]),
+        ] {
+            let schema = json!({"properties": {"mode": {"oneOf": branches}}});
+            assert_complete(&schema, "## Settings\n### `/mode/kind`");
+        }
+    }
+
+    #[test]
+    fn alternatives_preserve_collisions_within_a_branch_and_outside_sibling_branches() {
+        let schema = json!({
+            "properties": {"external": {}},
+            "anyOf": [
+                {"allOf": [{"properties": {"internal": {}}}, {"properties": {"internal": {}}}]},
+                {"properties": {"internal": {}, "external": {}}}
+            ]
+        });
+        let page = "## Settings\n### `/external`\n### `/internal`";
+        let coverage = settings_coverage(&schema, page).unwrap();
+        assert!(coverage.missing.is_empty());
+        assert!(coverage.unknown.is_empty());
+        assert_eq!(coverage.duplicate, ["/external", "/internal"]);
     }
 
     #[test]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.17
+
+- Require one Settings heading for a tagged union and count keys shared by untagged alternatives only once.
+
 ## 0.1.16
 
 - Admit the `x-ck-ordered` settings display hint: `true` on a `type: "array"`

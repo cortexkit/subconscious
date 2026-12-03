@@ -102,6 +102,7 @@ impl ModuleHandler for BusHandler {
 }
 
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+    install_nats_tls_provider();
     // Version and install commands need neither the async runtime nor supervision.
     let args: Vec<String> = env::args_os()
         .skip(1)
@@ -115,6 +116,41 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         std::process::exit(status);
     }
     run_supervised()
+}
+
+fn install_nats_tls_provider() {
+    // cortexkit-bus-nats enables async-nats/ring, and async-nats builds TLS
+    // configs with the process default. Rustls can't infer a default when a
+    // workspace build unifies its aws_lc_rs and ring features.
+    let _ = async_nats::rustls::crypto::ring::default_provider().install_default();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn nats_tls_sends_client_hello_with_ring_process_default() {
+    use std::time::Duration;
+    use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
+
+    install_nats_tls_provider();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = tokio::spawn(async move {
+        async_nats::ConnectOptions::new()
+            .tls_first()
+            .connect(format!("tls://{addr}"))
+            .await
+    });
+    let record_start = timeout(Duration::from_secs(5), async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut bytes = [0; 6];
+        stream.read_exact(&mut bytes).await.unwrap();
+        bytes
+    })
+    .await
+    .expect("async-nats did not start the TLS handshake");
+    client.abort();
+    assert_eq!(record_start[0], 22, "expected a TLS handshake record");
+    assert_eq!(record_start[5], 1, "expected a ClientHello message");
 }
 
 fn leaf_hub_source(

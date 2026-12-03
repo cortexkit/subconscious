@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.36
+
+- Keep the NATS TLS client on ring when a workspace or release build also
+  enables rustls's AWS-LC provider for `ck`.
+
 ## 0.13.35
 
 - Declare the `network` icon for Message Bus.

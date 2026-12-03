@@ -487,6 +487,8 @@ fn result_envelope(value: &Value) -> Vec<u8> {
 pub fn manifest() -> ModuleManifest {
     let operations = ["module.resources", "module.profile"];
     ModuleManifest::builder("inspect", env!("CARGO_PKG_VERSION"))
+        .display_name(Some("Process Inspector".to_string()))
+        .expect("inspect display name is valid")
         .capabilities(Some(CapabilityDeclarations {
             provides: vec!["flow-scopes/v1".into()],
             requires: vec![],

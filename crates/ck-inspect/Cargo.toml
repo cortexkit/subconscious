@@ -1,6 +1,6 @@
 [package]
 name = "ck-inspect"
-version = "0.5.18"
+version = "0.5.19"
 edition = "2021"
 license = "MIT"
 description = "Read-only supervised process inspection over subc routes."
@@ -30,7 +30,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "ti
 rustix = { version = "1", features = ["process", "param"] }
 
 [dev-dependencies]
-ck-inspect = { path = ".", version = "0.5.18", features = ["test-support"] }
+ck-inspect = { path = ".", version = "0.5.19", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.34
+
+- Declare the `Message Bus` display name in the ck-bus HELLO manifest.
+
 ## 0.13.33
 
 - Use `subc-client-rs` 0.47.0 and update the test dependencies to the matching

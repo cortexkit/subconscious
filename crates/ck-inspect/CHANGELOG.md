@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.19
+
+- Declare the `Process Inspector` display name in the inspect HELLO manifest.
+
 ## 0.5.18
 
 - Use `subc-client-rs` 0.47.0, which requires the re-released transport.

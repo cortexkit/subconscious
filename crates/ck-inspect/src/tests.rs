@@ -579,6 +579,13 @@ fn manifest_is_query_only_and_flow_capable_without_tools() {
     assert!(ops.iter().all(|op| op["kind"] == "query"));
 }
 #[test]
+fn manifest_declares_process_inspector_display_name() {
+    assert_eq!(
+        manifest().display_name.as_deref(),
+        Some("Process Inspector")
+    );
+}
+#[test]
 fn every_refusal_is_terminal_with_detail() {
     for code in [
         "invalid_request",

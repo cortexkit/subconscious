@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.29
+
+- Declare the `MCP Gateway` display name in the supervised MCP gateway HELLO manifest.
+
 ## 0.2.28
 
 - Use `subc-client-rs` 0.47.0 and `subc-transport` 0.19.0, with

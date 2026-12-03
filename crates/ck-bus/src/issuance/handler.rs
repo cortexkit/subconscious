@@ -100,6 +100,8 @@ pub fn advertise(builder: ModuleManifestBuilder) -> ModuleManifest {
         })
         .collect();
     builder
+        .display_name(Some("Message Bus".to_string()))
+        .expect("ck-bus display name is valid")
         .capabilities(Some(CapabilityDeclarations {
             provides: vec![BIND_NO_PROJECT_CAPABILITY.to_string()],
             requires: vec![],
@@ -538,5 +540,11 @@ mod advertise_tests {
             .map(|capabilities| capabilities.provides.clone())
             .unwrap_or_default();
         assert_eq!(provides, vec![BIND_NO_PROJECT_CAPABILITY.to_string()]);
+    }
+
+    #[test]
+    fn manifest_declares_message_bus_display_name() {
+        let manifest = advertise(ModuleManifest::builder("ckbus", "0.0.0"));
+        assert_eq!(manifest.display_name.as_deref(), Some("Message Bus"));
     }
 }

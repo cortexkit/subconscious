@@ -2,6 +2,7 @@
 
 mod held_call;
 mod managed_settings;
+mod manifest;
 mod outage_output;
 mod prompts;
 mod result_size;
@@ -59,7 +60,7 @@ use rmcp::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use subc_control::{CatalogEntry, ClientControlRequest, ClientControlResponse, ConsumerIdentity};
 use subc_protocol::{
-    manifest::{ConsumerRole, ExecutionMode, ModuleManifest, ProviderRole, Tool as ManifestTool},
+    manifest::{ExecutionMode, ProviderRole, Tool as ManifestTool},
     scope::ScopeSelector,
     session::{HealthReport, HealthStatus},
     tool_call::ToolCallRequest,
@@ -1369,7 +1370,9 @@ async fn main() {
     // Offline discovery must stay ahead of all mode parsing and network setup so
     // assembly tooling can read a manifest from a machine with no running daemon.
     if env::args_os().nth(1).is_some_and(|arg| arg == "--manifest") {
-        print_manifest(supervision_manifest(MANIFEST_MODULE_ID.to_string()));
+        manifest::print_manifest(manifest::supervision_manifest(
+            MANIFEST_MODULE_ID.to_string(),
+        ));
         process::exit(0);
     }
     // `ck` probes external commands before dispatch, so answer before logging or
@@ -2359,7 +2362,7 @@ async fn start_supervision_connection(
     let handler = managed_settings::GatewayModule::new(subc.clone(), module_id.clone())?;
     let (handle, serve) = subc_client_rs::serve_with_handle(
         connection_file_path,
-        supervision_manifest(module_id.clone()),
+        manifest::supervision_manifest(module_id.clone()),
         handler,
     )
     .await?;
@@ -2370,60 +2373,6 @@ async fn start_supervision_connection(
             tracing::error!("supervision control loop failed: {error}");
         }
     }))
-}
-
-fn manifest_json(manifest: ModuleManifest) -> serde_json::Value {
-    let mut value = serde_json::to_value(manifest).expect("module manifests serialize");
-    value
-        .as_object_mut()
-        .expect("serialized module manifest is an object")
-        .insert(
-            "runtime_computed".to_string(),
-            serde_json::Value::Array(Vec::new()),
-        );
-    value
-}
-
-fn print_manifest(manifest: ModuleManifest) {
-    println!(
-        "{}",
-        serde_json::to_string(&manifest_json(manifest)).expect("module manifest JSON serializes")
-    );
-}
-
-#[cfg(test)]
-#[test]
-fn manifest_output_keeps_provenance_in_the_static_manifest_object() {
-    let mut manifest = supervision_manifest(MANIFEST_MODULE_ID.to_string());
-    manifest.provenance = Some(
-        subc_protocol::manifest::ManifestProvenance::new()
-            .with_build_git_sha(Some("0123456789abcdef0123456789abcdef01234567".to_string()))
-            .with_wire_crate_version(Some("0.13.0".to_string())),
-    );
-
-    let value = manifest_json(manifest);
-    assert_eq!(
-        value["provenance"],
-        serde_json::json!({
-            "build_git_sha": "0123456789abcdef0123456789abcdef01234567",
-            "wire_crate_version": "0.13.0"
-        })
-    );
-    assert_eq!(value["runtime_computed"], serde_json::json!([]));
-}
-
-fn supervision_manifest(module_id: String) -> ModuleManifest {
-    ModuleManifest::builder(module_id, env!("CARGO_PKG_VERSION"))
-        .provenance(Some(
-            subc_protocol::manifest::build_provenance(
-                option_env!("CK_BUILD_REV"),
-                option_env!("CK_BUILD_LOCK_DIGEST"),
-                None,
-            )
-            .expect("build provenance must be canonical"),
-        ))
-        .consumes(vec![ConsumerRole::ToolClient { of: Vec::new() }])
-        .build()
 }
 
 fn publish_module_connection_file(

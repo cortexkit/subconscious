@@ -62,7 +62,7 @@ fn manifest_is_emitted_offline_without_module_setup() {
     let mut rest = manifest.clone();
     rest.as_object_mut().unwrap().remove("module_version");
     rest.as_object_mut().unwrap().remove("provenance");
-    let baseline = "{\"consumes\":[{\"of\":[],\"role\":\"tool_client\"}],\"module_id\":\"ck-subc-mcp\",\"protocol_ver\":2,\"provides\":[],\"runtime_computed\":[]}";
+    let baseline = "{\"consumes\":[{\"of\":[],\"role\":\"tool_client\"}],\"display_name\":\"MCP Gateway\",\"module_id\":\"ck-subc-mcp\",\"protocol_ver\":2,\"provides\":[],\"runtime_computed\":[]}";
     assert_eq!(
         rest,
         serde_json::from_str::<serde_json::Value>(baseline).unwrap()

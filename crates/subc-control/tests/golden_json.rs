@@ -31,10 +31,11 @@ use subc_protocol::{
 };
 
 #[test]
-fn operation_metadata_matches_golden_json_and_round_trips() {
+fn icon_and_operation_metadata_match_golden_json_and_round_trip() {
     let mut entry = catalog_entry_without_operation_description();
     entry.module_id = "records-provider".to_string();
     let entry = entry
+        .with_icon(Some("file-text".into()))
         .with_operation_titles(BTreeMap::from([(
             "records.list".into(),
             "List records".into(),
@@ -51,7 +52,22 @@ fn operation_metadata_matches_golden_json_and_round_trips() {
             "records.list".into(),
             vec!["media-provider/upload.begin".into()],
         )]));
-    assert_golden("catalog_entry_with_operation_metadata", &entry);
+    let name = "catalog_entry_with_operation_metadata";
+    assert_golden(name, &entry);
+    let mut json = serde_json::to_value(&entry).unwrap();
+    json.sort_all_objects();
+    let canonical = serde_json::to_string_pretty(&json).unwrap();
+    assert_eq!(
+        format!("{canonical}\n").as_bytes(),
+        fs::read(golden_path(name)).unwrap()
+    );
+
+    let legacy: CatalogEntry = serde_json::from_str(include_str!(
+        "golden/catalog_entry_without_operation_description.json"
+    ))
+    .unwrap();
+    assert!(legacy.icon.is_none());
+    assert!(serde_json::to_value(legacy).unwrap().get("icon").is_none());
 }
 
 // Drift-prevention contract: UPDATE_GOLDEN=1 rewrites the committed JSON

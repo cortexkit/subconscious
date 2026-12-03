@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.30
+
+- Declare the `plug` icon for MCP Gateway.
+
 ## 0.2.29
 
 - Declare the `MCP Gateway` display name in the supervised MCP gateway HELLO manifest.

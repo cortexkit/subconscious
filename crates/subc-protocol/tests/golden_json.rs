@@ -1873,8 +1873,10 @@ fn management_surface_builder(
 }
 
 #[test]
-fn operation_metadata_matches_golden_json_and_round_trips() {
+fn icon_and_operation_metadata_match_golden_json_and_round_trip() {
     let titled = management_surface_builder(Some("Show your saved records."))
+        .icon("file-text")
+        .unwrap()
         .operation_title("records.list", "List records")
         .unwrap()
         .operation_group(
@@ -1889,20 +1891,31 @@ fn operation_metadata_matches_golden_json_and_round_trips() {
         .unwrap()
         .build();
     assert_eq!(titled.operation_titles["records.list"], "List records");
-    assert_golden(
-        "management_surface_manifest_with_operation_metadata",
-        &titled,
+    let name = "management_surface_manifest_with_operation_metadata";
+    assert_golden(name, &titled);
+    let mut json = serde_json::to_value(&titled).unwrap();
+    json.sort_all_objects();
+    let canonical = serde_json::to_string_pretty(&json).unwrap();
+    assert_eq!(
+        format!("{canonical}\n").as_bytes(),
+        fs::read(golden_path(name)).unwrap()
     );
 
     let legacy: ModuleManifest = serde_json::from_str(include_str!(
         "golden/management_surface_manifest_without_description.json"
     ))
     .unwrap();
+    assert!(legacy.icon.is_none());
     assert!(legacy.operation_titles.is_empty());
     assert!(legacy.operation_groups.is_empty());
     assert!(legacy.operation_requires.is_empty());
     let legacy = serde_json::to_value(&legacy).unwrap();
-    for field in ["operation_titles", "operation_groups", "operation_requires"] {
+    for field in [
+        "icon",
+        "operation_titles",
+        "operation_groups",
+        "operation_requires",
+    ] {
         assert!(legacy.get(field).is_none());
     }
 }

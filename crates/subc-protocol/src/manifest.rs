@@ -46,6 +46,9 @@ pub struct ModuleManifest {
     /// Human-readable module name. Apps fall back to `module_id` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Lucide icon name. Apps use a generic icon when absent or unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     /// Only an explicit `false` says the module does not host third-party code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts_third_party_code: Option<bool>,
@@ -222,6 +225,7 @@ pub struct ModuleManifest {
 pub struct ModuleManifestBuilder {
     module_id: String,
     display_name: Option<String>,
+    icon: Option<String>,
     hosts_third_party_code: Option<bool>,
     module_version: String,
     protocol_ver: u8,
@@ -263,6 +267,7 @@ impl ModuleManifest {
         ModuleManifestBuilder {
             module_id: module_id.into(),
             display_name: None,
+            icon: None,
             hosts_third_party_code: None,
             module_version: module_version.into(),
             protocol_ver: PROTOCOL_VERSION,
@@ -314,6 +319,14 @@ impl ModuleManifestBuilder {
             validate_display_name(value)?;
         }
         self.display_name = display_name;
+        Ok(self)
+    }
+
+    /// Sets the Lucide icon name without checking it against any app's icon set.
+    pub fn icon(mut self, icon: impl Into<String>) -> Result<Self, IconError> {
+        let icon = icon.into();
+        validate_icon(&icon)?;
+        self.icon = Some(icon);
         Ok(self)
     }
 
@@ -512,6 +525,7 @@ impl ModuleManifestBuilder {
         ModuleManifest {
             module_id: self.module_id,
             display_name: self.display_name,
+            icon: self.icon,
             hosts_third_party_code: self.hosts_third_party_code,
             module_version: self.module_version,
             protocol_ver: self.protocol_ver,
@@ -564,6 +578,8 @@ struct ModuleManifestWire {
     module_id: String,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
     #[serde(default)]
     hosts_third_party_code: Option<Value>,
     module_version: String,
@@ -637,6 +653,9 @@ impl<'de> Deserialize<'de> for ModuleManifest {
             .map_err(D::Error::custom)?
             .protocol_ver(wire.protocol_ver)
             .trust_tier(wire.trust_tier);
+        if let Some(icon) = wire.icon {
+            builder = builder.icon(icon).map_err(D::Error::custom)?;
+        }
         if let Some(hosts) = wire
             .hosts_third_party_code
             .as_ref()
@@ -875,6 +894,46 @@ pub fn validate_hello_display_name(hello: &Value) -> Result<(), DisplayNameError
         None | Some(Value::Null) => Ok(()),
         Some(Value::String(value)) => validate_display_name(value),
         Some(_) => Err(DisplayNameError("must be a string")),
+    }
+}
+
+/// A malformed icon name, reported without echoing untrusted text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IconError(&'static str);
+
+impl fmt::Display for IconError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid manifest icon: {}", self.0)
+    }
+}
+
+impl std::error::Error for IconError {}
+
+fn validate_icon(value: &str) -> Result<(), IconError> {
+    if !(1..=64).contains(&value.len())
+        || !value.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+    {
+        return Err(IconError(
+            "must be 1 to 64 characters matching ^[a-z0-9]+(-[a-z0-9]+)*$",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks the icon before HELLO decoding so a wrong JSON type identifies the field.
+pub fn validate_hello_icon(hello: &Value) -> Result<(), IconError> {
+    match hello
+        .get("manifest")
+        .and_then(|manifest| manifest.get("icon"))
+    {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(value)) => validate_icon(value),
+        Some(_) => Err(IconError("must be a string")),
     }
 }
 
@@ -3608,6 +3667,32 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("display_name"));
+    }
+
+    #[test]
+    fn icon_name_grammar_and_bounds() {
+        for valid in ["1", "brain", "message-square", "shield-check", "a-0-b"] {
+            assert!(validate_icon(valid).is_ok(), "{valid}");
+        }
+        assert!(validate_icon(&"a".repeat(64)).is_ok());
+
+        for invalid in [
+            "",
+            "Brain",
+            "text icon",
+            "text_icon",
+            "-brain",
+            "brain-",
+            "message--square",
+            "brain\n",
+            "bräin",
+            &"a".repeat(65),
+        ] {
+            let error = ModuleManifest::builder("provider", "1.0.0")
+                .icon(invalid)
+                .unwrap_err();
+            assert!(error.to_string().contains("icon"), "{invalid:?}: {error}");
+        }
     }
 
     #[test]

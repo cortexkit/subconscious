@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.56.6"
+version = "0.56.7"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -57,10 +57,10 @@ semver = "1.0.28"
 sha2 = "0.10"
 subtle = "2"
 subc-config = { path = "../subc-config", version = "0.1.13" }
-subc-control = { path = "../subc-control", version = "0.47.2" }
+subc-control = { path = "../subc-control", version = "0.47.3" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.4" }
 subc-os = { path = "../subc-os", version = "0.1.62", features = ["tokio"] }
-subc-protocol = { path = "../subc-protocol", version = "0.39.1" }
+subc-protocol = { path = "../subc-protocol", version = "0.39.2" }
 subc-transport = { path = "../subc-transport", version = "0.19.1" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.0" }
 tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }

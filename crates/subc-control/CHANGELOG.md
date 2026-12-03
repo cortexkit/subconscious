@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.47.3
+
+- Read an optional Lucide icon name on `CatalogEntry`.
+
 ## 0.47.2
 
 - Expose management operation titles, groups, and dependencies on `CatalogEntry`

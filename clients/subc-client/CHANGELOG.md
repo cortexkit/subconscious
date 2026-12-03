@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Declare a module's Lucide icon name with `managementSurfaceManifest` and
+  read it on `CatalogEntry`.
+
 - Declare management operation titles, groups, and dependencies with
   `managementSurfaceManifest` and read the maps on `CatalogEntry`.
 

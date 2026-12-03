@@ -433,6 +433,13 @@ impl ControlHandler {
                 err.to_string(),
             )?]);
         }
+        if let Err(err) = validate_hello_icon(&hello_value) {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "invalid_manifest",
+                err.to_string(),
+            )?]);
+        }
         if let Err(err) = validate_hello_operation_metadata(&hello_value) {
             return Ok(vec![control_error_frame(
                 &frame,

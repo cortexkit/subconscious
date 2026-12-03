@@ -1,5 +1,6 @@
 {
   "control_ops": [],
+  "icon": "file-text",
   "module_id": "records-provider",
   "module_version": "0.7.0",
   "operation_groups": {

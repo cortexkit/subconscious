@@ -13,6 +13,7 @@
     },
     "vault_grants": []
   },
+  "icon": "file-text",
   "module_id": "management-surface",
   "module_version": "1.2.3",
   "operation_groups": {

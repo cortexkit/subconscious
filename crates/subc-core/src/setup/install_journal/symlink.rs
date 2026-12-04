@@ -14,6 +14,24 @@ pub(in crate::setup) fn place(
     crate::window::upgrade_recording::record(|recording| {
         recording.prepare_symlink(journal.id(), target, old.clone(), new.map(Path::to_owned))
     })?;
+    place_with_previous(journal, target, old, new)
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::setup) fn place_local(
+    journal: &mut Journal,
+    target: &Path,
+    new: Option<&Path>,
+) -> Result<(), String> {
+    place_with_previous(journal, target, link(target)?, new)
+}
+
+fn place_with_previous(
+    journal: &mut Journal,
+    target: &Path,
+    old: Option<PathBuf>,
+    new: Option<&Path>,
+) -> Result<(), String> {
     let parent = target
         .parent()
         .ok_or_else(|| message(target, "link needs a parent"))?;
@@ -22,7 +40,7 @@ pub(in crate::setup) fn place(
         journal.id(),
         journal.next_index()
     ));
-    let index = journal.prepare(Step {
+    let index = journal.prepare_local(Step {
         target: target.to_owned(),
         action: Action::Symlink(FileStep {
             before: old.as_deref().map(path_digest),

@@ -59,7 +59,7 @@ struct Ready {
     plan: UpgradePlan,
     observed: UpgradeObserved,
     discovered: Vec<ManagedUpgradeTarget>,
-    index: super::release_index::ReleaseIndex,
+    index: super::release_index::SignedIndex,
 }
 
 #[derive(Default)]
@@ -186,7 +186,7 @@ impl SetupUpgradeService {
             Output = Result<
                 (
                     super::update_cache::UpdateMetadata,
-                    super::release_index::ReleaseIndex,
+                    super::release_index::SignedIndex,
                 ),
                 CheckError,
             >,
@@ -401,6 +401,7 @@ pub fn operation_stage(operation: &UpgradeOperation) -> Option<(UpgradeTarget, &
             (*target, super::upgrade_executor::MESSAGE_BUS_STAGE)
         }
         UpgradeOperation::ObservePlatform => return None,
+        UpgradeOperation::RepairDesktop { target } => (*target, "desktop-repair"),
         UpgradeOperation::DownloadAndVerify { target } => (*target, "download-and-verify"),
         UpgradeOperation::CreateRollbackCopy { target } => (*target, "rollback-copy"),
         UpgradeOperation::StopModule { target } => (*target, "module-stop"),
@@ -599,6 +600,11 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
 
     fn finish_verified(&mut self, target: UpgradeTarget) -> Result<(), String> {
         self.inner.finish_verified(target)
+    }
+    fn repair_desktop(&mut self, target: UpgradeTarget) -> Result<String, String> {
+        self.stage(Some(target), "desktop-repair", |backend| {
+            backend.repair_desktop(target)
+        })
     }
     fn configure_message_hub(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
         let mut changed = false;
@@ -825,12 +831,14 @@ mod tests {
                             checked_at_unix_secs: 0,
                             targets: BTreeMap::new(),
                         },
-                        super::super::release_index::ReleaseIndex {
-                            schema: 1,
-                            channel: "alpha".into(),
-                            generated_at_ms: 0,
-                            components: BTreeMap::new(),
-                        },
+                        super::super::release_index::SignedIndex::unsigned_fixture(
+                            super::super::release_index::ReleaseIndex {
+                                schema: 1,
+                                channel: "alpha".into(),
+                                generated_at_ms: 0,
+                                components: BTreeMap::new(),
+                            },
+                        ),
                     ))
                 },
                 &mut CheckDetails::default(),

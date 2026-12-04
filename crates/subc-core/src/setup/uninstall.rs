@@ -140,6 +140,17 @@ pub fn uninstall<R: CommandRunner>(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        let launchers = inventory.paths_for_kind(super::desktop::LAUNCHER_KIND);
+        if !launchers.is_empty() {
+            for path in launchers {
+                remove_owned_path(super::desktop::LAUNCHER_KIND, &path, inventory, &mut report)?;
+            }
+            super::desktop::remove_pair(inventory)?;
+        }
+    }
+
     Ok(report)
 }
 

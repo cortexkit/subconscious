@@ -7,7 +7,7 @@ use chrono::{DateTime, Local};
 
 use super::{
     inventory::Inventory,
-    release_index::ReleaseIndex,
+    release_index::{ReleaseIndex, ReleaseIndexStores},
     store_snapshot,
     upgrade::{self, ManagedUpgradeTarget},
     PlanOutcome, UpgradeOperation, UpgradePlan,
@@ -257,6 +257,10 @@ pub fn plan_backup(
                 .get_mut(&found.destination)
                 .expect("planned binary")
                 .module = target.component.module_id().map(str::to_owned);
+        }
+        #[cfg(target_os = "linux")]
+        if target.component == super::model::Component::AlfonsoDesktop {
+            backup.file(super::desktop::helper_path(&found.destination), false, true);
         }
         if target.is_self_replacing() {
             backup.file(super::ckni::link_path(&found.destination), false, false);

@@ -641,6 +641,7 @@ fn desired_values_with_key(
                 }),
             );
         }
+        Component::AlfonsoDesktop => {}
         Component::Claustrum
         | Component::Plexus
         | Component::Basal

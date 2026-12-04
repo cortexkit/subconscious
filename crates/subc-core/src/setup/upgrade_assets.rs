@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::{
     file_modes,
     model::{AlphaTarget, UpgradeTarget},
-    release_index::{self, ReleaseIndex},
+    release_index::{self, ReleaseIndexStores, SignedIndex},
     update_check::upgrade_target_index_path,
 };
 
@@ -121,12 +121,22 @@ pub trait UpgradeAssetFetcher {
 
 /// Downloads the archive URL named by a previously fetched signed index.
 pub struct ReleaseUpgradeAssetFetcher {
-    index: ReleaseIndex,
+    index: SignedIndex,
 }
 
 impl ReleaseUpgradeAssetFetcher {
-    pub fn from_index(index: ReleaseIndex) -> Self {
+    pub fn from_signed_index(index: SignedIndex) -> Self {
         Self { index }
+    }
+
+    #[cfg(test)]
+    pub fn from_index(index: release_index::ReleaseIndex) -> Self {
+        Self::from_signed_index(SignedIndex::unsigned_fixture(index))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn signed_index(&self) -> &SignedIndex {
+        &self.index
     }
 
     pub(super) fn store_formats(
@@ -276,6 +286,15 @@ pub(super) fn prepare_upgrade_asset_with_runner<
             reason,
         }
     })?;
+    #[cfg(target_os = "linux")]
+    if target.component == super::model::Component::AlfonsoDesktop {
+        super::desktop::validate_helper(&candidate).map_err(|reason| {
+            UpgradeAssetError::Extraction {
+                asset: names.archive.clone(),
+                reason,
+            }
+        })?;
+    }
     Ok(PreparedUpgradeAsset {
         names,
         candidate,
@@ -344,7 +363,7 @@ fn platform_binary(binary: &str) -> String {
 fn download_failure_does_not_claim_the_release_asset_is_missing() {
     let root = cortexkit_test_support::ScratchDir::new("upgrade-download-refusal");
     let target = super::components::upgrade_roster([super::model::Component::Aft])[0];
-    let index: ReleaseIndex = serde_json::from_value(serde_json::json!({
+    let index: release_index::ReleaseIndex = serde_json::from_value(serde_json::json!({
         "schema":1, "channel":"alpha", "generated_at_ms":0,
         "components":{"aft":{"release":"v1.0.0", "version":"1.0.0",
             "assets":{"linux-x64":{"ck-aft":{"url":"http://127.0.0.1:0/ck-aft.zip", "sha256":"00"}}}}}

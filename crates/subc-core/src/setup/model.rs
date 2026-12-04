@@ -36,10 +36,11 @@ pub enum Component {
     Occipital,
     Colliculus,
     Engram,
+    AlfonsoDesktop,
 }
 
 impl Component {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Core,
         Self::Aft,
         Self::Mc,
@@ -61,6 +62,7 @@ impl Component {
         Self::Occipital,
         Self::Colliculus,
         Self::Engram,
+        Self::AlfonsoDesktop,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -86,12 +88,13 @@ impl Component {
             Self::Occipital => "occipital",
             Self::Colliculus => "colliculus",
             Self::Engram => "engram",
+            Self::AlfonsoDesktop => "alfonso-desktop",
         }
     }
 
     pub const fn module_id(self) -> Option<&'static str> {
         match self {
-            Self::Core => None,
+            Self::Core | Self::AlfonsoDesktop => None,
             Self::Mc => Some("magic-context"),
             Self::Thalamus => Some("thalamus-harness"),
             _ => Some(self.label()),
@@ -113,6 +116,8 @@ impl Component {
             (Self::Prefrontal, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
                 Some("Agent Coordination is not offered on Windows yet")
             }
+            (Self::AlfonsoDesktop, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64) => None,
+            (Self::AlfonsoDesktop, _) => Some("Alfonso Desktop is not offered on this platform (Linux only)"),
             _ => None,
         }
     }
@@ -131,6 +136,7 @@ impl Component {
     pub const fn display_name(self) -> Option<&'static str> {
         match self {
             Self::Claustrum => self.built_in_name(),
+            Self::AlfonsoDesktop => Some("Alfonso Desktop"),
             _ => self.plain_name(),
         }
     }
@@ -175,6 +181,7 @@ impl fmt::Display for Component {
         // The release-index and journal id stays `core`; operator text does not.
         match self {
             Self::Core => formatter.write_str("CortexKit"),
+            Self::AlfonsoDesktop => formatter.write_str("Alfonso Desktop"),
             _ => formatter.write_str(self.label()),
         }
     }
@@ -1021,6 +1028,7 @@ pub struct UpgradeObserved {
     /// Each omitted target and the installed program whose version was unknown.
     pub(super) skipped_for_unknown_version: BTreeMap<UpgradeTarget, UpgradeTarget>,
     pub(super) registration_channels_to_add: BTreeSet<UpgradeTarget>,
+    pub(super) desktop_repair: bool,
     pub supervised_modules: BTreeSet<String>,
     pub daemon_unreachable_reason: Option<String>,
 }
@@ -1044,6 +1052,7 @@ impl UpgradeObserved {
             installed_core_version: None,
             skipped_for_unknown_version: BTreeMap::new(),
             registration_channels_to_add: BTreeSet::new(),
+            desktop_repair: false,
             supervised_modules: BTreeSet::new(),
             daemon_unreachable_reason: None,
         }
@@ -1075,6 +1084,7 @@ pub enum UpgradeOperation {
     ObservePlatform,
     ConfigureMessageHub { target: UpgradeTarget },
     AddRegistrationChannel { target: UpgradeTarget },
+    RepairDesktop { target: UpgradeTarget },
     GrantMessageKeys { target: UpgradeTarget },
     ConfigureMessageBus { target: UpgradeTarget },
     DownloadAndVerify { target: UpgradeTarget },
@@ -1107,6 +1117,9 @@ impl fmt::Display for UpgradeOperation {
                 "add modules.{}.registration_channel: true",
                 target.module_id().unwrap_or(target.label())
             ),
+            Self::RepairDesktop { .. } => {
+                formatter.write_str("repair Alfonso Desktop launcher and signed index")
+            }
             Self::GrantMessageKeys { .. } => formatter.write_str(super::message_plane::GRANT_STEP),
             Self::ConfigureMessageBus { .. } => {
                 formatter.write_str("message bus: checked after the vault is live")

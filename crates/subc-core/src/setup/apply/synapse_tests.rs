@@ -21,6 +21,7 @@ fn asset(root: &ScratchDir, name: &str, body: &str) -> IndexAsset {
         sha256: format!("{:x}", Sha256::digest(&bytes)),
         bytes: bytes.len() as u64,
         reports: Some("1.0.0".into()),
+        executable_sha256: None,
     }
 }
 

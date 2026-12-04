@@ -5,24 +5,19 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(test)]
 use base64::Engine;
-use ed25519_dalek::{Signature, VerifyingKey};
-use hex_literal::hex;
-use serde::Deserialize;
-use serde_json::value::RawValue;
+#[cfg(test)]
+pub(super) use cortexkit_release_index::IndexComponent;
+#[cfg(test)]
+use cortexkit_release_index::RELEASE_INDEX_PUBKEY;
+use cortexkit_release_index::{
+    release_index_pubkey, verify_and_parse_with_key, VerifyError, RELEASE_INDEX_KEY_GENERATION,
+};
+pub(super) use cortexkit_release_index::{IndexAsset, ReleaseIndex};
 use std::collections::BTreeMap;
 
 use super::{file_modes, model::Component, release_stores, runtime::powershell_command};
-
-/// Generation 1 verifying key for the CortexKit release index.
-///
-/// A later generation ships in a new `ck` before the index worker switches
-/// keys; this binary will not accept a document signed by any other key.
-pub const RELEASE_INDEX_PUBKEY: [u8; 32] =
-    hex!("abee088dcc7cc2a0ddcf979ae75b58437fb50c8a0f931306b6f9db055d676897");
-
-/// Key generation expected by this `ck` when verifying `index.json.sig`.
-pub const RELEASE_INDEX_KEY_GENERATION: u32 = 1;
 
 pub const DEFAULT_RELEASE_INDEX_URL: &str = "https://cortexkit.io/releases/v1/index.json";
 
@@ -30,23 +25,43 @@ pub const DEFAULT_RELEASE_INDEX_URL: &str = "https://cortexkit.io/releases/v1/in
 /// stale document means the ingester is down, not that nothing was released.
 pub const INDEX_FRESHNESS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// The signed release document CortexKit publishes. Unknown fields are
-/// ignored so the index can grow additively without breaking older `ck`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct ReleaseIndex {
-    #[allow(dead_code)]
-    pub schema: u32,
-    #[allow(dead_code)]
-    pub channel: String,
-    pub generated_at_ms: u64,
-    #[serde(default)]
-    pub components: BTreeMap<String, IndexComponent>,
+/// A verified response and the exact bytes that were authenticated.
+#[derive(Clone, Debug)]
+pub struct SignedIndex {
+    pub bytes: Vec<u8>,
+    pub signature: String,
+    pub index: ReleaseIndex,
 }
 
-impl ReleaseIndex {
-    pub(super) fn store_formats(
+impl std::ops::Deref for SignedIndex {
+    type Target = ReleaseIndex;
+
+    fn deref(&self) -> &ReleaseIndex {
+        &self.index
+    }
+}
+
+#[cfg(test)]
+impl SignedIndex {
+    pub(super) fn unsigned_fixture(index: ReleaseIndex) -> Self {
+        Self {
+            bytes: Vec::new(),
+            signature: String::new(),
+            index,
+        }
+    }
+}
+
+pub(super) trait ReleaseIndexStores {
+    fn store_formats(&self) -> BTreeMap<Component, Result<release_stores::StoreFormats, String>>;
+    fn store_formats_for(
         &self,
-    ) -> BTreeMap<Component, Result<release_stores::StoreFormats, String>> {
+        component: Component,
+    ) -> Option<Result<release_stores::StoreFormats, String>>;
+}
+
+impl ReleaseIndexStores for ReleaseIndex {
+    fn store_formats(&self) -> BTreeMap<Component, Result<release_stores::StoreFormats, String>> {
         Component::ALL
             .into_iter()
             .filter_map(|component| {
@@ -56,7 +71,7 @@ impl ReleaseIndex {
             .collect()
     }
 
-    pub(super) fn store_formats_for(
+    fn store_formats_for(
         &self,
         component: Component,
     ) -> Option<Result<release_stores::StoreFormats, String>> {
@@ -69,30 +84,6 @@ impl ReleaseIndex {
                 .map_err(|_| format!("{component} declares malformed stores `{}`", raw.get())),
         )
     }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct IndexComponent {
-    pub release: String,
-    #[serde(default)]
-    pub version: Option<String>,
-    #[serde(default)]
-    pub requires_core: Option<String>,
-    /// Check this at planning time so a malformed declaration only refuses its module.
-    #[serde(default)]
-    pub stores: Option<Box<RawValue>>,
-    #[serde(default)]
-    pub assets: BTreeMap<String, BTreeMap<String, IndexAsset>>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct IndexAsset {
-    pub url: String,
-    pub sha256: String,
-    #[serde(default)]
-    pub bytes: u64,
-    #[serde(default)]
-    pub reports: Option<String>,
 }
 
 /// Typed refusals for a signed index. None of them install anything.
@@ -144,29 +135,13 @@ pub fn index_url() -> String {
 /// Download `index.json` in one request, read the Ed25519 signature from the
 /// `X-CortexKit-Signature-Ed25519` response header, verify it against the
 /// embedded generation-1 key, parse, and refuse a stale document.
-pub fn fetch_index(url: &str, deadline: Duration) -> Result<ReleaseIndex, IndexRefusal> {
-    // This gate keeps the environment-supplied fixture key out of the shipped
-    // verifier. Reading it in production would let runtime configuration replace
-    // the embedded key that authenticates the release index.
-    #[cfg(feature = "test-support")]
-    if let Some(key) = test_release_index_key() {
-        return fetch_index_with_verifying_key(url, &key, RELEASE_INDEX_KEY_GENERATION, deadline);
-    }
+pub fn fetch_index(url: &str, deadline: Duration) -> Result<SignedIndex, IndexRefusal> {
     fetch_index_with_verifying_key(
         url,
-        &RELEASE_INDEX_PUBKEY,
+        &release_index_pubkey(),
         RELEASE_INDEX_KEY_GENERATION,
         deadline,
     )
-}
-
-#[cfg(feature = "test-support")]
-fn test_release_index_key() -> Option<[u8; 32]> {
-    let encoded = std::env::var("CK_TEST_RELEASE_INDEX_PUBKEY").ok()?;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .ok()?;
-    decoded.try_into().ok()
 }
 
 /// How long an installer may wait for the index. Generous: an install is an
@@ -180,7 +155,7 @@ pub fn fetch_index_with_verifying_key(
     pubkey: &[u8; 32],
     key_generation: u32,
     deadline: Duration,
-) -> Result<ReleaseIndex, IndexRefusal> {
+) -> Result<SignedIndex, IndexRefusal> {
     fetch_index_at(url, pubkey, key_generation, unix_now_ms(), deadline)
 }
 
@@ -192,7 +167,7 @@ fn fetch_index_at(
     key_generation: u32,
     now_ms: u64,
     deadline: Duration,
-) -> Result<ReleaseIndex, IndexRefusal> {
+) -> Result<SignedIndex, IndexRefusal> {
     let workspace = temporary_path("index");
     file_modes::create_private_directory(&workspace).map_err(|reason| {
         IndexRefusal::Unreachable {
@@ -236,14 +211,19 @@ fn fetch_index_at(
             key_generation,
         });
     };
-    verify_and_parse(
+    let index = verify_fresh_index(
         &index_bytes,
-        signature.trim(),
+        &signature,
         url,
         pubkey,
         key_generation,
         now_ms,
-    )
+    )?;
+    Ok(SignedIndex {
+        bytes: index_bytes,
+        signature,
+        index,
+    })
 }
 
 /// The transport enforces `deadline` itself. A caller that merely stops
@@ -356,7 +336,7 @@ fn signature_from_dump_header(contents: &str) -> Option<String> {
     found.filter(|value| !value.is_empty())
 }
 
-fn verify_and_parse(
+fn verify_fresh_index(
     index_bytes: &[u8],
     signature_base64: &str,
     url: &str,
@@ -364,26 +344,18 @@ fn verify_and_parse(
     key_generation: u32,
     now_ms: u64,
 ) -> Result<ReleaseIndex, IndexRefusal> {
-    let signature_invalid = || IndexRefusal::SignatureInvalid {
-        url: url.to_string(),
-        key_generation,
-    };
-    let signature_bytes = base64::engine::general_purpose::STANDARD
-        .decode(signature_base64.as_bytes())
-        .map_err(|_| signature_invalid())?;
-    let signature_array: [u8; 64] = signature_bytes
-        .try_into()
-        .map_err(|_| signature_invalid())?;
-    let signature = Signature::from_bytes(&signature_array);
-    let verifying_key = VerifyingKey::from_bytes(pubkey).map_err(|_| signature_invalid())?;
-    verifying_key
-        .verify_strict(index_bytes, &signature)
-        .map_err(|_| signature_invalid())?;
-
-    let index: ReleaseIndex =
-        serde_json::from_slice(index_bytes).map_err(|error| IndexRefusal::Malformed {
-            url: url.to_string(),
-            reason: error.to_string(),
+    let index =
+        verify_and_parse_with_key(index_bytes, signature_base64, pubkey).map_err(|error| {
+            match error {
+                VerifyError::SignatureInvalid => IndexRefusal::SignatureInvalid {
+                    url: url.to_string(),
+                    key_generation,
+                },
+                VerifyError::Malformed(error) => IndexRefusal::Malformed {
+                    url: url.to_string(),
+                    reason: error.to_string(),
+                },
+            }
         })?;
     if now_ms.saturating_sub(index.generated_at_ms) > INDEX_FRESHNESS.as_millis() as u64 {
         return Err(IndexRefusal::Stale {
@@ -564,7 +536,7 @@ mod tests {
         pubkey: &[u8; 32],
         now_ms: u64,
     ) -> Result<ReleaseIndex, IndexRefusal> {
-        verify_and_parse(
+        verify_fresh_index(
             bytes,
             signature,
             "https://cortexkit.io/releases/v1/index.json",
@@ -848,7 +820,7 @@ mod tests {
             Duration::from_secs(10),
         )
         .expect("signed fixture");
-        assert_eq!(index.components["core"].release, "subc-core-v0.16.0");
+        assert_eq!(index.index.components["core"].release, "subc-core-v0.16.0");
     }
 
     /// A valid Ed25519 signature over `{"schema":1}` made by the RFC 8032
@@ -860,7 +832,7 @@ mod tests {
         let message = b"{\"schema\":1}";
         let signature =
             "fjYZ87Tka7M+yJ+lmjD7vjSjflypCGi2KIvmSktgssO79FN8/mntGhobmTCwYDeQRAEAu7oDdv7zrAkI9N9uDA==";
-        let error = verify_and_parse(
+        let error = verify_fresh_index(
             message,
             signature,
             "https://cortexkit.io/releases/v1/index.json",

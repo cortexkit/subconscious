@@ -17,7 +17,9 @@ use super::{
         AlphaTarget, Component, CoreVersion, PlatformObservation, ReleaseAvailability,
         UnownedBinary,
     },
-    release_index::{self, IndexAsset, IndexRefusal, ReleaseIndex},
+    release_index::{
+        self, IndexAsset, IndexRefusal, ReleaseIndex, ReleaseIndexStores, SignedIndex,
+    },
 };
 
 /// Digests of the two files involved in a managed placement.
@@ -94,7 +96,7 @@ pub struct ReleaseArtifactSource {
     pub(super) runner: Box<dyn super::runtime::CommandRunner>,
     target: AlphaTarget,
     index_url: String,
-    index: Option<Result<ReleaseIndex, IndexRefusal>>,
+    index: Option<Result<SignedIndex, IndexRefusal>>,
     prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
     retry_component: Component,
     verbose: bool,
@@ -121,6 +123,11 @@ impl ReleaseArtifactSource {
 
     #[cfg(test)]
     pub fn from_index(index: ReleaseIndex, target: AlphaTarget) -> Self {
+        Self::from_signed_index(SignedIndex::unsigned_fixture(index), target)
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_signed_index(index: SignedIndex, target: AlphaTarget) -> Self {
         Self {
             runner: Box::new(super::runtime::SystemCommandRunner),
             target,
@@ -150,7 +157,7 @@ impl ReleaseArtifactSource {
     /// Fetching again could compare a floor from generation N+1 with assets
     /// already selected from generation N.
     pub(super) fn cloned_index(&mut self) -> Result<ReleaseIndex, String> {
-        self.loaded_index().cloned()
+        Ok(self.loaded_index()?.index.clone())
     }
 
     pub fn release_availability(
@@ -246,7 +253,7 @@ impl ReleaseArtifactSource {
             }))
     }
 
-    fn loaded_index(&mut self) -> Result<&ReleaseIndex, String> {
+    pub(super) fn loaded_index(&mut self) -> Result<&SignedIndex, String> {
         if self.index.is_none() {
             self.index = Some(release_index::fetch_index(
                 &self.index_url,
@@ -307,10 +314,10 @@ impl ReleaseArtifactSource {
 
 /// A release asset downloaded, digest-verified, and extracted into a temp dir
 /// that is removed on drop. `candidate` is the binary at the archive root.
-struct FetchedCandidate {
+pub(super) struct FetchedCandidate {
     temp: PathBuf,
-    candidate: PathBuf,
-    archive_sha256: String,
+    pub(super) candidate: PathBuf,
+    pub(super) archive_sha256: String,
 }
 
 impl Drop for FetchedCandidate {
@@ -320,6 +327,11 @@ impl Drop for FetchedCandidate {
 }
 
 impl ReleaseArtifactSource {
+    #[cfg(target_os = "linux")]
+    pub(super) fn target(&self) -> AlphaTarget {
+        self.target
+    }
+
     pub(super) fn prefetch_install(
         &mut self,
         component: Component,
@@ -359,7 +371,7 @@ impl ReleaseArtifactSource {
         }
     }
 
-    fn fetch_candidate(
+    pub(super) fn fetch_candidate(
         &mut self,
         component: Component,
         binary: &str,
@@ -386,7 +398,12 @@ impl ReleaseArtifactSource {
                 .as_nanos()
         ));
         file_modes::create_private_directory(&temp)?;
-        let archive = temp.join(&archive_name);
+        let mut fetched = FetchedCandidate {
+            temp,
+            candidate: PathBuf::new(),
+            archive_sha256: String::new(),
+        };
+        let archive = fetched.temp.join(&archive_name);
         #[cfg(unix)]
         file_modes::create_new_file(&archive, 0o600)?;
         let progress = |done_bytes| {
@@ -415,11 +432,16 @@ impl ReleaseArtifactSource {
             .map_err(|error| format!("could not inspect {archive_name}: {error}"))?
             .len();
         progress(archive_bytes);
+        let name = if component == Component::AlfonsoDesktop {
+            "Alfonso Desktop"
+        } else {
+            binary
+        };
         println!(
-            "  downloaded and verified {binary} ({})",
+            "  downloaded and verified {name} ({})",
             format_mebibytes(archive_bytes)
         );
-        let extracted = temp.join("extracted");
+        let extracted = fetched.temp.join("extracted");
         if bundle {
             #[cfg(unix)]
             file_modes::create_private_directory(&extracted)?;
@@ -442,11 +464,13 @@ impl ReleaseArtifactSource {
         }
         // The binary is executed after placement whatever mode the archive gave it.
         file_modes::set_new_file_mode(&candidate, 0o755)?;
-        Ok(FetchedCandidate {
-            temp,
-            candidate,
-            archive_sha256: expected,
-        })
+        #[cfg(target_os = "linux")]
+        if component == Component::AlfonsoDesktop {
+            super::desktop::validate_helper(&candidate)?;
+        }
+        fetched.candidate = candidate;
+        fetched.archive_sha256 = expected;
+        Ok(fetched)
     }
 }
 
@@ -526,7 +550,7 @@ impl ArtifactSource for ReleaseArtifactSource {
     fn acceptance(&mut self, component: Component, binary: &str) -> Result<Acceptance, String> {
         let asset = self.lookup_asset(component, binary)?;
         Ok(match asset.reports {
-            _ if binary == NATIVE_HOST => Acceptance::DigestOnly,
+            _ if digest_only_binary(binary) => Acceptance::DigestOnly,
             Some(reports) => Acceptance::Reports(reports),
             None => Acceptance::RunsAndReports,
         })
@@ -591,7 +615,7 @@ pub fn component_binaries(component: Component) -> &'static [&'static str] {
 /// them; that test is what makes a second table admissible.
 pub fn module_program(component: Component) -> Option<&'static str> {
     match component {
-        Component::Core => None,
+        Component::Core | Component::AlfonsoDesktop => None,
         Component::Aft => Some("ck-aft"),
         Component::Mc => Some("ck-mc"),
         Component::Insula => Some("ck-insula"),
@@ -668,7 +692,7 @@ pub(super) fn component_needs(component: Component) -> &'static [Component] {
         Basal => &[Core, Cingulate, Entorhinal],
         Callosum | Thalamus => &[Core, Claustrum],
         Colliculus => &[Core, Striatum, Claustrum, Fusiform],
-        Prefrontal | Occipital | Engram => &[Core],
+        Prefrontal | Occipital | Engram | AlfonsoDesktop => &[Core],
     }
 }
 
@@ -692,6 +716,11 @@ pub(super) fn has_checklist_build(component: Component, target: AlphaTarget) -> 
 }
 
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";
+const DESKTOP_BINARIES: &[&str] = &[Component::AlfonsoDesktop.label()];
+
+pub(super) fn digest_only_binary(binary: &str) -> bool {
+    binary == NATIVE_HOST || binary == Component::AlfonsoDesktop.label()
+}
 
 pub(super) fn is_new_component_module(component: Component, binary: &str) -> bool {
     component.plain_name().is_some() && module_program(component) == Some(binary)
@@ -770,6 +799,10 @@ pub fn component_binaries_for_target(
         (Component::Occipital, _) => &["ck-occipital"],
         (Component::Colliculus, _) => &["ck-colliculus"],
         (Component::Engram, _) => &["ck-engram"],
+        (Component::AlfonsoDesktop, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64) => {
+            DESKTOP_BINARIES
+        }
+        (Component::AlfonsoDesktop, _) => &[],
     }
 }
 
@@ -781,6 +814,12 @@ pub fn component_binary_paths(component: Component, binary_home: &Path) -> Vec<s
 }
 
 pub(super) fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if binary == Component::AlfonsoDesktop.label() {
+        if let Ok(paths) = cortexkit_release_index::linux::LinuxPaths::from_env() {
+            return paths.app_install_path();
+        }
+    }
     if cfg!(target_os = "macos") && binary == "ck-subc" {
         super::daemon_bundle::executable(binary_home)
     } else {
@@ -898,7 +937,7 @@ pub(super) fn observe_unowned_binaries(
                 .or_else(|| entry.version.clone())
         });
         UnownedBinary {
-            version: if matches!(binary, NATIVE_HOST | "ck-bus") {
+            version: if digest_only_binary(binary) || binary == "ck-bus" {
                 None
             } else {
                 observed_binary_version(&path)
@@ -1113,7 +1152,15 @@ pub fn install_component<S: ArtifactSource>(
         if destination.exists() {
             match source.adopt_if_identical(component, binary, &destination)? {
                 Some(digests) => {
-                    record_placement(component, &destination, digests, &stores, inventory)?;
+                    record_placement(
+                        component,
+                        binary,
+                        &destination,
+                        digests,
+                        &stores,
+                        None,
+                        inventory,
+                    )?;
                     println!(
                         "  adopted {} (byte-identical to the release)",
                         display_home_path(&destination)
@@ -1143,7 +1190,15 @@ pub fn install_component<S: ArtifactSource>(
             }
         }
         accepted?;
-        record_placement(component, &destination, digests, &stores, inventory)?;
+        record_placement(
+            component,
+            binary,
+            &destination,
+            digests,
+            &stores,
+            None,
+            inventory,
+        )?;
         println!("  placed {}", display_home_path(&destination));
     }
     for binary in component_binaries(component) {
@@ -1154,11 +1209,13 @@ pub fn install_component<S: ArtifactSource>(
     Ok(())
 }
 
-fn record_placement(
+pub(super) fn record_placement(
     component: Component,
+    binary: &str,
     destination: &Path,
     digests: PlacementDigests,
     stores: &super::release_stores::StoreFormats,
+    signed_version: Option<&str>,
     inventory: &mut Inventory,
 ) -> Result<(), String> {
     let mut fields = Map::new();
@@ -1174,11 +1231,8 @@ fn record_placement(
     // Version text helps operators identify an update, but currency compares
     // the archive digest to the index asset. The extracted-binary digest is
     // a different file and is kept as the ownership proof for uninstall.
-    let version = if destination
-        .file_name()
-        .is_some_and(|name| name == platform_binary(NATIVE_HOST).as_str())
-    {
-        None
+    let version = if digest_only_binary(binary) {
+        signed_version.map(str::to_owned)
     } else {
         super::upgrade::binary_version(destination).ok()
     };
@@ -1666,14 +1720,17 @@ mod tests {
     /// The program table and the per-target binary table encode one fact
     /// twice; this is the binding that keeps them from drifting. Every
     /// target that carries a module at all must list its program first, and
-    /// core — which the daemon does not spawn — has no program.
+    /// CortexKit and Alfonso Desktop have no supervised module program.
     #[test]
     fn module_program_leads_every_target_set() {
         for component in Component::ALL {
             for target in AlphaTarget::ALL {
                 let set = component_binaries_for_target(component, target);
                 match module_program(component) {
-                    None => assert_eq!(component, Component::Core, "{component} needs a program"),
+                    None => assert!(
+                        matches!(component, Component::Core | Component::AlfonsoDesktop),
+                        "{component} needs a program"
+                    ),
                     Some(program) => {
                         if let Some(first) = set.first() {
                             assert_eq!(
@@ -2349,6 +2406,7 @@ mod tests {
             sha256: "ab".repeat(32),
             bytes: 12_345,
             reports: reports.map(str::to_string),
+            executable_sha256: None,
         }
     }
 
@@ -3113,12 +3171,14 @@ mod tests {
             Inventory::load(root.join("installer-manifest.json"), "darwin-arm64").unwrap();
         record_placement(
             Component::Cerebellum,
+            NATIVE_HOST,
             &path,
             PlacementDigests {
                 binary_sha256: digest_file(&path).unwrap(),
                 archive_sha256: "12".repeat(32),
             },
             &Default::default(),
+            None,
             &mut inventory,
         )
         .unwrap();

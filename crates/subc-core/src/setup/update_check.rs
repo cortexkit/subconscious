@@ -15,7 +15,7 @@ use super::{
         Component, PlatformObservation, ReleaseAvailability, UpgradeObserved, UpgradeState,
         UpgradeTarget,
     },
-    release_index::{self, IndexRefusal, ReleaseIndex},
+    release_index::{self, IndexRefusal, SignedIndex},
     update_cache::{CacheRead, CachedRelease, UpdateCache, UpdateMetadata},
 };
 
@@ -32,9 +32,9 @@ pub struct ReleaseEvidence {
     /// Release version used to reject downgrades before comparing digests.
     pub version: String,
     pub sha256: Option<String>,
-    /// Whether the binary's own `--version` is the release version (the
-    /// index asset's `reports` is set). False for siblings that print their
-    /// crate version; the plan then names the release without an arrow.
+    /// Whether the inventory version is on the release's version scale. For
+    /// binaries that report their own crate version, show only the release
+    /// being installed rather than a transition between unrelated versions.
     pub reports_release_version: bool,
 }
 
@@ -126,7 +126,7 @@ pub struct IndexReleaseSource {
     /// The transport's own bound, so the fetch child dies with the budget
     /// instead of surviving a caller that stopped waiting.
     deadline: Duration,
-    cached: std::sync::Mutex<Option<Result<ReleaseIndex, IndexRefusal>>>,
+    cached: std::sync::Mutex<Option<Result<SignedIndex, IndexRefusal>>>,
 }
 
 impl IndexReleaseSource {
@@ -142,57 +142,48 @@ impl IndexReleaseSource {
     }
 
     #[cfg(test)]
-    pub fn from_index(index: ReleaseIndex) -> Self {
+    pub fn from_index(index: release_index::ReleaseIndex) -> Self {
         Self {
             url: String::new(),
             deadline: Duration::ZERO,
-            cached: std::sync::Mutex::new(Some(Ok(index))),
+            cached: std::sync::Mutex::new(Some(Ok(SignedIndex::unsigned_fixture(index)))),
         }
     }
 
-    pub fn cloned_index(&self) -> Result<ReleaseIndex, IndexRefusal> {
-        match self.cached.lock().unwrap().as_ref() {
-            Some(Ok(index)) => Ok(index.clone()),
-            Some(Err(refusal)) => Err(refusal.clone()),
-            None => release_index::fetch_index(&self.url, self.deadline),
-        }
+    pub fn cloned_index(&self) -> Result<SignedIndex, IndexRefusal> {
+        self.cached
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| release_index::fetch_index(&self.url, self.deadline))
+            .clone()
     }
 }
 
 impl ReleaseSource for IndexReleaseSource {
     fn fetch<'a>(&'a self, target: UpgradeTarget) -> SourceFuture<'a> {
         Box::pin(async move {
-            let cached = {
-                let guard = self.cached.lock().unwrap();
-                guard.clone()
-            };
-            let result = if let Some(result) = cached {
-                result
-            } else {
-                let url = self.url.clone();
-                let deadline = self.deadline;
-                let fetched =
-                    tokio::task::spawn_blocking(move || release_index::fetch_index(&url, deadline))
-                        .await
-                        .unwrap_or_else(|error| {
-                            Err(IndexRefusal::Unreachable {
-                                url: self.url.clone(),
-                                reason: error.to_string(),
-                            })
-                        });
-                let mut guard = self.cached.lock().unwrap();
-                if guard.is_none() {
-                    *guard = Some(fetched.clone());
-                }
-                guard.as_ref().expect("index was just stored").clone()
-            };
-            evidence_from_index(&result, target)
+            if let Some(result) = self.cached.lock().unwrap().as_ref() {
+                return evidence_from_index(result, target);
+            }
+            let url = self.url.clone();
+            let deadline = self.deadline;
+            let result =
+                tokio::task::spawn_blocking(move || release_index::fetch_index(&url, deadline))
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(IndexRefusal::Unreachable {
+                            url: self.url.clone(),
+                            reason: error.to_string(),
+                        })
+                    });
+            let mut cached = self.cached.lock().unwrap();
+            evidence_from_index(cached.get_or_insert(result), target)
         })
     }
 }
 
 fn evidence_from_index(
-    result: &Result<ReleaseIndex, IndexRefusal>,
+    result: &Result<SignedIndex, IndexRefusal>,
     target: UpgradeTarget,
 ) -> Result<ReleaseEvidence, ReleaseSourceError> {
     match result {
@@ -226,9 +217,11 @@ fn evidence_from_index(
             Ok(ReleaseEvidence {
                 version,
                 sha256: asset.map(|asset| asset.sha256.clone()),
-                // An asset with `reports: null` is the index saying the
-                // binary does not print the release version.
-                reports_release_version: asset.is_none_or(|asset| asset.reports.is_some()),
+                // Desktop records the release version directly from the
+                // signed index, so its inventory version is comparable too.
+                reports_release_version: target.component
+                    == super::model::Component::AlfonsoDesktop
+                    || asset.is_none_or(|asset| asset.reports.is_some()),
             })
         }
     }
@@ -237,7 +230,7 @@ fn evidence_from_index(
 #[cfg(test)]
 #[test]
 fn train_release_metadata_names_the_release_tag() {
-    let index: ReleaseIndex = serde_json::from_value(serde_json::json!({
+    let index: release_index::ReleaseIndex = serde_json::from_value(serde_json::json!({
         "schema":1, "channel":"alpha", "generated_at_ms":0,
         "components":{"mc":{"release":"ck-mc-deadbeef", "version":null}}
     }))
@@ -251,7 +244,9 @@ fn train_release_metadata_names_the_release_tag() {
         module_id: super::components::supervised_module_id("ck-mc"),
     };
     assert_eq!(
-        evidence_from_index(&Ok(index), target).unwrap().version,
+        evidence_from_index(&Ok(SignedIndex::unsigned_fixture(index)), target)
+            .unwrap()
+            .version,
         "ck-mc-deadbeef"
     );
 }
@@ -641,6 +636,33 @@ mod tests {
 
     use super::*;
     use cortexkit_test_support::ScratchDir;
+
+    #[test]
+    fn cloned_index_caches_the_first_fetch_even_without_a_target_check() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/index.json", server.local_addr().unwrap());
+        let once = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let _ = client.read(&mut [0; 4096]).unwrap();
+            client
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")
+                .unwrap();
+        });
+        let source = IndexReleaseSource {
+            url,
+            deadline: Duration::from_secs(10),
+            cached: Mutex::new(None),
+        };
+        let refusal = source.cloned_index().unwrap_err();
+        assert!(matches!(refusal, IndexRefusal::SignatureInvalid { .. }));
+        once.join().unwrap();
+        assert_eq!(source.cloned_index().unwrap_err(), refusal);
+    }
 
     fn upgrade_target(binary: &str) -> UpgradeTarget {
         upgrade_roster(Component::ALL)
@@ -1288,6 +1310,7 @@ mod tests {
             sha256: sha,
             bytes: 99,
             reports: Some("0.99.0".to_string()),
+            executable_sha256: None,
         };
         let mut binaries = std::collections::BTreeMap::new();
         binaries.insert("ck".to_string(), asset.clone());

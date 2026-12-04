@@ -17,13 +17,20 @@ pub fn selected_components(request: &SetupRequest) -> BTreeSet<Component> {
         return BTreeSet::new();
     }
     if is_bare_setup(request) {
-        return Component::ALL.into_iter().collect();
+        return Component::ALL
+            .into_iter()
+            .filter(|component| *component != Component::AlfonsoDesktop)
+            .collect();
     }
     needs_closure(
         [Component::Core, Component::Claustrum]
             .into_iter()
             .chain(request.optional_components.iter().copied())
-            .chain(request.convert),
+            .chain(
+                request
+                    .convert
+                    .filter(|component| *component != Component::AlfonsoDesktop),
+            ),
     )
 }
 

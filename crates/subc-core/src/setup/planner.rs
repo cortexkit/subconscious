@@ -96,8 +96,7 @@ impl SetupChecklist {
     /// The caller checks that Core and Claustrum are installed before asking it.
     pub fn from_observed(observed: &SetupObserved) -> Self {
         let installed = checklist_installed(observed);
-        let candidates: BTreeSet<_> = Component::ALL
-            .into_iter()
+        let candidates: BTreeSet<_> = checklist_components()
             .filter(|&component| {
                 installed.contains(&component)
                     || (matches!(observed.platform, PlatformObservation::Supported(target)
@@ -123,8 +122,7 @@ impl SetupChecklist {
             }
         }
 
-        let components: Vec<_> = Component::ALL
-            .into_iter()
+        let components: Vec<_> = checklist_components()
             .filter(|component| offered.contains(component))
             .collect();
         let mut body = Vec::new();
@@ -240,9 +238,16 @@ impl SetupChecklist {
     }
 }
 
-fn checklist_installed(observed: &SetupObserved) -> BTreeSet<Component> {
+/// The parts the module checklist may offer, keep or remove. Alfonso Desktop
+/// is installed and removed by setup's own desktop steps, never by the checklist.
+fn checklist_components() -> impl Iterator<Item = Component> {
     Component::ALL
         .into_iter()
+        .filter(|&component| component != Component::AlfonsoDesktop)
+}
+
+fn checklist_installed(observed: &SetupObserved) -> BTreeSet<Component> {
+    checklist_components()
         .filter(|&component| observed.component_state(component) != ComponentState::Missing)
         .collect()
 }
@@ -296,12 +301,14 @@ fn plan_setup_with_text(
 
     // Refuse a direct Windows Cerebellum request even if one of its needs
     // would independently be unavailable. Installing needs cannot enable it.
-    if request.optional_components.contains(&Component::Cerebellum) {
-        if let Some(message) = Component::Cerebellum.unavailable_message(*target) {
-            plan.outcomes.push(PlanOutcome::Refusal {
-                reason: message.into(),
-            });
-            return plan;
+    for component in [Component::Cerebellum, Component::AlfonsoDesktop] {
+        if request.optional_components.contains(&component) {
+            if let Some(message) = component.unavailable_message(*target) {
+                plan.outcomes.push(PlanOutcome::Refusal {
+                    reason: message.into(),
+                });
+                return plan;
+            }
         }
     }
 
@@ -448,6 +455,11 @@ fn plan_setup_with_text(
                     .cloned()
                     .map(|message| PlanOutcome::SetupNote { message }),
             );
+        }
+        if component == Component::AlfonsoDesktop {
+            plan.operations
+                .push(SetupOperation::InstallComponent { component });
+            continue;
         }
         if needs_placement {
             plan.operations
@@ -702,7 +714,11 @@ fn component_refusal(
     if release_block.is_some() {
         return release_block;
     }
-    if let Some(reason) = unowned_binary_refusal(observed, component, stream) {
+    // The desktop installer compares the unowned bytes to the verified zip
+    // without probing them. A missing version cannot decide adoption here.
+    if let Some(reason) = unowned_binary_refusal(observed, component, stream)
+        .filter(|_| component != Component::AlfonsoDesktop)
+    {
         return Some(PlanOutcome::Refusal { reason });
     }
     if needs_placement
@@ -1212,6 +1228,11 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
                 scope: format!("{target} is not installed"),
             }),
             UpgradeState::Current => {
+                if target.component == Component::AlfonsoDesktop && observed.desktop_repair {
+                    plan.operations
+                        .push(UpgradeOperation::RepairDesktop { target });
+                    continue;
+                }
                 append_registration_channel(&mut plan, target, observed);
                 plan.outcomes.push(PlanOutcome::Noop {
                     scope: format!("{target} is already current"),
@@ -1922,8 +1943,7 @@ mod tests {
             let offered: Vec<_> = checklist.rows().iter().map(|row| row.component).collect();
             assert_eq!(
                 offered,
-                Component::ALL
-                    .into_iter()
+                checklist_components()
                     .filter(|part| !omitted.contains(part))
                     .collect::<Vec<_>>(),
                 "{target}"
@@ -1954,9 +1974,33 @@ mod tests {
                     .iter()
                     .map(|row| row.component)
                     .collect::<Vec<_>>(),
-                Component::ALL
+                checklist_components().collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn setup_checklist_never_offers_or_removes_alfonso_desktop() {
+        // The app is installed and removed by setup's own desktop steps. An
+        // installed copy is not a checklist row, and leaving it unticked (it
+        // cannot be ticked) must not plan its removal.
+        let mut observed = observed_checklist(&[]);
+        observed.platform = PlatformObservation::Supported(AlphaTarget::LinuxX64);
+        observed
+            .components
+            .insert(Component::AlfonsoDesktop, ComponentState::Configured);
+        observed
+            .releases
+            .insert(Component::AlfonsoDesktop, ReleaseAvailability::Available);
+        let checklist = SetupChecklist::from_observed(&observed);
+        assert!(checklist
+            .rows()
+            .iter()
+            .all(|row| row.component != Component::AlfonsoDesktop));
+        let plan = checklist.plan(&observed, &checklist_selection([])).unwrap();
+        assert!(!plan.operations.contains(&SetupOperation::RemoveComponent {
+            component: Component::AlfonsoDesktop
+        }));
     }
 
     #[test]
@@ -2940,7 +2984,7 @@ mod tests {
             }}"#,
         )
         .unwrap();
-        index.store_formats()
+        crate::setup::release_index::ReleaseIndexStores::store_formats(&index)
     }
 
     #[test]
@@ -3824,6 +3868,7 @@ mod tests {
             installed_core_version: Some("1.0.0".to_string()),
             skipped_for_unknown_version: BTreeMap::new(),
             registration_channels_to_add: [aft].into_iter().collect(),
+            desktop_repair: false,
             supervised_modules,
             daemon_unreachable_reason: None,
         });

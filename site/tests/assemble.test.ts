@@ -433,6 +433,8 @@ export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.strin
   list('plain-markdown', [item]);
   const headings = pair('heading-forms', release('verified', 2), [
     '---', 'ignored: yes', '---', '', 'Setext heading', '==============', '', '# ATX heading', '',
+    '## Settings', '', '### `/login_sharing`', '', 'Controls the quillmarigold policy.', '',
+    '### `/login_sharing`', '',
   ].join('\n'));
   list('heading-forms', [headings.item]);
 
@@ -480,6 +482,9 @@ export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.strin
   assert.equal(headingHtml.match(/<h1\b/g)?.length, 1);
   assert.match(headingHtml, /<h2\b[^>]*><a\b[^>]*>Setext heading<\/a>/);
   assert.match(headingHtml, /<h2\b[^>]*><a\b[^>]*>ATX heading<\/a>/);
+  assert.equal(headingHtml.match(/<h3\b[^>]*\bid="\/login_sharing"/g)?.length, 1);
+  assert.match(headingHtml, /<h3\b[^>]*\bid="login_sharing-1"/);
+  assert.match(headingHtml, /<div id="nd-toc"[^]*?href="#\/login_sharing"/);
   const authored = readFileSync(join(fixtureSite, 'out/how-it-works/authored/index.html'), 'utf8');
   assert.match(authored, /<p>Authored expression (?:<!-- -->)?2<\/p>/);
 
@@ -492,6 +497,9 @@ export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.strin
   const search = oramaStaticClient({ from: `${api}/exported-search` });
   const results = await search.search('Still in the same code block');
   assert.ok(results.some((result) => /^\/using-ck\/reference\/alpha\/?$/.test(result.url)), 'unique help body text finds the command page');
+  const settingResults = await search.search('quillmarigold');
+  assert.ok(settingResults.some((result) => /^\/modules\/heading-forms\/?#\/login_sharing$/.test(result.url)),
+    'setting body text finds the same fragment as the heading and TOC');
   assert.deepEqual(await search.search('trumpetfjord'), [], 'authored Markdown fences are not indexed');
   assert.deepEqual(await search.search('thimbleorchard'), [], 'module page fences are not indexed');
 });

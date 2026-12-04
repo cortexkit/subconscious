@@ -1,0 +1,4 @@
+{
+  "code": "operator_carrier_required",
+  "message": "This Alfonso Desktop build isn't trusted on this computer. Trust it with `ck app trust`."
+}

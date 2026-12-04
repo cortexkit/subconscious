@@ -20,6 +20,10 @@ pub(super) struct PeerCapture {
     #[cfg(any(target_os = "macos", test))]
     recognized: Mutex<Option<Recognition>>,
     #[cfg(target_os = "macos")]
+    desktop_claim: tokio::sync::OnceCell<Option<DesktopClaim>>,
+    #[cfg(target_os = "macos")]
+    desktop_refusal_logged: std::sync::OnceLock<()>,
+    #[cfg(target_os = "macos")]
     revoked: std::sync::OnceLock<String>,
     #[cfg(target_os = "macos")]
     route_fallbacks: Mutex<RouteFallbacks>,
@@ -30,6 +34,62 @@ pub(super) struct PeerCapture {
 struct RouteFallbacks {
     last_warning: Option<Instant>,
     count: u64,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesktopClaim {
+    Release,
+    Development,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+enum DesktopVerification {
+    #[default]
+    Unverified,
+    Verified(DesktopClaim),
+    Retry,
+}
+
+#[cfg(target_os = "macos")]
+impl DesktopVerification {
+    fn completed(stamp: Option<&OperatorAppStamp>) -> Self {
+        match stamp {
+            Some(stamp) if stamp.is_dev_build() => Self::Verified(DesktopClaim::Development),
+            Some(_) => Self::Verified(DesktopClaim::Release),
+            None => Self::Unverified,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug)]
+enum DesktopRouteRefusal {
+    Untrusted,
+    Ineligible,
+    ReleaseUnverified,
+    VerificationUnavailable,
+}
+
+#[cfg(target_os = "macos")]
+impl DesktopRouteRefusal {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Untrusted => "untrusted",
+            Self::Ineligible => "ineligible",
+            Self::ReleaseUnverified => "release_unverified",
+            Self::VerificationUnavailable => "verification_unavailable",
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn untrusted_desktop_route_body() -> subc_protocol::ErrorBody {
+    subc_protocol::ErrorBody::new(
+        subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED,
+        "This Alfonso Desktop build isn't trusted on this computer. Trust it with `ck app trust`.",
+    )
 }
 
 impl PeerCapture {
@@ -93,6 +153,8 @@ struct RecognizedPeer {
     fresh: Option<OperatorAppStamp>,
     dev_build: Option<subc_control::ConnectionDevBuild>,
     #[cfg(target_os = "macos")]
+    desktop: DesktopVerification,
+    #[cfg(target_os = "macos")]
     failure: Option<RouteStampFailure>,
 }
 
@@ -146,6 +208,10 @@ impl From<CapturedPeer> for PeerCapture {
             opened: crate::operator_apps::dev_builds::ConnectionOpened::now(),
             #[cfg(any(target_os = "macos", test))]
             recognized: Default::default(),
+            #[cfg(target_os = "macos")]
+            desktop_claim: Default::default(),
+            #[cfg(target_os = "macos")]
+            desktop_refusal_logged: Default::default(),
             #[cfg(target_os = "macos")]
             revoked: Default::default(),
             #[cfg(target_os = "macos")]
@@ -225,6 +291,8 @@ impl ControlHandler {
                                     None
                                 },
                                 dev_build: dev_build.clone(),
+                                #[cfg(target_os = "macos")]
+                                desktop: DesktopVerification::completed(stamp.as_ref()),
                                 #[cfg(target_os = "macos")]
                                 failure: None,
                             };
@@ -379,11 +447,15 @@ impl ControlHandler {
                     fresh: recognition.fresh_stamp(arrived, stamp),
                     dev_build: dev_build.clone(),
                     #[cfg(target_os = "macos")]
+                    desktop: DesktopVerification::completed(stamp.as_ref()),
+                    #[cfg(target_os = "macos")]
                     failure: None,
                 },
                 RecognitionVerdict::Retry(dev_build) => RecognizedPeer {
                     fresh: None,
                     dev_build: dev_build.clone(),
+                    #[cfg(target_os = "macos")]
+                    desktop: DesktopVerification::Retry,
                     #[cfg(target_os = "macos")]
                     failure: None,
                 },
@@ -520,6 +592,82 @@ impl ControlHandler {
             .await
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) async fn desktop_route_refusal(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<subc_protocol::ErrorBody> {
+        use crate::operator_apps::{dev_builds, COMPILED_APP};
+        use subc_control::ConnectionDevBuild;
+
+        let capture = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&connection)
+            .cloned()
+            .filter(|capture| capture.peer.has_audit_token())?;
+        let claim = capture
+            .desktop_claim
+            .get_or_init(|| async {
+                let peer = capture.peer.clone();
+                let identifier =
+                    tokio::task::spawn_blocking(move || peer.advisory_bundle_identifier())
+                        .await
+                        .ok()
+                        .flatten();
+                match identifier.as_deref() {
+                    Some(id) if id == COMPILED_APP.macos_bundle_id => Some(DesktopClaim::Release),
+                    Some(dev_builds::IDENTIFIER) => Some(DesktopClaim::Development),
+                    _ => None,
+                }
+            })
+            .await
+            .as_ref()?;
+
+        let recognized = self
+            .recognize_operator_peer(
+                connection,
+                Admission::Wait,
+                Instant::now() + BIND_EVIDENCE_BUDGET,
+            )
+            .await;
+        let refusal = if capture.revoked.get().is_some() {
+            DesktopRouteRefusal::Untrusted
+        } else if matches!(recognized.desktop, DesktopVerification::Verified(kind) if kind == *claim)
+        {
+            return None;
+        } else if recognized.check_incomplete()
+            || matches!(recognized.desktop, DesktopVerification::Retry)
+        {
+            DesktopRouteRefusal::VerificationUnavailable
+        } else {
+            match (claim, recognized.dev_build) {
+                (DesktopClaim::Release, _) => DesktopRouteRefusal::ReleaseUnverified,
+                (DesktopClaim::Development, Some(ConnectionDevBuild::Untrusted { .. })) => {
+                    DesktopRouteRefusal::Untrusted
+                }
+                (DesktopClaim::Development, _) => DesktopRouteRefusal::Ineligible,
+            }
+        };
+        capture.desktop_refusal_logged.get_or_init(|| {
+            if let Some(pid) = capture.observed_pid() {
+                info!(
+                    pid,
+                    reason = refusal.reason(),
+                    "Alfonso Desktop module routes refused"
+                );
+            }
+        });
+        Some(match refusal {
+            DesktopRouteRefusal::VerificationUnavailable => subc_protocol::ErrorBody::new(
+                subc_protocol::error_codes::OPERATOR_VERIFICATION_UNAVAILABLE,
+                "Alfonso Desktop build verification isn't available yet. Try again shortly.",
+            ),
+            _ => untrusted_desktop_route_body(),
+        })
+    }
+
     pub(super) async fn route_operator_app(
         &self,
         connection: ConnectionId,
@@ -540,9 +688,27 @@ impl ControlHandler {
                 .operator_app_policy
                 .trusted_builds
                 .revocation_revision();
-            let recognized = self
-                .recognize_operator_peer(connection, Admission::Wait, deadline)
-                .await;
+            #[cfg(target_os = "macos")]
+            let skip_recognition = {
+                let captures = self
+                    .captured_peers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                captures
+                    .get(&connection)
+                    .is_some_and(|capture| matches!(capture.desktop_claim.get(), Some(None)))
+            };
+            #[cfg(not(target_os = "macos"))]
+            let skip_recognition = false;
+            #[cfg(all(test, target_os = "macos"))]
+            let skip_recognition =
+                skip_recognition && !self.operator_app_policy.uses_test_release_identity();
+            let recognized = if skip_recognition {
+                RecognizedPeer::default()
+            } else {
+                self.recognize_operator_peer(connection, Admission::Wait, deadline)
+                    .await
+            };
             #[cfg(target_os = "macos")]
             if let Some(failure) = recognized.failure {
                 self.warn_route_fallback(connection, target_module_id, failure);

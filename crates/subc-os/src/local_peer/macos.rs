@@ -18,7 +18,8 @@ use std::{
 
 mod bundle;
 pub(super) use bundle::{
-    check_dev_app, check_dev_app_bundle, check_sealed_app, running_executable,
+    advisory_bundle_identifier, check_dev_app, check_dev_app_bundle, check_sealed_app,
+    running_executable,
 };
 
 type CFTypeRef = *const c_void;
@@ -192,7 +193,7 @@ fn open(path: &CStr) -> Option<*mut c_void> {
 /// The address of `name` in `library`.
 ///
 /// # Safety
-/// `library` is a live handle from `dlopen`.
+/// `library` is a live handle from `dlopen` or `RTLD_DEFAULT`.
 unsafe fn symbol(library: *mut c_void, name: &CStr) -> Option<*const c_void> {
     let address = libc::dlsym(library, name.as_ptr());
     (!address.is_null()).then_some(address.cast_const())
@@ -201,8 +202,8 @@ unsafe fn symbol(library: *mut c_void, name: &CStr) -> Option<*const c_void> {
 /// The function `name` in `library`, as the function pointer type `F`.
 ///
 /// # Safety
-/// `library` is a live handle from `dlopen`, and `F` is an `extern "C"`
-/// function pointer type matching the function's C declaration.
+/// `library` is a live handle from `dlopen` or `RTLD_DEFAULT`, and `F` is an
+/// `extern "C"` function pointer type matching the function's C declaration.
 unsafe fn function<F: Copy>(library: *mut c_void, name: &CStr) -> Option<F> {
     const { assert!(size_of::<F>() == size_of::<*const c_void>()) };
     symbol(library, name).map(|address| std::mem::transmute_copy(&address))

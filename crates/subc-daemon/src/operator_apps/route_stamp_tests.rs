@@ -1,5 +1,6 @@
 use super::*;
-use crate::operator_apps::{dev_builds, TestOperatorAppPolicy};
+use crate::control::tests::{hello_frame, hello_via_sink, route_bind_ack, route_ctx};
+use crate::operator_apps::{dev_builds, TestOperatorAppPolicy, COMPILED_APP, MACOS_REQUIREMENT};
 use crate::peer_identity_lane::{CheckPoint, PeerIdentityLane};
 use crate::router::test_log::{captured_logs, log_capture};
 use std::future::{poll_fn, Future};
@@ -33,12 +34,21 @@ impl Fixture {
     }
 
     fn with_check_probe(dev: bool, probe: impl Fn(CheckPoint) + Send + Sync + 'static) -> Self {
-        let root = cortexkit_test_support::ScratchDir::new("route-stamp-lane");
         let identifier = if dev {
             dev_builds::IDENTIFIER
         } else {
             IDENTIFIER
         };
+        Self::with_app(identifier, dev, false, probe)
+    }
+
+    fn with_app(
+        identifier: &str,
+        trusted: bool,
+        compiled_requirement: bool,
+        probe: impl Fn(CheckPoint) + Send + Sync + 'static,
+    ) -> Self {
+        let root = cortexkit_test_support::ScratchDir::new("route-stamp-lane");
         let bundle =
             SignedAppFixture::new(&root.join("app"), identifier, Some("1.2.10"), true, None);
         let mut process = bundle.launch();
@@ -60,7 +70,11 @@ impl Fixture {
             windows_enabled: false,
             linux_enabled: false,
             app: "test-app",
-            requirement: "identifier \"io.cortexkit.fixture.route-stamp\"",
+            requirement: if compiled_requirement {
+                MACOS_REQUIREMENT
+            } else {
+                "identifier \"io.cortexkit.fixture.route-stamp\""
+            },
             floor: semver::Version::new(1, 2, 10),
             windows_publisher: None,
             windows_path: None,
@@ -69,9 +83,9 @@ impl Fixture {
             linux_force_direct: false,
         }
         .into();
-        if dev {
+        let store = dev_builds::TrustedBuilds::memory_for_tests();
+        if trusted {
             let code = check_dev_app_bundle(bundle.bundle(), identifier).unwrap();
-            let store = dev_builds::TrustedBuilds::memory_for_tests();
             store
                 .add(subc_control::TrustedAppBuild::new(
                     identifier.into(),
@@ -81,10 +95,11 @@ impl Fixture {
                     0,
                 ))
                 .unwrap();
-            handler.operator_app_policy.trusted_builds = Arc::new(store);
         }
+        handler.operator_app_policy.trusted_builds = Arc::new(store);
         handler.operator_app_policy.test_lane = Some(lane.clone());
         handler.record_captured_peer(CONNECTION, peer);
+        handler.record_local_connection(CONNECTION);
         let caps =
             serde_json::from_value(serde_json::json!({"provides": [OPERATOR_APP_CAPABILITY]}))
                 .unwrap();
@@ -128,11 +143,174 @@ impl Fixture {
         .unwrap();
         let reply = self
             .handler
-            .handle_connection_describe(&ctx, request)
+            .handle_control_frame(&ctx, request)
             .await
             .unwrap();
         serde_json::from_slice(&reply[0].body).unwrap()
     }
+
+    async fn route_open(&self, opted_in: bool) -> (Vec<Frame>, Option<Frame>) {
+        use serde_json::{json, Value};
+
+        let (connection, module) = if opted_in {
+            (1, "opted-in")
+        } else {
+            (2, "legacy")
+        };
+        let (target, mut target_rx) = route_ctx(ConnectionId::new(connection));
+        let frame = hello_frame(module, subc_protocol::PROTOCOL_VERSION, 1);
+        let mut hello: Value = serde_json::from_slice(&frame.body).unwrap();
+        if opted_in {
+            hello["manifest"]["capabilities"] = json!({"provides": [OPERATOR_APP_CAPABILITY]});
+        }
+        let hello = Frame::build(
+            FrameType::Hello,
+            control_flags(),
+            0,
+            0,
+            1,
+            hello.to_string().into_bytes(),
+        )
+        .unwrap();
+        hello_via_sink(&self.handler, &target, &mut target_rx, hello).await;
+
+        let (client, _client_rx) = route_ctx(CONNECTION);
+        let request = ClientControlRequest::RouteOpen {
+            target: RouteTarget::ToolProvider {
+                module_id: module.into(),
+            },
+            identity: BindIdentity::new("test", "desktop"),
+            consumer_identity: None,
+            consumer_capabilities: None,
+            role_versions: None,
+            busy_refusals: None,
+            admission_facts: None,
+            scope: None,
+        };
+        let open = Frame::build(
+            FrameType::Request,
+            control_flags(),
+            0,
+            0,
+            2,
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        let mut opened = pin!(self.handler.handle_control_frame(&client, open));
+        tokio::select! {
+            result = &mut opened => (result.unwrap(), None),
+            outbound = target_rx.recv() => {
+                let bind = outbound.expect("module receives route.bind").frame;
+                self.handler.handle_control_frame(&target, route_bind_ack(bind.header.corr)).await.unwrap();
+                (opened.await.unwrap(), Some(bind))
+            }
+        }
+    }
+}
+
+fn assert_route_refused(
+    opened: (Vec<Frame>, Option<Frame>),
+    code: &str,
+) -> subc_protocol::ErrorBody {
+    let (reply, bind) = opened;
+    assert!(bind.is_none(), "refused route must not reach the module");
+    assert_eq!(reply.len(), 1);
+    assert_eq!(reply[0].header.ty, FrameType::Error);
+    let error: subc_protocol::ErrorBody = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_eq!(error.code, code);
+    error
+}
+
+fn assert_route_admitted(opened: (Vec<Frame>, Option<Frame>)) -> serde_json::Value {
+    let (reply, bind) = opened;
+    assert!(
+        reply.is_empty(),
+        "the accepted route replies on its sink: {reply:?}"
+    );
+    serde_json::from_slice(&bind.expect("admitted route reaches the module").body).unwrap()
+}
+
+#[tokio::test]
+async fn desktop_route_open_requires_trust_on_all_modules_and_keeps_control() {
+    use subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED;
+
+    let fixture = Fixture::with_app(dev_builds::IDENTIFIER, false, true, |_| {});
+    let (output, _logs) = log_capture(tracing::Level::INFO);
+    for opted_in in [false, true] {
+        let body = assert_route_refused(
+            fixture.route_open(opted_in).await,
+            OPERATOR_CARRIER_REQUIRED,
+        );
+        crate::control::app_trust_vectors::check_daemon_sample(
+            "route-open-operator-carrier-required.json",
+            body,
+        );
+    }
+    let described = fixture.describe().await;
+    assert!(described.local);
+    assert!(described.operator_app.is_none());
+    assert!(matches!(
+        described.dev_build,
+        Some(subc_control::ConnectionDevBuild::Untrusted { .. })
+    ));
+    assert_eq!(
+        fixture.checks.load(Ordering::Relaxed),
+        1,
+        "refusals and describe share recognition"
+    );
+    let logs = captured_logs(&output);
+    let mut refusals = logs
+        .lines()
+        .filter(|line| line.contains("Alfonso Desktop module routes refused"));
+    let line = refusals.next().expect("desktop refusal is logged");
+    assert!(
+        line.contains("pid=") && line.contains("reason=\"untrusted\""),
+        "{line}"
+    );
+    assert!(refusals.next().is_none(), "one refusal log per connection");
+
+    let trusted = Fixture::with_app(dev_builds::IDENTIFIER, true, true, |_| {});
+    let bind = assert_route_admitted(trusted.route_open(true).await);
+    assert_eq!(bind["operator_app"]["app"], "test-app");
+    let bind = assert_route_admitted(trusted.route_open(false).await);
+    assert!(bind.get("operator_app").is_none());
+}
+
+#[tokio::test]
+async fn desktop_route_open_does_not_verify_a_nonclaiming_peer() {
+    let fixture = Fixture::with_app(IDENTIFIER, false, true, |_| {});
+    let bind = assert_route_admitted(fixture.route_open(true).await);
+    assert!(bind.get("operator_app").is_none());
+    assert_eq!(fixture.checks.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn desktop_route_open_refuses_an_unverified_release() {
+    let fixture = Fixture::with_app(COMPILED_APP.macos_bundle_id, false, true, |_| {});
+    assert_route_refused(
+        fixture.route_open(false).await,
+        subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED,
+    );
+    assert_eq!(fixture.checks.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn desktop_route_open_verification_timeout_is_retryable() {
+    let hold = Occupancy::new();
+    let fixture = Fixture::with_app(
+        dev_builds::IDENTIFIER,
+        false,
+        true,
+        hold.check_probe(CheckPoint::RecognitionStarted),
+    );
+    let body = assert_route_refused(
+        fixture.route_open(false).await,
+        subc_protocol::error_codes::OPERATOR_VERIFICATION_UNAVAILABLE,
+    );
+    assert!(subc_protocol::error_codes::is_retryable_route_open_refusal(
+        &body
+    ));
+    assert_eq!(fixture.checks.load(Ordering::Relaxed), 1);
 }
 
 struct Hold {

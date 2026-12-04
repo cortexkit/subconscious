@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.63
+
+- Expose an advisory macOS peer bundle identifier without validating code. Use it to decide when code verification is needed, never as proof of identity.
+
 ## 0.1.62
 
 - Build for `x86_64-unknown-linux-musl` again: on Linux, the retained-replace

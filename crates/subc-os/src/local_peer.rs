@@ -197,6 +197,16 @@ impl CapturedPeer {
     pub fn running_executable(&self) -> Option<std::path::PathBuf> {
         macos::running_executable(self.token?)
     }
+
+    /// Bundle ID claimed by the local peer's enclosing app, read from its
+    /// on-disk Info.plist without validating any signature. This metadata
+    /// may be spoofed or change on disk. Use it only to select additional
+    /// verification, never to grant access or attach an identity. The plist
+    /// read can block; call this from a blocking context.
+    #[cfg(target_os = "macos")]
+    pub fn advisory_bundle_identifier(&self) -> Option<String> {
+        macos::advisory_bundle_identifier(self.token?)
+    }
 }
 
 /// Signing metadata copied from the verified app, not from a separately

@@ -391,7 +391,7 @@ fn manifest(module_id: &str, protocol_ver: u8) -> ModuleManifest {
         .build()
 }
 
-fn hello_frame(module_id: &str, protocol_ver: u8, corr: u64) -> Frame {
+pub(super) fn hello_frame(module_id: &str, protocol_ver: u8, corr: u64) -> Frame {
     hello_frame_with_control_ops(module_id, protocol_ver, corr, None)
 }
 
@@ -526,7 +526,7 @@ fn channel_request(channel: u16, corr: u64) -> Frame {
     .unwrap()
 }
 
-fn route_ctx(
+pub(super) fn route_ctx(
     connection_id: ConnectionId,
 ) -> (RouteCtx, mpsc::Receiver<crate::router::OutboundFrame>) {
     let (tx, rx) = mpsc::channel(8);
@@ -547,7 +547,7 @@ fn parse_ack(frame: &Frame) -> ModuleHelloAckBody {
 /// HELLO_ACK the module reads. A successful HELLO queues its ack on the
 /// module's own sink rather than returning it as a reply, so the ack is
 /// taken off `rx` here and whatever the test reads next is what followed it.
-async fn hello_via_sink(
+pub(super) async fn hello_via_sink(
     handler: &ControlHandler,
     ctx: &RouteCtx,
     rx: &mut mpsc::Receiver<crate::router::OutboundFrame>,
@@ -736,7 +736,7 @@ fn health_response(corr: u64, status: HealthStatus) -> Frame {
     Frame::build(FrameType::Response, control_flags(), 0, 0, corr, body).unwrap()
 }
 
-fn route_bind_ack(corr: u64) -> Frame {
+pub(super) fn route_bind_ack(corr: u64) -> Frame {
     let body = serde_json::to_vec(&ModuleControlResponse::RouteBindAck {}).unwrap();
     Frame::build(FrameType::Response, control_flags(), 0, 0, corr, body).unwrap()
 }

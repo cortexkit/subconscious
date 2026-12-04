@@ -216,6 +216,10 @@ fn app_trust_vectors_match_wire_bytes() {
     let mut samples = Samples::default();
     pin_describe_samples(&mut samples);
     pin_trust_samples(&mut samples);
+    samples.pin(
+        "route-open-operator-carrier-required.json",
+        &super::peer_identity::untrusted_desktop_route_body(),
+    );
 
     // Use the real HELLO_ACK on this platform. Trust operations are the last
     // client operations, before the module-only portion of the combined list.

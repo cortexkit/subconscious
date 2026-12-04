@@ -652,7 +652,8 @@ or recognize trusted dev builds. There is no file fallback.
 
 See [`app-trust-v1`](../vectors/app-trust-v1/README.md) for byte-checked
 samples of the `connection.describe` diagnostics, `app.trust` replies and
-refusals, and HELLO_ACK operation lists.
+refusals, the `route.open` refusal for an untrusted build, and HELLO_ACK
+operation lists.
 
 Phone build attestation is a separate bind-only peer fact: a target declaring
 `peer-build/v1` receives `peer_build: "production"` only for an opener attested
@@ -732,6 +733,22 @@ fails, later opens can report `failed` and `expected_back: false`.
 `required_capability_unprovided` keeps its reason and capability details without
 `expected_back`: recovery depends on another module. `unknown_module`,
 `module_removed` and `module_no_protocol` are unchanged.
+
+On macOS, the daemon checks a local peer whose app bundle identifies itself as
+Alfonso Desktop (`io.cortexkit.alfonso.desktop` or `dev.cortexkit.alfonso`)
+before it opens a route to any module. That includes modules that never ask the
+daemon whether a caller is the trusted desktop app (the `operator_app` stamp on
+`route.bind`). Other callers are unaffected. Windows and Linux do not use this check
+because they do not recognize desktop builds by local peer code identity.
+
+| Refusal | Meaning |
+| --- | --- |
+| `operator_carrier_required` | This Alfonso Desktop build is not trusted. Do not retry on the same connection. For a development build, use `ck app trust <path to .app>` and reconnect once it is approved. |
+| `operator_verification_unavailable` | The daemon could not finish checking the build, for example because the verifier is busy or the trusted-build store is unavailable. The opener can retry within its deadline. |
+
+These refusals do not close the connection or disable channel-0 operations.
+`connection.describe` still reports the `dev_build` diagnostic for an untrusted
+development build.
 
 ## 3. Daemon pushes to clients
 

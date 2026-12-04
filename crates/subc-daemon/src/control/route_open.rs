@@ -1206,6 +1206,12 @@ impl ControlHandler {
                 "module connections cannot open client routes",
             )?]);
         }
+        // Only macOS can recognize a desktop build from local peer code identity.
+        // Windows and Linux continue to admit routes without this check.
+        #[cfg(target_os = "macos")]
+        if let Some(error) = self.desktop_route_refusal(ctx.connection_id).await {
+            return Ok(vec![control_error_body_frame(&frame, error)?]);
+        }
         debug!(
             connection_id = ctx.connection_id.get(),
             corr = frame.header.corr,

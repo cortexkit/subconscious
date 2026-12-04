@@ -2767,6 +2767,7 @@ export function isRetryableRouteOpenCode(code: string | undefined): boolean {
   if (code === "capability_forbidden") return false;
   // Targets must explicitly opt into flow and agent-run scope behaviour.
   if (code === "target_flow_unsupported") return false;
+  if (code === "operator_carrier_required") return false;
   if (code === "target_federated_unsupported") return false;
   if (code === "target_agent_run_unsupported") return false;
   if (code === "scope_bind_proof_required" || code === "scope_bind_proof_mismatch") return false;
@@ -2785,6 +2786,7 @@ export function isRetryableRouteOpenCode(code: string | undefined): boolean {
     // A target module that can't yet resolve where the session's state lives
     // refuses the bind; nothing was sent, so a re-open can succeed.
     code === "session_address_unavailable" ||
+    code === "operator_verification_unavailable" ||
     // A target module whose state for the route is temporarily in use (a read
     // or write still running on it) refuses the bind; nothing was sent on it.
     code === "bind_busy"

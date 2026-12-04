@@ -13,6 +13,11 @@ test("target_flow_unsupported is a terminal route.open refusal", () => {
   expect(isRetryableRouteOpenCode("target_flow_unsupported")).toBe(false);
 });
 
+test("desktop trust refusals are terminal unless verification is unavailable", () => {
+  expect(isRetryableRouteOpenCode("operator_carrier_required")).toBe(false);
+  expect(isRetryableRouteOpenCode("operator_verification_unavailable")).toBe(true);
+});
+
 test("target_agent_run_unsupported is a terminal route.open refusal", () => {
   expect(isRetryableRouteOpenCode("target_agent_run_unsupported")).toBe(false);
 });

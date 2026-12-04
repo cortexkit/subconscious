@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.39.4
+
+- Name the terminal `operator_carrier_required` and retryable `operator_verification_unavailable` refusals for `route.open`. The wire envelope version is unchanged.
+
 ## 0.39.3
 
 - Declare the module's own optional name with `ModuleManifestBuilder::module_name`.

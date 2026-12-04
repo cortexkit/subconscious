@@ -1,6 +1,6 @@
 [package]
 name = "subc-os"
-version = "0.1.62"
+version = "0.1.63"
 edition = "2021"
 license = "MIT"
 publish = true
@@ -42,6 +42,7 @@ libc = "0.2"
 rustix = { version = "1", default-features = false, features = ["event", "fs", "param", "process", "std", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+plist = { version = "1", default-features = false }
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 
 # The daemon's Windows local listener is tokio's named-pipe server, which needs

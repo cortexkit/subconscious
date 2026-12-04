@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.56.16
+
+- Refuse module routes from untrusted Alfonso Desktop builds on macOS, regardless of the target module’s capabilities. Channel-0 control stays available for trust diagnostics.
+
 ## 0.56.15
 
 - Drain and restart a running module after an unstamped user settings edit

@@ -25,6 +25,8 @@
     "module_timeout": "retryable",
     "module_warming": "retryable",
     "op_not_allowed": "terminal",
+    "operator_carrier_required": "terminal",
+    "operator_verification_unavailable": "retryable",
     "route_busy": "terminal",
     "route_limit": "terminal",
     "scope_bind_proof_required": "terminal",

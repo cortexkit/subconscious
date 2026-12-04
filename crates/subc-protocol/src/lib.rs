@@ -234,6 +234,12 @@ pub mod error_codes {
     /// (for a `route.open`, `role_versions`). TERMINAL: the same request will be
     /// refused the same way every time, so only a corrected request can succeed.
     pub const INVALID_REQUEST: &str = "invalid_request";
+    /// The caller identifies as Alfonso Desktop on macOS, but the daemon
+    /// does not trust this build. TERMINAL for this connection.
+    pub const OPERATOR_CARRIER_REQUIRED: &str = "operator_carrier_required";
+    /// The daemon could not finish verifying an Alfonso Desktop build.
+    /// Nothing was sent to the target; RETRYABLE within the caller's deadline.
+    pub const OPERATOR_VERIFICATION_UNAVAILABLE: &str = "operator_verification_unavailable";
 
     /// A `route.open` named a scope whose owner is configured but has not
     /// synced since this daemon incarnation started. RETRYABLE: after a daemon
@@ -399,7 +405,8 @@ pub mod error_codes {
     pub fn is_retryable_route_open(code: &str) -> bool {
         if matches!(
             code,
-            TARGET_FLOW_UNSUPPORTED
+            OPERATOR_CARRIER_REQUIRED
+                | TARGET_FLOW_UNSUPPORTED
                 | FEDERATED_STAMP_REQUIRED
                 | TARGET_FEDERATED_UNSUPPORTED
                 | TARGET_AGENT_RUN_UNSUPPORTED
@@ -419,6 +426,7 @@ pub mod error_codes {
                 | SCOPE_CHANGED
                 | SESSION_ADDRESS_UNAVAILABLE
                 | BIND_BUSY
+                | OPERATOR_VERIFICATION_UNAVAILABLE
                 | STALE_AUTHORITY_EPOCH
         )
     }

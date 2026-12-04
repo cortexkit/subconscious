@@ -109,7 +109,8 @@ public struct CatalogWatchEvent: Sendable, Equatable {
 func isRouteOpenRetryable(_ code: String?) -> Bool {
     guard let code else { return false }
     return ["bind_busy", "module_reloading", "module_timeout", "module_warming", "scope_changed",
-            "scope_not_synced", "session_address_unavailable", "stale_authority_epoch",
+             "scope_not_synced", "session_address_unavailable", "stale_authority_epoch",
+             "operator_verification_unavailable",
             "target_unavailable"].contains(code)
 }
 

@@ -743,6 +743,11 @@ impl OperatorAppPolicy {
             && peer.has_audit_token()
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn uses_test_release_identity(&self) -> bool {
+        self.requirement != MACOS_REQUIREMENT
+    }
+
     #[cfg(target_os = "macos")]
     fn recognize_code(
         &self,

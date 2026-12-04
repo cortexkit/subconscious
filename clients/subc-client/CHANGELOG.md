@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Retry `route.open` when the daemon cannot finish checking a desktop build.
+  An untrusted desktop build is a terminal refusal on that connection.
+
 - Declare a module's own name with `managementSurfaceManifest` (`moduleName`)
   and read the original name on `CatalogEntry` (`module_name`).
 

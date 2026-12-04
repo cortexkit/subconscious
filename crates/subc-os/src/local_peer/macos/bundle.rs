@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::local_peer::{AppBundleError, AppBundleError::*, SignedAppBundle};
-use std::io::Read;
+use std::io::{Cursor, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
 
 // SecStaticCode.h: all architectures, nested code, strict validation, and
@@ -15,6 +16,65 @@ const FORBIDDEN: [&str; 3] = [
     "com.apple.security.cs.disable-library-validation",
     "com.apple.security.cs.allow-dyld-environment-variables",
 ];
+
+pub(in crate::local_peer) fn advisory_bundle_identifier(token: AuditToken) -> Option<String> {
+    let exe = advisory_executable(token)?;
+    let macos = exe.parent().filter(|dir| dir.ends_with("MacOS"))?;
+    let contents = macos.parent().filter(|dir| dir.ends_with("Contents"))?;
+    if !contents.parent()?.extension()?.eq_ignore_ascii_case("app") {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(contents.join("Info.plist"))
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    const PLIST_LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(PLIST_LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > PLIST_LIMIT {
+        return None;
+    }
+    let plist = plist::Value::from_reader(Cursor::new(bytes)).ok()?;
+    Some(
+        plist
+            .as_dictionary()?
+            .get("CFBundleIdentifier")?
+            .as_string()?
+            .to_owned(),
+    )
+}
+
+fn advisory_executable(mut token: AuditToken) -> Option<PathBuf> {
+    type PidPath = unsafe extern "C" fn(*mut AuditToken, *mut c_void, u32) -> libc::c_int;
+    static PID_PATH: OnceLock<Option<PidPath>> = OnceLock::new();
+    // SAFETY: RTLD_DEFAULT searches already loaded system libraries. The SDK's
+    // libproc.h declares this function with the signature above.
+    let audited = PID_PATH
+        .get_or_init(|| unsafe { function(libc::RTLD_DEFAULT, c"proc_pidpath_audittoken") });
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: token and path are writable buffers of the indicated size.
+    let result = unsafe {
+        if let Some(audited) = audited {
+            audited(&mut token, path.as_mut_ptr().cast(), path.len() as u32)
+        } else {
+            // Before macOS 11 only numeric PID lookup is available. If the PID
+            // was reused, a positive hint can only trigger verification of
+            // the original audit token, not verify the replacement process.
+            libc::proc_pidpath(
+                audit_token_to_pid(token),
+                path.as_mut_ptr().cast(),
+                path.len() as u32,
+            )
+        }
+    };
+    (result > 0).then_some(())?;
+    let path = CStr::from_bytes_until_nul(&path).ok()?.to_bytes();
+    (!path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
+}
 
 pub(in crate::local_peer) fn running_executable(token: AuditToken) -> Option<PathBuf> {
     let guest = guest_code(token)?;

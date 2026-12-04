@@ -9,7 +9,8 @@ const NO_WAIT: OptionSpec = flag("--no-wait", "return at the acknowledgement");
 const LINES: OptionSpec = value("-n", "count", "limit the number of retained lines");
 
 pub(super) const COMMANDS: &[CommandSpec] = &[
-    command!("app", "<command>", "manage trusted macOS desktop development builds", false, []),
+    command!("app", "<command>", "open desktop apps and manage trusted development builds", false, []),
+    command!("app open", "<app>", "ask the local daemon to open an installed desktop app", true, []),
     command!("app trust", "<app-path>", "trust a development build with a macOS presence prompt", true, []),
     command!("app trusted", "", "list trusted development builds", true, []),
     command!("app untrust", "<cdhash>", "remove a trusted build by its 40-digit hexadecimal CDHash", true, []),

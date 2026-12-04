@@ -57,7 +57,7 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
   machine   this machine's id: show it, or adopt a restored one
   hub       move or inspect the message-bus hub
   activity  consequential agent and module events
-  app       trust, list, or untrust macOS desktop development builds
+  app       open desktop apps or manage trusted development builds
   stack     stop, start, and check the stack
   safety    show or set the safety level";
 

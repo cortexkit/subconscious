@@ -524,6 +524,8 @@ fn write_human(
     options: plain::Options,
 ) -> io::Result<()> {
     plain::write_summary(out, report, options, &chrono::Local::now().format("%H:%M"))?;
+    #[cfg(target_os = "linux")]
+    writeln!(out, "\n{}", doctor::linux_app_host_line())?;
     if let Some(fix) = &report.fix {
         if let Some(result) = &fix.result {
             writeln!(out, "{}", result.human())?;

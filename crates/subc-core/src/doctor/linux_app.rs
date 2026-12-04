@@ -1,0 +1,123 @@
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+
+use cortexkit_release_index::linux::{
+    linux_release_floor, meets_linux_release_floor, read_kept_pair, LinuxPaths, LINUX_APP_ID,
+    RESERVED_LINUX_RELEASE_FLOOR,
+};
+use cortexkit_release_index::verify_and_parse;
+use rustix::fs::{open, Mode, OFlags};
+use sha2::{Digest, Sha256};
+use subc_os::local_peer::{observe_unix_peer, ObservedPeer};
+
+use crate::setup::AlphaTarget;
+
+/// Report what this build can check locally without launching the app or asking
+/// the daemon, which may be running a different build.
+pub fn linux_app_host_line() -> String {
+    let status = match LinuxPaths::from_env() {
+        Ok(paths) => host_status(
+            &paths.release_index_dir(),
+            &paths.app_install_path(),
+            AlphaTarget::from_parts("linux", std::env::consts::ARCH).map(AlphaTarget::label),
+            yama_restricted,
+            peer_pidfd_available,
+        ),
+        Err(_) => "could not locate the local data directory.",
+    };
+    format!("Alfonso Desktop (local Linux host): {status}")
+}
+
+fn host_status(
+    index_root: &Path,
+    install_path: &Path,
+    target: Option<&str>,
+    yama_restricted: impl FnOnce() -> bool,
+    peer_pidfd_available: impl FnOnce() -> bool,
+) -> &'static str {
+    let pair = match read_kept_pair(index_root) {
+        Ok(pair) => pair,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return "the signed release index is missing; run `ck setup alfonso-desktop`.";
+        }
+        Err(_) => return invalid_index(),
+    };
+    let Ok(index) = verify_and_parse(&pair.bytes, &pair.signature) else {
+        return invalid_index();
+    };
+    let Some((component, asset)) = index
+        .components
+        .get(LINUX_APP_ID)
+        .and_then(|component| Some((component, component.assets.get(target?)?.get(LINUX_APP_ID)?)))
+    else {
+        return "the signed release index has no app asset for this Linux target.";
+    };
+    let Some(expected_digest) = &asset.executable_sha256 else {
+        return "the app asset has no executable digest in the signed release index.";
+    };
+    let floor = linux_release_floor();
+    if !meets_linux_release_floor(component.version.as_deref(), &floor) {
+        return if floor == RESERVED_LINUX_RELEASE_FLOOR {
+            "no Linux release is admitted yet."
+        } else {
+            "the indexed app version does not meet the Linux release floor."
+        };
+    }
+    let file = match open(
+        install_path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(rustix::io::Errno::NOENT) => {
+            return "app not installed; run `ck setup alfonso-desktop`."
+        }
+        Err(_) => return "the installed app could not be read as a regular file.",
+    };
+    let Ok(digest) = executable_digest(file) else {
+        return "the installed app could not be read as a regular file.";
+    };
+    if &digest != expected_digest {
+        return "the installed app does not match the signed executable digest; run `ck upgrade`.";
+    }
+    if !yama_restricted() {
+        return "set `kernel.yama.ptrace_scope=1` with sysctl.";
+    }
+    if !peer_pidfd_available() {
+        return "app verification needs Linux 6.5 or later (SO_PEERPIDFD).";
+    }
+    "the app is ready to be verified at launch."
+}
+
+fn invalid_index() -> &'static str {
+    "the signed release index could not be verified; run `ck setup alfonso-desktop`."
+}
+
+fn executable_digest(mut file: File) -> io::Result<String> {
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    let mut sha = Sha256::new();
+    io::copy(&mut file, &mut sha)?;
+    Ok(format!("{:x}", sha.finalize()))
+}
+
+fn yama_restricted() -> bool {
+    fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .is_some_and(|scope| scope >= 1)
+}
+
+fn peer_pidfd_available() -> bool {
+    // Both ends have a live peer (this process), so observation tests the
+    // socket option itself rather than guessing from the kernel version.
+    UnixStream::pair().is_ok_and(|(socket, _peer)| {
+        matches!(observe_unix_peer(&socket), ObservedPeer::Observed(_))
+    })
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests;

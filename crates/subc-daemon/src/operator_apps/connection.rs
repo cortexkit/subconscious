@@ -908,7 +908,7 @@ impl ControlHandler {
         ctx: &RouteCtx,
         frame: Frame,
     ) -> Result<Vec<Frame>, RouterError> {
-        use crate::operator_confirm::{audit, Outcome, ShortcutContext};
+        use crate::operator_confirm::{audit, Outcome, PromptNames, ShortcutContext};
         let registration = self
             .registry
             .get_module_by_connection(ctx.connection_id)
@@ -954,56 +954,75 @@ impl ControlHandler {
                 })
             });
         let route = (request.route_channel, request.route_epoch);
-        let candidate = if nonce_proven
-            && crate::operator_confirm::valid_summary(&request.summary)
-            && declared
-        {
-            self.forwarding
-                .with_operator_route(ctx.connection_id, route.0, route.1, |binding| {
-                    binding.map(|binding| {
-                        (
-                            binding.flow.clone(),
-                            binding.client_connection_id,
-                            ShortcutContext::phone_fingerprint(&self.operator_app_policy, binding),
-                        )
+        let route_facts =
+            if nonce_proven && crate::operator_confirm::valid_summary(&request.summary) {
+                self.forwarding
+                    .with_operator_route(ctx.connection_id, route.0, route.1, |binding| {
+                        binding.map(|binding| {
+                            let opener_module = match &binding.principal {
+                                Principal::Reserved { module_id } => Some(module_id.clone()),
+                                _ => None,
+                            };
+                            let shortcut_candidate = declared.then(|| {
+                                (
+                                    binding.client_connection_id,
+                                    ShortcutContext::phone_fingerprint(
+                                        &self.operator_app_policy,
+                                        binding,
+                                    ),
+                                )
+                            });
+                            (binding.flow.clone(), opener_module, shortcut_candidate)
+                        })
                     })
-                })
-                .map_err(RouterError::Forwarding)?
-        } else {
-            None
-        };
-        let shortcut = if let Some((flow, opener, phone)) = candidate {
-            let stamp = if phone.is_none() {
-                self.operator_shortcut_stamp(opener).await
+                    .map_err(RouterError::Forwarding)?
             } else {
                 None
             };
-            (phone.is_some() || stamp.is_some()).then(|| {
-                (
-                    flow,
-                    self.shortcut_context(stamp, phone, Some(route), opener),
-                )
-            })
-        } else {
-            None
-        };
+        // Keep registry lookups outside the forwarding lock used for admission.
+        let (flow, opener_display_name, shortcut) =
+            if let Some((flow, opener_module, candidate)) = route_facts {
+                let opener_display_name = opener_module.and_then(|id| {
+                    self.registry
+                        .get_module(&id)
+                        .ok()
+                        .flatten()?
+                        .manifest
+                        .display_name
+                });
+                let shortcut = if let Some((opener, phone)) = candidate {
+                    let stamp = if phone.is_none() {
+                        self.operator_shortcut_stamp(opener).await
+                    } else {
+                        None
+                    };
+                    (phone.is_some() || stamp.is_some())
+                        .then(|| self.shortcut_context(stamp, phone, Some(route), opener))
+                } else {
+                    None
+                };
+                (Some(flow), opener_display_name, shortcut)
+            } else {
+                (None, None, None)
+            };
         let confirms = self.forwarding.operator_confirms();
         self.forwarding
             .with_operator_route(ctx.connection_id, route.0, route.1, |binding| {
-                let shortcut = shortcut.and_then(|(flow, context)| {
-                    binding
-                        .filter(|current| {
-                            Arc::ptr_eq(&current.flow, &flow)
-                                && context.stamp.as_ref().is_none_or(|stamp| {
-                                    current
-                                        .operator_app
-                                        .as_ref()
-                                        .map_or(stamp.launch_incarnation.is_none(), |bound| {
-                                            bound.same_generation(stamp)
-                                        })
+                let same_binding = binding.filter(|current| {
+                    flow.as_ref()
+                        .is_some_and(|flow| Arc::ptr_eq(&current.flow, flow))
+                });
+                let shortcut = shortcut.filter(|context| {
+                    same_binding.is_some_and(|current| {
+                        context.stamp.as_ref().is_none_or(|stamp| {
+                            current
+                                .operator_app
+                                .as_ref()
+                                .map_or(stamp.launch_incarnation.is_none(), |bound| {
+                                    bound.same_generation(stamp)
                                 })
                         })
-                        .map(|_| context)
+                    })
                 });
                 confirms.admit_with_shortcut(
                     ctx,
@@ -1012,6 +1031,12 @@ impl ControlHandler {
                     nonce_proven,
                     request,
                     binding,
+                    PromptNames {
+                        requester: registration.manifest.display_name.as_deref(),
+                        opener: opener_display_name
+                            .as_deref()
+                            .filter(|_| same_binding.is_some()),
+                    },
                     shortcut,
                 )
             })

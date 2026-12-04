@@ -128,20 +128,23 @@ impl Fixture {
         }
     }
     async fn module(&self, name: &str, id: u64, nonce: &str) -> Module {
-        self.module_with_confirm_operations(name, id, nonce, None)
+        self.module_with_manifest_fields(name, id, nonce, None, None)
             .await
     }
-    async fn module_with_confirm_operations(
+    async fn module_with_manifest_fields(
         &self,
         name: &str,
         id: u64,
         nonce: &str,
+        display_name: Option<&str>,
         operations: Option<Vec<String>>,
     ) -> Module {
         let (ctx, mut rx) = ctx(id, 8);
         self.supervisor.set_spawn_nonce(name, nonce.into());
         let mut manifest = ModuleManifest::builder(name, "0.1.0")
             .protocol_ver(PROTOCOL_VERSION)
+            .display_name(display_name.map(str::to_owned))
+            .unwrap()
             .provides(vec![ProviderRole::ToolProvider {
                 tools: vec![Tool {
                     name: "read".into(),
@@ -471,6 +474,39 @@ async fn provider_error_is_not_confirmation() {
     );
     assert_reason(&answer, "provider_error");
 }
+
+async fn assert_module_prompt(display_name: Option<&str>, expected: &str) {
+    let (provider, mut events) =
+        Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+    let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+    let mut module = f
+        .module_with_manifest_fields("records", 1, "nonce", display_name, None)
+        .await;
+    assert!(f.request(&module, 4, "write a record").await.is_empty());
+    let shown = event(&mut events).await;
+    provider.release();
+    assert_eq!(shown, Event::Shown(expected.into()));
+    assert_eq!(receive(&mut module.rx).await.header.ty, FrameType::Response);
+}
+
+#[tokio::test]
+async fn module_prompt_uses_manifest_display_name() {
+    assert_module_prompt(
+        Some("Record Keeper"),
+        "approve a request from Record Keeper: write a record (requested by a local program)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn module_prompt_falls_back_to_id_without_display_name() {
+    assert_module_prompt(
+        None,
+        "approve a request from records: write a record (requested by a local program)",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn route_close_withdraws_and_discards_late_provider_error() {
     let (dispatch, messages) = log_capture();

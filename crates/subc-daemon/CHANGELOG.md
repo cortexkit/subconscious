@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.56.21
+
+- Use module display names in operator confirmation prompts when available.
+
 ## 0.56.20
 
 - Build against cortexkit-release-index 0.1.0. Enable its release-key and Linux

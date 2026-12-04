@@ -189,6 +189,8 @@ fn answer(result: Result<(), OperatorConfirmError>) -> HandlerOutcome {
 
 fn manifest(module_id: &str) -> ModuleManifest {
     ModuleManifest::builder(module_id, env!("CARGO_PKG_VERSION"))
+        .display_name(std::env::var("OPERATOR_MODULE_DISPLAY_NAME").ok())
+        .expect("valid fixture display name")
         .provides(vec![ProviderRole::ToolProvider {
             tools: vec![Tool {
                 name: "operator-test".into(),

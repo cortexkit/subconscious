@@ -523,6 +523,12 @@ fn principal_label(principal: &Principal) -> String {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct PromptNames<'a> {
+    pub(crate) requester: Option<&'a str>,
+    pub(crate) opener: Option<&'a str>,
+}
+
 pub(crate) fn valid_summary(summary: &str) -> bool {
     let count = summary.chars().count();
     (1..=200).contains(&count)
@@ -697,7 +703,16 @@ impl OperatorConfirms {
         request: OperatorConfirmRequest,
         binding: Option<&RouteBinding>,
     ) -> Vec<Frame> {
-        self.admit_with_shortcut(ctx, frame, module_id, nonce_proven, request, binding, None)
+        self.admit_with_shortcut(
+            ctx,
+            frame,
+            module_id,
+            nonce_proven,
+            request,
+            binding,
+            PromptNames::default(),
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -709,6 +724,7 @@ impl OperatorConfirms {
         nonce_proven: bool,
         request: OperatorConfirmRequest,
         binding: Option<&RouteBinding>,
+        names: PromptNames<'_>,
         shortcut: Option<ShortcutContext>,
     ) -> Vec<Frame> {
         let principal = binding
@@ -754,16 +770,17 @@ impl OperatorConfirms {
             return vec![outcome.frame(&frame)];
         }
         let binding = binding.expect("permission checked");
+        let requester = names.requester.unwrap_or(&module_id);
         let opener = match &binding.principal {
             Principal::Direct => "a local program",
-            Principal::Reserved { module_id } => module_id,
+            Principal::Reserved { module_id } => names.opener.unwrap_or(module_id),
             Principal::Unverified => unreachable!(),
         };
         state.next_id += 1;
         let pending = Arc::new(Request {
             id: state.next_id,
             text: format!(
-                "approve a request from {module_id}: {} (requested by {opener})",
+                "approve a request from {requester}: {} (requested by {opener})",
                 request.summary
             ),
             module_id,

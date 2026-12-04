@@ -170,6 +170,7 @@ impl ShortcutFixture {
                                 module.epoch,
                             ),
                             binding,
+                            PromptNames::default(),
                             Some(context),
                         )
                     },
@@ -864,10 +865,11 @@ async fn confirm_shortcut_requires_operation_kind_declaration_and_exact_phone_id
             .operator_app_policy
             .windows_enabled = case.desktop;
         let mut module = f
-            .module_with_confirm_operations(
+            .module_with_manifest_fields(
                 "target",
                 51,
                 "nonce",
+                None,
                 case.declared
                     .map(|ops| ops.into_iter().map(String::from).collect()),
             )
@@ -945,7 +947,13 @@ async fn desktop_control_shortcuts_and_privileged_enforce_dispatch_are_audit_gat
                 .operator_app_policy
                 .windows_enabled = enabled;
             let mut module = f
-                .module_with_confirm_operations("target", 51, "nonce", Some(vec!["reset".into()]))
+                .module_with_manifest_fields(
+                    "target",
+                    51,
+                    "nonce",
+                    None,
+                    Some(vec!["reset".into()]),
+                )
                 .await;
             let stamp = launch_stamp(incarnation);
             if stale {

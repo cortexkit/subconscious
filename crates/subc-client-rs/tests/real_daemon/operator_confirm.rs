@@ -74,12 +74,15 @@ impl Harness {
         fs::create_dir_all(config.join("cortexkit")).unwrap();
         let mut modules = serde_json::Map::new();
         for n in 1..=6 {
+            let mut env = json!({"OPERATOR_MODULE_EVENTS":root.join(format!("module-{n}.jsonl"))});
+            match n {
+                1 => env["OPERATOR_MODULE_DISPLAY_NAME"] = json!("Record Writer"),
+                2 => env["OPERATOR_MODULE_DISPLAY_NAME"] = json!("Record Store"),
+                _ => {}
+            }
             modules.insert(
                 format!("operator-confirm-module-{n}"),
-                json!({
-                    "program": module_bin, "args":[], "enabled":true,
-                    "env":{"OPERATOR_MODULE_EVENTS":root.join(format!("module-{n}.jsonl"))},
-                }),
+                json!({"program":module_bin, "args":[], "enabled":true, "env":env}),
             );
         }
         fs::write(
@@ -645,12 +648,16 @@ async fn fifo_four_waiters() {
         .filter(|e| e["event"] == "prompt_shown")
         .map(|e| e["text"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(shown.len(), 5);
-    for (n, text) in shown.iter().enumerate() {
-        assert!(text.starts_with(&format!(
-            "approve a request from operator-confirm-module-{}:",
-            n + 1
-        )));
+    let expected = [
+        "Record Writer",
+        "Record Store",
+        "operator-confirm-module-3",
+        "operator-confirm-module-4",
+        "operator-confirm-module-5",
+    ];
+    assert_eq!(shown.len(), expected.len());
+    for (text, name) in shown.iter().zip(expected) {
+        assert!(text.starts_with(&format!("approve a request from {name}:")));
     }
 }
 #[tokio::test]
@@ -980,20 +987,23 @@ async fn direct_prompt_text_and_exact_audit() {
     assert_eq!(h.confirm("write this record").await["result"], "confirmed");
     assert_eq!(
         h.event("prompt_shown", "").await["text"],
-        "approve a request from operator-confirm-module-1: write this record (requested by a local program)"
+        "approve a request from Record Writer: write this record (requested by a local program)"
     );
     let audit = h.audit("confirmed", "", Some("write this record")).await;
+    assert_eq!(audit["module_id"], FIRST);
     assert_eq!(audit["principal"], "direct");
 }
 #[tokio::test]
 async fn reserved_prompt_text() {
     let h = Harness::start("approve").await;
     assert_eq!(h.call(FIRST, json!({"mode":"forward", "peer":"operator-confirm-module-2", "summary":"write this record"})).await["result"], "confirmed");
-    assert_eq!(h.event("prompt_shown", "").await["text"], "approve a request from operator-confirm-module-2: write this record (requested by operator-confirm-module-1)");
     assert_eq!(
-        h.audit("confirmed", "", Some("write this record")).await["principal"],
-        "reserved:operator-confirm-module-1"
+        h.event("prompt_shown", "").await["text"],
+        "approve a request from Record Store: write this record (requested by Record Writer)"
     );
+    let audit = h.audit("confirmed", "", Some("write this record")).await;
+    assert_eq!(audit["module_id"], "operator-confirm-module-2");
+    assert_eq!(audit["principal"], "reserved:operator-confirm-module-1");
 }
 #[tokio::test]
 async fn consecutive_confirmed_calls_prompt_twice() {

@@ -52,6 +52,13 @@ jobs:
           elif [ -d "vectors/$revision_folder" ]; then
             echo "::notice::$GITHUB_REF_NAME is a test-vector tag (vectors/$revision_folder); nothing to release."
             echo "release=false" >> "$GITHUB_OUTPUT"
+          elif ! grep -qxF "name = \"$name\"" crates/*/Cargo.toml; then
+            # Sample tags that point at a golden file rather than a vectors/
+            # folder (for example catalog-module-name-v1) name no crate either.
+            # Without this, they run the full verify matrix and then fail at
+            # publish on a crate that doesn't exist.
+            echo "::notice::$GITHUB_REF_NAME names no crate under crates/; nothing to release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi

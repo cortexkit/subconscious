@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "app_verification_failed",
+    "message": "index_missing: no kept release index pair"
+  },
+  "request": {
+    "app": "alfonso-desktop",
+    "op": "app.open"
+  }
+}

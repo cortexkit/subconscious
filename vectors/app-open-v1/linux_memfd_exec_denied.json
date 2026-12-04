@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "app_verification_failed",
+    "message": "memfd_exec_denied: could not execute a sealed copy of the app"
+  },
+  "request": {
+    "app": "alfonso-desktop",
+    "op": "app.open"
+  }
+}

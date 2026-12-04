@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "app_verification_failed",
+    "message": "asset_missing: kept release index has no app asset for this target"
+  },
+  "request": {
+    "app": "alfonso-desktop",
+    "op": "app.open"
+  }
+}

@@ -58,6 +58,11 @@ async fn app_open_vectors_match_real_handler_bytes() {
     let directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/app-open-v1");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    let directory = if update {
+        std::env::var_os("UPDATE_GOLDEN_DIR").map_or(directory, PathBuf::from)
+    } else {
+        directory
+    };
     let mut sums = String::new();
     for case in [
         "already_running",
@@ -67,12 +72,24 @@ async fn app_open_vectors_match_real_handler_bytes() {
         "app_unknown",
         "app_verification_failed",
         "launched",
+        "linux_asset_missing",
+        "linux_below_floor",
+        "linux_digest_mismatch",
+        "linux_digest_missing",
+        "linux_index_missing",
+        "linux_index_signature_invalid",
+        "linux_install_unreadable",
+        "linux_memfd_exec_denied",
     ] {
         let mut policy = test_policy();
+        let linux_reason = case.strip_prefix("linux_");
+        if linux_reason.is_some() {
+            policy.app = "alfonso-desktop";
+        }
         if case == "app_open_disabled" {
             policy.linux_enabled = false;
         }
-        if matches!(case, "launched" | "app_verification_failed") {
+        if linux_reason.is_some() || matches!(case, "launched" | "app_verification_failed") {
             // Only existence is checked before the injected launcher. The path
             // never reaches a frame, and no executable is run by this test.
             policy.linux_path = Some(std::env::current_exe().unwrap());
@@ -83,22 +100,31 @@ async fn app_open_vectors_match_real_handler_bytes() {
         } else {
             AppOpenPlatform::Linux
         });
-        handler.app_open_test_launch = Some(if case == "app_verification_failed" {
-            || {
-                Err(AppOpenRefusal {
-                    code: subc_control::APP_VERIFICATION_FAILED,
-                    message: "installed app failed verification".to_string(),
-                })
-            }
-        } else {
-            || Ok(PID)
+        use LinuxLaunchRefusal::*;
+        handler.app_open_test_launch = Some(match case {
+            "app_verification_failed" => || {
+                Err(AppOpenRefusal::verification_failed(
+                    "installed app failed verification",
+                ))
+            },
+            "linux_asset_missing" => || Err(AssetMissing.refusal()),
+            "linux_below_floor" => || Err(BelowFloor.refusal()),
+            "linux_digest_mismatch" => || Err(DigestMismatch.refusal()),
+            "linux_digest_missing" => || Err(DigestMissing.refusal()),
+            "linux_index_missing" => || Err(IndexMissing.refusal()),
+            "linux_index_signature_invalid" => || Err(IndexSignatureInvalid.refusal()),
+            "linux_install_unreadable" => || Err(InstallUnreadable.refusal()),
+            "linux_memfd_exec_denied" => || Err(MemfdExecDenied.refusal()),
+            _ => || Ok(PID),
         });
         if case == "already_running" {
             handler
                 .launch_table
                 .publish(TEST_APP, PID, live_process(), None);
         }
-        let app = if case == "app_unknown" {
+        let app = if linux_reason.is_some() {
+            "alfonso-desktop"
+        } else if case == "app_unknown" {
             "unknown-app"
         } else {
             TEST_APP
@@ -119,7 +145,15 @@ async fn app_open_vectors_match_real_handler_bytes() {
                 json!({"request":request, "reply":reply})
             }
             FrameType::Error => {
-                assert_eq!(reply["code"], case);
+                if let Some(reason) = linux_reason {
+                    assert_eq!(reply["code"], "app_verification_failed");
+                    assert!(reply["message"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(&format!("{reason}: ")));
+                } else {
+                    assert_eq!(reply["code"], case);
+                }
                 assert_eq!(reply.as_object().unwrap().len(), 2);
                 json!({"request":request, "error":reply})
             }
@@ -531,24 +565,14 @@ async fn enforce_mode_never_gates_app_open() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn launch_style_selection_prefers_a_scope_only_with_a_manager() {
-    assert_eq!(
-        select_linux_launch_style(true, true),
-        LinuxLaunchStyle::Scope
-    );
-    for (systemd_run, bus) in [(true, false), (false, true), (false, false)] {
-        assert_eq!(
-            select_linux_launch_style(systemd_run, bus),
-            LinuxLaunchStyle::Direct,
-            "systemd_run={systemd_run} bus={bus}"
-        );
-    }
-}
-#[cfg(target_os = "linux")]
 mod linux_tests {
+    use super::*;
+    use cortexkit_test_support::ScratchDir;
+    use std::{fs, io::Write as _, path::Path, sync::OnceLock};
+    use subc_os::local_peer::{ObservedPeer as OsPeer, PeerObservation, PeerUser};
+
     #[test]
-    fn unowned_scope_entry_never_reaps_a_reserved_child_pid() {
+    fn unowned_entry_never_reaps_a_reserved_child_pid() {
         struct OwnedChild(std::process::Child);
         impl Drop for OwnedChild {
             fn drop(&mut self) {
@@ -567,9 +591,11 @@ mod linux_tests {
         let entry = super::super::LaunchEntry {
             incarnation: 1,
             pid,
-            start_time: subc_os::start_time(pid),
-            process,
-            child: None,
+            process: LaunchProcess::Platform {
+                start_time: subc_os::start_time(pid),
+                process,
+                child: None,
+            },
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while subc_os::child_exit::observe(pid).unwrap().is_none() {
@@ -579,7 +605,7 @@ mod linux_tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        // A stale scope entry knows a numeric PID, not this child handle. Even
+        // An unowned test entry knows a numeric PID, not this child handle. Even
         // if that PID now belongs to a leader retained unreaped to reserve its
         // process group, retiring the entry has no reap authority.
         entry.reap();
@@ -589,9 +615,6 @@ mod linux_tests {
         );
         assert!(child.0.wait().unwrap().success());
     }
-
-    use super::*;
-    use subc_os::local_peer::{ObservedPeer as OsPeer, PeerObservation, PeerUser};
 
     fn linux_policy(path: PathBuf) -> TestOperatorAppPolicy {
         TestOperatorAppPolicy {
@@ -625,49 +648,63 @@ mod linux_tests {
         }
     }
 
-    /// Write `contents` to `path` as an executable script that a test will
-    /// then launch.
-    ///
-    /// Do not replace this with `std::fs::write`. Tests run on many threads,
-    /// and any of them may fork for a `Command::spawn`. A child forked while
-    /// this process holds a writable descriptor on the script keeps that
-    /// descriptor until it reaches `execve`, and a launch of the script in
-    /// that window fails with `ETXTBSY` ("Text file busy"). Here `sh` opens
-    /// the file and `cat` fills it from a pipe, so this process only ever
-    /// holds the pipe, which cannot block an exec.
-    fn write_executable(path: &std::path::Path, contents: &str) {
-        use std::io::Write as _;
-        use std::os::unix::fs::PermissionsExt as _;
-        let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", r#"cat > "$1""#, "write_executable"])
-            .arg(path)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .expect("start sh for an executable fixture");
-        {
-            let mut stdin = child.stdin.take().expect("pipe to the fixture writer");
-            stdin
-                .write_all(contents.as_bytes())
-                .expect("send executable fixture contents");
-            // Dropping the pipe here sends end-of-file so `cat` finishes.
-        }
-        let status = child.wait().expect("wait for the fixture writer");
-        assert!(
-            status.success(),
-            "writing executable fixture {} failed: {status}",
-            path.display()
-        );
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fn sleeper(dir: &ScratchDir) -> PathBuf {
+        static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
+        let image = IMAGE.get_or_init(|| {
+            let temp = ScratchDir::new("app-open-sleeper-build");
+            let out = temp.join("sleeper");
+            let mut cc = std::process::Command::new("cc")
+                .args(["-x", "c", "-o"])
+                .arg(&out)
+                .arg("-")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            cc.stdin
+                .take()
+                .unwrap()
+                .write_all(
+                    b"#include <unistd.h>\nint main(void) { alarm(30); for (;;) pause(); }\n",
+                )
+                .unwrap();
+            assert!(cc.wait().unwrap().success());
+            fs::read(out).unwrap()
+        });
+        let path = dir.join("sleeper");
+        fs::write(&path, image).unwrap();
+        path
     }
 
-    /// A genuinely long-lived installed file: `app.open` passes no
-    /// arguments, and bare `/bin/sleep` exits at once with a usage error,
-    /// so the fixture is a script that sleeps. The script content is
-    /// static; only its path varies.
-    fn sleeper(dir: &cortexkit_test_support::ScratchDir) -> PathBuf {
-        let path = dir.join("sleeper.sh");
-        write_executable(&path, "#!/bin/sh\nexec /bin/sleep 30\n");
-        path
+    fn signed_handler(dir: &ScratchDir, installed: PathBuf) -> ControlHandler {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use cortexkit_release_index::linux::{current_path, stage_generation, LINUX_APP_ID};
+        use ed25519_dalek::{Signer as _, SigningKey};
+        use sha2::{Digest, Sha256};
+        let seed = STANDARD
+            .decode(
+                include_str!(
+                    "../../../cortexkit-release-index/tests/fixtures/index-signing-seed.b64"
+                )
+                .trim(),
+            )
+            .unwrap();
+        let key = SigningKey::from_bytes(&seed.try_into().unwrap());
+        let digest = format!("{:x}", Sha256::digest(fs::read(&installed).unwrap()));
+        let asset = json!({"url":"https://invalid.example/app.zip", "sha256":"archive", "executable_sha256":digest});
+        let bytes = serde_json::to_vec(&json!({
+            "schema": 1, "channel": "test", "generated_at_ms": 0,
+            "components": {LINUX_APP_ID: {"version": "1.2.10", "release":"test",
+                "assets": {"linux-x64": {LINUX_APP_ID: asset}, "linux-arm64": {LINUX_APP_ID: asset}}}},
+        })).unwrap();
+        let signature = STANDARD.encode(key.sign(&bytes).to_bytes());
+        let root = dir.join("release-index");
+        let generation = stage_generation(&root, &bytes, &signature).unwrap();
+        std::os::unix::fs::symlink(generation, current_path(&root)).unwrap();
+        let mut handler =
+            ControlHandler::default().with_test_operator_app_policy(linux_policy(installed));
+        handler.operator_app_policy.linux_release_index_dir = Some(root);
+        handler.operator_app_policy.linux_test_key = Some(key.verifying_key().to_bytes());
+        handler
     }
 
     /// Wait until the entry retires, so a directly spawned child is reaped
@@ -686,9 +723,7 @@ mod linux_tests {
     #[tokio::test]
     async fn linux_direct_launch_reports_already_running_then_relaunches() {
         let dir = cortexkit_test_support::ScratchDir::new("app-open-relaunch");
-        let handler =
-            ControlHandler::default().with_test_operator_app_policy(linux_policy(sleeper(&dir)));
-        assert!(Path::new("/bin/sleep").exists());
+        let handler = signed_handler(&dir, sleeper(&dir));
         let first = launched_pid(&call_app_open(&handler, TEST_APP).await[0]);
         let live = handler
             .launch_table
@@ -728,9 +763,7 @@ mod linux_tests {
         // lock: exactly one launch happens, and both answers name its pid.
         let dir = cortexkit_test_support::ScratchDir::new("app-open-race");
         let installed = sleeper(&dir);
-        let handler = std::sync::Arc::new(
-            ControlHandler::default().with_test_operator_app_policy(linux_policy(installed)),
-        );
+        let handler = std::sync::Arc::new(signed_handler(&dir, installed));
         let start = std::sync::Arc::new(tokio::sync::Barrier::new(2));
         let first_gate = std::sync::Arc::clone(&start);
         let second_gate = std::sync::Arc::clone(&start);
@@ -779,93 +812,12 @@ mod linux_tests {
     }
 
     #[tokio::test]
-    async fn linux_direct_launch_scrubs_loader_overrides_but_keeps_the_environment() {
-        // The launch environment inherits everything except the loader
-        // overrides. The poison rides the launch command itself, never the
-        // test process environment, so parallel tests spawning children
-        // cannot observe it. The values name files that do not exist, so a
-        // scrub regression fails the launch loudly instead of weakening the
-        // assertion. Only command-provided variables are asserted: ambient
-        // variables like `PATH` are off limits, because parallel tests may
-        // unset them globally at any moment.
-        let dir = cortexkit_test_support::ScratchDir::new("app-open-env");
-        let dump = dir.join("env.dump");
-        // Unique variable names, so setting them cannot disturb parallel
-        // tests; the dump path rides the command too, so the test touches
-        // no process-global state at all.
-        let dump_key = "SUBC_APP_OPEN_ENV_DUMP";
-        let dump_value = dump.display().to_string();
-        let marker_key = "SUBC_APP_OPEN_INHERITED";
-        let probe = dir.join("probe.sh");
-        // Absolute tool paths throughout: the script must not depend on the
-        // test process's `PATH`, which parallel tests are allowed to mutate.
-        // (`/usr/bin/env` is where coreutils installs it on Linux.) The
-        // trailing sentinel proves the dump is complete: the test polls for
-        // it instead of trusting the file's mere existence, which
-        // redirection creates before `env` finishes writing.
-        write_executable(
-            &probe,
-            "#!/bin/sh\n/usr/bin/env > \"$SUBC_APP_OPEN_ENV_DUMP\"\necho done >> \"$SUBC_APP_OPEN_ENV_DUMP\"\nexec /bin/sleep 30\n",
-        );
-        let handler =
-            ControlHandler::default().with_test_operator_app_policy(linux_policy(probe.clone()));
-        let pid = handler
-            .linux_launch_direct(
-                TEST_APP,
-                &probe,
-                &[
-                    ("LD_PRELOAD", "/nonexistent-subc-preload.so"),
-                    ("LD_LIBRARY_PATH", "/nonexistent-subc-lib"),
-                    ("LD_AUDIT", "/nonexistent-subc-audit.so"),
-                    (dump_key, dump_value.as_str()),
-                    (marker_key, "inherited"),
-                ],
-            )
-            .expect("the poisoned launch still starts");
-
-        // The child writes the dump after the spawn call returns, so wait
-        // for the sentinel instead of assuming it is already there: the
-        // shell creates the file before `env` finishes writing it.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let dumped = loop {
-            if let Ok(dumped) = std::fs::read_to_string(&dump) {
-                if dumped.lines().any(|line| line == "done") {
-                    break dumped;
-                }
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the probe never dumped its environment"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        for key in ["LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"] {
-            assert!(
-                !dumped.lines().any(|line| line.starts_with(key)),
-                "{key} reached the app: scrub failed"
-            );
-        }
-        // The command's environment reaches the child intact: anything the
-        // command sets arrives, so the scrub removes only the three loader
-        // overrides instead of clearing the environment.
-        for (key, value) in [(dump_key, dump_value.as_str()), (marker_key, "inherited")] {
-            assert!(
-                dumped.lines().any(|line| line == format!("{key}={value}")),
-                "the probe did not inherit the launch environment"
-            );
-        }
-        kill(pid);
-        wait_for_retire(&handler).await;
-    }
-
-    #[tokio::test]
-    async fn linux_launch_records_but_never_stamps() {
-        // The launch entry is recorded, and no connection from the launched
-        // process is ever stamped `operator_app`.
+    async fn linux_launch_does_not_stamp_an_unverified_peer() {
+        // A peer PID and program path without kernel peer evidence must not
+        // add a trusted app identity to the connection.
         let dir = cortexkit_test_support::ScratchDir::new("app-open-nostamp");
         let installed = sleeper(&dir);
-        let handler = ControlHandler::default()
-            .with_test_operator_app_policy(linux_policy(installed.clone()));
+        let handler = signed_handler(&dir, installed.clone());
         let pid = launched_pid(&call_app_open(&handler, TEST_APP).await[0]);
         assert!(handler.launch_table.live_entry(TEST_APP).is_some());
         let (ctx, _rx) = route_ctx(21);
@@ -885,7 +837,7 @@ mod linux_tests {
                 .unwrap()
                 .get(&ctx.connection_id)
                 .is_none(),
-            "a Linux launch entry never stamps"
+            "a launch entry alone does not establish peer identity"
         );
         kill(pid);
         wait_for_retire(&handler).await;
@@ -899,8 +851,7 @@ mod linux_tests {
         // is plain `direct` with no stamp.
         let dir = cortexkit_test_support::ScratchDir::new("app-open-restart");
         let installed = sleeper(&dir);
-        let handler = ControlHandler::default()
-            .with_test_operator_app_policy(linux_policy(installed.clone()));
+        let handler = signed_handler(&dir, installed.clone());
         let pid = launched_pid(&call_app_open(&handler, TEST_APP).await[0]);
         drop(handler);
 
@@ -937,25 +888,193 @@ mod linux_tests {
             "a post-restart connection is unstamped"
         );
         kill(pid);
+        use rustix::process::{waitpid, Pid, WaitOptions};
+        waitpid(Pid::from_raw(pid as i32), WaitOptions::empty()).unwrap();
     }
 
     #[test]
-    fn systemd_run_command_starts_a_scope_for_the_installed_file() {
-        // The scope wrapper's shape is pinned without needing a user manager:
-        // `systemd-run` starts the scope and the wrapper reports the app's
-        // pid for the launch entry.
-        let command = systemd_run_command(Path::new("/opt/alfonso/alfonso"));
-        let std_command = command.as_std();
-        assert_eq!(std_command.get_program(), "systemd-run");
-        let args: Vec<String> = std_command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(&args[..5], ["--user", "--scope", "--", "/bin/sh", "-c"]);
-        assert!(
-            args.iter().any(|arg| arg.contains("/opt/alfonso/alfonso")),
-            "the installed path reaches the scope wrapper: {args:?}"
+    fn linux_environment_passes_only_the_session_allowlist() {
+        let keep = [
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "PATH",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TZ",
+            "DISPLAY",
+            "XAUTHORITY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_CURRENT_DESKTOP",
+            "XDG_SESSION_TYPE",
+            "XMODIFIERS",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "RUNE_LINUX_FRAME",
+        ];
+        let scrub = [
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "LD_AUDIT",
+            "GCONV_PATH",
+            "LOCPATH",
+            "VK_ICD_FILENAMES",
+            "GTK_MODULES",
+            "GIO_EXTRA_MODULES",
+            "FOO_PATH",
+            "GTK_IM_MODULE",
+            "QT_IM_MODULE",
+            "XDG_DATA_DIRS",
+            "XDG_CONFIG_DIRS",
+            "RUNE_OTHER",
+            "LC",
+        ];
+        let vars = keep
+            .into_iter()
+            .chain(scrub)
+            .map(|name| (name.into(), "inherited".into()));
+        let envp = linux::app_environment(vars).unwrap();
+        let got = envp
+            .iter()
+            .map(|assignment| assignment.to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(got, keep.map(|name| format!("{name}=inherited")));
+    }
+
+    #[test]
+    fn linux_scope_passes_only_the_child_pid_to_root_busctl() {
+        let dir = ScratchDir::new("app-open-busctl");
+        let fake = dir.join("busctl");
+        fs::copy("/bin/true", &fake).unwrap();
+        assert!(linux::trusted_busctl(&[&fake]).is_none());
+        let trusted = Path::new("/usr/bin/busctl");
+        let command = linux::scope_command(trusted, "app-test.scope", 1234);
+        assert_eq!(command.get_program(), trusted);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "--user",
+                "--timeout=2s",
+                "call",
+                "org.freedesktop.systemd1",
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                "StartTransientUnit",
+                "ssa(sv)a(sa(sv))",
+                "app-test.scope",
+                "fail",
+                "1",
+                "PIDs",
+                "au",
+                "1",
+                "1234",
+                "0",
+            ]
         );
+    }
+
+    #[tokio::test]
+    async fn linux_cancelled_handler_removes_the_pending_entry_and_fork_descriptors() {
+        use std::{collections::HashSet, sync::Arc, time::Duration};
+
+        let pipes = |dir: &Path| -> HashSet<PathBuf> {
+            fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|entry| {
+                    let path = fs::read_link(entry.ok()?.path()).ok()?;
+                    path.to_str()?.starts_with("pipe:[").then_some(path)
+                })
+                .collect()
+        };
+        let dir = ScratchDir::new("app-open-cancel");
+        let pause = dir.join("pause.pid");
+        let mut handler = signed_handler(&dir, sleeper(&dir));
+        handler.operator_app_policy.linux_test_pause = Some(pause.clone());
+        let handler = Arc::new(handler);
+        let task = tokio::spawn({
+            let handler = Arc::clone(&handler);
+            async move { call_app_open(&handler, TEST_APP).await }
+        });
+        let pid = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(pid) = fs::read_to_string(&pause) {
+                    // Closing inherited descriptors precedes setpgid in the
+                    // child. Don't sample its pipes until that has happened.
+                    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+                    let group = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(2);
+                    if group == Some(&pid) {
+                        break pid.parse::<u32>().unwrap();
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let child_dir = PathBuf::from(format!("/proc/{pid}"));
+        let child_pipes = pipes(&child_dir.join("fd"));
+        assert_eq!(child_pipes.len(), 2, "child retained unexpected pipes");
+        let parent_dir = Path::new("/proc/self/fd");
+        assert!(child_pipes.is_subset(&pipes(parent_dir)));
+        let mut phase = handler
+            .launch_table
+            .observe_linux_launch(TEST_APP, pid)
+            .unwrap();
+        assert_eq!(*phase.borrow_and_update(), LinuxLaunchPhase::Pending);
+        assert!(handler.launch_table.live_entry(TEST_APP).is_none());
+        assert!(handler
+            .launch_table
+            .observe_linux_launch(TEST_APP, pid + 1)
+            .is_none());
+
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!child_dir.exists(), "cancelled child was not reaped");
+        assert!(
+            child_pipes.is_disjoint(&pipes(parent_dir)),
+            "a handoff pipe leaked"
+        );
+        phase.changed().await.unwrap();
+        assert_eq!(*phase.borrow_and_update(), LinuxLaunchPhase::Failed);
+        assert!(!handler.launch_table.lock().contains_key(TEST_APP));
+
+        fs::remove_file(&pause).unwrap();
+        let next = tokio::spawn({
+            let handler = Arc::clone(&handler);
+            async move { call_app_open(&handler, TEST_APP).await }
+        });
+        let pid = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(pid) = fs::read_to_string(&pause) {
+                    break pid.parse().unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut phase = handler
+            .launch_table
+            .observe_linux_launch(TEST_APP, pid)
+            .unwrap();
+        assert_eq!(*phase.borrow_and_update(), LinuxLaunchPhase::Pending);
+        fs::write(pause.with_extension("release"), b"").unwrap();
+        assert_eq!(launched_pid(&next.await.unwrap()[0]), pid);
+        phase.changed().await.unwrap();
+        assert_eq!(
+            Some(match *phase.borrow_and_update() {
+                LinuxLaunchPhase::Live(live) => live,
+                phase => panic!("expected a live launch; got {phase:?}"),
+            }),
+            handler.launch_table.live_entry(TEST_APP)
+        );
+        kill(pid);
+        wait_for_retire(&handler).await;
     }
 }
 

@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "app_verification_failed",
+    "message": "install_unreadable: installed app is not a readable regular file"
+  },
+  "request": {
+    "app": "alfonso-desktop",
+    "op": "app.open"
+  }
+}

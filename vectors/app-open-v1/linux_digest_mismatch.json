@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "app_verification_failed",
+    "message": "digest_mismatch: installed app does not match the signed executable digest"
+  },
+  "request": {
+    "app": "alfonso-desktop",
+    "op": "app.open"
+  }
+}

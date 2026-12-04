@@ -13,9 +13,9 @@
 //! handle on Windows. Liveness is read from that handle, never by reopening
 //! the numeric pid, so a reused pid confers nothing. On Windows the entry is
 //! published before the image is resumed, so a child that connects at once
-//! is matched. On Linux the entry is published after spawn and tracking, so
-//! the image may run first, which is safe because Linux connections are
-//! never stamped. Entries retire when no longer live. The table is memory-only: a daemon or installed-service
+//! is matched. On Linux a pending entry is visible before exec and becomes
+//! live only after the exec status pipe confirms the handoff. Entries retire
+//! when no longer live. The table is memory-only: a daemon or installed-service
 //! restart drops it, and a relaunched daemon never mistakes an older process
 //! for its own launch. Connections from such a process are plain `direct`.
 //!
@@ -52,9 +52,37 @@ use crate::{
 pub(crate) struct LaunchEntry {
     incarnation: u64,
     pid: u32,
-    start_time: Option<u64>,
-    process: subc_os::Process,
-    child: Option<std::process::Child>,
+    process: LaunchProcess,
+}
+
+enum LaunchProcess {
+    Platform {
+        start_time: Option<u64>,
+        process: subc_os::Process,
+        child: Option<std::process::Child>,
+    },
+    #[cfg(target_os = "linux")]
+    Linux {
+        child: subc_os::linux_app_child::AppChild,
+        outcome: tokio::sync::watch::Sender<LinuxLaunchPhase>,
+    },
+}
+
+enum LaunchSlot {
+    Live(LaunchEntry),
+    #[cfg(target_os = "linux")]
+    Pending {
+        pid: Option<u32>,
+        outcome: tokio::sync::watch::Sender<LinuxLaunchPhase>,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinuxLaunchPhase {
+    Pending,
+    Live(LiveLaunch),
+    Failed,
 }
 
 impl LaunchEntry {
@@ -63,9 +91,17 @@ impl LaunchEntry {
     /// kernel has since handed to another process reads as dead even on
     /// platforms whose handle cannot pin the incarnation by itself.
     fn is_live(&self) -> bool {
-        self.process
-            .observe()
-            .is_some_and(|observed| Some(observed.start_time) == self.start_time)
+        match &self.process {
+            LaunchProcess::Platform {
+                start_time,
+                process,
+                ..
+            } => process
+                .observe()
+                .is_some_and(|observed| Some(observed.start_time) == *start_time),
+            #[cfg(target_os = "linux")]
+            LaunchProcess::Linux { child, .. } => child.is_alive(),
+        }
     }
 
     /// Release a retired entry's handles without signalling anything:
@@ -74,9 +110,18 @@ impl LaunchEntry {
     /// follows an observed exit, and `retire` or a `publish` replacement only
     /// drops the handles and reaps what already exited.
     fn reap(self) {
-        if let Some(mut child) = self.child {
-            // Our own direct child, if it already exited: release its pid.
-            let _ = child.try_wait();
+        match self.process {
+            LaunchProcess::Platform {
+                child: Some(mut child),
+                ..
+            } => {
+                let _ = child.try_wait();
+            }
+            LaunchProcess::Platform { child: None, .. } => {}
+            #[cfg(target_os = "linux")]
+            LaunchProcess::Linux { outcome, .. } => {
+                outcome.send_replace(LinuxLaunchPhase::Failed);
+            }
         }
     }
 
@@ -84,8 +129,9 @@ impl LaunchEntry {
     /// run: kill the process the daemon still holds, then release it. Used
     /// only on paths that refuse the launch, never on a running app.
     #[cfg(windows)]
-    fn stop_rejected(mut self) {
-        if let Some(mut child) = self.child.take() {
+    fn stop_rejected(self) {
+        let LaunchProcess::Platform { child, .. } = self.process;
+        if let Some(mut child) = child {
             let _ = child.kill();
             while matches!(child.try_wait(), Ok(None)) {
                 std::thread::yield_now();
@@ -107,7 +153,7 @@ pub(crate) struct LiveLaunch {
 /// One launch table for the daemon, behind one leaf lock. No other lock is
 /// taken while it is held.
 pub(crate) struct LaunchTable {
-    inner: Mutex<HashMap<String, LaunchEntry>>,
+    inner: Mutex<HashMap<String, LaunchSlot>>,
     next_incarnation: AtomicU64,
 }
 
@@ -123,15 +169,20 @@ impl LaunchTable {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, LaunchEntry>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, LaunchSlot>> {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn retire_locked(inner: &mut HashMap<String, LaunchEntry>, app: &str) {
-        if let Some(entry) = inner.remove(app) {
-            entry.reap();
+    fn retire_locked(inner: &mut HashMap<String, LaunchSlot>, app: &str) {
+        match inner.remove(app) {
+            Some(LaunchSlot::Live(entry)) => entry.reap(),
+            #[cfg(target_os = "linux")]
+            Some(LaunchSlot::Pending { outcome, .. }) => {
+                outcome.send_replace(LinuxLaunchPhase::Failed);
+            }
+            None => {}
         }
     }
 
@@ -141,15 +192,31 @@ impl LaunchTable {
     /// replacement with a new incarnation.
     pub fn live_entry(&self, app: &str) -> Option<LiveLaunch> {
         let mut inner = self.lock();
-        let entry = inner.get(app)?;
-        if !entry.is_live() {
-            Self::retire_locked(&mut inner, app);
-            return None;
-        }
+        let entry = Self::current_live(&mut inner, app)?;
         Some(LiveLaunch {
             incarnation: entry.incarnation,
             pid: entry.pid,
         })
+    }
+
+    fn current_live<'a>(
+        inner: &'a mut HashMap<String, LaunchSlot>,
+        app: &str,
+    ) -> Option<&'a LaunchEntry> {
+        let live = match inner.get(app)? {
+            LaunchSlot::Live(entry) => entry.is_live(),
+            #[cfg(target_os = "linux")]
+            LaunchSlot::Pending { .. } => return None,
+        };
+        if !live {
+            Self::retire_locked(inner, app);
+            return None;
+        }
+        match inner.get(app)? {
+            LaunchSlot::Live(entry) => Some(entry),
+            #[cfg(target_os = "linux")]
+            LaunchSlot::Pending { .. } => None,
+        }
     }
 
     /// The incarnation whose entry is live for `pid`: a pipe client is
@@ -175,11 +242,7 @@ impl LaunchTable {
         commit: impl FnOnce() -> T,
     ) -> Option<T> {
         let mut inner = self.lock();
-        let entry = inner.get(app)?;
-        if !entry.is_live() {
-            Self::retire_locked(&mut inner, app);
-            return None;
-        }
+        let entry = Self::current_live(&mut inner, app)?;
         (entry.incarnation == incarnation).then(commit)
     }
 
@@ -199,13 +262,15 @@ impl LaunchTable {
         Self::retire_locked(&mut inner, app);
         inner.insert(
             app.to_owned(),
-            LaunchEntry {
+            LaunchSlot::Live(LaunchEntry {
                 incarnation,
                 pid,
-                start_time,
-                process,
-                child,
-            },
+                process: LaunchProcess::Platform {
+                    start_time,
+                    process,
+                    child,
+                },
+            }),
         );
         incarnation
     }
@@ -216,12 +281,101 @@ impl LaunchTable {
         Self::retire_locked(&mut self.lock(), app);
     }
 
+    /// Subscribe to this app/pid's launch phase, or return None for an
+    /// unrelated pid. Pending is visible before releasing the child. Copy
+    /// `*receiver.borrow_and_update()` (without retaining the watch guard)
+    /// before awaiting `changed()` with the calling operation's timeout. A
+    /// failed handoff publishes Failed; a live phase identifies the launch
+    /// incarnation, not the socket peer. Verify the peer independently and
+    /// use `is_live_incarnation` for the final liveness check.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn observe_linux_launch(
+        &self,
+        app: &str,
+        pid: u32,
+    ) -> Option<tokio::sync::watch::Receiver<LinuxLaunchPhase>> {
+        let inner = self.lock();
+        match inner.get(app)? {
+            LaunchSlot::Pending {
+                pid: Some(candidate),
+                outcome,
+            } if *candidate == pid => Some(outcome.subscribe()),
+            LaunchSlot::Live(LaunchEntry {
+                pid: candidate,
+                process: LaunchProcess::Linux { outcome, .. },
+                ..
+            }) if *candidate == pid => Some(outcome.subscribe()),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reserve_linux<'a>(&'a self, app: &'a str) -> PendingLaunch<'a> {
+        let (outcome, _) = tokio::sync::watch::channel(LinuxLaunchPhase::Pending);
+        let mut inner = self.lock();
+        debug_assert!(!inner.contains_key(app));
+        inner.insert(app.to_owned(), LaunchSlot::Pending { pid: None, outcome });
+        PendingLaunch {
+            table: self,
+            app,
+            pending: true,
+        }
+    }
+
     /// Take the entry for a launch that must be stopped after publishing,
     /// such as a child that cannot be resumed. The caller stops the returned
     /// entry; nothing else in the table refers to the pid afterwards.
     #[cfg(windows)]
     pub fn take(&self, app: &str) -> Option<LaunchEntry> {
-        self.lock().remove(app)
+        self.lock().remove(app).map(|LaunchSlot::Live(entry)| entry)
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct PendingLaunch<'a> {
+    table: &'a LaunchTable,
+    app: &'a str,
+    pending: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingLaunch<'_> {
+    fn set_pid(&self, pid: u32) {
+        let mut inner = self.table.lock();
+        let Some(LaunchSlot::Pending { pid: candidate, .. }) = inner.get_mut(self.app) else {
+            unreachable!("pending launch is owned by the serialized handler");
+        };
+        *candidate = Some(pid);
+    }
+
+    fn publish(mut self, child: subc_os::linux_app_child::AppChild) -> u32 {
+        let mut inner = self.table.lock();
+        let slot = inner.get_mut(self.app).expect("launch reservation exists");
+        let LaunchSlot::Pending { outcome, .. } = slot else {
+            unreachable!("launch reservation is still pending");
+        };
+        let pid = child.pid();
+        let incarnation = self.table.next_incarnation.fetch_add(1, Ordering::Relaxed);
+        outcome.send_replace(LinuxLaunchPhase::Live(LiveLaunch { incarnation, pid }));
+        *slot = LaunchSlot::Live(LaunchEntry {
+            incarnation,
+            pid,
+            process: LaunchProcess::Linux {
+                child,
+                outcome: outcome.clone(),
+            },
+        });
+        self.pending = false;
+        pid
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PendingLaunch<'_> {
+    fn drop(&mut self) {
+        if self.pending {
+            self.table.retire(self.app);
+        }
     }
 }
 
@@ -261,13 +415,8 @@ impl AppOpenRefusal {
         }
     }
 
-    /// Refusal when the installed binary fails the daemon's checks. Only the
-    /// Windows launch path verifies, and only with an injected test check:
-    /// production carries no verifier and fails closed here. Where the daemon
-    /// verifies, the test hook receives the expected publisher, the daemon
-    /// enforces the floor itself on the returned version, and the held
-    /// handle pins the file throughout.
-    #[cfg(windows)]
+    /// Refusal when launch verification or the verified handoff fails.
+    #[cfg(any(windows, target_os = "linux", test))]
     pub fn verification_failed(message: impl Into<String>) -> Self {
         Self {
             code: subc_control::APP_VERIFICATION_FAILED,
@@ -319,7 +468,15 @@ pub(crate) fn decide_app_open(
             "no install location is compiled in for {app:?}"
         )));
     };
-    if !path.exists() {
+    let missing = if platform == AppOpenPlatform::Linux {
+        // A symlink (even dangling) or an unreadable path is not a missing
+        // install. Let the ordered Linux checks reach the no-follow open.
+        std::fs::symlink_metadata(&path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    } else {
+        !path.exists()
+    };
+    if missing {
         return AppOpenDecision::Refuse(AppOpenRefusal::not_installed(format!(
             "{} is not installed at {}",
             app,
@@ -425,269 +582,401 @@ impl ControlHandler {
     }
 }
 
-/// How a Linux launch is started. With `systemd-run` and a user bus the app
-/// runs in its own transient scope, so the daemon unit's `KillMode=mixed`
-/// cleanup never reaches it. Otherwise the child only gets its own process
-/// group: that separates signals but does not move it out of a service
-/// cgroup, so service cleanup can still stop it. Either way the daemon holds
-/// the pidfd for its launch entry.
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LinuxLaunchStyle {
-    Scope,
-    Direct,
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug)]
+enum LinuxLaunchRefusal {
+    IndexMissing,
+    IndexSignatureInvalid,
+    AssetMissing,
+    DigestMissing,
+    BelowFloor,
+    InstallUnreadable,
+    DigestMismatch,
+    MemfdExecDenied,
 }
 
-/// Pick the launch style from what the machine offers: a `systemd-run`
-/// binary plus a reachable user bus means a user manager is present.
-#[cfg(target_os = "linux")]
-pub(crate) fn select_linux_launch_style(
-    systemd_run_present: bool,
-    user_bus_present: bool,
-) -> LinuxLaunchStyle {
-    if systemd_run_present && user_bus_present {
-        LinuxLaunchStyle::Scope
-    } else {
-        LinuxLaunchStyle::Direct
-    }
-}
-
-/// Whether the current user has a systemd user manager: the runtime
-/// directory's bus socket exists. The system per-user path is checked too, so
-/// a detection made before `XDG_RUNTIME_DIR` is set still finds the manager.
-#[cfg(target_os = "linux")]
-fn user_bus_present() -> bool {
-    use std::os::unix::fs::FileTypeExt as _;
-
-    let uid = rustix::process::getuid().as_raw();
-    [
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-        Some(PathBuf::from(format!("/run/user/{uid}"))),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|dir| {
-        // The socket's presence is the manager's presence: no manager leaves
-        // no bus behind, and a missing path fails the check harmlessly.
-        std::fs::symlink_metadata(dir.join("bus"))
-            .is_ok_and(|metadata| metadata.file_type().is_socket())
-    })
-}
-
-/// Whether `name` names an executable regular file on `PATH`.
-#[cfg(target_os = "linux")]
-fn find_on_path(name: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join(name);
-        candidate.is_file()
-            && candidate
-                .metadata()
-                .is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
-    })
-}
-
-/// The scope wrapper: `systemd-run` starts the scope and exits, so the app's
-/// pid is read from the wrapper's stdout. The wrapper echoes its own pid and
-/// execs the app, which keeps the pid; what the daemon opens the pidfd on is
-/// the app itself.
-#[cfg(target_os = "linux")]
-pub(crate) fn systemd_run_command(path: &Path) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new("systemd-run");
-    command.args([
-        "--user",
-        "--scope",
-        "--",
-        "/bin/sh",
-        "-c",
-        "echo $$; exec \"$0\" \"$@\"",
-        &path.display().to_string(),
-    ]);
-    command
-}
-
-/// A clean launch environment still carries everything except the loader
-/// overrides: dropping `LD_PRELOAD`, `LD_LIBRARY_PATH` and `LD_AUDIT` keeps
-/// a same-user process from injecting code into the app, while keeping `HOME`,
-/// `DISPLAY`, `XDG_RUNTIME_DIR` and the rest the app needs to run. A fully
-/// cleared environment would break the app the same way it once broke
-/// supervised modules (which lost `HOME` and `XDG_RUNTIME_DIR` under an
-/// `env_clear` until the daemon stopped clearing).
-#[cfg(target_os = "linux")]
-fn scrub_app_environment(command: &mut std::process::Command) {
-    for key in ["LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"] {
-        command.env_remove(key);
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl ControlHandler {
-    /// Launch the installed Linux app and record its entry. Under a user
-    /// manager the app runs in its own transient scope; without one it gets
-    /// its own process group. The entry is recorded but never stamped: no
-    /// connection from a launched process is ever eligible.
-    async fn linux_launch_app(&self, app: &str, path: &Path) -> Result<u32, AppOpenRefusal> {
-        let style = if self.operator_app_policy.linux_force_direct {
-            LinuxLaunchStyle::Direct
-        } else {
-            select_linux_launch_style(find_on_path("systemd-run"), user_bus_present())
-        };
-        match style {
-            LinuxLaunchStyle::Direct => self.linux_launch_direct(app, path, &[]),
-            LinuxLaunchStyle::Scope => self.linux_launch_scoped(app, path).await,
-        }
-    }
-
-    /// Start the app as our own child in its own process group, with a clean
-    /// environment, and hold its pidfd. The child is never waited on until
-    /// its entry retires, so its pid cannot be reused while tracked.
-    ///
-    /// `extra_env` exists for tests, which poison the loader overrides on the
-    /// command to prove the scrub removes them. Production always passes an
-    /// empty slice: the command otherwise inherits the daemon environment.
-    fn linux_launch_direct(
-        &self,
-        app: &str,
-        path: &Path,
-        extra_env: &[(&str, &str)],
-    ) -> Result<u32, AppOpenRefusal> {
-        use std::os::unix::process::CommandExt as _;
-
-        let mut command = std::process::Command::new(path);
-        // Test-only poison rides the command, never the process environment,
-        // so parallel tests spawning children cannot observe it.
-        for (key, value) in extra_env {
-            command.env(key, value);
-        }
-        // Our own process group, so nothing signaling the daemon's group
-        // reaches the app. This does not move the app out of a service
-        // cgroup, so a service manager's cleanup can still stop it (a session
-        // would need a post-fork `setsid` no safe code here can run). The
-        // group plus the pidfd are the containment.
-        command.process_group(0);
-        scrub_app_environment(&mut command);
-        command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let mut child = subc_os::child_spawn::spawn(&mut command).map_err(|error| {
-            AppOpenRefusal::not_installed(format!(
-                "installed file {} could not be started: {error}",
-                path.display()
-            ))
-        })?;
-        let pid = child.id();
-        let process = subc_os::Process::open(pid).map_err(|error| {
-            AppOpenRefusal::not_installed(format!(
-                "launched process {pid} cannot be tracked: {error}"
-            ))
-        })?;
-        let Some(process) = process else {
-            // Exited before it could be tracked: stop anything left and
-            // refuse, rather than report a launch with no entry behind it.
-            let _ = child.kill();
-            while matches!(child.try_wait(), Ok(None)) {
-                std::thread::yield_now();
+#[cfg(any(target_os = "linux", test))]
+impl LinuxLaunchRefusal {
+    fn refusal(self) -> AppOpenRefusal {
+        let message = match self {
+            Self::IndexMissing => "index_missing: no kept release index pair",
+            Self::IndexSignatureInvalid => {
+                "index_signature_invalid: kept release index did not verify"
             }
-            return Err(AppOpenRefusal::not_installed(format!(
-                "installed file {} exited before it could be tracked",
-                path.display()
-            )));
+            Self::AssetMissing => {
+                "asset_missing: kept release index has no app asset for this target"
+            }
+            Self::DigestMissing => "digest_missing: app asset has no executable digest",
+            Self::BelowFloor => "below_floor: app version does not meet the Linux release floor",
+            Self::InstallUnreadable => {
+                "install_unreadable: installed app is not a readable regular file"
+            }
+            Self::DigestMismatch => {
+                "digest_mismatch: installed app does not match the signed executable digest"
+            }
+            Self::MemfdExecDenied => {
+                "memfd_exec_denied: could not execute a sealed copy of the app"
+            }
         };
-        self.launch_table.publish(app, pid, process, Some(child));
-        Ok(pid)
-    }
-
-    /// Start the app in its own transient user scope and open a pidfd on the
-    /// reported pid. A scope child is not ours, so no `Child` is retained and
-    /// the user manager reaps it; the pidfd still reports its exit.
-    async fn linux_launch_scoped(&self, app: &str, path: &Path) -> Result<u32, AppOpenRefusal> {
-        use tokio::io::AsyncBufReadExt as _;
-
-        let mut command = systemd_run_command(path);
-        scrub_app_environment_std(&mut command);
-        command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let mut child = subc_os::child_spawn::tokio_spawn(&mut command).map_err(|error| {
-            AppOpenRefusal::not_installed(format!("transient scope could not start: {error}"))
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            AppOpenRefusal::not_installed("transient scope reported no pid".to_string())
-        })?;
-        let mut lines = tokio::io::BufReader::new(stdout).lines();
-        let pid_line = tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line())
-            .await
-            .map_err(|_| {
-                AppOpenRefusal::not_installed(
-                    "transient scope did not report its pid in time".to_string(),
-                )
-            })?
-            .map_err(|error| {
-                AppOpenRefusal::not_installed(format!(
-                    "transient scope pid could not be read: {error}"
-                ))
-            })?
-            .ok_or_else(|| {
-                AppOpenRefusal::not_installed(
-                    "transient scope exited without reporting its pid".to_string(),
-                )
-            })?;
-        let pid: u32 = pid_line.trim().parse().map_err(|_| {
-            AppOpenRefusal::not_installed(format!(
-                "transient scope reported an unparsable pid: {pid_line:?}"
-            ))
-        })?;
-        // Reap the scope starter: it exits once the scope runs. A timeout here
-        // kills the starter, never the scope, and refuses a launch whose
-        // bookkeeping did not finish.
-        let status = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
-            .await
-            .map_err(|_| {
-                AppOpenRefusal::not_installed(
-                    "transient scope starter did not exit in time".to_string(),
-                )
-            })?
-            .map_err(|error| {
-                AppOpenRefusal::not_installed(format!(
-                    "transient scope starter could not be reaped: {error}"
-                ))
-            })?;
-        if !status.success() {
-            return Err(AppOpenRefusal::not_installed(format!(
-                "transient scope starter exited with {status}"
-            )));
-        }
-        let process = subc_os::Process::open(pid).map_err(|error| {
-            AppOpenRefusal::not_installed(format!(
-                "scoped process {pid} cannot be tracked: {error}"
-            ))
-        })?;
-        let Some(process) = process else {
-            return Err(AppOpenRefusal::not_installed(format!(
-                "scoped process {pid} exited before it could be tracked"
-            )));
-        };
-        self.launch_table.publish(app, pid, process, None);
-        Ok(pid)
+        AppOpenRefusal::verification_failed(message)
     }
 }
 
-/// Mirror of [`scrub_app_environment`] for a Tokio command: the scope starter
-/// passes its environment to the app, so the loader overrides are removed
-/// from the starter itself.
 #[cfg(target_os = "linux")]
-fn scrub_app_environment_std(command: &mut tokio::process::Command) {
-    for key in ["LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"] {
-        command.env_remove(key);
+mod linux {
+    use std::{
+        ffi::{CString, OsString},
+        fs::File,
+        io::{self, Read, Seek, Write},
+        os::{
+            fd::AsFd,
+            unix::{
+                ffi::{OsStrExt, OsStringExt},
+                fs::{FileTypeExt, MetadataExt},
+            },
+        },
+        process::{Child, Stdio},
+        time::Duration,
+    };
+
+    use cortexkit_release_index::{
+        linux::{meets_linux_release_floor, read_kept_pair},
+        verify_and_parse,
+    };
+    use rustix::fs::{fcntl_add_seals, memfd_create, open, MemfdFlags, Mode, OFlags, SealFlags};
+    use sha2::{Digest, Sha256};
+    use subc_os::linux_app_child::PendingAppChild;
+
+    use super::{AppOpenRefusal, ControlHandler, LinuxLaunchRefusal, OperatorAppPolicy, Path};
+    use LinuxLaunchRefusal::*;
+
+    const SCOPE_BUDGET: Duration = Duration::from_secs(2);
+    const EXEC_STATUS_BUDGET: Duration = Duration::from_secs(3);
+
+    impl ControlHandler {
+        pub(super) async fn linux_launch_app(
+            &self,
+            app: &str,
+            path: &Path,
+        ) -> Result<u32, AppOpenRefusal> {
+            let policy = &self.operator_app_policy;
+            let image = verified_image(policy, path).map_err(LinuxLaunchRefusal::refusal)?;
+            #[cfg(feature = "test-support")]
+            if std::env::var_os("SUBC_TEST_LINUX_WRITE_AFTER_SEAL")
+                .is_some_and(|value| value == "1")
+            {
+                let flags = OFlags::WRONLY
+                    | OFlags::APPEND
+                    | OFlags::NOFOLLOW
+                    | OFlags::CLOEXEC
+                    | OFlags::NONBLOCK;
+                let fd = open(path, flags, Mode::empty())
+                    .map_err(|error| handoff_error(error.into()))?;
+                File::from(fd).write_all(b"!").map_err(handoff_error)?;
+            }
+            let argv = [CString::new(app).map_err(|error| handoff_error(error.into()))?];
+            let envp = app_environment(std::env::vars_os()).map_err(handoff_error)?;
+            let reservation = self.launch_table.reserve_linux(app);
+            let mut child =
+                PendingAppChild::fork(image.as_fd(), &argv, &envp).map_err(handoff_error)?;
+            drop(image);
+            let pid = child.pid();
+            reservation.set_pid(pid);
+            let status =
+                tokio::io::unix::AsyncFd::new(child.take_status_reader()).map_err(handoff_error)?;
+
+            if !policy.linux_force_direct {
+                let _ = tokio::time::timeout(SCOPE_BUDGET, place_in_scope(pid)).await;
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            pause_before_release(policy, pid)
+                .await
+                .map_err(handoff_error)?;
+
+            child.release().map_err(handoff_error)?;
+            tokio::time::timeout(EXEC_STATUS_BUDGET, async {
+                loop {
+                    let mut ready = status.readable().await?;
+                    if let Ok(result) =
+                        ready.try_io(|fd| PendingAppChild::read_exec_status(fd.get_ref()))
+                    {
+                        return result?;
+                    }
+                }
+            })
+            .await
+            .map_err(|_| handoff_error(io::Error::other("app exec status timed out")))?
+            .map_err(handoff_error)?;
+
+            let live = child.into_live().map_err(handoff_error)?;
+            Ok(reservation.publish(live))
+        }
+    }
+
+    fn handoff_error(error: io::Error) -> AppOpenRefusal {
+        tracing::debug!(%error, "Linux app handoff failed");
+        MemfdExecDenied.refusal()
+    }
+
+    fn verified_image(policy: &OperatorAppPolicy, path: &Path) -> Result<File, LinuxLaunchRefusal> {
+        let root = policy
+            .linux_release_index_dir
+            .as_ref()
+            .ok_or(IndexMissing)?;
+        let pair = read_kept_pair(root).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => IndexMissing,
+            _ => IndexSignatureInvalid,
+        })?;
+        let verify = || {
+            #[cfg(test)]
+            if let Some(key) = &policy.linux_test_key {
+                return cortexkit_release_index::verify_and_parse_with_key(
+                    &pair.bytes,
+                    &pair.signature,
+                    key,
+                );
+            }
+            verify_and_parse(&pair.bytes, &pair.signature)
+        };
+        let index = verify().map_err(|_| IndexSignatureInvalid)?;
+        let id = policy.linux_release_index_identity().ok_or(AssetMissing)?;
+        let target = match std::env::consts::ARCH {
+            "x86_64" => "linux-x64",
+            "aarch64" => "linux-arm64",
+            _ => return Err(AssetMissing),
+        };
+        let component = index.components.get(id).ok_or(AssetMissing)?;
+        let asset = component
+            .assets
+            .get(target)
+            .and_then(|assets| assets.get(id))
+            .ok_or(AssetMissing)?;
+        let digest = asset.executable_sha256.as_deref().ok_or(DigestMissing)?;
+        if !meets_linux_release_floor(component.version.as_deref(), &policy.linux_floor) {
+            return Err(BelowFloor);
+        }
+        sealed_copy(path, digest)
+    }
+
+    fn sealed_copy(path: &Path, digest: &str) -> Result<File, LinuxLaunchRefusal> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let mut installed =
+            File::from(open(path, flags, Mode::empty()).map_err(|_| InstallUnreadable)?);
+        if !installed
+            .metadata()
+            .map_err(|_| InstallUnreadable)?
+            .is_file()
+        {
+            return Err(InstallUnreadable);
+        }
+
+        let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+        let fd = match memfd_create(c"alfonso-desktop", flags | MemfdFlags::EXEC) {
+            Err(rustix::io::Errno::INVAL) => memfd_create(c"alfonso-desktop", flags),
+            result => result,
+        }
+        .map_err(|_| MemfdExecDenied)?;
+        let mut image = File::from(fd);
+        let mut buf = [0; 32 * 1024];
+        loop {
+            let len = match installed.read(&mut buf) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => result.map_err(|_| InstallUnreadable)?,
+            };
+            if len == 0 {
+                break;
+            }
+            image.write_all(&buf[..len]).map_err(|_| MemfdExecDenied)?;
+        }
+        fcntl_add_seals(
+            &image,
+            SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+        )
+        .map_err(|_| MemfdExecDenied)?;
+        image.rewind().map_err(|_| MemfdExecDenied)?;
+        let mut hash = Sha256::new();
+        io::copy(&mut image, &mut hash).map_err(|_| MemfdExecDenied)?;
+        if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest) {
+            return Err(DigestMismatch);
+        }
+        Ok(image)
+    }
+
+    pub(super) fn app_environment(
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> io::Result<Vec<CString>> {
+        vars.into_iter()
+            .filter_map(|(name, value)| {
+                let key = name.as_bytes();
+                let allowed = key.starts_with(b"LC_")
+                    || matches!(
+                        key,
+                        b"HOME"
+                            | b"USER"
+                            | b"LOGNAME"
+                            | b"PATH"
+                            | b"LANG"
+                            | b"TZ"
+                            | b"DISPLAY"
+                            | b"XAUTHORITY"
+                            | b"WAYLAND_DISPLAY"
+                            | b"XDG_RUNTIME_DIR"
+                            | b"XDG_DATA_HOME"
+                            | b"XDG_CONFIG_HOME"
+                            | b"XDG_STATE_HOME"
+                            | b"XDG_CACHE_HOME"
+                            | b"XDG_CURRENT_DESKTOP"
+                            | b"XDG_SESSION_TYPE"
+                            | b"XMODIFIERS"
+                            | b"DBUS_SESSION_BUS_ADDRESS"
+                            | b"RUNE_LINUX_FRAME"
+                    );
+                allowed.then(|| {
+                    let mut assignment = name.into_vec();
+                    assignment.push(b'=');
+                    assignment.extend(value.into_vec());
+                    CString::new(assignment).map_err(io::Error::from)
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn trusted_busctl(paths: &[&Path]) -> Option<std::path::PathBuf> {
+        paths.iter().find_map(|path| {
+            let resolved = path.canonicalize().ok()?;
+            // Validate from the root down: a writable parent could otherwise
+            // replace a child after that child's ownership was checked.
+            let chain = resolved.ancestors().collect::<Vec<_>>();
+            for entry in chain.into_iter().rev() {
+                let metadata = entry.symlink_metadata().ok()?;
+                if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+                    return None;
+                }
+                if entry == resolved {
+                    if !metadata.is_file() || metadata.mode() & 0o111 == 0 {
+                        return None;
+                    }
+                } else if !metadata.is_dir() {
+                    return None;
+                }
+            }
+            Some(resolved)
+        })
+    }
+
+    pub(super) fn scope_command(busctl: &Path, unit: &str, pid: u32) -> std::process::Command {
+        let mut command = std::process::Command::new(busctl);
+        command
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .args([
+                "--user",
+                "--timeout=2s",
+                "call",
+                "org.freedesktop.systemd1",
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                "StartTransientUnit",
+                "ssa(sv)a(sa(sv))",
+                unit,
+                "fail",
+                "1",
+                "PIDs",
+                "au",
+                "1",
+                &pid.to_string(),
+                "0",
+            ]);
+        command
+    }
+
+    async fn place_in_scope(pid: u32) -> io::Result<()> {
+        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+        // An explicitly isolated runtime directory must not fall through to
+        // a real bus under /run/user when the test or session has no bus.
+        if bus.is_none()
+            && runtime.as_ref().is_some_and(|path| {
+                !Path::new(path)
+                    .join("bus")
+                    .metadata()
+                    .is_ok_and(|info| info.file_type().is_socket())
+            })
+        {
+            return Ok(());
+        }
+        let Some(busctl) =
+            trusted_busctl(&[Path::new("/usr/bin/busctl"), Path::new("/bin/busctl")])
+        else {
+            return Ok(());
+        };
+        let unit = format!("cortexkit-alfonso-desktop-{pid}.scope");
+        let mut command = scope_command(&busctl, &unit, pid);
+        if let Some(address) = bus {
+            command.env("DBUS_SESSION_BUS_ADDRESS", address);
+        }
+        if let Some(path) = runtime {
+            command.env("XDG_RUNTIME_DIR", path);
+        }
+        let mut starter = ScopeStarter(subc_os::child_spawn::spawn(&mut command)?);
+        loop {
+            if let Some(status) = starter.0.try_wait()? {
+                if !status.success() {
+                    return Ok(());
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // StartTransientUnit returns a job, not proof that the child's cgroup
+        // has changed. Check placement before releasing it when possible.
+        let cgroup = format!("/proc/{pid}/cgroup");
+        loop {
+            if std::fs::read_to_string(&cgroup)?
+                .lines()
+                .any(|line| line.rsplit('/').next() == Some(&unit))
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    struct ScopeStarter(Child);
+
+    impl Drop for ScopeStarter {
+        fn drop(&mut self) {
+            // Also reap the helper if the handler is cancelled during placement.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn pause_before_release(_policy: &OperatorAppPolicy, pid: u32) -> io::Result<()> {
+        #[cfg(feature = "test-support")]
+        let pause =
+            std::env::var_os("SUBC_TEST_LINUX_PAUSE_BEFORE_RELEASE").map(std::path::PathBuf::from);
+        #[cfg(not(feature = "test-support"))]
+        let pause = None;
+        #[cfg(test)]
+        let pause = _policy.linux_test_pause.clone().or(pause);
+        if let Some(path) = pause {
+            // Publish the paused PID atomically. The test either allows the
+            // release by creating the sibling .release file or kills us here.
+            let temp = path.with_extension("pid-tmp");
+            std::fs::write(&temp, pid.to_string())?;
+            std::fs::rename(temp, &path)?;
+            while !path.with_extension("release").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        Ok(())
     }
 }
+
 /// The request passed to the injected Windows check, beside the held
 /// capture: the publisher the file's signature must name, the floor its
 /// signed version must meet, and the installed path. The check receives the

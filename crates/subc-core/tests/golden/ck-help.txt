@@ -11,7 +11,7 @@ commands:
   provenance       show daemon-attested and module-declared build and process facts
   quota            show AI-provider quota and usage windows
   routes           show live route consumers for a module or the whole daemon
-  app              manage trusted macOS desktop development builds
+  app              open desktop apps and manage trusted development builds
   config           plan, apply, and inspect daemon configuration changes
   daemon           inspect, triage, lint, or upgrade the daemon
   hub              move, join, or inspect the message-bus hub

@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 
-use super::{ForcedFailures, ObservedPeer, PeerObservation, PeerUser};
+use super::{
+    CapturedPeer, ForcedFailures, LinuxSocketPeer, ObservedPeer, PeerObservation, PeerUser,
+};
 use std::{
     mem::size_of,
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
@@ -20,40 +22,67 @@ pub(super) fn observe_checking(
     forced: ForcedFailures,
     alive: impl FnOnce(&OwnedFd) -> bool,
 ) -> ObservedPeer {
-    observe_with_pid(socket, forced, alive).0
+    collect(socket, forced, alive).0
 }
 
-pub(super) fn observe_with_pid(
+pub(super) fn capture(
+    socket: BorrowedFd<'_>,
+    forced: ForcedFailures,
+) -> (CapturedPeer, Option<u32>) {
+    let (observation, linux_peer, diagnostic_pid) = collect(socket, forced, pidfd_alive);
+    (
+        CapturedPeer {
+            observation,
+            linux_peer: linux_peer.map(std::sync::Arc::new),
+        },
+        diagnostic_pid,
+    )
+}
+
+fn collect(
     socket: BorrowedFd<'_>,
     forced: ForcedFailures,
     alive: impl FnOnce(&OwnedFd) -> bool,
-) -> (ObservedPeer, Option<u32>) {
+) -> (ObservedPeer, Option<LinuxSocketPeer>, Option<u32>) {
     // Both values were recorded by the kernel when the peer connected. The
     // pidfd pins that process, so a later exe read can be checked against it.
-    let Some(pidfd) = peer_pidfd(socket).filter(|_| !forced.peer_pidfd) else {
-        return (ObservedPeer::Unobserved, peer_pid(socket.as_raw_fd()));
-    };
-    let Some(credentials) = peer_credentials(socket.as_raw_fd()).filter(|_| !forced.user) else {
-        return (ObservedPeer::Unobserved, None);
+    let pidfd = peer_pidfd(socket).filter(|_| !forced.peer_pidfd);
+    let Some(credentials) = peer_credentials(socket.as_raw_fd()) else {
+        return (ObservedPeer::Unobserved, None, None);
     };
     // A negative pid never names a process.
     let Ok(pid) = u32::try_from(credentials.pid) else {
-        return (ObservedPeer::Unobserved, None);
+        return (ObservedPeer::Unobserved, None, None);
+    };
+    let diagnostic_pid = (pid != 0).then_some(pid);
+    if forced.user {
+        // Without a pidfd, the diagnostic PID is still available separately.
+        return (
+            ObservedPeer::Unobserved,
+            None,
+            diagnostic_pid.filter(|_| pidfd.is_none()),
+        );
+    }
+    let uid = credentials.uid;
+    let peer = LinuxSocketPeer { pid, uid, pidfd };
+    let Some(pidfd) = peer.pidfd.as_ref() else {
+        return (ObservedPeer::Unobserved, Some(peer), diagnostic_pid);
     };
     let exe = (!forced.exe)
         .then(|| executable(pid))
         .flatten()
         // Read first, then check: if the peer has exited, its pid may already
         // name another process, whose executable the read may have returned.
-        .filter(|_| alive(&pidfd));
+        .filter(|_| alive(pidfd));
     (
         ObservedPeer::Observed(PeerObservation {
-            user: PeerUser::Uid(credentials.uid),
+            user: PeerUser::Uid(uid),
             pid,
             exe,
             signing_id: None,
         }),
-        (pid != 0).then_some(pid),
+        Some(peer),
+        diagnostic_pid,
     )
 }
 

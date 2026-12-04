@@ -1,0 +1,13 @@
+{
+  "reply": {
+    "local": true,
+    "op": "connection.describe",
+    "operator_app": {
+      "app": "alfonso-desktop",
+      "pid": 4242
+    }
+  },
+  "request": {
+    "op": "connection.describe"
+  }
+}

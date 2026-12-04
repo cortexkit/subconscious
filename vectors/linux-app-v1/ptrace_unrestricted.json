@@ -1,0 +1,13 @@
+{
+  "reply": {
+    "linux_app": {
+      "reason": "ptrace_unrestricted",
+      "status": "unstamped"
+    },
+    "local": true,
+    "op": "connection.describe"
+  },
+  "request": {
+    "op": "connection.describe"
+  }
+}

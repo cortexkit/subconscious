@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.56.22
+
+- Recheck Linux operator-app identity, ptrace policy and dumpability on every
+  connection description and eligible route bind. Release builds still keep
+  Linux operator-app stamping switched off.
+
 ## 0.56.21
 
 - Verify Linux Alfonso Desktop against the kept signed release index and

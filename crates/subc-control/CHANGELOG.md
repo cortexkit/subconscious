@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.47.5
+
+- Expose the optional Linux app stamp refusal reason in `connection.describe`.
+
 ## 0.47.4
 
 - Read the module's own optional name on `CatalogEntry.module_name`.

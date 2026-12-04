@@ -1,0 +1,381 @@
+use super::*;
+use std::{io::ErrorKind, sync::Mutex, time::Duration};
+
+const APP: &str = "alfonso-desktop";
+const UID: u32 = 1000;
+const LAUNCH: LiveLaunch = LiveLaunch {
+    pid: 4242,
+    incarnation: 7,
+};
+
+struct Observations {
+    pidfd: Option<i32>,
+    yama: Option<u32>,
+    owner: Result<u32, ErrorKind>,
+    live: bool,
+    reads: Mutex<Vec<&'static str>>,
+}
+
+impl Default for Observations {
+    fn default() -> Self {
+        Self {
+            pidfd: Some(LAUNCH.pid as i32),
+            yama: Some(1),
+            owner: Ok(0),
+            live: true,
+            reads: Mutex::default(),
+        }
+    }
+}
+
+impl StampObservations for Observations {
+    fn peer_pidfd_pid(&self) -> Option<i32> {
+        self.reads.lock().unwrap().push("pidfd");
+        self.pidfd
+    }
+
+    fn ptrace_scope(&self) -> Option<u32> {
+        self.reads.lock().unwrap().push("yama");
+        self.yama
+    }
+
+    fn status_owner(&self, pid: u32) -> std::io::Result<u32> {
+        assert_eq!(pid, LAUNCH.pid);
+        self.reads.lock().unwrap().push("status");
+        self.owner.map_err(Into::into)
+    }
+
+    fn launch_still_live(&self, launch: LiveLaunch) -> bool {
+        assert_eq!(launch, LAUNCH);
+        self.reads.lock().unwrap().push("live");
+        self.live
+    }
+}
+
+#[tokio::test]
+async fn stamp_rows_run_in_order_and_fail_closed() {
+    use StampRefusal::*;
+    for (name, uid, obs, result, reads) in [
+        (
+            "missing pidfd",
+            UID,
+            Observations {
+                pidfd: None,
+                ..Observations::default()
+            },
+            Err(PeerIdentityUnverified),
+            1,
+        ),
+        (
+            "retired pidfd",
+            UID,
+            Observations {
+                pidfd: Some(-1),
+                ..Observations::default()
+            },
+            Err(PeerIdentityUnverified),
+            1,
+        ),
+        (
+            "different live pid",
+            UID,
+            Observations {
+                pidfd: Some(9),
+                ..Observations::default()
+            },
+            Err(PeerIdentityUnverified),
+            1,
+        ),
+        (
+            "yama zero",
+            UID,
+            Observations {
+                yama: Some(0),
+                ..Observations::default()
+            },
+            Err(PtraceUnrestricted),
+            2,
+        ),
+        (
+            "yama absent or unreadable",
+            UID,
+            Observations {
+                yama: None,
+                ..Observations::default()
+            },
+            Err(PtraceUnrestricted),
+            2,
+        ),
+        (
+            "root peer",
+            0,
+            Observations::default(),
+            Err(DumpableUnknown),
+            2,
+        ),
+        (
+            "stat denied",
+            UID,
+            Observations {
+                owner: Err(ErrorKind::PermissionDenied),
+                ..Observations::default()
+            },
+            Err(DumpableUnknown),
+            3,
+        ),
+        (
+            "process vanished",
+            UID,
+            Observations {
+                owner: Err(ErrorKind::NotFound),
+                ..Observations::default()
+            },
+            Err(DumpableUnknown),
+            3,
+        ),
+        (
+            "status owned by another user",
+            UID,
+            Observations {
+                owner: Ok(UID + 1),
+                ..Observations::default()
+            },
+            Err(DumpableUnknown),
+            3,
+        ),
+        (
+            "status owned by peer",
+            UID,
+            Observations {
+                owner: Ok(UID),
+                ..Observations::default()
+            },
+            Err(Dumpable),
+            3,
+        ),
+        (
+            "launch exited after stat",
+            UID,
+            Observations {
+                live: false,
+                ..Observations::default()
+            },
+            Err(LaunchExited),
+            4,
+        ),
+        (
+            "confirmed",
+            UID,
+            Observations {
+                yama: Some(2),
+                ..Observations::default()
+            },
+            Ok(LAUNCH),
+            4,
+        ),
+    ] {
+        let (_tx, rx) = watch::channel(LinuxLaunchPhase::Live(LAUNCH));
+        assert_eq!(
+            stamp_conditions(rx, uid, Instant::now(), &obs).await,
+            result,
+            "{name}"
+        );
+        assert_eq!(
+            *obs.reads.lock().unwrap(),
+            ["pidfd", "yama", "status", "live"][..reads],
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_launch_waits_for_exec_but_never_past_the_callers_budget() {
+    use tokio::time::{sleep, Instant as Clock};
+
+    let budget = Duration::from_secs(2);
+    for (completion, expected) in [
+        (Some(LinuxLaunchPhase::Live(LAUNCH)), Ok(LAUNCH)),
+        (
+            Some(LinuxLaunchPhase::Failed),
+            Err(StampRefusal::LaunchPending),
+        ),
+        (None, Err(StampRefusal::LaunchPending)),
+    ] {
+        let obs = Observations::default();
+        let started = Clock::now();
+        let (tx, rx) = watch::channel(LinuxLaunchPhase::Pending);
+        let wait = stamp_conditions(rx, UID, (started + budget).into_std(), &obs);
+        let update = async {
+            if let Some(phase) = completion {
+                sleep(budget / 2).await;
+                tx.send_replace(phase);
+            }
+        };
+        let (actual, ()) = tokio::join!(wait, update);
+        assert_eq!(actual, expected);
+        assert_eq!(
+            started.elapsed(),
+            if completion.is_some() {
+                budget / 2
+            } else {
+                budget
+            }
+        );
+        assert_eq!(
+            obs.reads.lock().unwrap().len(),
+            if expected.is_ok() { 4 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn linux_and_windows_launch_stamps_read_their_own_switch() {
+    use crate::operator_apps::OperatorAppPolicy;
+    let linux =
+        OperatorAppStamp::linux_launch_stamp(OperatorApp::new(APP, LAUNCH.pid), LAUNCH.incarnation);
+    let mut windows = OperatorAppStamp::fixture(APP, LAUNCH.pid);
+    windows.launch_incarnation = Some(LAUNCH.incarnation);
+    let mut policy = OperatorAppPolicy::default();
+    for (linux_enabled, windows_enabled) in [(true, false), (false, true)] {
+        policy.linux_enabled = linux_enabled;
+        policy.windows_enabled = windows_enabled;
+        assert_eq!(linux.delivery_enabled(&policy), linux_enabled);
+        assert_eq!(windows.delivery_enabled(&policy), windows_enabled);
+    }
+}
+
+#[tokio::test]
+async fn linux_app_vectors_match_real_handler_bytes() {
+    use crate::{
+        control::ControlHandler,
+        registry::ConnectionId,
+        router::{FrameSink, RouteCtx},
+    };
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::{fs, path::PathBuf};
+    use subc_protocol::{Flags, Frame, FrameType, Priority};
+
+    let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    let default = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/linux-app-v1");
+    let dir = if update {
+        std::env::var_os("UPDATE_GOLDEN_DIR").map_or(default, PathBuf::from)
+    } else {
+        default
+    };
+    let check = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        if update {
+            fs::write(&path, bytes).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        } else {
+            assert_eq!(
+                fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display())),
+                bytes,
+                "{name}"
+            );
+        }
+    };
+
+    let mut handler = ControlHandler::default();
+    handler.operator_app_policy.linux_enabled = true;
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let ctx = RouteCtx {
+        connection_id: ConnectionId::new(1),
+        egress: FrameSink::new(tx),
+    };
+    handler.record_local_connection(ctx.connection_id);
+    let body = serde_json::to_vec(&subc_control::ConnectionDescribeRequest::new()).unwrap();
+    let mut sums = String::new();
+    for (name, phase, obs) in [
+        (
+            "dumpable",
+            Some(LinuxLaunchPhase::Live(LAUNCH)),
+            Observations {
+                owner: Ok(UID),
+                ..Observations::default()
+            },
+        ),
+        (
+            "dumpable_unknown",
+            Some(LinuxLaunchPhase::Live(LAUNCH)),
+            Observations {
+                owner: Err(ErrorKind::NotFound),
+                ..Observations::default()
+            },
+        ),
+        (
+            "launch_exited",
+            Some(LinuxLaunchPhase::Live(LAUNCH)),
+            Observations {
+                live: false,
+                ..Observations::default()
+            },
+        ),
+        (
+            "launch_pending",
+            Some(LinuxLaunchPhase::Pending),
+            Observations::default(),
+        ),
+        ("not_candidate", None, Observations::default()),
+        (
+            "peer_identity_unverified",
+            Some(LinuxLaunchPhase::Live(LAUNCH)),
+            Observations {
+                pidfd: None,
+                ..Observations::default()
+            },
+        ),
+        (
+            "ptrace_unrestricted",
+            Some(LinuxLaunchPhase::Live(LAUNCH)),
+            Observations {
+                yama: Some(0),
+                ..Observations::default()
+            },
+        ),
+        (
+            "stamped",
+            Some(LinuxLaunchPhase::Live(LAUNCH)),
+            Observations::default(),
+        ),
+    ] {
+        let frame = Frame::build(
+            FrameType::Request,
+            Flags::new(false, Priority::Interactive, false),
+            0,
+            0,
+            1,
+            body.clone(),
+        )
+        .unwrap();
+        let reply = handler
+            .describe_linux_connection(&ctx, frame, |_| async {
+                let Some(phase) = phase else {
+                    return StampDecision::NotCandidate;
+                };
+                let (_tx, rx) = watch::channel(phase);
+                match stamp_conditions(rx, UID, Instant::now(), &obs).await {
+                    Ok(launch) => StampDecision::Stamped(OperatorAppStamp::linux_launch_stamp(
+                        OperatorApp::new(APP, launch.pid),
+                        launch.incarnation,
+                    )),
+                    Err(reason) => StampDecision::Unstamped(reason),
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.len(), 1);
+        assert_eq!(reply[0].header.ty, FrameType::Response);
+        let reply: serde_json::Value = serde_json::from_slice(&reply[0].body).unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let mut sample = json!({"request": request, "reply": reply});
+        sample.sort_all_objects();
+        let mut bytes = serde_json::to_vec_pretty(&sample).unwrap();
+        bytes.push(b'\n');
+        let filename = format!("{name}.json");
+        check(&filename, &bytes);
+        use std::fmt::Write as _;
+        writeln!(sums, "{:x}  {filename}", Sha256::digest(&bytes)).unwrap();
+    }
+    check("SHA256SUMS", sums.as_bytes());
+}

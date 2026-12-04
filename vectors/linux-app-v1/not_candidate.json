@@ -1,0 +1,9 @@
+{
+  "reply": {
+    "local": true,
+    "op": "connection.describe"
+  },
+  "request": {
+    "op": "connection.describe"
+  }
+}

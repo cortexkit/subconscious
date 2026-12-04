@@ -141,9 +141,11 @@ pub(crate) struct OperatorAppStamp {
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) delivery_fixture: bool,
     /// The launch entry incarnation this stamp matched, present only for
-    /// stamps derived from a live Windows launch entry. macOS stamps carry
+    /// stamps derived from a live Windows or Linux launch entry. macOS stamps carry
     /// `None` and check the captured audit token instead.
     pub(crate) launch_incarnation: Option<u64>,
+    #[cfg(target_os = "linux")]
+    linux_launch: bool,
 }
 
 #[derive(Debug, Default)]
@@ -273,12 +275,12 @@ impl OperatorAppStamp {
             #[cfg(all(test, target_os = "macos"))]
             delivery_fixture: false,
             launch_incarnation: None,
+            #[cfg(target_os = "linux")]
+            linux_launch: false,
         }
     }
 
-    /// A stamp for a pipe client whose pid matches a live Windows launch
-    /// entry. Linux never stamps, so every `Some` incarnation on the wire is
-    /// a Windows launch.
+    /// A stamp for a pipe client whose pid matches a live Windows launch entry.
     #[cfg(windows)]
     pub(crate) fn launch_stamp(app: OperatorApp, _peer: CapturedPeer, incarnation: u64) -> Self {
         Self {
@@ -288,10 +290,23 @@ impl OperatorAppStamp {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn linux_launch_stamp(app: OperatorApp, incarnation: u64) -> Self {
+        Self {
+            app,
+            generation: Default::default(),
+            launch_incarnation: Some(incarnation),
+            linux_launch: true,
+        }
+    }
+
     /// Which platform switch gates delivering this stamp on `route.bind`.
-    /// The stamp is a connect-time fact; the switch is checked again at relay
-    /// so turning it off stops delivery without dropping connections.
+    /// The switch is checked at delivery without dropping connections.
     pub(crate) fn delivery_enabled(&self, policy: &OperatorAppPolicy) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.linux_launch {
+            return policy.linux_enabled;
+        }
         if self.launch_incarnation.is_some() {
             policy.windows_enabled
         } else {

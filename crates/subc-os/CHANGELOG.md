@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.65
+
+- Retain Linux Unix-socket credentials and the socket's pidfd separately from
+  advisory peer observations.
+
 ## 0.1.64
 
 - Add a Linux app-child handoff that forks with isolated descriptors, retains

@@ -15,6 +15,8 @@ const ACCEPTED: Array<{ component: ComponentId; tag: string; version: string | n
   { component: "cingulate", tag: "v1.2.3", version: "1.2.3", train: null },
   { component: "entorhinal", tag: "v1.2.3", version: "1.2.3", train: null },
   { component: "cerebellum", tag: "v1.2.3", version: "1.2.3", train: null },
+  { component: "alfonso-desktop", tag: "v1.2.3", version: "1.2.3", train: null },
+  { component: "alfonso-desktop", tag: "v1.2.3-rc.1+build.2", version: "1.2.3-rc.1+build.2", train: null },
 ];
 
 const REJECTED: Array<{ component: ComponentId; tag: string }> = [
@@ -31,6 +33,9 @@ const REJECTED: Array<{ component: ComponentId; tag: string }> = [
   { component: "cingulate", tag: "cingulate-v1.2.3" },
   { component: "entorhinal", tag: "entorhinal-v1.2.3" },
   { component: "cerebellum", tag: "cerebellum-v1.2.3" },
+  { component: "alfonso-desktop", tag: "alfonso-desktop-v1.2.3" },
+  { component: "alfonso-desktop", tag: "vnext" },
+  { component: "alfonso-desktop", tag: "v1.2.3-rc.01" },
 ];
 
 describe("parseTag", () => {

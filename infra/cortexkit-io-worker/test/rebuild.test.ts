@@ -2,13 +2,15 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import { canonicalize } from "../src/canonicalize";
-import type { ComponentEntry } from "../src/components";
+import { sha256Hex } from "../src/assets";
+import { COMPONENTS, type ComponentEntry } from "../src/components";
 import { resetInstallationTokenCache, type GitHubRelease } from "../src/github";
 import { KV_BUNDLE, KV_REFUSALS, parseIndexBundle, rebuild, type Refusal } from "../src/rebuild";
 import { verifyIndex } from "../src/sign";
 import worker from "../src/worker";
 import { downloadUrl, fakeGitHub, zipAsset, type FakeGitHubCapture } from "./fake-github";
 import { TEST_ED25519_PKCS8_PEM, TEST_INSTALLATION_TOKEN } from "./keys";
+import { zipFixture } from "./zip-fixture";
 
 const ABC = "abc";
 const ABC_SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -51,6 +53,8 @@ interface ReleaseFixture {
   repository: string;
   tag: string;
   zips: string[];
+  zipBodies?: Record<string, Uint8Array<ArrayBuffer>>;
+  draft?: boolean;
   manifest?: unknown;
   manifestJson?: string;
   createdAt?: string;
@@ -58,18 +62,21 @@ interface ReleaseFixture {
 
 async function rebuildFixtures(fixtures: ReleaseFixture[]) {
   const e = testEnv();
-  const blobs: Record<string, string> = {};
+  const blobs: Record<string, string | Uint8Array<ArrayBuffer>> = {};
   const repos: Record<string, GitHubRelease[]> = {};
   for (const fixture of fixtures) {
-    const assets = fixture.zips.flatMap((zipName) => {
+    const assets = [];
+    for (const zipName of fixture.zips) {
       const sidecarName = `${zipName}.sha256`;
-      blobs[downloadUrl(fixture.repository, fixture.tag, zipName)] = "";
-      blobs[downloadUrl(fixture.repository, fixture.tag, sidecarName)] = `${EMPTY_SHA256}  ${zipName}\n`;
-      return [
-        zipAsset(fixture.repository, fixture.tag, zipName, 0),
+      const body = fixture.zipBodies?.[zipName];
+      const hash = body ? await sha256Hex(body) : EMPTY_SHA256;
+      blobs[downloadUrl(fixture.repository, fixture.tag, zipName)] = body ?? "";
+      blobs[downloadUrl(fixture.repository, fixture.tag, sidecarName)] = `${hash}  ${zipName}\n`;
+      assets.push(
+        zipAsset(fixture.repository, fixture.tag, zipName, body?.byteLength ?? 0),
         zipAsset(fixture.repository, fixture.tag, sidecarName, 80),
-      ];
-    });
+      );
+    }
     if (fixture.manifestJson !== undefined || fixture.manifest !== undefined) {
       assets.push(zipAsset(fixture.repository, fixture.tag, "release-manifest.json", 80));
       blobs[downloadUrl(fixture.repository, fixture.tag, "release-manifest.json")] =
@@ -78,7 +85,7 @@ async function rebuildFixtures(fixtures: ReleaseFixture[]) {
     (repos[fixture.repository] ??= []).push(
       {
         tag_name: fixture.tag,
-        draft: false,
+        draft: fixture.draft ?? false,
         prerelease: false,
         created_at: fixture.createdAt ?? "2026-04-01T00:00:00Z",
         published_at: "2026-04-02T00:00:00Z",
@@ -359,6 +366,67 @@ describe("rebuild", () => {
       expect(assets["ck-plexus-catalog"].sha256).toBe(EMPTY_SHA256);
     }
   });
+
+  it.each([
+    { layout: "one stored member", members: [{ name: "ck-aft" }], digest: ABC_SHA256 },
+    { layout: "one deflated member", members: [{ name: "ck-aft", deflated: true }], digest: ABC_SHA256 },
+    {
+      layout: "a helper before the deflated main member with a data descriptor",
+      members: [{ name: "helper", contents: "xyz" }, { name: "ck-aft", deflated: true, descriptor: true }],
+      digest: ABC_SHA256,
+    },
+    { layout: "no main member", members: [{ name: "helper" }], digest: undefined },
+    { layout: "a nested main member", members: [{ name: "bin/ck-aft" }], digest: undefined },
+    {
+      layout: "duplicate root main members",
+      members: [{ name: "ck-aft" }, { name: "ck-aft", contents: "xyz" }],
+      digest: undefined,
+    },
+  ] as const)("sets the executable digest only for a unique root member ($layout)", async ({ members, digest }) => {
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const zip = "ck-aft-linux-x64.zip";
+    const body = zipFixture(members, "ZIP comment");
+    const { doc, refusals } = await rebuildFixtures([{ repository, tag, zips: [zip], zipBodies: { [zip]: body } }]);
+
+    expect(refusals).toEqual([]);
+    expect(doc.components.aft.assets["linux-x64"]["ck-aft"]).toEqual({
+      url: downloadUrl(repository, tag, zip),
+      sha256: await sha256Hex(body),
+      bytes: body.byteLength,
+      reports: "1.0.0",
+      ...(digest === undefined ? {} : { executable_sha256: digest }),
+    });
+  });
+
+  it.skipIf(!COMPONENTS.some(({ id }) => id === "alfonso-desktop"))(
+    "indexes the newest non-draft Alfonso Desktop release without version probes",
+    async () => {
+      const repository = "cortexkit/alfonso-desktop";
+      const tag = "v1.2.3";
+      const targets = ["linux-x64", "linux-arm64"];
+      const zips = targets.map((target) => `alfonso-desktop-${target}.zip`);
+      const { doc, refusals } = await rebuildFixtures([
+        { repository, tag: "v1.2.4", zips: [], draft: true, createdAt: "2026-05-01T00:00:00Z" },
+        {
+          repository, tag, zips,
+          zipBodies: Object.fromEntries(zips.map((zip) => [zip, zipFixture([
+            { name: "alfonso-desktop" }, { name: "alfonso-desktop-page-view", contents: "xyz" },
+          ])])),
+          manifest: { binaries: { "alfonso-desktop": { reports: "must not run the app" } } },
+        },
+        { repository, tag: "v1.2.2", zips: [], createdAt: "2026-03-01T00:00:00Z" },
+      ]);
+
+      expect(refusals).toEqual([]);
+      const app = doc.components["alfonso-desktop"];
+      expect(app).toMatchObject({ repository, release: tag, version: "1.2.3", train: null });
+      expect(Object.keys(app.assets).sort()).toEqual([...targets].sort());
+      for (const target of targets) {
+        expect(app.assets[target]["alfonso-desktop"]).toMatchObject({ reports: null, executable_sha256: ABC_SHA256 });
+      }
+    },
+  );
 
   it("indexes Basal's two binaries with their manifest expectations and no Windows assets", async () => {
     const platforms = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"];

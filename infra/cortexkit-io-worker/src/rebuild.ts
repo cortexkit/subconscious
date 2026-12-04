@@ -20,6 +20,7 @@ import {
 } from "./github";
 import { signIndex, verifyIndex } from "./sign";
 import { validStores, type StoreFormats } from "./stores";
+import { zipMemberSha256 } from "./zip-member";
 
 export const KV_BUNDLE = "index.bundle";
 export const KV_REFUSALS = "refusals.json";
@@ -254,14 +255,17 @@ async function buildEntry(
       reports = override.reports ?? null;
     }
     // These assets have no --version probe.
-    if (["ck-cerebellum-extension", "ck-cerebellum-native-host", "ck-plexus-catalog"].includes(parsed.binary)) {
+    if (spec.id === "alfonso-desktop" ||
+        ["ck-cerebellum-extension", "ck-cerebellum-native-host", "ck-plexus-catalog"].includes(parsed.binary)) {
       reports = null;
     }
+    const executableSha256 = await zipMemberSha256(zipBytes, parsed.binary);
     const platform = platformKey(parsed.os, parsed.arch);
     if (!assets[platform]) assets[platform] = {};
     assets[platform][parsed.binary] = {
       url: asset.browser_download_url,
       sha256: actual,
+      ...(executableSha256 === undefined ? {} : { executable_sha256: executableSha256 }),
       bytes: zipBytes.byteLength,
       reports,
     };

@@ -21,7 +21,8 @@ export type ComponentId =
   | "prefrontal"
   | "occipital"
   | "colliculus"
-  | "engram";
+  | "engram"
+  | "alfonso-desktop";
 
 export type ResolveRule = "latest-non-draft" | "newest-ck-mc";
 
@@ -31,6 +32,12 @@ export interface ComponentSpec {
   resolve: ResolveRule;
   withheldReleases?: Readonly<Record<string, string>>;
 }
+
+// Enable after the first desktop release publishes its Linux ZIPs and checksums.
+const ALFONSO_DESKTOP_RELEASE_PUBLISHED = false;
+const ALFONSO_DESKTOP_RELEASE: ComponentSpec = {
+  id: "alfonso-desktop", repository: "cortexkit/alfonso-desktop", resolve: "latest-non-draft",
+};
 
 export const COMPONENTS: readonly ComponentSpec[] = [
   { id: "core", repository: "cortexkit/subconscious", resolve: "latest-non-draft" },
@@ -61,6 +68,7 @@ export const COMPONENTS: readonly ComponentSpec[] = [
   { id: "occipital", repository: "cortexkit/occipital", resolve: "latest-non-draft" },
   { id: "colliculus", repository: "cortexkit/colliculus", resolve: "latest-non-draft" },
   { id: "engram", repository: "cortexkit/engram", resolve: "latest-non-draft" },
+  ...(ALFONSO_DESKTOP_RELEASE_PUBLISHED ? [ALFONSO_DESKTOP_RELEASE] : []),
 ];
 
 export interface TagFields {
@@ -71,6 +79,7 @@ export interface TagFields {
 export interface AssetEntry {
   url: string;
   sha256: string;
+  executable_sha256?: string;
   bytes: number;
   reports: string | null;
 }
@@ -115,6 +124,11 @@ export function parseTag(component: ComponentId, tag: string): TagFields | null 
     case "core": {
       const m = /^subc-core-v(.+)$/.exec(tag);
       if (!m || m[1].length === 0) return null;
+      return { version: m[1], train: null };
+    }
+    case "alfonso-desktop": {
+      const m = /^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/.exec(tag);
+      if (!m || m[0] !== tag || m[2]?.split(".").some((id) => /^0\d+$/.test(id))) return null;
       return { version: m[1], train: null };
     }
     case "aft":

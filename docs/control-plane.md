@@ -791,9 +791,10 @@ Test: `app_open_vectors_match_real_handler_bytes` (`crates/subc-daemon/src/app_o
 `"operator_app":{"app":"<id>","pid":4242}`. That value is computed by the
 same function as `route.bind`'s operator-app delivery decision; bind delivery
 additionally requires the target's `operator-app/v1` capability. The field is
-omitted when no app would be stamped. The release version floor currently
-admits no release build; a development build can be stamped after explicit
-approval on macOS.
+omitted when no app would be stamped. The shared release version floor
+currently admits no release build; a development build can be stamped after
+explicit approval on macOS. Linux has its own switch and release floor (see
+below).
 
 When an unstamped macOS connection identifies a development build with signing
 identifier `dev.cortexkit.alfonso`, it can also report one of these diagnostics:
@@ -820,6 +821,83 @@ Tests: `connection_describe_wire_shapes` (`crates/subc-control/src/connection_de
 `operator_app_bind_is_gated_independently_and_the_stamp_survives_route_commit` (`crates/subc-daemon/src/peer_manifest_tests.rs`),
 `describe_connection_decodes_facts_and_only_unknown_control_op_is_older` (`crates/subc-client-rs/src/consumer/connection_ops_tests.rs`), and
 `describe_connection_reports_tcp_and_local_listener_on_real_daemon` (`crates/subc-client-rs/tests/real_daemon.rs`).
+
+#### Linux operator app
+
+Linux `app.open` is disabled in this release, and the separate Linux release
+floor admits no version. The enabling release must set both. When enabled,
+the daemon stamps `alfonso-desktop` only for a local Unix socket peer that it
+started itself from bytes verified against the signed CortexKit release index.
+Starting an app grants no privilege to the caller of `app.open`, which supplies
+only the app id, not arguments or environment variables.
+
+On Linux, `ck setup alfonso-desktop` is opt-in. It installs the per-user app
+and a desktop entry that reopens it through `ck app open alfonso-desktop`.
+`ck upgrade` updates the app. The install path is
+`<data>/apps/alfonso-desktop/alfonso-desktop`; the kept index and signature
+are `<data>/release-index/current/index.json` and `index.json.sig` in the same
+generation. `<data>` is `$XDG_DATA_HOME/cortexkit`, or
+`$HOME/.local/share/cortexkit` when `XDG_DATA_HOME` is unset. Trust comes from
+the signature and the executable digest, not the paths or their ownership.
+The index supplies an `executable_sha256` for a zip only when the zip contains
+exactly the one named executable. This does not cover system packages,
+AppImage, Flatpak or Snap.
+
+After the disabled, unknown, already-running and missing-install checks, the
+daemon verifies the index with its compiled-in release key and checks the
+version and the digest for this target. It hashes a sealed in-memory copy of
+the installed executable and runs only that copy. There is no fallback to
+executing the installed path. The app receives only allowlisted session
+variables from the daemon. A systemd user scope, when available, provides
+containment but does not affect the stamp; otherwise the daemon launches the
+same verified image directly.
+
+The first failed launch check refuses `app.open` with `app_verification_failed`;
+the message starts with `<reason>: `. A missing install still answers
+`app_not_installed`.
+
+| Launch check failure (in order) | Reason |
+| --- | --- |
+| No kept index and signature pair. | `index_missing` |
+| The signature fails, or the kept pair is unreadable or malformed. | `index_signature_invalid` |
+| The component or its asset for this target is absent. | `asset_missing` |
+| The asset has no `executable_sha256`. | `digest_missing` |
+| The version is missing or is below the Linux release floor. | `below_floor` |
+| The install is not a regular file, or cannot be opened or read. | `install_unreadable` |
+| The sealed copy's hash differs from the signed digest. | `digest_mismatch` |
+| The in-memory file cannot be created, sealed or executed, or the launch handoff fails. | `memfd_exec_denied` |
+
+A local socket peer is a candidate only if its socket peer PID matches a
+pending or live app launch entry. Both `connection.describe` and eligible
+`route.bind` calls check the same conditions afresh. Each call waits briefly
+for a pending launch to finish so an app that connects immediately can be
+recognised.
+
+| Stamp condition (in order) | Reason when it fails |
+| --- | --- |
+| The launch entry is live after waiting for any pending exec. | `launch_pending` |
+| The kernel's `SO_PEERPIDFD` for this connection identifies a live process with the entry's PID. | `peer_identity_unverified` |
+| `/proc/sys/kernel/yama/ptrace_scope` is readable and at least 1. | `ptrace_unrestricted` |
+| The peer is non-root and `/proc/<pid>/status` is owned by uid 0 because the app made itself non-dumpable. | `dumpable` if the non-root peer owns the file; `dumpable_unknown` if stat fails, the process has vanished, the peer is root, or another uid owns it. |
+| The launch entry is still live and its pidfd still refers to a live process. | `launch_exited` |
+
+If `/proc` is mounted with `hidepid` and hides the app's status file from the daemon, the app stays unstamped (`dumpable_unknown`).
+
+An unstamped candidate's own `connection.describe` reply includes
+`"linux_app":{"status":"unstamped","reason":"<reason>"}` with the first failed
+stamp condition. The field is absent for stamped connections and non-candidates,
+and never appears in `route.bind`. See the handler-produced
+[`linux-app-v1` examples](../vectors/linux-app-v1/README.md).
+
+Replacing the kept index does not invalidate a live launch; the next launch
+verifies again. If the kept pair is missing or its signature fails, run
+`ck setup alfonso-desktop` to repair it when the index still advertises the
+installed version. If the digest differs, for example after `ck upgrade --undo`
+restores the binary but not the index, run `ck upgrade`. `ck doctor` checks
+what this CLI build can see locally; it does not query the daemon or diagnose
+another connection. A desktop-menu launch does not show `ck app open`'s error
+output. For the stamp's guarantees, kernel requirements and restart behaviour,
+see [Linux operator-app trust and limits](module-surface.md#linux-operator-app-trust-and-limits).
 
 ### `app.trust`, `app.trusted`, and `app.untrust` (macOS)
 

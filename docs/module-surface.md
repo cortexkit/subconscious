@@ -307,7 +307,7 @@ on `RouteBindRequest.peer`:
   possibly `unobserved`.
 - `operator_app` requires `operator-app/v1` and daemon recognition of an operator
   app under its platform policy. It records recognition, not permission to act
-  on the person's behalf.
+  on the person's behalf. See [Linux operator-app trust and limits](#linux-operator-app-trust-and-limits).
 - `caller` requires `caller-attestation/v1`. An absent or incomplete attestation
   does not establish the opener as first-party. On binds to the vault, the
   daemon also stamps `caller.settings_credentials` for a reserved module opener
@@ -350,6 +350,49 @@ errors use the same grace; frames too large to fit alone have separate handling.
 See [client connection limits](concurrency-and-time-limits.md#12-client-connections).
 The age follows the writer's current frame (or the frame that made the queue
 non-empty); it can be one frame older than the true head between writes.
+
+### Linux operator-app trust and limits
+
+When Linux launch is enabled, `operator_app` on a bind means the daemon
+identified the local socket peer as the `alfonso-desktop` process it launched
+from a sealed image matching the signed release index. The kernel must still
+identify that peer, restrict ptrace, and show that the non-root app made
+itself non-dumpable. A later bind on the same connection can lose the stamp
+if a condition no longer holds. The app can see why in `connection.describe`'s
+`linux_app` diagnostic; the module never receives that field. See the
+[Linux launch and stamp reason tables](control-plane.md#linux-operator-app).
+The Linux switch and release floor currently admit no app.
+
+The stamp defends against a same-user program that tampers with the kept
+index pair or installed app, or connects to the daemon socket posing as the
+app. It assumes that program does not modify the per-user daemon binaries
+in `<data>/bin`, the CLI in `<data>/cmd`, the daemon's user unit or its
+environment, or library configuration files in the user's home.
+
+The stamp does not defend against:
+
+- Root, or a same-user program that changes those binaries, the CLI, or the
+  daemon's user unit or environment and can force a restart.
+- Same-user input injection on X11, or control of the app's UI via the AT-SPI
+  accessibility bus, including on Wayland.
+- Same-user calls to actions the app exports on the session bus, such as
+  GApplication's `org.gtk.Actions`.
+- Library configuration in the user's home that loads code without using an
+  environment variable. The session environment allowlist does not close
+  these paths. The qualifying app release must close Vulkan implicit layers
+  and drivers, GTK 3 `settings.ini` modules, and GStreamer user plugins. The
+  daemon relies on the Linux release floor for those protections.
+
+The app must not replace its own process image, and its daemon socket must
+be close-on-exec and never passed to another process. The kernel identifies
+the process that connected, not who uses the socket later. Without
+`SO_PEERPIDFD` (before Linux 6.5), the daemon never stamps the app.
+
+Launch entries are kept only in daemon memory. On restart, service cleanup
+can stop an app launched directly. An app in its own scope can keep running,
+but it is never a candidate for the new daemon. With no entry for it,
+`app.open` can start a second instance. To regain the stamp, reopen through
+`ck app open alfonso-desktop`.
 
 ## 5. Health
 

@@ -2,15 +2,33 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { oramaStaticClient } from 'fumadocs-core/search/client/orama-static';
 
 const site = resolve(import.meta.dirname, '..');
 const exec = promisify(execFile);
 const placeholder = "This module's page is not published yet.";
+const realCk = resolve(site, '../target/release/ck');
+
+function writeCkDouble(path: string, beta = "printf '%s\\n' 'Beta help.'") {
+  writeFileSync(path, [
+    '#!/bin/sh',
+    'top_help() {',
+    "  printf '%s\\n' 'ck fixture' 'domains:' '  alpha    First domain' '\tbeta    Second domain' '' 'flags:' '  --help    Show help'",
+    '}',
+    'case "$*" in',
+    '  "--help") top_help ;;',
+    '  "help alpha") printf \'%s\\n\' \'Alpha command with <PATH> and {x}.\' \'```\' \'Still in the same code block.\' ;;',
+    `  "help beta") ${beta} ;;`,
+    '  *) exit 2 ;;',
+    'esac',
+    '',
+  ].join('\n'), { mode: 0o755 });
+}
 
 type Reply = { status?: number; body: string | Buffer } | { disconnect: true };
 
@@ -25,6 +43,8 @@ async function fixture(t: TestContext, ids?: string[]) {
   const content = join(fixtureSite, 'content/docs');
   const script = join(fixtureSite, 'scripts/assemble.ts');
   const summary = join(root, 'summary.md');
+  const ckBin = join(root, 'ck fixture');
+  writeCkDouble(ckBin);
   cpSync(join(site, 'scripts'), join(fixtureSite, 'scripts'), { recursive: true });
   cpSync(join(site, 'package.json'), join(fixtureSite, 'package.json'));
   cpSync(join(site, 'components.json'), join(fixtureSite, 'components.json'));
@@ -87,7 +107,7 @@ async function fixture(t: TestContext, ids?: string[]) {
     return exec(process.execPath, [script], {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, GITHUB_API_URL: api, GITHUB_TOKEN: '', GITHUB_STEP_SUMMARY: '', ...variables },
+      env: { ...process.env, CK_BIN: 'ck fixture', GITHUB_API_URL: api, GITHUB_TOKEN: '', GITHUB_STEP_SUMMARY: '', ...variables },
     });
   }
 
@@ -103,7 +123,7 @@ async function fixture(t: TestContext, ids?: string[]) {
     return JSON.parse(readFileSync(join(fixtureSite, '.assembled/manifest.json'), 'utf8')).modules;
   }
 
-  return { fixtureSite, stack, content, summary, run, runAssembly, modulePage, manifest, list, listPath, release, pair, replies, requests };
+  return { fixtureSite, stack, content, summary, ckBin, run, runAssembly, modulePage, manifest, list, listPath, release, pair, api, replies, requests };
 }
 
 test('assembly drops stack source files removed since the previous run', async (t) => {
@@ -299,8 +319,59 @@ test('assembly treats download errors, network errors and malformed release JSON
   await assert.rejects(run(), { code: 1, stderr: /example\/failure: list releases: invalid release list/ });
 });
 
-test('verified release pages export as CommonMark while authored MDX still works', { timeout: 180_000 }, async (t) => {
-  const { fixtureSite, stack, runAssembly, modulePage, manifest, list, release, pair } = await fixture(t, ['plain-markdown', 'heading-forms']);
+test('assembly writes a command reference page and navigation entry for each listed domain', async (t) => {
+  const { content, run } = await fixture(t, []);
+  await run();
+  const reference = join(content, 'using-ck/reference');
+  assert.deepEqual(readdirSync(reference).sort(), ['alpha.md', 'beta.md', 'meta.json']);
+  assert.deepEqual(JSON.parse(readFileSync(join(reference, 'meta.json'), 'utf8')), {
+    title: 'Command reference', pages: ['alpha', 'beta'],
+  });
+  assert.equal(readFileSync(join(reference, 'beta.md'), 'utf8'), '---\ntitle: "ck beta"\n---\n\n```\nBeta help.\n```\n');
+});
+
+for (const [command, diagnostic] of [
+  ['top_help', 'returned top-level help'],
+  ["printf '%s\\n' 'Useful stdout'; exit 7", 'exited with status 7'],
+  ["printf ' \\n'", 'empty help output'],
+]) {
+  test(`assembly names ck beta when topic help fails: ${diagnostic}`, async (t) => {
+    const { ckBin, run } = await fixture(t, []);
+    writeCkDouble(ckBin, command);
+    await assert.rejects(run(), { code: 1, stderr: new RegExp(`ck beta: ${diagnostic}`) });
+  });
+}
+
+test('assembly writes exactly the real ck domains, excluding commands installed in PATH and the data home', {
+  skip: !existsSync(realCk) && 'build ck with cargo build --release -p subc-core --bin ck',
+}, async (t) => {
+  const { content, fixtureSite, run } = await fixture(t, []);
+  const path = join(fixtureSite, 'caller-bin');
+  const data = join(fixtureSite, 'caller-data');
+  const home = join(fixtureSite, 'caller-home');
+  const managed = join(data, 'cortexkit/bin');
+  const env = { NODE_ENV: process.env.NODE_ENV, PATH: path, HOME: home, XDG_DATA_HOME: data };
+  for (const dir of [path, managed, home]) mkdirSync(dir, { recursive: true });
+  for (const [dir, name] of [[path, 'from-path'], [managed, 'from-data']]) {
+    writeFileSync(join(dir, `ck-${name}`), '#!/bin/sh\n[ "$1" = --ck-domain ] && echo "External fixture domain"\n', { mode: 0o755 });
+  }
+
+  const { stdout } = await exec(realCk, ['--help'], { env });
+  const block = /^domains:\n((?: +\S[^\n]*\n)+)/m.exec(stdout);
+  assert.ok(block, 'real ck --help has a domains block');
+  const listed = block[1].trim().split('\n').map((line) => line.trim().split(/\s+/)[0]);
+  assert.ok(listed.includes('from-path'), 'ck found the PATH fixture without isolation');
+  assert.ok(listed.includes('from-data'), 'ck found the data home fixture without isolation');
+  const expected = listed.filter((domain) => domain !== 'from-path' && domain !== 'from-data');
+
+  await run({ ...env, CK_BIN: realCk });
+  const reference = join(content, 'using-ck/reference');
+  assert.deepEqual(readdirSync(reference).sort(), ['meta.json', ...expected.map((domain) => `${domain}.md`)].sort());
+  assert.deepEqual(JSON.parse(readFileSync(join(reference, 'meta.json'), 'utf8')).pages, expected);
+});
+
+test('verified release pages export as CommonMark while authored MDX still works and command help stays literal and searchable', { timeout: 180_000 }, async (t) => {
+  const { fixtureSite, stack, runAssembly, modulePage, manifest, list, release, pair, api, replies } = await fixture(t, ['plain-markdown', 'heading-forms']);
   for (const path of ['app', 'components', 'lib', 'package-lock.json',
     'postcss.config.mjs', 'source.config.ts', 'tsconfig.json']) {
     cpSync(join(site, path), join(fixtureSite, path), { recursive: true });
@@ -313,6 +384,9 @@ const config = await original;
 export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.stringify(resolve(site, '..'))} } };
 `);
   writeFileSync(join(stack, 'how-it-works/authored.mdx'), '---\ntitle: Authored MDX\n---\n\n<p>Authored expression {1+1}</p>\n');
+  const reference = join(stack, 'using-ck/reference');
+  mkdirSync(reference, { recursive: true });
+  writeFileSync(join(reference, 'authored.md'), '---\ntitle: Authored Markdown\n---\n\n```\ntrumpetfjord\n```\n');
 
   const body = [
     '---',
@@ -345,6 +419,10 @@ export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.strin
     '[Mail](mailto:docs@example.com) · [Fragment](#/example) · [HTTP](http://example.com)',
     '',
     '~~GFM strikethrough~~',
+    '',
+    '```',
+    'thimbleorchard',
+    '```',
     '',
     '[blocked]: data:text/plain,example',
     '[badge]: https://example.com/reference.svg',
@@ -404,4 +482,16 @@ export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.strin
   assert.match(headingHtml, /<h2\b[^>]*><a\b[^>]*>ATX heading<\/a>/);
   const authored = readFileSync(join(fixtureSite, 'out/how-it-works/authored/index.html'), 'utf8');
   assert.match(authored, /<p>Authored expression (?:<!-- -->)?2<\/p>/);
+
+  const alpha = readFileSync(join(fixtureSite, 'out/using-ck/reference/alpha/index.html'), 'utf8');
+  const help = /<pre\b[^>]*>[^]*?<\/pre>/.exec(alpha)?.[0];
+  assert.ok(help, 'command help renders in a code block');
+  assert.match(help.replace(/<[^>]*>/g, ''), /Alpha command with &lt;PATH&gt; and \{x\}\.\s*```\s*Still in the same code block\./);
+
+  replies.set('/exported-search', { body: readFileSync(join(fixtureSite, 'out/api/search')) });
+  const search = oramaStaticClient({ from: `${api}/exported-search` });
+  const results = await search.search('Still in the same code block');
+  assert.ok(results.some((result) => /^\/using-ck\/reference\/alpha\/?$/.test(result.url)), 'unique help body text finds the command page');
+  assert.deepEqual(await search.search('trumpetfjord'), [], 'authored Markdown fences are not indexed');
+  assert.deepEqual(await search.search('thimbleorchard'), [], 'module page fences are not indexed');
 });

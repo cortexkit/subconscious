@@ -1,5 +1,6 @@
 import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { writeCommandReference } from './command-reference.ts';
 import { sanitizeModulePage } from './module-markdown.ts';
 import { releasePages } from './release-page.ts';
 
@@ -52,6 +53,7 @@ cpSync(stack, content, {
   recursive: true,
   filter: (source) => source !== join(stack, 'module-template.md'),
 });
+writeCommandReference(join(content, 'using-ck/reference'));
 
 mkdirSync(modules, { recursive: true });
 writeJson(join(modules, 'meta.json'), {

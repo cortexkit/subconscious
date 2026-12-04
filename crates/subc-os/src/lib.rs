@@ -87,6 +87,8 @@ pub mod child_spawn;
 pub mod code_signature;
 pub mod config_keychain;
 mod durable_replace;
+#[cfg(target_os = "linux")]
+pub mod linux_app_child;
 #[cfg(any(unix, windows))]
 mod retained_file;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]

@@ -87,11 +87,11 @@ pub const COMPILED_APP: CompiledApp = CompiledApp {
     macos_executable: "Alfonso",
     macos_bundle: "Alfonso.app",
     windows_executable: "Alfonso.exe",
-    linux_executable: "alfonso",
+    linux_executable: "alfonso-desktop",
     windows_publisher: None,
     windows_path: None,
     linux_path: None,
-    linux_release_index_identity: None,
+    linux_release_index_identity: Some("alfonso-desktop"),
 };
 
 pub fn meets_release_floor(version: Option<&str>, floor: &Version) -> bool {
@@ -599,11 +599,18 @@ pub(crate) struct OperatorAppPolicy {
     requirement_checks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     pub(crate) test_lane: Option<std::sync::Arc<crate::peer_identity_lane::PeerIdentityLane>>,
-    /// Where the installed app lives. The production table leaves both unset;
-    /// a known app with no location answers `app_not_installed` once its
-    /// platform switch is on.
+    /// Where the installed app lives. Linux resolves its path at runtime;
+    /// the compiled Windows table does not specify a location yet.
     pub windows_path: Option<std::path::PathBuf>,
     pub linux_path: Option<std::path::PathBuf>,
+    #[cfg(target_os = "linux")]
+    pub(crate) linux_release_index_dir: Option<std::path::PathBuf>,
+    #[cfg(target_os = "linux")]
+    pub(crate) linux_floor: Version,
+    #[cfg(all(target_os = "linux", test))]
+    pub(crate) linux_test_key: Option<[u8; 32]>,
+    #[cfg(all(target_os = "linux", test))]
+    pub(crate) linux_test_pause: Option<std::path::PathBuf>,
     /// Whether the Windows spawn sets `CREATE_BREAKAWAY_FROM_JOB`.
     /// Production always breaks away and fails closed when the job forbids
     /// it. Tests can omit the bit where the job running them forbids it: a
@@ -621,10 +628,16 @@ pub(crate) struct OperatorAppPolicy {
 
 impl Default for OperatorAppPolicy {
     fn default() -> Self {
+        #[cfg(target_os = "linux")]
+        let paths = cortexkit_release_index::linux::LinuxPaths::from_env().ok();
+        let linux_enabled = LINUX_OPERATOR_APP_ENABLED;
+        #[cfg(all(target_os = "linux", feature = "test-support"))]
+        let linux_enabled = linux_enabled
+            || std::env::var_os("SUBC_TEST_LINUX_APP_ENABLED").is_some_and(|value| value == "1");
         Self {
             macos_enabled: MACOS_OPERATOR_APP_ENABLED,
             windows_enabled: WINDOWS_OPERATOR_APP_ENABLED,
-            linux_enabled: LINUX_OPERATOR_APP_ENABLED,
+            linux_enabled,
             phone_enabled: PHONE_OPERATOR_ENABLED,
             app: COMPILED_APP,
             #[cfg(target_os = "macos")]
@@ -638,7 +651,18 @@ impl Default for OperatorAppPolicy {
             #[cfg(test)]
             test_lane: None,
             windows_path: COMPILED_APP.windows_path.map(std::path::PathBuf::from),
+            #[cfg(target_os = "linux")]
+            linux_path: paths.as_ref().map(|paths| paths.app_install_path()),
+            #[cfg(not(target_os = "linux"))]
             linux_path: COMPILED_APP.linux_path.map(std::path::PathBuf::from),
+            #[cfg(target_os = "linux")]
+            linux_release_index_dir: paths.map(|paths| paths.release_index_dir()),
+            #[cfg(target_os = "linux")]
+            linux_floor: cortexkit_release_index::linux::linux_release_floor(),
+            #[cfg(all(target_os = "linux", test))]
+            linux_test_key: None,
+            #[cfg(all(target_os = "linux", test))]
+            linux_test_pause: None,
             windows_breakaway: true,
             linux_force_direct: false,
         }
@@ -653,6 +677,11 @@ impl OperatorAppPolicy {
     /// before reaching it.
     pub(crate) fn app_id(&self) -> Option<&'static str> {
         self.app.id
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn linux_release_index_identity(&self) -> Option<&'static str> {
+        self.app.linux_release_index_identity
     }
 
     #[cfg(windows)]
@@ -909,6 +938,8 @@ impl From<TestOperatorAppPolicy> for OperatorAppPolicy {
             requirement: test.requirement,
             #[cfg(target_os = "macos")]
             trusted_builds: Default::default(),
+            #[cfg(target_os = "linux")]
+            linux_floor: test.floor.clone(),
             #[cfg(any(target_os = "macos", windows, test))]
             floor: test.floor,
             #[cfg(all(test, target_os = "macos"))]
@@ -917,6 +948,12 @@ impl From<TestOperatorAppPolicy> for OperatorAppPolicy {
             test_lane: None,
             windows_path: test.windows_path,
             linux_path: test.linux_path,
+            #[cfg(target_os = "linux")]
+            linux_release_index_dir: None,
+            #[cfg(all(target_os = "linux", test))]
+            linux_test_key: None,
+            #[cfg(all(target_os = "linux", test))]
+            linux_test_pause: None,
             windows_breakaway: test.windows_breakaway,
             linux_force_direct: test.linux_force_direct,
         }

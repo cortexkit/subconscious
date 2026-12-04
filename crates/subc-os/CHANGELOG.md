@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.64
+
+- Add a Linux app-child handoff that forks with isolated descriptors, retains
+  a pidfd, and executes an open image only after the parent releases it.
+
 ## 0.1.63
 
 - Expose an advisory macOS peer bundle identifier without validating code. Use it to decide when code verification is needed, never as proof of identity.

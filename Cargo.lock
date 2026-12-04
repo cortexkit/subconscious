@@ -3421,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.56.20"
+version = "0.56.21"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
@@ -3515,7 +3515,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.63"
+version = "0.1.64"
 dependencies = [
  "cortexkit-test-support",
  "libc",

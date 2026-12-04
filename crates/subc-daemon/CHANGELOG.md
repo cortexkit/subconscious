@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.56.21
+
+- Verify Linux Alfonso Desktop against the kept signed release index and
+  launch its sealed in-memory image with an allowlisted environment. Linux
+  app launch remains switched off in release builds.
+
 ## 0.56.20
 
 - Build against cortexkit-release-index 0.1.0. Enable its release-key and Linux

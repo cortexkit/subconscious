@@ -19,7 +19,9 @@ pub(super) enum SupervisorCommand {
         request: live_upgrade::ActorRequest,
     },
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    HeldAdoptionResolved { restart: bool },
+    HeldAdoptionResolved {
+        restart: bool,
+    },
     ApprovedConfiguration {
         approved: crate::config_gate::runtime::ApprovedDaemonConfiguration,
         reply: oneshot::Sender<Result<(), SuperviseError>>,
@@ -33,6 +35,7 @@ pub(super) enum SupervisorCommand {
         generation: u64,
         supersedes_swap: bool,
     },
+    ConfigUnstampedRestart(crate::config_gate::runtime::unstamped::UnstampedRestart),
     ConfigExitHold {
         reply: oneshot::Sender<Result<(), SuperviseError>>,
     },
@@ -458,7 +461,7 @@ pub(super) async fn supervise_loop(
                                  let command=match command {
                                     SupervisorCommand::Restart {reply,..}|SupervisorCommand::Reload {reply,..}=>{let _=reply.send(Err(deferred()));continue;}
                                     SupervisorCommand::Swap {reply,..}=>{let _=reply.send(Err(deferred()));continue;}
-                                    command @ (SupervisorCommand::ConfigApplyRestart {..}|SupervisorCommand::ConfigPolicyProbe {..}|SupervisorCommand::ConfigDeliveryFailed {..})=>{requeued.push_back(command);continue;}
+                                    command @ (SupervisorCommand::ConfigApplyRestart {..}|SupervisorCommand::ConfigUnstampedRestart(_)|SupervisorCommand::ConfigPolicyProbe {..}|SupervisorCommand::ConfigDeliveryFailed {..})=>{requeued.push_back(command);continue;}
                                     command=>command,
                                 };
                                 if !handle_supervisor_command(command,&mut spec,&mut runtime,&registry,&process_liveness,&snapshot,&mut child,&mut commands,&mut requeued).await {
@@ -980,7 +983,8 @@ pub(super) async fn handle_supervisor_command(
                 let _ = reply.send(Err(error));
                 return true;
             }
-            SupervisorCommand::ConfigApplyRestart { .. } => return true,
+            SupervisorCommand::ConfigApplyRestart { .. }
+            | SupervisorCommand::ConfigUnstampedRestart(_) => return true,
             SupervisorCommand::SetEnabled {
                 enabled: true,
                 requester,
@@ -1285,6 +1289,59 @@ pub(super) async fn handle_supervisor_command(
             .await
             {
                 warn!(module_id=%spec.module_id, %error, "approved configuration restart could not be scheduled");
+            }
+            true
+        }
+        SupervisorCommand::ConfigUnstampedRestart(request) => {
+            let Some(owner) = runtime
+                .config_delivery
+                .as_ref()
+                .map(|delivery| delivery.0.clone())
+            else {
+                return true;
+            };
+            let Ok(gate) = owner.module_gate(&spec.module_id) else {
+                return true;
+            };
+            let guard = gate.lock().await;
+            let module = spec.module_id.clone();
+            let Ok(Some(request)) = owner
+                .on_blocking(move |owner| {
+                    Ok(owner
+                        .unstamped_restart_current(&module, &request)?
+                        .then_some(request))
+                })
+                .await
+            else {
+                return true;
+            };
+            if child.is_none()
+                || !lock_snapshot(snapshot).is_ok_and(|state| {
+                    state.enabled && !state.respawn_pending && state.process_alive
+                })
+                || !registry
+                    .get_module(&spec.module_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|registration| registration.connection_id == request.connection)
+            {
+                return true;
+            }
+            drop(guard);
+            info!(module_id=%spec.module_id, fields=%request.fields.join(","), "settings change needs a module restart; restarting");
+            if let Err(error) = restart_child_with_budget_policy(
+                spec,
+                runtime,
+                registry,
+                process_liveness,
+                snapshot,
+                child,
+                runtime.drain_timeout,
+                false,
+            )
+            .await
+            {
+                warn!(module_id=%spec.module_id, %error, "settings restart could not be scheduled");
             }
             true
         }

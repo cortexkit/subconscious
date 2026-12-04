@@ -244,6 +244,7 @@ pub(super) fn refuse_and_defer(
         command @ HeldAdoptionResolved { .. } => deferred.push_back(command),
         command @ (ConfigPolicyProbe { .. }
         | ConfigApplyRestart { .. }
+        | ConfigUnstampedRestart(_)
         | ConfigDeliveryFailed { .. }) => deferred.push_back(command),
         ApprovedConfiguration { reply, .. }
         | ConfigExitHold { reply }

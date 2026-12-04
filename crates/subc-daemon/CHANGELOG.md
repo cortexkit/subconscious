@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.15
+
+- Drain and restart a running module after an unstamped user settings edit
+  whose strongest apply policy is `module_restart`.
+
 ## 0.56.14
 
 - Tests: check that replaying an agent command finish adds no CPU of its own,

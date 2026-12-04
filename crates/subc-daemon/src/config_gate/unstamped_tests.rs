@@ -5,6 +5,466 @@ use tokio::sync::{mpsc, oneshot};
 
 const UNDECLARED: ConnectionId = ConnectionId::new(30);
 
+fn restart_settings_rig() -> Rig {
+    let mut rig = Rig::new();
+    let fields = rig.declaration.schema["properties"]
+        .as_object_mut()
+        .unwrap();
+    fields.remove("credential");
+    for (field, apply) in [("model", "module_restart"), ("transport", "daemon_restart")] {
+        fields.insert(
+            field.into(),
+            json!({"type":"string", "description":field, "default":"initial", "x-ck-apply":apply}),
+        );
+    }
+    write_settings(&rig, "{}");
+    rig
+}
+
+fn write_settings(rig: &Rig, contents: &str) {
+    std::fs::write(&rig.declaration.user_file, contents).unwrap();
+}
+
+fn serve_settings(owner: &RuntimeOwner, connection: ConnectionId) -> ConfigView {
+    let reply = owner
+        .module_get(connection, "a", ConfigGetRequest::new())
+        .unwrap();
+    owner
+        .module_view_delivered(connection, "a", &reply, tokio::time::Instant::now(), true)
+        .unwrap();
+    reply.active.unwrap()
+}
+
+#[test]
+fn config_gate_unstamped_user_file_only_module_restart_wins_over_the_hint() {
+    use crate::config_gate::runtime::unstamped::UserFileWatch;
+
+    for (edit, served, fields, hint) in [
+        (r#"{"model":"changed"}"#, true, &["/model"][..], false),
+        (r#"{"limit":2,"model":"changed"}"#, true, &["/model"], false),
+        (r#"{"limit":2}"#, true, &[], true),
+        (
+            r#"{"model":"changed","transport":"changed"}"#,
+            true,
+            &[],
+            true,
+        ),
+        (r#"{"model":"changed","limit":false}"#, true, &[], false),
+        (r#"{"model":"changed"}"#, false, &[], false),
+    ] {
+        let rig = restart_settings_rig();
+        let owner = rig.owner("watch-restart-policy");
+        rig.declare(&owner, INCUMBENT.get());
+        if served {
+            serve_settings(&owner, INCUMBENT);
+        }
+        let mut watch = UserFileWatch::default();
+        write_settings(&rig, edit);
+        owner.poll_user_file(INCUMBENT, "a", &mut watch).unwrap();
+        let request = watch.take_restart();
+        assert_eq!(
+            request
+                .as_ref()
+                .map(|request| request.fields.as_slice())
+                .unwrap_or_default(),
+            fields,
+            "{edit}"
+        );
+        assert_eq!(owner.take_unstamp_hint(INCUMBENT).unwrap(), hint, "{edit}");
+        owner.poll_user_file(INCUMBENT, "a", &mut watch).unwrap();
+        assert!(watch.take_restart().is_none(), "{edit}");
+        assert!(!owner.take_unstamp_hint(INCUMBENT).unwrap(), "{edit}");
+    }
+}
+
+#[test]
+fn config_gate_unstamped_user_file_coalesces_queued_restart_then_watches_replacement() {
+    use crate::config_gate::runtime::unstamped::UserFileWatch;
+
+    let rig = restart_settings_rig();
+    let owner = rig.owner("watch-restart-coalescing");
+    rig.declare(&owner, INCUMBENT.get());
+    serve_settings(&owner, INCUMBENT);
+    let mut watch = UserFileWatch::default();
+    write_settings(&rig, r#"{"model":"first"}"#);
+    owner.poll_user_file(INCUMBENT, "a", &mut watch).unwrap();
+    let queued = watch.take_restart().expect("first edit requests a restart");
+    write_settings(&rig, r#"{"model":"second","limit":3}"#);
+    owner.poll_user_file(INCUMBENT, "a", &mut watch).unwrap();
+    assert!(watch.take_restart().is_none());
+    assert!(!owner.take_unstamp_hint(INCUMBENT).unwrap());
+    drop(queued);
+
+    owner.disconnected(INCUMBENT);
+    rig.declare(&owner, CANDIDATE.get());
+    let replacement = serve_settings(&owner, CANDIDATE);
+    assert_eq!(
+        replacement.effective,
+        json!({"model":"second","limit":3,"transport":"initial"})
+    );
+    let mut watch = UserFileWatch::default();
+    owner.poll_user_file(CANDIDATE, "a", &mut watch).unwrap();
+    assert!(
+        watch.take_restart().is_none(),
+        "unchanged file must not restart the replacement"
+    );
+    assert!(!owner.take_unstamp_hint(CANDIDATE).unwrap());
+
+    write_settings(&rig, r#"{"model":"third","limit":3}"#);
+    owner.poll_user_file(CANDIDATE, "a", &mut watch).unwrap();
+    assert_eq!(watch.take_restart().unwrap().connection, CANDIDATE);
+}
+
+#[cfg(unix)]
+mod supervision {
+    use super::*;
+    use crate::{
+        router::OutboundFrame,
+        supervise::{
+            ModuleOverlap, RestartPolicy, SupervisedModule, Supervisor, SupervisorHandle,
+            SwapOutcome,
+        },
+        ForwardingTable, FrameSink, Registry,
+    };
+    use subc_protocol::{Frame, FrameType};
+    use tokio::time::timeout;
+
+    struct RestartRig {
+        rig: Rig,
+        owner: Arc<RuntimeOwner>,
+        registry: Arc<Registry>,
+        forwarding: Arc<ForwardingTable>,
+        module: SupervisedModule,
+        handler: Arc<crate::ControlHandler>,
+        idle: mpsc::UnboundedReceiver<(ConnectionId, oneshot::Sender<()>)>,
+    }
+
+    impl RestartRig {
+        fn new(mode: &'static str) -> Self {
+            let rig = restart_settings_rig();
+            rig.write_native_program(mode);
+            let mut spec = supervised_spec(&rig, "a");
+            spec.protocol = subc_control::ModuleProtocol::Subc;
+            spec.overlap = ModuleOverlap::Safe;
+            spec.env = ["XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME"]
+                .into_iter()
+                .map(|key| (key.into(), rig.path.display().to_string()))
+                .collect();
+            std::fs::write(rig.path.join("subc.jsonc"), serde_json::to_vec(&json!({
+                "version":1, "modules":{"a":{
+                    "program":spec.program, "args":spec.args, "env":spec.env.iter().cloned().collect::<BTreeMap<_,_>>(),
+                    "protocol":"subc", "overlap":"safe", "registration_channel":true
+                }}
+            })).unwrap()).unwrap();
+            let owner = Arc::new(rig.owner("supervised-settings-restart"));
+            let registry = Arc::new(Registry::default());
+            let forwarding = Arc::new(ForwardingTable::default());
+            let handle = SupervisorHandle::new();
+            // These fixtures supply the wire registration directly.
+            handle.capture_registration_channels_for_test();
+            let supervisor =
+                Supervisor::new_for_test(registry.clone(), RestartPolicy::new(3, Duration::ZERO))
+                    .with_handle(handle.clone())
+                    .with_forwarding(forwarding.clone())
+                    .with_config_runtime(owner.clone())
+                    .with_drain_timeout(Duration::from_secs(10));
+            let handler = Arc::new(
+                crate::ControlHandler::with_forwarding(registry.clone(), forwarding.clone())
+                    .with_supervisor(handle)
+                    .with_config_runtime(owner.clone()),
+            );
+            let (sender, idle) = mpsc::unbounded_channel();
+            *owner.user_file_test_idle.lock().unwrap() = Some(sender);
+            let module = supervisor.spawn(spec).unwrap();
+            Self {
+                rig,
+                owner,
+                registry,
+                forwarding,
+                module,
+                handler,
+                idle,
+            }
+        }
+
+        fn register(
+            &self,
+            connection: ConnectionId,
+            candidate: bool,
+        ) -> mpsc::Receiver<OutboundFrame> {
+            let mut manifest =
+                subc_protocol::manifest::ModuleManifest::builder("a", "1.0.0").build();
+            manifest.ready = Some(true);
+            manifest.capabilities =
+                Some(serde_json::from_value(json!({"provides":["accepting-drain/v1"]})).unwrap());
+            let version = subc_protocol::PROTOCOL_VERSION;
+            let mut ops = vec!["config.review".into()];
+            if candidate {
+                ops.push("health.check".into());
+            }
+            let (sender, receiver) = mpsc::channel(8);
+            let sink = FrameSink::new(sender);
+            let concurrency = subc_protocol::manifest::Concurrency::ModuleManaged;
+            if candidate {
+                self.registry
+                    .register_candidate_with_control_ops(manifest, version, connection, ops)
+                    .unwrap();
+                self.forwarding
+                    .register_candidate_module_connection(
+                        connection,
+                        "a".into(),
+                        version,
+                        concurrency,
+                        sink,
+                    )
+                    .unwrap();
+            } else {
+                self.registry
+                    .register_with_control_ops(manifest, version, connection, ops)
+                    .unwrap();
+                self.forwarding
+                    .register_module_connection(connection, "a".into(), version, concurrency, sink)
+                    .unwrap();
+            }
+            receiver
+        }
+
+        async fn wait_for_starts(&self, count: usize) {
+            wait_for_supervised_stage(&self.module, "fixture child started", || {
+                std::fs::read_to_string(self.rig.path.join("a.launches"))
+                    .is_ok_and(|text| text.lines().count() == count)
+            })
+            .await;
+        }
+
+        async fn worker_idle(&mut self, connection: ConnectionId) -> oneshot::Sender<()> {
+            let (observed, resume) = timeout(Duration::from_secs(5), self.idle.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(observed, connection);
+            resume
+        }
+
+        fn poll_again(&self, resume: oneshot::Sender<()>) {
+            self.owner.notify_delivery_changed();
+            resume.send(()).unwrap();
+        }
+
+        fn close(&self, connection: ConnectionId) {
+            self.forwarding.cleanup_connection(connection).unwrap();
+            self.registry.deregister_connection(connection).unwrap();
+            self.owner.disconnected(connection);
+        }
+    }
+
+    async fn next(receiver: &mut mpsc::Receiver<OutboundFrame>) -> Frame {
+        timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .frame
+    }
+
+    fn body(frame: &Frame) -> serde_json::Value {
+        serde_json::from_slice(&frame.body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn config_gate_unstamped_restart_drains_coalesces_and_preserves_crash_budget() {
+        let mut rig = RestartRig::new("mark-first-exit23");
+        rig.wait_for_starts(2).await;
+        wait_for_supervised_stage(&rig.module, "incumbent published after the crash", || {
+            rig.module
+                .status()
+                .is_ok_and(|status| status.process_alive && status.spawn_generation == 2)
+        })
+        .await;
+        let incumbent = rig.module.status().unwrap();
+        assert_eq!(incumbent.restart_count, 1, "the first child really crashed");
+        let mut incumbent_frames = rig.register(INCUMBENT, false);
+        rig.rig.declare(&rig.owner, INCUMBENT.get());
+        serve_settings(&rig.owner, INCUMBENT);
+        let _worker = WorkerGuard(rig.handler.spawn_config_delivery_worker().unwrap());
+        let resume = rig.worker_idle(INCUMBENT).await;
+        let (logs, _logs_guard) = log_capture(tracing::Level::INFO);
+
+        write_settings(&rig.rig, r#"{"model":"private-first"}"#);
+        rig.poll_again(resume);
+        let notice = body(&next(&mut incumbent_frames).await);
+        assert_eq!(
+            notice["op"], "module.draining",
+            "restart must replace the hint"
+        );
+        assert_eq!(notice["accepting"], true);
+        let resume = rig.worker_idle(INCUMBENT).await;
+
+        write_settings(&rig.rig, r#"{"model":"private-second","limit":3}"#);
+        rig.poll_again(resume);
+        let _paused_incumbent = rig.worker_idle(INCUMBENT).await;
+        assert!(
+            incumbent_frames.try_recv().is_err(),
+            "nothing is pushed while draining"
+        );
+        assert_eq!(rig.module.status().unwrap().pid, incumbent.pid);
+
+        let ack = Frame::build(
+            FrameType::Response,
+            subc_protocol::Flags(0),
+            0,
+            0,
+            1,
+            vec![],
+        )
+        .unwrap();
+        assert!(rig
+            .forwarding
+            .mark_accepting_drain_ready(INCUMBENT, ack)
+            .unwrap());
+        assert_eq!(
+            next(&mut incumbent_frames).await.header.ty,
+            FrameType::Response
+        );
+        assert_eq!(
+            next(&mut incumbent_frames).await.header.ty,
+            FrameType::Goodbye
+        );
+        rig.close(INCUMBENT);
+        let pid = rustix::process::Pid::from_raw(incumbent.pid.unwrap() as i32).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+
+        rig.wait_for_starts(3).await;
+        wait_for_supervised_stage(&rig.module, "replacement published after the drain", || {
+            rig.module.status().is_ok_and(|status| {
+                status.process_alive && status.spawn_generation > incumbent.spawn_generation
+            })
+        })
+        .await;
+        let replacement = rig.module.status().unwrap();
+        assert_eq!(replacement.spawn_generation, incumbent.spawn_generation + 1);
+        assert_eq!(
+            replacement.restart_count, incumbent.restart_count,
+            "a settings restart neither spends nor clears crash budget"
+        );
+        rig.rig.declare(&rig.owner, CANDIDATE.get());
+        assert_eq!(
+            serve_settings(&rig.owner, CANDIDATE).effective,
+            json!({"model":"private-second","limit":3,"transport":"initial"})
+        );
+        let mut replacement_frames = rig.register(CANDIDATE, false);
+        rig.owner.notify_delivery_changed();
+        let resume = rig.worker_idle(CANDIDATE).await;
+        rig.poll_again(resume);
+        let _paused_replacement = rig.worker_idle(CANDIDATE).await;
+        // A no-op hold acknowledges all earlier commands on this running actor.
+        timeout(Duration::from_secs(5), rig.module.config_exit_hold())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            replacement_frames.try_recv().is_err(),
+            "the replacement must not receive a hint or a drain for the same file"
+        );
+        assert_eq!(rig.module.status().unwrap().pid, replacement.pid);
+
+        let text = captured_logs(&logs);
+        let restarts: Vec<_> = text
+            .lines()
+            .filter(|line| line.contains("settings change needs a module restart"))
+            .collect();
+        assert_eq!(restarts.len(), 1, "{text}");
+        for expected in ["INFO", "module_id=a", "fields=/model"] {
+            assert!(restarts[0].contains(expected), "{}", restarts[0]);
+        }
+        assert!(!restarts[0].contains("private-"));
+        rig.close(CANDIDATE);
+        rig.module.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn config_gate_unstamped_restart_during_swap_is_discarded_after_cutover() {
+        let mut rig = RestartRig::new("pid-sleep");
+        rig.wait_for_starts(1).await;
+        let mut incumbent_frames = rig.register(INCUMBENT, false);
+        rig.rig.declare(&rig.owner, INCUMBENT.get());
+        serve_settings(&rig.owner, INCUMBENT);
+        let _worker = WorkerGuard(rig.handler.spawn_config_delivery_worker().unwrap());
+        let resume = rig.worker_idle(INCUMBENT).await;
+        let swap = tokio::spawn({
+            let module = rig.module.clone();
+            async move { module.swap(Some(Duration::from_secs(10))).await }
+        });
+        rig.wait_for_starts(2).await;
+        write_settings(&rig.rig, r#"{"model":"swapped"}"#);
+        rig.poll_again(resume);
+        let _paused_incumbent = tokio::select! {
+            paused = rig.worker_idle(INCUMBENT) => paused,
+            frame = next(&mut incumbent_frames) => panic!("unexpected frame during warm-up: {:?}", body(&frame)),
+        };
+        // The enabled no-op is answered during warm-up, behind the restart.
+        assert!(
+            !timeout(Duration::from_secs(5), rig.module.set_enabled(true))
+                .await
+                .unwrap()
+                .unwrap()
+        );
+
+        // The candidate cannot cut over until the warming actor has seen the request.
+        rig.owner
+            .declare(CANDIDATE, "a", rig.rig.declaration.clone(), false)
+            .unwrap();
+        assert_eq!(
+            serve_settings(&rig.owner, CANDIDATE).effective["model"],
+            "swapped"
+        );
+        let mut candidate_frames = rig.register(CANDIDATE, true);
+        let probe = next(&mut candidate_frames).await;
+        assert_eq!(body(&probe)["op"], "health.check");
+        rig.forwarding
+            .complete_module_control_rpc(
+                CANDIDATE,
+                probe.header.corr,
+                Some("health.check"),
+                crate::forwarding::ModuleControlRpcOutcome::Response(
+                    subc_protocol::session::ModuleControlResponse::HealthCheck {
+                        status: subc_protocol::session::HealthStatus::Ok,
+                        detail: None,
+                        metrics: None,
+                        summary: None,
+                    },
+                ),
+            )
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(5), swap)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            SwapOutcome::Cutover
+        );
+        timeout(Duration::from_secs(5), rig.module.config_exit_hold())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rig.registry.get_module("a").unwrap().unwrap().connection_id,
+            CANDIDATE
+        );
+        assert_eq!(rig.module.status().unwrap().spawn_generation, 2);
+        while let Ok(OutboundFrame { frame, .. }) = candidate_frames.try_recv() {
+            assert_eq!(
+                body(&frame)["op"],
+                "health.check",
+                "the incumbent's request must not drain the candidate"
+            );
+        }
+        rig.close(INCUMBENT);
+        rig.close(CANDIDATE);
+        rig.module.stop().await.unwrap();
+    }
+}
+
 fn write_limit(rig: &Rig, limit: u64) {
     std::fs::write(
         rig.path.join("cortexkit/a.jsonc"),

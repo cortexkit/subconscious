@@ -99,6 +99,11 @@ A fresh nonce is minted for every spawn. A module reads it once with
 `subc_os::launch_nonce()` (Rust) or its SDK, which reads and closes the
 descriptor and caches the value. See [`launch-nonce.md`](launch-nonce.md).
 
+On an unstamped install, reload settings at startup as usual. The daemon drains
+and restarts the module for a user settings edit whose strongest
+[`x-ck-apply` policy](control-plane.md#module-settings) is `module_restart`, so
+the running process does not need to refuse those new values at runtime.
+
 ## 3. Registration: `HELLO` and `HELLO_ACK`
 
 After the transport handshake, the module sends `HELLO` on channel 0 with a

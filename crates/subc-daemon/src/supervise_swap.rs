@@ -733,7 +733,8 @@ fn serve_command_while_warming(
             end.requeue.push(command);
             None
         }
-        SupervisorCommand::ConfigPolicyProbe { .. } => {
+        SupervisorCommand::ConfigPolicyProbe { .. }
+        | SupervisorCommand::ConfigUnstampedRestart(_) => {
             end.requeue.push(command);
             None
         }

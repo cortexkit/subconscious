@@ -1,8 +1,13 @@
 //! Observe live user files without holding a module gate or the runtime owner.
 
 use super::*;
-use crate::config_gate::capture::{SettingsCapture, UserFileMetadata};
+use crate::config_gate::{
+    capture::{SettingsCapture, UserFileMetadata},
+    review::expected_fields,
+    Transition,
+};
 use std::path::Path;
+use std::sync::{Arc, Weak};
 use subc_config::Digest;
 
 pub(crate) const USER_FILE_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -11,7 +16,34 @@ pub(crate) const USER_FILE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub(crate) struct UserFileWatch {
     // The outer None means no successful observation yet; the inner None is absence.
     metadata: Option<Option<UserFileMetadata>>,
-    served: Option<std::sync::Arc<ConfigView>>,
+    served: Option<Arc<ConfigView>>,
+    restart: Option<UnstampedRestart>,
+    // Only the active connection is watched. Its replacement starts a new watch.
+    restarting: Weak<()>,
+}
+
+impl UserFileWatch {
+    pub(crate) fn take_restart(&mut self) -> Option<UnstampedRestart> {
+        self.restart.take()
+    }
+
+    fn stop(&mut self) -> UserFilePoll {
+        // A temporary loss of authority must not release a queued command.
+        self.metadata = None;
+        self.served = None;
+        self.restart = None;
+        UserFilePoll::Stopped
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct UnstampedRestart {
+    pub(crate) connection: ConnectionId,
+    pub(crate) fields: Vec<String>,
+    incarnation: Arc<()>,
+    // The watch uses this token to suppress further settings delivery while the
+    // command is queued or draining. The replacement will read the latest file.
+    _reservation: Arc<()>,
 }
 
 /// What one poll of a connection's declared user file found.
@@ -28,6 +60,23 @@ pub(crate) enum UserFilePoll {
 }
 
 impl RuntimeOwner {
+    pub(crate) fn unstamped_restart_current(
+        &self,
+        module: &str,
+        request: &UnstampedRestart,
+    ) -> Result<bool> {
+        let state = self.lock()?;
+        Ok(
+            state.store.loaded_admission_state().0 == StoreState::Unstamped
+                && state.authority_exit.is_none()
+                && Arc::ptr_eq(&state.authority_incarnation, &request.incarnation)
+                && state
+                    .declarations
+                    .get(&request.connection)
+                    .is_some_and(|(id, _)| id == module),
+        )
+    }
+
     pub(super) fn log_user_file_observations(&self, captured: &SettingsCapture) {
         for (module, accepted) in &captured.configuration.modules {
             self.log_user_file_observation(module, &accepted.file.path, None);
@@ -91,16 +140,14 @@ impl RuntimeOwner {
             if state.store.loaded_admission_state().0 != StoreState::Unstamped
                 || state.authority_exit.is_some()
             {
-                *watch = UserFileWatch::default();
-                return Ok(UserFilePoll::Stopped);
+                return Ok(watch.stop());
             }
             let Some((_, declaration)) = state
                 .declarations
                 .get(&connection)
                 .filter(|(id, _)| id == module)
             else {
-                *watch = UserFileWatch::default();
-                return Ok(UserFilePoll::Stopped);
+                return Ok(watch.stop());
             };
             (
                 declaration.clone(),
@@ -125,19 +172,15 @@ impl RuntimeOwner {
             return Ok(UserFilePoll::Unchanged);
         }
         let declarations = BTreeMap::from([(module.to_owned(), declaration.clone())]);
-        let view = self
+        let captured = self
             .capturer
             .capture_module_settings(&declarations, &BTreeSet::from([module.to_owned()]))
             .and_then(|mut captured| {
-                captured
-                    .modules
-                    .remove(module)
-                    .map(|module| module.view)
-                    .ok_or_else(|| {
-                        GateError::new("config_gated", "module declaration is unavailable")
-                    })
+                captured.modules.remove(module).ok_or_else(|| {
+                    GateError::new("config_gated", "module declaration is unavailable")
+                })
             });
-        let refusal = match &view {
+        let refusal = match &captured {
             Ok(_) => None,
             Err(error) => {
                 let Some(digest) = error
@@ -157,6 +200,46 @@ impl RuntimeOwner {
         if UserFileMetadata::read(path)? != metadata {
             return Ok(UserFilePoll::Observed);
         }
+        let change = captured
+            .as_ref()
+            .ok()
+            .zip(served.as_deref())
+            .filter(|(captured, served)| &captured.view != *served);
+        let mut restart_fields = Vec::new();
+        let mut strongest = Transition::Live;
+        if let Some((captured, served)) = change {
+            // A connection declares once, so both views use the same schema.
+            // A field this daemon cannot classify (an apply policy newer than
+            // it) keeps the plain change notice: the module still gets its new
+            // values the way it did before restarts existed, instead of the
+            // edit never being delivered.
+            let classified = expected_fields(
+                module,
+                &captured.schema,
+                Some(served),
+                Some(&captured.schema),
+                &captured.view,
+            )
+            .and_then(|fields| {
+                fields
+                    .into_iter()
+                    .map(|(path, field)| Ok((path, Transition::from_apply(field.apply)?)))
+                    .collect::<Result<Vec<_>>>()
+            });
+            match classified {
+                Ok(fields) => {
+                    for (path, transition) in fields {
+                        strongest = strongest.max(transition);
+                        if transition == Transition::ModuleRestart {
+                            restart_fields.push(path);
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(module_id=%module, code=%error.code, "settings change could not be classified; sending it as a plain change");
+                }
+            }
+        }
         let mut state = self.lock()?;
         if state.store.loaded_admission_state().0 != StoreState::Unstamped
             || state.authority_exit.is_some()
@@ -166,8 +249,7 @@ impl RuntimeOwner {
                 .get(&connection)
                 .is_some_and(|(id, declared)| id == module && declared == &declaration)
         {
-            *watch = UserFileWatch::default();
-            return Ok(UserFilePoll::Stopped);
+            return Ok(watch.stop());
         }
         let current = state.delivery.unstamped_views.get(&connection);
         let same_receipt = match (&served, current) {
@@ -183,9 +265,21 @@ impl RuntimeOwner {
         watch.metadata = Some(metadata);
         watch.served = served.clone();
         self.log_user_file_observation(module, path, refusal);
-        if view.is_ok_and(|view| served.as_ref().is_some_and(|served| **served != view)) {
-            state.unstamp_hints.insert(connection);
-            self.notify_delivery_changed();
+        if change.is_some() && watch.restarting.strong_count() == 0 {
+            if strongest == Transition::ModuleRestart {
+                let reservation = Arc::new(());
+                watch.restarting = Arc::downgrade(&reservation);
+                watch.restart = Some(UnstampedRestart {
+                    connection,
+                    fields: restart_fields,
+                    incarnation,
+                    _reservation: reservation,
+                });
+                state.unstamp_hints.remove(&connection);
+            } else {
+                state.unstamp_hints.insert(connection);
+                self.notify_delivery_changed();
+            }
         }
         Ok(UserFilePoll::Observed)
     }

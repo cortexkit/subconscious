@@ -20,7 +20,7 @@ pub(crate) enum Transition {
 }
 
 impl Transition {
-    fn from_apply(kind: ApplyKind) -> Result<Self> {
+    pub(super) fn from_apply(kind: ApplyKind) -> Result<Self> {
         match kind {
             ApplyKind::Live | ApplyKind::NewSessions => Ok(Self::Live),
             ApplyKind::RouteRebind => Ok(Self::RouteRebind),

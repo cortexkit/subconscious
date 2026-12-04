@@ -186,6 +186,13 @@ show it as "Applies to new sessions". A core that predates `new_sessions`
 refuses it as an unknown value and with it the module's whole declaration, so a
 module declares `new_sessions` only after the core it runs under accepts it.
 
+On an unstamped install, when a valid user settings edit changes a
+`module_restart` field and no changed field requires `daemon_restart`, the
+daemon drains and restarts the running module. It does not send `config.changed`
+for that edit. The replacement reads the latest settings at start, including
+any live fields changed in the same edit, so the module does not need to refuse
+the new values at runtime. The daemon does not restart itself after a file edit.
+
 `x-ck-kind: "model_ref"` marks a single value as a model id. The following
 annotations give apps more display hints:
 

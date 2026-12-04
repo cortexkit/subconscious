@@ -560,6 +560,13 @@ async fn module_worker(
                 .await
                 .unwrap_or((UserFileWatch::default(), UserFilePoll::Stopped));
             user_file_watch = watch;
+            if let Some(request) = user_file_watch.take_restart() {
+                if let Some(supervised) = control.supervisor.get(module) {
+                    if let Err(error) = supervised.config_unstamped_restart(request).await {
+                        warn!(module_id=%module, %error, "settings restart could not be queued");
+                    }
+                }
+            }
             let unstamped = poll != UserFilePoll::Stopped;
             let next_poll = unstamped.then(|| {
                 Instant::now() + crate::config_gate::runtime::unstamped::USER_FILE_POLL_INTERVAL

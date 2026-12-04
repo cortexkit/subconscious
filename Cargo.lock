@@ -3406,7 +3406,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.56.14"
+version = "0.56.15"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",

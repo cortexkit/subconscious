@@ -517,6 +517,19 @@ impl SupervisedModule {
                 module_id: self.inner.module_id.clone(),
             })
     }
+
+    pub(crate) async fn config_unstamped_restart(
+        &self,
+        request: crate::config_gate::runtime::unstamped::UnstampedRestart,
+    ) -> Result<(), SuperviseError> {
+        self.inner
+            .commands
+            .send(SupervisorCommand::ConfigUnstampedRestart(request))
+            .await
+            .map_err(|_| SuperviseError::CommandClosed {
+                module_id: self.inner.module_id.clone(),
+            })
+    }
 }
 
 impl SupervisedModule {

@@ -430,6 +430,9 @@ pub struct Host {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuildServer {
+    /// Whether the supervisor roster contains motor. `None` until the first
+    /// roster arrives; only `Some(false)` means the optional module is absent.
+    pub installed: Option<bool>,
     pub busy: Option<u32>,
     pub slots: Option<u32>,
     pub queued: Option<u32>,
@@ -441,6 +444,9 @@ pub struct BuildServer {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Backups {
+    /// Whether this computer is enrolled in cloud backup. `None` means the
+    /// health reply didn't say, not that enrollment is off.
+    pub enrolled: Option<bool>,
     pub last_upload_at: Option<Timestamp>,
     pub uploading: bool,
     /// Ok when uploads are current, degraded when behind.
@@ -541,6 +547,8 @@ pub struct ProcessEvent {
 pub enum ActivityKey {
     /// A ledger entry, by the identity the daemon gives it.
     Entry { incarnation: String, seq: u64 },
+    /// A display-only group headed by this daemon entry.
+    Group { incarnation: String, seq: u64 },
     /// A process exit, by its module and time.
     Exit { module: String, at: Timestamp },
     /// The "Entries here are no longer kept" label below the entry with
@@ -575,6 +583,11 @@ pub struct ActivityRow {
     pub what: String,
     /// Who asked for it; `None` for exits and labels.
     pub who: Option<String>,
+    /// The daemon-stamped actor, retained to distinguish equal display names
+    /// when grouping and to show the raw principal for support in the pane.
+    pub actor: Option<subc_control::ActivityActor>,
+    /// The module that recorded the entry; grouping admits only `subc`.
+    pub recorded_by: Option<String>,
     /// Who asked for it as the detail pane's By row words it, when that
     /// says more than `who`. Only the design fixture has such wording (its
     /// "ck on this computer"); the live app leaves it `None`, and the pane reads
@@ -598,7 +611,18 @@ pub struct ActivityRow {
 impl ActivityRow {
     /// Whether `key` is this row: its own entry or the one merged into it.
     pub fn is(&self, key: &ActivityKey) -> bool {
-        self.key == *key || self.partner.as_ref() == Some(key)
+        self.key == *key
+            || self.partner.as_ref() == Some(key)
+            || matches!(
+                (&self.key, key),
+                (
+                    ActivityKey::Entry { incarnation, seq },
+                    ActivityKey::Group {
+                        incarnation: group_incarnation,
+                        seq: group_seq
+                    }
+                ) if incarnation == group_incarnation && seq == group_seq
+            )
     }
 
     /// Whether the row counts toward the list's totals and the loaded cap:
@@ -1270,6 +1294,8 @@ mod fixture {
                     by: (who == "ck").then(|| "ck on this computer".to_string()),
                     by_agent: word == "agent",
                     who: Some(who),
+                    actor: None,
+                    recorded_by: None,
                     kind: Some(kind),
                     seq: Some(seq),
                     build: digest.map(|d| format!("7c3a47b9 → {d}")),
@@ -1618,6 +1644,7 @@ mod fixture {
             build_server: Panel::new(
                 now,
                 BuildServer {
+                    installed: Some(true),
                     busy: Some(80),
                     slots: Some(80),
                     queued: Some(21),
@@ -1628,6 +1655,7 @@ mod fixture {
             backups: Panel::new(
                 now,
                 Backups {
+                    enrolled: Some(true),
                     last_upload_at: Some(now.add_secs(-2.0 * 86_400.0)),
                     uploading: true,
                     status: Status::Degraded,

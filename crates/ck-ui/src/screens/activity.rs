@@ -17,6 +17,9 @@
 //! [`details_view`]). From 150 columns the list adds each entry's kind and
 //! seq, and "what happened" takes the rest of the list's width.
 
+use std::borrow::Borrow;
+use std::collections::BTreeSet;
+
 use crate::draw::{chrome, frame_end, live_dot, pad_right, trunc, Canvas, Clip};
 pub use crate::draw::{
     detail_rows, details_view, DetailLine, DetailRow, DetailsView, DETAIL_KEY_MAX,
@@ -24,6 +27,8 @@ pub use crate::draw::{
 use crate::model::{ActivityKey, ActivityLog, ActivityRow, ActivityRowKind, Tab};
 use crate::theme::{Bg, St};
 use crate::time::{thousands, Civil, UtcOffset};
+
+use subc_protocol::Principal;
 
 use super::View;
 
@@ -98,6 +103,178 @@ pub struct ActivityState {
     pub chip: Chip,
     /// The `/` filter's text; empty for none.
     pub filter: String,
+    /// Display-only daemon runs the person has expanded, by their group key.
+    pub expanded: BTreeSet<ActivityKey>,
+}
+
+/// One visible Activity line. A group header borrows its newest ledger row and
+/// keeps references to every entry it summarizes; expanding adds those entries
+/// as nested lines without changing the loaded log.
+#[derive(Clone, Debug)]
+pub struct DisplayRow<'a> {
+    row: &'a ActivityRow,
+    group: Option<Vec<&'a ActivityRow>>,
+    key: Option<ActivityKey>,
+    title: Option<String>,
+    expanded: bool,
+    nested: bool,
+}
+
+impl<'a> DisplayRow<'a> {
+    fn one(row: &'a ActivityRow) -> Self {
+        Self {
+            row,
+            group: None,
+            key: None,
+            title: None,
+            expanded: false,
+            nested: false,
+        }
+    }
+
+    fn nested(row: &'a ActivityRow) -> Self {
+        Self {
+            nested: true,
+            ..Self::one(row)
+        }
+    }
+
+    fn group(rows: Vec<&'a ActivityRow>, expanded: bool) -> Self {
+        let row = rows[0];
+        let title = group_title(&rows);
+        let key = match &row.key {
+            ActivityKey::Entry { incarnation, seq } => Some(ActivityKey::Group {
+                incarnation: incarnation.clone(),
+                seq: *seq,
+            }),
+            _ => None,
+        };
+        Self {
+            row,
+            group: Some(rows),
+            key,
+            title: Some(title),
+            expanded,
+            nested: false,
+        }
+    }
+
+    pub fn key(&self) -> &ActivityKey {
+        self.key.as_ref().unwrap_or(&self.row.key)
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.group.is_some()
+    }
+
+    pub fn subject(&self) -> &str {
+        if self.is_group() {
+            "Daemon"
+        } else {
+            &self.row.subject
+        }
+    }
+
+    fn counts(&self) -> bool {
+        self.row.counts()
+    }
+
+    fn is(&self, key: &ActivityKey) -> bool {
+        self.key() == key || (self.group.is_none() && self.row.is(key))
+    }
+
+    fn what(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.row.what)
+    }
+}
+
+const GROUP_WINDOW_MS: u64 = 10_000;
+
+/// Only daemon-written setup/lifecycle entries form runs. The actor is part of
+/// the predicate: identical display names (or two direct connections) must not
+/// merge distinct agents.
+fn groupable(row: &ActivityRow) -> bool {
+    row.row == ActivityRowKind::Entry
+        && row.recorded_by.as_deref() == Some("subc")
+        && row.actor.is_some()
+        && matches!(
+            row.kind.as_deref(),
+            Some(
+                "subc.config_changed"
+                    | "subc.module_rescanned"
+                    | "subc.module_started"
+                    | "subc.module_stopped"
+            )
+        )
+}
+
+fn same_actor(a: &ActivityRow, b: &ActivityRow) -> bool {
+    match (&a.actor, &b.actor) {
+        (Some(a), Some(b)) => a.principal == b.principal && a.agent_id == b.agent_id,
+        _ => false,
+    }
+}
+
+fn near(a: &ActivityRow, b: &ActivityRow) -> bool {
+    a.at.unix_millis().abs_diff(b.at.unix_millis()) <= GROUP_WINDOW_MS
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// A run's title names its lifecycle result first, then its settings/rescan
+/// cause. A settings-only or rescan-only run still says how many entries it
+/// contains. There is no calling-program field in the activity wire, so the
+/// title never invents one.
+fn group_title(rows: &[&ActivityRow]) -> String {
+    let count = |kind| {
+        rows.iter()
+            .filter(|r| r.kind.as_deref() == Some(kind))
+            .count()
+    };
+    let settings = count("subc.config_changed");
+    let rescans = count("subc.module_rescanned");
+    let started = count("subc.module_started");
+    let stopped = count("subc.module_stopped");
+    let mut actions = Vec::new();
+    if started > 0 {
+        actions.push(format!("{} started", plural(started, "module", "modules")));
+    }
+    if stopped > 0 {
+        actions.push(format!("{} stopped", plural(stopped, "module", "modules")));
+    }
+    let mut title = actions.join(" · ");
+    if !title.is_empty() {
+        if settings > 0 {
+            title += " after settings changes";
+        } else if rescans > 0 {
+            title += if rescans == 1 {
+                " after a module rescan"
+            } else {
+                " after module rescans"
+            };
+        }
+        return title;
+    }
+    if settings > 0 {
+        title = if settings == 1 {
+            "settings changed".into()
+        } else {
+            plural(settings, "settings change", "settings changes")
+        };
+    }
+    if rescans > 0 {
+        if !title.is_empty() {
+            title += " · ";
+        }
+        title += &plural(rescans, "module rescan", "module rescans");
+    }
+    title
 }
 
 /// Whether `row` holds `query` in its subject, what happened, who did it or
@@ -118,24 +295,62 @@ fn matches_text(row: &ActivityRow, query: &str) -> bool {
     .any(|text| text.to_lowercase().contains(&query))
 }
 
-/// The rows the list shows: every loaded row under All with no filter,
-/// labels where entries are no longer kept included; otherwise the entries
-/// and exits the chip admits and the filter matches.
-pub fn shown<'a>(log: &'a ActivityLog, state: &ActivityState) -> Vec<&'a ActivityRow> {
+/// The rows the list shows. All with no filter groups consecutive eligible
+/// daemon entries before drawing. Narrowing deliberately shows individual
+/// matching rows, so a hidden entry can never make two displayed rows look
+/// consecutive in the underlying ledger.
+pub fn shown<'a>(log: &'a ActivityLog, state: &ActivityState) -> Vec<DisplayRow<'a>> {
     let narrowed = state.chip != Chip::All || !state.filter.is_empty();
-    log.rows
-        .iter()
-        .filter(|r| {
-            if !r.counts() {
-                return !narrowed;
+    if narrowed {
+        return log
+            .rows
+            .iter()
+            .filter(|r| r.counts() && state.chip.admits(r) && matches_text(r, &state.filter))
+            .map(DisplayRow::one)
+            .collect();
+    }
+
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < log.rows.len() {
+        let row = &log.rows[i];
+        if !groupable(row) {
+            out.push(DisplayRow::one(row));
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < log.rows.len()
+            && groupable(&log.rows[end])
+            && same_actor(row, &log.rows[end])
+            && near(&log.rows[end - 1], &log.rows[end])
+        {
+            end += 1;
+        }
+        if end - i == 1 {
+            out.push(DisplayRow::one(row));
+        } else {
+            let run: Vec<&ActivityRow> = log.rows[i..end].iter().collect();
+            let key = match &row.key {
+                ActivityKey::Entry { incarnation, seq } => ActivityKey::Group {
+                    incarnation: incarnation.clone(),
+                    seq: *seq,
+                },
+                _ => unreachable!("groupable rows are ledger entries"),
+            };
+            let expanded = state.expanded.contains(&key);
+            out.push(DisplayRow::group(run.clone(), expanded));
+            if expanded {
+                out.extend(run.into_iter().map(DisplayRow::nested));
             }
-            state.chip.admits(r) && matches_text(r, &state.filter)
-        })
-        .collect()
+        }
+        i = end;
+    }
+    out
 }
 
-/// The rows the selection moves over: the entries and exits shown.
-pub fn selectable<'a>(log: &'a ActivityLog, state: &ActivityState) -> Vec<&'a ActivityRow> {
+/// The rows the selection moves over: the entries, groups and exits shown.
+pub fn selectable<'a>(log: &'a ActivityLog, state: &ActivityState) -> Vec<DisplayRow<'a>> {
     shown(log, state)
         .into_iter()
         .filter(|r| r.counts())
@@ -144,8 +359,8 @@ pub fn selectable<'a>(log: &'a ActivityLog, state: &ActivityState) -> Vec<&'a Ac
 
 /// Where the selection is among `rows`: the selected row, or the first
 /// when nothing is selected or the selected row is no longer shown.
-pub fn selected_pos(rows: &[&ActivityRow], sel: Option<&ActivityKey>) -> usize {
-    sel.and_then(|k| rows.iter().position(|r| r.is(k)))
+pub fn selected_pos<'a, R: Borrow<DisplayRow<'a>>>(rows: &[R], sel: Option<&ActivityKey>) -> usize {
+    sel.and_then(|k| rows.iter().position(|r| r.borrow().is(k)))
         .unwrap_or(0)
 }
 
@@ -228,9 +443,9 @@ pub fn layout(w: i32, h: i32) -> Layout {
 }
 
 /// One line of the list: a day label or a row.
-enum Line<'a> {
+enum Line<'a, 'log> {
     Day(String),
-    Row(&'a ActivityRow),
+    Row(&'a DisplayRow<'log>),
 }
 
 const WEEKDAYS: [&str; 7] = [
@@ -264,12 +479,12 @@ fn day_label(v: &View, c: Civil) -> String {
 /// The list's lines: a day label above the first row and wherever the
 /// local date changes, then the rows. A label marking entries no longer
 /// kept starts no day.
-fn lines<'a>(v: &View, rows: &[&'a ActivityRow]) -> Vec<Line<'a>> {
+fn lines<'a, 'log>(v: &View, rows: &'a [DisplayRow<'log>]) -> Vec<Line<'a, 'log>> {
     let mut out = Vec::with_capacity(rows.len() + 4);
     let mut day = None;
     for r in rows {
         if r.counts() {
-            let c = v.civil(r.at);
+            let c = v.civil(r.row.at);
             if day != Some(c.days) {
                 day = Some(c.days);
                 out.push(Line::Day(day_label(v, c)));
@@ -444,7 +659,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &ActivityState, typing: bool) {
     c.hline(2, 4, c.w - 4);
 
     // The list.
-    let selectable: Vec<&ActivityRow> = rows.iter().copied().filter(|r| r.counts()).collect();
+    let selectable: Vec<&DisplayRow> = rows.iter().filter(|r| r.counts()).collect();
     let sel_row = selectable
         .get(selected_pos(&selectable, state.sel.as_ref()))
         .copied();
@@ -465,7 +680,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &ActivityState, typing: bool) {
                 c.put(2, y, label, St::D);
             }
             Line::Row(r) if !r.counts() => {
-                c.put(2, y, &trunc(&r.what, (l.lw - 2).max(0) as usize), St::D);
+                c.put(2, y, &trunc(&r.row.what, (l.lw - 2).max(0) as usize), St::D);
             }
             Line::Row(r) => {
                 list_row(c, v, &l, y, r);
@@ -507,7 +722,12 @@ pub fn draw(c: &mut Canvas, v: &View, state: &ActivityState, typing: bool) {
         }
     }
 
-    let mut hints = vec![("↑↓", "move"), ("⏎", "open subject")];
+    let enter = match sel_row {
+        Some(r) if r.is_group() && r.expanded => "collapse",
+        Some(r) if r.is_group() => "expand",
+        _ => "open subject",
+    };
+    let mut hints = vec![("↑↓", "move"), ("⏎", enter)];
     if snap.serves.list_filter.contains(Tab::Activity) {
         hints.push(("/", "filter"));
     }
@@ -516,36 +736,47 @@ pub fn draw(c: &mut Canvas, v: &View, state: &ActivityState, typing: bool) {
     frame_end(c, &hints, &status, St::D);
 }
 
-/// One entry or exit row of the list at screen row `y`.
-fn list_row(c: &mut Canvas, v: &View, l: &Layout, y: i32, r: &ActivityRow) {
-    c.put(2, y, &v.civil(r.at).hm(), St::D);
-    c.put(9, y, &pad_right(&r.subject, 17), St::B);
+/// One entry, group or exit row of the list at screen row `y`.
+fn list_row(c: &mut Canvas, v: &View, l: &Layout, y: i32, r: &DisplayRow) {
+    let indent = if r.nested { 2 } else { 0 };
+    c.put(2, y, &v.civil(r.row.at).hm(), St::D);
+    if r.is_group() {
+        c.put(7, y, if r.expanded { "▾" } else { "▸" }, St::D);
+    } else if r.nested {
+        c.put(7, y, "↳", St::D);
+    }
     c.put(
-        WHAT_X,
+        9 + indent,
         y,
-        &trunc(&r.what, l.what_w.max(0) as usize),
-        what_style(r),
+        &pad_right(r.subject(), (17 - indent) as usize),
+        St::B,
     );
-    if l.wide {
-        if let Some(kind) = &r.kind {
+    c.put(
+        WHAT_X + indent,
+        y,
+        &trunc(r.what(), (l.what_w - indent).max(0) as usize),
+        what_style(r.row),
+    );
+    if l.wide && !r.is_group() {
+        if let Some(kind) = &r.row.kind {
             c.put(l.kind_x, y, &trunc(kind, KIND_W as usize), St::F);
         }
-        if let Some(seq) = r.seq {
+        if let Some(seq) = r.row.seq {
             c.right(l.seq_end, y, &trunc(&thousands(seq), SEQ_W as usize), St::D);
         }
     }
-    if let Some(who) = &r.who {
+    if let Some(who) = &r.row.who {
         c.right(l.lw, y, &trunc(who, l.who_w.max(0) as usize), St::D);
     }
 }
 
 /// The rows the detail pane draws under the summary and time, as label and
-/// value. An exit has no actor, seq or details: subc reports it.
+/// value. An exit has no actor, seq or details: the daemon reports it.
 pub fn pane_rows(r: &ActivityRow) -> Vec<(&'static str, String)> {
     let subject = format!("module {}", r.subject);
     if r.row == ActivityRowKind::Exit {
         return vec![
-            ("By", "subc".into()),
+            ("By", "Daemon".into()),
             ("Subject", subject),
             ("Kind", "process exit".into()),
         ];
@@ -554,7 +785,11 @@ pub fn pane_rows(r: &ActivityRow) -> Vec<(&'static str, String)> {
         r.by.clone()
             .or_else(|| r.who.clone())
             .unwrap_or_else(|| super::UNKNOWN.into());
-    let mut rows = vec![("By", by), ("Subject", subject)];
+    let mut rows = vec![("By", by)];
+    if let Some(actor) = &r.actor {
+        rows.push(("Principal", principal_text(&actor.principal)));
+    }
+    rows.push(("Subject", subject));
     if let Some(kind) = &r.kind {
         rows.push(("Kind", kind.clone()));
     }
@@ -567,20 +802,48 @@ pub fn pane_rows(r: &ActivityRow) -> Vec<(&'static str, String)> {
     rows
 }
 
+/// The raw principal is support information, never the friendly list label.
+fn principal_text(principal: &Principal) -> String {
+    match principal {
+        Principal::Direct => "direct".into(),
+        Principal::Reserved { module_id } => format!("reserved:{module_id}"),
+        Principal::Unverified => "unverified".into(),
+    }
+}
+
+fn visible_pane_rows(r: &DisplayRow) -> Vec<(&'static str, String)> {
+    let Some(group) = &r.group else {
+        return pane_rows(r.row);
+    };
+    let by = r
+        .row
+        .by
+        .clone()
+        .or_else(|| r.row.who.clone())
+        .unwrap_or_else(|| super::UNKNOWN.into());
+    let mut rows = vec![("By", by)];
+    if let Some(actor) = &r.row.actor {
+        rows.push(("Principal", principal_text(&actor.principal)));
+    }
+    rows.push(("Subject", "daemon activity".into()));
+    rows.push(("Entries", group.len().to_string()));
+    rows
+}
+
 /// The detail pane for the selected row.
-fn pane(c: &mut Canvas, v: &View, l: &Layout, r: &ActivityRow) {
+fn pane(c: &mut Canvas, v: &View, l: &Layout, r: &DisplayRow) {
     let x = l.lw + 5;
     let dw = (c.w - x - 2).max(0);
-    let summary = format!("{} {}", r.subject, r.what);
+    let summary = format!("{} {}", r.subject(), r.what());
     c.put(x, 5, &trunc(&summary, dw as usize), St::B);
     let when = format!(
         "{} local · {}",
-        v.civil(r.at).hms(),
+        v.civil(r.row.at).hms(),
         offset_label(v.snap.host.data.utc_offset)
     );
     c.put(x, 6, &trunc(&when, dw as usize), St::D);
     let mut y = 8;
-    for (label, value) in pane_rows(r) {
+    for (label, value) in visible_pane_rows(r) {
         c.put(x, y, &pad_right(label, 10), St::D);
         c.put(
             x + 10,
@@ -590,7 +853,10 @@ fn pane(c: &mut Canvas, v: &View, l: &Layout, r: &ActivityRow) {
         );
         y += 1;
     }
-    let Some(details) = r.details.as_ref().filter(|d| !d.is_empty()) else {
+    if r.is_group() {
+        return;
+    }
+    let Some(details) = r.row.details.as_ref().filter(|d| !d.is_empty()) else {
         return;
     };
     y += 1;

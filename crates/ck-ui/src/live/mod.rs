@@ -922,9 +922,10 @@ pub fn assemble(state: &State, now: Timestamp) -> Snapshot {
     let commands = palette_commands(&modules.data);
 
     let health_metrics = |id: &str| state.metrics_of(id);
-    let build_server = module_backed(state, modules::BUILD_SERVER, Some(every::HEALTH), || {
+    let mut build_server = module_backed(state, modules::BUILD_SERVER, Some(every::HEALTH), || {
         map::build_server(health_metrics(modules::BUILD_SERVER), &state.build_samples)
     });
+    build_server.data.installed = state.in_roster(modules::BUILD_SERVER);
     let backups = module_backed(state, modules::BACKUPS, Some(every::HEALTH), || {
         map::backups(
             health_metrics(modules::BACKUPS),

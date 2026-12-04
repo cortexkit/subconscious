@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.82
+
+- Require ck-ui 0.9.18 for the optional-motor, backup-enrollment and readable,
+  groupable Activity presentation used by the terminal app.
+
 ## 0.24.81
 
 - Interactive `ck setup` (stdin and stdout are terminals, no `--json`, `TERM` not

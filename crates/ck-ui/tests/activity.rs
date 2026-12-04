@@ -4,7 +4,8 @@
 use ck_ui::app::{App, Request, Tab};
 use ck_ui::model::{ActivityKey, ActivityLog, ActivityRow, ActivityRowKind, Serves};
 use ck_ui::screens::activity::{
-    detail_rows, details_view, layout, offset_label, pane_rows, Chip, DetailRow, DETAIL_KEY_MAX,
+    detail_rows, details_view, layout, offset_label, pane_rows, ActivityState, Chip, DetailRow,
+    DETAIL_KEY_MAX,
 };
 use ck_ui::theme::St;
 use ck_ui::time::UtcOffset;
@@ -13,6 +14,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::{json, Map, Value};
+use subc_protocol::Principal;
 
 fn render(app: &App, snap: &Snapshot, w: u16, h: u16) -> Buffer {
     let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
@@ -51,6 +53,8 @@ fn entry(seq: u64, secs_ago: f64, subject: &str, what: &str, kind: &str) -> Acti
         subject: subject.into(),
         what: what.into(),
         who: Some(subject.into()),
+        actor: None,
+        recorded_by: None,
         by: None,
         by_agent: false,
         kind: Some(kind.into()),
@@ -58,6 +62,28 @@ fn entry(seq: u64, secs_ago: f64, subject: &str, what: &str, kind: &str) -> Acti
         build: None,
         details: Some(Map::new()),
     }
+}
+
+/// A daemon-written entry with a real actor, eligible for display grouping
+/// when its kind is one of the setup/lifecycle kinds.
+fn daemon_entry(
+    seq: u64,
+    secs_ago: f64,
+    subject: &str,
+    what: &str,
+    kind: &str,
+    principal: Principal,
+) -> ActivityRow {
+    let mut row = entry(seq, secs_ago, subject, what, kind);
+    row.actor = Some(serde_json::from_value(json!({"principal": principal})).unwrap());
+    row.recorded_by = Some("subc".into());
+    row.who = Some(match &row.actor.as_ref().unwrap().principal {
+        Principal::Direct => "Local program".into(),
+        Principal::Reserved { module_id } if module_id == "subc" => "Daemon".into(),
+        Principal::Reserved { module_id } => module_id.clone(),
+        Principal::Unverified => "Unverified caller".into(),
+    });
+    row
 }
 
 /// A process exit `secs_ago` seconds before the fixture's now.
@@ -74,6 +100,8 @@ fn exit(secs_ago: f64, module: &str) -> ActivityRow {
         subject: module.into(),
         what: "exited with status 1".into(),
         who: None,
+        actor: None,
+        recorded_by: None,
         by: None,
         by_agent: false,
         kind: None,
@@ -400,7 +428,7 @@ fn an_exit_row_shows_only_its_summary_time_by_subject_and_kind() {
         [
             "motor exited with status 1",
             "20:47:00 local · UTC",
-            "By        subc",
+            "By        Daemon",
             "Subject   module motor",
             "Kind      process exit",
         ]
@@ -423,7 +451,8 @@ fn an_entry_shows_by_subject_kind_seq_build_and_its_details() {
         "restarted on build 9d8a178c",
         "subc.module_restarted",
     );
-    r.who = Some("direct".into());
+    r.who = Some("Local program".into());
+    r.actor = Some(serde_json::from_value(json!({"principal": {"kind": "direct"}})).unwrap());
     r.build = Some("7c3a47b9 → 9d8a178c".into());
     r.details = Some(json!({"drain_ms": 412}).as_object().unwrap().clone());
     let mut plain = entry(48_212, 90.0, "motor", "restarted", "subc.module_restarted");
@@ -432,12 +461,13 @@ fn an_entry_shows_by_subject_kind_seq_build_and_its_details() {
     let buf = render(&activity_app(), &snap, 120, 36);
     let pane = pane_text(&buf, 36);
     assert_eq!(
-        pane[..12],
+        pane[..13],
         [
             "engram restarted on build 9d8a178c",
             "20:47:00 local · UTC",
             "",
-            "By        direct",
+            "By        Local program",
+            "Principal direct",
             "Subject   module engram",
             "Kind      subc.module_restarted",
             "Seq       48,213",
@@ -853,6 +883,162 @@ fn the_pane_names_the_utc_offset() {
     assert_eq!(offset_label(UtcOffset(7200)), "UTC+2");
     assert_eq!(offset_label(UtcOffset(-12_600)), "UTC-3:30");
     assert_eq!(offset_label(UtcOffset(20_700)), "UTC+5:45");
+}
+
+// ---- display-only daemon runs --------------------------------------------------
+
+fn install_run() -> Snapshot {
+    with_rows(
+        vec![
+            daemon_entry(
+                6,
+                60.0,
+                "motor",
+                "started",
+                "subc.module_started",
+                Principal::Direct,
+            ),
+            daemon_entry(
+                5,
+                62.0,
+                "broca",
+                "started",
+                "subc.module_started",
+                Principal::Direct,
+            ),
+            daemon_entry(
+                4,
+                64.0,
+                "Daemon",
+                "module rescanned",
+                "subc.module_rescanned",
+                Principal::Direct,
+            ),
+            daemon_entry(
+                3,
+                66.0,
+                "Daemon",
+                "settings changed",
+                "subc.config_changed",
+                Principal::Direct,
+            ),
+        ],
+        true,
+    )
+}
+
+#[test]
+fn enter_expands_and_collapses_a_group_without_changing_the_log() {
+    let snap = install_run();
+    let original = snap.activity_log.data.rows.clone();
+    let mut app = activity_app();
+    let rows = ck_ui::screens::activity::selectable(&snap.activity_log.data, &app.activity);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].is_group());
+    assert_eq!(
+        rows[0].key(),
+        &ActivityKey::Group {
+            incarnation: "inc-1".into(),
+            seq: 6
+        }
+    );
+
+    let collapsed = render(&app, &snap, 120, 36);
+    let list = text(&collapsed, 0, 6, 74);
+    assert!(
+        list.contains("2 modules started after settings changes"),
+        "{list}"
+    );
+    assert!(
+        !list.contains("direct"),
+        "raw principal leaked into the list"
+    );
+    assert!(row(&collapsed, 35).contains("⏎  expand"));
+    assert!(pane_text(&collapsed, 36)
+        .iter()
+        .any(|l| l == "Principal direct"));
+
+    assert!(press(&mut app, &snap, KeyCode::Enter));
+    let expanded = render(&app, &snap, 120, 36);
+    assert!(row(&expanded, 6).contains('▾'));
+    assert!(row(&expanded, 7).contains("motor"));
+    assert!(row(&expanded, 8).contains("broca"));
+    assert!(row(&expanded, 9).contains("module rescanned"));
+    assert!(row(&expanded, 10).contains("settings changed"));
+    assert!(row(&expanded, 35).contains("⏎  collapse"));
+    assert_eq!(
+        snap.activity_log.data.rows, original,
+        "display changed data"
+    );
+
+    assert!(press(&mut app, &snap, KeyCode::Enter));
+    let collapsed = render(&app, &snap, 120, 36);
+    assert!(row(&collapsed, 6).contains('▸'));
+    assert!(!row(&collapsed, 7).contains("motor"));
+}
+
+#[test]
+fn runs_break_on_actor_kind_source_and_ten_second_gaps() {
+    let start = |seq, secs| {
+        daemon_entry(
+            seq,
+            secs,
+            "motor",
+            "started",
+            "subc.module_started",
+            Principal::Direct,
+        )
+    };
+    let shown = |rows| {
+        let snap = with_rows(rows, true);
+        ck_ui::screens::activity::selectable(&snap.activity_log.data, &ActivityState::default())
+            .len()
+    };
+
+    // Exactly ten seconds joins; any larger gap does not.
+    assert_eq!(shown(vec![start(2, 10.0), start(1, 20.0)]), 1);
+    assert_eq!(shown(vec![start(2, 10.0), start(1, 20.001)]), 2);
+
+    let reserved = daemon_entry(
+        1,
+        12.0,
+        "broca",
+        "started",
+        "subc.module_started",
+        Principal::Reserved {
+            module_id: "subc".into(),
+        },
+    );
+    assert_eq!(shown(vec![start(2, 10.0), reserved]), 2);
+
+    let other_kind = entry(2, 11.0, "broca", "restarted", "subc.module_restarted");
+    assert_eq!(shown(vec![start(3, 10.0), other_kind, start(1, 12.0)]), 3);
+
+    let mut other_source = start(1, 12.0);
+    other_source.recorded_by = Some("broca".into());
+    assert_eq!(shown(vec![start(2, 10.0), other_source]), 2);
+
+    // Resolved display names don't make two different agent ids one actor.
+    let mut a = start(2, 10.0);
+    a.actor.as_mut().unwrap().agent_id = Some("a1".into());
+    a.who = Some("ARGUS".into());
+    let mut b = start(1, 12.0);
+    b.actor.as_mut().unwrap().agent_id = Some("a2".into());
+    b.who = Some("ARGUS".into());
+    assert_eq!(shown(vec![a, b]), 2);
+}
+
+#[test]
+fn narrowing_shows_matching_entries_not_a_group() {
+    let snap = install_run();
+    let state = ActivityState {
+        chip: Chip::Settings,
+        ..ActivityState::default()
+    };
+    let rows = ck_ui::screens::activity::selectable(&snap.activity_log.data, &state);
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].is_group());
+    assert_eq!(rows[0].subject(), "Daemon");
 }
 
 // ---- keys -----------------------------------------------------------------------

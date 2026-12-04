@@ -1199,20 +1199,24 @@ impl App {
         Some(true)
     }
 
-    /// `⏎` on Activity: a row whose subject is a module in the roster opens
-    /// Modules with that module selected; `esc` comes back.
+    /// `⏎` on Activity expands or collapses a daemon run. On any other row,
+    /// a subject in the module roster opens Modules; `esc` comes back.
     fn open_activity_subject(&mut self, snap: &Snapshot) -> bool {
         let rows = screens::activity::selectable(&snap.activity_log.data, &self.activity);
-        let Some(row) = rows
-            .get(screens::activity::selected_pos(
-                &rows,
-                self.activity.sel.as_ref(),
-            ))
-            .copied()
-        else {
+        let Some(row) = rows.get(screens::activity::selected_pos(
+            &rows,
+            self.activity.sel.as_ref(),
+        )) else {
             return false;
         };
-        let Some(i) = snap.modules.data.iter().position(|m| m.id == row.subject) else {
+        if row.is_group() {
+            let key = row.key().clone();
+            if !self.activity.expanded.remove(&key) {
+                self.activity.expanded.insert(key);
+            }
+            return true;
+        }
+        let Some(i) = snap.modules.data.iter().position(|m| m.id == row.subject()) else {
             return false;
         };
         self.mod_sel = i;
@@ -1247,7 +1251,7 @@ impl App {
         if next == at && !older {
             return false;
         }
-        self.activity.sel = (next > 0).then(|| rows[next].key.clone());
+        self.activity.sel = (next > 0).then(|| rows[next].key().clone());
         self.activity_view(older);
         true
     }

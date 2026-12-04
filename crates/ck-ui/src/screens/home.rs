@@ -178,22 +178,33 @@ fn backups(c: &mut Canvas, v: &View, x: i32, y: i32, w: i32) {
         c.put(x + 13, y, &trunc(&text, (w - 13).max(0) as usize), st);
         return;
     }
-    let (g, st) = status_glyph(b.status);
-    c.put(x + 13, y, g, st);
-    let last = b.last_upload_at.map_or_else(
-        || format!("last upload {UNKNOWN}"),
-        |t| format!("last upload {} ago", ago_short(v.age(t))),
-    );
-    c.put(x + 15, y, &trunc(&last, (w - 15).max(0) as usize), St::NONE);
-    if b.uploading {
-        c.put(x + 13, y + 1, "uploading now", St::D);
-    } else if let Some(detail) = &b.detail {
-        c.put(
-            x + 13,
-            y + 1,
-            &trunc(detail, (w - 13).max(0) as usize),
-            St::D,
+    let neutral = match (b.enrolled, b.last_upload_at) {
+        (Some(false), _) => Some("not set up"),
+        (Some(true), None) => Some("no backup uploaded yet"),
+        _ => None,
+    };
+    if let Some(text) = neutral {
+        c.put(x + 13, y, &trunc(text, (w - 13).max(0) as usize), St::NONE);
+    } else {
+        let (g, st) = status_glyph(b.status);
+        c.put(x + 13, y, g, st);
+        let last = b.last_upload_at.map_or_else(
+            || format!("last upload {UNKNOWN}"),
+            |t| format!("last upload {} ago", ago_short(v.age(t))),
         );
+        c.put(x + 15, y, &trunc(&last, (w - 15).max(0) as usize), St::NONE);
+    }
+    if b.enrolled != Some(false) {
+        if b.uploading {
+            c.put(x + 13, y + 1, "uploading now", St::D);
+        } else if let Some(detail) = &b.detail {
+            c.put(
+                x + 13,
+                y + 1,
+                &trunc(detail, (w - 13).max(0) as usize),
+                St::D,
+            );
+        }
     }
     if v.meta(panel, "").dim {
         c.dim_rect(x + 13, y, w - 13, 2);
@@ -810,41 +821,47 @@ fn draw_regular(c: &mut Canvas, v: &View) {
         St::NONE,
     );
     let bs = &snap.build_server.data;
-    fact_row(
-        c,
-        v,
-        (cx, 13 + dy, cw),
-        "Build server",
-        &snap.build_server,
-        &busy_text(bs.busy, bs.slots),
-        St::NONE,
-    );
-    if snap.build_server.loaded || snap.build_server.error.is_none() {
-        c.put(
-            cx + 13,
-            14 + dy,
-            &trunc(
-                &queue_text(bs.queued, bs.wait_secs),
-                (cw - 13).max(0) as usize,
-            ),
-            St::D,
-        );
-        spark(
+    let build_server = shows_build_server(v);
+    if build_server {
+        fact_row(
             c,
-            cx + 13,
-            15 + dy,
-            spark_window(&bs.load_history, v.spark_offset(), 16),
-            Fg::Acc,
-            Some(100.0),
-            0.0,
+            v,
+            (cx, 13 + dy, cw),
+            "Build server",
+            &snap.build_server,
+            &busy_text(bs.busy, bs.slots),
+            St::NONE,
         );
-        c.put(cx + 30, 15 + dy, "1h", St::D);
-        if v.meta(&snap.build_server, "").dim {
-            c.dim_rect(cx + 13, 14 + dy, cw - 13, 2);
+        if snap.build_server.loaded || snap.build_server.error.is_none() {
+            c.put(
+                cx + 13,
+                14 + dy,
+                &trunc(
+                    &queue_text(bs.queued, bs.wait_secs),
+                    (cw - 13).max(0) as usize,
+                ),
+                St::D,
+            );
+            spark(
+                c,
+                cx + 13,
+                15 + dy,
+                spark_window(&bs.load_history, v.spark_offset(), 16),
+                Fg::Acc,
+                Some(100.0),
+                0.0,
+            );
+            c.put(cx + 30, 15 + dy, "1h", St::D);
+            if v.meta(&snap.build_server, "").dim {
+                c.dim_rect(cx + 13, 14 + dy, cw - 13, 2);
+            }
         }
     }
-    backups(c, v, cx, 17 + dy, cw);
-    devices(c, v, cx, 20 + dy, cx + cw);
+    // Without the optional build server its rows collapse away instead of
+    // leaving an installation warning or an empty labelled row.
+    let below_build = if build_server { 0 } else { -4 };
+    backups(c, v, cx, 17 + dy + below_build, cw);
+    devices(c, v, cx, 20 + dy + below_build, cx + cw);
     // The Approvals row appears only when the snapshot has a source for the
     // number of waiting approvals (`serves.approvals`); the live app has none
     // yet, so the row stays hidden rather than showing a guess.
@@ -853,7 +870,7 @@ fn draw_regular(c: &mut Canvas, v: &View) {
         fact_row(
             c,
             v,
-            (cx, 21 + dy, cw),
+            (cx, 21 + dy + below_build, cw),
             "Approvals",
             &snap.approvals,
             &appr,
@@ -914,6 +931,12 @@ fn queue_text(queued: Option<u32>, wait_secs: Option<f64>) -> String {
     }
 }
 
+/// Motor is an optional developer tool. Until the roster answers, its panel
+/// keeps its usual waiting/error presentation; only confirmed absence hides it.
+fn shows_build_server(v: &View) -> bool {
+    v.snap.build_server.data.installed != Some(false)
+}
+
 /// This computer's heading. Its rows come from several sources; while any of
 /// them is aging or failing, the heading's meta names one of those (a
 /// last good reading first) instead of the machine id, so the panel never
@@ -935,6 +958,7 @@ fn this_computer_heading(c: &mut Canvas, v: &View, (cx, y): (i32, i32), cw: i32)
     ];
     let worst = sources
         .iter()
+        .filter(|(name, _)| *name != "build server" || shows_build_server(v))
         .filter(|(_, m)| m.st == St::W)
         .max_by_key(|(_, m)| m.dim);
     match worst {
@@ -1083,45 +1107,50 @@ fn draw_large(c: &mut Canvas, v: &View) {
         St::NONE,
     );
     let bs = &snap.build_server.data;
-    fact_row(
-        c,
-        v,
-        (cx, 13 + dy, cw),
-        "Build server",
-        &snap.build_server,
-        &match (bs.busy, bs.slots, bs.queued) {
-            (Some(_), Some(_), Some(q)) => {
-                format!("{} · {q} queued", busy_text(bs.busy, bs.slots))
-            }
-            _ => busy_text(bs.busy, bs.slots),
-        },
-        St::NONE,
-    );
-    if snap.build_server.loaded || snap.build_server.error.is_none() {
-        // The sparkline takes the panel's width, less its span label and the
-        // queue wait after it, and never more samples than the history holds.
-        let wait = bs
-            .wait_secs
-            .map_or_else(|| format!("wait {UNKNOWN}"), |w| format!("wait {}", ago(w)));
-        let n = ((cw - 13 - 6 - width(&wait) as i32).max(0) as usize).min(bs.load_history.len());
-        spark(
+    let build_server = shows_build_server(v);
+    if build_server {
+        fact_row(
             c,
-            cx + 13,
-            14 + dy,
-            spark_window(&bs.load_history, v.spark_offset(), n),
-            Fg::Acc,
-            Some(100.0),
-            0.0,
+            v,
+            (cx, 13 + dy, cw),
+            "Build server",
+            &snap.build_server,
+            &match (bs.busy, bs.slots, bs.queued) {
+                (Some(_), Some(_), Some(q)) => {
+                    format!("{} · {q} queued", busy_text(bs.busy, bs.slots))
+                }
+                _ => busy_text(bs.busy, bs.slots),
+            },
+            St::NONE,
         );
-        let end = cx + 13 + n as i32;
-        c.put(end + 1, 14 + dy, "3h", St::D);
-        c.put(end + 6, 14 + dy, &wait, St::D);
-        if v.meta(&snap.build_server, "").dim {
-            c.dim_rect(cx + 13, 14 + dy, cw - 13, 1);
+        if snap.build_server.loaded || snap.build_server.error.is_none() {
+            // The sparkline takes the panel's width, less its span label and the
+            // queue wait after it, and never more samples than the history holds.
+            let wait = bs
+                .wait_secs
+                .map_or_else(|| format!("wait {UNKNOWN}"), |w| format!("wait {}", ago(w)));
+            let n =
+                ((cw - 13 - 6 - width(&wait) as i32).max(0) as usize).min(bs.load_history.len());
+            spark(
+                c,
+                cx + 13,
+                14 + dy,
+                spark_window(&bs.load_history, v.spark_offset(), n),
+                Fg::Acc,
+                Some(100.0),
+                0.0,
+            );
+            let end = cx + 13 + n as i32;
+            c.put(end + 1, 14 + dy, "3h", St::D);
+            c.put(end + 6, 14 + dy, &wait, St::D);
+            if v.meta(&snap.build_server, "").dim {
+                c.dim_rect(cx + 13, 14 + dy, cw - 13, 1);
+            }
         }
     }
-    backups(c, v, cx, 16 + dy, cw);
-    devices(c, v, cx, 18 + dy, cx + cw);
+    let below_build = if build_server { 0 } else { -3 };
+    backups(c, v, cx, 16 + dy + below_build, cw);
+    devices(c, v, cx, 18 + dy + below_build, cx + cw);
     // The Approvals row appears only when the snapshot has a source for the
     // number of waiting approvals (`serves.approvals`); the live app has none
     // yet, so the row stays hidden rather than showing a guess.
@@ -1130,7 +1159,7 @@ fn draw_large(c: &mut Canvas, v: &View) {
         fact_row(
             c,
             v,
-            (cx, 19 + dy, cw),
+            (cx, 19 + dy + below_build, cw),
             "Approvals",
             &snap.approvals,
             &appr,

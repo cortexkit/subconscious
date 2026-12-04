@@ -1,0 +1,36 @@
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+─────────────────────────────────────━━━━━━━━━━─────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  Activity     All   Modules   Agents   Approvals   Settings                                                    live ●  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
+  Today                                                                     │  Daemon 20 modules started after settin…  
+  20:47▾ Daemon            20 modules started after settings chang… Local…  │  20:47:51 local · UTC                     
+  20:47↳   module-20         started                                Local…  │                                           
+  20:47↳   module-19         started                                Local…  │  By        Local program                  
+  20:47↳   module-18         started                                Local…  │  Principal direct                         
+  20:47↳   module-17         started                                Local…  │  Subject   daemon activity                
+  20:47↳   module-16         started                                Local…  │  Entries   22                             
+  20:47↳   module-15         started                                Local…  │                                           
+  20:47↳   module-14         started                                Local…  │                                           
+  20:47↳   module-13         started                                Local…  │                                           
+  20:47↳   module-12         started                                Local…  │                                           
+  20:47↳   module-11         started                                Local…  │                                           
+  20:47↳   module-10         started                                Local…  │                                           
+  20:47↳   module-09         started                                Local…  │                                           
+  20:47↳   module-08         started                                Local…  │                                           
+  20:47↳   module-07         started                                Local…  │                                           
+  20:47↳   module-06         started                                Local…  │                                           
+  20:47↳   module-05         started                                Local…  │                                           
+  20:47↳   module-04         started                                Local…  │                                           
+  20:47↳   module-03         started                                Local…  │                                           
+  20:47↳   module-02         started                                Local…  │                                           
+  20:47↳   module-01         started                                Local…  │                                           
+  20:47↳   Daemon            module rescanned                       Local…  │                                           
+  20:47↳   Daemon            settings changed                       Local…  │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ⏎  collapse    /  filter    tab  kind                                22 today · ledger and process events 

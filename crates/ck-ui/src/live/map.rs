@@ -295,6 +295,7 @@ fn metric_f64(metrics: &Value, path: &str) -> Option<f64> {
 pub fn build_server(metrics: Option<&Value>, own_samples: &[f64]) -> BuildServer {
     let Some(m) = metrics else {
         return BuildServer {
+            installed: None,
             busy: None,
             slots: None,
             queued: None,
@@ -317,6 +318,7 @@ pub fn build_server(metrics: Option<&Value>, own_samples: &[f64]) -> BuildServer
         _ => own_samples.to_vec(),
     };
     BuildServer {
+        installed: None,
         busy,
         slots,
         queued,
@@ -394,6 +396,7 @@ fn instant(v: &Value) -> Option<Timestamp> {
 pub fn backups(metrics: Option<&Value>, detail: Option<&str>) -> Backups {
     let Some(m) = metrics else {
         return Backups {
+            enrolled: None,
             last_upload_at: None,
             uploading: false,
             status: Status::Unknown,
@@ -404,13 +407,25 @@ pub fn backups(metrics: Option<&Value>, detail: Option<&str>) -> Backups {
     let in_flight = metric(m, "publishing.state").and_then(Value::as_str) == Some("in_flight");
     // Older builds don't send the field at all, which reads like null.
     let failing = metric(m, "lastPublishFailure").is_some_and(|f| !f.is_null());
-    let status = match metric(m, "publishStaleness").and_then(Value::as_str) {
-        Some("fresh") => Status::Ok,
-        Some("behind") | Some("never_published") => Status::Degraded,
-        Some("stale") => Status::Failed,
-        _ => Status::Unknown,
+    let enrolled = metric(m, "enrolled")
+        .or_else(|| metric(m, "backup.status.enrolled"))
+        .or_else(|| metric(m, "backup.status").and_then(|v| v.get("enrolled")))
+        .and_then(Value::as_bool);
+    let status = if enrolled == Some(false) || (enrolled == Some(true) && last_upload_at.is_none())
+    {
+        // Enrollment off and an enrolled computer awaiting its first upload
+        // are normal states, not stale-backup warnings.
+        Status::Ok
+    } else {
+        match metric(m, "publishStaleness").and_then(Value::as_str) {
+            Some("fresh") => Status::Ok,
+            Some("behind") | Some("never_published") => Status::Degraded,
+            Some("stale") => Status::Failed,
+            _ => Status::Unknown,
+        }
     };
     Backups {
+        enrolled,
         last_upload_at,
         uploading: in_flight && !failing,
         status,
@@ -1182,15 +1197,16 @@ fn tally<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String, u32)> {
 
 /// Who asked for an entry: the agent's display name when the actor carries
 /// an agent id, or the id itself while identity has no name for it; the
-/// module that acted; "direct" for a direct connection; "unverified" for an
-/// unverified one. Never "you": the daemon can't tell a person from a
-/// script.
+/// module that acted; "Local program" for a direct connection; and an
+/// explicit unverified-caller label. Raw principal syntax stays in the
+/// detail pane, never the list.
 pub fn actor(e: &WireActivity, names: &HashMap<String, String>) -> String {
     match (&e.actor.agent_id, &e.actor.principal) {
         (Some(id), _) => names.get(id).cloned().unwrap_or_else(|| id.clone()),
+        (None, Principal::Reserved { module_id }) if module_id == "subc" => "Daemon".into(),
         (None, Principal::Reserved { module_id }) => module_id.clone(),
-        (None, Principal::Direct) => "direct".into(),
-        (None, Principal::Unverified) => "unverified".into(),
+        (None, Principal::Direct) => "Local program".into(),
+        (None, Principal::Unverified) => "Unverified caller".into(),
     }
 }
 
@@ -1201,6 +1217,11 @@ pub fn activity_entry(e: &WireActivity, names: &HashMap<String, String>) -> Acti
     let subject = match &e.subject {
         Some(s) if s.subject_type == "module" => s.id.clone(),
         _ => e.module.clone(),
+    };
+    let subject = if subject == "subc" {
+        "Daemon".into()
+    } else {
+        subject
     };
     let module_subject = e
         .subject
@@ -1374,6 +1395,8 @@ pub fn ledger_rows(entries: &[WireActivity], names: &HashMap<String, String>) ->
                 subject: base.subject,
                 what,
                 who: Some(base.who),
+                actor: Some(e.actor.clone()),
+                recorded_by: Some(e.module.clone()),
                 by: None,
                 by_agent: e.actor.agent_id.is_some(),
                 kind: Some(e.kind.clone()),
@@ -1406,6 +1429,8 @@ pub fn exit_row(e: &ProcessEvent) -> ActivityRow {
         subject: e.module.clone(),
         what: e.what.clone(),
         who: None,
+        actor: None,
+        recorded_by: None,
         by: None,
         by_agent: false,
         kind: None,
@@ -1426,6 +1451,8 @@ pub fn gap_row(below_seq: u64, at: Timestamp) -> ActivityRow {
         subject: String::new(),
         what: "Entries here are no longer kept".into(),
         who: None,
+        actor: None,
+        recorded_by: None,
         by: None,
         by_agent: false,
         kind: None,

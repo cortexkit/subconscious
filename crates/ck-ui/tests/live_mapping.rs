@@ -255,6 +255,54 @@ fn engram_uploading_only_in_flight_with_no_failure_on_record() {
 }
 
 #[test]
+fn engram_enrollment_and_first_upload_are_normal_states() {
+    let not_enrolled = json!({
+        "enrolled": false,
+        "lastPublishUnix": null,
+        "lastPublished": null,
+        "publishStaleness": "never_published"
+    });
+    let b = map::backups(Some(&not_enrolled), Some("Not set up for cloud backup."));
+    assert_eq!(b.enrolled, Some(false));
+    assert_eq!(b.status, Status::Ok);
+    assert_eq!(b.last_upload_at, None);
+
+    // Engram's nested and flat dotted backup.status forms both carry the
+    // same enrollment fact.
+    for metrics in [
+        json!({"backup": {"status": {"enrolled": false}}}),
+        json!({"backup.status": {"enrolled": false}}),
+    ] {
+        assert_eq!(map::backups(Some(&metrics), None).enrolled, Some(false));
+    }
+
+    let first_upload = json!({
+        "enrolled": true, "lastPublishUnix": null,
+        "publishStaleness": "never_published"
+    });
+    let b = map::backups(Some(&first_upload), None);
+    assert_eq!(
+        (b.enrolled, b.status, b.last_upload_at),
+        (Some(true), Status::Ok, None)
+    );
+
+    let uploaded = json!({
+        "enrolled": true, "lastPublishUnix": 1_799_740_800,
+        "publishStaleness": "behind"
+    });
+    let b = map::backups(Some(&uploaded), None);
+    assert_eq!(b.status, Status::Degraded);
+    assert!(b.last_upload_at.is_some());
+
+    // An older or unreadable enrollment key keeps the previous warning
+    // behavior; it must not be mistaken for an explicit false.
+    let unknown = json!({"publishStaleness": "never_published"});
+    let b = map::backups(Some(&unknown), None);
+    assert_eq!((b.enrolled, b.status), (None, Status::Degraded));
+    assert_eq!(map::backups(None, None).enrolled, None);
+}
+
+#[test]
 fn fusiform_counts_are_unknown_until_counted() {
     let probed = Some(now());
     let counted =
@@ -428,6 +476,7 @@ fn a_module_that_isnt_installed_says_so_instead_of_zeros() {
         snap.build_server.error.as_deref(),
         Some("motor isn't installed")
     );
+    assert_eq!(snap.build_server.data.installed, Some(false));
     assert!(!snap.build_server.loaded);
     assert_eq!(snap.build_server.data.busy, None);
     assert_eq!(snap.usage.error.as_deref(), Some("insula isn't installed"));
@@ -447,17 +496,33 @@ fn activity_names_its_subject_and_actor() {
     .unwrap_or_else(|e| panic!("activity entry shape: {e}"));
     let names = HashMap::new();
     let a = map::activity_entry(&entry, &names);
-    // A direct connection reads "direct": the daemon can't tell a person
-    // from a script, so it is never "you" and never blank.
-    assert_eq!((a.subject.as_str(), a.who.as_str()), ("engram", "direct"));
+    // A direct connection reads as a local program: the daemon can't tell a
+    // person from a script, so it is never "you", blank or raw "direct".
+    assert_eq!(
+        (a.subject.as_str(), a.who.as_str()),
+        ("engram", "Local program")
+    );
     // A module subject's summary loses its leading "module ".
     assert_eq!(a.what, "restarted");
     assert_eq!(a.kind, "module");
 
-    // An unverified caller reads "unverified", as plain `ck activity` says.
+    // An unverified caller is named without exposing principal syntax.
     let mut unverified = entry.clone();
     unverified.actor.principal = subc_protocol::Principal::Unverified;
-    assert_eq!(map::activity_entry(&unverified, &names).who, "unverified");
+    assert_eq!(
+        map::activity_entry(&unverified, &names).who,
+        "Unverified caller"
+    );
+
+    // Daemon-written entries with no module subject name the daemon, and its
+    // reserved principal gets the same friendly actor label.
+    let mut daemon = entry.clone();
+    daemon.subject = None;
+    daemon.actor.principal = subc_protocol::Principal::Reserved {
+        module_id: "subc".into(),
+    };
+    let a = map::activity_entry(&daemon, &names);
+    assert_eq!((a.subject.as_str(), a.who.as_str()), ("Daemon", "Daemon"));
 }
 
 #[test]
@@ -638,7 +703,12 @@ fn a_restart_and_its_start_read_as_one_row() {
             r.kind.as_str(),
             r.who.as_str()
         ),
-        ("plexus", "restarted · new binary", "module", "direct")
+        (
+            "plexus",
+            "restarted · new binary",
+            "module",
+            "Local program"
+        )
     );
     assert_eq!(r.at, Timestamp::from_unix_millis(NOW));
 
@@ -1253,7 +1323,14 @@ fn the_sources_own_typing_decides_code_or_sentence() {
             Err(e) => s.devices.fail(e),
         }
         let rows = home_rows(&assemble(&s, now()), 120, 36);
-        rows[20].chars().skip(85).collect()
+        // Motor is absent from this roster, so Home collapses its optional
+        // rows. Find Devices by label instead of pinning its old row number.
+        rows.iter()
+            .find(|row| row.contains("Devices      "))
+            .unwrap()
+            .chars()
+            .skip(85)
+            .collect()
     };
     // A typed code reads as a sentence about what couldn't be read.
     let row = devices_row(json!({ "error": { "code": "fed_not_authorized" } }));

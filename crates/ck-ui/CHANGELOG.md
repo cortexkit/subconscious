@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.18
+
+- Home hides the optional Build server panel rows and heading warning when
+  motor isn't installed. Backup enrollment off, or an enrolled computer before
+  its first upload, is neutral instead of a stale-backup warning.
+- Activity names the daemon and local or module actors in plain language,
+  keeps raw principals in the support detail, and groups consecutive daemon
+  settings/rescan/start/stop entries from one actor within ten seconds. Enter
+  expands or collapses a group without changing the ledger.
+
 ## 0.9.17
 
 - Add the `ck setup` screen (`setup` and `screens::setup`): a row per part that

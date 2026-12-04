@@ -1,0 +1,36 @@
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+─────────────────────────────────────━━━━━━━━━━─────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  Activity     All   Modules   Agents   Approvals   Settings                                                    live ●  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
+  Today                                                                     │  Daemon 20 modules started after settin…  
+  20:47▸ Daemon            20 modules started after settings chang… Local…  │  20:47:51 local · UTC                     
+                                                                            │                                           
+                                                                            │  By        Local program                  
+                                                                            │  Principal direct                         
+                                                                            │  Subject   daemon activity                
+                                                                            │  Entries   22                             
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ⏎  expand    /  filter    tab  kind                                  22 today · ledger and process events 

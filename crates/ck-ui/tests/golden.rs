@@ -165,6 +165,57 @@ fn home_160x48() {
     check("home-160x48", &app(), &Snapshot::fixture());
 }
 
+fn home_without_motor_snapshot() -> Snapshot {
+    let mut snap = Snapshot::fixture();
+    snap.modules.data.retain(|m| m.id != "motor");
+    snap.build_server.data.installed = Some(false);
+    snap.build_server.loaded = false;
+    snap.build_server.error = Some("motor isn't installed".into());
+    snap.build_server.error_kind = ck_ui::model::FaultKind::Sentence;
+    snap
+}
+
+#[test]
+fn home_without_optional_motor() {
+    check(
+        "home-no-motor-120x36",
+        &app(),
+        &home_without_motor_snapshot(),
+    );
+}
+
+fn home_not_enrolled_snapshot() -> Snapshot {
+    let mut snap = Snapshot::fixture();
+    let metrics = serde_json::json!({
+        "enrolled": false,
+        "lastPublishUnix": null,
+        "lastPublished": null,
+        "publishStaleness": "never_published"
+    });
+    let backups = ck_ui::live::map::backups(Some(&metrics), Some("Not set up for cloud backup."));
+    snap.backups = ck_ui::model::Panel::new(Snapshot::fixture_now(), backups);
+    let engram = snap
+        .modules
+        .data
+        .iter_mut()
+        .find(|m| m.id == "engram")
+        .unwrap();
+    engram.status = ck_ui::model::Status::Ok;
+    engram.status_since = None;
+    engram.summary = "Not set up for cloud backup.".into();
+    engram.health_line = engram.summary.clone();
+    snap
+}
+
+#[test]
+fn home_with_backups_not_enrolled() {
+    check(
+        "home-backups-not-enrolled-120x36",
+        &app(),
+        &home_not_enrolled_snapshot(),
+    );
+}
+
 #[test]
 fn modules_120x36() {
     let mut app = app();
@@ -506,6 +557,169 @@ fn activity_120x36() {
     app.tab = Tab::Activity;
     let (snap, now) = east_of_utc(Snapshot::fixture());
     check_at("activity-120x36", &app, &snap, now);
+}
+
+fn wire_activity(
+    seq: u64,
+    at: Timestamp,
+    module: &str,
+    kind: &str,
+    summary: &str,
+    subject: Option<&str>,
+    actor: serde_json::Value,
+) -> subc_control::ActivityEntry {
+    let mut value = serde_json::json!({
+        "seq": seq,
+        "at_ms": at.unix_millis(),
+        "daemon_incarnation": "golden",
+        "module": module,
+        "kind": kind,
+        "summary": summary,
+        "details": {},
+        "actor": actor
+    });
+    if let Some(id) = subject {
+        value["subject"] = serde_json::json!({"type": "module", "id": id});
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+/// Sends real wire entries through the live mapper, then places only the
+/// resulting Activity panel on the otherwise stable design fixture.
+fn activity_snapshot(entries: Vec<subc_control::ActivityEntry>) -> Snapshot {
+    let now = Snapshot::fixture_now();
+    let head = entries.first().map_or(0, |e| e.seq);
+    let mut state = ck_ui::live::State::empty("This computer");
+    let mut refill = state.ledger.begin_refill(true);
+    state.record_refill_page(
+        &mut refill,
+        subc_control::ActivityQueryResponse {
+            entries,
+            cursor: None,
+            head: subc_control::ActivityCursor {
+                daemon_incarnation: "golden".into(),
+                seq: head,
+            },
+        },
+        now,
+    );
+    let live = ck_ui::live::assemble(&state, now);
+    let mut snap = Snapshot::fixture();
+    snap.activity_log = live.activity_log;
+    snap
+}
+
+fn grouped_activity_snapshot() -> Snapshot {
+    let now = Snapshot::fixture_now();
+    let mut entries = Vec::new();
+    // Twenty starts, one per second, newest first. A rescan and settings
+    // change immediately precede them, as in a fresh installation.
+    for i in (0..20).rev() {
+        entries.push(wire_activity(
+            3 + i,
+            now.add_millis(-28_000 + i as i64 * 1_000),
+            "subc",
+            "subc.module_started",
+            "module started",
+            Some(&format!("module-{:02}", i + 1)),
+            serde_json::json!({"principal": {"kind": "direct"}}),
+        ));
+    }
+    entries.push(wire_activity(
+        2,
+        now.add_millis(-29_000),
+        "subc",
+        "subc.module_rescanned",
+        "module rescanned",
+        None,
+        serde_json::json!({"principal": {"kind": "direct"}}),
+    ));
+    entries.push(wire_activity(
+        1,
+        now.add_millis(-30_000),
+        "subc",
+        "subc.config_changed",
+        "settings changed",
+        None,
+        serde_json::json!({"principal": {"kind": "direct"}}),
+    ));
+    activity_snapshot(entries)
+}
+
+#[test]
+fn activity_groups_an_install_run() {
+    let mut app = app();
+    app.tab = Tab::Activity;
+    check(
+        "activity-grouped-120x36",
+        &app,
+        &grouped_activity_snapshot(),
+    );
+}
+
+#[test]
+fn activity_group_expands_to_its_entries() {
+    let mut app = app();
+    app.tab = Tab::Activity;
+    let snap = grouped_activity_snapshot();
+    app.handle_key(
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ),
+        &snap,
+    );
+    check("activity-grouped-expanded-120x36", &app, &snap);
+}
+
+fn actor_activity_snapshot() -> Snapshot {
+    let now = Snapshot::fixture_now();
+    let entries = vec![
+        wire_activity(
+            4,
+            now.add_secs(-60.0),
+            "broca",
+            "broca.run_ended",
+            "run ended",
+            Some("broca"),
+            serde_json::json!({"principal": {"kind": "direct"}}),
+        ),
+        wire_activity(
+            3,
+            now.add_secs(-90.0),
+            "subc",
+            "subc.module_restarted",
+            "module restarted",
+            Some("subc"),
+            serde_json::json!({"principal": {"kind": "reserved", "module_id": "subc"}}),
+        ),
+        wire_activity(
+            2,
+            now.add_secs(-120.0),
+            "broca",
+            "broca.run_ended",
+            "run ended",
+            Some("broca"),
+            serde_json::json!({"principal": {"kind": "reserved", "module_id": "broca"}}),
+        ),
+        wire_activity(
+            1,
+            now.add_secs(-150.0),
+            "cingulate",
+            "cingulate.consent_answered",
+            "approved a tool permission",
+            Some("cingulate"),
+            serde_json::json!({"principal": {"kind": "unverified"}}),
+        ),
+    ];
+    activity_snapshot(entries)
+}
+
+#[test]
+fn activity_actor_labels() {
+    let mut app = app();
+    app.tab = Tab::Activity;
+    check("activity-actors-120x36", &app, &actor_activity_snapshot());
 }
 
 /// The Usage frame's heading reads "refreshed 4s ago": the mock draws the

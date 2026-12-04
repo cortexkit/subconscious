@@ -1,0 +1,36 @@
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+─────────────────────────────────────━━━━━━━━━━─────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  Activity     All   Modules   Agents   Approvals   Settings                                                    live ●  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
+  Today                                                                     │  broca run ended                          
+  20:47  broca             run ended                                Local…  │  20:47:00 local · UTC                     
+  20:46  Daemon            restarted                                Daemon  │                                           
+  20:46  broca             run ended                                 broca  │  By        Local program                  
+  20:45  cingulate         approved a tool permission               Unver…  │  Principal direct                         
+                                                                            │  Subject   module broca                   
+                                                                            │  Kind      broca.run_ended                
+                                                                            │  Seq       4                              
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                            │                                           
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    ⏎  open subject    /  filter    tab  kind                             4 today · ledger and process events 

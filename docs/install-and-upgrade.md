@@ -80,10 +80,10 @@ hand-made bus instead of taking it over. See the
 the bus. Setup prints proposed configuration changes and does not overwrite
 user-owned settings; it can repair entries for a bus it already manages.
 
-After the vault and local bus are running, setup asks whether this is your first
-CortexKit computer. The bootstrap installers can ask before launching setup
-when a terminal is available. Setup can run unattended without setting up a
-hub; choose `--first-computer` or `--add-computer` to give it an answer.
+After the vault and local bus are running, interactive `ck setup` asks whether
+this is your first CortexKit computer. The bootstrap installers leave that
+choice to setup. Setup can run unattended without setting up a hub; pass
+`--first-computer` or `--add-computer` to give it an answer.
 On the first computer, setup makes it the hub and
 starts the shared registry. If either needs your approval and cannot finish,
 setup reports what to run later. Local features still work; shared rooms,

@@ -288,16 +288,12 @@ check_profile "$profile_path"
 if ! "$candidate" __install-bootstrap "$expected_digest" "$release_version"; then
   refuse "placement-failed" "verified ck could not complete journaled placement"
 fi
-set -- setup
-# stdin can be the install script itself. Read the answer from the controlling terminal.
-if { printf '%s ' 'Is this your first CortexKit computer, or are you adding one to computers you already have? [first/add]' >&3 &&
-     read -r computer_choice <&3; } 2>/dev/null 3<>/dev/tty; then
-  case "$(printf '%s' "$computer_choice" | tr '[:upper:]' '[:lower:]')" in
-    first) set -- "$@" --first-computer ;;
-    add|adding) set -- "$@" --add-computer ;;
-  esac
-fi
-if ! CK_BOOTSTRAP_PROFILE="$profile_path" CK_BOOTSTRAP_PROFILE_KIND="$profile_kind" "$destination" "$@"; then
+if ! (
+  # When stdin carries the installer script, ck setup needs the controlling terminal for its UI.
+  # Without one, leave stdin unchanged so setup runs noninteractively as before.
+  { exec <>/dev/tty; } 2>/dev/null || true
+  CK_BOOTSTRAP_PROFILE="$profile_path" CK_BOOTSTRAP_PROFILE_KIND="$profile_kind" "$destination" setup
+); then
   refuse "setup-failed" "ck setup did not complete; run $destination setup to retry"
 fi
 verify_cli_resolution

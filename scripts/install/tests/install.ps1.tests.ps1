@@ -31,7 +31,7 @@ Describe 'native ck installer' {
         ).Replace('-', '').ToLowerInvariant()
         $setupMarker = Join-Path $TestDrive 'setup-started'
         Mock Get-Host { [pscustomobject]@{ Name = 'ServerRemoteHost' } }
-        Mock Read-Host { throw 'installer must not ask without a console' }
+        Mock Read-Host { throw 'installer must leave questions to ck setup' }
 
         Mock Invoke-WebRequest {
             param($Uri, $OutFile)
@@ -156,28 +156,13 @@ Describe 'native ck installer' {
         Should -Invoke Set-ItemProperty -Times 0
     }
 
-    It 'passes the computer flag for the console answer <Answer>' -TestCases @(
-        @{ Answer = 'first'; Flag = '--first-computer' }
-        @{ Answer = 'add'; Flag = '--add-computer' }
-    ) {
-        param($Answer, $Flag)
+    It 'runs setup in the existing console without asking for the computer choice' {
         Mock Get-Host { [pscustomobject]@{ Name = 'ConsoleHost'; UI = @{ RawUI = @{ KeyAvailable = $false } } } }
-        Mock Read-Host { $Answer }
         & $installerPath | Out-Null
-        Should -Invoke Read-Host -Times 1 -Exactly -ParameterFilter {
-            $Prompt -eq 'Is this your first CortexKit computer, or are you adding one to computers you already have? [first/add]'
+        Should -Invoke Read-Host -Times 0 -Exactly
+        Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter {
+            $ArgumentList[0] -eq 'setup' -and $ArgumentList.Count -eq 1 -and $NoNewWindow
         }
-        Should -Invoke Start-Process -Times 1 -ParameterFilter {
-            $ArgumentList[0] -eq 'setup' -and $ArgumentList.Count -eq 2 -and $ArgumentList[1] -eq $Flag
-        }
-    }
-
-    It 'passes no computer flag for an unrecognised console answer' {
-        Mock Get-Host { [pscustomobject]@{ Name = 'ConsoleHost'; UI = @{ RawUI = @{ KeyAvailable = $false } } } }
-        Mock Read-Host { 'neither' }
-        & $installerPath | Out-Null
-        Should -Invoke Read-Host -Times 1 -Exactly
-        Should -Invoke Start-Process -Times 1 -ParameterFilter { $ArgumentList[0] -eq 'setup' -and $ArgumentList.Count -eq 1 }
     }
 
     It 'selects the native arm64 archive' {

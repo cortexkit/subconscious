@@ -168,15 +168,12 @@ if [[ "${1:-}" == __install-bootstrap ]]; then
   mkdir -p "$root/cmd"
   cp "$0" "$root/cmd/ck"
 else
-  [[ "$0" -ef "$root/cmd/ck" && "$1" == setup ]]
-  case $# in
-    1) ;;
-    2)
-      [[ "$2" == --first-computer || "$2" == --add-computer ]]
-      printf 'hub-choice %s\n' "$2" >>"$CK_TEST_SETUP_MARKER"
-      ;;
-    *) exit 20 ;;
-  esac
+  [[ "$0" -ef "$root/cmd/ck" && $# -eq 1 && "$1" == setup ]]
+  if [[ -t 0 ]]; then
+    printf 'setup stdin: tty\n'
+  else
+    printf 'setup stdin: not a tty\n'
+  fi >>"$CK_TEST_SETUP_MARKER"
   printf 'setup %s %s\n' "$CK_BOOTSTRAP_PROFILE" "$CK_BOOTSTRAP_PROFILE_KIND" >>"$CK_TEST_SETUP_MARKER"
   printf 'export PATH="%s/cmd:$PATH"\n' "$root" >>"$CK_BOOTSTRAP_PROFILE"
 fi
@@ -226,8 +223,7 @@ import time
 
 # The installer's stdin carries the script, even when there is a terminal.
 command = ["bash", "-o", "pipefail", "-c", 'cat "$1" | bash', "installer", sys.argv[1]]
-answer = os.environ.get("CK_TEST_INSTALLER_ANSWER")
-if answer is None:
+if os.environ.get("CK_TEST_INSTALLER_TTY") != "1":
     os.setsid()
     os.execvp(command[0], command)
 
@@ -235,9 +231,9 @@ pid, terminal = pty.fork()
 if pid == 0:
     os.execvp(command[0], command)
 
-prompt = b"Is this your first CortexKit computer, or are you adding one to computers you already have? [first/add] "
+prompt = b"Is this your first CortexKit computer"
 transcript = bytearray()
-answered = False
+installer_prompted = False
 deadline = time.monotonic() + 15
 try:
     while select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0]:
@@ -250,9 +246,10 @@ try:
         if not data:
             break
         transcript.extend(data)
-        if not answered and prompt in transcript:
-            os.write(terminal, (answer + "\n").encode())
-            answered = True
+        if not installer_prompted and prompt in transcript:
+            # Unblock an installer that still waits for an answer so the test fails promptly.
+            os.write(terminal, b"\n")
+            installer_prompted = True
     else:
         os.kill(pid, signal.SIGKILL)
         raise SystemExit("timed out waiting for the installer")
@@ -260,8 +257,8 @@ finally:
     sys.stdout.buffer.write(transcript)
     os.close(terminal)
     _, status = os.waitpid(pid, 0)
-if not answered:
-    raise SystemExit("installer did not ask on its controlling terminal")
+if installer_prompted:
+    raise SystemExit("installer asked for the computer choice instead of leaving it to ck setup")
 sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
 PY
 
@@ -284,6 +281,7 @@ run_installer() {
     CK_TEST_REQUEST_LOG="$home/requests.log" \
     CK_TEST_SETUP_MARKER="$home/setup-called" \
     CK_TEST_ASSERT_TEMP_MODES=1 \
+    CK_TEST_INSTALLER_TTY= \
     "$@" \
     python3 "$tty_runner" "$installer" >"$output_file" 2>&1; then
     cat "$output_file" >&2
@@ -298,23 +296,14 @@ run_installer "$linux_home" "$linux_home/output" || fail 'journal handover faile
 archive_digest=$(printf 'fixture archive\n' | shasum -a 256 | awk '{print $1}')
 grep -Fxq "handover $archive_digest 0.16.0" "$linux_home/setup-called" || fail 'helper did not receive verified index fields'
 grep -Fxq "setup $linux_home/.bashrc posix" "$linux_home/setup-called" || fail 'installed ck did not receive profile selection'
-if grep -q '^hub-choice ' "$linux_home/setup-called"; then fail 'passed a computer flag without a terminal'; fi
+grep -Fxq 'setup stdin: not a tty' "$linux_home/setup-called" || fail 'setup did not run without a terminal'
 [[ ! -e "$linux_home/.local/share/cortexkit/installer-manifest.bootstrap.json" ]] || fail 'script wrote a bootstrap sidecar'
 grep -Fxq 'https://release.fixture.example/ck-linux-x64.zip' "$linux_home/requests.log" || fail 'wrong Linux archive'
 
-for answer in first add neither; do
-  hub_home="$test_root/hub-$answer"
-  mkdir -p "$hub_home"
-  run_installer "$hub_home" "$hub_home/output" CK_TEST_INSTALLER_ANSWER="$answer" || fail "terminal install failed for $answer"
-  case "$answer" in
-    first|add)
-      grep -Fxq "hub-choice --$answer-computer" "$hub_home/setup-called" || fail "missing computer flag for $answer"
-      ;;
-    neither)
-      if grep -q '^hub-choice ' "$hub_home/setup-called"; then fail 'passed a computer flag after an unrecognised answer'; fi
-      ;;
-  esac
-done
+tty_home="$test_root/tty-home"
+mkdir -p "$tty_home"
+run_installer "$tty_home" "$tty_home/output" CK_TEST_INSTALLER_TTY=1 || fail 'piped terminal install failed'
+grep -Fxq 'setup stdin: tty' "$tty_home/setup-called" || fail 'setup did not receive the controlling terminal as stdin'
 
 xdg_home="$test_root/xdg-home"
 xdg_data="$test_root/custom data"

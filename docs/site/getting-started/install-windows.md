@@ -25,9 +25,8 @@ The script:
 2. Downloads the `ck` archive for your system and checks its SHA-256 against that list. A mismatch stops the install.
 3. Places `ck.exe` at `%LOCALAPPDATA%\cortexkit\cmd\ck.exe`.
 4. Adds that folder to your user `PATH`.
-5. Asks: `Is this your first CortexKit computer, or are you adding one to computers you already have? [first/add]`. Answer `first` for your first computer, or `add` if you already use CortexKit on another computer.
-6. Runs `ck setup`. Setup shows its plan and asks `Continue? [y/N]` before it changes anything. [First-time setup](./first-setup.md) explains the plan.
-7. Checks that a new terminal finds this `ck.exe` before any other `ck` on your `PATH`.
+5. Runs `ck setup` in your terminal. Setup shows its plan and, on a fresh install, asks whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains the choices.
+6. Checks that a new terminal finds this `ck.exe` before any other `ck` on your `PATH`.
 
 When it finishes, open a new PowerShell or terminal window so the new `PATH` applies.
 

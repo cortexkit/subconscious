@@ -19,14 +19,12 @@ The plan lists each program to install and numbers the steps, such as downloadin
 
 ## What ck setup asks
 
-Setup asks two questions in the terminal.
+On a first install, `ck setup` asks two questions in its terminal screen. Use the arrow keys to select an answer and Enter to confirm.
 
-1. After it shows the plan: `Continue? [y/N]`. Type `y` to go ahead. Any other answer stops setup, and it prints `Nothing was changed.`
-2. After the local message bus is running: `Is this your first CortexKit computer, or are you adding one to computers you already have? [first/add]`.
-   - `first` makes this computer the hub, the computer that holds the shared records. On success, setup prints `Message-bus hub: this computer is the hub; the shared registry is enabled.`
-   - `add` leaves the hub alone and prints the steps to join your other computers. See [Add a second computer](./second-computer.md).
-
-If the installer already asked whether this is your first computer, setup uses that answer.
+1. After it shows the plan: **Install CortexKit?** Choose **Install** to go ahead or **Cancel** to stop without making changes.
+2. After the local message bus is running, setup asks whether this is your first computer or you're adding to computers you already have.
+   - **This is my first CortexKit computer** makes this computer the hub, the computer that holds the shared records. On success, setup reports `Message-bus hub: this computer is the hub; the shared registry is enabled.`
+   - **Add this computer to my other computers** leaves the hub alone and shows the steps to join your other computers. See [Add a second computer](./second-computer.md).
 
 You can answer both questions on the command line instead:
 
@@ -35,7 +33,7 @@ ck setup --yes --first-computer
 ck setup --yes --add-computer
 ```
 
-`--yes` (or `-y`) skips `Continue? [y/N]`. With `--yes`, or when there's no terminal, setup skips the hub question unless you pass `--first-computer` or `--add-computer`. It then prints:
+`--yes` (or `-y`) skips the install confirmation. With `--yes`, or when there's no terminal, setup skips the hub question. Pass `--first-computer` or `--add-computer` to tell setup what to do. Without either flag, setup reports:
 
 ```text
 Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or pair this one with your hub computer (`ck callosum pair --computer <name>`).
@@ -90,7 +88,7 @@ Each module's page explains what it does and its settings.
 
 ## The approval prompts
 
-The two setup questions are typed answers. Other actions ask for your computer's own check before they go ahead:
+The setup questions only confirm your choices. Some actions also require separate approval before they go ahead:
 
 - macOS asks for Touch ID or your login password.
 - Windows asks for Windows Hello or your password.

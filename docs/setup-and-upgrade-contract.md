@@ -393,14 +393,17 @@ The command surface is:
   replacing, registering, starting, or changing anything. Its plan must be
   equivalent to the plan used by the corresponding non-dry-run invocation.
 - When stdin and stdout are both terminals, a mutating setup (including
-  uninstall) prints the same plan and proposed diffs as `--dry-run`, then asks
-  `Continue? [y/N]`. Only `y` or `yes` proceeds. Any other answer, including
-  end-of-input, exits successfully with `Nothing was changed.` No-op plans and
-  refusals do not ask. `--yes` (`-y`) skips this question, not safety checks or
-  the separate `--confirm` required for conversion. If either stream is not a
-  terminal, setup skips the plan confirmation. Setup can also finish without
-  setting up a hub (see [Message-bus hub](#message-bus-hub)). When launching
-  setup, the bootstrap installers ask about the hub if a terminal is available.
+  uninstall) shows the plan and asks for confirmation. In the full-screen UI,
+  select the action to proceed; the plain `Continue? [y/N]` prompt accepts only
+  `y` or `yes`. Declining or ending input exits successfully with
+  `Nothing was changed.` No-op plans and refusals do not ask. `--yes` (`-y`)
+  skips this question, not safety checks or the separate `--confirm` required
+  for conversion. If either stream is not a terminal, setup skips the plan
+  confirmation. Setup can also finish without setting up a hub (see
+  [Message-bus hub](#message-bus-hub)). The Unix bootstrap installer connects
+  setup's stdin to the controlling terminal when available, since its own
+  stdin may carry the script. The PowerShell installer runs setup in the current
+  console. Neither installer asks about the hub itself.
   The shell installer cannot change the PATH of the shell that ran
   it, so when its inherited PATH lacks the command directory it first names the
   profile it changed and prints the `source` command that loads it in the

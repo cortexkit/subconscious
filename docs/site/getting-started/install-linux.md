@@ -38,8 +38,7 @@ The script:
 3. Downloads the `ck` archive for your system and checks its SHA-256 against that list. A mismatch stops the install.
 4. Places `ck` at `~/.local/share/cortexkit/cmd/ck`. If you set `XDG_DATA_HOME`, it uses `$XDG_DATA_HOME/cortexkit/cmd/ck` instead.
 5. Adds that folder to your `PATH`, in a block marked `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in your shell's startup file (`~/.bashrc` for bash, `~/.zshrc` for zsh, `config.fish` for fish).
-6. Asks: `Is this your first CortexKit computer, or are you adding one to computers you already have? [first/add]`. Answer `first` for your first computer, or `add` if you already use CortexKit on another computer.
-7. Runs `ck setup`. Setup shows its plan and asks `Continue? [y/N]` before it changes anything. [First-time setup](./first-setup.md) explains the plan.
+6. Runs `ck setup` in your terminal. Setup shows its plan and, on a fresh install, asks whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains the choices.
 
 When it finishes, the script prints how to load `ck` in the terminal you're using:
 

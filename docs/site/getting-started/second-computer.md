@@ -7,7 +7,7 @@ Your computers share one hub: the computer that holds the shared records for all
 
 ## Join a hub
 
-1. **Install.** On the new computer, install CortexKit for [macOS](./install-macos.md), [Linux](./install-linux.md), or [Windows](./install-windows.md). When the installer asks `Is this your first CortexKit computer, or are you adding one to computers you already have? [first/add]`, answer `add`. When setup finishes, it prints:
+1. **Install.** On the new computer, install CortexKit for [macOS](./install-macos.md), [Linux](./install-linux.md), or [Windows](./install-windows.md). When `ck setup` asks about your computers, choose **Add this computer to my other computers**. When setup finishes, it shows:
 
    ```text
    Message-bus hub: join your existing computers:

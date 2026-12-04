@@ -38,10 +38,19 @@ fn upgrade_record_hidden_help_and_usage_errors() {
     let output = ck_command().args(["upgrade", "--help"]).output().unwrap();
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
-    for flag in ["--undo", "--list", "--forget", "--backup", "--no-backup"] {
+    for flag in ["--undo", "--backup", "--no-backup"] {
         assert!(stdout.contains(flag), "missing {flag}: {stdout}");
     }
     assert!(!stdout.contains("--record-"), "{stdout}");
+    let output = ck_command()
+        .args(["upgrade", "--undo", "--help"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let undo = text(&output.stdout);
+    for flag in ["--list", "--forget"] {
+        assert!(undo.contains(flag), "missing {flag}: {undo}");
+    }
     for args in [
         &["--undo", "--check"][..],
         &["--undo", "--dry-run"],
@@ -82,7 +91,9 @@ fn upgrade_record_hidden_help_and_usage_errors() {
         .unwrap();
     assert_exit(&output, 2);
     assert!(output.stdout.is_empty());
-    assert!(text(&output.stderr).contains("has no JSON form"));
+    assert!(
+        text(&output.stderr).contains("--json is not supported for ck upgrade --record-current")
+    );
 }
 
 #[test]

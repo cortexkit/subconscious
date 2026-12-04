@@ -719,9 +719,11 @@ fn doctor_issue_conflicts_and_help() {
     let output = rig.output(&["help", "doctor"]);
     assert!(output.status.success());
     let help = text(&output.stdout);
-    assert!(help.contains("ck doctor --issue [--report <file>]"));
-    assert!(help
-        .contains("--issue          save sanitized module reports and ask before filing publicly"));
+    assert!(help.contains("--issue"));
+    assert!(help.contains("save sanitized module reports and ask before filing publicly"));
+    let output = rig.output(&["help", "doctor", "--issue"]);
+    assert!(output.status.success());
+    assert!(text(&output.stdout).contains("--report <file>"));
 }
 
 #[test]
@@ -2365,8 +2367,7 @@ fn doctor_full_help_names_the_flag_and_limit() {
     let output = Rig::new().output(&["doctor", "--help"]);
     assert!(output.status.success());
     let stdout = text(&output.stdout);
-    assert!(stdout.lines().any(|line| line
-        == "  ck doctor [--verbose] [--json] [--report <file>] [--full] [--fix] [--subc <connection-file>]"));
+    assert!(stdout.contains("usage:\n  ck doctor [<options>]"));
     assert!(stdout.lines().any(|line| line
         == "  --full           run deep checks one module at a time (up to 30 minutes each)"));
 }

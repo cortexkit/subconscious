@@ -1,0 +1,100 @@
+use super::{flag, value, CommandSpec, OptionSpec};
+
+const VERBOSE: OptionSpec = flag("--verbose", "include diagnostic detail");
+const WAIT: OptionSpec = flag(
+    "--wait",
+    "follow the action until it settles, even when piped",
+);
+const NO_WAIT: OptionSpec = flag("--no-wait", "return at the acknowledgement");
+const LINES: OptionSpec = value("-n", "count", "limit the number of retained lines");
+
+pub(super) const COMMANDS: &[CommandSpec] = &[
+    command!("app", "<command>", "manage trusted macOS desktop development builds", false, []),
+    command!("app trust", "<app-path>", "trust a development build with a macOS presence prompt", true, []),
+    command!("app trusted", "", "list trusted development builds", true, []),
+    command!("app untrust", "<cdhash>", "remove a trusted build by its 40-digit hexadecimal CDHash", true, []),
+
+    command!("config", "<command>", "plan, apply, and inspect daemon configuration changes", false, [],
+        detail = "Plans only prepare a view. Apply its digest to request approval on a trusted surface."),
+    command!("config status", "", "show live and approved configuration status", true, []),
+    command!("config plan", "", "prepare a configuration change plan", true, []),
+    command!("config apply", "<digest>", "request approval and apply the plan with this digest", true, []),
+    command!("config revert", "<digest>", "restore approved settings files covered by a pending capture plan", true, []),
+    command!("config stamp", "", "prepare a plan to record the current settings", true, []),
+    command!("config unstamp", "", "prepare a plan to stop tracking the current settings", true, []),
+    command!("config history", "", "list approved configuration generations", true, []),
+    command!("config rollback", "<generation>", "prepare a plan to restore an approved configuration generation", true, []),
+    command!("config place-program", "<module> <path> <sha256> [<manifest-json>]", "place a module program for development", true, [],
+        detail = "Requires the daemon's dev-placement feature."),
+
+    command!("daemon", "[<command>]", "inspect, triage, lint, or upgrade the daemon", true, [VERBOSE],
+        detail = "With no command, show the running daemon's status."),
+    command!("daemon announce-restart", "", "tell the daemon a restart is coming", true, [VERBOSE], hidden = true),
+    command!("daemon lint", "[<config-file>]", "check configuration and manifests without a running daemon", false, [VERBOSE]),
+    command!("daemon triage", "", "inspect the local run directory without contacting the daemon", true, [VERBOSE]),
+    command!("daemon upgrade", "--in-place", "replace the daemon with the executable at its startup path", true, [
+        flag("--in-place", "use the running daemon's executable path (required; Linux and macOS)"),
+        VERBOSE,
+    ]),
+
+    command!("hub", "<command>", "move, join, or inspect the message-bus hub", false, []),
+    command!("hub move", "<computer>", "move the hub to a computer by name or fingerprint", true, [
+        value("--wait", "minutes", "wait this long for progress (default: 15 minutes)"),
+    ], detail = "The move continues after ck exits."),
+    command!("hub join", "<computer> | --cancel", "join a hub on another computer", true, [
+        flag("--cancel", "cancel a pending join instead"),
+    ], detail = "Use a computer name or fingerprint. Review the report before confirming."),
+    command!("hub join --cancel", "", "cancel a pending hub join", true, [VERBOSE]),
+    command!("hub status", "", "show which computer is the hub", true, []),
+
+    command!("machine", "<command>", "show or restore this machine's ID", false, [VERBOSE]),
+    command!("machine show", "", "compare the stored machine ID with the running daemon's ID", true, [VERBOSE]),
+    command!("machine adopt", "<id>", "restore a machine ID (32 lowercase hexadecimal digits)", true, [
+        flag("--force", "write the ID even if the daemon is running"), VERBOSE,
+    ], detail = "The new identity takes effect the next time the daemon starts."),
+
+    command!("module", "<command>", "inspect and control supervised modules", false, [],
+        detail = "exit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying"),
+    command!("module check-script", "<file>", "check a script with the installed runner", false, [
+        value("--runtime", "bun|python", "override the runtime chosen from the file extension"),
+    ]),
+    command!("module list", "", "list modules, state, and health", true, [VERBOSE]),
+    command!("module status", "<id>", "show one module in detail", true, [VERBOSE]),
+    command!("module resources", "", "show live resource use for all modules", true, []),
+    command!("module profile", "<id>", "sample one module's process", true, [
+        value("--seconds", "seconds", "sample for 1 to 10 seconds (default: 1)"),
+    ]),
+    command!("module logs", "[<id>]", "show retained logs for one module or the whole stack", true, [
+        flag("-f", "follow new events"), LINES,
+        value("--since", "duration", "show recent events (for example 10m or 2h)"),
+        value("--tag", "tag", "show one canonical tag"),
+        value("--level", "level", "show this level and more severe levels"),
+        value("--lane", "source", "select module, stderr, daemon, or a harness lane"),
+    ]),
+    command!("module stderr", "<id>", "show retained stderr for one module", true, [LINES]),
+    command!("module terminals", "<id>", "show retained terminal exits for one module", true, [VERBOSE]),
+    command!("module restart", "<id>", "drain and restart a module", true, [
+        flag("--now", "restart without waiting for in-flight requests"),
+        value("--drain-ms|--drain-timeout-ms", "ms", "set this restart's in-flight request deadline"),
+        WAIT, NO_WAIT,
+        flag("--swap", "start the replacement before draining the old process; requires safe overlap"),
+        value("--ready-ms", "ms", "set the replacement's readiness deadline with --swap"),
+    ]),
+    command!("module stop", "<id>", "disable and stop a module until it is started again", true, [WAIT, NO_WAIT]),
+    command!("module start", "<id>", "enable and start a module", true, [WAIT, NO_WAIT]),
+    command!("module rescan", "", "reread daemon configuration and reconcile the module set", true, [
+        flag("--dry-run", "preview reconciliation without applying changes"),
+    ]),
+    command!("module release", "<id>", "release a removed module's reserved ID", true, []),
+
+    command!("policy-root", "<command>", "inspect or prepare changes to the agent policy root", false, [], hidden = true),
+    command!("policy-root show", "", "show the active policy root", true, []),
+    command!("policy-root set", "", "prepare a plan to set the policy root", true, [
+        value("--vault-key", "name", "select a key stored in the vault"),
+        value("--public-key", "hex", "use a 64-digit lowercase hexadecimal public key"),
+        value("--key-id", "hex", "give the matching 16-digit lowercase hexadecimal key ID"),
+    ], detail = "Use either --vault-key or both --public-key and --key-id. Apply the plan digest with ck config apply."),
+    command!("policy-root recover", "", "prepare a plan to recover the policy root", true, [
+        value("--body", "file", "read the signed recovery body from this file (required)"),
+    ], detail = "Apply the plan digest with ck config apply."),
+];

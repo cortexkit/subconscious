@@ -1,0 +1,78 @@
+use super::{flag, value, CommandSpec, OptionSpec};
+use subc_core::stack::{START_HELP, STOP_HELP};
+
+const VERBOSE: OptionSpec = flag("--verbose", "show detailed outcomes and diagnostics");
+const DRY_RUN: OptionSpec = flag(
+    "--dry-run",
+    "show the complete plan without applying changes",
+);
+const UNINSTALL: OptionSpec = flag("--uninstall", "remove the managed installation");
+const COMPUTER: OptionSpec = value(
+    "--with",
+    "paired-computer",
+    "exchange keys with this paired computer (required)",
+);
+const OWNER: OptionSpec = value(
+    "--owner-pid",
+    "pid",
+    "give the positive process ID of the update owner (required)",
+);
+const UPDATE: OptionSpec = value("--update", "id", "give the update record ID (required)");
+const TARGET: OptionSpec = value("--target", "target", "record the destination (required)");
+const NEW: OptionSpec = value("--new", "path", "record the replacement path");
+const MODULE: OptionSpec = value("--module", "id", "associate the step with a module ID");
+
+pub(super) const COMMANDS: &[CommandSpec] = &[
+    command!("setup", "[<component>]", "plan and apply the managed CortexKit installation", false, [
+        value("--with", "component,...", "choose components by name instead of a positional component"),
+        value("--key-path", "file", "use this key when installing the authentication component"),
+        DRY_RUN, VERBOSE,
+        flag("--yes|-y", "skip the confirmation prompt"),
+        flag("--first-computer", "set up this computer as the first one"),
+        flag("--add-computer", "add this computer to an existing setup"),
+        UNINSTALL,
+        flag("--convert", "plan conversion for aft or mc"),
+        flag("--confirm", "apply the requested conversion"),
+    ], detail = "With no component specified, install core and all available components. Explicit picks also install their requirements."),
+    command!("setup operator-prompt", "", "print commands for an operator with administrator approval", false, [UNINSTALL]),
+    command!("setup share-keys", "--with <paired-computer>", "exchange deployment keys with a paired computer", false, [COMPUTER],
+        detail = "Run this command on both computers after pairing."),
+
+    command!("stack", "<command>", "stop, start, or check the stack", false, []),
+    command!("stack stop", "", "stop the stack and wait for it to settle", true, [
+        value("--timeout", "secs", "wait this long for the stop (default: 70 s)"),
+    ], detail = STOP_HELP),
+    command!("stack start", "", "start the stack and wait for health", true, [
+        value("--timeout", "secs", "wait this long for health (default: 120 s)"),
+    ], detail = START_HELP),
+    command!("stack status", "", "report stack status, even offline", true, [
+        value("--timeout", "secs", "wait this long for a response (default: 2 s)"),
+    ]),
+
+    command!("upgrade", "", "upgrade managed components", true, [
+        DRY_RUN, VERBOSE,
+        flag("--check", "report available updates without changing anything"),
+        flag("--backup", "save the previous installation for undo"),
+        flag("--no-backup", "do not save the previous installation for undo"),
+    ], detail = "Applying an upgrade also sets up the local hub and registry on a lone computer, leaving paired computers alone."),
+    command!("upgrade --undo", "", "restore the previous installation from a saved update", true, [VERBOSE]),
+    command!("upgrade --undo --list", "", "list saved updates without restoring them", true, [VERBOSE]),
+    command!("upgrade --undo --forget", "", "discard a saved update without restoring it", true, [VERBOSE]),
+    command!("upgrade --record-begin", "<title>", "start a private update record", false, [OWNER], hidden = true),
+    command!("upgrade --record-current", "", "print the current private update record ID", false, [], hidden = true),
+    command!("upgrade --record-step", "<kind>", "record a private update step by kind", false, [], hidden = true),
+    command!("upgrade --record-step file", "", "record a file replacement or removal", false, [
+        UPDATE, OWNER, TARGET, NEW, MODULE,
+        flag("--remove", "record a removal instead of providing --new"),
+        value("--role", "binary|format-map", "describe what the file contains"),
+    ]),
+    command!("upgrade --record-step bundle", "", "record a bundle replacement", false, [UPDATE, OWNER, TARGET, NEW]),
+    command!("upgrade --record-step store", "", "record a saved copy of a store", false, [
+        UPDATE, OWNER, MODULE,
+        value("--store", "path", "give the destination store path (required)"),
+        value("--snapshot", "path", "give the saved copy's path (required)"),
+    ]),
+    command!("upgrade --record-step activation", "", "record a program activation", false, [UPDATE, OWNER, TARGET]),
+    command!("upgrade --record-done", "<index>", "mark an update step complete", false, [UPDATE, OWNER], hidden = true),
+    command!("upgrade --record-end", "", "finish a private update record", false, [UPDATE], hidden = true),
+];

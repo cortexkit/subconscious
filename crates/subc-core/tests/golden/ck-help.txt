@@ -1,0 +1,33 @@
+ck — CortexKit operator CLI
+
+usage:
+  ck [<command> [<args>]] [<options>]
+
+commands:
+  help             show help for a command
+  activity         show consequential agent and module events
+  catalog          show what is registered on the wire
+  health           show module health
+  provenance       show daemon-attested and module-declared build and process facts
+  quota            show AI-provider quota and usage windows
+  routes           show live route consumers for a module or the whole daemon
+  app              manage trusted macOS desktop development builds
+  config           plan, apply, and inspect daemon configuration changes
+  daemon           inspect, triage, lint, or upgrade the daemon
+  hub              move, join, or inspect the message-bus hub
+  machine          show or restore this machine's ID
+  module           inspect and control supervised modules
+  doctor           diagnose the stack, even when the daemon is down
+  setup            plan and apply the managed CortexKit installation
+  stack            stop, start, or check the stack
+  upgrade          upgrade managed components
+
+options:
+  --subc <file>    use a specific daemon connection file
+  --json           use JSON output for commands that support it
+  --verbose        include diagnostic detail and complete metrics
+  --help, -h       show help
+  --version, -V    print the installed ck version
+
+Run 'ck <command> --help' for the options at that level.
+Put any module command options after its name; ck passes those arguments through.

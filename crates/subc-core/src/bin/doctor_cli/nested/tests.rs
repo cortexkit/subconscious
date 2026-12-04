@@ -507,7 +507,7 @@ fn legacy_subprocess() {
         return;
     }
     let argv = ["ck", "doctor", "--fix"].map(OsString::from);
-    std::process::exit(invocation::route(&argv).unwrap_or(99));
+    std::process::exit(invocation::route(&argv, None).unwrap_or(99));
 }
 
 #[test]

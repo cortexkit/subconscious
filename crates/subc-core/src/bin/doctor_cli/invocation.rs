@@ -20,13 +20,13 @@ pub(super) enum Mode {
 }
 
 #[derive(Debug)]
-pub(super) struct Refusal {
+pub(super) struct Refusal<'a> {
     code: &'static str,
-    message: &'static str,
+    message: &'a str,
 }
 
-impl Refusal {
-    fn usage(message: &'static str) -> Self {
+impl<'a> Refusal<'a> {
+    fn usage(message: &'a str) -> Self {
         Self {
             code: "usage",
             message,
@@ -51,14 +51,14 @@ impl Options {
 
 /// A stream refusal must not escape through the dispatcher's human usage path.
 /// The emitted exit code applies even under ckni, which remaps other exits.
-pub(in super::super) fn exit_on_stream_invocation(argv: &[OsString]) {
-    if let Some(code) = route(argv) {
+pub(in super::super) fn exit_on_stream_invocation(argv: &[OsString], usage: Option<&str>) {
+    if let Some(code) = route(argv, usage) {
         std::process::exit(code);
     }
 }
 
 // Locate the doctor domain before parsing flags, including a misplaced flag.
-pub(super) fn route(argv: &[OsString]) -> Option<i32> {
+pub(super) fn route(argv: &[OsString], usage: Option<&str>) -> Option<i32> {
     let (program, args) = argv.split_first()?;
     let mut index = 0;
     let domain = loop {
@@ -99,6 +99,9 @@ pub(super) fn route(argv: &[OsString]) -> Option<i32> {
     let env_connection = std::env::var_os("SUBC_CONNECTION_FILE");
     let ckni = invoked_as_ckni(Path::new(program));
     let outcome = (|| {
+        if let Some(message) = usage {
+            return Err(Refusal::usage(message));
+        }
         if nested_path.is_some() && !nested::exact_form(argv) {
             return Err(Refusal::usage(nested::FORM));
         }
@@ -227,7 +230,7 @@ pub(super) fn route(argv: &[OsString]) -> Option<i32> {
     })
 }
 
-fn parse<'a>(mut flags: impl Iterator<Item = &'a OsString>) -> Result<Options, Refusal> {
+fn parse<'a>(mut flags: impl Iterator<Item = &'a OsString>) -> Result<Options, Refusal<'static>> {
     let mut options = Options::default();
     while let Some(arg) = flags.next() {
         let arg = match arg.to_str() {
@@ -323,7 +326,7 @@ fn validate(
     connection: Option<&std::ffi::OsStr>,
     ckni: bool,
     rescue: bool,
-) -> Result<(), Refusal> {
+) -> Result<(), Refusal<'static>> {
     let override_path = connection.is_some_and(|path| !path.is_empty());
     match mode {
         Some(Mode::Fix) if override_path => {
@@ -387,7 +390,7 @@ fn validate(
     Ok(())
 }
 
-pub(super) fn only(value: &str) -> Result<Vec<(String, String)>, Refusal> {
+pub(super) fn only(value: &str) -> Result<Vec<(String, String)>, Refusal<'static>> {
     let mut seen = BTreeSet::new();
     let malformed =
         || Refusal::usage("Doctor --only requires comma-separated owner/id@sha256:digest entries");

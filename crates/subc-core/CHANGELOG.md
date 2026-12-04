@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.74
+
+- Show help at the selected `ck` command before opening a connection or
+  starting work. Name malformed options and point to that command's help.
+- Refuse unsupported `--json` instead of silently printing text, and keep
+  arguments after an external command name intact.
+
 ## 0.24.73
 
 - `ck doctor --issue` previews can include the reporter's scrubbed words from stdin and show GitHub CLI sign-in state before confirmation.

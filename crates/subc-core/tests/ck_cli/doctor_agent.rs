@@ -424,7 +424,10 @@ fn rescue_help_and_parser_refuse_before_a_rescue_session_check() {
     };
     let help = run(&["doctor", "--help"]);
     assert_exit(&help, 0);
-    assert!(text(&help.stdout).contains("ck doctor --agent [--forget]"));
+    assert!(text(&help.stdout).contains("--agent"));
+    let help = run(&["doctor", "--agent", "--help"]);
+    assert_exit(&help, 0);
+    assert!(text(&help.stdout).contains("--forget"));
 
     for repeated in ["--agent", "--forget"] {
         let output = run(&["--json", "doctor", repeated, repeated]);
@@ -442,7 +445,7 @@ fn rescue_help_and_parser_refuse_before_a_rescue_session_check() {
             }
             let output = run(&args);
             assert_exit(&output, 2);
-            assert!(text(&output.stderr).contains("doctor --agent has no JSON form"));
+            assert!(text(&output.stderr).contains("--json is not supported for ck doctor --agent"));
             assert!(output.stdout.is_empty());
         }
     }

@@ -60,6 +60,8 @@ mod upgrade_contract;
 mod upgrade_record;
 #[path = "ck_cli/upgrade_undo.rs"]
 mod upgrade_undo;
+#[path = "ck_cli/ux.rs"]
+mod ux;
 use message_bus::{bus_env, public_half, BUS_VERSION, SIGNER_ID, SYSACCOUNT_ID, VAULT_VERSION};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
@@ -449,18 +451,15 @@ async fn bare_ck_renders_live_dashboard_and_commands() {
 }
 
 #[test]
-fn bare_json_prints_the_one_top_help() {
-    let empty_path = TempDir::new("ck-bare-json-path");
+fn explicit_help_prints_the_one_top_help() {
+    let empty_path = TempDir::new("ck-top-help-path");
     let output = ck_command()
-        .arg("--json")
+        .arg("--help")
         .env("PATH", empty_path.path())
         .output()
         .unwrap();
     assert_exit(&output, 0);
-    assert_eq!(
-        text(&output.stdout),
-        "ck — CortexKit operator CLI\n\nusage:\n  ck [--subc <connection-file>] [--json] <domain> [<verb>] [<args>]\n\ndomains:\n  setup     plan and apply the managed CortexKit installation\n  upgrade   plan managed component upgrades\n  config    status, plan, apply, stamp, unstamp, history, rollback, place-program\n  module    supervised modules: list, status, resources, profile, stderr, terminals, restart, stop, start, rescan, release\n  catalog   what is registered on the wire (not the supervised roster)\n  routes    live consumers for one module or the whole daemon\n  provenance daemon-attested and module-declared build/process facts\n  health    one-line health for every supervised module\n  quota     AI-provider quota and usage windows\n  daemon    inspect, triage, lint, or upgrade the daemon in place\n  doctor    diagnose the stack and modules; --issue saves or files sanitized reports\n  machine   this machine's id: show it, or adopt a restored one\n  hub       move or inspect the message-bus hub\n  activity  consequential agent and module events\n  app       trust, list, or untrust macOS desktop development builds\n  stack     stop, start, and check the stack\n\nflags:\n  --subc <file>   use a specific connection file (default: auto-discover)\n  --json          raw JSON output instead of tables\n  --verbose       include diagnostic detail and complete metrics\n\nrun 'ck <domain>' with no verb to see that domain's commands\n"
-    );
+    assert_eq!(text(&output.stdout), include_str!("golden/ck-help.txt"));
 }
 
 /// Runs Cargo's `ck-under-test` through a link named `ckni` in its own temp
@@ -980,13 +979,15 @@ fn ckni_external_face_passes_ansi_own_json_stderr_and_exit_seven_unchanged() {
         let (_link, mut command) = ckni_command(if cfg!(windows) { "ckni.exe" } else { "ckni" });
         if !ckni {
             command = ck_command();
+        } else {
+            command.arg("--json");
         }
         // ck finds external commands in the CortexKit bin folder under the
         // data home: XDG_DATA_HOME on Unix, LOCALAPPDATA on Windows.
         let output = command
             .env("XDG_DATA_HOME", data.path())
             .env("LOCALAPPDATA", data.path())
-            .args(["--json", "example-face", "--json"])
+            .args(["example-face", "--json"])
             .output()
             .unwrap();
         assert_exit(&output, 7);
@@ -3805,10 +3806,6 @@ fn setup_mc_missing_from_index_prints_instructions_for_ck_and_ckni() {
     let (_link, ckni) = ckni_command("ckni");
     let cases = [
         ("ck", fixture.command(&index, &["setup", "mc"])),
-        (
-            "ck --json",
-            fixture.command(&index, &["--json", "setup", "mc"]),
-        ),
         ("ckni", fixture.command_from(ckni, &index, &["setup", "mc"])),
     ];
     let expected = concat!(
@@ -3827,6 +3824,13 @@ fn setup_mc_missing_from_index_prints_instructions_for_ck_and_ckni() {
         assert!(output.stderr.is_empty(), "{face}: {}", text(&output.stderr));
         assert_eq!(text(&output.stdout), expected, "{face}");
     }
+    let refused = fixture
+        .command(&index, &["--json", "setup", "mc"])
+        .output()
+        .unwrap();
+    assert_exit(&refused, 2);
+    assert!(refused.stdout.is_empty());
+    assert!(text(&refused.stderr).contains("--json is not supported for ck setup"));
 }
 
 #[cfg(not(windows))]
@@ -4051,19 +4055,30 @@ fn setup_synapse_without_a_host_asset_is_one_complete_refusal_line() {
 #[test]
 fn setup_share_keys_help_and_misuse_do_not_need_a_daemon() {
     let usage = "ck setup share-keys --with <paired-computer>";
-    for args in [&["setup", "--help"][..], &["setup", "share-keys", "--help"]] {
-        let output = ck_command().args(args).output().unwrap();
-        assert_exit(&output, 0);
-        assert!(text(&output.stdout).contains(usage));
-    }
-    for args in [
-        &["setup", "share-keys"][..],
-        &["setup", "share-keys", "--with"],
-        &["setup", "share-keys", "--with", "Other PC", "--dry-run"],
+    let help = ck_command().args(["setup", "--help"]).output().unwrap();
+    assert_exit(&help, 0);
+    assert!(text(&help.stdout).contains("share-keys"));
+    let help = ck_command()
+        .args(["setup", "share-keys", "--help"])
+        .output()
+        .unwrap();
+    assert_exit(&help, 0);
+    assert!(text(&help.stdout).contains(usage));
+    let missing = ck_command().args(["setup", "share-keys"]).output().unwrap();
+    assert_exit(&missing, 2);
+    assert!(text(&missing.stderr).contains(usage));
+    for (args, option) in [
+        (&["setup", "share-keys", "--with"][..], "--with"),
+        (
+            &["setup", "share-keys", "--with", "Other PC", "--dry-run"][..],
+            "--dry-run",
+        ),
     ] {
         let output = ck_command().args(args).output().unwrap();
         assert_exit(&output, 2);
-        assert!(text(&output.stderr).contains(usage));
+        let error = text(&output.stderr);
+        assert!(error.contains(option));
+        assert!(error.contains("ck setup share-keys --help"));
     }
 }
 
@@ -7089,20 +7104,7 @@ fn external_domains_opt_in_dispatch_and_cache_their_probe() {
         "rollback snapshot leaked into help as a domain:\n{help_text}"
     );
 
-    let second_help = ck_command()
-        .arg("--help")
-        .env("PATH", &bin)
-        .env("CK_DOMAIN_PROBE_COUNT", &count)
-        .env("CK_UPDATE_CACHE_PATH", &cache)
-        .env("CK_TEST_DOMAIN_PROBE_TIMEOUT_MS", probe_deadline_ms)
-        .output()
-        .expect("run cached help");
-    assert_exit(&second_help, 0);
-    assert_eq!(
-        fs::read_to_string(&count).expect("cached probe count"),
-        "x",
-        "a matching executable stamp must skip the probe"
-    );
+    assert!(!temp.path().join("domain-probes.json").exists());
 
     let refusing = ck_command()
         .arg("no")
@@ -7116,16 +7118,23 @@ fn external_domains_opt_in_dispatch_and_cache_their_probe() {
         "unapproved domain was dispatched"
     );
 
-    let dispatched = ck_command()
-        .arg("yes")
-        .env("PATH", &bin)
-        .env("CK_DOMAIN_PROBE_COUNT", &count)
-        .env("CK_UPDATE_CACHE_PATH", &cache)
-        .env("CK_TEST_DOMAIN_PROBE_TIMEOUT_MS", probe_deadline_ms)
-        .output()
-        .expect("dispatch approved domain");
-    assert_exit(&dispatched, 0);
-    assert_eq!(text(&dispatched.stdout).trim(), "dispatched-yes");
+    for _ in 0..2 {
+        let dispatched = ck_command()
+            .arg("yes")
+            .env("PATH", &bin)
+            .env("CK_DOMAIN_PROBE_COUNT", &count)
+            .env("CK_UPDATE_CACHE_PATH", &cache)
+            .env("CK_TEST_DOMAIN_PROBE_TIMEOUT_MS", probe_deadline_ms)
+            .output()
+            .expect("dispatch approved domain");
+        assert_exit(&dispatched, 0);
+        assert_eq!(text(&dispatched.stdout).trim(), "dispatched-yes");
+        assert_eq!(
+            fs::read_to_string(&count).expect("cached probe count"),
+            "xx",
+            "normal dispatch must probe only on a cache miss",
+        );
+    }
 
     fs::write(
         bin.join("ck-yes"),
@@ -7133,17 +7142,17 @@ fn external_domains_opt_in_dispatch_and_cache_their_probe() {
     )
     .expect("change fake domain");
     let refreshed = ck_command()
-        .arg("--help")
+        .arg("yes")
         .env("PATH", &bin)
         .env("CK_DOMAIN_PROBE_COUNT", &count)
         .env("CK_UPDATE_CACHE_PATH", &cache)
         .env("CK_TEST_DOMAIN_PROBE_TIMEOUT_MS", probe_deadline_ms)
         .output()
-        .expect("run changed help");
+        .expect("dispatch the changed domain");
     assert_exit(&refreshed, 0);
     assert_eq!(
         fs::read_to_string(&count).expect("changed probe count"),
-        "xx",
+        "xxx",
         "a changed binary must be probed again"
     );
 

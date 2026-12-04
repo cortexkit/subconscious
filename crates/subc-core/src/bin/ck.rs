@@ -52,7 +52,7 @@ mod routes_cli;
 use routes_cli::supervisor_routes;
 mod stack_cli;
 use ck_dashboard_alerts::dashboard_alerts_line;
-use ck_help::{is_builtin_domain, top_help, BUILTIN_DOMAINS};
+use ck_help::{discover_external_domains, is_builtin_domain, top_help, BUILTIN_DOMAINS};
 use ck_setup_cli::SETUP_HELP;
 #[cfg(test)]
 use ck_setup_cli::{parse_setup_command, parse_setup_component};
@@ -258,19 +258,6 @@ fn external_domain_candidates() -> BTreeMap<String, ExternalDomainCandidate> {
     candidates
 }
 
-fn discover_external_domains() -> Vec<ExternalDomain> {
-    external_domain_candidates()
-        .into_values()
-        .filter(|candidate| !is_builtin_domain(&candidate.name))
-        .filter_map(|candidate| {
-            probe_external_domain(&candidate).map(|headline| ExternalDomain {
-                name: candidate.name,
-                headline,
-            })
-        })
-        .collect()
-}
-
 fn probe_external_domain(candidate: &ExternalDomainCandidate) -> Option<String> {
     let Some(cache_path) = domain_probe_cache_path() else {
         return run_domain_probe(&candidate.path);
@@ -438,16 +425,8 @@ fn record_test_probe(path: &Path) {
 #[tokio::main]
 pub(crate) async fn main() {
     let argv = env::args_os().collect::<Vec<_>>();
-    if let Some(result) = setup::bootstrap_entry(&argv) {
-        process::exit(
-            result
-                .map_err(|error| eprintln!("{error}"))
-                .map_or(1, |()| 0),
-        );
-    }
-    // A doctor stream refusal belongs on stdout, not in generic usage output.
-    doctor_cli::exit_on_stream_invocation(&argv);
     let ckni = argv.first().map(Path::new).is_some_and(invoked_as_ckni);
+    ck_help::dispatch_early(&argv, ckni);
     match run(argv).await {
         Ok(()) => process::exit(0),
         Err(err) if ckni => {
@@ -508,7 +487,8 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         return Ok(());
     }
     if let Command::External { domain, tail } = &args.command {
-        return dispatch_external(domain, tail);
+        let cache = ckni || !tail.iter().any(|arg| arg == "--help" || arg == "-h");
+        return dispatch_external(domain, tail, cache);
     }
     if matches!(&args.command, Command::Dashboard) {
         // A bare `ck` typed at a terminal opens the app; piped or redirected,
@@ -1226,7 +1206,7 @@ fn print_static_domains() {
         .iter()
         .map(|domain| (*domain).to_string())
         .collect::<Vec<_>>();
-    for external in discover_external_domains() {
+    for external in discover_external_domains(true) {
         if !domains.iter().any(|domain| domain == &external.name) {
             domains.push(external.name);
         }
@@ -1408,7 +1388,7 @@ fn run_external_domain(path: &Path, tail: &[OsString]) -> Result<(), CkError> {
 /// Dispatch only a binary that completed the domain handshake. The handshake
 /// result is cached, but a changed executable gets a new stamp and is probed
 /// again before it can receive operator input.
-fn dispatch_external(domain: &str, tail: &[OsString]) -> Result<(), CkError> {
+fn dispatch_external(domain: &str, tail: &[OsString], cache: bool) -> Result<(), CkError> {
     let module_ids = module_command_ids();
     let candidate = external_domain_candidates().remove(domain);
     let Some(candidate) = candidate else {
@@ -1421,7 +1401,12 @@ fn dispatch_external(domain: &str, tail: &[OsString]) -> Result<(), CkError> {
             Err(CkError::Message(unknown_external_command_error(domain)))
         };
     };
-    if probe_external_domain(&candidate).is_some() {
+    let accepted = if cache {
+        probe_external_domain(&candidate).is_some()
+    } else {
+        run_domain_probe(&candidate.path).is_some()
+    };
+    if accepted {
         return run_external_domain(&candidate.path, tail);
     }
     if let Some(module_id) = module_ids.get(domain) {

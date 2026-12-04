@@ -1,4 +1,5 @@
 include!("agent_commands_tests.rs");
+include!("catalog_icon_vectors_tests.rs");
 include!("supervisor_health_vectors_tests.rs");
 include!("resource_revision_tests.rs");
 include!("route_open_recovery_tests.rs");

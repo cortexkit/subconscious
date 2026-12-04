@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.56.11
+
+- Add `catalog.list` test vectors for modules with and without a declared icon.
+
 ## 0.56.10
 
 - Log one `subc.control` WARN (not for `anchor_pending`, a normal wait) per refused module settings operation

@@ -1,0 +1,96 @@
+#[tokio::test]
+async fn catalog_icon_v1_vectors() {
+    use sha2::{Digest, Sha256};
+    use std::{fs, path::Path};
+
+    let registry = Arc::new(Registry::default());
+    let supervisor_handle = SupervisorHandle::new();
+    // Catalog entries include the daemon incarnation even for unsupervised modules.
+    let _supervisor = Supervisor::new_for_test(Arc::clone(&registry), RestartPolicy::default())
+        .with_handle(supervisor_handle.clone())
+        .with_daemon_incarnation("catalog-icon-fixture".to_owned());
+    let handler = ControlHandler::new(registry).with_supervisor(supervisor_handle);
+
+    for (connection, module_id, display_name, icon) in [
+        (1, "sample-notes", "Sample Notes", Some("file-text")),
+        (2, "sample-plain", "Sample Plain", None),
+    ] {
+        let manifest = ModuleManifest::builder(module_id, "0.1.0")
+            .protocol_ver(PROTOCOL_VERSION)
+            .display_name(Some(display_name.to_owned()))
+            .unwrap();
+        let manifest = match icon {
+            Some(icon) => manifest.icon(icon).unwrap(),
+            None => manifest,
+        }
+        .build();
+        let hello = ModuleHelloBody {
+            module_capabilities: None,
+            resume_token: None,
+            manifest,
+            protocol_ver: PROTOCOL_VERSION,
+            control_ops: None,
+            launch_nonce: None,
+        };
+        let frame = Frame::build(
+            FrameType::Hello,
+            control_flags(),
+            0,
+            0,
+            1,
+            serde_json::to_vec(&hello).unwrap(),
+        )
+        .unwrap();
+        let ack = handler
+            .handle_control(ConnectionId::new(connection), frame)
+            .unwrap();
+        assert_eq!(ack[0].header.ty, FrameType::HelloAck, "{module_id}");
+    }
+
+    let request = br#"{"op":"catalog.list"}"#;
+    let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 1, request.to_vec()).unwrap();
+    let (ctx, _rx) = route_ctx(ConnectionId::new(3));
+    let replies = handler.handle_control_frame(&ctx, frame).await.unwrap();
+    let [reply] = replies.as_slice() else {
+        panic!("expected one catalog.list reply");
+    };
+    assert_eq!(reply.header.ty, FrameType::Response);
+    let body: Value = serde_json::from_slice(&reply.body).unwrap();
+    let modules = body["modules"].as_array().unwrap();
+    assert_eq!(modules.len(), 2);
+    let entry = |id: &str| modules.iter().find(|module| module["module_id"] == id).unwrap();
+    let notes = entry("sample-notes");
+    assert_eq!(notes["display_name"], "Sample Notes");
+    assert_eq!(notes["icon"], "file-text");
+    let plain = entry("sample-plain");
+    assert_eq!(plain["display_name"], "Sample Plain");
+    assert!(plain.get("icon").is_none(), "icon must be omitted, not null");
+
+    // The full Linux reply lacks the app-trust ops that macOS advertises.
+    if cfg!(target_os = "macos") {
+        return;
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/catalog-icon-v1");
+    let update = std::env::var_os("UPDATE_CATALOG_ICON_VECTORS").is_some();
+    let check_sample = |name: &str, bytes: &[u8]| {
+        let path = root.join(name);
+        if update {
+            fs::write(&path, bytes).unwrap();
+        } else {
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{}", path.display());
+        }
+    };
+    let mut sums = String::new();
+    for (name, body) in [
+        ("catalog-list-request.json", request.as_slice()),
+        ("catalog-list.reply.json", reply.body.as_slice()),
+    ] {
+        let mut bytes = body.to_vec();
+        bytes.push(b'\n');
+        check_sample(name, &bytes);
+        use std::fmt::Write as _;
+        writeln!(sums, "{:x}  {name}", Sha256::digest(&bytes)).unwrap();
+    }
+    check_sample("SHA256SUMS", sums.as_bytes());
+}

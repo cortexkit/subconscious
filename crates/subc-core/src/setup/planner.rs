@@ -511,13 +511,14 @@ fn vault_floor_refusal(observed: &SetupObserved, needs_placement: bool) -> Optio
             (Some((tag, Some(version))), ReleaseAvailability::Available) => {
                 if *version < floor {
                     return Some(format!(
-                        "core needs the vault at {BUS_VAULT_FLOOR} or later; {tag} is older"
+                        "CortexKit needs the vault at {BUS_VAULT_FLOOR} or later; {tag} is older"
                     ));
                 }
             }
             _ => {
                 return Some(
-                    "the vault has no complete release for this computer, and core needs it".into(),
+                    "the vault has no complete release for this computer, and CortexKit needs it"
+                        .into(),
                 )
             }
         }
@@ -629,6 +630,7 @@ fn setup_core_floor_refusal(
     component: Component,
     core_is_being_installed: bool,
 ) -> Option<String> {
+    let name = component.display_name().unwrap_or(component.label());
     let floor = observed.requires_core.get(&component)?;
     let required = match floor.parse::<CoreVersion>() {
         Ok(required) => required,
@@ -643,17 +645,17 @@ fn setup_core_floor_refusal(
     }
     let Some(installed_text) = observed.installed_core_version.as_deref() else {
         return Some(format!(
-            "{component} requires core ≥ {floor}, but the installed core version could not be read"
+            "{name} needs CortexKit {floor} or later, but the installed CortexKit version could not be read"
         ));
     };
     let Ok(installed) = CoreVersion::from_release(installed_text) else {
         return Some(format!(
-            "{component} requires core ≥ {floor}, but the installed core version could not be read (`{installed_text}`)"
+            "{name} needs CortexKit {floor} or later, but the installed CortexKit version could not be read (`{installed_text}`)"
         ));
     };
     (installed < required).then(|| {
         format!(
-            "{component} requires core ≥ {floor}, installed {installed_text}; run `ck upgrade` first"
+            "{name} needs CortexKit {floor} or later; CortexKit {installed_text} is installed. Run `ck upgrade` first."
         )
     })
 }
@@ -1063,7 +1065,7 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
     if super::upgrade_executor::unpaired_nats_upgrade(&plan).is_some() {
         plan.outcomes.push(PlanOutcome::Refusal {
             reason:
-                "the message server is upgraded together with the daemon; upgrade Core together"
+                "the message server is upgraded together with the daemon; upgrade CortexKit together"
                     .into(),
         });
     }
@@ -1086,6 +1088,10 @@ fn append_message_grants(observed: &UpgradeObserved, plan: &mut UpgradePlan) {
 }
 
 fn upgrade_core_floor_refusal(observed: &UpgradeObserved, target: UpgradeTarget) -> Option<String> {
+    let name = target
+        .component
+        .display_name()
+        .unwrap_or(target.component.label());
     let floor = observed.requires_core.get(&target.component)?;
     let required = match floor.parse::<CoreVersion>() {
         Ok(required) => required,
@@ -1111,20 +1117,17 @@ fn upgrade_core_floor_refusal(observed: &UpgradeObserved, target: UpgradeTarget)
     };
     let Some(core_text) = core_text else {
         return Some(format!(
-            "{} requires core ≥ {floor}, but the core version the plan will leave running could not be read",
-            target.component
+            "{name} needs CortexKit {floor} or later, but the CortexKit version the plan will leave running could not be read",
         ));
     };
     let Ok(core_version) = CoreVersion::from_release(core_text) else {
         return Some(format!(
-            "{} requires core ≥ {floor}, but core version `{core_text}` could not be read",
-            target.component
+            "{name} needs CortexKit {floor} or later, but CortexKit version `{core_text}` could not be read",
         ));
     };
     (core_version < required).then(|| {
         format!(
-            "{} requires core ≥ {floor}, but the plan leaves core {core_text}",
-            target.component
+            "{name} needs CortexKit {floor} or later, but the plan leaves CortexKit {core_text}"
         )
     })
 }
@@ -1568,7 +1571,7 @@ mod tests {
     #[test]
     fn setup_requires_usable_claustrum_for_every_install_selection() {
         const UNAVAILABLE: &str =
-            "the vault has no complete release for this computer, and core needs it";
+            "the vault has no complete release for this computer, and CortexKit needs it";
         const OLD_OWNED: &str =
             "the vault is older than this setup needs; run ck upgrade, then ck setup";
         let floor = BUS_VAULT_FLOOR.parse::<CoreVersion>().unwrap();
@@ -1576,7 +1579,7 @@ mod tests {
         assert!(old < floor);
         let old_index = || Some(("claustrum-v0.0.0".into(), Some(old)));
         let too_old = format!(
-            "core needs the vault at {BUS_VAULT_FLOOR} or later; claustrum-v0.0.0 is older"
+            "CortexKit needs the vault at {BUS_VAULT_FLOOR} or later; claustrum-v0.0.0 is older"
         );
 
         for picks in [vec![], vec![Component::Claustrum], vec![Component::Aft]] {
@@ -1751,7 +1754,7 @@ mod tests {
 
     #[test]
     fn bare_setup_platform_goldens() {
-        const COMMON: &str = "install core\ninstall aft\ninstall insula — file/API providers; cookies only from vault deposits on every OS, never browser stores\ninstall claustrum\ninstall synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives\ninstall fusiform (Model Catalog)\ninstall cingulate (Approvals)\ninstall entorhinal (Agents and Projects)\ninstall astrocyte (Spending Tracker)\ninstall striatum (AI Model Routing)\ninstall broca (Model Runner)";
+        const COMMON: &str = "install CortexKit\ninstall aft\ninstall insula — file/API providers; cookies only from vault deposits on every OS, never browser stores\ninstall claustrum\ninstall synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives\ninstall fusiform (Model Catalog)\ninstall cingulate (Approvals)\ninstall entorhinal (Agents and Projects)\ninstall astrocyte (Spending Tracker)\ninstall striatum (AI Model Routing)\ninstall broca (Model Runner)";
         const CEREBELLUM: &str = "install cerebellum (Browser and Computer Use)";
         const PLEXUS: &str = "install plexus (Service Connections)";
         const BASAL: &str = "install basal (Automations)";
@@ -1764,7 +1767,7 @@ mod tests {
         for (target, expected) in [
             (AlphaTarget::DarwinArm64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}")),
             (AlphaTarget::LinuxX64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): agent browser only on Linux")),
-            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{APPS}\nmc: left out — magic-context is not available on this platform yet\nfusiform (Model Catalog): offered on Windows before its own tests run natively there\n{CATALOG}\nstriatum (AI Model Routing): offered on Windows before its own tests run natively there\nbroca (Model Runner): offered on Windows before its own tests run natively there\ncerebellum (Browser and Computer Use): left out — cerebellum is not offered on Windows\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet\nprefrontal (Agent Coordination): left out — prefrontal is not offered on Windows yet")),
+            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{APPS}\nmc: left out — Context and Memory Manager is not available on this platform yet\nfusiform (Model Catalog): offered on Windows before its own tests run natively there\n{CATALOG}\nstriatum (AI Model Routing): offered on Windows before its own tests run natively there\nbroca (Model Runner): offered on Windows before its own tests run natively there\ncerebellum (Browser and Computer Use): left out — Browser and Computer Use is not offered on Windows\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet\nprefrontal (Agent Coordination): left out — Agent Coordination is not offered on Windows yet")),
         ] {
             let mut observed = observed_setup();
             observed.components.clear();
@@ -1843,7 +1846,7 @@ mod tests {
         assert_eq!(
             plan.blocking_outcome(),
             Some(&PlanOutcome::Refusal {
-                reason: "cerebellum is not offered on Windows".into()
+                reason: "Browser and Computer Use is not offered on Windows".into()
             })
         );
     }
@@ -1859,7 +1862,7 @@ mod tests {
         let plan = plan_setup(&observed, &explicit);
         assert!(
             matches!(plan.blocking_outcome(), Some(PlanOutcome::Refusal { reason })
-            if reason.contains("fusiform requires core ≥ 2.0.0"))
+            if reason.contains("Model Catalog needs CortexKit 2.0.0 or later"))
         );
         let plan = plan_setup(&observed, &SetupRequest::install(vec![]));
         assert!(plan.is_authorized());
@@ -2366,6 +2369,21 @@ mod tests {
     }
 
     #[test]
+    fn setup_floor_refusal_names_cortexkit_and_the_components_display_name() {
+        let mut observed = installed_core_setup(Some("0.24.60"));
+        observed
+            .requires_core
+            .insert(Component::Basal, "0.24.70".into());
+
+        assert_eq!(
+            setup_core_floor_refusal(&observed, Component::Basal, false).as_deref(),
+            Some(
+                "Automations needs CortexKit 0.24.70 or later; CortexKit 0.24.60 is installed. Run `ck upgrade` first."
+            )
+        );
+    }
+
+    #[test]
     fn setup_floor_refusal_blocks_runtime_mutations_and_exposes_the_reason() {
         let mut observed = installed_core_setup(Some("0.17.19"));
         observed.runtime = RuntimeState::Missing;
@@ -2375,7 +2393,7 @@ mod tests {
             .blocking_outcome()
             .unwrap()
             .to_string()
-            .contains("requires core ≥ 0.17.20, installed 0.17.19; run `ck upgrade` first"));
+            .contains("needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first."));
         let mut executor = RecordingExecutor::default();
         execute_setup(&plan, ExecutionMode::Apply, &mut executor).unwrap();
         assert!(executor.applied.is_empty());
@@ -2398,7 +2416,7 @@ mod tests {
         )));
         assert!(preview_plan.outcomes.iter().any(|outcome| {
             outcome.to_string()
-                == "refusal: aft requires core ≥ 0.17.20, installed 0.17.19; run `ck upgrade` first"
+                == "refusal: aft needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first."
         }));
 
         let mut preview_executor = RecordingExecutor::default();
@@ -2481,7 +2499,7 @@ mod tests {
         )));
         assert!(plan.outcomes.iter().any(|outcome| {
             outcome.to_string().contains(
-                "aft requires core ≥ 0.17.20, but the installed core version could not be read",
+                "aft needs CortexKit 0.17.20 or later, but the installed CortexKit version could not be read",
             )
         }));
     }
@@ -3052,7 +3070,7 @@ mod tests {
         assert!(plan.outcomes.iter().any(|outcome| matches!(
             outcome,
             PlanOutcome::DeclaredUnavailable { message, .. }
-                if message == "magic-context is not available on this platform yet; nothing was installed."
+                if message == "Context and Memory Manager is not available on this platform yet; nothing was installed."
         )));
         assert!(plan.is_authorized());
     }
@@ -3079,7 +3097,7 @@ mod tests {
         assert!(plan.is_authorized(), "other targets must remain executable");
         assert!(plan.outcomes.iter().any(|outcome| {
             outcome.to_string()
-                == "refusal: aft requires core ≥ 0.18.0, but the plan leaves core 0.17.34"
+                == "refusal: aft needs CortexKit 0.18.0 or later, but the plan leaves CortexKit 0.17.34"
         }));
     }
 
@@ -3117,9 +3135,9 @@ mod tests {
         let below_plan = plan_upgrade(&below);
         assert!(!updates_target(&below_plan, upgrade_target("ck-aft")));
         assert!(below_plan.outcomes.iter().any(|outcome| {
-            outcome
-                .to_string()
-                .contains("aft requires core ≥ 0.17.20, but the plan leaves core 0.17.19")
+            outcome.to_string().contains(
+                "aft needs CortexKit 0.17.20 or later, but the plan leaves CortexKit 0.17.19",
+            )
         }));
 
         let meeting = floor_upgrade_observed("0.17.20", None, Some("0.17.20"));
@@ -3375,7 +3393,7 @@ mod tests {
                 sections: vec!["storage".to_string()],
             }
             .to_string(),
-            "core: configuration change requires a daemon restart (storage)"
+            "CortexKit: configuration change requires a daemon restart (storage)"
         );
         let mut observed = live_runtime_adding_claustrum();
         observed.restart_required = vec!["storage".to_string()];
@@ -3392,7 +3410,7 @@ mod tests {
         );
         assert!(
             rendered.contains(
-                "outcome: core: configuration change requires a daemon restart (storage)"
+                "outcome: CortexKit: configuration change requires a daemon restart (storage)"
             ),
             "{rendered}"
         );

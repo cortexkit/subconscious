@@ -30,7 +30,7 @@ usage:
   entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal,
   callosum, thalamus, prefrontal, occipital, colliculus, engram.
 
-  Bare setup installs core and all available components. The plan says why
+  Bare setup installs CortexKit and all available components. The plan says why
   a component was left out and marks fusiform, striatum and broca as Windows
   previews. Explicit picks also install their needs: for example,
   ck setup --with basal adds cingulate and entorhinal (and their needs).

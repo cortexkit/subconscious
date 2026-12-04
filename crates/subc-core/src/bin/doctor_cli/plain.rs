@@ -18,7 +18,7 @@ pub(super) fn write_summary(
     options: Options,
     local_time: &impl Display,
 ) -> io::Result<()> {
-    writeln!(out, "ck doctor · this Mac · {local_time}\n")?;
+    writeln!(out, "ck doctor · this computer · {local_time}\n")?;
 
     let (notes, attention): (Vec<_>, Vec<_>) =
         report.findings.iter().partition(|f| section(f) == "fine");

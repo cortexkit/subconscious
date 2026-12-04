@@ -122,7 +122,7 @@ impl Roster {
         let hub = self
             .hub
             .as_ref()
-            .ok_or_else(|| message("Callosum did not report a readable current hub."))?;
+            .ok_or_else(|| message("Connected Devices did not report a readable current hub."))?;
         Ok(match hub {
             Hub::ThisComputer => Some(&self.computers[0].fingerprint),
             Hub::Peer(fingerprint) => Some(fingerprint),
@@ -176,7 +176,7 @@ pub(super) async fn read_roster(calls: &mut impl ModuleCalls) -> Result<Roster, 
         .call(callosum::MODULE, callosum::DEVICES_READ, json!({}))
         .await
         .map_err(|_| {
-            message("Callosum did not answer the request for paired computers and the current hub.")
+            message("Connected Devices did not answer the request for paired computers and the current hub.")
         })?;
     parse_roster(&reply)
 }
@@ -189,10 +189,10 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
     let hub = body.get("hub").and_then(parse_hub);
     let devices = body["devices"]
         .as_array()
-        .ok_or_else(|| message("Callosum did not report the paired devices."))?;
+        .ok_or_else(|| message("Connected Devices did not report the paired devices."))?;
     let own = &body["self"];
     let own_fp = fingerprint(own)
-        .ok_or_else(|| message("Callosum did not report this computer's fingerprint."))?;
+        .ok_or_else(|| message("Connected Devices did not report this computer's fingerprint."))?;
     let mut computers = vec![Computer {
         name: own["account_name"].as_str().map(str::to_owned),
         fingerprint: own_fp.to_owned(),
@@ -205,7 +205,7 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
             continue;
         }
         let fp = fingerprint(device).ok_or_else(|| {
-            message("Callosum reported a paired computer without a readable fingerprint.")
+            message("Connected Devices reported a paired computer without a readable fingerprint.")
         })?;
         if fp == own_fp {
             continue;

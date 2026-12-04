@@ -160,7 +160,7 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             target,
             stage: "planning",
             reason:
-                "the message server is upgraded together with the daemon; upgrade Core together"
+                "the message server is upgraded together with the daemon; upgrade CortexKit together"
                     .into(),
             report,
         });
@@ -621,7 +621,10 @@ mod tests {
         };
         let mut backend = RecordingBackend::default();
         let error = execute_upgrade(&plan, &mut backend).unwrap_err();
-        assert!(error.reason.contains("upgrade Core together"), "{error}");
+        assert!(
+            error.reason.contains("upgrade CortexKit together"),
+            "{error}"
+        );
         assert!(backend.calls.is_empty(), "{:?}", backend.calls);
     }
 

@@ -20,7 +20,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 
-pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub status [--json]\n\nUse a computer name or fingerprint. Callosum asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
+pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub status [--json]\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
 
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY: &str = "entorhinal";
@@ -177,11 +177,11 @@ fn admit_failure(error: CallFailure) -> CkError {
                 "This computer hasn't caught up with the shared registry yet; retry shortly."
             }
             "invalid_request" | "invalid_params" => {
-                "Entorhinal rejected the move request. Check that ck and Entorhinal are up to date."
+                "Agents and Projects rejected the move request. Check that ck and Agents and Projects are up to date."
             }
-            _ => "Entorhinal refused to prepare for the hub move.",
+            _ => "Agents and Projects refused to prepare for the hub move.",
         },
-        _ => "Entorhinal did not answer the request to prepare for the hub move.",
+        _ => "Agents and Projects did not answer the request to prepare for the hub move.",
     };
     message(reason)
 }
@@ -191,7 +191,7 @@ fn switch_failure(action: &str, error: &CallFailure) -> CkError {
         CallFailure::Refused(refusal) => match refusal.code.as_str() {
             "fed_operator_confirmation_refused" => "the change was declined.",
             "fed_operator_confirmation_backoff" => {
-                let reason = "Callosum is waiting before it can ask again.";
+                let reason = "Connected Devices is waiting before it can ask again.";
                 if let Some(ms) = refusal
                     .detail
                     .as_ref()
@@ -204,17 +204,17 @@ fn switch_failure(action: &str, error: &CallFailure) -> CkError {
                 }
                 reason
             }
-            "fed_bad_request" => "Callosum did not accept the request.",
-            "fed_not_ready" => "Callosum isn't ready. Try again shortly.",
-            "fed_not_authorized" => "Callosum did not authorize this computer.",
+            "fed_bad_request" => "Connected Devices did not accept the request.",
+            "fed_not_ready" => "Connected Devices isn't ready. Try again shortly.",
+            "fed_not_authorized" => "Connected Devices did not authorize this computer.",
             "fed_not_paired" => "the target is not a verified paired computer.",
             "fed_target_unavailable" => "the target is unavailable. Try again when it reconnects.",
-            _ => "Callosum refused the hub change.",
+            _ => "Connected Devices refused the hub change.",
         },
-        CallFailure::RouteUnavailable => "the Callosum route is unavailable.",
+        CallFailure::RouteUnavailable => "the Connected Devices route is unavailable.",
         CallFailure::NoReply => {
             return message(
-                "Callosum did not confirm the hub change. Check `ck hub status` before retrying.",
+                "Connected Devices did not confirm the hub change. Check `ck hub status` before retrying.",
             );
         }
     };
@@ -324,7 +324,7 @@ async fn run_with(
         || admitted["result"]["hold_until_ms"].as_i64().is_none()
     {
         return Err(message(
-            "Entorhinal did not confirm that the hub move was admitted.",
+            "Agents and Projects did not confirm that the hub move was admitted.",
         ));
     }
     let params = if target.this_computer {

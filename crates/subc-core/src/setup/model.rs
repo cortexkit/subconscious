@@ -107,13 +107,13 @@ impl Component {
     pub const fn unavailable_message(self, target: AlphaTarget) -> Option<&'static str> {
         match (self, target) {
             (Self::Mc, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
-                Some("magic-context is not available on this platform yet; nothing was installed.")
+                Some("Context and Memory Manager is not available on this platform yet; nothing was installed.")
             }
             (Self::Cerebellum, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
-                Some("cerebellum is not offered on Windows")
+                Some("Browser and Computer Use is not offered on Windows")
             }
             (Self::Prefrontal, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
-                Some("prefrontal is not offered on Windows yet")
+                Some("Agent Coordination is not offered on Windows yet")
             }
             _ => None,
         }
@@ -199,7 +199,11 @@ impl Component {
 
 impl fmt::Display for Component {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.label())
+        // The release-index and journal id stays `core`; operator text does not.
+        match self {
+            Self::Core => formatter.write_str("CortexKit"),
+            _ => formatter.write_str(self.label()),
+        }
     }
 }
 
@@ -734,7 +738,7 @@ impl fmt::Display for PlanOutcome {
             }
             Self::CoreRestartRequired { sections } => write!(
                 formatter,
-                "core: configuration change requires a daemon restart ({})",
+                "CortexKit: configuration change requires a daemon restart ({})",
                 sections.join(", ")
             ),
             Self::UnsupervisedModule { target } => write!(
@@ -1233,11 +1237,16 @@ pub fn version_transition(target: &str, from: &str, to: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::CoreVersion;
+    use super::{Component, CoreVersion};
+
+    #[test]
+    fn core_display_is_cortexkit_without_changing_its_release_label() {
+        assert_eq!(Component::Core.to_string(), "CortexKit");
+        assert_eq!(Component::Core.label(), "core");
+    }
 
     #[test]
     fn module_name_prefers_the_declared_name_then_the_built_in_one_then_the_id() {
-        use super::Component;
         assert_eq!(
             Component::module_name(Some("Example Vault"), "claustrum"),
             "Example Vault"

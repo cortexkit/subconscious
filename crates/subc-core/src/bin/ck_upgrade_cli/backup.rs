@@ -87,7 +87,7 @@ fn decide(
 
 pub(super) fn undo_line(finished: u64) -> String {
     format!(
-        "If something breaks, `ck upgrade --undo` puts the previous versions back until {}.",
+        "If something breaks, `ck upgrade --undo` puts the previous versions back at least until {}.",
         subc_core::setup::undo_deadline(finished)
     )
 }
@@ -186,7 +186,7 @@ mod tests {
 
         let deadline = Local.with_ymd_and_hms(2024, 1, 2, 12, 34, 0).unwrap();
         let finished = u64::try_from(deadline.timestamp_millis()).unwrap() - 86_400_000;
-        assert_eq!(undo_line(finished), "If something breaks, `ck upgrade --undo` puts the previous versions back until Tuesday 12:34.");
+        assert_eq!(undo_line(finished), "If something breaks, `ck upgrade --undo` puts the previous versions back at least until Tuesday 12:34.");
         assert_eq!(
             NO_BACKUP,
             "No backup was taken, so this upgrade can't be undone."

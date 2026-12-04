@@ -279,7 +279,11 @@ impl Prompter for Terminal {
         } else {
             "No module stop is needed.\n"
         });
-        prompt.push_str("Apply this fix? [y/N] ");
+        prompt.push_str(if fix.class() == cortexkit_doctor::FixClass::Risky {
+            "Apply this risky fix? [y/N] "
+        } else {
+            "Apply this fix? [y/N] "
+        });
         self.yes(&prompt)
     }
 

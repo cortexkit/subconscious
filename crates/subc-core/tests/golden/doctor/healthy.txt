@@ -1,4 +1,4 @@
-ck doctor · this Mac · 10:24
+ck doctor · this computer · 10:24
 
 Fine
   Daemon running (0.17 cores, 145 MB)

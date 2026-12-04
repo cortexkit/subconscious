@@ -2147,8 +2147,8 @@ fn fixture_hub_entry(bin: &Path, data: &Path) -> Value {
 
 #[cfg(not(windows))]
 const SETUP_HUB_UNAVAILABLE: &str =
-    "Message-bus hub: not done — Callosum did not answer. Run `ck callosum hub set self` later.\n";
-const SETUP_MAINTENANCE_NO_CHANGE: &str = "Install an idle message hub entry\n  Message hub entry: nothing changed (existing entry kept)\nLet the message module use this computer's message-plane keys\n  Message-plane grants: nothing changed (all already granted)\nNothing changed.\nMessage-bus hub: not done — Callosum did not answer. Run `ck callosum hub set self` later.\n";
+    "Message-bus hub: not done — Connected Devices did not answer. Run `ck callosum hub set self` later.\n";
+const SETUP_MAINTENANCE_NO_CHANGE: &str = "Install an idle message hub entry\n  Message hub entry: nothing changed (existing entry kept)\nLet the message module use this computer's message-plane keys\n  Message-plane grants: nothing changed (all already granted)\nNothing changed.\nMessage-bus hub: not done — Connected Devices did not answer. Run `ck callosum hub set self` later.\n";
 const UPGRADE_MAINTENANCE_PREFIX: &str = "Message hub entry: nothing changed (existing entry kept)\nLet the message module use this computer's message-plane keys\nMessage-plane grants: nothing changed (all already granted)\n";
 
 /// Default setup leaves key-store selection to the vault on every platform.
@@ -2858,7 +2858,7 @@ fn setup_core_drift_floor_refusal_is_actionable_and_never_mutates() {
         assert_exit(&output, 1);
         assert_eq!(
             text(&output.stdout),
-            "aft requires core ≥ 0.17.20, installed 0.17.19; run `ck upgrade` first\n"
+            "aft needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first.\n"
         );
         assert_eq!(fs::read(&config_path).unwrap(), config_bytes);
         assert_eq!(fs::read(&manifest_path).unwrap(), manifest_before);
@@ -2961,7 +2961,7 @@ fn setup_without_a_vault_release_refuses_before_placing_core() {
         assert_exit(&output, 1);
         assert_eq!(
             text(&output.stdout),
-            "the vault has no complete release for this computer, and core needs it\n"
+            "the vault has no complete release for this computer, and CortexKit needs it\n"
         );
         assert_eq!(fs::read_dir(data.join("bin")).unwrap().count(), 0);
         assert!(!data.join("installer-manifest.json").exists());
@@ -3415,7 +3415,7 @@ fn setup_without_a_terminal_or_with_yes_skips_only_the_hub_without_a_choice() {
 }
 
 #[test]
-fn setup_adding_a_computer_prints_enrollment_and_pairing() {
+fn setup_adding_a_computer_prints_enrollment_pairing_and_join() {
     let fixture = SetupFixture::installed("ck-setup-add-computer");
     let index = serve_signed_index(|base| setup_index(base, None));
     let output = fixture
@@ -3424,12 +3424,14 @@ fn setup_adding_a_computer_prints_enrollment_and_pairing() {
         .unwrap();
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
-    assert!(
-        stdout.contains("Run `ck callosum enroll` and approve enrollment on an existing device.")
-    );
     assert!(stdout.contains(
-        "Run `ck callosum pair --computer <name of your hub computer>` on both computers."
+        "On the new computer, run `ck callosum enroll`; approve the enrollment on an existing device."
     ));
+    assert!(stdout.contains(
+        "On each computer, run `ck callosum pair --computer <name of the other computer>`."
+    ));
+    assert!(stdout.contains("On the new computer, run `ck hub join <hub computer>`."));
+    assert!(!stdout.contains("on both computers"));
     assert!(!stdout.contains("hub set self"));
 }
 
@@ -4252,7 +4254,7 @@ fn bare_setup_dry_run_plans_the_new_stack_modules_from_the_signed_index() {
     ] {
         if label == "prefrontal" && cfg!(windows) {
             assert!(
-                stdout.contains("prefrontal is not offered on Windows yet"),
+                stdout.contains("Agent Coordination is not offered on Windows yet"),
                 "{stdout}"
             );
             assert!(
@@ -4372,7 +4374,7 @@ fn setup_verbose_keeps_every_preexisting_outcome_line() {
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
     for outcome in [
-        "  outcome: no-op: core is already correct",
+        "  outcome: no-op: CortexKit is already correct",
         "  outcome: no-op: per-user runtime is already registered and live",
     ] {
         assert!(stdout.contains(outcome), "missing {outcome:?}:\n{stdout}");
@@ -5452,7 +5454,7 @@ fn assert_upgrade_refuses_incomplete_core_release(missing: &str) {
     let stdout = text(&output.stdout);
     assert!(
         stdout.contains(&format!(
-            "core: no {missing}-{}.zip asset in subc-core-v0.17.10 yet",
+            "CortexKit: no {missing}-{}.zip asset in subc-core-v0.17.10 yet",
             host_target()
         )),
         "{stdout}"

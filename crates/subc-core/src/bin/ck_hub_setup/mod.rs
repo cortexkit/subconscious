@@ -111,7 +111,7 @@ async fn read_devices(calls: &mut impl ModuleCalls) -> Result<Value, NotDone> {
     calls
         .call(callosum::MODULE, callosum::DEVICES_READ, json!({}))
         .await
-        .map_err(|_| unavailable("Callosum", HUB_REMEDY))
+        .map_err(|_| unavailable("Connected Devices", HUB_REMEDY))
 }
 
 fn retry_delay(method: &str, refusal: &ErrorBody) -> Option<Duration> {
@@ -159,7 +159,7 @@ async fn retry(
 
 fn hub_failure(error: CallFailure) -> NotDone {
     let CallFailure::Refused(refusal) = error else {
-        return unavailable("Callosum", HUB_REMEDY);
+        return unavailable("Connected Devices", HUB_REMEDY);
     };
     let reason = match refusal.code.as_str() {
         "fed_operator_confirmation_refused" => "hub approval was declined or unavailable".into(),
@@ -171,12 +171,12 @@ fn hub_failure(error: CallFailure) -> NotDone {
         // without it: an unattended install must never prompt, and must never
         // make a member of an existing fleet its own hub.
         "fed_bad_request" => {
-            "Callosum could not set the hub without checking for other computers".into()
+            "Connected Devices could not set the hub without checking for other computers".into()
         }
         "fed_not_ready" | "fed_operator_confirmation_backoff" => {
-            "Callosum was not ready to set the hub".into()
+            "Connected Devices was not ready to set the hub".into()
         }
-        _ => format!("Callosum could not set the hub ({})", refusal.code),
+        _ => format!("Connected Devices could not set the hub ({})", refusal.code),
     };
     NotDone {
         reason,
@@ -186,13 +186,13 @@ fn hub_failure(error: CallFailure) -> NotDone {
 
 fn registry_failure(error: CallFailure) -> NotDone {
     let CallFailure::Refused(refusal) = error else {
-        return unavailable("Entorhinal", REGISTRY_REMEDY);
+        return unavailable("Agents and Projects", REGISTRY_REMEDY);
     };
     let reason = match refusal.code.as_str() {
         "agents_not_imported" => {
             return NotDone {
-                reason: "Prefrontal has not started yet".into(),
-                remedy: "Start Prefrontal once, then run `ck projects log enable`.",
+                reason: "Agent Coordination has not started yet".into(),
+                remedy: "Start Agent Coordination once, then run `ck projects log enable`.",
             }
         }
         "operator_declined" => "shared registry approval was declined".into(),
@@ -201,7 +201,7 @@ fn registry_failure(error: CallFailure) -> NotDone {
             "the shared registry was not ready to enable".into()
         }
         _ => format!(
-            "Entorhinal could not enable the shared registry ({})",
+            "Agents and Projects could not enable the shared registry ({})",
             refusal.code
         ),
     };
@@ -227,7 +227,7 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
         .map_err(registry_failure)?;
     if reply.get("result").unwrap_or(&reply)["state"] != "enabled" {
         return Err(NotDone {
-            reason: "Entorhinal did not report the shared registry as enabled".into(),
+            reason: "Agents and Projects did not report the shared registry as enabled".into(),
             remedy: REGISTRY_REMEDY,
         });
     }
@@ -300,14 +300,15 @@ pub(super) async fn run_setup(computer: Option<SetupComputer>, may_ask: bool) {
         Some(SetupComputer::First) => report(
             match connect(None).await {
                 Ok(mut calls) => first_computer(&mut calls).await,
-                Err(_) => Err(unavailable("Callosum", HUB_REMEDY)),
+                Err(_) => Err(unavailable("Connected Devices", HUB_REMEDY)),
             },
             false,
         ),
         Some(SetupComputer::Additional) => {
             println!("Message-bus hub: join your existing computers:");
-            println!("  1. Run `ck callosum enroll` and approve enrollment on an existing device.");
-            println!("  2. Run `ck callosum pair --computer <name of your hub computer>` on both computers.");
+            println!("  1. On the new computer, run `ck callosum enroll`; approve the enrollment on an existing device.");
+            println!("  2. On each computer, run `ck callosum pair --computer <name of the other computer>`.");
+            println!("  3. On the new computer, run `ck hub join <hub computer>`.");
         }
         None => println!("{HUB_SKIPPED}"),
     }
@@ -436,7 +437,7 @@ mod tests {
         )));
         assert!(error
             .to_string()
-            .contains("Start Prefrontal once, then run `ck projects log enable`."));
+            .contains("Start Agent Coordination once, then run `ck projects log enable`."));
     }
 
     #[tokio::test]

@@ -145,7 +145,7 @@ fi
 case "$raw_os" in
   Darwin) os="darwin" ;;
   Linux) os="linux" ;;
-  *) refuse "unsupported-platform" "${raw_os}-${raw_arch}; supported tuples are darwin-arm64, linux-x64, windows-x64" ;;
+  *) refuse "unsupported-platform" "${raw_os}-${raw_arch}; supported tuples are darwin-arm64, linux-x64, linux-arm64, windows-x64, windows-arm64" ;;
 esac
 case "$raw_arch" in
   arm64|aarch64) arch="arm64" ;;
@@ -154,7 +154,7 @@ case "$raw_arch" in
 esac
 case "${os}-${arch}" in
   darwin-arm64|linux-x64|linux-arm64) ;;
-  *) refuse "unsupported-platform" "${os}-${arch}; supported tuples are darwin-arm64, linux-x64, linux-arm64, windows-x64" ;;
+  *) refuse "unsupported-platform" "${os}-${arch}; supported tuples are darwin-arm64, linux-x64, linux-arm64, windows-x64, windows-arm64" ;;
 esac
 
 if [[ "$os" == "linux" ]]; then

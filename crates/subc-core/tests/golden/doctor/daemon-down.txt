@@ -1,4 +1,4 @@
-ck doctor · this Mac · 10:24
+ck doctor · this computer · 10:24
 
 1 thing needs attention
   ! The daemon isn't running.

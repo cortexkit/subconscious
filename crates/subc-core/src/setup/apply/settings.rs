@@ -104,7 +104,7 @@ impl Chrome<'_> {
 }
 
 fn chrome_absent() -> String {
-    "cerebellum settings not written: Google Chrome not found; the agent browser stays off".into()
+    "Browser and Computer Use settings not written: Google Chrome not found; the agent browser stays off".into()
 }
 
 pub(super) fn cerebellum_precondition(platform: RuntimePlatform) -> Option<String> {

@@ -71,7 +71,7 @@ ck setup
 
 `ck setup` places the daemon (`ck-subc`) and the MCP gateway (`ck-subc-mcp`),
 writes the daemon configuration (`<config home>/cortexkit/subc.jsonc`), registers
-the daemon with your login session's service manager, and starts it. Every core
+the daemon with your login session's service manager, and starts it. Every CortexKit
 installation through `ck setup` includes the Claustrum vault and the local
 message bus (`nats-server` and `ckbus`), even when you pick individual modules.
 Setup configures and starts the bus automatically; it reports an existing
@@ -89,9 +89,10 @@ starts the shared registry. If either needs your approval and cannot finish,
 setup reports what to run later. Local features still work; shared rooms,
 agent locations, and memory sharing wait for the hub and registry.
 
-On an additional computer, setup leaves the hub alone. Run `ck callosum enroll`
-and approve enrollment on an existing device. Then run
-`ck callosum pair --computer <name of your hub computer>` on both computers.
+On an additional computer, setup leaves the hub alone. On the new computer, run
+`ck callosum enroll` and approve the enrollment on an existing device. On each
+computer, run `ck callosum pair --computer <name of the other computer>`. Then,
+on the new computer, run `ck hub join <hub computer>`.
 
 | Platform | Service registration |
 | --- | --- |
@@ -153,7 +154,7 @@ Bare `ck setup` selects all components and explains any optional ones it leaves
 out. It does not prompt to select modules. The vault is not optional: setup
 refuses before installing anything if it needs to place the vault but no
 complete, compatible release is available, or if the installed vault it would
-keep is too old. You cannot remove the vault while keeping core installed.
+keep is too old. You cannot remove the vault while keeping CortexKit installed.
 Insula's file/API providers do not read browser stores; cookies come only from
 vault deposits on every OS.
 
@@ -198,7 +199,7 @@ The modules the daemon runs are presented to an agent as one MCP server,
 `ck subc-mcp shim`.
 Name the harness so the tool surface can be shaped for it.
 
-Core setup installs and configures the supervised `subc-mcp` gateway, including
+CortexKit setup installs and configures the supervised `subc-mcp` gateway, including
 its `module` argument and `reserved: true` admission. The shim connects to that
 gateway's runtime connection file; it does not start a second gateway. For an
 older install missing the gateway entry, run `ck setup` again. Setup adds the
@@ -233,7 +234,7 @@ Session attribution works when the daemon supervises `subc-mcp`: the module
 registers records using its current supervised launch nonce. Its module entry
 uses `reserved: true` for admission as `reserved:subc-mcp`; the supervised
 launch nonce, not the reserved flag alone, supplies attribution authority.
-Core setup writes this entry on fresh installs and repairs its absence on a
+CortexKit setup writes this entry on fresh installs and repairs its absence on a
 rerun. Attribution requires
 daemon 0.36.35 or newer advertising `scope-workdir/v1` through
 `server.describe`, as well as scope sync/apply support. Older daemons keep
@@ -293,7 +294,7 @@ kept.
   one start retry. If it ends again, upgrade reports "the daemon did not stay
   running", including process presence, task/job state and last result, rather
   than spending the 180-second health budget on a start that has already ended.
-- Supervised modules, including `subc-mcp` configured by core setup, restart
+- Supervised modules, including `subc-mcp` configured by CortexKit setup, restart
   through `supervisor.restart`; the upgrade waits up to 180 seconds for each to
   report healthy. If a module is not supervised on this host, upgrade says its
   restart was omitted rather than starting an independent process. The

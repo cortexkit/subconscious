@@ -49,7 +49,7 @@ Field by field, each with the reason it is where it is:
   bound** — never `[]`.
 - **`<message>`** — free text, positional. Positional over `msg="…"` because
   every line in this fleet is read by a human before it is read by a parser,
-  and the machine consumers we have (two doctors, `ck logs`) key on the fixed
+  and the machine consumers we have (two doctor commands, `ck module logs`) key on the fixed
   columns and on message words, never on extracting the message as a field.
   The event is structured underneath (`tracing` / the TS twin's record), so a
   JSON renderer is a formatter swap if one is ever needed, not a call-site
@@ -146,7 +146,7 @@ it, until the spec says one thing and twenty repos do another and the next
 reader cannot tell a requirement from a residue.
 
 The intent stands as a FUTURE affordance: if `subc-protocol` grows a logger
-field, a module may declare its names so `ck logs <id> --loggers` can list them
+field, a module may declare its names so `ck module logs <id> --loggers` can list them
 and `ck daemon lint` can check them. Until then, adopt without declaring.
 Runtime never depended on it either way — the crate does not refuse an
 undeclared name (a refusal inside a logging call is a worse failure than an
@@ -268,7 +268,7 @@ invariant from the other end.
   a module's data, and a background task unlinking inside `engram/logs/` would
   cross it for a job the writer does correctly. The one case the writer cannot
   cover — a retired module that never starts again — is an **operator verb**
-  (`ck logs prune`, later), where the operator owns everything and no boundary
+  (a future `ck module logs prune`), where the operator owns everything and no boundary
   is crossed.
 - `max_age_days` bounds the set independently of rate; the segment alarm
   bounds the rate's visibility. Rate-driven loggers (upload progress, walk

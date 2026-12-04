@@ -23,6 +23,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 const CK: &str = env!("CARGO_BIN_EXE_ck-under-test");
 const FIXTURE: &str = env!("CARGO_BIN_EXE_doctor-module-fixture");
 const FIX_PROMPT: &str = "Apply this fix? [y/N]";
+const RISKY_FIX_PROMPT: &str = "Apply this risky fix? [y/N]";
 const DEEP_STOP_PROMPT: &str = "Stop blocked for up to 30 minutes to finish its deep checks? Agents that use it wait until it is back.";
 const TITLE_PROMPT: &str = "Issue title (required):";
 const DESCRIPTION_PROMPT: &str = "Issue description (optional):";
@@ -753,6 +754,21 @@ fn doctor_module_prompt_uses_the_terminal_with_stdout_redirected() {
     assert!(stdout.contains("Module fix module.failed [safe]: applied; fixed"));
     assert!(!stdout.contains("safe: The fixture state needs repair."));
     assert!(rig.stage(&program, "recheck.finished").exists());
+}
+
+#[test]
+fn doctor_plain_fix_prompt_labels_a_risky_fix() {
+    let mut rig = Rig::new();
+    let program = rig.program("risky", json!({"risky": true, "record_fix": true}));
+    let mut tty = Tty::start(&rig.command(&["doctor", "--fix"]));
+    tty.expect(RISKY_FIX_PROMPT, 1);
+    let plan = tty.read_terminal();
+    assert!(plan.contains("risky: The fixture state needs repair."));
+    assert!(plan.contains("No module stop is needed."));
+    tty.send("n\n");
+    let (stdout, _) = tty.finish(1);
+    assert!(stdout.contains("Module fix module.failed [risky]: declined"));
+    assert!(!rig.stage(&program, "fix.started").exists());
 }
 
 #[test]
@@ -2075,7 +2091,10 @@ fn doctor_plain_distinguishes_declared_failure_from_usage_and_shows_verbose_note
     );
     let output = rig.output(&["doctor"]);
     let stdout = text(&output.stdout);
-    assert!(stdout.starts_with("ck doctor · this Mac · "), "{stdout}");
+    assert!(
+        stdout.starts_with("ck doctor · this computer · "),
+        "{stdout}"
+    );
     assert!(
         stdout.contains("  ! declared's check exited without a report.\n"),
         "{stdout}"

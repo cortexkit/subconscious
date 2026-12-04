@@ -132,7 +132,7 @@ fn startup(args: &[OsString], resume_requested: bool) {
              from subc.jsonc under the XDG config directory.\n\n\
               flags:\n  \
                 --version   print the version and exit\n  \
-                --build-info print offline core version and build identity as JSON\n  \
+                --build-info print offline CortexKit version and build identity as JSON\n  \
                 --config-store-root <absolute path> service-pinned configuration authority store\n  \
                 --help      print this and exit\n\n\
              To inspect or control a running daemon use `ck` (`ck module list`,\n\

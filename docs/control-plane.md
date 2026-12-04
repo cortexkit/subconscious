@@ -182,9 +182,9 @@ The [config vocabulary](../crates/subc-config/vocabulary.schema.json) defines th
 `new_sessions` means the module takes the change at once but applies it only to
 sessions (agent sessions, conversations) that start afterwards; the daemon
 delivers it exactly like `live`, restarting and rebinding nothing, and apps can
-show it as "Applies to new sessions". A core that predates `new_sessions`
+show it as "Applies to new sessions". A daemon that predates `new_sessions`
 refuses it as an unknown value and with it the module's whole declaration, so a
-module declares `new_sessions` only after the core it runs under accepts it.
+module declares `new_sessions` only after the daemon it runs under accepts it.
 
 On an unstamped install, when a valid user settings edit changes a
 `module_restart` field and no changed field requires `daemon_restart`, the
@@ -222,8 +222,8 @@ refuses the declaration as `schema_invalid` at the offending node. The four
 annotations are forbidden inside opaque `x-ck-kind: "json"` schemas. They do
 not affect value validation or layer merging (arrays still replace wholesale)
 or approval semantics and never appear in review
-text. A core that predates them refuses them and with them the module's whole
-declaration, so use them only after the running core accepts them.
+text. A daemon that predates them refuses them and with them the module's whole
+declaration, so use them only after the running daemon accepts them.
 
 A managed value can list scalar types (`string`, `number`, `integer`, `boolean`).
 An overlay replaces it and may use a different listed type. For arbitrary JSON

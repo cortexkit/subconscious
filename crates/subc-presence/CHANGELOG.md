@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- Title the Windows credential prompt "CortexKit confirmation".
+
 ## 0.2.3
 
 - Use the fixed Linux system D-Bus socket for polkit authorization.

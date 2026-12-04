@@ -158,12 +158,12 @@ The future code runtime exposes only tool bindings from the resolved policy (§2
 ## 5. subc-core invariants this design must NOT violate (the boundary, restated)
 
 1. subc-core never deserializes a tool-call body (rules out firewall/shadow-scan
-   in core).
+   in the daemon).
 2. The tool-surface policy is **module/caller state**, never subc-core state.
 3. Reliability (circuit breaker / retry / cache / idempotency) is module-side,
-   never core.
+   never the daemon.
 4. subc-core is model-agnostic — per-model scoping is caller composition only.
-5. code-mode's QuickJS runtime is a module; the core just routes its
+5. code-mode's QuickJS runtime is a module; the daemon just routes its
    consumer-side tool dispatches like any other module-to-module call.
 
 ---

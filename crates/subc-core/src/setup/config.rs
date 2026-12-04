@@ -1085,7 +1085,7 @@ mod tests {
             Component::Claustrum,
             Component::Synapse,
         ] {
-            let root = fixture_path(&format!("program-name-{component}"));
+            let root = fixture_path(&format!("program-name-{}", component.label()));
             let config = root.join("subc.jsonc");
             let change = plan_component(&config, component, &root)
                 .expect("additive")

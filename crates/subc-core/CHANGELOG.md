@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.75
+
+- Operator-facing setup and upgrade text now calls the installed package CortexKit and the background program the daemon, without changing machine-facing component ids.
+- Correct setup, doctor, upgrade, module-help, installer, and vault key-path guidance; use module display names in operator messages.
+
 ## 0.24.74
 
 - Show help at the selected `ck` command before opening a connection or

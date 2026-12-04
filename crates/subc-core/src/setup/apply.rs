@@ -1181,7 +1181,7 @@ fn run_auth_bootstrap(
         if key_path.is_some() {
             error
         } else {
-            format!("{error}\n{}", auth_key_path_hint())
+            format!("{error}\n{}", auth_key_path_hint(data_dir))
         }
     })?;
     if let Some(key_path) = key_path {
@@ -1197,19 +1197,23 @@ fn run_auth_bootstrap(
     Ok(())
 }
 
-fn auth_key_path_hint() -> String {
+fn auth_key_path_hint(data_dir: &Path) -> String {
+    let keys = data_dir.join("keys");
+    let key = keys.join("claustrum-master.key");
     #[cfg(not(windows))]
     {
-        "hint: for a key file instead of the OS key store, run: install -d -m 700 ~/.config/cortexkit/secrets && ck setup claustrum --key-path ~/.config/cortexkit/secrets/master.key".to_string()
+        let keys = components::display_home_path(&keys);
+        let key = components::display_home_path(&key);
+        format!(
+            "hint: for a key file instead of the OS key store, run: install -d -m 700 {keys} && ck setup claustrum --key-path {key}"
+        )
     }
     #[cfg(windows)]
     {
-        let config = subc_daemon::daemon_config::default_config_path();
-        let secrets = config.parent().unwrap_or(Path::new(".")).join("secrets");
         format!(
-            "hint: for a key file instead of the OS key store, run in PowerShell: New-Item -ItemType Directory -Force \"{0}\" | Out-Null; ck setup claustrum --key-path \"{1}\"",
-            secrets.display(),
-            secrets.join("master.key").display()
+            "hint: for a key file instead of the OS key store, run in PowerShell: New-Item -ItemType Directory -Force \"{}\" | Out-Null; ck setup claustrum --key-path \"{}\"",
+            keys.display(),
+            key.display()
         )
     }
 }
@@ -1737,7 +1741,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.starts_with("Secret Service unavailable; use --key-path\n"));
-        assert!(error.contains(&auth_key_path_hint()), "{error}");
+        #[cfg(not(windows))]
+        {
+            let keys = components::display_home_path(&root.path().join("keys"));
+            let key = components::display_home_path(&root.path().join("keys/claustrum-master.key"));
+            assert!(
+                error.contains(&format!(
+                    "install -d -m 700 {keys} && ck setup claustrum --key-path {key}"
+                )),
+                "{error}"
+            );
+        }
+        #[cfg(windows)]
+        {
+            let keys = root.path().join("keys");
+            let key = keys.join("claustrum-master.key");
+            assert!(
+                error.contains(&format!(
+                    "New-Item -ItemType Directory -Force \"{}\" | Out-Null; ck setup claustrum --key-path \"{}\"",
+                    keys.display(),
+                    key.display()
+                )),
+                "{error}"
+            );
+        }
+        assert!(!error.contains(".config/cortexkit/secrets"), "{error}");
         assert!(!root.join("claustrum/master.key").exists());
     }
 

@@ -221,7 +221,7 @@ async fn unreadable_hub_and_old_hub_id_do_not_admit() {
     let (result, _, _) = calls.run(move_to("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Callosum did not report a readable current hub."
+        "Connected Devices did not report a readable current hub."
     );
 
     let mut calls = Calls::default();
@@ -249,12 +249,12 @@ async fn admission_refusals_never_switch_or_cancel() {
         (
             "invalid_request",
             None,
-            "Entorhinal rejected the move request. Check that ck and Entorhinal are up to date.",
+            "Agents and Projects rejected the move request. Check that ck and Agents and Projects are up to date.",
         ),
         (
             "invalid_params",
             None,
-            "Entorhinal rejected the move request. Check that ck and Entorhinal are up to date.",
+            "Agents and Projects rejected the move request. Check that ck and Agents and Projects are up to date.",
         ),
     ] {
         let mut calls = Calls::default();
@@ -269,6 +269,20 @@ async fn admission_refusals_never_switch_or_cancel() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn malformed_admission_names_agents_and_projects() {
+    let mut calls = Calls::default();
+    calls.prepare(self_hub(), bus(Some(OLD), "ok"));
+    calls.admit(Ok(json!({"result":{"admitted":true}})));
+
+    let (result, out, err) = calls.run(move_to("Studio"), false).await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Agents and Projects did not confirm that the hub move was admitted."
+    );
+    assert!(out.is_empty() && err.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn switch_refusals_release_the_admission_hold() {
     for (code, detail, line) in [
         (
@@ -279,22 +293,22 @@ async fn switch_refusals_release_the_admission_hold() {
         (
             "fed_operator_confirmation_backoff",
             Some(json!({"retry_after_ms":3400})),
-            "Not moved: Callosum is waiting before it can ask again. Try again in 4 seconds.",
+            "Not moved: Connected Devices is waiting before it can ask again. Try again in 4 seconds.",
         ),
         (
             "fed_bad_request",
             None,
-            "Not moved: Callosum did not accept the request.",
+            "Not moved: Connected Devices did not accept the request.",
         ),
         (
             "fed_not_ready",
             None,
-            "Not moved: Callosum isn't ready. Try again shortly.",
+            "Not moved: Connected Devices isn't ready. Try again shortly.",
         ),
         (
             "fed_not_authorized",
             None,
-            "Not moved: Callosum did not authorize this computer.",
+            "Not moved: Connected Devices did not authorize this computer.",
         ),
         (
             "fed_not_paired",
@@ -332,7 +346,7 @@ async fn a_lost_switch_reply_does_not_cancel_a_possible_move() {
     let (result, out, err) = calls.run(move_to("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Callosum did not confirm the hub change. Check `ck hub status` before retrying."
+        "Connected Devices did not confirm the hub change. Check `ck hub status` before retrying."
     );
     assert!(out.is_empty() && err.is_empty());
 }
@@ -825,7 +839,7 @@ async fn entorhinal_vectors_cancel_cleared_true_and_false() {
         assert_eq!(result.exit_code(), 1, "cleared {cleared}");
         assert_eq!(
             result.to_string(),
-            "Not moved: Callosum isn't ready. Try again shortly."
+            "Not moved: Connected Devices isn't ready. Try again shortly."
         );
         assert!(out.is_empty() && err.is_empty());
     }

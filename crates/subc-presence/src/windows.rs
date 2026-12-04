@@ -177,7 +177,7 @@ impl Owner {
                     CreateWindowExW(
                         WINDOW_EX_STYLE::default(),
                         w!("STATIC"),
-                        w!("subc operator confirmation"),
+                        w!("CortexKit confirmation"),
                         WS_OVERLAPPED,
                         0,
                         0,
@@ -533,7 +533,7 @@ fn credentials(text: &str, state: &Mutex<State>) -> Outcome {
         cbSize: size_of::<CREDUI_INFOW>() as u32,
         hwndParent: window,
         pszMessageText: PCWSTR(text.as_ptr()),
-        pszCaptionText: w!("subc operator confirmation"),
+        pszCaptionText: w!("CortexKit confirmation"),
         ..Default::default()
     };
     let mut package = 0;

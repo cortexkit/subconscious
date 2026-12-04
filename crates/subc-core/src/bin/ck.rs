@@ -386,7 +386,7 @@ const MODULE_HELP: &str = "ck module — inspect and control supervised modules\
     --tag <tag>             show one canonical tag
     --level <level>         show this level and more severe levels
     --lane <source>         select module, stderr, daemon, or a harness lane
-  ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module (persists until start)\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
+  ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module; start re-enables it\n    A daemon restart or rescan re-applies the configured enabled value\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
 
 const CATALOG_HELP: &str = "ck catalog — what is registered with the daemon right now\n\nusage: ck [--json] catalog [<module-id>]\n\n  ck catalog         every module registered on the wire\n  ck catalog <id>    one module, exit 1 if it is not registered\n\nThis is the REGISTRY, not the supervisor roster: a module that connected and\nregistered itself appears here even though the daemon did not spawn it, so\n'ck module list' will not show it. Harnesses waiting for a module to come up\nshould poll this.";
 
@@ -6532,8 +6532,7 @@ fn setup_unavailable_message(
                 setup::PlatformObservation::Unsupported(target) => target.to_string(),
             };
             Some(format!(
-                "{} has no {target} release yet; nothing was installed.",
-                component.label()
+                "{component} has no {target} release yet; nothing was installed.",
             ))
         }
         setup::PlanOutcome::DeclaredUnavailable { message, .. } => Some(message.clone()),
@@ -6542,15 +6541,48 @@ fn setup_unavailable_message(
 }
 
 #[cfg(test)]
+mod module_help_tests {
+    use super::MODULE_HELP;
+
+    #[test]
+    fn stop_help_names_start_restart_and_rescan_semantics() {
+        assert!(MODULE_HELP.contains("disable and stop a module; start re-enables it"));
+        assert!(MODULE_HELP
+            .contains("A daemon restart or rescan re-applies the configured enabled value"));
+        assert!(!MODULE_HELP.contains("persists until start"));
+    }
+}
+
+#[cfg(test)]
 mod setup_message_tests {
     use super::*;
+
+    #[test]
+    fn setup_unavailable_release_uses_the_cortexkit_display_name() {
+        let mut observed = setup::SetupObserved::unconfigured_current_host();
+        observed.platform = setup::PlatformObservation::Supported(setup::AlphaTarget::LinuxArm64);
+        let mut plan = setup::plan_setup(
+            &observed,
+            &setup::SetupRequest::install(vec![setup::Component::Core]),
+        );
+        plan.outcomes = vec![setup::PlanOutcome::ReleaseIncomplete {
+            component: setup::Component::Core,
+            release_tag: "private-test-core".into(),
+            missing_asset: "ck-subc-linux-arm64.zip".into(),
+        }];
+
+        assert_eq!(
+            setup_unavailable_message(&plan, &observed).as_deref(),
+            Some("CortexKit has no linux-arm64 release yet; nothing was installed.")
+        );
+    }
 
     #[test]
     fn setup_declared_unavailable_renders_each_stored_message_verbatim() {
         let observed = setup::SetupObserved::unconfigured_current_host();
         for message in [
             "Owner's plugin installation instructions:\n  install the plugin",
-            "magic-context is not available on this platform yet; nothing was installed.",
+            "Context and Memory Manager is not available on this platform yet; nothing was installed.",
         ] {
             let mut plan = setup::plan_setup(
                 &observed,

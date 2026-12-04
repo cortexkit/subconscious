@@ -71,7 +71,7 @@ New module-control-plane op, daemon → module on the module control channel:
   "op": "health.check",
   "status": "ok" | "degraded" | "failing",
   "detail": "<human-readable string>",   // optional; absent when omitted (never null)
-  "metrics": { /* JSON object */ },       // optional; opaque to the core; ≤16 KiB
+  "metrics": { /* JSON object */ },       // optional; opaque to the daemon; ≤16 KiB
                                           // serialized or the prober truncates it
                                           // from supervisor.health (status still acts)
   "summary": "<one plain sentence>"       // optional; for people; dropped by the
@@ -86,7 +86,7 @@ Rules:
 - Reply must be CHEAP (in-memory state only). Deadline is enforced by the
   prober, not the module.
 - `status` is the ONLY field subc acts on. `detail`/`metrics` are carried
-  opaque (thin core) and surfaced via `supervisor.health` / logs.
+  opaque to the daemon and surfaced via `supervisor.health` / logs.
 - A module that cannot answer within the deadline is L2-unresponsive — that is
   a stronger signal than any self-report and is evaluated first.
 - The op is advertised via the HELLO `control_ops` grant (§4); it is never

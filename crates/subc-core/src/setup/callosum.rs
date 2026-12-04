@@ -40,14 +40,14 @@ pub fn hub(body: &Value) -> Result<Hub, &'static str> {
         Some(hub) => match hub.get("source").and_then(Value::as_str) {
             Some("self") => Ok(Hub::ThisComputer),
             Some(_) => Ok(Hub::Other),
-            None => Err("Callosum did not report where the hub is"),
+            None => Err("Connected Devices did not report where the hub is"),
         },
-        None => Err("Callosum did not report whether a hub is set"),
+        None => Err("Connected Devices did not report whether a hub is set"),
     }
 }
 
 pub fn has_other_computer(body: &Value) -> Result<bool, &'static str> {
-    const INVALID: &str = "Callosum did not report the other devices";
+    const INVALID: &str = "Connected Devices did not report the other devices";
     let body = body.get("result").unwrap_or(body);
     let devices = body["devices"].as_array().ok_or(INVALID)?;
     for row in devices {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.56.19
+
+- Build against subc-presence 0.2.4: the Windows confirmation prompt is titled "CortexKit confirmation".
+
 ## 0.56.18
 
 - Tests: pin which route openers cannot obtain operator app metadata on a module bind.

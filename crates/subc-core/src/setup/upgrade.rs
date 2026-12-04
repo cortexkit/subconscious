@@ -1244,17 +1244,17 @@ impl SystemUpgradeBackend {
         )
         .map_err(|error| format!("could not read managed ck-subc build identity: {error}"))?;
         if !output.status.success() {
-            return Err("refusal: managed ck-subc does not report offline build identity; cannot verify the running core release".to_string());
+            return Err("refusal: managed ck-subc does not report offline build identity; cannot verify the running daemon release".to_string());
         }
         let disk: CoreBuildInfo = serde_json::from_slice(&output.stdout)
             .map_err(|error| format!("invalid managed ck-subc build identity: {error}"))?;
         if !disk.has_identity() {
-            return Err("refusal: managed ck-subc build identity is unavailable; cannot verify the running core release".to_string());
+            return Err("refusal: managed ck-subc build identity is unavailable; cannot verify the running daemon release".to_string());
         }
         let version = super::components::observed_binary_version(destination)
             .ok_or_else(|| "could not read managed ck-subc release version".to_string())?;
         if disk.core_version != version || version != self.expected_version(target)? {
-            return Err(format!("refusal: managed ck-subc reports core {}, expected {}; cannot verify the running core release", disk.core_version, self.expected_version(target)?));
+            return Err(format!("refusal: managed ck-subc reports CortexKit {}, expected {}; cannot verify the running daemon release", disk.core_version, self.expected_version(target)?));
         }
         Ok(disk)
     }

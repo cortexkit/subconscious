@@ -79,7 +79,7 @@ impl SetupBackend {
         } else {
             self.paths
                 .config_path
-                .with_file_name(format!("{component}.jsonc"))
+                .with_file_name(format!("{}.jsonc", component.label()))
         };
         if component == Component::Broca {
             let program = self.auth_program();

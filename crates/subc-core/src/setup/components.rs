@@ -206,7 +206,7 @@ impl ReleaseArtifactSource {
         let target_assets = entry
             .assets
             .get(target.label())
-            .ok_or_else(|| format!("{} has no {} release", component.label(), target.label()))?;
+            .ok_or_else(|| format!("{component} has no {} release", target.label()))?;
         let assets = binaries
             .iter()
             .map(|binary| {

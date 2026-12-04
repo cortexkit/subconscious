@@ -7,7 +7,7 @@ One resident subc-supervised module owns the child-process lifecycle of third-pa
 servers (npm/uvx/binary), so plexus can dispatch to local MCP servers by module id over the route
 plane without spawning processes itself. Process lifecycle stays out of plexus (the
 credential-holding process must never gain a way to place arbitrary npm packages beside its binding
-key) and out of the daemon core (subc stays a stateless router/supervisor). The adapter is the
+key) and out of the daemon (subc stays a stateless router/supervisor). The adapter is the
 single place where untrusted third-party server processes are spawned, bounded, idle-shed, and torn
 down.
 

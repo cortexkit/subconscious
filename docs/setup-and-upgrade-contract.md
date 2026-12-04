@@ -109,7 +109,7 @@ key before the worker switches to signing with it.
       "published_at_ms": 1788400000000,
       "version": "0.14.1",                  // present when the tag carries one
       "train": null,                         // present for train-tagged components (mc): the tag's build sha id
-      "requires_core": null,                 // modules: the oldest core (ck-subc) this release registers against; null = no declared floor
+      "requires_core": null,                 // modules: the oldest CortexKit (ck-subc) version this release registers against; null = no declared floor
       "assets": {
         "darwin-arm64": {
           "ck-subc": { "url": "https://github.com/cortexkit/subconscious/releases/download/subc-core-v0.14.1/ck-subc-darwin-arm64.zip",
@@ -160,7 +160,7 @@ Rules:
   The owner publishes it in `release-manifest.json` (`{"stores":{"db/index.sqlite":2}}`)
   and the ingester copies the object into the component entry. An absent field,
   `null`, or `{}` declares no stores; the ingester leaves the index field out
-  for an absent or `null` declaration. Core's declaration is ignored.
+  for an absent or `null` declaration. CortexKit's declaration is ignored.
   Both the ingester and `ck` require an object with unique keys and integer
   values from 1 to 2147483647. Keys are relative to the module's data folder,
   use `/` separators, and may not contain empty, `.` or `..` segments,
@@ -235,7 +235,7 @@ not use a platform mapping table or an aggregate digest manifest.
 
 The binaries each component needs on each target are listed in
 `component_binaries_for_target` (`crates/subc-core/src/setup/components.rs`).
-Core includes `ck-subc`, `ck-subc-mcp`, `ck-script-runner-bun`,
+CortexKit includes `ck-subc`, `ck-subc-mcp`, `ck-script-runner-bun`,
 `ck-script-runner-python`, `ck-nats-engine`, `ck-nats-server`, and `ck-bus`
 from this repository's release lane; `ck` itself is placed by the bootstrap
 installer. On macOS Synapse requires `ck-synapse`, `ck-synapse-opctl`,
@@ -277,12 +277,12 @@ treated as managed binaries.
 
 The command surface is:
 
-- `ck setup` selects core and all components: `aft`, `mc`, `insula`, `claustrum`,
+- `ck setup` selects CortexKit and all components: `aft`, `mc`, `insula`, `claustrum`,
   `synapse`, `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`,
   `broca`, `cerebellum`, `plexus`, `basal`, `callosum`, `thalamus`, `prefrontal`,
   `occipital`, `colliculus`, and `engram`. Bare setup explains why it left out each
   optional component, including dependents whose needs could not be satisfied.
-  It still installs the rest. Core and the vault cannot be left out. The plan
+  It still installs the rest. CortexKit and the vault cannot be left out. The plan
   marks fusiform, striatum and broca as Windows previews: they are offered
   before their own tests run natively there.
 - `ck setup broca` selects one component. `ck setup --with cerebellum,cingulate`
@@ -290,9 +290,9 @@ The command surface is:
   plan names any missing ones added implicitly. A required component that cannot
   be installed blocks the request, except that an explicit `ck setup mc` keeps
   its existing unavailable notices when not published or on Windows.
-- Every setup that installs core installs or keeps the Claustrum vault and
+- Every setup that installs CortexKit installs or keeps the Claustrum vault and
   configures the local message bus, even on a component-specific setup. The
-  planner refuses to remove Claustrum while core remains installed. When
+  planner refuses to remove Claustrum while CortexKit remains installed. When
   placing the vault, it requires a complete release for the host at or above
   `BUS_VAULT_FLOOR`, the first version with `ck auth public-key`. If setup
   keeps an owned `ck-auth`, it checks that binary's version instead; an older
@@ -332,7 +332,7 @@ The command surface is:
   already enabled, and otherwise uses
   `ck-plexus-admin` to ask for operator confirmation. A refusal is not an install
   failure. Upgrade does not offer to change the policy.
-- `ck setup --with basal` selects Core, Cingulate, Entorhinal and their
+- `ck setup --with basal` selects CortexKit, Cingulate, Entorhinal and their
   dependencies. It installs `ck-basal` and `ck-basal-worker` in the same managed
   binary directory and writes a reserved `modules.basal` entry with a
   registration channel so the daemon can bind registration to its own child.
@@ -343,7 +343,7 @@ The command surface is:
   worker and then the module, and starts Basal and checks its health. On a
   placement failure, the journal restores both old binaries before restarting
   Basal. Upgrade does not start a module that was left disabled.
-- `ck setup callosum` installs `ck-callosum`, needs Core and Claustrum, and
+- `ck setup callosum` installs `ck-callosum`, needs CortexKit and Claustrum, and
   writes a reserved `modules.callosum` entry with a registration channel, the
   reserved `fed:` prefix and `FED_PROFILE` pointing at the data directory's
   `callosum/fed-profile.json`. It creates that profile only if absent, enabling
@@ -357,7 +357,7 @@ The command surface is:
   empty, so a paired phone or desktop gets no operations until configured by
   hand. Known gap: **declaration-based access** would let modules declare the
   operations paired devices may call instead of requiring manual lists.
-- `ck setup thalamus` installs `ck-thalamus-harness`, needs Core and Claustrum,
+- `ck setup thalamus` installs `ck-thalamus-harness`, needs CortexKit and Claustrum,
   and grants `reserved:thalamus-harness` read access to the vault's `llm-provider`
   and `llm-gateway` categories. Setup writes a reserved `modules.thalamus-harness` entry with a
   registration channel and `carry_containment: true`, but no settings file.
@@ -366,7 +366,7 @@ The command surface is:
   deployed. Known gap: **ck setup places Thalamus host plugins** will cover the
   bundled plugins, hosts, deployment configuration and sign-in plugin.
 - `ck setup prefrontal` installs `ck-prefrontal` on macOS and Linux and needs
-  only Core. Setup writes a reserved `modules.prefrontal` entry with a
+  only CortexKit. Setup writes a reserved `modules.prefrontal` entry with a
   registration channel. The daemon treats it as critical and reports degraded
   health without restarting it solely for being degraded. Setup does not write
   a Prefrontal settings file. In the vault, setup creates `kem:mac-push:1` and
@@ -374,15 +374,15 @@ The command surface is:
   exact read and seal access to the former and exact read and sign access to
   the latter. Prefrontal is not offered on Windows until its port is complete.
 - `ck setup occipital` installs `ck-occipital` for app chats. It needs only
-  Core and uses its managed storage. Setup writes a reserved `modules.occipital`
+  CortexKit and uses its managed storage. Setup writes a reserved `modules.occipital`
   entry with a registration channel and binds `app-server/v1` and
   `tool-display/v1` to `occipital` in `reserved_capabilities`. Occipital needs
   no vault grants or settings file. Callosum controls access from paired devices.
-- `ck setup colliculus` installs `ck-colliculus`, selecting Core, Striatum,
+- `ck setup colliculus` installs `ck-colliculus`, selecting CortexKit, Striatum,
   Claustrum and Fusiform. It writes a reserved `modules.colliculus` entry with a
   registration channel and grants `reserved:colliculus` read access to the
   vault's `media-provider` category. Setup does not write Colliculus settings.
-- `ck setup engram` installs `ck-engram` and needs only Core. Setup writes a
+- `ck setup engram` installs `ck-engram` and needs only CortexKit. Setup writes a
   reserved `modules.engram` entry with a registration channel, but no settings
   file. Setup grants `reserved:engram` exact `open` access to `kem:bus-seal:1`.
   Engram creates its own data directory and catalog.
@@ -429,20 +429,20 @@ match alone does not establish ownership.
 `ck-bus` is an exception: setup and upgrade refuse any occupied unowned
 `ck-bus` destination before changes, even when the file is byte-identical to
 the release. Neither command executes or adopts it. Move it aside before
-rerunning either command. An owned pre-bus core that lacks `ck-bus` gets the
+rerunning either command. An owned pre-bus CortexKit installation that lacks `ck-bus` gets the
 missing binary as a later companion under either command; setup does not
 replace the owned daemon to add it.
 
-The installed core release comes from the managed `ck-subc --version`, whether
+The installed CortexKit release comes from the managed `ck-subc --version`, whether
 the daemon is running or stopped. The connection file's `daemon_ver` identifies
 the separately versioned `subc-daemon` library and must not be compared with a
-core release or a module's `requires_core` floor.
+CortexKit release or a module's `requires_core` floor.
 
-Upgrade discovery uses the managed binary's core release as well. After
+Upgrade discovery uses the managed binary's CortexKit release as well. After
 activation, reading the disk version alone is not evidence about the running
-daemon. `ck-subc --build-info` is an offline JSON probe (core version, build SHA,
+daemon. `ck-subc --build-info` is an offline JSON probe (CortexKit version, build SHA,
 lock digest), evaluated before runtime/configuration or daemon startup. Upgrade
-requires its core version and `--version` to equal the expected release, then
+requires its CortexKit version and `--version` to equal the expected release, then
 compares its build SHA and lock digest with the authenticated running daemon's
 `server.describe` response (`ck --json daemon`). A healthy old daemon with a
 different build does not satisfy readiness or verification. Missing, malformed,
@@ -454,7 +454,7 @@ before a write and refuses a conflicting user-owned value by naming the key
 and leaving the file byte-identical. Adding one component must not disturb
 another component’s valid configuration.
 
-Core configuration includes `version: 1`, `storage.backend: "sqlite"`, and
+CortexKit configuration includes `version: 1`, `storage.backend: "sqlite"`, and
 `modules.subc-mcp` with `program` set to the binary home's `ck-subc-mcp`
 (`ck-subc-mcp.exe` on Windows), `args: ["module"]`, and `reserved: true`.
 The shim needs the connection file written by this daemon-supervised gateway;
@@ -711,20 +711,20 @@ so the ordering fails loudly if the premise ever moves.
 The floor a module declares (`requires_core`) is enforced by the planner,
 never by the executor:
 
-- `ck upgrade` compares each module's `requires_core` with the **core
-  version the plan will leave running** — the index's core release when
-  core is in the plan, the installed daemon otherwise. A module whose
+- `ck upgrade` compares each module's `requires_core` with the **CortexKit
+  version the plan will leave running** — the index's CortexKit release when
+  CortexKit is in the plan, the installed daemon otherwise. A module whose
   floor is above that is not upgraded; the plan carries a `Refusal` naming
-  the module, its floor, and the core version that falls short, and every
+  the module, its floor, and the CortexKit version that falls short, and every
   other target proceeds. Daemon-first ordering already covers the common
-  case (core and the module bump together); the check exists for the case
-  the order cannot fix, an index whose core is behind a module's floor.
-- `ck setup <module>` compares `requires_core` with the **installed** daemon
+  case (CortexKit and the module bump together); the check exists for the case
+  the order cannot fix, an index whose CortexKit release is behind a module's floor.
+- `ck setup <module>` compares `requires_core` with the **installed CortexKit**
   version (`"${XDG_DATA_HOME:-$HOME/.local/share}/cortexkit/bin/ck-subc" --version`; the catalog build when the daemon is live).
-  Below the floor it refuses before downloading anything — "requires core
-  ≥ X, installed Y; run `ck upgrade` first" — because setup must not
+  Below the floor it refuses before downloading anything — "needs CortexKit
+  X or later; CortexKit Y is installed. Run `ck upgrade` first." — because setup must not
   silently replace the daemon to satisfy a module. A fresh `ck setup`
-  installs core from the same index first, so the floor holds by
+  installs CortexKit from the same index first, so the floor holds by
   construction there.
 - Comparison is numeric on `MAJOR.MINOR.PATCH`; a `requires_core` that does
   not parse is a refusal of that module naming the malformed value (the
@@ -735,7 +735,7 @@ Restart semantics are target-specific:
 - The daemon restarts through its platform service manager, with a 30-second
   drain and service-manager initiation acknowledgement. It does not use the
   module restart path.
-- Supervised modules, including core setup's `subc-mcp`, restart through
+- Supervised modules, including CortexKit setup's `subc-mcp`, restart through
   `supervisor.restart`, with initiation
   acknowledgement and completion polling; their clients absorb the transition
   through retry patience. A module absent from the supervisor roster keeps its

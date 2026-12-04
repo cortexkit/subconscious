@@ -181,7 +181,16 @@ fn published_ck_auth_bootstrap_respects_key_store_selection() {
     );
     let vault_text = refusal.split("\nhint:").next().unwrap();
     assert!(vault_text.contains("--key-path"), "{refusal}");
-    assert!(refusal.contains("install -d -m 700 ~/.config/cortexkit/secrets && ck setup claustrum --key-path ~/.config/cortexkit/secrets/master.key"), "{refusal}");
+    let keys = case.data_dir().join("keys");
+    let key = keys.join("claustrum-master.key");
+    let keys = components::display_home_path(&keys);
+    let key = components::display_home_path(&key);
+    assert!(
+        refusal.contains(&format!(
+            "install -d -m 700 {keys} && ck setup claustrum --key-path {key}"
+        )),
+        "{refusal}"
+    );
 
     // An explicit key file outside the data folder: the vault takes it and
     // records it, in an owner-only folder.

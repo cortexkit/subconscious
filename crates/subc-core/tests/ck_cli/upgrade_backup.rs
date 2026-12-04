@@ -5,7 +5,7 @@ use subc_core::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const UNDO_AVAILABLE: &str =
-    "If something breaks, `ck upgrade --undo` puts the previous versions back until Friday 00:00.";
+    "If something breaks, `ck upgrade --undo` puts the previous versions back at least until Friday 00:00.";
 const NO_UNDO: &str = "No backup was taken, so this upgrade can't be undone.";
 
 #[test]

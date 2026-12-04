@@ -1,0 +1,112 @@
+use std::process::Command;
+
+use ed25519_dalek::{Signer, SigningKey};
+
+use super::*;
+
+const FIXTURE_INDEX: &[u8] = br#"{
+  "schema": 1, "channel": "stable", "generated_at_ms": 0,
+  "components": {"alfonso-desktop": {
+    "release": "v1.2.3", "version": "1.2.3",
+    "assets": {"linux-x64": {"alfonso-desktop": {
+      "url": "https://example.com/archive.zip",
+      "sha256": "archive-digest", "executable_sha256": "executable-digest"
+    }}, "linux-arm64": {"alfonso-desktop": {
+      "url": "https://example.com/older-archive.zip", "sha256": "older-archive-digest"
+    }}}
+  }}
+}"#;
+
+fn fixture_key() -> SigningKey {
+    // The public RFC 8032 test vector seed is never used to sign releases.
+    let seed = include_str!("../tests/fixtures/index-signing-seed.b64").trim();
+    let seed = base64::engine::general_purpose::STANDARD
+        .decode(seed)
+        .unwrap();
+    SigningKey::from_bytes(&seed.try_into().unwrap())
+}
+
+fn sign(key: &SigningKey, bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(key.sign(bytes).to_bytes())
+}
+
+#[test]
+fn verification_accepts_the_exact_signed_bytes_only() {
+    let key = fixture_key();
+    let pubkey = key.verifying_key().to_bytes();
+    assert_ne!(pubkey, RELEASE_INDEX_PUBKEY);
+    let signature = sign(&key, FIXTURE_INDEX);
+    let index = verify_and_parse_with_key(FIXTURE_INDEX, &signature, &pubkey).unwrap();
+    let app = &index.components["alfonso-desktop"];
+    let asset = &app.assets["linux-x64"]["alfonso-desktop"];
+    assert_eq!(
+        asset.executable_sha256.as_deref(),
+        Some("executable-digest")
+    );
+    assert_eq!(asset.sha256, "archive-digest");
+    assert!(app.assets["linux-arm64"]["alfonso-desktop"]
+        .executable_sha256
+        .is_none());
+    assert_eq!(
+        index.generated_at_ms, 0,
+        "verification does not apply freshness"
+    );
+
+    let mut tampered = FIXTURE_INDEX.to_vec();
+    tampered[1] = b' ';
+    for (bytes, signature, key) in [
+        (tampered.as_slice(), signature.as_str(), &pubkey),
+        (FIXTURE_INDEX, signature.as_str(), &RELEASE_INDEX_PUBKEY),
+        (FIXTURE_INDEX, "not-base64", &pubkey),
+    ] {
+        assert!(matches!(
+            verify_and_parse_with_key(bytes, signature, key),
+            Err(VerifyError::SignatureInvalid)
+        ));
+    }
+    assert!(matches!(
+        verify_and_parse_with_key(b"{}", &sign(&key, b"{}"), &pubkey),
+        Err(VerifyError::Malformed(_))
+    ));
+}
+
+#[test]
+fn verification_environment_obeys_test_support() {
+    const CHILD: &str = "RELEASE_INDEX_VERIFY_CHILD";
+    let key = fixture_key();
+    if let Some(case) = std::env::var_os(CHILD) {
+        let accepted = cfg!(feature = "test-support") && case == "valid";
+        let signature = sign(&key, FIXTURE_INDEX);
+        assert_eq!(
+            verify_and_parse(FIXTURE_INDEX, &signature).is_ok(),
+            accepted
+        );
+        assert_eq!(
+            release_index_pubkey(),
+            if accepted {
+                key.verifying_key().to_bytes()
+            } else {
+                RELEASE_INDEX_PUBKEY
+            }
+        );
+        return;
+    }
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(key.verifying_key().to_bytes());
+    for (case, value) in [("valid", encoded.as_str()), ("invalid", "YWJj")] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::verification_environment_obeys_test_support",
+            ])
+            .env(CHILD, case)
+            .env("CK_TEST_RELEASE_INDEX_PUBKEY", value)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}

@@ -927,6 +927,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-release-index"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "hex-literal",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cortexkit-store-types"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3357,7 +3371,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.75"
+version = "0.24.76"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3367,6 +3381,7 @@ dependencies = [
  "cortexkit-doctor-conformance",
  "cortexkit-log",
  "cortexkit-paths",
+ "cortexkit-release-index",
  "cortexkit-test-support",
  "crossterm",
  "ed25519-dalek",
@@ -3406,12 +3421,13 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.56.19"
+version = "0.56.20"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
  "cortexkit-paths",
  "cortexkit-project-identity",
+ "cortexkit-release-index",
  "cortexkit-test-support",
  "ed25519-dalek",
  "fs4",

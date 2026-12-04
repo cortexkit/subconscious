@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.76
+
+- Build against cortexkit-release-index 0.1.0 and subc-daemon 0.56.20.
+
 ## 0.24.75
 
 - Operator-facing setup and upgrade text now calls the installed package CortexKit and the background program the daemon, without changing machine-facing component ids.

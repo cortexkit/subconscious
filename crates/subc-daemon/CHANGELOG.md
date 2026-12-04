@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.20
+
+- Build against cortexkit-release-index 0.1.0. Enable its release-key and Linux
+  version-floor overrides only through the non-default `test-support` feature.
+
 ## 0.56.19
 
 - Build against subc-presence 0.2.4: the Windows confirmation prompt is titled "CortexKit confirmation".

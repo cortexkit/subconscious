@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.56.19"
+version = "0.56.20"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -10,7 +10,7 @@ repository = "https://github.com/cortexkit/subconscious"
 [features]
 bench-harness = []
 loom = []
-test-support = ["subc-os/test-support"]
+test-support = ["cortexkit-release-index/test-support", "subc-os/test-support"]
 dev-desktop-approval = []
 dev-placement = []
 
@@ -44,6 +44,7 @@ base64 = "0.22"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-project-identity = "=0.1.6"
+cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.1.0" }
 ed25519-dalek = "2"
 fs4 = "1"
 getrandom = "0.2"

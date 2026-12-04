@@ -1,0 +1,124 @@
+//! The signed CortexKit release index and its Linux on-disk layout.
+
+use std::collections::BTreeMap;
+
+use base64::Engine;
+use ed25519_dalek::{Signature, VerifyingKey};
+use hex_literal::hex;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+/// A new verifying key ships in readers before the index producer switches keys.
+pub const RELEASE_INDEX_PUBKEY: [u8; 32] =
+    hex!("abee088dcc7cc2a0ddcf979ae75b58437fb50c8a0f931306b6f9db055d676897");
+
+/// Key generation expected when verifying `index.json.sig`.
+pub const RELEASE_INDEX_KEY_GENERATION: u32 = 1;
+
+/// The signed release document. Unknown fields are ignored so that new fields
+/// can be added without breaking existing readers.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReleaseIndex {
+    pub schema: u32,
+    pub channel: String,
+    pub generated_at_ms: u64,
+    #[serde(default)]
+    pub components: BTreeMap<String, IndexComponent>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct IndexComponent {
+    pub release: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub requires_core: Option<String>,
+    /// Decode this declaration separately so malformed data only refuses its component.
+    #[serde(default)]
+    pub stores: Option<Box<RawValue>>,
+    #[serde(default)]
+    pub assets: BTreeMap<String, BTreeMap<String, IndexAsset>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct IndexAsset {
+    pub url: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub reports: Option<String>,
+    /// SHA-256 of the executable itself, distinct from the archive's `sha256`.
+    #[serde(default)]
+    pub executable_sha256: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum VerifyError {
+    SignatureInvalid,
+    Malformed(serde_json::Error),
+}
+
+impl std::fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SignatureInvalid => f.write_str("release index signature is invalid"),
+            Self::Malformed(error) => write!(f, "release index is malformed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for VerifyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Malformed(error) => Some(error),
+            Self::SignatureInvalid => None,
+        }
+    }
+}
+
+/// Return the compiled release key. Only test builds can override it at runtime.
+pub fn release_index_pubkey() -> [u8; 32] {
+    #[cfg(feature = "test-support")]
+    if let Some(key) = std::env::var("CK_TEST_RELEASE_INDEX_PUBKEY")
+        .ok()
+        .and_then(|encoded| {
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .ok()
+        })
+        .and_then(|decoded| decoded.try_into().ok())
+    {
+        return key;
+    }
+    RELEASE_INDEX_PUBKEY
+}
+
+/// Verify the exact index bytes before parsing. Freshness is a caller policy:
+/// a kept index can describe an installed app long after it was downloaded.
+pub fn verify_and_parse(bytes: &[u8], signature_base64: &str) -> Result<ReleaseIndex, VerifyError> {
+    verify_and_parse_with_key(bytes, signature_base64, &release_index_pubkey())
+}
+
+/// Verify with an explicitly supplied key, rather than the compiled policy.
+pub fn verify_and_parse_with_key(
+    bytes: &[u8],
+    signature_base64: &str,
+    pubkey: &[u8; 32],
+) -> Result<ReleaseIndex, VerifyError> {
+    let signature = base64::engine::general_purpose::STANDARD
+        .decode(signature_base64)
+        .map_err(|_| VerifyError::SignatureInvalid)?;
+    let signature =
+        Signature::try_from(signature.as_slice()).map_err(|_| VerifyError::SignatureInvalid)?;
+    let key = VerifyingKey::from_bytes(pubkey).map_err(|_| VerifyError::SignatureInvalid)?;
+    key.verify_strict(bytes, &signature)
+        .map_err(|_| VerifyError::SignatureInvalid)?;
+    serde_json::from_slice(bytes).map_err(VerifyError::Malformed)
+}
+
+#[cfg(test)]
+mod tests;

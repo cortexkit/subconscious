@@ -38,7 +38,7 @@ write_current_responses() {
   local crate
   for crate in subc-config subc-protocol subc-os subc-transport subc-control subc-client-rs \
     subc-jsonc subc-cgroup subc-uptime subc-jobobject subc-presence \
-    subc-daemon cortexkit-bus-testkit; do
+    cortexkit-release-index subc-daemon cortexkit-bus-testkit; do
     write_response "$dir" "$crate" "$(manifest_version "$crate")"
   done
 }

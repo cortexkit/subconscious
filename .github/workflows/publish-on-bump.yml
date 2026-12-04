@@ -41,6 +41,7 @@ jobs:
       os_version: ${{ steps.versions.outputs.os_version }}
       jobobject_version: ${{ steps.versions.outputs.jobobject_version }}
       presence_version: ${{ steps.versions.outputs.presence_version }}
+      release_index_version: ${{ steps.versions.outputs.release_index_version }}
       daemon_version: ${{ steps.versions.outputs.daemon_version }}
       bus_testkit_version: ${{ steps.versions.outputs.bus_testkit_version }}
     steps:
@@ -73,6 +74,7 @@ jobs:
             echo "os_version=$(find_version subc-os)"
             echo "jobobject_version=$(find_version subc-jobobject)"
             echo "presence_version=$(find_version subc-presence)"
+            echo "release_index_version=$(find_version cortexkit-release-index)"
             echo "daemon_version=$(find_version subc-daemon)"
             echo "bus_testkit_version=$(find_version cortexkit-bus-testkit)"
           } >> "$GITHUB_OUTPUT"
@@ -251,11 +253,24 @@ jobs:
     secrets:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
+  publish_release_index:
+    name: Publish cortexkit-release-index
+    needs: detect
+    if: ${{ needs.detect.outputs.release_index_version != '' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-crate.yml
+    with:
+      crate: cortexkit-release-index
+      version: ${{ needs.detect.outputs.release_index_version }}
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
   # The daemon depends on every crate above except subc-client-rs, so it runs
   # only after each of them either published or had nothing to publish.
   publish_daemon:
     name: Publish subc-daemon
-    needs: [detect, publish_config, publish_protocol, publish_transport, publish_control, publish_jsonc, publish_cgroup, publish_uptime, publish_os, publish_jobobject, publish_presence]
+    needs: [detect, publish_config, publish_protocol, publish_transport, publish_control, publish_jsonc, publish_cgroup, publish_uptime, publish_os, publish_jobobject, publish_presence, publish_release_index]
     if: >-
       ${{
         always() &&
@@ -270,6 +285,7 @@ jobs:
         (needs.publish_os.result == 'success' || needs.publish_os.result == 'skipped') &&
         (needs.publish_jobobject.result == 'success' || needs.publish_jobobject.result == 'skipped') &&
         (needs.publish_presence.result == 'success' || needs.publish_presence.result == 'skipped') &&
+        (needs.publish_release_index.result == 'success' || needs.publish_release_index.result == 'skipped') &&
         needs.detect.outputs.daemon_version != ''
       }}
     permissions:

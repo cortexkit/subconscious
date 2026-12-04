@@ -78,6 +78,7 @@ wire_crates=(
   subc-uptime
   subc-jobobject
   subc-presence
+  cortexkit-release-index
   subc-daemon
   cortexkit-bus-testkit
 )

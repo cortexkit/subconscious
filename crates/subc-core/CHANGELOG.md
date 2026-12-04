@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.77
+
+- Tests: the terminal prompt helper allows a command 60 seconds to exit, because a loaded Windows runner can take most of the old 15 seconds just to start it under ConPTY.
+- Tests: the in-place upgrade rig retries an upgrade the daemon refuses as `upgrade_busy` / `settings` while it is still delivering module settings after boot.
+
 ## 0.24.76
 
 - Build against cortexkit-release-index 0.1.0 and subc-daemon 0.56.20.

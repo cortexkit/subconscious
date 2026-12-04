@@ -3,6 +3,9 @@ use std::{
     process::Command,
 };
 
+/// How long a command under the terminal may run before the helper kills it.
+const TERMINAL_EXIT_SECS: u64 = 60;
+
 // A real terminal is needed here: setting a width or a color variable alone
 // would never exercise stdout's terminal/pipe dispatch boundary.
 pub fn screen(command: &Command) -> vt100::Parser {
@@ -81,7 +84,10 @@ fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100
     });
     let mut child = pair.slave.spawn_command(builder).unwrap();
     drop(pair.slave);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    // A loaded Windows runner can take several seconds to start the command
+    // under ConPTY and draw its prompt; the bound only catches a command that
+    // never exits, so it is generous rather than tight.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(TERMINAL_EXIT_SECS);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -92,7 +98,7 @@ fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100
             drop(pair.master);
             let (parser, _) = read.join().unwrap();
             panic!(
-                "terminal command did not exit within 15 seconds:\n{}",
+                "terminal command did not exit within {TERMINAL_EXIT_SECS} seconds:\n{}",
                 parser.screen().contents()
             );
         }

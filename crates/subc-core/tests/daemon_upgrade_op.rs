@@ -332,9 +332,24 @@ impl Daemon {
     }
 
     async fn request_upgrade(&self, checksum: String) -> (FrameType, Value) {
-        self.call(json!({"op":"daemon.upgrade_in_place", "executable_sha256": checksum}))
-            .await
-            .unwrap()
+        // Right after boot the daemon may still be delivering module settings,
+        // and it refuses an upgrade with `upgrade_busy` / `settings` until that
+        // finishes. That refusal is transient and changes nothing, so retry it
+        // for a bounded time; every other answer goes back to the test as is.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let (kind, reply) = self
+                .call(json!({"op":"daemon.upgrade_in_place", "executable_sha256": checksum}))
+                .await
+                .unwrap();
+            let settings_busy = kind == FrameType::Error
+                && reply["code"] == "upgrade_busy"
+                && reply["detail"]["reason"] == "settings";
+            if !settings_busy || Instant::now() >= deadline {
+                return (kind, reply);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
     }
 
     async fn last_upgrade(&self) -> Value {

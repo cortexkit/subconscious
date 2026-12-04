@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.31
+
+- Declare `ck-subc-mcp` as the module's own name alongside `MCP Gateway`.
+
 ## 0.2.30
 
 - Declare the `plug` icon for MCP Gateway.

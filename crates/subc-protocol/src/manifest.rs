@@ -46,6 +46,9 @@ pub struct ModuleManifest {
     /// Human-readable module name. Apps fall back to `module_id` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// The module's own name, with its original spelling and capitalization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_name: Option<String>,
     /// Lucide icon name. Apps use a generic icon when absent or unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -225,6 +228,7 @@ pub struct ModuleManifest {
 pub struct ModuleManifestBuilder {
     module_id: String,
     display_name: Option<String>,
+    module_name: Option<String>,
     icon: Option<String>,
     hosts_third_party_code: Option<bool>,
     module_version: String,
@@ -267,6 +271,7 @@ impl ModuleManifest {
         ModuleManifestBuilder {
             module_id: module_id.into(),
             display_name: None,
+            module_name: None,
             icon: None,
             hosts_third_party_code: None,
             module_version: module_version.into(),
@@ -319,6 +324,15 @@ impl ModuleManifestBuilder {
             validate_display_name(value)?;
         }
         self.display_name = display_name;
+        Ok(self)
+    }
+
+    /// Sets the module's own name, refusing invalid text without normalizing it.
+    pub fn module_name(mut self, module_name: Option<String>) -> Result<Self, ModuleNameError> {
+        if let Some(value) = &module_name {
+            validate_module_name(value)?;
+        }
+        self.module_name = module_name;
         Ok(self)
     }
 
@@ -525,6 +539,7 @@ impl ModuleManifestBuilder {
         ModuleManifest {
             module_id: self.module_id,
             display_name: self.display_name,
+            module_name: self.module_name,
             icon: self.icon,
             hosts_third_party_code: self.hosts_third_party_code,
             module_version: self.module_version,
@@ -578,6 +593,8 @@ struct ModuleManifestWire {
     module_id: String,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default)]
+    module_name: Option<String>,
     #[serde(default)]
     icon: Option<String>,
     #[serde(default)]
@@ -650,6 +667,8 @@ impl<'de> Deserialize<'de> for ModuleManifest {
             .map_err(D::Error::custom)?;
         let mut builder = Self::builder(wire.module_id, wire.module_version)
             .display_name(wire.display_name)
+            .map_err(D::Error::custom)?
+            .module_name(wire.module_name)
             .map_err(D::Error::custom)?
             .protocol_ver(wire.protocol_ver)
             .trust_tier(wire.trust_tier);
@@ -894,6 +913,34 @@ pub fn validate_hello_display_name(hello: &Value) -> Result<(), DisplayNameError
         None | Some(Value::Null) => Ok(()),
         Some(Value::String(value)) => validate_display_name(value),
         Some(_) => Err(DisplayNameError("must be a string")),
+    }
+}
+
+/// A malformed module name, reported without echoing untrusted text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleNameError(&'static str);
+
+impl fmt::Display for ModuleNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid manifest module_name: {}", self.0)
+    }
+}
+
+impl std::error::Error for ModuleNameError {}
+
+fn validate_module_name(value: &str) -> Result<(), ModuleNameError> {
+    validate_display_name(value).map_err(|error| ModuleNameError(error.0))
+}
+
+/// Checks the module name before HELLO decoding so a wrong JSON type identifies the field.
+pub fn validate_hello_module_name(hello: &Value) -> Result<(), ModuleNameError> {
+    match hello
+        .get("manifest")
+        .and_then(|manifest| manifest.get("module_name"))
+    {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(value)) => validate_module_name(value),
+        Some(_) => Err(ModuleNameError("must be a string")),
     }
 }
 
@@ -3480,6 +3527,7 @@ mod tests {
         assert_eq!(manifest.module_id, "builder-defaults");
         assert_eq!(manifest.module_version, "2.0.0");
         assert_eq!(manifest.display_name, None);
+        assert_eq!(manifest.module_name, None);
         assert_eq!(manifest.protocol_ver, PROTOCOL_VERSION);
         assert_eq!(manifest.trust_tier, None);
         assert!(manifest.provides.is_empty());
@@ -3492,6 +3540,7 @@ mod tests {
         let encoded = serde_json::to_value(&manifest).expect("builder manifest serializes");
         for optional in [
             "display_name",
+            "module_name",
             "trust_tier",
             "consumes",
             "bindings",
@@ -3639,6 +3688,25 @@ mod tests {
             accepted.is_empty(),
             "invalid display names accepted: {accepted:?}"
         );
+    }
+
+    #[test]
+    fn module_name_builder_and_wire_decoder_enforce_plain_text() {
+        let value = "É".repeat(40);
+        let manifest = ModuleManifest::builder("records-toolkit", "1.0.0")
+            .module_name(Some(value.clone()))
+            .unwrap()
+            .build();
+        let mut wire = serde_json::to_value(manifest).unwrap();
+        assert_eq!(wire["module_name"], value);
+        let invalid = "Records\u{202e}Toolkit";
+        let error = ModuleManifest::builder("records-toolkit", "1.0.0")
+            .module_name(Some(invalid.into()))
+            .unwrap_err();
+        assert!(error.to_string().contains("module_name"));
+        wire["module_name"] = json!(invalid);
+        let error = serde_json::from_value::<ModuleManifest>(wire).unwrap_err();
+        assert!(error.to_string().contains("module_name"));
     }
 
     #[test]

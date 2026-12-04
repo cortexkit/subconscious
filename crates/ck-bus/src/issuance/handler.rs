@@ -102,6 +102,8 @@ pub fn advertise(builder: ModuleManifestBuilder) -> ModuleManifest {
     builder
         .display_name(Some("Message Bus".to_string()))
         .expect("ck-bus display name is valid")
+        .module_name(Some("ck-bus".into()))
+        .expect("ck-bus module name is valid")
         .icon("network")
         .expect("ck-bus icon name is valid")
         .capabilities(Some(CapabilityDeclarations {
@@ -545,9 +547,10 @@ mod advertise_tests {
     }
 
     #[test]
-    fn manifest_declares_message_bus_display_name_and_icon() {
+    fn manifest_declares_message_bus_names_and_icon() {
         let manifest = advertise(ModuleManifest::builder("ckbus", "0.0.0"));
         assert_eq!(manifest.display_name.as_deref(), Some("Message Bus"));
+        assert_eq!(manifest.module_name.as_deref(), Some("ck-bus"));
         assert_eq!(manifest.icon.as_deref(), Some("network"));
     }
 }

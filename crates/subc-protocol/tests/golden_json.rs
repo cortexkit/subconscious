@@ -1873,8 +1873,10 @@ fn management_surface_builder(
 }
 
 #[test]
-fn icon_and_operation_metadata_match_golden_json_and_round_trip() {
+fn module_name_icon_and_operation_metadata_match_golden_json_and_round_trip() {
     let titled = management_surface_builder(Some("Show your saved records."))
+        .module_name(Some("Records Toolkit".into()))
+        .unwrap()
         .icon("file-text")
         .unwrap()
         .operation_title("records.list", "List records")
@@ -1906,12 +1908,14 @@ fn icon_and_operation_metadata_match_golden_json_and_round_trip() {
     ))
     .unwrap();
     assert!(legacy.icon.is_none());
+    assert!(legacy.module_name.is_none());
     assert!(legacy.operation_titles.is_empty());
     assert!(legacy.operation_groups.is_empty());
     assert!(legacy.operation_requires.is_empty());
     let legacy = serde_json::to_value(&legacy).unwrap();
     for field in [
         "icon",
+        "module_name",
         "operation_titles",
         "operation_groups",
         "operation_requires",

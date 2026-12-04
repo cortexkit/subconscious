@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.47.4
+
+- Read the module's own optional name on `CatalogEntry.module_name`.
+
 ## 0.47.3
 
 - Read an optional Lucide icon name on `CatalogEntry`.

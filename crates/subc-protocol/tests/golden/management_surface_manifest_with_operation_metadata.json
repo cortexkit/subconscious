@@ -15,6 +15,7 @@
   },
   "icon": "file-text",
   "module_id": "management-surface",
+  "module_name": "Records Toolkit",
   "module_version": "1.2.3",
   "operation_groups": {
     "records_1": {

@@ -514,6 +514,7 @@ impl ControlHandler {
                 Ok(entry
                     .with_ready(not_ready.is_none())
                     .with_display_name(registration.manifest.display_name)
+                    .with_module_name(registration.manifest.module_name)
                     .with_icon(registration.manifest.icon)
                     .with_not_ready(not_ready)
                     .with_module_version(Some(registration.manifest.module_version))

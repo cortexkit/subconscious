@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.37
+
+- Declare `ck-bus` as the module's own name alongside `Message Bus`.
+
 ## 0.13.36
 
 - Keep the NATS TLS client on ring when a workspace or release build also

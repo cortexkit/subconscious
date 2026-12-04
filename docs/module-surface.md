@@ -149,6 +149,14 @@ the daemon predates it, never that the machine has none.
   same name for it. `ck` keeps built-in names for the modules it installs
   (`Component::module_display_name` in `crates/subc-core/src/setup/model.rs`)
   and uses them only for a module that doesn't declare a name yet.
+- Optional `module_name`: the module's own name, with the spelling and
+  capitalization used by its project. Apps can show it alongside
+  `display_name` and fall back to `module_id` when absent. Set it with
+  `ModuleManifestBuilder::module_name` in Rust or `moduleName` in the
+  TypeScript `managementSurfaceManifest` helper. The name follows the same
+  plain-text rules as `display_name`. HELLO refuses malformed names with
+  `invalid_manifest` and a message naming `module_name`. `catalog.list`
+  mirrors it when present; older daemons ignore the field.
 - Optional `icon`: a [Lucide icon](https://lucide.dev/icons) name such as `brain`,
   `message-square`, or `shield-check`. Pick the icon that names what the module
   does for the person. The name must be 1–64 characters and match

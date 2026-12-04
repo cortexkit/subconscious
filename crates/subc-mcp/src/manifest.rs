@@ -7,6 +7,8 @@ pub(crate) fn supervision_manifest(module_id: String) -> ModuleManifest {
     ModuleManifest::builder(module_id, env!("CARGO_PKG_VERSION"))
         .display_name(Some("MCP Gateway".to_string()))
         .expect("MCP gateway display name is valid")
+        .module_name(Some("ck-subc-mcp".into()))
+        .expect("MCP gateway module name is valid")
         .icon("plug")
         .expect("MCP gateway icon name is valid")
         .provenance(Some(

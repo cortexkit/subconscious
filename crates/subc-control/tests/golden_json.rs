@@ -31,10 +31,11 @@ use subc_protocol::{
 };
 
 #[test]
-fn icon_and_operation_metadata_match_golden_json_and_round_trip() {
+fn module_name_icon_and_operation_metadata_match_golden_json_and_round_trip() {
     let mut entry = catalog_entry_without_operation_description();
     entry.module_id = "records-provider".to_string();
     let entry = entry
+        .with_module_name(Some("Records Toolkit".into()))
         .with_icon(Some("file-text".into()))
         .with_operation_titles(BTreeMap::from([(
             "records.list".into(),
@@ -67,7 +68,10 @@ fn icon_and_operation_metadata_match_golden_json_and_round_trip() {
     ))
     .unwrap();
     assert!(legacy.icon.is_none());
-    assert!(serde_json::to_value(legacy).unwrap().get("icon").is_none());
+    assert!(legacy.module_name.is_none());
+    let legacy = serde_json::to_value(legacy).unwrap();
+    assert!(legacy.get("icon").is_none());
+    assert!(legacy.get("module_name").is_none());
 }
 
 // Drift-prevention contract: UPDATE_GOLDEN=1 rewrites the committed JSON

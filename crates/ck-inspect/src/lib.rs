@@ -489,6 +489,8 @@ pub fn manifest() -> ModuleManifest {
     ModuleManifest::builder("inspect", env!("CARGO_PKG_VERSION"))
         .display_name(Some("Process Inspector".to_string()))
         .expect("inspect display name is valid")
+        .module_name(Some("ck-inspect".into()))
+        .expect("inspect module name is valid")
         .icon("activity")
         .expect("inspect icon name is valid")
         .capabilities(Some(CapabilityDeclarations {

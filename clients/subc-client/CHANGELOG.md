@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Declare a module's own name with `managementSurfaceManifest` (`moduleName`)
+  and read the original name on `CatalogEntry` (`module_name`).
+
 - Declare a module's Lucide icon name with `managementSurfaceManifest` and
   read it on `CatalogEntry`.
 

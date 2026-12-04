@@ -579,9 +579,10 @@ fn manifest_is_query_only_and_flow_capable_without_tools() {
     assert!(ops.iter().all(|op| op["kind"] == "query"));
 }
 #[test]
-fn manifest_declares_process_inspector_display_name_and_icon() {
+fn manifest_declares_process_inspector_names_and_icon() {
     let manifest = manifest();
     assert_eq!(manifest.display_name.as_deref(), Some("Process Inspector"));
+    assert_eq!(manifest.module_name.as_deref(), Some("ck-inspect"));
     assert_eq!(manifest.icon.as_deref(), Some("activity"));
 }
 #[test]

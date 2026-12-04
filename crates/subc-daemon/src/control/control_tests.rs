@@ -1159,6 +1159,73 @@ fn hello_display_name_refuses_invalid_manifest_by_field() {
 }
 
 #[test]
+fn hello_validates_module_name_and_catalog_mirrors_it() {
+    let registry = Arc::new(Registry::default());
+    let handler = ControlHandler::new(Arc::clone(&registry));
+    let cases = [
+        ("named-provider", Some(json!("rECORDS Toolkit")), true),
+        ("legacy-provider", None, true),
+        ("null-name", Some(Value::Null), true),
+        ("empty-name", Some(json!("")), false),
+        ("untrimmed-name", Some(json!(" Toolkit")), false),
+        ("long-name", Some(json!("é".repeat(41))), false),
+        ("control-in-name", Some(json!("Records\nToolkit")), false),
+        ("bidi-in-name", Some(json!("Records\u{202e}Toolkit")), false),
+        ("number-name", Some(json!(7)), false),
+    ];
+    for (index, (id, name, accepts)) in cases.into_iter().enumerate() {
+        let hello = hello_frame(id, PROTOCOL_VERSION, 7);
+        let mut body: Value = serde_json::from_slice(&hello.body).unwrap();
+        body["manifest"]["display_name"] = json!("Manage Records");
+        if let Some(name) = name {
+            body["manifest"]["module_name"] = name;
+        }
+        let hello = Frame::build(
+            FrameType::Hello,
+            control_flags(),
+            0,
+            0,
+            7,
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        let responses = handler
+            .handle_control(ConnectionId::new(100 + index as u64), hello)
+            .unwrap();
+        if accepts {
+            assert_eq!(responses[0].header.ty, FrameType::HelloAck, "{id}");
+        } else {
+            assert_eq!(responses[0].header.ty, FrameType::Error, "{id}");
+            let error = parse_error(&responses[0]);
+            assert_eq!(error["code"], "invalid_manifest", "{id}");
+            assert!(
+                error["message"].as_str().unwrap().contains("module_name"),
+                "{id}"
+            );
+            assert!(registry.get_module(id).unwrap().is_none(), "{id}");
+        }
+    }
+
+    let request = Frame::build(
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        100,
+        serde_json::to_vec(&ClientControlRequest::CatalogList { module_id: None }).unwrap(),
+    )
+    .unwrap();
+    let responses = handler.handle_catalog_list(request, None).unwrap();
+    let body: Value = serde_json::from_slice(&responses[0].body).unwrap();
+    let entries = body["modules"].as_array().unwrap();
+    let entry = |id: &str| entries.iter().find(|row| row["module_id"] == id).unwrap();
+    assert_eq!(entry("named-provider")["module_name"], "rECORDS Toolkit");
+    assert_eq!(entry("named-provider")["display_name"], "Manage Records");
+    assert!(entry("legacy-provider").get("module_name").is_none());
+    assert!(entry("null-name").get("module_name").is_none());
+}
+
+#[test]
 fn hello_validates_icon_and_catalog_mirrors_it() {
     let registry = Arc::new(Registry::default());
     let handler = ControlHandler::new(Arc::clone(&registry));

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.39.3
+
+- Declare the module's own optional name with `ModuleManifestBuilder::module_name`.
+  It follows the same plain-text rules as `display_name` and is omitted when absent.
+
 ## 0.39.2
 
 - Declare an optional Lucide icon name with `ModuleManifestBuilder::icon`.

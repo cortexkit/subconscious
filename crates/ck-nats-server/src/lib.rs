@@ -193,6 +193,8 @@ fn manifest(module_id: &str) -> ModuleManifest {
         .registration_channel(true)
         .display_name(Some(display_name(module_id).to_string()))
         .expect("message bus display names are valid")
+        .module_name(Some("ck-nats-server".into()))
+        .expect("message bus server module name is valid")
         .icon(if module_id == "nats-hub" {
             "share-2"
         } else {
@@ -252,12 +254,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manifest_display_name_and_icon_follow_the_module_id() {
+    fn manifest_name_is_shared_while_display_name_and_icon_follow_the_module_id() {
         let hub = manifest("nats-hub");
         assert_eq!(hub.display_name.as_deref(), Some("Message Bus Hub"));
+        assert_eq!(hub.module_name.as_deref(), Some("ck-nats-server"));
         assert_eq!(hub.icon.as_deref(), Some("share-2"));
         let server = manifest("nats-server");
         assert_eq!(server.display_name.as_deref(), Some("Message Bus Server"));
+        assert_eq!(server.module_name.as_deref(), Some("ck-nats-server"));
         assert_eq!(server.icon.as_deref(), Some("server"));
     }
 

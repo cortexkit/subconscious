@@ -28,11 +28,12 @@ use subc_protocol::{
     manifest::{
         validate_hello_capability_grammar, validate_hello_confirm_operations,
         validate_hello_display_name, validate_hello_event_declarations,
-        validate_hello_flow_operations, validate_hello_icon, validate_hello_operation_deferral,
-        validate_hello_operation_metadata, validate_hello_rich_ui_descriptor,
-        validate_hello_role_declarations, validate_hello_self_signal_declarations,
-        validate_role_declarations_value, CapabilityDeclarations, CapabilityNeed, Concurrency,
-        ManifestProvenance, ModuleManifest, ProviderRole,
+        validate_hello_flow_operations, validate_hello_icon, validate_hello_module_name,
+        validate_hello_operation_deferral, validate_hello_operation_metadata,
+        validate_hello_rich_ui_descriptor, validate_hello_role_declarations,
+        validate_hello_self_signal_declarations, validate_role_declarations_value,
+        CapabilityDeclarations, CapabilityNeed, Concurrency, ManifestProvenance, ModuleManifest,
+        ProviderRole,
     },
     peer::{
         ObservedPeer, RouteBindPeer, OBSERVED_PEER_CAPABILITY, OPERATOR_APP_CAPABILITY,

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13
+
+- Declare `ck-nats-server` as the module's own name for both server and hub instances.
+
 ## 0.1.12
 
 - Declare `server` for Message Bus Server and `share-2` for Message Bus Hub.

@@ -107,6 +107,8 @@ export interface RichUiDescriptor {
 
 export interface ManifestInput {
   registration_channel?: boolean;
+  /** The module's own name, with its original spelling and capitalization. */
+  module_name?: string;
   /** Lucide icon name. Older daemons ignore it. */
   icon?: string;
   module_id: string;
@@ -255,6 +257,8 @@ export interface IdentityBindingInput {
 
 export interface ManagementSurfaceManifestOptions {
   moduleId: string;
+  /** The module's own name to send in HELLO. */
+  moduleName?: string;
   /** Lucide icon name to send in HELLO. */
   icon?: string;
   operations: Array<string | ManagementOperationInput>;
@@ -584,6 +588,7 @@ export function managementSurfaceManifest(opts: ManagementSurfaceManifestOptions
 
   return {
     module_id: opts.moduleId,
+    ...(opts.moduleName === undefined ? {} : { module_name: opts.moduleName }),
     ...(opts.icon === undefined ? {} : { icon: opts.icon }),
     module_version: opts.moduleVersion ?? "0.0.0",
     protocol_ver: PROTOCOL_VERSION,
@@ -2193,6 +2198,7 @@ function bindRejection(
 export function normalizeManifest(manifest: ManifestInput, sentNonce: string | undefined): ManifestInput {
   return {
     module_id: manifest.module_id,
+    ...(manifest.module_name === undefined ? {} : { module_name: manifest.module_name }),
     ...(manifest.icon === undefined ? {} : { icon: manifest.icon }),
     ...(manifest.hosts_third_party_code === undefined ? {} : { hosts_third_party_code: manifest.hosts_third_party_code }),
     ...(manifest.registration_channel === undefined ? {} : {registration_channel: manifest.registration_channel}),

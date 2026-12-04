@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.12
+
+- Validate optional `module_name` declarations at HELLO and mirror them in
+  `catalog.list` without changing `display_name`.
+
 ## 0.56.11
 
 - Add `catalog.list` test vectors for modules with and without a declared icon.

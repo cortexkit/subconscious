@@ -29,6 +29,8 @@ public struct CatalogEntry {
     public let moduleId: String
     /// Module-declared name; apps fall back to moduleId when absent.
     public let displayName: String?
+    /// The module's own name; apps fall back to moduleId when absent.
+    public let moduleName: String?
     /// Module-declared Lucide icon name; apps fall back to a generic icon.
     public let icon: String?
     public let roles: [String]
@@ -226,6 +228,7 @@ public final class SubcClient {
             try CatalogEntry(
                 moduleId: module["module_id"] as? String ?? "?",
                 displayName: module["display_name"] as? String,
+                moduleName: module["module_name"] as? String,
                 icon: module["icon"] as? String,
                 roles: rolesOf(module["roles"]),
                 controlOps: module["control_ops"] as? [String] ?? [],

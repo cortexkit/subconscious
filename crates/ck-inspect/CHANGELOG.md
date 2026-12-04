@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.21
+
+- Declare `ck-inspect` as the module's own name alongside `Process Inspector`.
+
 ## 0.5.20
 
 - Declare the `activity` icon for Process Inspector.

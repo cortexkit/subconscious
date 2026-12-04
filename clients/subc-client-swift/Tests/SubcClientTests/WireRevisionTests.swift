@@ -423,12 +423,13 @@ final class ClientWireRevisionTests: XCTestCase {
         XCTAssertNil(modules[1].displayName)
     }
 
-    func testCatalogListReadsIconAndOperationMetadataAndToleratesAbsence() throws {
+    func testCatalogListReadsModuleNameIconAndOperationMetadataAndToleratesAbsence() throws {
         let transport = ScriptedTransport()
         try transport.append(makeFrame(
             ty: .response, channel: 0, epoch: 0, corr: 1,
             json: ["modules": [
                 ["module_id": "titled-provider", "roles": [], "control_ops": [],
+                 "module_name": "Records Toolkit",
                  "icon": "file-text",
                  "operation_titles": ["records.list": "List records"],
                  "operation_groups": ["records": [
@@ -441,6 +442,8 @@ final class ClientWireRevisionTests: XCTestCase {
         ))
         let modules = try SubcClient(transport: transport).catalogList()
         XCTAssertEqual(modules.count, 2)
+        XCTAssertEqual(modules[0].moduleName, "Records Toolkit")
+        XCTAssertNil(modules[1].moduleName)
         XCTAssertEqual(modules[0].icon, "file-text")
         XCTAssertNil(modules[1].icon)
         XCTAssertEqual(modules[0].operationTitles, ["records.list": "List records"])

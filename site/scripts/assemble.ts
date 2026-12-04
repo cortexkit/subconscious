@@ -1,5 +1,6 @@
 import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { checkPublicText } from './check-public-text.ts';
 import { writeCommandReference } from './command-reference.ts';
 import { sanitizeModulePage } from './module-markdown.ts';
 import { releasePages } from './release-page.ts';
@@ -45,6 +46,8 @@ function reportPlaceholder(component: Component, reason: string) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
   }
 }
+
+checkPublicText('docs/site');
 
 // Rebuild the generated tree rather than overlaying it so removed pages stop
 // appearing in both the export and the search index.
@@ -92,5 +95,6 @@ for (const component of components) {
   }
 }
 
+checkPublicText('site/content/docs');
 mkdirSync(assembled, { recursive: true });
 writeJson(join(assembled, 'manifest.json'), { modules: outcomes });

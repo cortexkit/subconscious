@@ -208,6 +208,50 @@ jobs:
       - name: Check path dependencies
         run: bash scripts/gate.sh fast paths
 
+  docs-site:
+    name: Documentation site export
+    # ubuntu-latest now resolves to 26.04, which the pinned Playwright Chromium
+    # does not support yet.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      DOCS_SITE_OFFLINE: '1'
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/target/playwright-browsers
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build ck for the generated command reference
+        run: cargo build --release -p subc-core --bin ck
+      - name: Install pinned Chromium for the served export
+        working-directory: site
+        run: |
+          npm ci
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Enable network namespace isolation for the export
+        run: |
+          # Ubuntu's AppArmor default can prevent an unprivileged user namespace.
+          # Enable it on this ephemeral runner, then check isolation before building.
+          if ! unshare -rn -- true; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            unshare -rn -- true
+          fi
+      - name: Build and test served exports with fixture inputs and real ck
+        working-directory: site
+        run: npm run test:export
+      - name: Check assembly fixtures and types
+        working-directory: site
+        run: |
+          npm run test:assembly
+          npm run types:check
+
   # Linux + Windows matrix. subc's transport (loopback TCP + key auth) and the
   # cortexkit-paths-backed canonicalization must behave identically across
   # platforms; Windows is the load-bearing leg because the cfg(windows) paths

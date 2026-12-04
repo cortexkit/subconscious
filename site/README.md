@@ -1,11 +1,11 @@
 # CortexKit documentation site
 
 This site uses the Fumadocs Next.js static export template with Node.js 24 and npm.
-Run `npm ci` in this directory to install the locked dependencies. From the
-repository root, build `ck` with `cargo build --release -p subc-core --bin ck`.
-Set `CK_BIN` to the path to that executable (for example, `../target/release/ck`
-from this directory). Run `npm run assemble` before `npm run dev` for a local preview, or use
-`NEXT_TELEMETRY_DISABLED=1 npm run build` to assemble and export to `out/`.
+From the repository root, build `ck` with `cargo build --release -p subc-core --bin ck`.
+Run `CK_BIN=target/release/ck site/scripts/build.sh` to install the locked
+dependencies, assemble the content, and export to `site/out/`. For a local
+preview instead, run `npm ci` and `CK_BIN=../target/release/ck npm run assemble`
+in this directory before `npm run dev`.
 
 Assembly replaces `content/docs/` with stack pages and a page for every module
 in `components.json`. It reads GitHub releases using `GITHUB_TOKEN` when set;
@@ -22,3 +22,13 @@ The home page renders `content/docs/getting-started/index.md`. The rest of the
 routes come from the paths in `content/docs/`, without a `/docs` prefix. The
 `meta.json` files in that tree control the order of the sidebar. Fumadocs exports
 the search index as a static file that the browser searches locally.
+
+CI sets `DOCS_SITE_OFFLINE=1` to deny network access to `next build` using
+`unshare -rn`. Run `scripts/build.sh --replay` to export again using the existing
+`content/docs/` tree and installed dependencies, without retrieving any inputs.
+
+To run the export tests, build `ck` as above, then run `npm ci`,
+`./node_modules/.bin/playwright install chromium`, and `npm run test:export` in
+this directory. The tests replace the generated `content/docs/` and `out/`
+trees with fixture builds and serve the export over HTTP. Run
+`npm run test:assembly` separately for the assembly and settings fixtures.

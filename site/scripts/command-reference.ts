@@ -3,19 +3,21 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+// ck --help lists its built-in commands under "commands:". `help` only prints
+// another command's help, so it gets no reference page of its own.
 function listedDomains(help: string): string[] {
   const lines = help.split('\n');
-  const start = lines.indexOf('domains:');
+  const start = lines.indexOf('commands:');
   const domains = new Set<string>();
   for (const line of start < 0 ? [] : lines.slice(start + 1)) {
     const domain = /^[ \t]+(\S+)/.exec(line)?.[1];
     if (!domain) break;
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(domain) || domains.has(domain)) {
-      throw new Error(`ck --help: invalid or repeated domain ${JSON.stringify(domain)}`);
+      throw new Error(`ck --help: invalid or repeated command ${JSON.stringify(domain)}`);
     }
-    domains.add(domain);
+    if (domain !== 'help') domains.add(domain);
   }
-  if (!domains.size) throw new Error('ck --help: no domains listed');
+  if (!domains.size) throw new Error('ck --help: no commands listed');
   return [...domains];
 }
 

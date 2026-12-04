@@ -8,27 +8,12 @@ import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { oramaStaticClient } from 'fumadocs-core/search/client/orama-static';
+import { writeCkDouble } from './export-fixtures.ts';
 
 const site = resolve(import.meta.dirname, '..');
 const exec = promisify(execFile);
 const placeholder = "This module's page is not published yet.";
 const realCk = resolve(site, '../target/release/ck');
-
-function writeCkDouble(path: string, beta = "printf '%s\\n' 'Beta help.'") {
-  writeFileSync(path, [
-    '#!/bin/sh',
-    'top_help() {',
-    "  printf '%s\\n' 'ck fixture' 'domains:' '  alpha    First domain' '\tbeta    Second domain' '' 'flags:' '  --help    Show help'",
-    '}',
-    'case "$*" in',
-    '  "--help") top_help ;;',
-    '  "help alpha") printf \'%s\\n\' \'Alpha command with <PATH> and {x}.\' \'```\' \'Still in the same code block.\' ;;',
-    `  "help beta") ${beta} ;;`,
-    '  *) exit 2 ;;',
-    'esac',
-    '',
-  ].join('\n'), { mode: 0o755 });
-}
 
 type Reply = { status?: number; body: string | Buffer } | { disconnect: true };
 
@@ -124,6 +109,18 @@ async function fixture(t: TestContext, ids?: string[]) {
   }
 
   return { fixtureSite, stack, content, summary, ckBin, run, runAssembly, modulePage, manifest, list, listPath, release, pair, api, replies, requests };
+}
+
+function listFixtureToken(fixtureSite: string, token: string) {
+  // Add a synthetic entry to the copied policy so tests need no real seat names.
+  const checker = join(fixtureSite, 'scripts/check-public-text.ts');
+  const original = readFileSync(checker, 'utf8');
+  const marker = 'const seatNameHashes = new Set([\n';
+  const digest = createHash('sha256').update(token).digest('hex');
+  const updated = original.replace(marker, `${marker}  '${digest}',\n`);
+  assert.notEqual(updated, original, 'the fixture must add its digest to the policy');
+  writeFileSync(checker, updated);
+  return checker;
 }
 
 test('assembly drops stack source files removed since the previous run', async (t) => {
@@ -292,6 +289,45 @@ test('assembly replaces a previously verified module body when its checksum brea
   assert.deepEqual(manifest().changing, { reason: 'SHA-256 checksum mismatch' });
 });
 
+test('assembly checks even unpublished stack files for whole, case-sensitive seat names', async (t) => {
+  const { fixtureSite, stack, run, requests } = await fixture(t, ['test-module']);
+  const directory = join(stack, 'how-it-works');
+  const token = 'TEST1234';
+  listFixtureToken(fixtureSite, token);
+  writeFileSync(join(directory, 'notes.txt'), `AFT, ${token.toLowerCase()}, prefix${token} and ${token}2 are allowed.\n`);
+  await run();
+  assert.equal(requests.length, 1);
+  requests.length = 0;
+
+  writeFileSync(join(directory, 'notes.txt'), `A label: (${token}).\n`);
+  await assert.rejects(run(), { code: 1, stderr: /docs\/site\/how-it-works\/notes\.txt: forbidden seat-name token/ });
+  assert.deepEqual(requests, [], 'invalid authored text is caught before release retrieval');
+});
+
+test('assembly rejects forbidden text in a verified release and names the module', async (t) => {
+  const { fixtureSite, run, list, release, pair } = await fixture(t, ['test-module']);
+  const token = 'TEST1234';
+  listFixtureToken(fixtureSite, token);
+  list('test-module', [pair('test-module', release('current', 2), `A label: ${token}.\n`).item]);
+
+  await assert.rejects(run(), { code: 1, stderr: /module test-module: .*forbidden seat-name token/ });
+});
+
+test('replay text check allows JSON and reports a listed token and its file', async (t) => {
+  const { fixtureSite, content, run } = await fixture(t, []);
+  const token = 'A9';
+  const checker = listFixtureToken(fixtureSite, token);
+  await run();
+  const file = join(content, 'notes.txt');
+  const check = () => exec(process.execPath, [checker]);
+
+  writeFileSync(file, 'JSON is allowed.\n');
+  await check();
+
+  writeFileSync(file, `JSON and (${token}).\n`);
+  await assert.rejects(check(), { code: 1, stderr: /site\/content\/docs\/notes\.txt: forbidden seat-name token A9\b/ });
+});
+
 test('assembly fails and names the repository when listing returns 500 or 429 on a later run', async (t) => {
   const { run, listPath, replies } = await fixture(t, ['available', 'unavailable']);
   await run();
@@ -357,9 +393,10 @@ test('assembly writes exactly the real ck domains, excluding commands installed 
   }
 
   const { stdout } = await exec(realCk, ['--help'], { env });
-  const block = /^domains:\n((?: +\S[^\n]*\n)+)/m.exec(stdout);
-  assert.ok(block, 'real ck --help has a domains block');
-  const listed = block[1].trim().split('\n').map((line) => line.trim().split(/\s+/)[0]);
+  const block = /^commands:\n((?: +\S[^\n]*\n)+)/m.exec(stdout);
+  assert.ok(block, 'real ck --help has a commands block');
+  const listed = block[1].trim().split('\n').map((line) => line.trim().split(/\s+/)[0])
+    .filter((command) => command !== 'help');
   assert.ok(listed.includes('from-path'), 'ck found the PATH fixture without isolation');
   assert.ok(listed.includes('from-data'), 'ck found the data home fixture without isolation');
   const expected = listed.filter((domain) => domain !== 'from-path' && domain !== 'from-data');
@@ -451,9 +488,8 @@ export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.strin
   assert.doesNotMatch(modulePage('plain-markdown'), /malformed front matter|Untrusted description|Some Name/);
   assert.match(modulePage('heading-forms'), /\nSetext heading\n-+\n\n## ATX heading\n/);
 
-  await exec(process.execPath, [join(site, 'node_modules/next/dist/bin/next'), 'build'], {
+  await exec(join(fixtureSite, 'scripts/build.sh'), ['--replay'], {
     cwd: fixtureSite,
-    env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' },
     timeout: 160_000,
   });
   const html = readFileSync(join(fixtureSite, 'out/modules/plain-markdown/index.html'), 'utf8');

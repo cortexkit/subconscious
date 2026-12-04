@@ -52,11 +52,11 @@ final class RemotePairingSessionTests: XCTestCase {
         let harness = RelayOpsHarness(client: fixture.rendezvous, server: fixture.rendezvousServer)
         let open = try await harness.awaitRelayOpen()
         let refused = String(repeating: "1", count: 26)
-        try await pushGrant(fixture, serverSeq: "2", ofSeq: nil, side: .b, pipeID: refused)
+        try await Self.pushGrant(fixture, serverSeq: "2", ofSeq: nil, side: .b, pipeID: refused)
         // The ordinary dial must receive the reply to its open, not the
         // unsolicited pairing ticket that arrived first.
         let sentinel = String(repeating: "2", count: 26)
-        try await pushGrant(fixture, serverSeq: "3", ofSeq: open.seq, side: .a, pipeID: sentinel)
+        try await Self.pushGrant(fixture, serverSeq: "3", ofSeq: open.seq, side: .a, pipeID: sentinel)
         let delivered = try await ordinary.value
         XCTAssertEqual(delivered.pipeID, sentinel)
         let writes = await pipe.writes
@@ -83,16 +83,16 @@ final class RemotePairingSessionTests: XCTestCase {
             }
         }
         try await waitForPairingGrantWaiter()
-        try await pushGrant(fixture, serverSeq: "2", ofSeq: nil, side: .b, pipeID: wrongPipe)
-        try await readyRelay(mismatched.server)
+        try await Self.pushGrant(fixture, serverSeq: "2", ofSeq: nil, side: .b, pipeID: wrongPipe)
+        try await Self.readyRelay(mismatched.server)
         let wrongPurpose = try FedNoiseIKInitiator(staticKey: fixture.targetKey, pinnedResponderStatic: fixture.deviceKey.publicKey)
         try await mismatched.server.send(.binary(FedOuterRecordCodec.encode(wrongPurpose.writeMessage1())))
         let response = try await fedTestWithTimeout { try await mismatched.server.receive() }
         XCTAssertNil(response, "an ordinary message 1 on a pairing ticket must get no Noise reply")
 
         try await waitForPairingGrantWaiter()
-        try await pushGrant(fixture, serverSeq: "3", ofSeq: nil, side: .b, pipeID: pairPipe)
-        try await readyRelay(pairing.server)
+        try await Self.pushGrant(fixture, serverSeq: "3", ofSeq: nil, side: .b, pipeID: pairPipe)
+        try await Self.readyRelay(pairing.server)
         let target = Task {
             let (wire, hash) = try await fixture.targetWire(FedWebSocketRecordCarrier(stream: pairing.server), mode: .targetRelay)
             let (_, code) = try await fixture.exchangeAsTarget(wire: wire, handshakeHash: hash, mode: .targetRelay)
@@ -109,7 +109,7 @@ final class RemotePairingSessionTests: XCTestCase {
         await fixture.rendezvous.disconnect()
     }
 
-    private func readyRelay(_ server: LoopbackWebSocketStream) async throws {
+    static func readyRelay(_ server: LoopbackWebSocketStream) async throws {
         let ephemeral = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.lowercaseHex
         try await server.send(.text("""
             {"type":"relay_challenge","challenge_id":"fixture-challenge","nonce":"fixture-nonce","server_eph_x25519_pubkey":"\(ephemeral)","expires_at_ms":"4102444800000"}
@@ -423,9 +423,9 @@ final class RemotePairingSessionTests: XCTestCase {
         }
         let open = try await harness.awaitRelayOpen()
         XCTAssertEqual(open.to, fixture.targetKey.publicKey.lowercaseHex)
-        try await pushGrant(fixture, serverSeq: "2", ofSeq: "1", side: .a, pipeID: String(repeating: "1", count: 26))
+        try await Self.pushGrant(fixture, serverSeq: "2", ofSeq: "1", side: .a, pipeID: String(repeating: "1", count: 26))
         let expected = String(repeating: "2", count: 26)
-        try await pushGrant(fixture, serverSeq: "3", ofSeq: open.seq, side: .a, pipeID: expected)
+        try await Self.pushGrant(fixture, serverSeq: "3", ofSeq: open.seq, side: .a, pipeID: expected)
         let (candidate, _) = try await waiting.value
         XCTAssertEqual(candidate.pipeID, expected)
         await fixture.rendezvous.disconnect()
@@ -451,7 +451,7 @@ final class RemotePairingSessionTests: XCTestCase {
         await fixture.rendezvous.disconnect()
     }
 
-    private func pushGrant(_ fixture: RemotePairingFixture, serverSeq: String, ofSeq: String?,
+    static func pushGrant(_ fixture: RemotePairingFixture, serverSeq: String, ofSeq: String?,
                            side: FedRelaySide, pipeID: String) async throws {
         let now = UInt64(Date().timeIntervalSince1970 * 1_000)
         let token = FedPublicTestSupport.pipeTokenWireText(pipeID: pipeID, side: side,

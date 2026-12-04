@@ -1,0 +1,27 @@
+{
+  "c_watch": {
+    "batch_id": "42424242424242424242424242424242",
+    "device": {
+      "class": "phone",
+      "fingerprint": "bd75a82b9957d6d043076dea52262635",
+      "name": "Example phone"
+    },
+    "state": "pairing",
+    "targets": [
+      {
+        "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+        "name": "Relay-only VM",
+        "state": "matched",
+        "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+      },
+      {
+        "code": "fed_pairing_expired",
+        "fingerprint": "85e7eac2862f1cbd85bc18769c75172c",
+        "name": "Example desktop",
+        "state": "expired",
+        "target_key": "2020202020202020202020202020202020202020202020202020202020202020"
+      }
+    ]
+  },
+  "event": "D's channel to C is lost. C cancels the unconfirmed child and does not send any further state to D."
+}

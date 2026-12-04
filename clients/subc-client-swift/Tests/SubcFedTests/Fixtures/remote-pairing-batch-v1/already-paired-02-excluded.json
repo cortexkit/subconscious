@@ -1,0 +1,71 @@
+{
+  "accept": {
+    "batch_id": "42424242424242424242424242424242",
+    "excluded": [
+      {
+        "reason": "already_paired",
+        "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+      },
+      {
+        "reason": "already_paired",
+        "target_key": "2020202020202020202020202020202020202020202020202020202020202020"
+      }
+    ],
+    "targets": []
+  },
+  "c_watch": {
+    "batch_id": "42424242424242424242424242424242",
+    "device": {
+      "class": "phone",
+      "fingerprint": "bd75a82b9957d6d043076dea52262635",
+      "name": "Example phone"
+    },
+    "outcome": "declined",
+    "state": "ended",
+    "targets": [
+      {
+        "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+        "name": "Relay-only VM",
+        "state": "already_paired",
+        "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+      },
+      {
+        "fingerprint": "85e7eac2862f1cbd85bc18769c75172c",
+        "name": "Example desktop",
+        "state": "already_paired",
+        "target_key": "2020202020202020202020202020202020202020202020202020202020202020"
+      }
+    ]
+  },
+  "d_watch": {
+    "batch_id": "42424242424242424242424242424242",
+    "device": {
+      "class": "phone",
+      "fingerprint": "bd75a82b9957d6d043076dea52262635",
+      "name": "Example phone"
+    },
+    "outcome": "declined",
+    "state": "ended",
+    "targets": [
+      {
+        "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+        "name": "Relay-only VM",
+        "state": "already_paired",
+        "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+      },
+      {
+        "fingerprint": "85e7eac2862f1cbd85bc18769c75172c",
+        "name": "Example desktop",
+        "state": "already_paired",
+        "target_key": "2020202020202020202020202020202020202020202020202020202020202020"
+      }
+    ]
+  },
+  "event": "D accepts no starts and accounts for both exclusions. Neither an existing pin nor a stored receipt is changed.",
+  "pinned": [
+    "1010101010101010101010101010101010101010101010101010101010101010"
+  ],
+  "receipts": [
+    "2020202020202020202020202020202020202020202020202020202020202020"
+  ]
+}

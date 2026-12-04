@@ -4,7 +4,7 @@ import Security
 /// SubcFed owns the receipt, so app code and its dependencies cannot forge a
 /// local match through the SDK API. This does not defend against hostile code
 /// inside the embedding process, which shares the app's Keychain access.
-/// A write must durably replace or delete the record for that account/device.
+/// A write must durably replace or delete only the record for that scope.
 protocol FedRemotePairingStore: Sendable {
     func load(scope: String) throws -> Data?
     func replace(scope: String, record: Data?) throws
@@ -58,6 +58,13 @@ struct FedRemotePairReceipt: Codable, Equatable, Sendable {
     let matched: Bool
 
     static let consumed = Data([0])
+
+    // Keep the original account/device record and encoding for the single
+    // flow. The suffix keeps batch scopes disjoint from legacy scopes (which
+    // always end in a hex key), even if an account ID contains a colon.
+    static func batchScope(_ scope: String, target: Data) -> String {
+        "\(scope):\(target.lowercaseHex):batch"
+    }
 
     static func load(_ record: Data?) throws -> Self? {
         guard let record, record != consumed else { return nil }

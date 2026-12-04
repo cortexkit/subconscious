@@ -1,0 +1,743 @@
+{
+  "callosum.remote_pairing_batch_cancel": {
+    "refusals": [
+      "fed_bad_request",
+      "fed_not_authorized",
+      "fed_pairing_not_found"
+    ],
+    "replies": [
+      {
+        "payload": {}
+      },
+      {
+        "error_contains": "unknown field `cancelled`",
+        "payload": {
+          "cancelled": true
+        }
+      }
+    ],
+    "requests": [
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242"
+        }
+      },
+      {
+        "error_contains": "a closed object",
+        "payload": [
+          "42424242424242424242424242424242"
+        ]
+      }
+    ]
+  },
+  "callosum.remote_pairing_batch_open": {
+    "refusals": [
+      "fed_bad_request",
+      "fed_not_authorized",
+      "fed_not_account_device",
+      "fed_not_paired",
+      "fed_class_not_allowed",
+      "fed_device_unavailable",
+      "fed_limits_unsupported",
+      "fed_pairing_busy",
+      "fed_operator_typed_confirmation_required",
+      "fed_operator_confirmation_stale",
+      "fed_prompt_too_long"
+    ],
+    "replies": [
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "capability": "cacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacaca",
+          "confirmer_key": "6161616161616161616161616161616161616161616161616161616161616161",
+          "device": {
+            "class": "app",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example desktop app"
+          },
+          "request_id": "23232323232323232323232323232323",
+          "targets": [
+            {
+              "name": "Relay-only VM",
+              "short_fp": "baa501b3",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "targets": [
+            {
+              "name": "Relay-only VM",
+              "short_fp": "baa501b3",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "did not match any variant",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "capability": "CACACACACACACACACACACACACACACACACACACACACACACACACACACACACACACACA",
+          "confirmer_key": "6161616161616161616161616161616161616161616161616161616161616161",
+          "device": {
+            "class": "app",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example desktop app"
+          },
+          "request_id": "23232323232323232323232323232323",
+          "targets": [
+            {
+              "name": "Relay-only VM",
+              "short_fp": "baa501b3",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "did not match any variant",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "capability": "cacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacaca",
+          "confirmer_key": "ababababababababababababababababababababababababababababababab",
+          "device": {
+            "class": "app",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example desktop app"
+          },
+          "request_id": "23232323232323232323232323232323",
+          "targets": [
+            {
+              "name": "Relay-only VM",
+              "short_fp": "baa501b3",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ]
+        }
+      }
+    ],
+    "requests": [
+      {
+        "payload": {
+          "device_key": "8080808080808080808080808080808080808080808080808080808080808080",
+          "request_id": "23232323232323232323232323232323"
+        }
+      },
+      {
+        "payload": {
+          "device": "bd75a82b9957d6d043076dea52262635"
+        }
+      },
+      {
+        "payload": {
+          "confirm": "61616161616161616161616161616161",
+          "device": "bd75a82b9957d6d043076dea52262635"
+        }
+      },
+      {
+        "error_contains": "did not match any variant",
+        "payload": {
+          "device_key": "8080808080808080808080808080808080808080808080808080808080808080",
+          "request_id": "bad"
+        }
+      },
+      {
+        "error_contains": "did not match any variant",
+        "payload": {
+          "device_key": "8080808080808080808080808080808080808080808080808080808080808080",
+          "operator_app": "alfonso-desktop",
+          "request_id": "23232323232323232323232323232323"
+        }
+      }
+    ],
+    "typed_confirmation_required": {
+      "code": "fed_operator_typed_confirmation_required",
+      "detail": {
+        "confirm": "61616161616161616161616161616161",
+        "summary": "Pair \"Example phone\" (ios, key bd75a82b) with these computers, each with its standard phone access? \"Relay-only VM\" (key baa501b3). Its vault actions wait for confirmation on each computer."
+      }
+    }
+  },
+  "callosum.remote_pairing_batch_watch": {
+    "refusals": [
+      "fed_bad_request",
+      "fed_not_authorized",
+      "fed_pairing_not_found"
+    ],
+    "replies": [
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "pairing",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "unknown field `verdict`",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "pairing",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+              "verdict": {
+                "generation": "16",
+                "result": "matched",
+                "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+                "window_id": "10101010101010101010101010101010"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "unknown field `window_id`",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "pairing",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+              "window_id": "10101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "unknown field `generation`",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "pairing",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "generation": "16",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "unknown variant `unknown`",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "unknown",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "required exactly when state is ended",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "outcome": "completed",
+          "state": "pairing",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ]
+        }
+      }
+    ],
+    "requests": [
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242"
+        }
+      },
+      {
+        "error_contains": "32 lowercase hex",
+        "payload": {
+          "batch_id": "ababababababababababababababab"
+        }
+      }
+    ]
+  },
+  "callosum.remote_pairing_offer_accept": {
+    "refusals": [
+      "fed_bad_request",
+      "fed_not_authorized",
+      "fed_pairing_not_found"
+    ],
+    "replies": [
+      {
+        "payload": {}
+      },
+      {
+        "error_contains": "unknown field `accepted`",
+        "payload": {
+          "accepted": true
+        }
+      }
+    ],
+    "requests": [
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "excluded": [
+            {
+              "reason": "key_disagrees",
+              "target_key": "2020202020202020202020202020202020202020202020202020202020202020"
+            }
+          ],
+          "targets": [
+            "1010101010101010101010101010101010101010101010101010101010101010"
+          ]
+        }
+      },
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "capability": "cacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacaca",
+          "excluded": [],
+          "targets": [
+            "1010101010101010101010101010101010101010101010101010101010101010"
+          ]
+        }
+      },
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "excluded": [],
+          "targets": [
+            "0101010101010101010101010101010101010101010101010101010101010101",
+            "0202020202020202020202020202020202020202020202020202020202020202",
+            "0303030303030303030303030303030303030303030303030303030303030303",
+            "0404040404040404040404040404040404040404040404040404040404040404",
+            "0505050505050505050505050505050505050505050505050505050505050505",
+            "0606060606060606060606060606060606060606060606060606060606060606",
+            "0707070707070707070707070707070707070707070707070707070707070707",
+            "0808080808080808080808080808080808080808080808080808080808080808",
+            "0909090909090909090909090909090909090909090909090909090909090909",
+            "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+            "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+            "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+            "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+            "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+            "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+            "1010101010101010101010101010101010101010101010101010101010101010"
+          ]
+        }
+      },
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "excluded": [
+            {
+              "reason": "already_paired",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ],
+          "targets": []
+        }
+      },
+      {
+        "error_contains": "unknown variant `other`",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "excluded": [
+            {
+              "reason": "other",
+              "target_key": "2020202020202020202020202020202020202020202020202020202020202020"
+            }
+          ],
+          "targets": [
+            "1010101010101010101010101010101010101010101010101010101010101010"
+          ]
+        }
+      },
+      {
+        "error_contains": "target keys must be distinct",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "excluded": [
+            {
+              "reason": "key_disagrees",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+            }
+          ],
+          "targets": [
+            "1010101010101010101010101010101010101010101010101010101010101010"
+          ]
+        }
+      },
+      {
+        "error_contains": "at most 16 targets",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "excluded": [
+            {
+              "reason": "key_disagrees",
+              "target_key": "2020202020202020202020202020202020202020202020202020202020202020"
+            }
+          ],
+          "targets": [
+            "0101010101010101010101010101010101010101010101010101010101010101",
+            "0202020202020202020202020202020202020202020202020202020202020202",
+            "0303030303030303030303030303030303030303030303030303030303030303",
+            "0404040404040404040404040404040404040404040404040404040404040404",
+            "0505050505050505050505050505050505050505050505050505050505050505",
+            "0606060606060606060606060606060606060606060606060606060606060606",
+            "0707070707070707070707070707070707070707070707070707070707070707",
+            "0808080808080808080808080808080808080808080808080808080808080808",
+            "0909090909090909090909090909090909090909090909090909090909090909",
+            "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+            "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+            "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+            "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+            "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+            "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+            "1010101010101010101010101010101010101010101010101010101010101010",
+            "1111111111111111111111111111111111111111111111111111111111111111"
+          ]
+        }
+      }
+    ]
+  },
+  "callosum.remote_pairing_offer_report": {
+    "refusals": [
+      "fed_bad_request",
+      "fed_not_authorized",
+      "fed_pairing_not_found"
+    ],
+    "replies": [
+      {
+        "payload": {}
+      },
+      {
+        "error_contains": "unknown field `verdict`",
+        "payload": {
+          "verdict": {
+            "generation": "16",
+            "result": "matched",
+            "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+            "window_id": "10101010101010101010101010101010"
+          }
+        }
+      }
+    ],
+    "requests": [
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "generation": "16",
+          "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+          "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+          "window_id": "10101010101010101010101010101010"
+        }
+      },
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "capability": "cacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacaca",
+          "generation": "16",
+          "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+          "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+          "window_id": "10101010101010101010101010101010"
+        }
+      },
+      {
+        "error_contains": "canonical positive u64 string",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "generation": "016",
+          "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+          "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+          "window_id": "10101010101010101010101010101010"
+        }
+      },
+      {
+        "error_contains": "expected a string",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "generation": 16,
+          "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+          "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+          "window_id": "10101010101010101010101010101010"
+        }
+      },
+      {
+        "error_contains": "32 lowercase hex",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "generation": "16",
+          "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+          "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+          "window_id": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      },
+      {
+        "error_contains": "64 lowercase hex",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "generation": "16",
+          "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+          "transcript_hash": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "window_id": "10101010101010101010101010101010"
+        }
+      }
+    ]
+  },
+  "callosum.remote_pairing_offer_watch": {
+    "refusals": [
+      "fed_bad_request",
+      "fed_not_authorized"
+    ],
+    "replies": [
+      {
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "pairing",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "generation": "16",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+              "verdict": {
+                "generation": "16",
+                "result": "matched",
+                "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+                "window_id": "10101010101010101010101010101010"
+              },
+              "window_id": "10101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "cannot show confirming",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "confirming",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "generation": "16",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+              "verdict": {
+                "generation": "16",
+                "result": "matched",
+                "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+                "window_id": "10101010101010101010101010101010"
+              },
+              "window_id": "10101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "unknown variant `failed`",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "pairing",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "generation": "16",
+              "name": "Relay-only VM",
+              "state": "failed",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+              "verdict": {
+                "generation": "16",
+                "result": "matched",
+                "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+                "window_id": "10101010101010101010101010101010"
+              },
+              "window_id": "10101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "unknown variant `mismatch`",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "pairing",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "generation": "16",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+              "verdict": {
+                "generation": "16",
+                "result": "mismatch",
+                "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+                "window_id": "10101010101010101010101010101010"
+              },
+              "window_id": "10101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "verdict must bind to the target window",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "pairing",
+          "targets": [
+            {
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "generation": "16",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+              "verdict": {
+                "generation": "17",
+                "result": "matched",
+                "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+                "window_id": "10101010101010101010101010101010"
+              },
+              "window_id": "10101010101010101010101010101010"
+            }
+          ]
+        }
+      },
+      {
+        "error_contains": "unknown variant `no_permission`",
+        "payload": {
+          "batch_id": "42424242424242424242424242424242",
+          "device": {
+            "class": "phone",
+            "fingerprint": "bd75a82b9957d6d043076dea52262635",
+            "name": "Example phone"
+          },
+          "state": "pairing",
+          "targets": [
+            {
+              "code": "no_permission",
+              "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+              "generation": "16",
+              "name": "Relay-only VM",
+              "state": "matched",
+              "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+              "verdict": {
+                "generation": "16",
+                "result": "matched",
+                "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+                "window_id": "10101010101010101010101010101010"
+              },
+              "window_id": "10101010101010101010101010101010"
+            }
+          ]
+        }
+      }
+    ],
+    "requests": [
+      {
+        "payload": {
+          "capability": "cacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacaca"
+        }
+      },
+      {
+        "payload": {}
+      },
+      {
+        "error_contains": "64 lowercase hex",
+        "payload": {
+          "capability": "cacacacacacacacacacacacacacacacacacacacacacacacacacacacacacaca"
+        }
+      },
+      {
+        "error_contains": "expected a string",
+        "payload": {
+          "capability": null
+        }
+      }
+    ]
+  }
+}

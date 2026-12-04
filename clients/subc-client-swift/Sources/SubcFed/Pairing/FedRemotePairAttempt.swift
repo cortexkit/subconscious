@@ -4,6 +4,8 @@ actor FedRemotePairAttempt {
     private let targetKey: Data
     private let store: any FedRemotePairingStore
     private let scope: String
+    private let expectedConfirmer: Data?
+    nonisolated let relayReservation: UUID?
     private var cancelled = false
     private var relayHold: (carrier: any FedNoiseMessageCarrier, since: UInt64)?
     private var directAuthenticated = false
@@ -11,10 +13,13 @@ actor FedRemotePairAttempt {
     private var links: [FedRemotePairMode: FedRemotePairWire] = [:]
     private var stopLegs: (() -> Void)?
 
-    init(targetKey: Data, store: any FedRemotePairingStore, scope: String) {
+    init(targetKey: Data, store: any FedRemotePairingStore, scope: String, expectedConfirmer: Data? = nil,
+         relayReservation: UUID? = nil) {
         self.targetKey = targetKey
         self.store = store
         self.scope = scope
+        self.expectedConfirmer = expectedConfirmer
+        self.relayReservation = relayReservation
     }
 
     func checkInboundRelay(_ key: Data) throws {
@@ -61,16 +66,29 @@ actor FedRemotePairAttempt {
         try store.replace(scope: scope, record: FedRemotePairReceipt.consumed)
     }
 
-    func cancel() async {
+    private func takeCarriersForCancellation() -> ([FedRemotePairWire], (any FedNoiseMessageCarrier)?) {
         cancelled = true
         stopLegs?()
         let relayIsAttached = links[.targetRelay] != nil
-        let links = self.links.values
+        let links = Array(self.links.values)
         self.links.removeAll()
         let provisional = relayHold?.carrier
         relayHold = nil
+        return (links, relayIsAttached ? nil : provisional)
+    }
+
+    func cancel() async {
+        let (links, provisional) = takeCarriersForCancellation()
         for wire in links { await wire.close() }
-        if !relayIsAttached { await provisional?.close() }
+        await provisional?.close()
+    }
+
+    func stopBatchAttempt() {
+        let (links, provisional) = takeCarriersForCancellation()
+        Task {
+            for wire in links { await wire.close() }
+            await provisional?.close()
+        }
     }
 
     private enum LegEvent: Sendable {
@@ -146,11 +164,14 @@ actor FedRemotePairAttempt {
             let holdRemaining = 10_000_000_000 - min(holdAge, 10_000_000_000)
             let (window, firstCommit) = try await FedStageDeadlineRunner(clock: dial.clock).run(
                 stage: .fedNegotiation, duration: .nanoseconds(Int64(holdRemaining))
-            ) {
+            ) { [expectedConfirmer] in
                 let window = try FedRemotePairWindow(await wire.receive())
                 guard window.deviceClass == deviceClass else {
                     try await self.rejectClass(link)
                     throw FedRemotePairingError.wrongClass
+                }
+                if let expectedConfirmer, window.confirmerKey != expectedConfirmer {
+                    throw FedRemotePairingError.protocolViolation
                 }
                 if link.mode == .targetRelay {
                     let commit = try Self.fields(try await wire.receive(), type: FedRemotePairCodec.commit, name: "commit")

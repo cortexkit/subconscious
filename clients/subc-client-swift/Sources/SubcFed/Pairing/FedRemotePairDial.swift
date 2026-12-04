@@ -63,7 +63,8 @@ struct FedRemotePairDial: Sendable {
         }
         let nonce = mode == .deviceRelay ? try entropy.randomBytes(count: 16).lowercaseHex : nil
         let (candidate, companion) = try await rendezvous.remotePairRelay(peer: targetKey.lowercaseHex,
-            openNonce: nonce, clock: clock, timeout: mode == .targetRelay ? .seconds(120) : policy.carrierConnect)
+            openNonce: nonce, clock: clock, timeout: mode == .targetRelay ? .seconds(120) : policy.carrierConnect,
+            reservation: mode == .targetRelay ? attempt?.relayReservation : nil)
         if mode == .targetRelay {
             guard let attempt else { throw FedRemotePairingError.unavailable }
             try await attempt.checkInboundRelay(targetKey)

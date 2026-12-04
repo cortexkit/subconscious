@@ -773,6 +773,27 @@ session that sends one.
 Tests use a fake provider and pin the challenge bytes and exact frame bytes
 from the wire description.
 
+## One-step pairing
+
+Construct the phone's `SubcFedClient` with `pairingPins`, a synchronous,
+non-I/O closure returning the app's saved 32-byte computer public keys for the
+current account. Include pins saved from earlier batch grants. Without this
+provider, the batch APIs refuse rather than risk pairing an already pinned key.
+
+While foregrounded, open `pairingOffers(rendezvous:)` on a verified session to
+a paired computer. Read `FedPairingBatch` snapshots from the returned watch.
+Call `acceptPairingOffer(_:rendezvous:)` on Pair or `declinePairingOffer(_:)` on
+Not now. An acceptance attempts every eligible target in parallel; the sheet
+does not ask for individual choices or six-digit codes. Save each `.paired`
+grant as a pin in the app. A computer's `name` comes from the signed account
+list; `offeredName`, when present on `.keyDisagrees`, is only the paired
+computer's claim and must be shown as such alongside `shortFingerprint`.
+
+Call `finishPairingBatch(_:)` from the background expiration handler to stop
+waiting and return the final snapshot. For a `.resultUnknown` target, offer
+Check again with `remotePairingStatus(target:rendezvous:)`; it reads that
+target's receipt and never restarts pairing. A watch doesn't reopen on reconnect.
+
 ## Remote pairing relaunch tests
 
 In a test target that imports `SubcFedTestSupport`, use

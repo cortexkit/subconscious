@@ -8,6 +8,7 @@ private let watchFeatures: Set<String> = ["mgmt-v1", "subscribe-v1"]
 actor SubscriptionTestTransport: FedSessionByteTransport {
     let features: Set<String>
     let cap: UInt64
+    private let catalogBody: Data
     private var inbound: [Data] = []
     private var readers: [CheckedContinuation<Data, Error>] = []
     private var sent: [FedFrame] = []
@@ -24,7 +25,11 @@ actor SubscriptionTestTransport: FedSessionByteTransport {
     private(set) var callsAfterClose = 0
     private(set) var receiveCalls = 0
 
-    init(features: Set<String>, cap: UInt64) { self.features = features; self.cap = cap }
+    init(features: Set<String>, cap: UInt64, catalog: String = SubscriptionTestTransport.catalog) {
+        self.features = features
+        self.cap = cap
+        self.catalogBody = Data(catalog.utf8)
+    }
 
     func send(_ bytes: Data) async throws {
         if closed { callsAfterClose += 1; throw FedFailure.disconnected }
@@ -75,6 +80,10 @@ actor SubscriptionTestTransport: FedSessionByteTransport {
         return await withCheckedContinuation { observers.append((type, count, $0)) }
     }
     func count(_ type: String) -> Int { sent.filter { $0.typeName == type }.count }
+    func sentFrame(_ type: String, at index: Int) -> FedFrame? {
+        let matches = sent.filter { $0.typeName == type }
+        return matches.indices.contains(index) ? matches[index] : nil
+    }
     var pendingReaderCount: Int { readers.count }
     func failInbound(_ error: any Error) {
         let pending = readers
@@ -87,7 +96,7 @@ actor SubscriptionTestTransport: FedSessionByteTransport {
     func gateKeepalive() { holdKeepalive = true }
     func releaseCatalog() throws {
         holdCatalog = false
-        try push([FedFrame(type: "catalog", fields: ["generation": .integer(1)], body: Data(Self.catalog.utf8))])
+        try push([FedFrame(type: "catalog", fields: ["generation": .integer(1)], body: catalogBody)])
     }
     func openFollowingRequests(_ value: Bool = true) { autoOpenAfterFirst = value }
     func release() { holdSubscribe = false; holdUnsubscribe = false; holdKeepalive = false; held?.resume(); held = nil }

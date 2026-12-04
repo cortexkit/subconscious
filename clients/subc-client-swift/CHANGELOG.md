@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add one-step phone pairing from a verified computer: watch an offer, accept
+  all eligible targets or decline, and receive per-target results without
+  comparing codes. Per-target match receipts support Check again after a lost
+  result; the existing single-pairing receipt format is unchanged.
+
 - Read a module's own name on `CatalogEntry.moduleName` when present.
 
 - Read a module's optional Lucide icon name on `CatalogEntry`.

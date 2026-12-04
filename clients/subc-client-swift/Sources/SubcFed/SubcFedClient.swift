@@ -90,6 +90,9 @@ public actor SubcFedClient {
     public typealias DialCandidatesProvider = @Sendable (FedPeerProfile) async throws -> [FedPeerCandidate]
     /// Supplies a fresh relay grant after the direct attempts in one cycle fail.
     public typealias RelayCandidateProvider = @Sendable (FedPeerProfile) async throws -> FedPeerCandidate?
+    /// Returns the app's current saved computer pins for this account, including
+    /// pins saved from earlier batch grants. Return 32-byte public keys without I/O.
+    public typealias PairingPinsProvider = @Sendable () -> Set<Data>
 
     private let keyStore: any FedPrivateKeyStore
     private let stateStore: any FedStateStore
@@ -103,6 +106,11 @@ public actor SubcFedClient {
     private let pairingDialFactory: FedNetworkDialFactory
     private let appAttestProvider: (any FedAppAttestProvider)?
     private let remotePairingStore: any FedRemotePairingStore
+    private let pairingPins: PairingPinsProvider?
+    private var batchWatchOpening: UUID?
+    private var pairingBatch: PairingBatchRun?
+    private var finishedPairingBatch: FedPairingBatch?
+    private var remotePairingStart: UUID?
     private var pairingGeneration: UInt64 = 0
     private var pendingPairing: FedPendingPairing?
     private var remotePairingAttempt: FedRemotePairAttempt?
@@ -307,12 +315,13 @@ public actor SubcFedClient {
         entropy: any FedNoiseEntropy = SystemFedNoiseEntropy(),
         dialFactory: any FedCandidateDialFactory = FedUnimplementedDialFactory(),
         pairingDialFactory: FedNetworkDialFactory = FedNetworkDialFactory(),
-        appAttestProvider: (any FedAppAttestProvider)? = nil
+        appAttestProvider: (any FedAppAttestProvider)? = nil,
+        pairingPins: PairingPinsProvider? = nil
     ) {
         self.init(profile: profile, dialPolicy: dialPolicy, keyStore: keyStore, stateStore: stateStore,
                   observedNetwork: observedNetwork, managementTarget: managementTarget, clock: clock,
                   entropy: entropy, dialFactory: dialFactory, pairingDialFactory: pairingDialFactory,
-                  appAttestProvider: appAttestProvider, dialCandidates: nil)
+                  appAttestProvider: appAttestProvider, dialCandidates: nil, pairingPins: pairingPins)
     }
 
     /// When supplied, `dialCandidates` replaces the profile's candidates for each
@@ -333,12 +342,14 @@ public actor SubcFedClient {
         dialFactory: any FedCandidateDialFactory = FedUnimplementedDialFactory(),
         pairingDialFactory: FedNetworkDialFactory = FedNetworkDialFactory(),
         appAttestProvider: (any FedAppAttestProvider)? = nil,
-        dialCandidates: DialCandidatesProvider?
+        dialCandidates: DialCandidatesProvider?,
+        pairingPins: PairingPinsProvider? = nil
     ) {
         self.init(profile: profile, dialPolicy: dialPolicy, keyStore: keyStore, stateStore: stateStore,
                   observedNetwork: observedNetwork, managementTarget: managementTarget, clock: clock,
                   entropy: entropy, dialFactory: dialFactory, pairingDialFactory: pairingDialFactory,
-                  appAttestProvider: appAttestProvider, dialCandidates: dialCandidates, relayCandidate: nil)
+                  appAttestProvider: appAttestProvider, dialCandidates: dialCandidates, relayCandidate: nil,
+                  pairingPins: pairingPins)
     }
 
     /// `relayCandidate` is called at most once per cycle, only after direct
@@ -358,13 +369,14 @@ public actor SubcFedClient {
         pairingDialFactory: FedNetworkDialFactory = FedNetworkDialFactory(),
         appAttestProvider: (any FedAppAttestProvider)? = nil,
         dialCandidates: DialCandidatesProvider? = nil,
-        relayCandidate: RelayCandidateProvider?
+        relayCandidate: RelayCandidateProvider?,
+        pairingPins: PairingPinsProvider? = nil
     ) {
         self.init(profile: profile, dialPolicy: dialPolicy, keyStore: keyStore, stateStore: stateStore,
                   observedNetwork: observedNetwork, managementTarget: managementTarget, clock: clock,
                   entropy: entropy, dialFactory: dialFactory, pairingDialFactory: pairingDialFactory,
                   appAttestProvider: appAttestProvider, dialCandidates: dialCandidates, relayCandidate: relayCandidate,
-                  remotePairingStore: FedKeychainRemotePairingStore())
+                   remotePairingStore: FedKeychainRemotePairingStore(), pairingPins: pairingPins)
     }
 
     init(
@@ -381,7 +393,8 @@ public actor SubcFedClient {
         appAttestProvider: (any FedAppAttestProvider)? = nil,
         dialCandidates: DialCandidatesProvider? = nil,
         relayCandidate: RelayCandidateProvider? = nil,
-        remotePairingStore: any FedRemotePairingStore
+        remotePairingStore: any FedRemotePairingStore,
+        pairingPins: PairingPinsProvider? = nil
     ) {
         self.activeProfile = profile
         self.dialPolicy = dialPolicy
@@ -397,6 +410,7 @@ public actor SubcFedClient {
         self.pairingDialFactory = pairingDialFactory
         self.appAttestProvider = appAttestProvider
         self.remotePairingStore = remotePairingStore
+        self.pairingPins = pairingPins
     }
 
     deinit {
@@ -575,6 +589,10 @@ public actor SubcFedClient {
     /// Starting over deletes any old lookup receipt, without querying its status.
     public func pair(remote target: RdvRegistryRow, rendezvous: FedRendezvousClient,
                      deviceClass: FedRemotePairingClass = .phone) async throws -> FedPendingRemotePairing {
+        guard pairingBatch?.hasAttempt != true else { throw FedRemotePairingError.unavailable }
+        let start = UUID()
+        remotePairingStart = start
+        defer { if remotePairingStart == start { remotePairingStart = nil } }
         let generation = await supersedePairing()
         let (key, scope) = try await remotePairIdentity(rendezvous)
         try checkRemotePairGeneration(generation)
@@ -617,6 +635,18 @@ public actor SubcFedClient {
     /// Looks up only the saved receipt, using its authenticated T key. Never
     /// starts a new pairing or changes the active profile.
     public func remotePairingStatus(rendezvous: FedRendezvousClient) async throws -> FedRemotePairingOutcome {
+        try await remotePairingStatus(batchTarget: nil, rendezvous: rendezvous)
+    }
+
+    /// Checks only the selected target's saved batch receipt. Never starts a pairing.
+    public func remotePairingStatus(target: Data, rendezvous: FedRendezvousClient) async throws -> FedRemotePairingOutcome {
+        guard pairingPins != nil else { throw FedRemotePairingError.unavailable }
+        guard target.count == 32 else { throw FedRemotePairingError.invalidTarget }
+        guard pairingBatch?.children[target]?.attempt == nil else { throw FedRemotePairingError.statusUnavailable }
+        return try await remotePairingStatus(batchTarget: target, rendezvous: rendezvous)
+    }
+
+    private func remotePairingStatus(batchTarget: Data?, rendezvous: FedRendezvousClient) async throws -> FedRemotePairingOutcome {
         guard remotePairingStatusID == nil else { throw FedRemotePairingError.statusUnavailable }
         let operation = UUID()
         let generation = pairingGeneration
@@ -627,14 +657,16 @@ public actor SubcFedClient {
                 remotePairingStatusWire = nil
             }
         }
-        if let remotePairingPending, !(await remotePairingPending.canCheckStatus) {
+        if batchTarget == nil, let remotePairingPending, !(await remotePairingPending.canCheckStatus) {
             throw FedRemotePairingError.noReceipt
         }
-        let (key, scope) = try await remotePairIdentity(rendezvous)
+        let (key, identityScope) = try await remotePairIdentity(rendezvous)
+        let scope = batchTarget.map { FedRemotePairReceipt.batchScope(identityScope, target: $0) } ?? identityScope
         try checkRemotePairGeneration(generation)
         guard let receipt = try FedRemotePairReceipt.load(remotePairingStore.load(scope: scope)) else {
             throw FedRemotePairingError.noReceipt
         }
+        guard batchTarget == nil || receipt.targetKey == batchTarget else { throw FedRemotePairingError.noReceipt }
         let dial: FedRemotePairDial
         let link: FedRemotePairLink
         do {
@@ -698,6 +730,472 @@ public actor SubcFedClient {
         return FedRemotePairDial(factory: pairingDialFactory, rendezvous: rendezvous, staticKey: key, targetKey: target,
                                target: row, clock: clock, policy: dialPolicy, entropy: entropy,
                                observedNetwork: await observedNetworkProvider())
+    }
+
+    // MARK: - Phone batch remote pairing
+
+    private final class PairingBatchRun {
+        enum Phase { case watching, preparing, accepted, stopping }
+
+        struct Child {
+            let offer: FedPairingBatchCodec.Target
+            var wire: FedPairingBatchCodec.Target
+            var local: FedPairingTargetState?
+            var attempt: FedRemotePairAttempt?
+            var pending: FedPendingRemotePairing?
+            var task: Task<Void, Never>?
+            var reportReplied = false
+            var matching = false
+            var stopping = false
+        }
+
+        let token: UUID
+        let session: FedSessionEngine
+        let confirmer: Data
+        let identity: FedNoiseKeyPair
+        let scope: String
+        let rendezvous: FedRendezvousClient
+        let subscription: FedSubscription
+        let output: AsyncStream<FedPairingBatch>.Continuation
+        let gate = CallCancellation()
+        var watchTask: Task<Void, Never>?
+        var deadline: Task<Void, Never>?
+        var finish: Task<FedPairingBatch, Never>?
+        var phase = Phase.watching
+        var id: String?
+        var state = FedPairingBatch.State.offered
+        var endsBy = Date()
+        var keys: [Data] = []
+        var rows: [Data: RdvRegistryRow] = [:]
+        var children: [Data: Child] = [:]
+        var hasAttempt: Bool { phase != .watching }
+
+        init(token: UUID, session: FedSessionEngine, confirmer: Data, identity: FedNoiseKeyPair, scope: String,
+             rendezvous: FedRendezvousClient, subscription: FedSubscription, output: AsyncStream<FedPairingBatch>.Continuation) {
+            self.token = token
+            self.session = session
+            self.confirmer = confirmer
+            self.identity = identity
+            self.scope = scope
+            self.rendezvous = rendezvous
+            self.subscription = subscription
+            self.output = output
+        }
+    }
+
+    /// Opens one offer watch on the current verified session. The app supplies
+    /// its saved pins at client construction; without them no watch is opened.
+    public func pairingOffers(rendezvous: FedRendezvousClient) async throws -> FedPairingOfferWatch {
+        guard pairingPins != nil, pairingBatch == nil, batchWatchOpening == nil,
+              activeProfile.isVerified, case .ready = connectionState, let session = activeSession?.engine else {
+            throw FedRemotePairingError.unavailable
+        }
+        let confirmer = activeProfile.responderStaticPublicKey
+        let token = UUID()
+        batchWatchOpening = token
+        defer { batchWatchOpening = nil }
+        let (identity, scope) = try await remotePairIdentity(rendezvous)
+        let subscription = try await subscribe(module: "callosum", op: FedPairingBatchCodec.watch,
+                                               body: Data("{}".utf8), requiredSession: session)
+        guard activeSession?.engine === session, !Task.isCancelled else {
+            await subscription.cancel()
+            throw FedRemotePairingError.unavailable
+        }
+        let (stream, output) = AsyncStream<FedPairingBatch>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let run = PairingBatchRun(token: token, session: session, confirmer: confirmer, identity: identity,
+                                  scope: scope, rendezvous: rendezvous, subscription: subscription, output: output)
+        pairingBatch = run
+        let close: @Sendable () async -> Void = { [weak self] in await self?.cancelPairingOfferWatch(token) }
+        output.onTermination = { _ in Task { await close() } }
+        run.watchTask = Task { [weak self] in
+            do {
+                for try await notice in subscription {
+                    // Measure from notice arrival, not from completion of the
+                    // lookup in the signed account device list.
+                    let firstSeen = Date()
+                    let decoded = try FedPairingBatchCodec.Notice(notice.body)
+                    try await self?.receivePairingOffer(decoded, token: token, firstSeen: firstSeen)
+                }
+            } catch { /* No stream on a successor session can resume this batch. */ }
+            await self?.offerChannelEnded(token)
+        }
+        return FedPairingOfferWatch(stream: stream, close: close)
+    }
+
+    /// Accepts every eligible key from the offer; the caller cannot select a subset.
+    public func acceptPairingOffer(_ batchID: String, rendezvous: FedRendezvousClient) async throws {
+        try await answerPairingOffer(batchID, rendezvous: rendezvous, decline: false)
+    }
+
+    public func declinePairingOffer(_ batchID: String) async throws {
+        try await answerPairingOffer(batchID, rendezvous: nil, decline: true)
+    }
+
+    private func answerPairingOffer(_ batchID: String, rendezvous: FedRendezvousClient?, decline: Bool) async throws {
+        guard let pins = pairingPins, let run = pairingBatch, run.id == batchID, run.phase == .watching,
+              run.state == .offered, !run.gate.isCancelled, Date() < run.endsBy,
+              rendezvous == nil || rendezvous === run.rendezvous else { throw FedRemotePairingError.unavailable }
+        run.phase = .preparing
+        var sendStarted = false
+        do {
+            if !decline {
+                guard remotePairingStart == nil else { throw FedRemotePairingError.unavailable }
+                if let pending = remotePairingPending, await pending.isActive { throw FedRemotePairingError.unavailable }
+            }
+            run.rows = try await run.rendezvous.remotePairTargets(run.keys)
+            try checkPairingOffer(run)
+            let initialPins = pins()
+            let candidates = try run.keys.filter { try classifyOfferedTarget($0, run: run, pins: initialPins) == .willPair }
+            if !decline { try await run.rendezvous.reserveRemotePairRelays(candidates, owner: run.token) }
+            try checkPairingOffer(run)
+            var targets: [Data] = []
+            var excluded: [(Data, FedPairingBatchCodec.Exclusion)] = []
+            let savedPins = pins()
+            for key in run.keys {
+                let eligibility = try classifyOfferedTarget(key, run: run, pins: savedPins)
+                switch eligibility {
+                case .keyDisagrees:
+                    excluded.append((key, .keyDisagrees))
+                    run.children[key]?.local = eligibility
+                case .alreadyPaired:
+                    excluded.append((key, .alreadyPaired))
+                    run.children[key]?.local = eligibility
+                case .willPair where !decline && candidates.contains(key):
+                    targets.append(key)
+                    let scope = FedRemotePairReceipt.batchScope(run.scope, target: key)
+                    run.children[key]?.attempt = FedRemotePairAttempt(targetKey: key, store: remotePairingStore,
+                                                                      scope: scope, expectedConfirmer: run.confirmer,
+                                                                      relayReservation: run.token)
+                default:
+                    excluded.append((key, .declined))
+                    run.children[key]?.local = eligibility == .willPair ? .declined : eligibility
+                }
+            }
+            run.phase = .accepted
+            run.state = .pairing
+            armPairingBatchDeadline(run, after: .seconds(120))
+            publishPairingBatch(run)
+            sendStarted = true
+            let params = FedPairingBatchCodec.acceptParams(id: batchID, targets: targets, excluded: excluded)
+            try await callPairingOffer(run, method: FedPairingBatchCodec.accept, params: params)
+            guard pairingBatch === run, run.phase == .accepted, !run.gate.isCancelled else { return }
+            for key in targets {
+                guard let attempt = run.children[key]?.attempt else { continue }
+                let token = run.token
+                run.children[key]?.task = Task { [weak self] in await self?.runPairingBatchTarget(token, key: key, attempt: attempt) }
+            }
+            publishPairingBatch(run)
+        } catch {
+            if pairingBatch === run, run.phase != .stopping {
+                if sendStarted || run.gate.isCancelled {
+                    _ = await finishPairingBatch(batchID)
+                } else {
+                    await run.rendezvous.releaseRemotePairRelays(owner: run.token)
+                    if pairingBatch === run, run.phase == .preparing {
+                        for key in run.keys { run.children[key]?.attempt = nil; run.children[key]?.local = nil }
+                        run.phase = .watching
+                    }
+                }
+            } else {
+                await run.rendezvous.releaseRemotePairRelays(owner: run.token)
+            }
+            throw error
+        }
+    }
+
+    private func checkPairingOffer(_ run: PairingBatchRun) throws {
+        try Task.checkCancellation()
+        guard pairingBatch === run, run.phase == .preparing, run.state == .offered,
+              !run.gate.isCancelled, Date() < run.endsBy else { throw FedRemotePairingError.unavailable }
+    }
+
+    private func callPairingOffer(_ run: PairingBatchRun, method: String, params: FedJSONObject) async throws {
+        let gate = run.gate
+        guard !gate.isCancelled else { throw FedRemotePairingError.unavailable }
+        let reply = try await runManagementCall(target: FedManagementTarget(moduleID: "callosum"), method: method,
+                                                params: params, payload: nil, preSendCheck: { !gate.isCancelled },
+                                                retainingOutcome: false, requiredSession: run.session, onEffectAssigned: { _ in })
+        try FedPairingBatchCodec.checkReply(reply)
+    }
+
+    private func classifyOfferedTarget(_ key: Data, run: PairingBatchRun, pins: Set<Data>) throws -> FedPairingTargetState {
+        guard run.rows[key] != nil, key != run.identity.publicKey else { return .keyDisagrees }
+        if pins.contains(key) || key == run.confirmer { return .alreadyPaired }
+        let legacy = try FedRemotePairReceipt.load(remotePairingStore.load(scope: run.scope))
+        let scoped = try FedRemotePairReceipt.load(remotePairingStore.load(scope: FedRemotePairReceipt.batchScope(run.scope, target: key)))
+        if let scoped, scoped.targetKey != key { throw FedRemotePairingError.storageUnavailable }
+        if legacy?.targetKey == key || scoped?.targetKey == key { return .alreadyPaired }
+        return run.children[key]?.offer.state == .waiting ? .willPair : .notGranted(code: FedRemotePairCodec.failureBye)
+    }
+
+    private func receivePairingOffer(_ notice: FedPairingBatchCodec.Notice, token: UUID, firstSeen: Date) async throws {
+        guard let run = pairingBatch, run.token == token, run.phase != .stopping, !run.gate.isCancelled else { return }
+        if run.id == nil {
+            guard notice.state == .offered else { throw FedRemotePairingError.protocolViolation }
+            let keys = notice.targets.map(\.key)
+            let rows = try await run.rendezvous.remotePairTargets(keys)
+            guard pairingBatch === run, !run.gate.isCancelled else { return }
+            run.id = notice.id
+            run.endsBy = firstSeen.addingTimeInterval(120)
+            run.keys = keys
+            run.rows = rows
+            for target in notice.targets { run.children[target.key] = .init(offer: target, wire: target) }
+            armPairingBatchDeadline(run, after: .seconds(max(0, run.endsBy.timeIntervalSinceNow)))
+            publishPairingBatch(run)
+            return
+        }
+        guard run.id == notice.id, Set(run.keys) == Set(notice.targets.map(\.key)) else {
+            throw FedRemotePairingError.protocolViolation
+        }
+        if case .ended = run.state { return }
+        if run.phase == .watching, notice.state == .offered {
+            let rows = try await run.rendezvous.remotePairTargets(run.keys)
+            guard pairingBatch === run, run.phase == .watching, !run.gate.isCancelled else { return }
+            run.rows = rows
+        }
+        if notice.state != .offered { run.state = notice.state }
+        for target in notice.targets {
+            let key = target.key
+            run.children[key]?.wire = target
+            if let local = run.children[key]?.local {
+                // The target may close its link before the offering computer
+                // explains why it cancelled the window. Keep the mismatch warning.
+                if target.state == .mismatch, case .notGranted = local { run.children[key]?.local = .mismatch }
+                continue
+            }
+            if let failure = Self.wirePairingFailure(target) {
+                await stopPairingBatchTarget(run, key: key, keepMatched: true, fallback: failure)
+            } else {
+                matchPairingBatchTarget(run, key: key)
+                if case .ended = notice.state, run.children[key]?.matching != true,
+                   target.verdict == nil || run.children[key]?.attempt == nil {
+                    await stopPairingBatchTarget(run, key: key, keepMatched: true, fallback: .expired)
+                }
+            }
+            guard pairingBatch === run, run.phase != .stopping else { return }
+        }
+        await updatePairingBatch(run)
+    }
+
+    private static func wirePairingFailure(_ target: FedPairingBatchCodec.Target) -> FedPairingTargetState? {
+        switch target.state {
+        case .skipped: return .skipped(code: target.code ?? FedRemotePairCodec.failureBye)
+        case .notGranted: return .notGranted(code: target.code ?? FedRemotePairCodec.failureBye)
+        case .expired: return .expired
+        case .mismatch: return .mismatch
+        case nil: return .notGranted(code: FedRemotePairCodec.failureBye)
+        // Exclusions are local decisions. The offering computer's snapshot
+        // cannot mark a key pinned or supply a grant or a receipt.
+        default: return nil
+        }
+    }
+
+    private func runPairingBatchTarget(_ token: UUID, key: Data, attempt: FedRemotePairAttempt) async {
+        guard let run = pairingBatch, run.token == token, run.children[key]?.attempt === attempt, let id = run.id else { return }
+        do {
+            let dial = try await remotePairDial(key: run.identity, target: key, rendezvous: run.rendezvous)
+            guard canAdvancePairingTarget(run, key: key, attempt: attempt) else { return }
+            let provider = appAttestProvider
+            let pending = try await FedStageDeadlineRunner(clock: clock).run(stage: .fedNegotiation, duration: .seconds(120)) {
+                try await attempt.run(dial: dial, deviceClass: .phone, provider: provider, resultTimeout: .seconds(120))
+            }
+            guard canAdvancePairingTarget(run, key: key, attempt: attempt) else {
+                await pending.cancel()
+                return
+            }
+            run.children[key]?.pending = pending
+            let params = FedPairingBatchCodec.reportParams(id: id, receipt: pending.receipt)
+            try await callPairingOffer(run, method: FedPairingBatchCodec.report, params: params)
+            guard canAdvancePairingTarget(run, key: key, attempt: attempt) else { return }
+            run.children[key]?.reportReplied = true
+            matchPairingBatchTarget(run, key: key)
+        } catch {
+            guard canAdvancePairingTarget(run, key: key, attempt: attempt) else { return }
+            let failure = FedPendingRemotePairing.batchState(.failure(error))
+            await stopPairingBatchTarget(run, key: key, keepMatched: false, fallback: failure)
+            await updatePairingBatch(run)
+        }
+    }
+
+    private func canAdvancePairingTarget(_ run: PairingBatchRun, key: Data, attempt: FedRemotePairAttempt) -> Bool {
+        pairingBatch === run && run.phase == .accepted && !run.gate.isCancelled && !Task.isCancelled
+            && run.children[key]?.attempt === attempt && run.children[key]?.stopping != true
+    }
+
+    private func matchPairingBatchTarget(_ run: PairingBatchRun, key: Data) {
+        guard let child = run.children[key], child.reportReplied, !child.matching, !child.stopping,
+              let attempt = child.attempt, canAdvancePairingTarget(run, key: key, attempt: attempt),
+              let pending = child.pending, let verdict = child.wire.verdict, verdict.matches(pending.receipt) else { return }
+        run.children[key]?.matching = true
+        let token = run.token
+        let gate = run.gate
+        run.children[key]?.task = Task { [weak self] in
+            let outcome: Result<FedRemotePairingOutcome, Error>
+            do { outcome = .success(try await pending.confirmBatchMatch(verdict, admitted: { !gate.isCancelled })) }
+            catch { outcome = .failure(error) }
+            await self?.pairingBatchTargetEnded(token, key: key, outcome: outcome)
+        }
+    }
+
+    private func pairingBatchTargetEnded(_ token: UUID, key: Data, outcome: Result<FedRemotePairingOutcome, Error>) async {
+        guard let run = pairingBatch, run.token == token, run.phase != .stopping,
+              run.children[key]?.attempt != nil else { return }
+        // Losing the session to the offering computer is not a target refusal.
+        // The channel loss path will mark the unconfirmed child expired.
+        if run.gate.isCancelled, case .failure(FedRemotePairingError.cancelled) = outcome { return }
+        retirePairingBatchTarget(run, key: key, state: FedPendingRemotePairing.batchState(outcome))
+        await updatePairingBatch(run)
+    }
+
+    private func stopPairingBatchTarget(_ run: PairingBatchRun, key: Data, keepMatched: Bool,
+                                       fallback: FedPairingTargetState) async {
+        guard let child = run.children[key], child.local == nil else { return }
+        run.children[key]?.stopping = true
+        var state = fallback
+        if let pending = child.pending {
+            let result = await pending.stopBatchWaiting(keepMatched: keepMatched, fallback: fallback)
+            guard pairingBatch === run, run.children[key]?.attempt === child.attempt else { return }
+            switch result {
+            case .waitingForResult:
+                run.children[key]?.stopping = false
+                return
+            case .finished(let result):
+                if case .paired = result { state = result }
+                else if result == .resultUnknown || fallback != .mismatch { state = result }
+            }
+        }
+        // Mark the old start inactive before freeing its slot. A slow carrier
+        // close must not be able to overwrite a later start's match receipt.
+        await child.attempt?.stopBatchAttempt()
+        guard pairingBatch === run, run.children[key]?.attempt === child.attempt else { return }
+        retirePairingBatchTarget(run, key: key, state: state)
+    }
+
+    private func retirePairingBatchTarget(_ run: PairingBatchRun, key: Data, state: FedPairingTargetState) {
+        guard let child = run.children[key] else { return }
+        run.children[key]?.local = state
+        run.children[key]?.task = nil
+        run.children[key]?.attempt = nil
+        run.children[key]?.pending = nil
+        child.task?.cancel()
+        let (rendezvous, token) = (run.rendezvous, run.token)
+        Task {
+            await rendezvous.releaseRemotePairRelays(owner: token, target: key)
+            await child.attempt?.cancel()
+        }
+    }
+
+    /// Stops local waiting and retains any durable match whose result is still
+    /// unknown. Does not wait for any peer or carrier to acknowledge shutdown.
+    public func finishPairingBatch(_ batchID: String) async -> FedPairingBatch {
+        guard let run = pairingBatch, run.id == batchID else {
+            if let finishedPairingBatch, finishedPairingBatch.id == batchID { return finishedPairingBatch }
+            return FedPairingBatch(id: batchID, state: .ended(.cancelled), targets: [], offerEndsBy: Date())
+        }
+        if let finish = run.finish { return await finish.value }
+        run.phase = .stopping
+        run.gate.cancel()
+        let finish = Task {
+            self.preserveOfferExclusions(run)
+            for key in run.keys {
+                await self.stopPairingBatchTarget(run, key: key, keepMatched: false, fallback: .expired)
+            }
+            if case .ended = run.state {} else { run.state = .ended(.cancelled) }
+            let batch = self.snapshotPairingBatch(run, id: batchID)
+            await self.closePairingBatch(run, final: batch)
+            return batch
+        }
+        run.finish = finish
+        return await finish.value
+    }
+
+    private func cancelPairingOfferWatch(_ token: UUID) async {
+        guard let run = pairingBatch, run.token == token else { return }
+        if let id = run.id { _ = await finishPairingBatch(id) }
+        else { await closePairingBatch(run, final: nil) }
+    }
+
+    private func offerChannelEnded(_ token: UUID) async {
+        guard let run = pairingBatch, run.token == token, run.phase != .stopping else { return }
+        if case .ended = run.state, !run.gate.isCancelled { return }
+        guard run.id != nil else { await closePairingBatch(run, final: nil); return }
+        run.gate.cancel()
+        run.state = .ended(.cancelled)
+        preserveOfferExclusions(run)
+        for key in run.keys {
+            await stopPairingBatchTarget(run, key: key, keepMatched: true, fallback: .expired)
+            guard pairingBatch === run, run.phase != .stopping else { return }
+        }
+        await updatePairingBatch(run)
+    }
+
+    private func armPairingBatchDeadline(_ run: PairingBatchRun, after duration: Duration) {
+        run.deadline?.cancel()
+        let until = Self.deadline(from: clock.nowNanoseconds(), adding: fedDurationNanoseconds(duration))
+        let token = run.token
+        run.deadline = Task { [weak self, clock] in
+            do {
+                try await clock.sleep(untilNanoseconds: until)
+                try Task.checkCancellation()
+                await self?.cancelPairingOfferWatch(token)
+            } catch { }
+        }
+    }
+
+    private func preserveOfferExclusions(_ run: PairingBatchRun) {
+        let pins = pairingPins?() ?? []
+        for key in run.keys where run.children[key]?.local == nil && run.children[key]?.attempt == nil {
+            let eligibility = try? classifyOfferedTarget(key, run: run, pins: pins)
+            if eligibility == .alreadyPaired || eligibility == .keyDisagrees { run.children[key]?.local = eligibility }
+        }
+    }
+
+    private func snapshotPairingBatch(_ run: PairingBatchRun, id: String) -> FedPairingBatch {
+        let pins = pairingPins?() ?? []
+        let targets = run.keys.compactMap { key -> FedPairingBatchTarget? in
+            guard let child = run.children[key] else { return nil }
+            let state: FedPairingTargetState
+            if let local = child.local { state = local }
+            else if child.attempt != nil {
+                state = child.task != nil || child.wire.state == .opened ? .pairing : .waiting
+            } else {
+                state = (try? classifyOfferedTarget(key, run: run, pins: pins)) ?? .notGranted(code: FedRemotePairCodec.failureBye)
+            }
+            return FedPairingBatchTarget(key: key, shortFingerprint: FedPairingBatchTarget.fingerprint(key),
+                                         name: state == .keyDisagrees ? nil : run.rows[key]?.name,
+                                         offeredName: state == .keyDisagrees ? child.offer.offeredName : nil, state: state)
+        }
+        let waiting = run.children.values.contains { $0.attempt != nil }
+        let state: FedPairingBatch.State
+        if case .ended = run.state, waiting { state = .pairing } else { state = run.state }
+        return FedPairingBatch(id: id, state: state, targets: targets, offerEndsBy: run.endsBy)
+    }
+
+    private func publishPairingBatch(_ run: PairingBatchRun) {
+        if let id = run.id { run.output.yield(snapshotPairingBatch(run, id: id)) }
+    }
+
+    private func updatePairingBatch(_ run: PairingBatchRun) async {
+        guard pairingBatch === run, run.phase != .stopping, let id = run.id else { return }
+        let batch = snapshotPairingBatch(run, id: id)
+        if case .ended = batch.state { await closePairingBatch(run, final: batch) }
+        else { run.output.yield(batch) }
+    }
+
+    private func closePairingBatch(_ run: PairingBatchRun, final: FedPairingBatch?) async {
+        guard pairingBatch === run else { return }
+        pairingBatch = nil
+        if let final {
+            finishedPairingBatch = final
+            run.output.yield(final)
+        }
+        run.output.finish()
+        run.gate.cancel()
+        run.watchTask?.cancel()
+        run.deadline?.cancel()
+        let (rendezvous, token) = (run.rendezvous, run.token)
+        Task { await rendezvous.releaseRemotePairRelays(owner: token) }
+        await run.subscription.cancel()
     }
 
     /// Sends one pairing attestation frame when a provider is configured.
@@ -1066,6 +1564,7 @@ public actor SubcFedClient {
         payload: Data?,
         preSendCheck: (@Sendable () -> Bool)?,
         retainingOutcome: Bool,
+        requiredSession: FedSessionEngine? = nil,
         onEffectAssigned: (FedEffectID) -> Void
     ) async throws -> Data {
         try await checkStateStoreLifetime()
@@ -1075,6 +1574,7 @@ public actor SubcFedClient {
         let recoveryAdmissionDeadline = Self.deadline(from: startedAtNs, adding: policy.defaultDeadlineMs * 1_000_000)
         var waitedForRecovery = false
         while let recovery = automaticRecovery {
+            if requiredSession != nil { throw FedFailure.disconnected }
             let readyEngine: FedSessionEngine? = if case .ready = connectionState,
                                                     activeSession?.engine === recovery.replacement {
                 activeSession?.engine
@@ -1099,6 +1599,7 @@ public actor SubcFedClient {
             )
         }
         guard let session = activeSession else { throw FedFailure.disconnected }
+        guard requiredSession == nil || session.engine === requiredSession else { throw FedFailure.disconnected }
         guard case .ready = connectionState else { throw FedFailure.disconnected }
         if session.engine === timedOutReconciliation,
            await session.engine.wasMutation(moduleID: target.moduleID, method: method),
@@ -1119,7 +1620,8 @@ public actor SubcFedClient {
                 policy: policy,
                 payload: payload,
                 retainingOutcome: retainingOutcome,
-                preSendCheck: preSendCheck
+                preSendCheck: preSendCheck,
+                requiringMutation: requiredSession != nil
             )
         } catch let failure as FedPreparedEffectFailure {
             onEffectAssigned(failure.effect)
@@ -1145,6 +1647,7 @@ public actor SubcFedClient {
                 admittedAtNs: admittedAtNs, recoveryLifetime: lifetime
             )
         } catch let wait as MutationRecoveryWait {
+            if requiredSession != nil { throw FedFailure.disconnected }
             return try await recoveredResult(for: effect, wait: wait, lifetime: lifetime)
         }
     }
@@ -1221,9 +1724,16 @@ public actor SubcFedClient {
     /// Opens a catalog-advertised management watch. Payloads and cursors are opaque;
     /// no handle escapes until the peer accepts with `open`.
     public func subscribe(module: String, op: String, body: Data) async throws -> FedSubscription {
+        try await subscribe(module: module, op: op, body: body, requiredSession: nil)
+    }
+
+    private func subscribe(module: String, op: String, body: Data, requiredSession: FedSessionEngine?) async throws -> FedSubscription {
         try await checkStateStoreLifetime()
         try Task.checkCancellation()
         guard let session = activeSession ?? establishingSession else {
+            throw FedSubscriptionFailure(reason: .sessionLost, underlying: .disconnected)
+        }
+        guard requiredSession == nil || session.engine === requiredSession else {
             throw FedSubscriptionFailure(reason: .sessionLost, underlying: .disconnected)
         }
         let generation = subscriptionGeneration
@@ -2576,6 +3086,7 @@ public actor SubcFedClient {
         recoverMutations: Bool = false
     ) async {
         let session = activeSession
+        if let pairingBatch, pairingBatch.session === session?.engine { pairingBatch.gate.cancel() }
         let establishing = establishingSession?.engine === preservingEstablishing ? nil : establishingSession
         activeSession = nil
         if establishingSession?.engine !== preservingEstablishing { establishingSession = nil }

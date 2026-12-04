@@ -21,7 +21,7 @@ enum FedRemotePairCodec {
 
     private static let coordinates = ["window_id", "generation"]
     private static let attempt = coordinates + ["transcript_hash"]
-    private static let refusals: Set<String> = [
+    static let refusals: Set<String> = [
         "fed_pairing_declined", "fed_pairing_expired", "fed_pairing_busy", "fed_target_unavailable",
         "fed_not_paired", "fed_not_allowed", "fed_not_account_device", classBye,
     ]

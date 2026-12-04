@@ -37,7 +37,10 @@ let package = Package(
         .testTarget(
             name: "SubcFedTests",
             dependencies: ["SubcFed"],
-            resources: [.copy("Fixtures/fed-pairing-v1"), .copy("Fixtures/remote-pairing-v1"), .copy("Fixtures/remote-pairing-v2")]
+            resources: [
+                .copy("Fixtures/fed-pairing-v1"), .copy("Fixtures/remote-pairing-v1"),
+                .copy("Fixtures/remote-pairing-v2"), .copy("Fixtures/remote-pairing-batch-v1"),
+            ]
         ),
         .testTarget(name: "SubcFedTestSupportTests", dependencies: ["SubcFedTestSupport", "SubcFed"]),
         .testTarget(

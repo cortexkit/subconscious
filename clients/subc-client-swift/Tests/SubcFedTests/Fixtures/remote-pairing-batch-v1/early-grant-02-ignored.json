@@ -1,0 +1,47 @@
+{
+  "c_watch": {
+    "batch_id": "42424242424242424242424242424242",
+    "device": {
+      "class": "phone",
+      "fingerprint": "bd75a82b9957d6d043076dea52262635",
+      "name": "Example phone"
+    },
+    "state": "pairing",
+    "targets": [
+      {
+        "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+        "name": "Relay-only VM",
+        "state": "opened",
+        "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+      }
+    ]
+  },
+  "d_watch": {
+    "batch_id": "42424242424242424242424242424242",
+    "device": {
+      "class": "phone",
+      "fingerprint": "bd75a82b9957d6d043076dea52262635",
+      "name": "Example phone"
+    },
+    "state": "pairing",
+    "targets": [
+      {
+        "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+        "generation": "16",
+        "name": "Relay-only VM",
+        "state": "opened",
+        "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+        "window_id": "10101010101010101010101010101010"
+      }
+    ]
+  },
+  "event": "A right-key granted arrives before D's local match. D does not pin or write a match receipt.",
+  "frame": {
+    "machine_id": "41414141414141414141414141414141",
+    "outcome": "granted",
+    "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+    "type": "remote_pair_result"
+  },
+  "pinned": [],
+  "receipts": []
+}

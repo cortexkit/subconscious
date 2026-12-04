@@ -173,6 +173,11 @@ public actor FedRendezvousClient {
         let continuation: CheckedContinuation<RdvRelayGrant, Error>
     }
     private var pairRelayWaiters: [UUID: PairRelayWaiter] = [:]
+    private struct PairRelayReservation {
+        let owner: UUID
+        var grant: RdvRelayGrant?
+    }
+    private var pairRelayReservations: [String: PairRelayReservation] = [:]
     var pendingPairRelayWaiterCount: Int { pairRelayWaiters.count }
     private struct PairHandshakeBudget {
         let lastUpdate: UInt64
@@ -292,6 +297,7 @@ public actor FedRendezvousClient {
         grantWaiters = [:]
         let pairingWaiters = pairRelayWaiters
         pairRelayWaiters = [:]
+        pairRelayReservations.removeAll()
         for waiter in waiters.values {
             waiter.continuation.resume(throwing: FedRendezvousError.relayGrantSessionEnded)
         }
@@ -542,6 +548,16 @@ public actor FedRendezvousClient {
             $0.peer == grant.peer && $0.sequence == grant.ofSeq && grant.side == ($0.sequence == nil ? .b : .a)
         }) {
             endPairRelayWait(waiter.id, .success(grant))
+            return
+        }
+        if grant.side == .b, grant.ofSeq == nil, var reservation = pairRelayReservations[grant.peer] {
+            // The target may open its relay before the phone receives the
+            // offering computer's accept reply.
+            // Hold one grant for that pending start, without redeeming it.
+            if reservation.grant == nil {
+                reservation.grant = grant
+                pairRelayReservations[grant.peer] = reservation
+            }
             return
         }
         guard grant.side == .a, let sequence = grant.ofSeq,
@@ -874,15 +890,44 @@ public actor FedRendezvousClient {
         return row
     }
 
+    func remotePairTargets(_ keys: [Data]) throws -> [Data: RdvRegistryRow] {
+        guard state == .ready, !quarantined else { throw FedRemotePairingError.unavailable }
+        return Dictionary(uniqueKeysWithValues: keys.compactMap { key in
+            (try? remotePairTarget(key)).map { (key, $0) }
+        })
+    }
+
+    func reserveRemotePairRelays(_ targets: [Data], owner: UUID) throws {
+        guard state == .ready, !quarantined else { throw FedRemotePairingError.unavailable }
+        let device = configuration.identity.x25519Key.publicKey
+        let peers = targets.filter { $0.lexicographicallyPrecedes(device) }.map(\.lowercaseHex)
+        guard peers.allSatisfy({ peer in
+            pairRelayReservations[peer] == nil && !pairRelayWaiters.values.contains { $0.peer == peer }
+        }) else { throw FedRemotePairingError.unavailable }
+        for peer in peers { pairRelayReservations[peer] = PairRelayReservation(owner: owner) }
+    }
+
+    func releaseRemotePairRelays(owner: UUID, target: Data? = nil) {
+        if let target {
+            let peer = target.lowercaseHex
+            if pairRelayReservations[peer]?.owner == owner { pairRelayReservations[peer] = nil }
+        } else {
+            pairRelayReservations = pairRelayReservations.filter { $0.value.owner != owner }
+        }
+    }
+
     func remotePairRelay(
-        peer: String, openNonce: String?, clock: any FedMonotonicClock, timeout: Duration
+        peer: String, openNonce: String?, clock: any FedMonotonicClock, timeout: Duration, reservation: UUID? = nil
     ) async throws -> (FedRelayCandidate, Data) {
         let id = UUID()
         guard let peerKey = FedRemotePairCodec.hex(peer, count: 32),
               let mode = try? FedRemotePairMode.relay(device: configuration.identity.x25519Key.publicKey, target: peerKey),
               (openNonce != nil) == (mode == .deviceRelay) else { throw FedRemotePairingError.invalidTarget }
         guard state == .ready, !quarantined, let stream,
-              !pairRelayWaiters.values.contains(where: { $0.peer == peer }) else { throw FedRemotePairingError.unavailable }
+               !pairRelayWaiters.values.contains(where: { $0.peer == peer }) else { throw FedRemotePairingError.unavailable }
+        let held = pairRelayReservations[peer]
+        guard held?.owner == reservation else { throw FedRemotePairingError.unavailable }
+        pairRelayReservations[peer]?.grant = nil
         let open: RdvRelayOpen?
         if let openNonce {
             sessionSeq += 1
@@ -901,6 +946,11 @@ public actor FedRendezvousClient {
         let grant: RdvRelayGrant = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RdvRelayGrant, Error>) in
                 guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
+                if let grant = held?.grant, let expiry = UInt64(grant.expiresAtMs),
+                   expiry > UInt64(Date().timeIntervalSince1970 * 1_000) {
+                    continuation.resume(returning: grant)
+                    return
+                }
                 pairRelayWaiters[id] = PairRelayWaiter(id: id, peer: peer, sequence: open?.seq, continuation: continuation)
                 if let open {
                     Task {

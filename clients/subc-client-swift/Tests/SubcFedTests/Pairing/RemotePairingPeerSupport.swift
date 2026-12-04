@@ -94,9 +94,9 @@ struct RemotePairingFixture: Sendable {
     let rendezvous: FedRendezvousClient
     let rendezvousServer: LoopbackWebSocketStream
     let target: RdvRegistryRow
-    private let devicePrivate: Data
+    let devicePrivate: Data
 
-    init(targetLower: Bool = false, advertiseDirect: Bool = true) async throws {
+    init(targetLower: Bool = false, advertiseDirect: Bool = true, extraRows: [RdvJSONObject] = []) async throws {
         let one = Data(repeating: 0x11, count: 32)
         let two = Data(repeating: 0x22, count: 32)
         let keys = try [(one, FedNoiseKeyPair(privateKey: one)), (two, FedNoiseKeyPair(privateKey: two))]
@@ -109,7 +109,7 @@ struct RemotePairingFixture: Sendable {
                                              platform: "macos", candidates: advertiseDirect ? [candidate] : [])
         var fields = row.storage
         fields["capabilities"] = .array([.string("fed-serve")])
-        let harness = try await RelayOpsHarness.connect(localX25519Priv: devicePrivate, devices: [RdvJSONObject(fields)])
+        let harness = try await RelayOpsHarness.connect(localX25519Priv: devicePrivate, devices: [RdvJSONObject(fields)] + extraRows)
         rendezvous = harness.client
         rendezvousServer = harness.server
         let selected = await harness.client.deviceRow(forPubkey: targetKey.publicKey.lowercaseHex)
@@ -139,7 +139,8 @@ struct RemotePairingFixture: Sendable {
     }
 
     func targetWire(_ carrier: any FedNoiseMessageCarrier, mode: FedRemotePairMode = .direct,
-                    status: Bool = false) async throws -> (FedRemotePairWire, Data) {
+                     status: Bool = false, key: FedNoiseKeyPair? = nil) async throws -> (FedRemotePairWire, Data) {
+        let targetKey = key ?? self.targetKey
         let hash: Data
         let session: FedNoiseRecordSession
         let prologue = try mode.prologue(status: status)
@@ -167,12 +168,13 @@ struct RemotePairingFixture: Sendable {
     }
 
     func exchangeAsTarget(wire: FedRemotePairWire, handshakeHash: Data, mode: FedRemotePairMode, pipe: RemotePairingPipe? = nil,
-                          kind: FedRemotePairingClass = .phone) async throws -> (Data, String) {
+                           kind: FedRemotePairingClass = .phone, batchWindow: FedRemotePairWindow? = nil,
+                           key: FedNoiseKeyPair? = nil) async throws -> (Data, String) {
         await pipe?.sampleWrites { try? store.load(scope: scope) }
-        let window = Self.window(kind)
-        let context = window.context(device: deviceKey.publicKey, target: targetKey.publicKey, mode: mode, handshakeHash: handshakeHash)
+        let window = batchWindow ?? Self.window(kind)
+        let context = window.context(device: deviceKey.publicKey, target: (key ?? targetKey).publicKey, mode: mode, handshakeHash: handshakeHash)
         let targetNonce = Data(repeating: 0x53, count: 32)
-        let binding = Self.binding(kind)
+        let binding = Self.binding(window)
         let commitment: Data, ni: Data, nr: Data
         if mode == .targetRelay {
             ni = targetNonce
@@ -208,10 +210,13 @@ struct RemotePairingFixture: Sendable {
     }
 
     static func binding(_ kind: FedRemotePairingClass = .phone) -> FedFrame {
-        let window = Self.window(kind)
+        binding(Self.window(kind))
+    }
+
+    static func binding(_ window: FedRemotePairWindow) -> FedFrame {
         return FedFrame(type: FedRemotePairCodec.window, fields: [
             "window_id": .string(window.id.lowercaseHex), "generation": .string(String(window.generation)),
-            "class": .string(kind.rawValue), "confirmer_name": .string(window.confirmerName),
+            "class": .string(window.deviceClass.rawValue), "confirmer_name": .string(window.confirmerName),
             "confirmer_key": .string(window.confirmerKey.lowercaseHex),
         ])
     }

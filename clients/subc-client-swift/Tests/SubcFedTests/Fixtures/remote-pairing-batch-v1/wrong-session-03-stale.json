@@ -1,0 +1,47 @@
+{
+  "authenticated_sender_key": "1010101010101010101010101010101010101010101010101010101010101010",
+  "c_watch": {
+    "batch_id": "42424242424242424242424242424242",
+    "device": {
+      "class": "phone",
+      "fingerprint": "bd75a82b9957d6d043076dea52262635",
+      "name": "Example phone"
+    },
+    "state": "pairing",
+    "targets": [
+      {
+        "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+        "name": "Relay-only VM",
+        "state": "opened",
+        "target_key": "1010101010101010101010101010101010101010101010101010101010101010"
+      }
+    ]
+  },
+  "d_watch": {
+    "batch_id": "42424242424242424242424242424242",
+    "device": {
+      "class": "phone",
+      "fingerprint": "bd75a82b9957d6d043076dea52262635",
+      "name": "Example phone"
+    },
+    "state": "pairing",
+    "targets": [
+      {
+        "fingerprint": "baa501b37267c06d8d20f316622f90a3",
+        "generation": "16",
+        "name": "Relay-only VM",
+        "state": "opened",
+        "target_key": "1010101010101010101010101010101010101010101010101010101010101010",
+        "window_id": "10101010101010101010101010101010"
+      }
+    ]
+  },
+  "event": "A code for an older generation arrives on the same T session. It also cannot populate the latch.",
+  "frame": {
+    "code": "734445",
+    "generation": "1",
+    "transcript_hash": "84513cf37bd58a34e86ec6ec2aef1d32cd9a705445415019934f70d6fca3fd42",
+    "type": "remote_pair_code",
+    "window_id": "10101010101010101010101010101010"
+  }
+}

@@ -578,6 +578,21 @@ public actor FedSessionEngine {
         retainingOutcome: Bool = false,
         preSendCheck: (@Sendable () -> Bool)? = nil
     ) async throws -> FedPreparedManagementCall {
+        try await prepareManagementCall(moduleID: moduleID, method: method, params: params, policy: policy,
+                                        payload: payload, retainingOutcome: retainingOutcome,
+                                        preSendCheck: preSendCheck, requiringMutation: false)
+    }
+
+    func prepareManagementCall(
+        moduleID: String,
+        method: String,
+        params: FedJSONObject,
+        policy: FedAdmissionPolicySnapshot,
+        payload: Data?,
+        retainingOutcome: Bool,
+        preSendCheck: (@Sendable () -> Bool)?,
+        requiringMutation: Bool
+    ) async throws -> FedPreparedManagementCall {
         guard phase == .ready, role == .primary else {
             throw FedFailure.disconnected
         }
@@ -615,6 +630,7 @@ public actor FedSessionEngine {
         if let refusal = classification.refusal {
             throw refusal
         }
+        if requiringMutation, !classification.isMutation { throw FedFailure.catalogTargetUnavailable }
 
         if classification.isMutation {
             // New mutating admissions wait for any in-flight reconciliation to

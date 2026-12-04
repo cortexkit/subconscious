@@ -1,0 +1,43 @@
+{
+  "c_watch": {
+    "batch_id": "42424242424242424242424242424242",
+    "device": {
+      "class": "phone",
+      "fingerprint": "bd75a82b9957d6d043076dea52262635",
+      "name": "Example phone"
+    },
+    "outcome": "completed",
+    "state": "ended",
+    "targets": [
+      {
+        "code": "fed_pairing_failed",
+        "fingerprint": "84e0c0eafaa95a34c293f278ac52e45c",
+        "name": "Office Linux",
+        "state": "not_granted",
+        "target_key": "3030303030303030303030303030303030303030303030303030303030303030"
+      }
+    ]
+  },
+  "d_watch": {
+    "batch_id": "42424242424242424242424242424242",
+    "device": {
+      "class": "phone",
+      "fingerprint": "bd75a82b9957d6d043076dea52262635",
+      "name": "Example phone"
+    },
+    "outcome": "completed",
+    "state": "ended",
+    "targets": [
+      {
+        "code": "fed_pairing_failed",
+        "fingerprint": "84e0c0eafaa95a34c293f278ac52e45c",
+        "generation": "48",
+        "name": "Office Linux",
+        "state": "not_granted",
+        "target_key": "3030303030303030303030303030303030303030303030303030303030303030",
+        "window_id": "30303030303030303030303030303030"
+      }
+    ]
+  },
+  "event": "T ends an opened child without a grant or a typed refusal. C reports fed_pairing_failed."
+}

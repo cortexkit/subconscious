@@ -1,5 +1,14 @@
 # SubcFed exact-byte fixture provenance
 
+## Batch remote pairing preview (`remote-pairing-batch-v1/`)
+
+Copied byte for byte from Callosum commit `bc3184d9` (unchanged since `c3e4047d`),
+`test-vectors/remote-pairing-batch-v1/`: README, operation and state samples,
+and `SHA256SUMS`. The checksum manifest's own SHA-256 is
+`9ac44aaed4441fdf6d67a4ecf915681e62d95762d22cc24032a13a3dfd4e451e`.
+Replace the folder as a unit when Callosum publishes its audited
+`remote-pairing-batch-v1` vectors.
+
 ## Share-v2 release conformance (`share-v2/`)
 
 Copied byte for byte from the federation module's published share-v2 release

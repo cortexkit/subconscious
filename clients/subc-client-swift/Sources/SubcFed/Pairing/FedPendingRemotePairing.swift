@@ -133,7 +133,7 @@ public actor FedPendingRemotePairing {
     public nonisolated let deviceClass: FedRemotePairingClass
 
     private let wire: FedRemotePairWire
-    private let receipt: FedRemotePairReceipt
+    nonisolated let receipt: FedRemotePairReceipt
     private let grant: FedPairingGrant
     private let store: any FedRemotePairingStore
     private let scope: String
@@ -186,12 +186,60 @@ public actor FedPendingRemotePairing {
         return false
     }
 
+    var isActive: Bool { terminal == nil && !cancelled }
+
+    enum BatchStop: Sendable {
+        case waitingForResult
+        case finished(FedPairingTargetState)
+    }
+
+    // Same actor as the durable local match and grant handling. Stop before
+    // returning so a late match cannot write a receipt after the snapshot.
+    // Closing a carrier can suspend, so never wait for it in this path.
+    func stopBatchWaiting(keepMatched: Bool, fallback: FedPairingTargetState) -> BatchStop {
+        if let terminal, !cancelled {
+            if answer != true, case .failure(FedRemotePairingError.unavailable) = terminal {
+                return .finished(fallback)
+            }
+            return .finished(Self.batchState(terminal))
+        }
+        if keepMatched, answer == true, !cancelled { return .waitingForResult }
+        let state: FedPairingTargetState = answer == true ? .resultUnknown : fallback
+        cancelled = true
+        reader?.cancel()
+        settle(.failure(FedRemotePairingError.cancelled))
+        let wire = wire
+        Task { await wire.close() }
+        return .finished(state)
+    }
+
+    static func batchState(_ result: Result<FedRemotePairingOutcome, Error>) -> FedPairingTargetState {
+        switch result {
+        case .success(.granted(let grant)): return .paired(grant)
+        case .success(.checkStatus): return .resultUnknown
+        case .failure(FedRemotePairingError.refused(let code)):
+            return code == "fed_pairing_expired" ? .expired : .notGranted(code: code)
+        default: return .notGranted(code: FedRemotePairCodec.failureBye)
+        }
+    }
+
     /// Sends a single local answer. A positive answer alone never returns a pin.
     public func confirmMatch(_ matches: Bool) async throws -> FedRemotePairingOutcome {
+        try await confirmMatch(matches, admitted: nil)
+    }
+
+    func confirmBatchMatch(_ verdict: FedPairingBatchCodec.Verdict,
+                           admitted: @escaping @Sendable () -> Bool) async throws -> FedRemotePairingOutcome {
+        guard verdict.matches(receipt) else { throw FedRemotePairingError.matchRequired }
+        return try await confirmMatch(true, admitted: admitted)
+    }
+
+    private func confirmMatch(_ matches: Bool, admitted: (@Sendable () -> Bool)?) async throws -> FedRemotePairingOutcome {
         try Task.checkCancellation()
         guard !cancelled else { throw FedRemotePairingError.cancelled }
         guard answer == nil else { throw FedRemotePairingError.alreadyAnswered }
         if let terminal { return try terminal.get() }
+        guard admitted?() != false else { throw FedRemotePairingError.cancelled }
         if matches {
             // Persist before the write: a disconnected carrier may have sent
             // the match even when its write reports failure.

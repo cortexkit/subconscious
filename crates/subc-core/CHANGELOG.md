@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.77
+
+- Add `ck app open` to ask the local daemon to open an installed desktop app.
+- Show the local Linux desktop app's verification status in `ck doctor`.
+
 ## 0.24.76
 
 - Build against cortexkit-release-index 0.1.0 and subc-daemon 0.56.20.

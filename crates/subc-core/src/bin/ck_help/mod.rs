@@ -56,7 +56,7 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
   machine   this machine's id: show it, or adopt a restored one
   hub       move or inspect the message-bus hub
   activity  consequential agent and module events
-  app       trust, list, or untrust macOS desktop development builds
+  app       open desktop apps or manage trusted development builds
   stack     stop, start, and check the stack";
 
 const TOP_HELP_TAIL: &str = "flags:\n  --subc <file>   use a specific connection file (default: auto-discover)\n  --json          raw JSON output instead of tables\n  --verbose       include diagnostic detail and complete metrics\n\nrun 'ck <domain>' with no verb to see that domain's commands";

@@ -1,13 +1,16 @@
 use super::*;
 use subc_control::{
-    AppTrustReply, AppTrustRequest, AppTrustedReply, AppTrustedRequest, AppUntrustReply,
-    AppUntrustRequest, TrustedAppBuild,
+    AppOpenReply, AppOpenRequest, AppOpenStatus, AppTrustReply, AppTrustRequest, AppTrustedReply,
+    AppTrustedRequest, AppUntrustReply, AppUntrustRequest, TrustedAppBuild,
 };
 
-pub(super) const HELP: &str = "ck app — trusted macOS desktop development builds\n\nusage:\n  ck [--json] app trust <path to .app>\n  ck [--json] app trusted\n  ck [--json] app untrust <cdhash>\n\nTrust requires a macOS presence prompt for each new build.";
+pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app trust <path to .app>\n  ck [--json] app trusted\n  ck [--json] app untrust <cdhash>\n\nTrust requires a macOS presence prompt for each new build.";
+
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub(super) enum Action {
+    Open(String),
     Trust(PathBuf),
     Trusted,
     Untrust(String),
@@ -19,6 +22,12 @@ pub(super) fn parse(args: &[OsString]) -> Result<Command, CkError> {
         [verb] if matches!(verb.to_str(), Some("help" | "-h" | "--help")) => {
             return Ok(Command::Help(HELP.into()))
         }
+        [verb, app] if verb == "open" => Action::Open(
+            app.to_str()
+                .filter(|app| !app.is_empty())
+                .ok_or_else(|| CkError::Usage("the app ID must be nonempty UTF-8".into()))?
+                .into(),
+        ),
         [verb, path] if verb == "trust" => Action::Trust(path.into()),
         [verb] if verb == "trusted" => Action::Trusted,
         [verb, hash] if verb == "untrust" => {
@@ -38,11 +47,42 @@ pub(super) fn parse(args: &[OsString]) -> Result<Command, CkError> {
 }
 
 pub(super) async fn run(
+    action: Action,
+    connection: Option<&Path>,
+    output: JsonOutput,
+) -> Result<(), CkError> {
+    let opening = matches!(action, Action::Open(_));
+    let map_error = |error| {
+        if opening {
+            match error {
+                CkError::Discovery { .. } | CkError::Connection { .. } => {
+                    CkError::Message(format!("Could not reach the local daemon: {error}"))
+                }
+                other => other,
+            }
+        } else {
+            decorate_error(error, output.enabled, connection)
+        }
+    };
+    let resolved = discover_connection_file(connection).map_err(map_error)?;
+    let mut client = CkClient::connect_owner_local(resolved, "app")
+        .await
+        .map_err(map_error)?;
+    run_on_client(&mut client, action, output)
+        .await
+        .map_err(map_error)
+}
+
+async fn run_on_client(
     client: &mut CkClient,
     action: Action,
     output: JsonOutput,
 ) -> Result<(), CkError> {
     match action {
+        Action::Open(app) => {
+            let reply = request_open(client, &app).await?;
+            return write_open_reply(reply, output.enabled, &mut io::stdout().lock());
+        }
         Action::Trust(path) => {
             let path = std::path::absolute(path)
                 .map_err(|err| CkError::Message(format!("resolve app bundle path: {err}")))?
@@ -110,6 +150,54 @@ pub(super) async fn run(
     Ok(())
 }
 
+async fn request_open(client: &mut CkClient, app: &str) -> Result<Frame, CkError> {
+    match client
+        .rpc_frame_with_timeout(AppOpenRequest::new(app), OPEN_TIMEOUT)
+        .await
+    {
+        Err(CkError::ResponseTimeout { timeout }) => Err(CkError::Message(format!(
+            "App open outcome unknown: the daemon did not reply within {} seconds.",
+            timeout.as_secs()
+        ))),
+        result => result,
+    }
+}
+
+fn write_open_reply(reply: Frame, json: bool, out: &mut impl io::Write) -> Result<(), CkError> {
+    let print_error =
+        |error| CkError::Message(format!("Could not print the app open reply: {error}"));
+    if json {
+        out.write_all(&reply.body).map_err(print_error)?;
+        writeln!(out).map_err(print_error)?;
+    }
+    if reply.header.ty == FrameType::Error {
+        return Err(if json {
+            CkError::RenderedExit { exit_code: 1 }
+        } else {
+            let refusal: subc_protocol::ErrorBody = serde_json::from_slice(&reply.body)?;
+            CkError::Message(refusal.message)
+        });
+    }
+    let opened: AppOpenReply = serde_json::from_slice(&reply.body)?;
+    let status = match opened.status {
+        AppOpenStatus::Launched => "launched",
+        AppOpenStatus::AlreadyRunning => "already running",
+        AppOpenStatus::Unknown(other) => {
+            return Err(if json {
+                CkError::RenderedExit { exit_code: 1 }
+            } else {
+                CkError::Message(format!(
+                    "The daemon reported an unknown app open status: {other}."
+                ))
+            });
+        }
+    };
+    if !json {
+        writeln!(out, "{status} (pid {})", opened.pid).map_err(print_error)?;
+    }
+    Ok(())
+}
+
 /// One line per trusted build. Two times are shown and labelled: when the bundle
 /// was built (from its own Info.plist) and when the operator trusted it here. The
 /// build time alone once read as the trust time and misled a check of whether a
@@ -137,6 +225,132 @@ fn format_entry(entry: &TrustedAppBuild) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_cli_parses_open_and_json() {
+        let args =
+            parse_args(["ck", "app", "open", "alfonso-desktop", "--json"].map(OsString::from))
+                .unwrap();
+        assert!(args.json);
+        assert!(
+            matches!(args.command, Command::App(Action::Open(app)) if app == "alfonso-desktop")
+        );
+        assert!(parse_args(["ck", "app", "open"].map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn app_cli_open_renders_both_successes_and_refusal() {
+        let cases = [
+            (
+                FrameType::Response,
+                r#"{"op":"app.open","status":"launched","pid":7,"extra":true}"#,
+                "launched (pid 7)\n",
+                0,
+            ),
+            (
+                FrameType::Response,
+                r#"{"op":"app.open","status":"already_running","pid":9}"#,
+                "already running (pid 9)\n",
+                0,
+            ),
+            (
+                FrameType::Error,
+                r#"{"code":"app_open_disabled","message":"Operator apps are disabled on this daemon."}"#,
+                "Operator apps are disabled on this daemon.",
+                1,
+            ),
+        ];
+        for (ty, body, text, code) in cases {
+            let frame = || {
+                Frame::build(
+                    ty,
+                    Flags::new(false, Priority::Interactive, false),
+                    0,
+                    0,
+                    1,
+                    body.as_bytes().to_vec(),
+                )
+                .unwrap()
+            };
+            let mut plain = Vec::new();
+            match write_open_reply(frame(), false, &mut plain) {
+                Ok(()) => {
+                    assert_eq!(code, 0);
+                    assert_eq!(plain, text.as_bytes());
+                }
+                Err(error) => {
+                    assert_eq!(error.exit_code(), code);
+                    assert_eq!(error.to_string(), text);
+                    assert!(plain.is_empty());
+                }
+            }
+            let mut raw = Vec::new();
+            let result = write_open_reply(frame(), true, &mut raw);
+            assert_eq!(result.map_or_else(|error| error.exit_code(), |()| 0), code);
+            assert_eq!(raw, format!("{body}\n").into_bytes());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn app_cli_open_sends_only_the_app_id_and_times_out_after_thirty_seconds() {
+        let (stream, mut server) = tokio::io::duplex(4096);
+        let mut client = CkClient {
+            path: PathBuf::new(),
+            info: ConnectionInfo {
+                schema: connection_file::SCHEMA_VERSION,
+                wire_version: Some(subc_protocol::PROTOCOL_VERSION),
+                endpoints: vec![],
+                key: connection_file::generate_key().unwrap(),
+                daemon_id: connection_file::generate_daemon_id().unwrap(),
+                pid: process::id(),
+                daemon_ver: "app-open-test".into(),
+            },
+            stream: Box::new(stream),
+            next_corr: 1,
+        };
+        let ((), ()) = tokio::join!(
+            async {
+                let start = time::Instant::now();
+                let error = request_open(&mut client, "alfonso-desktop")
+                    .await
+                    .unwrap_err();
+                assert_eq!(time::Instant::now() - start, Duration::from_secs(30));
+                assert_eq!(error.exit_code(), 1);
+                assert!(error.to_string().contains("outcome unknown"));
+            },
+            async {
+                let request = read_frame(&mut server).await.unwrap().unwrap();
+                assert_eq!(request.header.ty, FrameType::Request);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&request.body).unwrap(),
+                    json!({
+                        "op": "app.open", "app": "alfonso-desktop"
+                    })
+                );
+                time::sleep(Duration::from_secs(31)).await;
+            }
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn app_cli_open_exits_one_when_daemon_is_not_running() {
+        let temp = tempfile::tempdir().unwrap();
+        let result = super::super::run([
+            OsString::from("ck"),
+            OsString::from("--subc"),
+            temp.path().join("connection.json").into_os_string(),
+            OsString::from("app"),
+            OsString::from("open"),
+            OsString::from("alfonso-desktop"),
+        ])
+        .await;
+        let error = result.unwrap_err();
+        assert_eq!(error.exit_code(), 1);
+        assert!(error
+            .to_string()
+            .starts_with("Could not reach the local daemon:"));
+    }
 
     #[test]
     fn trusted_list_labels_build_and_trust_times() {

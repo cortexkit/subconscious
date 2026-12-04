@@ -568,12 +568,13 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         .await
         .map_err(|error| decorate_error(error, args.json, args.subc.as_deref()));
     }
+    if let Command::App(action) = args.command {
+        return app_cli::run(action, args.subc.as_deref(), json_output).await;
+    }
 
     let resolved = discover_connection_file(args.subc.as_deref())
         .map_err(|error| decorate_error(error, args.json, args.subc.as_deref()))?;
-    let connected = if matches!(args.command, Command::App(_)) {
-        CkClient::connect_owner_local(resolved, "app").await
-    } else if matches!(args.command, Command::Config(_) | Command::PolicyRoot(_)) {
+    let connected = if matches!(args.command, Command::Config(_) | Command::PolicyRoot(_)) {
         CkClient::connect_config_local(resolved).await
     } else {
         CkClient::connect(resolved).await
@@ -624,9 +625,8 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
 
     let result = match args.command {
         Command::Config(request) => config_cli::run(&mut client, request, json_output).await,
-        Command::App(action) => app_cli::run(&mut client, action, json_output).await,
         Command::PolicyRoot(action) => policy_root_cli::run(&mut client, action, json_output).await,
-        Command::Dashboard => unreachable!("handled before connecting"),
+        Command::Dashboard | Command::App(_) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::CheckScript { .. }) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::List) => {
             module_list(

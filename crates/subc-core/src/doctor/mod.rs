@@ -2,6 +2,8 @@
 
 mod fix;
 mod host;
+#[cfg(target_os = "linux")]
+mod linux_app;
 mod module_checks;
 mod program_checks;
 mod program_fixes;
@@ -17,6 +19,8 @@ mod tests;
 #[cfg(all(test, feature = "test-support"))]
 pub(crate) use tests::run_with_blocked_describe;
 
+#[cfg(target_os = "linux")]
+pub use linux_app::linux_app_host_line;
 pub use program_checks::run_program_pool;
 pub use program_checks::CheckedProgram;
 pub use program_fixes::{Guard, Interrupt, Programs, Prompter, WaitStatus};

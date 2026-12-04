@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.72
+
+- Tests: the in-place upgrade rig starts again on another port when a parallel test took the one it picked, instead of failing "daemon did not come up".
+
 ## 0.24.71
 
 - The `ck doctor` GitHub HTTPS check now offers hybrid post-quantum

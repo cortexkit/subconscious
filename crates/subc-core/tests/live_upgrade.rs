@@ -108,13 +108,6 @@ impl Rig {
         .unwrap();
         let approval = root.join("approvals");
         fs::write(&approval, "approve\n".repeat(12)).unwrap();
-        let log = fs::File::create(root.join("launch.log")).unwrap();
-        // Use a fixed port so the old and new images serve the same endpoint.
-        let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         let binary = common::ckdev_subc_under_test();
         assert!(isolated("cp", root.path())
             .args([&binary, &executable])
@@ -122,42 +115,67 @@ impl Rig {
             .await
             .unwrap()
             .success());
-        let mut command = isolated(&executable, root.path());
-        if matches!(fixture, UpgradeFixture::ResumeBindGate) {
-            command.env("SUBC_TEST_RESUME_BIND_GATE", root.join("bind.sock"));
-        } else if matches!(fixture, UpgradeFixture::Standard) {
-            command
-                .env("SUBC_TEST_RESUME_PAUSE_MODULE", CARRY)
-                .env("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER", "1");
-        }
-        let process = command
-            .env("SUBC_TEST_OPERATOR_SCRIPT", approval)
-            .env("SUBC_CGROUP_PLACEMENT", "disabled")
-            .env("SUBC_PORT", port.to_string())
-            .env_remove("SUBC_TEST_UPGRADE_TEAM_ID")
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .spawn()
-            .unwrap();
-        let rig = Self {
-            root,
-            process,
-            connection,
-            executable,
-        };
-        timeout(WAIT, async {
-            loop {
-                if let Ok(describe) = rig.describe().await {
-                    if describe["counters"]["daemon_identity"]["pid"] == rig.process.id().unwrap() {
-                        break;
-                    }
-                }
-                sleep(Duration::from_millis(25)).await;
+        // Use a fixed port so the old and new images serve the same endpoint.
+        // The port comes from a bind to port 0 that is released before the
+        // daemon binds it, so a parallel test can take it in between; the daemon
+        // then exits at once with "in use". Start again on another port.
+        let mut root = root;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let log = fs::File::create(root.join("launch.log")).unwrap();
+            let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let mut command = isolated(&executable, root.path());
+            if matches!(fixture, UpgradeFixture::ResumeBindGate) {
+                command.env("SUBC_TEST_RESUME_BIND_GATE", root.join("bind.sock"));
+            } else if matches!(fixture, UpgradeFixture::Standard) {
+                command
+                    .env("SUBC_TEST_RESUME_PAUSE_MODULE", CARRY)
+                    .env("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER", "1");
             }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("daemon did not come up: {}", rig.logs()));
-        rig
+            let process = command
+                .env("SUBC_TEST_OPERATOR_SCRIPT", &approval)
+                .env("SUBC_CGROUP_PLACEMENT", "disabled")
+                .env("SUBC_PORT", port.to_string())
+                .env_remove("SUBC_TEST_UPGRADE_TEAM_ID")
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap();
+            let mut rig = Self {
+                root,
+                process,
+                connection: connection.clone(),
+                executable: executable.clone(),
+            };
+            let up = timeout(WAIT, async {
+                loop {
+                    if let Ok(describe) = rig.describe().await {
+                        if describe["counters"]["daemon_identity"]["pid"]
+                            == rig.process.id().unwrap()
+                        {
+                            return true;
+                        }
+                    }
+                    if let Ok(Some(_)) = rig.process.try_wait() {
+                        return false;
+                    }
+                    sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await;
+            match up {
+                Ok(true) => return rig,
+                Ok(false) if attempt < 3 && rig.logs().contains("in use on loopback") => {
+                    root = rig.root;
+                }
+                _ => panic!("daemon did not come up: {}", rig.logs()),
+            }
+        }
     }
 
     fn run_dir(&self) -> PathBuf {

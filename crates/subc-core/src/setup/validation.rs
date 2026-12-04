@@ -93,8 +93,6 @@ fn health_deadline(component: Component, fusiform_is_starting: bool) -> Duration
     }
 }
 
-pub const MCP_HARNESS_NEXT: &str = "next: connect your agent — Claude Code: claude mcp add ck -- ck subc-mcp shim --harness claude-code\n      other harnesses: https://github.com/cortexkit/subconscious#readme";
-
 /// A failing probe is retried until `deadline` elapses (a zero deadline is
 /// a single read). The last attempt's verdict is the verdict: a daemon or
 /// module that never comes up fails, just later.

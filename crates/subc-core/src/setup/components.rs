@@ -223,6 +223,26 @@ impl ReleaseArtifactSource {
         })
     }
 
+    /// Return the signed size of an auxiliary asset already named by a plan step.
+    pub(super) fn asset_bytes(
+        &mut self,
+        component: Component,
+        url: &str,
+    ) -> Result<Option<u64>, String> {
+        let target = self.target;
+        let index = self.loaded_index()?;
+        Ok(index
+            .components
+            .get(component.label())
+            .and_then(|entry| entry.assets.get(target.label()))
+            .and_then(|assets| {
+                assets
+                    .values()
+                    .find(|asset| asset.url == url)
+                    .map(|asset| asset.bytes)
+            }))
+    }
+
     fn loaded_index(&mut self) -> Result<&ReleaseIndex, String> {
         if self.index.is_none() {
             self.index = Some(release_index::fetch_index(
@@ -1152,6 +1172,12 @@ pub(super) fn display_home_path(path: &Path) -> String {
     };
     match path.strip_prefix(&home) {
         Ok(relative) if relative.as_os_str().is_empty() => "~".to_string(),
+        // Settings paths are joined from fixed "dir/file" pieces, so on Windows
+        // the part under the home folder can mix both separators; show it with
+        // Windows' own after "~".
+        Ok(relative) if cfg!(windows) => {
+            format!("~\\{}", relative.display().to_string().replace('/', "\\"))
+        }
         Ok(relative) => format!("~/{}", relative.display()),
         Err(_) => path.display().to_string(),
     }
@@ -1285,7 +1311,15 @@ async fn probe_output(path: &Path, argument: &str) -> std::io::Result<std::proce
                 attempts += 1;
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
-            result => return result,
+            Ok(output) => {
+                super::presentation::command_output(
+                    &path.to_string_lossy(),
+                    &[argument.to_string()],
+                    &output,
+                );
+                return Ok(output);
+            }
+            Err(error) => return Err(error),
         }
     }
 }

@@ -259,9 +259,11 @@ fn download_index(
 ) -> Result<Option<String>, String> {
     let body = body_path.to_string_lossy().into_owned();
     let headers = header_path.to_string_lossy().into_owned();
-    let output = index_download_command(url, &body, &headers, deadline)
+    let mut command = index_download_command(url, &body, &headers, deadline);
+    let output = command
         .output()
         .map_err(|error| format!("could not download {url}: {error}"))?;
+    log_command_output(&command, &output);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -396,9 +398,11 @@ fn verify_and_parse(
 /// Downloads to the given path and reports any failure from the platform downloader.
 pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
     let destination = destination.to_string_lossy().into_owned();
-    let output = download_command(url, &destination)
+    let mut command = download_command(url, &destination);
+    let output = command
         .output()
         .map_err(|error| format!("could not download {url}: {error}"))?;
+    log_command_output(&command, &output);
     if output.status.success() {
         Ok(())
     } else {
@@ -406,6 +410,14 @@ pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         Err(format!("could not download {url}: {stderr} {stdout}"))
     }
+}
+
+fn log_command_output(command: &Command, output: &std::process::Output) {
+    let args = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    super::presentation::command_output(&command.get_program().to_string_lossy(), &args, output);
 }
 
 fn download_command(url: &str, destination: &str) -> Command {

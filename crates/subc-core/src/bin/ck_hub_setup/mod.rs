@@ -213,6 +213,9 @@ fn registry_failure(error: CallFailure) -> NotDone {
 
 async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), NotDone> {
     if hub != Hub::ThisComputer {
+        subc_core::setup::presentation::prompt(
+            "CortexKit will now ask you to approve this computer as the message hub so your other computers can connect to it.",
+        );
         retry(
             calls,
             callosum::MODULE,
@@ -222,6 +225,9 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
         .await
         .map_err(hub_failure)?;
     }
+    subc_core::setup::presentation::prompt(
+        "CortexKit will now ask you to approve the shared agents and projects registry so your computers can use the same registry.",
+    );
     let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({}))
         .await
         .map_err(registry_failure)?;
@@ -257,6 +263,15 @@ async fn connect(subc: Option<&Path>) -> Result<CkClient, CkError> {
 }
 
 fn report(result: Result<(), NotDone>, json: bool) {
+    if let Err(error) = &result {
+        subc_core::setup::presentation::limited(
+            subc_core::setup::Component::Core,
+            format!(
+                "installed; message hub setup is not finished. {}",
+                error.remedy
+            ),
+        );
+    }
     let message = match result {
         Ok(()) => {
             "Message-bus hub: this computer is the hub; the shared registry is enabled.".into()
@@ -266,7 +281,7 @@ fn report(result: Result<(), NotDone>, json: bool) {
     if json {
         eprintln!("{message}");
     } else {
-        println!("{message}");
+        subc_core::setup::presentation::notice(message);
     }
 }
 
@@ -305,12 +320,24 @@ pub(super) async fn run_setup(computer: Option<SetupComputer>, may_ask: bool) {
             false,
         ),
         Some(SetupComputer::Additional) => {
-            println!("Message-bus hub: join your existing computers:");
-            println!("  1. On the new computer, run `ck callosum enroll`; approve the enrollment on an existing device.");
-            println!("  2. On each computer, run `ck callosum pair --computer <name of the other computer>`.");
-            println!("  3. On the new computer, run `ck hub join <hub computer>`.");
+            subc_core::setup::presentation::limited(
+                subc_core::setup::Component::Core,
+                "installed; joining your other computers is not finished. The steps follow.",
+            );
+            subc_core::setup::presentation::important(
+                "Message-bus hub: join your existing computers:",
+            );
+            subc_core::setup::presentation::important(
+                "  1. On the new computer, run `ck callosum enroll`; approve the enrollment on an existing device.",
+            );
+            subc_core::setup::presentation::important(
+                "  2. On each computer, run `ck callosum pair --computer <name of the other computer>`.",
+            );
+            subc_core::setup::presentation::important(
+                "  3. On the new computer, run `ck hub join <hub computer>`.",
+            );
         }
-        None => println!("{HUB_SKIPPED}"),
+        None => subc_core::setup::presentation::notice(HUB_SKIPPED),
     }
 }
 

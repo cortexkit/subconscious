@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.78
+
+- `ck setup` now presents a short part-by-part terminal screen, keeps detailed
+  operations and child output in a private log, and announces system prompts.
+- Remove the agent-connection instructions from setup's completion output.
+
 ## 0.24.77
 
 - Tests: the terminal prompt helper allows a command 60 seconds to exit, because a loaded Windows runner can take most of the old 15 seconds just to start it under ConPTY.

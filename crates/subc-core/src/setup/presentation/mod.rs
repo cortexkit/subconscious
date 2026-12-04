@@ -1,0 +1,405 @@
+//! Presentation-neutral setup events and their terminal renderer.
+//!
+//! The engine reports parts and prompts through [`SetupEvent`]. A renderer can
+//! consume the same events without knowing about release ids, transactions, or
+//! filesystem operations. No serialized event format is defined here.
+
+mod render;
+
+pub(crate) use render::{command_output, diagnostic};
+pub use render::{SetupLog, TerminalRenderer, TerminalSession};
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
+
+use super::{
+    model::{Component, ComponentState, PlanOutcome, SetupObserved, SetupOperation, SetupRequest},
+    planner::SetupPlan,
+};
+
+/// A part in the setup plan, using the same display names as other ck screens.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetupPart {
+    pub component: Component,
+    pub name: String,
+    /// The short phrase shown by a dry run, such as "would install".
+    pub planned: String,
+    /// Total signed-index asset bytes this part would download.
+    pub download_bytes: u64,
+    /// A known limitation to report if the part otherwise succeeds.
+    pub limit: Option<String>,
+}
+
+/// The presentation state of one planned part.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PartState {
+    Waiting,
+    Working { phrase: String },
+    Done { result: String },
+    Limited { reason: String },
+    Failed { reason: String },
+}
+
+/// Events emitted by the setup engine. The terminal renderer is one consumer;
+/// a later desktop renderer can consume these events without engine changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SetupEvent {
+    Started {
+        parts: Vec<SetupPart>,
+        total_download_bytes: u64,
+        dry_run: bool,
+        removing: bool,
+    },
+    Part {
+        component: Component,
+        state: PartState,
+    },
+    /// A plain-language announcement immediately before an OS or tool prompt.
+    Prompt { sentence: String },
+    /// A recovery or safety notice that must remain visible without --verbose.
+    Notice { line: String },
+    /// Detailed diagnostics. Normal terminal mode writes these only to the log.
+    Log { line: String },
+    /// The person declined an existing setup question.
+    NothingChanged,
+    /// Apply or dry-run presentation has finished.
+    Summary { settings_path: PathBuf },
+}
+
+pub type SetupEventSink = Arc<dyn Fn(SetupEvent) + Send + Sync + 'static>;
+
+static SINK: RwLock<Option<SetupEventSink>> = RwLock::new(None);
+
+/// Installs an event consumer for one setup invocation. The guard restores the
+/// previous consumer, which keeps nested engine uses and tests independent.
+pub struct EventScope {
+    previous: Option<SetupEventSink>,
+}
+
+impl Drop for EventScope {
+    fn drop(&mut self) {
+        *SINK.write().expect("setup event lock poisoned") = self.previous.take();
+    }
+}
+
+pub fn listen(sink: SetupEventSink) -> EventScope {
+    let previous = SINK
+        .write()
+        .expect("setup event lock poisoned")
+        .replace(sink);
+    EventScope { previous }
+}
+
+pub fn emit(event: SetupEvent) {
+    let sink = SINK.read().expect("setup event lock poisoned").clone();
+    if let Some(sink) = sink {
+        sink(event);
+    }
+}
+
+pub fn is_listening() -> bool {
+    SINK.read().expect("setup event lock poisoned").is_some()
+}
+
+/// Send one detailed line to the active renderer's log.
+pub fn log(line: impl Into<String>) {
+    emit(SetupEvent::Log { line: line.into() });
+}
+
+/// Keep an engine notice visible for callers without a presentation listener,
+/// while setup's terminal screen routes it through the detailed log.
+pub fn notice(line: impl Into<String>) {
+    let line = line.into();
+    if is_listening() {
+        log(line);
+    } else {
+        crate::cli_output::println!("{line}");
+    }
+}
+
+pub fn prompt(sentence: impl Into<String>) {
+    emit(SetupEvent::Prompt {
+        sentence: sentence.into(),
+    });
+}
+
+pub fn important(line: impl Into<String>) {
+    let line = line.into();
+    if is_listening() {
+        emit(SetupEvent::Notice { line });
+    } else {
+        crate::cli_output::println!("{line}");
+    }
+}
+
+pub fn working(component: Component, phrase: impl Into<String>) {
+    emit(SetupEvent::Part {
+        component,
+        state: PartState::Working {
+            phrase: phrase.into(),
+        },
+    });
+}
+
+pub fn done(component: Component, result: impl Into<String>) {
+    emit(SetupEvent::Part {
+        component,
+        state: PartState::Done {
+            result: result.into(),
+        },
+    });
+}
+
+pub fn limited(component: Component, reason: impl Into<String>) {
+    emit(SetupEvent::Part {
+        component,
+        state: PartState::Limited {
+            reason: reason.into(),
+        },
+    });
+}
+
+/// Log the engine's exact reason, then show a short reader-facing failure.
+pub fn failed(component: Component, detail: &str) {
+    log(detail);
+    emit(SetupEvent::Part {
+        component,
+        state: PartState::Failed {
+            reason: plain_failure(detail),
+        },
+    });
+}
+
+fn plain_failure(detail: &str) -> String {
+    if detail.contains("could not reach") || detail.contains("network error") {
+        "The download failed. Check the network connection, then run ck setup again.".into()
+    } else if detail.contains("conflicting user-owned configuration") {
+        "Existing settings need your review. See the log, then run ck setup again.".into()
+    } else if detail.contains("validation failed") || detail.contains("health") {
+        "The part installed, but its health check failed. See the log, then run ck setup again."
+            .into()
+    } else {
+        "This part could not be installed. See the log, then run ck setup again.".into()
+    }
+}
+
+/// Build display rows from the plan's existing validation roster and operations.
+/// Download sizes are supplied by the backend from its already loaded signed index.
+pub fn parts(
+    observed: &SetupObserved,
+    plan: &SetupPlan,
+    request: &SetupRequest,
+    downloads: &BTreeMap<Component, u64>,
+) -> Vec<SetupPart> {
+    let mut included = BTreeSet::new();
+    included.extend(plan.validation.iter().copied());
+    for operation in &plan.operations {
+        match operation {
+            SetupOperation::InstallComponent { component }
+            | SetupOperation::RemoveManagedComponent { component } => {
+                included.insert(*component);
+            }
+            _ => {}
+        }
+    }
+    if plan
+        .operations
+        .iter()
+        .any(|operation| operation.mutates() && operation.component().is_none())
+    {
+        included.insert(Component::Core);
+    }
+
+    Component::ALL
+        .into_iter()
+        .filter(|component| included.contains(component))
+        .map(|component| SetupPart {
+            component,
+            name: part_name(component),
+            planned: planned_phrase(observed, plan, request, component),
+            download_bytes: downloads.get(&component).copied().unwrap_or(0),
+            limit: limitation(observed, plan, component),
+        })
+        .collect()
+}
+
+/// The row label for a part: its plain name, then the id the daemon and the
+/// config files use, so a reader can match the screen to `subc.jsonc` and
+/// `ck module` output. The daemon itself is listed as "Daemon (subconscious)".
+pub fn part_name(component: Component) -> String {
+    if component == Component::Core {
+        return "Daemon (subconscious)".to_string();
+    }
+    let name = component
+        .display_name()
+        .or_else(|| {
+            component
+                .module_id()
+                .and_then(Component::module_display_name)
+        })
+        .unwrap_or("CortexKit module");
+    match component.module_id() {
+        Some(id) => format!("{name} ({id})"),
+        None => name.to_string(),
+    }
+}
+
+fn planned_phrase(
+    observed: &SetupObserved,
+    plan: &SetupPlan,
+    request: &SetupRequest,
+    component: Component,
+) -> String {
+    if request.uninstall
+        || plan.operations.iter().any(|operation| {
+            matches!(
+                operation,
+                SetupOperation::RemoveManagedComponent { component: found } if *found == component
+            )
+        })
+    {
+        return "would remove".into();
+    }
+    let installs = plan.operations.iter().any(|operation| {
+        matches!(
+            operation,
+            SetupOperation::InstallComponent { component: found } if *found == component
+        )
+    });
+    if installs {
+        if let Some(PlanOutcome::UpgradeAvailable { from, to, .. }) = plan
+            .outcomes
+            .iter()
+            .find(|outcome| matches!(outcome, PlanOutcome::UpgradeAvailable { target, .. } if target.component == component))
+        {
+            return format!("would update {from} → {to}");
+        }
+        return "would install".into();
+    }
+    if observed.component_state(component) == ComponentState::Correct
+        && !plan
+            .operations
+            .iter()
+            .any(|operation| operation.component() == Some(component) && operation.mutates())
+    {
+        return "already current".into();
+    }
+    if observed.component_state(component) == ComponentState::Configured {
+        return "would register".into();
+    }
+    "would configure".into()
+}
+
+fn limitation(observed: &SetupObserved, plan: &SetupPlan, component: Component) -> Option<String> {
+    if plan.outcomes.iter().any(|outcome| {
+        matches!(
+            outcome,
+            PlanOutcome::WindowsPreview { component: found } if *found == component
+        )
+    }) {
+        return Some("installed; this module is still being tested on Windows.".into());
+    }
+    let notes = observed.module_notes.get(&component)?;
+    if notes.is_empty() {
+        return None;
+    }
+    let note = notes.join("\n");
+    let reason = if component == Component::Cerebellum && note.contains("Google Chrome not found") {
+        "installed; the agent browser stays off until Google Chrome is installed.".to_string()
+    } else if component == Component::Cerebellum && note.contains("refresh the Chrome extension") {
+        "installed; run ck upgrade, then ck setup, to refresh the Chrome extension.".to_string()
+    } else if component == Component::Plexus && note.contains("refresh the Plexus catalog") {
+        "installed; run ck upgrade to refresh the service catalog and its programs.".to_string()
+    } else if note.contains("left as it is") {
+        "installed; existing settings were left unchanged.".to_string()
+    } else {
+        "installed; this part needs another step. See the log for details.".to_string()
+    };
+    Some(reason)
+}
+
+/// Human-readable working text for a component transaction.
+pub fn working_phrase(operations: &[SetupOperation]) -> String {
+    if operations
+        .iter()
+        .any(|operation| matches!(operation, SetupOperation::InstallComponent { .. }))
+    {
+        return "downloading".into();
+    }
+    if operations
+        .iter()
+        .any(|operation| matches!(operation, SetupOperation::RemoveManagedComponent { .. }))
+    {
+        return "removing".into();
+    }
+    if operations
+        .iter()
+        .any(|operation| matches!(operation, SetupOperation::BootstrapClaustrum { .. }))
+    {
+        return "protecting credentials".into();
+    }
+    if operations.iter().any(|operation| {
+        matches!(
+            operation,
+            SetupOperation::RegisterRuntime
+                | SetupOperation::StartRuntime
+                | SetupOperation::EnableComponent { .. }
+        )
+    }) {
+        return "starting".into();
+    }
+    if operations.iter().any(|operation| {
+        matches!(
+            operation,
+            SetupOperation::RestartRuntime { .. } | SetupOperation::UpdateRuntimeDefinition { .. }
+        )
+    }) {
+        return "restarting the daemon".into();
+    }
+    if operations
+        .iter()
+        .any(|operation| matches!(operation, SetupOperation::ConfigureMessageBus))
+    {
+        return "connecting the message bus".into();
+    }
+    if operations
+        .iter()
+        .any(|operation| matches!(operation, SetupOperation::WriteModuleSettings { .. }))
+    {
+        return "writing settings".into();
+    }
+    "configuring".into()
+}
+
+pub fn done_phrase(component: Component, operations: &[SetupOperation]) -> String {
+    if operations
+        .iter()
+        .any(|operation| matches!(operation, SetupOperation::RemoveManagedComponent { .. }))
+    {
+        return "removed".into();
+    }
+    if operations
+        .iter()
+        .any(|operation| matches!(operation, SetupOperation::InstallComponent { .. }))
+    {
+        return if component == Component::Core {
+            "installed, running".into()
+        } else {
+            "installed".into()
+        };
+    }
+    if operations.iter().any(|operation| {
+        matches!(
+            operation,
+            SetupOperation::RegisterRuntime
+                | SetupOperation::StartRuntime
+                | SetupOperation::EnableComponent { .. }
+        )
+    }) {
+        return "running".into();
+    }
+    "configured".into()
+}

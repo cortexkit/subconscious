@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
+    io::IsTerminal,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -54,6 +55,8 @@ pub struct SetupBackend {
     /// module never rewinds another module or the daemon runtime.
     component_steps: BTreeMap<Component, ComponentSteps>,
     rescan_preview: Option<RescanPreview>,
+    presentation_parts: BTreeMap<Component, super::presentation::SetupPart>,
+    active_part: Option<Component>,
 }
 
 #[derive(Default)]
@@ -140,18 +143,24 @@ impl SetupBackend {
         let platform_label = PlatformObservation::current().to_string();
         let inventory = if preview {
             match super::install_journal::Journal::status(&manifest)? {
-                Some(super::install_journal::Status::Open) => println!(
-                    "An unfinished install transaction is recorded at {}.",
-                    super::install_journal::Journal::path(&manifest).display()
-                ),
-                Some(super::install_journal::Status::NeedsCleanup) => println!(
-                    "A completed install transaction has leftovers listed in {}.",
-                    super::install_journal::Journal::path(&manifest).display()
-                ),
-                Some(super::install_journal::Status::Retired) => println!(
-                    "Completed install transactions still have leftovers listed in {}.",
-                    super::install_journal::retired::path(&manifest).display()
-                ),
+                Some(super::install_journal::Status::Open) => {
+                    super::presentation::important(format!(
+                        "An unfinished install transaction is recorded at {}.",
+                        super::install_journal::Journal::path(&manifest).display()
+                    ))
+                }
+                Some(super::install_journal::Status::NeedsCleanup) => {
+                    super::presentation::important(format!(
+                        "A completed install transaction has leftovers listed in {}.",
+                        super::install_journal::Journal::path(&manifest).display()
+                    ))
+                }
+                Some(super::install_journal::Status::Retired) => {
+                    super::presentation::important(format!(
+                        "Completed install transactions still have leftovers listed in {}.",
+                        super::install_journal::retired::path(&manifest).display()
+                    ))
+                }
                 None => {}
             }
             Inventory::load_snapshot(manifest, &platform_label)?
@@ -206,6 +215,8 @@ impl SetupBackend {
             uninstall_report: None,
             component_steps: BTreeMap::new(),
             rescan_preview: None,
+            presentation_parts: BTreeMap::new(),
+            active_part: None,
         })
     }
 
@@ -507,6 +518,96 @@ impl SetupBackend {
         Ok(observed)
     }
 
+    /// Build the event stream's initial view from this same observed plan.
+    pub fn presentation_start(
+        &mut self,
+        observed: &SetupObserved,
+        plan: &SetupPlan,
+        request: &SetupRequest,
+    ) -> super::presentation::SetupEvent {
+        let mut downloads = BTreeMap::<Component, u64>::new();
+        for operation in &plan.operations {
+            match operation {
+                SetupOperation::InstallComponent { component } => {
+                    match self.artifacts.release_summary(*component) {
+                        Ok(release) => {
+                            for (binary, bytes) in release.assets {
+                                let destination = self
+                                    .paths
+                                    .binary_home
+                                    .join(components::platform_binary(binary));
+                                if components::is_new_component_module(*component, binary)
+                                    && destination.is_file()
+                                    && components::OWNED_BINARY_KINDS
+                                        .iter()
+                                        .any(|kind| self.inventory.owns_path(kind, &destination))
+                                {
+                                    continue;
+                                }
+                                *downloads.entry(*component).or_default() += bytes;
+                            }
+                        }
+                        Err(error) => super::presentation::log(error),
+                    }
+                }
+                SetupOperation::EnsureCerebellumExtension { url, .. }
+                | SetupOperation::EnsurePlexusCatalog { url, .. } => {
+                    let component = operation.component().unwrap_or(Component::Core);
+                    match self.artifacts.asset_bytes(component, url) {
+                        Ok(Some(bytes)) => *downloads.entry(component).or_default() += bytes,
+                        Ok(None) => super::presentation::log(format!(
+                            "download size is unavailable for {url}"
+                        )),
+                        Err(error) => super::presentation::log(error),
+                    }
+                }
+                _ => {}
+            }
+        }
+        let parts = super::presentation::parts(observed, plan, request, &downloads);
+        let total_download_bytes = parts.iter().map(|part| part.download_bytes).sum();
+        self.presentation_parts = parts
+            .iter()
+            .cloned()
+            .map(|part| (part.component, part))
+            .collect();
+        super::presentation::SetupEvent::Started {
+            parts,
+            total_download_bytes,
+            dry_run: request.dry_run,
+            removing: request.uninstall,
+        }
+    }
+
+    fn complete_part(&mut self, component: Component, operations: &[SetupOperation]) {
+        let limit = self
+            .presentation_parts
+            .get(&component)
+            .and_then(|part| part.limit.clone());
+        if let Some(reason) = limit {
+            super::presentation::limited(component, reason);
+        } else {
+            super::presentation::done(
+                component,
+                super::presentation::done_phrase(component, operations),
+            );
+        }
+        self.active_part = None;
+    }
+
+    fn complete_unchanged_part(&mut self, component: Component) {
+        let limit = self
+            .presentation_parts
+            .get(&component)
+            .and_then(|part| part.limit.clone());
+        if let Some(reason) = limit {
+            super::presentation::limited(component, reason);
+        } else {
+            super::presentation::done(component, "already current");
+        }
+        self.active_part = None;
+    }
+
     pub fn unmanaged_uninstall_notes(&self) -> Vec<String> {
         uninstall::unmanaged_uninstall_notes(self.platform, &self.inventory)
     }
@@ -682,7 +783,15 @@ impl SetupBackend {
         if let Some(key_path) = &request.claustrum_key_path {
             self.paths.claustrum_key_path = Some(key_path.clone());
         }
-        self.execute_transactions(plan, request.uninstall)?;
+        if let Err(error) = self.execute_transactions(plan, request.uninstall) {
+            let active = self.active_part.take();
+            let component = active.unwrap_or(Component::Core);
+            if active.is_none() {
+                super::presentation::working(component, "finishing");
+            }
+            super::presentation::failed(component, &error);
+            return Err(error);
+        }
         if request.uninstall {
             let report = match self.uninstall_report.take() {
                 Some(report) => report,
@@ -693,24 +802,26 @@ impl SetupBackend {
                     &[self.paths.data_dir.join("stores")],
                 )?,
             };
-            println!("retained after uninstall:");
+            // What uninstall kept is the person's to delete or keep, so it
+            // stays on screen rather than only in the setup log.
+            super::presentation::important("retained after uninstall:");
             for retained in report.retained {
-                println!("  {retained}");
+                super::presentation::important(format!("  {retained}"));
             }
             #[cfg(windows)]
             match super::install_journal::Journal::retained_removals(self.inventory.manifest()) {
                 Ok(images) => {
                     for (image, stage) in images {
-                        println!("  image: {}", image.display());
-                        println!(
+                        super::presentation::important(format!("  image: {}", image.display()));
+                        super::presentation::important(format!(
                             "  staging directory: {} (cleaned on the next installer run)",
                             stage.display()
-                        );
+                        ));
                     }
                 }
-                Err(error) => {
-                    eprintln!("warning: could not list retained uninstall files: {error}")
-                }
+                Err(error) => super::presentation::diagnostic(format!(
+                    "warning: could not list retained uninstall files: {error}"
+                )),
             }
             return Ok(());
         }
@@ -751,16 +862,10 @@ impl SetupBackend {
         );
         if let Some(hint) = runtime::linger_hint(self.platform, &mut self.runner) {
             println!("{hint}");
-        }
-        if plan.operations.iter().any(|operation| {
-            matches!(
-                operation,
-                SetupOperation::InstallComponent {
-                    component: Component::Core
-                }
-            )
-        }) {
-            println!("{}", validation::MCP_HARNESS_NEXT);
+            super::presentation::limited(
+                Component::Core,
+                "installed; the daemon stops at logout until you run `loginctl enable-linger $USER`.",
+            );
         }
         Ok(())
     }
@@ -774,6 +879,14 @@ impl SetupBackend {
             .args(args)
             .output()
             .map_err(|error| format!("could not run ck {}: {error}", args.join(" ")))?;
+        super::presentation::command_output(
+            &self.executable.to_string_lossy(),
+            &args
+                .iter()
+                .map(|arg| (*arg).to_string())
+                .collect::<Vec<_>>(),
+            &output,
+        );
         if output.status.success() {
             Ok(())
         } else {
@@ -872,6 +985,11 @@ impl SetupBackend {
             .args(["--json", "module", "list"])
             .output()
             .map_err(|error| format!("could not run ck module list --json: {error}"))?;
+        super::presentation::command_output(
+            &self.executable.to_string_lossy(),
+            &["--json".into(), "module".into(), "list".into()],
+            &output,
+        );
         if !output.status.success() {
             return Err(format!(
                 "ck module list --json failed with {}",
@@ -988,6 +1106,16 @@ impl SetupBackend {
         else {
             return false;
         };
+        super::presentation::command_output(
+            &self.executable.to_string_lossy(),
+            &[
+                "--json".into(),
+                "module".into(),
+                "status".into(),
+                "claustrum".into(),
+            ],
+            &output,
+        );
         if !output.status.success() {
             return false;
         }
@@ -1014,9 +1142,28 @@ impl SetupBackend {
         });
         let directory = BootstrapDirectory::capture(&self.paths.data_dir)?;
         let result = run_auth_bootstrap(&auth, key_path, &self.paths.data_dir, |mut command| {
-            let status = command
-                .status()
-                .map_err(|error| format!("could not run ck auth bootstrap: {error}"))?;
+            let may_prompt = key_path.is_none();
+            if super::presentation::is_listening() && may_prompt {
+                super::presentation::prompt(vault_bootstrap_prompt());
+            }
+            let status = if super::presentation::is_listening()
+                && (!may_prompt
+                    || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()))
+            {
+                let output = command
+                    .output()
+                    .map_err(|error| format!("could not run ck auth bootstrap: {error}"))?;
+                super::presentation::command_output(
+                    &auth.to_string_lossy(),
+                    &["bootstrap".into()],
+                    &output,
+                );
+                output.status
+            } else {
+                command
+                    .status()
+                    .map_err(|error| format!("could not run ck auth bootstrap: {error}"))?
+            };
             if status.success() {
                 Ok(())
             } else {
@@ -1195,6 +1342,25 @@ fn run_auth_bootstrap(
         file_modes::tighten_owned_file(key_path, 0o600)?;
     }
     Ok(())
+}
+
+fn vault_bootstrap_prompt() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macOS may ask for your password or Touch ID so Credential Vault can keep its key in your keychain."
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "Your system keyring may ask for your password so Credential Vault can keep its key there."
+    }
+    #[cfg(windows)]
+    {
+        "Windows may ask you to confirm access so Credential Vault can keep its key in Credential Manager."
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        "Credential Vault will now ask you to approve access so it can protect the vault key."
+    }
 }
 
 fn auth_key_path_hint(data_dir: &Path) -> String {
@@ -1526,6 +1692,7 @@ impl Validator for CkValidator<'_> {
             .map_err(|error| format!("could not run {label} {}: {error}", args.join(" ")))?;
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        super::presentation::command_output(label, args, &output);
         let captured = match (stdout.is_empty(), stderr.is_empty()) {
             (true, true) => String::new(),
             (false, true) => stdout,
@@ -1876,6 +2043,8 @@ mod tests {
             uninstall_report: None,
             component_steps: BTreeMap::new(),
             rescan_preview: None,
+            presentation_parts: BTreeMap::new(),
+            active_part: None,
         }
     }
 
@@ -1989,6 +2158,8 @@ mod adoption_tests {
             uninstall_report: None,
             component_steps: BTreeMap::new(),
             rescan_preview: None,
+            presentation_parts: BTreeMap::new(),
+            active_part: None,
         };
 
         backend.adopt_running_ck(&executable).unwrap();
@@ -2059,6 +2230,8 @@ mod adoption_tests {
             uninstall_report: None,
             component_steps: BTreeMap::new(),
             rescan_preview: None,
+            presentation_parts: BTreeMap::new(),
+            active_part: None,
         };
 
         backend.adopt_running_ck(&executable).unwrap();

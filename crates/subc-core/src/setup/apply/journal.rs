@@ -102,6 +102,11 @@ impl SetupBackend {
                 }
                 continue;
             };
+            self.active_part = Some(component);
+            super::super::presentation::working(
+                component,
+                super::super::presentation::working_phrase(&operations),
+            );
             let fusiform_is_starting = component == Component::Fusiform
                 && operations.iter().any(|operation| {
                     matches!(
@@ -170,6 +175,7 @@ impl SetupBackend {
                 return Err(error);
             }
             self.inventory.commit_transaction(&mut recovery)?;
+            self.complete_part(component, &subplan.operations);
         }
         if grants {
             // The vault owns idempotence for its grants; make them only once
@@ -190,10 +196,30 @@ impl SetupBackend {
             self.monitor_nats_after_commit(target, &mut bus_monitoring::CkBusCommand)?;
         }
         if !unchanged.is_empty() {
+            for &component in &unchanged {
+                super::super::presentation::working(component, "checking");
+            }
+            self.active_part = Some(Component::Core);
             let mut validator = CkValidator {
                 executable: &self.executable,
             };
-            validation::validate_selected(&mut validator, &unchanged, false)?;
+            if let Err(error) = validation::validate_selected(&mut validator, &unchanged, false) {
+                self.active_part = Some(
+                    unchanged
+                        .iter()
+                        .copied()
+                        .find(|component| {
+                            component
+                                .module_id()
+                                .is_some_and(|id| error.contains(&format!("health {id}")))
+                        })
+                        .unwrap_or(Component::Core),
+                );
+                return Err(error);
+            }
+            for component in unchanged {
+                self.complete_unchanged_part(component);
+            }
         }
         Ok(())
     }

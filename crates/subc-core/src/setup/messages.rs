@@ -18,7 +18,13 @@ pub(super) fn keep<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
     (result, KEPT.take().expect("installer output is being kept"))
 }
 
+/// A warning names something the person may have to act on, such as a file
+/// the installer left behind, so setup's screen keeps it visible.
 pub(super) fn warning(line: String) {
+    if crate::setup::presentation::is_listening() {
+        crate::setup::presentation::important(format!("warning: {line}"));
+        return;
+    }
     emit(line, |line| eprintln!("warning: {line}"));
 }
 
@@ -27,6 +33,10 @@ pub(super) fn notice(line: String) {
 }
 
 fn emit(line: String, print: impl FnOnce(String)) {
+    if crate::setup::presentation::is_listening() {
+        crate::setup::presentation::log(line);
+        return;
+    }
     let outside_the_app = KEPT.with(|kept| {
         if let Some(messages) = kept.borrow_mut().as_mut() {
             messages.push(line);

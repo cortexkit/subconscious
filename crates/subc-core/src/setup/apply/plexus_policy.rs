@@ -24,9 +24,19 @@ pub(super) fn offer(admin: &Path, connection: &Path) -> bool {
         Ok(false) => println!("  GitHub agent policies: already enabled (no change)"),
         Err(failure) => {
             match failure {
-                PolicyFailure::Refused => println!("  GitHub agent policies stay off."),
+                PolicyFailure::Refused => {
+                    crate::setup::presentation::limited(
+                        crate::setup::Component::Plexus,
+                        "installed; GitHub agent policies stay off until you approve them. See the log for the command.",
+                    );
+                    println!("  GitHub agent policies stay off.");
+                }
                 PolicyFailure::Unknown(reason) => {
-                    println!("  GitHub agent policies were not confirmed enabled ({reason}).")
+                    crate::setup::presentation::limited(
+                        crate::setup::Component::Plexus,
+                        "installed; CortexKit could not confirm GitHub agent policies. See the log for the next step.",
+                    );
+                    println!("  GitHub agent policies were not confirmed enabled ({reason}).");
                 }
             }
             println!(
@@ -68,9 +78,15 @@ async fn enable_when_ready(admin: &Path, connection: &Path) -> Result<bool, Poli
                 .arg(connection)
                 .kill_on_drop(true)
                 .output();
-            if matches!(time::timeout(PROBE_WAIT, probe).await, Ok(Ok(output)) if output.status.success() && ready(&output.stdout))
-            {
-                break;
+            if let Ok(Ok(output)) = time::timeout(PROBE_WAIT, probe).await {
+                crate::setup::presentation::command_output(
+                    &admin.to_string_lossy(),
+                    &["connector-home".into(), "status".into()],
+                    &output,
+                );
+                if output.status.success() && ready(&output.stdout) {
+                    break;
+                }
             }
             time::sleep(Duration::from_secs(1)).await;
         }
@@ -94,6 +110,11 @@ async fn enable_when_ready(admin: &Path, connection: &Path) -> Result<bool, Poli
         .await
         .map_err(|_| "policy preview timed out".to_owned())?
         .map_err(|error| format!("could not run policy preview: {error}"))?;
+    crate::setup::presentation::command_output(
+        &admin.to_string_lossy(),
+        &["agent-policy".into(), "preview".into()],
+        &preview,
+    );
     if !preview.status.success() {
         return Err(format!("policy preview exited {}", preview.status).into());
     }
@@ -102,13 +123,21 @@ async fn enable_when_ready(admin: &Path, connection: &Path) -> Result<bool, Poli
         Some(false) => {}
         None => return Err("policy preview did not report whether policies are enabled".into()),
     }
-    // The command writes the confirmation hint while waiting for the daemon.
-    // Inherit stderr so the operator can see the hint before answering.
+    // The daemon may ask the person to approve this policy change. Announce
+    // that request before inheriting its confirmation hint on the terminal.
+    crate::setup::presentation::prompt(
+        "CortexKit will now ask you to approve GitHub agent policies so Service Connections can let your coding agents use them.",
+    );
     let enable = command("enable")
         .stderr(Stdio::inherit())
         .output()
         .await
         .map_err(|error| format!("could not run policy enable: {error}"))?;
+    crate::setup::presentation::command_output(
+        &admin.to_string_lossy(),
+        &["agent-policy".into(), "enable".into()],
+        &enable,
+    );
     match enable.status.code() {
         Some(0) if enabled(&enable.stdout) == Some(true) => Ok(true),
         Some(1) => Err(PolicyFailure::Refused),

@@ -16,6 +16,9 @@ pub(super) fn grant_keys(
     if !auth.is_absolute() {
         return Err("refusal: the vault CLI must have an absolute installed path".into());
     }
+    super::presentation::prompt(
+        "Credential Vault may now ask your system key store for access to the vault key so the message bus can protect its keys.",
+    );
     let mut selectors = Vec::new();
     for key in [
         "signing:bus-leaf:1",

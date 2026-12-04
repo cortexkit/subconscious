@@ -23,6 +23,7 @@ mod model;
 mod nats_migration;
 mod planner;
 mod plexus_catalog;
+pub mod presentation;
 mod prompt;
 pub(crate) mod release_index;
 #[doc(hidden)]
@@ -123,12 +124,20 @@ struct SystemBusControl {
 
 impl SystemBusControl {
     fn run(&self, args: &[&str]) -> Result<Output, String> {
-        Command::new(&self.executable)
+        let output = Command::new(&self.executable)
             .args(args)
             .arg("--subc")
             .arg(&self.connection)
             .output()
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        let mut logged = args
+            .iter()
+            .map(|arg| (*arg).to_string())
+            .collect::<Vec<_>>();
+        logged.push("--subc".into());
+        logged.push(self.connection.to_string_lossy().into_owned());
+        presentation::command_output(&self.executable.to_string_lossy(), &logged, &output);
+        Ok(output)
     }
 
     fn failure(output: &Output) -> String {
@@ -178,15 +187,7 @@ impl bus::BusControl for SystemBusControl {
     }
 
     fn rescan(&mut self) -> Result<bus::BusRescan, String> {
-        let mut value = Self::json(self.run(&["--json", "module", "rescan"])?)?;
-        let mut ids = |field: &str| {
-            serde_json::from_value(value[field].take())
-                .map_err(|error| format!("invalid {field}: {error}"))
-        };
-        Ok(bus::BusRescan {
-            added: ids("added")?,
-            enabled_changes: ids("enabled_changes")?,
-        })
+        parse_rescan(Self::json(self.run(&["--json", "module", "rescan"])?)?)
     }
 
     fn restart(&mut self, module: &str, drain: Duration) -> Result<(), String> {
@@ -209,6 +210,43 @@ impl bus::BusControl for SystemBusControl {
 
     fn sleep(&mut self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+}
+
+/// Reads the module lists setup acts on from `ck --json module rescan`. The
+/// daemon leaves `enabled_changes` out when no module's enabled flag changed,
+/// which is the usual case on a fresh install, so an absent list is empty.
+fn parse_rescan(mut value: serde_json::Value) -> Result<bus::BusRescan, String> {
+    let mut ids = |field: &str, optional: bool| -> Result<Vec<String>, String> {
+        match value[field].take() {
+            serde_json::Value::Null if optional => Ok(Vec::new()),
+            list => {
+                serde_json::from_value(list).map_err(|error| format!("invalid {field}: {error}"))
+            }
+        }
+    };
+    Ok(bus::BusRescan {
+        added: ids("added", false)?,
+        enabled_changes: ids("enabled_changes", true)?,
+    })
+}
+
+#[cfg(test)]
+mod rescan_tests {
+    use super::parse_rescan;
+    use serde_json::json;
+
+    #[test]
+    fn rescan_without_enabled_changes_reads_as_empty() {
+        let rescan = parse_rescan(json!({
+            "added": ["ckbus"], "removed": [], "changed_pending_reload": [], "unchanged": 3
+        }))
+        .unwrap();
+        assert_eq!(rescan.added, ["ckbus"]);
+        assert!(rescan.enabled_changes.is_empty());
+        let rescan = parse_rescan(json!({"added": [], "enabled_changes": ["basal"]})).unwrap();
+        assert_eq!(rescan.enabled_changes, ["basal"]);
+        assert!(parse_rescan(json!({"enabled_changes": []})).is_err());
     }
 }
 

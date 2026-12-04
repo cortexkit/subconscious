@@ -94,7 +94,7 @@ fn setup_commits_and_keeps_working_while_a_retired_ck_image_is_mapped() {
         assert!(!root.join("installer.journal").exists());
         let next = setup();
         assert_exit(&next, 0);
-        assert!(text(&next.stderr).contains("removed automatically once the program exits"));
+        assert!(text(&next.stdout).contains("removed automatically once the program exits"));
         assert!(
             old.try_wait().unwrap().is_none(),
             "the fixture must still map the retired image"
@@ -301,7 +301,7 @@ fn setup_cleans_the_rollback_row_left_by_a_released_windows_upgrade() {
     assert!(manifest_rows(&fixture, "self-update-rollback").is_empty());
     assert!(unverified.exists());
     assert_eq!(manifest_rows(&fixture, "replaced-image").len(), 1);
-    assert!(text(&output.stderr)
+    assert!(text(&output.stdout)
         .contains("remove this file yourself; the installer will drop the row on the next run"));
     fs::remove_file(unverified).unwrap();
     assert_exit(&setup(), 0);

@@ -146,6 +146,14 @@ pub(in crate::setup) fn can_replay(
 pub(in crate::setup) fn replay(step: &Step, control: &mut impl Control) -> Result<(), String> {
     let (module, before, after) = facts(step);
     if !can_replay(step, control)? {
+        // The process can move on its own between the write-ahead and this
+        // replay: a rescan that already started the module may finish
+        // registering in that window. When the process now running is exactly
+        // the build this step was going to start, the step's goal is met and
+        // nothing is left to do; any other change is still refused.
+        if verify(step, control)? {
+            return Ok(());
+        }
         return Err(refusal(
             step,
             "running process has changed since write-ahead",
@@ -387,7 +395,7 @@ pub(super) fn undo_with_store_fallback(
             control.stop(Some(module))?;
             wait_for_build(step, control, Some(module), None, "the module did not stop")?;
             record(|recording| recording.latch_failed_reactivation(module))?;
-            eprintln!("{module} could not start on its older version because its data was already updated. Run `ck upgrade --undo` to put its data back.");
+            crate::setup::presentation::diagnostic(format!("{module} could not start on its older version because its data was already updated. Run `ck upgrade --undo` to put its data back."));
             return Ok(());
         }
     }

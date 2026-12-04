@@ -10,9 +10,9 @@ use subc_core::setup::{self, CommandResult, CommandRunner, SystemCommandRunner};
 
 use super::{
     ck_hub_setup, ckni_refuses_to_ask, confirm_setup, confirm_setup_if_interactive,
-    discover_connection_file, policy_root_cli, preview_rescan_restart_required,
-    print_verbose_setup_outcomes, running_executable, setup_no_change_summary,
-    setup_unavailable_message, setup_would_ask, CkClient, CkError, Command,
+    discover_connection_file, policy_root_cli, preview_rescan_restart_required, running_executable,
+    setup_no_change_summary, setup_unavailable_message, setup_would_ask, CkClient, CkError,
+    Command,
 };
 
 pub(super) const SETUP_HELP: &str = "ck setup — plan managed CortexKit installation
@@ -39,13 +39,13 @@ usage:
   Module settings live in per-module JSONC files. On macOS the Cerebellum
   browser extension is a separate release asset, not a binary.
 
-  --dry-run prints the complete plan without changing anything. Interactive
-  setup shows that plan and asks Continue? [y/N] before changes; --yes (-y)
+  --dry-run shows the parts without changing anything. Interactive setup shows
+  that list and asks Continue? [y/N] before changes; --yes (-y)
   skips the confirmation. After the local message bus is live, setup asks if
   this is your first computer. With --yes, in ckni, or without a terminal,
   setup skips the hub step unless you pass --first-computer or --add-computer.
-  --convert requires --confirm before applying a conversion. --verbose includes
-  additional plan outcomes and download diagnostics when a network request fails.";
+  --convert requires --confirm before applying a conversion. --verbose shows the
+  full operation list, settings diffs, diagnostics and child-process output.";
 
 const SHARE_HELP: &str = "usage: ck setup share-keys --with <paired-computer>\n\nExchange Broca deployment keys after pairing two separately set-up computers. Run on both computers, naming the other by its name, fingerprint, or fed-computer member ID.";
 
@@ -60,6 +60,12 @@ pub(super) async fn setup_command(
     request: &setup::SetupRequest,
     ckni: bool,
 ) -> Result<(), CkError> {
+    use subc_core::setup::presentation::{self, PartState, SetupEvent};
+
+    let session =
+        presentation::TerminalSession::stdout(request.verbose).map_err(CkError::Message)?;
+    let _events = session.event_scope();
+    let settings_path = subc_daemon::daemon_config::default_config_path();
     let mut backend =
         setup::SetupBackend::current_with_preview(program.to_path_buf(), request.dry_run)
             .map_err(CkError::Message)?;
@@ -68,8 +74,9 @@ pub(super) async fn setup_command(
     let plan = setup::plan_setup(&observed, request);
 
     if let Some(message) = setup_unavailable_message(&plan, &observed) {
-        println!("{message}");
-        print_verbose_setup_outcomes(&plan, request.verbose);
+        session.important(&message);
+        log_setup_outcomes(&plan);
+        session.check().map_err(CkError::Message)?;
         return if plan.is_authorized() {
             Ok(())
         } else {
@@ -81,37 +88,58 @@ pub(super) async fn setup_command(
             .blocking_outcome()
             .map(human_blocking_outcome)
             .unwrap_or_else(|| "setup could not continue; nothing was installed".to_string());
-        println!("{message}");
-        print_verbose_setup_outcomes(&plan, request.verbose);
+        session.important(&message);
+        log_setup_outcomes(&plan);
+        session.check().map_err(CkError::Message)?;
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
-    for outcome in plan
-        .outcomes
-        .iter()
-        .filter(|outcome| outcome.is_default_setup_note())
-    {
-        println!("{outcome}");
-    }
-    if plan.mutation_count() == 0 {
+
+    if plan.mutation_count() == 0 && request.uninstall {
         for line in setup_no_change_summary(&observed, request) {
-            println!("{line}");
+            session.important(&line);
         }
-        if request.uninstall {
-            for line in backend.unmanaged_uninstall_notes() {
-                println!("{line}");
+        for line in backend.unmanaged_uninstall_notes() {
+            session.important(&line);
+        }
+        log_setup_outcomes(&plan);
+        return session.check().map_err(CkError::Message);
+    }
+
+    let started = backend.presentation_start(&observed, &plan, request);
+    let parts = match &started {
+        SetupEvent::Started { parts, .. } => parts.clone(),
+        _ => unreachable!("presentation_start always returns Started"),
+    };
+    presentation::emit(started);
+    log_setup_outcomes(&plan);
+
+    if plan.mutation_count() == 0 {
+        for part in parts {
+            presentation::working(part.component, "checking");
+            if let Some(reason) = part.limit {
+                presentation::emit(SetupEvent::Part {
+                    component: part.component,
+                    state: PartState::Limited { reason },
+                });
+            } else {
+                presentation::done(part.component, "already current");
             }
         }
-        print_verbose_setup_outcomes(&plan, request.verbose);
-        return Ok(());
+        presentation::emit(SetupEvent::Summary { settings_path });
+        return session.check().map_err(CkError::Message);
     }
+
     if request.dry_run {
+        // The established detailed renderers are the verbose view and the log;
+        // the normal dry run shows only the part rows from the same plan.
         backend.print_dry_run(&plan).map_err(CkError::Message)?;
         backend
             .print_proposed_diffs(&plan, request)
             .map_err(CkError::Message)?;
-        print_verbose_setup_outcomes(&plan, request.verbose);
-        return Ok(());
+        presentation::emit(SetupEvent::Summary { settings_path });
+        return session.check().map_err(CkError::Message);
     }
+
     let (stdin_terminal, stdout_terminal) = (io::stdin().is_terminal(), io::stdout().is_terminal());
     let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
     ckni_refuses_to_ask(ckni, request, stdin_terminal, stdout_terminal)?;
@@ -119,28 +147,42 @@ pub(super) async fn setup_command(
         .then(|| backend.pause_confirmation(&plan, request))
         .transpose()
         .map_err(CkError::Message)?;
-    if !confirm_setup_if_interactive(request, stdin_terminal, stdout_terminal, || {
-        confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
-            .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")))
-    })? {
-        println!("Nothing was changed.");
-        return Ok(());
+    let confirmed = confirm_setup_if_interactive(request, stdin_terminal, stdout_terminal, || {
+        let answer = confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
+            .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")));
+        session.account_for_answer_line();
+        answer
+    })?;
+    if !confirmed {
+        presentation::emit(SetupEvent::NothingChanged);
+        return session.check().map_err(CkError::Message);
     }
     if let Some(paused) = paused {
         backend
             .resume_confirmation(paused, request, &observed, &plan)
             .map_err(CkError::Message)?;
     }
-    backend
-        .apply_plan(&plan, request)
-        .map_err(CkError::Message)?;
+    if let Err(error) = backend.apply_plan(&plan, request) {
+        presentation::log(format!("setup stopped: {error}"));
+        session.freeze();
+        presentation::emit(SetupEvent::Summary { settings_path });
+        session.check().map_err(CkError::Message)?;
+        return Err(CkError::RenderedExit { exit_code: 1 });
+    }
     // The install has committed. Do not hold its lock while asking about the hub.
     drop(backend);
+    session.freeze();
     if plan.configures_message_bus() {
         ck_hub_setup::run_setup(request.computer, may_ask).await;
     }
-    print_verbose_setup_outcomes(&plan, request.verbose);
-    Ok(())
+    presentation::emit(SetupEvent::Summary { settings_path });
+    session.check().map_err(CkError::Message)
+}
+
+fn log_setup_outcomes(plan: &setup::SetupPlan) {
+    for outcome in &plan.outcomes {
+        setup::presentation::log(format!("  outcome: {outcome}"));
+    }
 }
 
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {

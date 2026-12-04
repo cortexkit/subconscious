@@ -183,10 +183,10 @@ pub(super) fn place(
     }
     let mut journal = Journal::create(&manifest)?;
     files::bootstrap(&mut journal, &target, source, archive_sha256, version)?;
-    println!(
+    crate::setup::presentation::notice(format!(
         "Placed ck at {}; ck setup will record ownership.",
         target.display()
-    );
+    ));
     Ok(())
 }
 

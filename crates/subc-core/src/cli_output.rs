@@ -15,6 +15,13 @@ pub fn stdout_result(result: io::Result<()>) -> io::Result<()> {
 
 /// Keep ordinary stdout errors visible without panicking on a closed pipe.
 pub fn print(args: std::fmt::Arguments<'_>) {
+    if crate::setup::presentation::is_listening() {
+        let rendered = args.to_string();
+        if !rendered.is_empty() {
+            crate::setup::presentation::log(rendered);
+        }
+        return;
+    }
     if let Err(error) = stdout_result(io::stdout().lock().write_fmt(args)) {
         panic!("failed printing to stdout: {error}");
     }

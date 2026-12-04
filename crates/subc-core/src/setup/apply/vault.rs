@@ -218,6 +218,9 @@ impl Auth<'_> {
     }
 
     pub fn ensure_component(&mut self, component: Component) -> Result<bool, String> {
+        crate::setup::presentation::prompt(
+            "Credential Vault may now ask your system key store for access to the vault key so it can store this module's credentials.",
+        );
         let mut changed = if component == Component::Prefrontal {
             let listed = self.list()?;
             let push = self.ensure_key(&listed, "mint-kem-key", MAC_PUSH)?;

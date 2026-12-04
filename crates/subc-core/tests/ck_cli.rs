@@ -2145,10 +2145,30 @@ fn fixture_hub_entry(bin: &Path, data: &Path) -> Value {
     })
 }
 
-#[cfg(not(windows))]
-const SETUP_HUB_UNAVAILABLE: &str =
-    "Message-bus hub: not done — Connected Devices did not answer. Run `ck callosum hub set self` later.\n";
-const SETUP_MAINTENANCE_NO_CHANGE: &str = "Install an idle message hub entry\n  Message hub entry: nothing changed (existing entry kept)\nLet the message module use this computer's message-plane keys\n  Message-plane grants: nothing changed (all already granted)\nNothing changed.\nMessage-bus hub: not done — Connected Devices did not answer. Run `ck callosum hub set self` later.\n";
+fn assert_setup_maintenance_summary(output: &Output) {
+    let stdout = text(&output.stdout);
+    for expected in [
+        "CortexKit setup\n",
+        "CortexKit",
+        "Credential Vault",
+        "Done. 1 of 2 parts are installed and healthy.",
+        "message hub setup is not finished. Run `ck callosum hub set self` later.",
+        if cfg!(windows) {
+            r"Settings were written to ~\.config\cortexkit\subc.jsonc."
+        } else {
+            "Settings were written to ~/.config/cortexkit/subc.jsonc."
+        },
+    ] {
+        assert!(stdout.contains(expected), "missing {expected:?}:\n{stdout}");
+    }
+    assert!(!stdout.contains("  outcome: no-op:"), "{stdout}");
+    assert!(!stdout.contains("proposed configuration diff:"), "{stdout}");
+    assert!(stdout
+        .lines()
+        .last()
+        .is_some_and(|line| line.starts_with("Details: ")));
+}
+
 const UPGRADE_MAINTENANCE_PREFIX: &str = "Message hub entry: nothing changed (existing entry kept)\nLet the message module use this computer's message-plane keys\nMessage-plane grants: nothing changed (all already granted)\n";
 
 /// Default setup leaves key-store selection to the vault on every platform.
@@ -3182,7 +3202,7 @@ fn setup_live_daemon_uses_core_release_not_connection_library_version() {
         (index, assets)
     });
     for args in [
-        &["setup", "claustrum", "--dry-run"][..],
+        &["setup", "claustrum", "--dry-run", "--verbose"][..],
         &["setup", "claustrum"][..],
     ] {
         let output = fixture
@@ -3191,14 +3211,18 @@ fn setup_live_daemon_uses_core_release_not_connection_library_version() {
             .output()
             .unwrap();
         assert_exit(&output, 0);
-        assert_eq!(
-            text(&output.stdout),
-            if args.contains(&"--dry-run") {
-                "  1. would Install an idle message hub entry\n  2. would Let the message module use this computer's message-plane keys\n  3. message bus: checked after the vault is live\n"
-            } else {
-                SETUP_MAINTENANCE_NO_CHANGE
+        if args.contains(&"--dry-run") {
+            let stdout = text(&output.stdout);
+            for line in [
+                "  1. would Install an idle message hub entry",
+                "  2. would Let the message module use this computer's message-plane keys",
+                "  3. message bus: checked after the vault is live",
+            ] {
+                assert!(stdout.contains(line), "missing {line:?}:\n{stdout}");
             }
-        );
+        } else {
+            assert_setup_maintenance_summary(&output);
+        }
         assert_eq!(
             fs::read_to_string(&config).unwrap(),
             config_before,
@@ -3218,7 +3242,7 @@ fn setup_live_daemon_uses_core_release_not_connection_library_version() {
 }
 
 #[test]
-fn setup_left_out_line_is_shared_by_dry_run_and_apply() {
+fn setup_left_out_line_is_shared_by_verbose_dry_run_and_apply() {
     let fixture = SetupFixture::installed("ck-setup-optional-line");
     let path = fixture.config_home.join("cortexkit/subc.jsonc");
     let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -3251,17 +3275,20 @@ fn setup_left_out_line_is_shared_by_dry_run_and_apply() {
         (document, assets)
     });
 
-    for args in [&["setup", "--dry-run"][..], &["setup"][..]] {
+    for args in [
+        &["setup", "--dry-run", "--verbose"][..],
+        &["setup", "--verbose"][..],
+    ] {
         let output = fixture.command(&index, args).output().unwrap();
         assert_exit(&output, 0);
         let lines = text(&output.stdout);
         let insula_notes = lines
             .lines()
-            .filter(|line| line.starts_with("insula:"))
+            .filter(|line| line.starts_with("  outcome: insula:"))
             .collect::<Vec<_>>();
         assert_eq!(
             insula_notes,
-            ["insula: left out — user-owned configuration conflicts at key 'modules.insula'"]
+            ["  outcome: insula: left out — user-owned configuration conflicts at key 'modules.insula'"]
         );
         assert!(!lines.contains("Optional modules:"));
     }
@@ -3366,7 +3393,7 @@ fn setup_nothing_to_do_never_renders_outcome_no_op() {
 
     assert_exit(&output, 0);
     assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), SETUP_MAINTENANCE_NO_CHANGE);
+    assert_setup_maintenance_summary(&output);
 }
 
 #[cfg(target_os = "linux")]
@@ -3375,7 +3402,8 @@ fn setup_prints_the_linger_hint_only_when_loginctl_reports_linger_off() {
     let fixture = SetupFixture::installed("ck-setup-linger-hint");
     set_setup_managed_modes(&fixture);
     let index = serve_signed_index(|base| setup_index(base, None));
-    let hint = "The daemon stops at logout; run `loginctl enable-linger $USER` to keep it running.";
+    let hint =
+        "installed; the daemon stops at logout until you run `loginctl enable-linger $USER`.";
 
     for linger_enabled in [false, true] {
         fixture.stub_loginctl(linger_enabled);
@@ -3387,7 +3415,7 @@ fn setup_prints_the_linger_hint_only_when_loginctl_reports_linger_off() {
         assert_exit(&output, 0);
         let stdout = text(&output.stdout);
         assert_eq!(
-            stdout.lines().any(|line| line == hint),
+            stdout.lines().any(|line| line.contains(hint)),
             !linger_enabled,
             "linger enabled: {linger_enabled}; stdout: {stdout}",
         );
@@ -3408,9 +3436,14 @@ fn setup_without_a_terminal_or_with_yes_skips_only_the_hub_without_a_choice() {
         assert_exit(&output, 0);
         assert!(output.stderr.is_empty());
         let stdout = text(&output.stdout);
-        assert!(stdout.contains("Let the message module use"));
+        assert!(stdout.contains("Done. 2 of 2 parts are installed and healthy."));
+        assert!(!stdout.contains("Let the message module use"));
         assert!(!stdout.contains("Is this your first CortexKit computer"));
-        assert_eq!(stdout.lines().last(), Some("Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or pair this one with your hub computer (`ck callosum pair --computer <name>`)."));
+        assert!(!stdout.contains("Message-bus hub:"));
+        assert!(stdout
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("Details: ")));
     }
 }
 
@@ -3424,6 +3457,7 @@ fn setup_adding_a_computer_prints_enrollment_pairing_and_join() {
         .unwrap();
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
+    assert!(stdout.contains("joining your other computers is not finished"));
     assert!(stdout.contains(
         "On the new computer, run `ck callosum enroll`; approve the enrollment on an existing device."
     ));
@@ -3487,8 +3521,11 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
     assert_exit(&output, 0);
     assert!(output.stderr.is_empty());
     let stdout = text(&output.stdout);
-    assert!(stdout.contains("Message-plane grants: nothing changed (all already granted)"));
-    assert!(stdout.contains("Nothing changed.\nMessage-bus hub: not done — hub approval was declined or unavailable. Run `ck callosum hub set self` later."));
+    assert!(stdout.contains("approve this computer as the message hub"));
+    assert!(
+        stdout.contains("message hub setup is not finished. Run `ck callosum hub set self` later.")
+    );
+    assert!(stdout.contains("Done. 1 of 2 parts are installed and healthy."));
 }
 
 /// Places the test CLI in the fixture's `cmd` folder, where the bootstrap
@@ -3553,7 +3590,7 @@ fn setup_puts_ckni_beside_the_managed_ck_and_then_has_nothing_to_do() {
         ("would link ckni to ck at ", "  linked ")
     };
 
-    let preview = run(&["setup", "claustrum", "--dry-run"]);
+    let preview = run(&["setup", "claustrum", "--dry-run", "--verbose"]);
     assert_exit(&preview, 0);
     assert!(
         text(&preview.stdout).contains(verb),
@@ -3565,7 +3602,7 @@ fn setup_puts_ckni_beside_the_managed_ck_and_then_has_nothing_to_do() {
         "a dry run placed ckni"
     );
 
-    let applied = run(&["setup", "claustrum"]);
+    let applied = run(&["setup", "claustrum", "--verbose"]);
     assert_exit(&applied, 0);
     assert!(
         text(&applied.stdout).contains(done),
@@ -3604,7 +3641,7 @@ fn setup_puts_ckni_beside_the_managed_ck_and_then_has_nothing_to_do() {
 
     let again = run(&["setup", "claustrum"]);
     assert_exit(&again, 0);
-    assert_eq!(text(&again.stdout), SETUP_MAINTENANCE_NO_CHANGE);
+    assert_setup_maintenance_summary(&again);
 }
 
 /// Run from a byte copy named `ckni` (how Windows places it; on Unix a
@@ -3652,7 +3689,11 @@ fn setup_run_from_a_ckni_copy_acts_on_the_ck_beside_it() {
     let index = serve_signed_index(|base| setup_index(base, None));
 
     let output = fixture
-        .command_from(Command::new(&ckni), &index, &["setup", "--dry-run"])
+        .command_from(
+            Command::new(&ckni),
+            &index,
+            &["setup", "--dry-run", "--verbose"],
+        )
         .output()
         .unwrap();
     assert_exit(&output, 0);
@@ -3765,7 +3806,7 @@ fn set_setup_managed_modes(fixture: &SetupFixture) {
 // pin; the refusal itself is covered by the planner's unit tests.
 #[cfg(not(windows))]
 #[test]
-fn setup_mc_apply_reports_each_completed_change_without_a_plan() {
+fn setup_mc_verbose_apply_reports_each_completed_change_without_a_plan() {
     let fixture = SetupFixture::installed("ck-setup-mc-apply");
     let archive = fixture_archive(
         fixture._root.path(),
@@ -3774,19 +3815,36 @@ fn setup_mc_apply_reports_each_completed_change_without_a_plan() {
         12 * 1024 * 1024 + 102 * 1024,
     );
     let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
-    let output = fixture.command(&index, &["setup", "mc"]).output().unwrap();
+    let output = fixture
+        .command(&index, &["setup", "mc", "--verbose"])
+        .output()
+        .unwrap();
 
     assert_exit(&output, 0);
     assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
-    assert_eq!(
-        text(&output.stdout),
-        format!(
-            "Install an idle message hub entry\n  Message hub entry: nothing changed (existing entry kept)\nInstalling magic-context (ck-mc-alpha.22464bf2, {})\n  downloaded and verified ck-mc (12.1 MiB)\n  placed ~/.local/share/cortexkit/bin/{}\n  configured magic-context in ~/.config/cortexkit/subc.jsonc\nLet the message module use this computer's message-plane keys\n  Message-plane grants: nothing changed (all already granted)\n  registered with the daemon; magic-context ok\nDone.\n{SETUP_HUB_UNAVAILABLE}",
-            host_target(),
-            platform_binary("ck-mc")
-        )
-    );
     let stdout = text(&output.stdout);
+    for expected in [
+        "Install an idle message hub entry".to_string(),
+        "  Message hub entry: nothing changed (existing entry kept)".to_string(),
+        format!(
+            "Installing magic-context (ck-mc-alpha.22464bf2, {})",
+            host_target()
+        ),
+        "  downloaded and verified ck-mc (12.1 MiB)".to_string(),
+        format!(
+            "  placed ~/.local/share/cortexkit/bin/{}",
+            platform_binary("ck-mc")
+        ),
+        "  configured magic-context in ~/.config/cortexkit/subc.jsonc".to_string(),
+        "Let the message module use this computer's message-plane keys".to_string(),
+        "  Message-plane grants: nothing changed (all already granted)".to_string(),
+        "  registered with the daemon; magic-context ok".to_string(),
+    ] {
+        assert!(
+            stdout.contains(&expected),
+            "missing {expected:?}:\n{stdout}"
+        );
+    }
     assert!(!stdout.contains("setup plan:"), "stdout:\n{stdout}");
     assert!(
         !stdout.contains("proposed configuration diff:"),
@@ -3961,7 +4019,7 @@ fn setup_dry_run_shows_owned_service_definition_update_without_writing() {
     let inventory_before = fs::read(&inventory).unwrap();
     let index = serve_signed_index(|base| setup_index(base, None));
     let output = fixture
-        .command(&index, &["setup", "--dry-run"])
+        .command(&index, &["setup", "--dry-run", "--verbose"])
         .output()
         .unwrap();
     assert_exit(&output, 0);
@@ -3998,7 +4056,7 @@ fn setup_mc_dry_run_has_future_steps_and_the_config_diff() {
     );
     let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
     let output = fixture
-        .command(&index, &["setup", "mc", "--dry-run"])
+        .command(&index, &["setup", "mc", "--dry-run", "--verbose"])
         .output()
         .unwrap();
 
@@ -4110,7 +4168,10 @@ fn setup_plexus_dry_run_lists_programs_catalog_grants_and_post_health_policy() {
         (index, blobs)
     });
     let output = fixture
-        .command(&index, &["setup", "--with", "plexus", "--dry-run"])
+        .command(
+            &index,
+            &["setup", "--with", "plexus", "--dry-run", "--verbose"],
+        )
         .output()
         .unwrap();
     let stdout = text(&output.stdout);
@@ -4190,7 +4251,10 @@ fn setup_basal_dry_run_lists_the_pair_and_its_needs() {
         (index, blobs)
     });
     let output = fixture
-        .command(&index, &["setup", "--with", "basal", "--dry-run"])
+        .command(
+            &index,
+            &["setup", "--with", "basal", "--dry-run", "--verbose"],
+        )
         .output()
         .unwrap();
     let stdout = text(&output.stdout);
@@ -4233,11 +4297,15 @@ fn bare_setup_dry_run_plans_the_new_stack_modules_from_the_signed_index() {
     let fixture = SetupFixture::installed("ck-setup-stack-plan");
     let index = serve_signed_index(setup_stack_index);
     let output = fixture
-        .command(&index, &["setup", "--dry-run"])
+        .command(&index, &["setup", "--dry-run", "--verbose"])
         .output()
         .unwrap();
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
+    #[cfg(not(windows))]
+    assert!(
+        stdout.contains("This would install CortexKit Stack (20 modules, download about 1 MB).")
+    );
     let bin = fixture.data_home.join("cortexkit/bin");
     for (label, id, binaries, grant) in [
         ("callosum", "callosum", &["ck-callosum"][..], true),
@@ -4513,7 +4581,7 @@ fn setup_callosum_creates_the_data_profile_once() {
 // setup-runtime CI job against a real scheduled task instead.
 #[cfg(not(windows))]
 #[test]
-fn fresh_setup_installs_runner_and_prints_the_pasteable_claude_code_command() {
+fn fresh_setup_installs_runner_without_agent_connection_instructions() {
     let fixture = SetupFixture::fresh("ck-setup-fresh-next");
     let subc = fixture_archive(fixture._root.path(), "ck-subc", "ck-subc 0.17.10", 0);
     let mcp = fixture_archive(
@@ -4610,12 +4678,17 @@ fn fresh_setup_installs_runner_and_prints_the_pasteable_claude_code_command() {
         assert!(!runner.with_extension("setup.tmp").exists());
     }
     let stdout = text(&output.stdout);
-    assert!(
-        stdout.ends_with(&format!(
-            "next: connect your agent — Claude Code: claude mcp add ck -- ck subc-mcp shim --harness claude-code\n      other harnesses: https://github.com/cortexkit/subconscious#readme\n{SETUP_HUB_UNAVAILABLE}"
-        )),
-        "stdout:\n{stdout}"
-    );
+    // The download size sums the fixture archives, whose bytes depend on how the
+    // test binaries were built, so only the shape of the sentence is pinned.
+    let install_line = stdout
+        .lines()
+        .find(|line| line.starts_with("This installs CortexKit Stack (1 module, download about "))
+        .unwrap_or_else(|| panic!("no install summary line in:\n{stdout}"));
+    assert!(install_line.ends_with(" MB)."), "{install_line}");
+    assert!(stdout.contains("Done. 1 of 2 parts are installed and healthy."));
+    assert!(stdout.contains("Details: "));
+    assert!(!stdout.contains("next: connect your agent"));
+    assert!(!stdout.contains("claude mcp add"));
 }
 
 #[cfg(unix)]
@@ -4816,13 +4889,8 @@ fn setup_tightens_existing_owned_modes_on_a_noop_plan_without_chmodding_unowned_
         .unwrap();
 
     assert_exit(&output, 0);
-    assert_eq!(
-        text(&output.stdout),
-        format!(
-            "  tightened permissions on existing CortexKit paths\n{}",
-            SETUP_MAINTENANCE_NO_CHANGE.replace("Nothing changed.", "Done.")
-        )
-    );
+    assert_setup_maintenance_summary(&output);
+    assert!(!text(&output.stdout).contains("tightened permissions"));
     assert_mode(&cortexkit, 0o700);
     assert_mode(&bin, 0o755);
     assert_mode(&manifest, 0o644);

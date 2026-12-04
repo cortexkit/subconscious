@@ -1,0 +1,945 @@
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::Duration,
+};
+
+use super::{
+    is_listening, listen, log, EventScope, PartState, SetupEvent, SetupEventSink, SetupPart,
+};
+use crate::setup::model::Component;
+
+#[cfg(unix)]
+use std::fs::OpenOptions;
+
+/// The owner-only setup diagnostic log.
+pub struct SetupLog {
+    file: File,
+    path: PathBuf,
+}
+
+impl SetupLog {
+    pub fn create() -> Result<Self, String> {
+        #[cfg(windows)]
+        let directory = super::super::data_directory()?.join("setup");
+        #[cfg(not(windows))]
+        let directory = std::env::var_os("XDG_STATE_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or(super::super::user_home()?.join(".local/state"))
+            .join("cortexkit/setup");
+        super::super::file_modes::create_private_directory(&directory)?;
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+        for sequence in 0..100 {
+            let suffix = if sequence == 0 {
+                String::new()
+            } else {
+                format!("-{sequence}")
+            };
+            let path = directory.join(format!("setup-{stamp}{suffix}.log"));
+            match Self::at(path) {
+                Ok(log) => return Ok(log),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(format!("could not create {}: {error}", directory.display()))
+                }
+            }
+        }
+        Err("could not choose a unique setup log filename".into())
+    }
+
+    /// Create a particular new log. Existing files are never truncated.
+    pub fn at(path: PathBuf) -> io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            super::super::file_modes::create_private_directory(parent).map_err(io::Error::other)?;
+        }
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+        };
+        #[cfg(windows)]
+        let file = subc_os::windows_acl::create_private_file(&path);
+        #[cfg(not(any(unix, windows)))]
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path);
+        Ok(Self { file: file?, path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn line(&mut self, line: &str) -> io::Result<()> {
+        writeln!(self.file, "{line}")
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// A terminal or stream renderer driven solely by scripted setup events.
+pub struct TerminalRenderer<W: Write> {
+    out: W,
+    log: SetupLog,
+    terminal: bool,
+    unicode: bool,
+    verbose: bool,
+    live: bool,
+    dry_run: bool,
+    removing: bool,
+    started: bool,
+    parts: Vec<SetupPart>,
+    states: BTreeMap<Component, PartState>,
+    part_logs: BTreeMap<Component, Vec<String>>,
+    current_part: Option<Component>,
+    total_download_bytes: u64,
+    drawn_lines: usize,
+    frame: usize,
+    epilogue: Vec<String>,
+    details_shown: bool,
+    last_prompt: Option<String>,
+    error: Option<(io::ErrorKind, String)>,
+}
+
+impl<W: Write> TerminalRenderer<W> {
+    pub fn new(out: W, log: SetupLog, terminal: bool, unicode: bool, verbose: bool) -> Self {
+        Self {
+            out,
+            log,
+            terminal,
+            unicode,
+            verbose,
+            live: false,
+            dry_run: false,
+            removing: false,
+            started: false,
+            parts: Vec::new(),
+            states: BTreeMap::new(),
+            part_logs: BTreeMap::new(),
+            current_part: None,
+            total_download_bytes: 0,
+            drawn_lines: 0,
+            frame: 0,
+            epilogue: Vec::new(),
+            details_shown: false,
+            last_prompt: None,
+            error: None,
+        }
+    }
+
+    pub fn log_path(&self) -> &Path {
+        self.log.path()
+    }
+
+    pub fn output(&self) -> &W {
+        &self.out
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        match &self.error {
+            Some((kind, message)) => Err(format!("setup display failed ({kind:?}): {message}")),
+            None => Ok(()),
+        }
+    }
+
+    pub fn handle(&mut self, event: SetupEvent) {
+        if self.error.is_some() {
+            return;
+        }
+        if let Err(error) = self.try_handle(event) {
+            self.fail(error);
+        }
+    }
+
+    /// Print an early refusal both to the person and to the diagnostic log.
+    pub fn important(&mut self, line: &str) {
+        let result = self.visible_notice(line);
+        self.record(result);
+    }
+
+    fn visible_notice(&mut self, line: &str) -> io::Result<()> {
+        self.log.line(line)?;
+        writeln!(self.out, "{line}")?;
+        self.out.flush()
+    }
+
+    /// Include the one echoed answer line in the next terminal redraw.
+    pub fn account_for_answer_line(&mut self) {
+        if self.live {
+            self.drawn_lines += 1;
+        }
+    }
+
+    /// Stop rewriting before an independently managed prompt or follow-up UI.
+    pub fn freeze(&mut self) {
+        self.live = false;
+        self.drawn_lines = 0;
+    }
+
+    fn try_handle(&mut self, event: SetupEvent) -> io::Result<()> {
+        match event {
+            SetupEvent::Started {
+                parts,
+                total_download_bytes,
+                dry_run,
+                removing,
+            } => self.start(parts, total_download_bytes, dry_run, removing),
+            SetupEvent::Part { component, state } => self.change_part(component, state),
+            SetupEvent::Prompt { sentence } => self.announce_prompt(sentence),
+            SetupEvent::Notice { line } => self.visible_notice(&line),
+            SetupEvent::Log { line } => self.log_line(&line),
+            SetupEvent::NothingChanged => self.nothing_changed(),
+            SetupEvent::Summary { settings_path } => self.summary(&settings_path),
+        }
+    }
+
+    fn start(
+        &mut self,
+        parts: Vec<SetupPart>,
+        total_download_bytes: u64,
+        dry_run: bool,
+        removing: bool,
+    ) -> io::Result<()> {
+        self.started = true;
+        self.dry_run = dry_run;
+        self.removing = removing;
+        self.total_download_bytes = total_download_bytes;
+        self.states = parts
+            .iter()
+            .map(|part| (part.component, PartState::Waiting))
+            .collect();
+        self.parts = parts;
+        self.live = self.terminal && !dry_run;
+        self.log.line(&format!(
+            "CortexKit setup: {} parts, {total_download_bytes} download bytes, dry_run={dry_run}",
+            self.parts.len()
+        ))?;
+        let header = self.header_line();
+        write!(self.out, "CortexKit setup\n{header}\n\n")?;
+        if self.terminal || dry_run {
+            self.draw_parts()?;
+        }
+        self.out.flush()
+    }
+
+    fn header_line(&self) -> String {
+        let modules = self
+            .parts
+            .iter()
+            .filter(|part| part.component != Component::Core)
+            .count();
+        let module_word = if modules == 1 { "module" } else { "modules" };
+        let action = match (self.removing, self.dry_run) {
+            (true, true) => "This would remove",
+            (true, false) => "This removes",
+            (false, true) => "This would install",
+            (false, false) => "This installs",
+        };
+        if self.removing {
+            format!("{action} CortexKit Stack ({modules} {module_word}).")
+        } else {
+            format!(
+                "{action} CortexKit Stack ({modules} {module_word}, download about {} MB).",
+                megabytes(self.total_download_bytes)
+            )
+        }
+    }
+
+    fn change_part(&mut self, component: Component, state: PartState) -> io::Result<()> {
+        if !self.started || self.dry_run || !self.states.contains_key(&component) {
+            return Ok(());
+        }
+        match state {
+            PartState::Working { .. } => self.current_part = Some(component),
+            PartState::Done { .. } | PartState::Limited { .. } | PartState::Failed { .. } => {
+                self.current_part = None
+            }
+            PartState::Waiting => {}
+        }
+        let terminal_state = matches!(
+            state,
+            PartState::Done { .. } | PartState::Limited { .. } | PartState::Failed { .. }
+        );
+        let failed = matches!(state, PartState::Failed { .. });
+        self.states.insert(component, state);
+        if self.live {
+            self.redraw_parts()?;
+        } else if terminal_state {
+            self.write_part(component)?;
+            if failed {
+                self.write_failure_detail(component)?;
+            }
+        }
+        self.out.flush()
+    }
+
+    fn log_line(&mut self, line: &str) -> io::Result<()> {
+        for line in line.lines() {
+            self.log.line(line)?;
+            if let Some(component) = self.current_part {
+                self.part_logs
+                    .entry(component)
+                    .or_default()
+                    .push(line.to_string());
+            }
+            if self.verbose {
+                if self.live && self.drawn_lines > 0 {
+                    self.clear_parts()?;
+                    writeln!(self.out, "{line}")?;
+                    self.draw_parts()?;
+                } else {
+                    writeln!(self.out, "{line}")?;
+                }
+            }
+        }
+        self.out.flush()
+    }
+
+    fn announce_prompt(&mut self, sentence: String) -> io::Result<()> {
+        self.log.line(&sentence)?;
+        if self.last_prompt.as_deref() == Some(&sentence) {
+            return Ok(());
+        }
+        self.last_prompt = Some(sentence.clone());
+        if self.live {
+            // A child may print an unknown number of prompt lines. Preserve the
+            // current screen and use append-only output after this point.
+            self.clear_parts()?;
+            self.draw_parts()?;
+            self.freeze();
+        }
+        write!(self.out, "\n{sentence}\n")?;
+        self.epilogue.push(String::new());
+        self.epilogue.push(sentence);
+        self.out.flush()
+    }
+
+    fn nothing_changed(&mut self) -> io::Result<()> {
+        self.freeze();
+        write!(self.out, "\nNothing was changed.\n")?;
+        self.epilogue.push(String::new());
+        self.epilogue.push("Nothing was changed.".into());
+        self.write_details()
+    }
+
+    fn summary(&mut self, settings_path: &Path) -> io::Result<()> {
+        if self.dry_run {
+            return self.nothing_changed();
+        }
+        self.freeze();
+        let healthy = self
+            .states
+            .values()
+            .filter(|state| matches!(state, PartState::Done { .. }))
+            .count();
+        let total = self.parts.len();
+        let line = if self.removing {
+            format!("Done. {healthy} of {total} parts were removed.")
+        } else {
+            format!("Done. {healthy} of {total} parts are installed and healthy.")
+        };
+        write!(self.out, "\n{line}\n")?;
+        self.epilogue.push(String::new());
+        self.epilogue.push(line);
+        for part in &self.parts {
+            let state = self.states.get(&part.component);
+            if matches!(
+                state,
+                Some(PartState::Limited { .. } | PartState::Failed { .. })
+            ) {
+                let line = self.part_line(part.component);
+                writeln!(self.out, "{line}")?;
+                self.epilogue.push(line);
+            }
+        }
+        if !self.removing {
+            let settings = format!(
+                "Settings were written to {}.",
+                super::super::components::display_home_path(settings_path)
+            );
+            writeln!(self.out, "{settings}")?;
+            self.epilogue.push(settings);
+        }
+        self.write_details()?;
+        self.log.flush()
+    }
+
+    fn write_failure_detail(&mut self, component: Component) -> io::Result<()> {
+        if let Some(lines) = self.part_logs.get(&component) {
+            for line in lines.iter().rev().take(10).rev() {
+                let line = format!("    {line}");
+                writeln!(self.out, "{line}")?;
+                self.epilogue.push(line);
+            }
+        }
+        self.write_details()
+    }
+
+    fn write_details(&mut self) -> io::Result<()> {
+        if self.details_shown {
+            return Ok(());
+        }
+        self.details_shown = true;
+        let line = format!(
+            "Details: {}",
+            super::super::components::display_home_path(self.log.path())
+        );
+        writeln!(self.out, "{line}")?;
+        self.epilogue.push(line);
+        self.out.flush()
+    }
+
+    fn redraw_parts(&mut self) -> io::Result<()> {
+        self.clear_parts()?;
+        self.draw_parts()
+    }
+
+    fn clear_parts(&mut self) -> io::Result<()> {
+        if self.drawn_lines > 0 {
+            write!(self.out, "\r\x1b[{}F\x1b[J", self.drawn_lines)?;
+            self.drawn_lines = 0;
+        }
+        Ok(())
+    }
+
+    fn draw_parts(&mut self) -> io::Result<()> {
+        for part in &self.parts {
+            writeln!(self.out, "{}", self.part_line(part.component))?;
+            self.drawn_lines += 1;
+        }
+        self.out.flush()
+    }
+
+    fn write_part(&mut self, component: Component) -> io::Result<()> {
+        writeln!(self.out, "{}", self.part_line(component))
+    }
+
+    fn part_line(&self, component: Component) -> String {
+        let Some(part) = self.parts.iter().find(|part| part.component == component) else {
+            return String::new();
+        };
+        let width = self
+            .parts
+            .iter()
+            .map(|part| part.name.chars().count())
+            .max()
+            .unwrap_or(0);
+        let state = self.states.get(&component).unwrap_or(&PartState::Waiting);
+        let (mark, text) = match state {
+            _ if self.dry_run => (self.mark("-"), part.planned.clone()),
+            PartState::Waiting => (self.mark("-"), "waiting".to_string()),
+            PartState::Working { phrase } => {
+                let phrase = if phrase == "downloading" && part.download_bytes > 0 {
+                    format!("downloading {} MB", megabytes(part.download_bytes))
+                } else {
+                    phrase.clone()
+                };
+                (self.spinner(), phrase)
+            }
+            PartState::Done { result } => (self.mark("ok"), result.clone()),
+            PartState::Limited { reason } => (self.mark("!"), reason.clone()),
+            PartState::Failed { reason } => (self.mark("x"), reason.clone()),
+        };
+        format!("  {mark:<2} {name:<width$}  {text}", name = part.name)
+    }
+
+    fn mark(&self, unicode: &str) -> String {
+        if self.unicode {
+            match unicode {
+                "ok" => "✓".into(),
+                "x" => "✗".into(),
+                _ => unicode.into(),
+            }
+        } else {
+            unicode.into()
+        }
+    }
+
+    fn spinner(&self) -> String {
+        const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        if self.unicode {
+            FRAMES[self.frame % FRAMES.len()].into()
+        } else {
+            "-".into()
+        }
+    }
+
+    fn tick(&mut self) {
+        if !self.live
+            || !self
+                .states
+                .values()
+                .any(|state| matches!(state, PartState::Working { .. }))
+        {
+            return;
+        }
+        self.frame += 1;
+        if self.error.is_none() {
+            if let Err(error) = self.redraw_parts() {
+                self.fail(error);
+            }
+        }
+    }
+
+    /// The logical final TTY screen, without the intermediate redraw transcript.
+    #[cfg(test)]
+    fn final_screen(&self) -> String {
+        let mut lines = vec![
+            "CortexKit setup".to_string(),
+            self.header_line(),
+            String::new(),
+        ];
+        lines.extend(self.parts.iter().map(|part| self.part_line(part.component)));
+        lines.extend(self.epilogue.iter().cloned());
+        let mut rendered = lines.join("\n");
+        rendered.push('\n');
+        rendered
+    }
+
+    fn record(&mut self, result: io::Result<()>) {
+        if let Err(error) = result {
+            self.fail(error);
+        }
+    }
+
+    fn fail(&mut self, error: io::Error) {
+        if error.kind() == io::ErrorKind::BrokenPipe {
+            // Match ck's other screens: a reader closing early is success.
+            let _ = crate::cli_output::stdout_result(Err(error));
+            return;
+        }
+        self.error = Some((error.kind(), error.to_string()));
+    }
+}
+
+fn megabytes(bytes: u64) -> u64 {
+    bytes.div_ceil(1_000_000)
+}
+
+/// Owns the stdout renderer and its spinner while setup runs on the caller.
+pub struct TerminalSession {
+    renderer: Arc<Mutex<TerminalRenderer<io::Stdout>>>,
+    stop: Arc<AtomicBool>,
+    spinner: Option<thread::JoinHandle<()>>,
+}
+
+impl TerminalSession {
+    pub fn stdout(verbose: bool) -> Result<Self, String> {
+        let terminal = io::stdout().is_terminal();
+        let unicode = unicode_supported();
+        // Older Windows console builds cannot reliably redraw with terminal
+        // control sequences. They still get append-only output and plain ASCII marks.
+        let terminal = terminal && (!cfg!(windows) || unicode);
+        let log = SetupLog::create()?;
+        let renderer = Arc::new(Mutex::new(TerminalRenderer::new(
+            io::stdout(),
+            log,
+            terminal,
+            unicode,
+            verbose,
+        )));
+        let stop = Arc::new(AtomicBool::new(false));
+        let spinner = terminal.then(|| {
+            let renderer = Arc::clone(&renderer);
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(100));
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    renderer
+                        .lock()
+                        .expect("setup renderer lock poisoned")
+                        .tick();
+                }
+            })
+        });
+        Ok(Self {
+            renderer,
+            stop,
+            spinner,
+        })
+    }
+
+    pub fn event_scope(&self) -> EventScope {
+        let renderer = Arc::clone(&self.renderer);
+        let sink: SetupEventSink = Arc::new(move |event| {
+            renderer
+                .lock()
+                .expect("setup renderer lock poisoned")
+                .handle(event);
+        });
+        listen(sink)
+    }
+
+    pub fn important(&self, line: &str) {
+        self.renderer
+            .lock()
+            .expect("setup renderer lock poisoned")
+            .important(line);
+    }
+
+    pub fn account_for_answer_line(&self) {
+        self.renderer
+            .lock()
+            .expect("setup renderer lock poisoned")
+            .account_for_answer_line();
+    }
+
+    pub fn freeze(&self) {
+        self.renderer
+            .lock()
+            .expect("setup renderer lock poisoned")
+            .freeze();
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        self.renderer
+            .lock()
+            .expect("setup renderer lock poisoned")
+            .check()
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(spinner) = self.spinner.take() {
+            let _ = spinner.join();
+        }
+        if let Ok(mut renderer) = self.renderer.lock() {
+            let _ = renderer.log.flush();
+            let _ = renderer.out.flush();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn unicode_supported() -> bool {
+    // Windows Terminal handles the Unicode marks. Other consoles use plain
+    // marks rather than relying on the console's current text encoding.
+    std::env::var_os("WT_SESSION").is_some()
+}
+
+#[cfg(not(windows))]
+fn unicode_supported() -> bool {
+    if std::env::var("TERM").is_ok_and(|term| term == "dumb") {
+        return false;
+    }
+    let locale = std::env::var("LC_ALL")
+        .or_else(|_| std::env::var("LC_CTYPE"))
+        .or_else(|_| std::env::var("LANG"))
+        .unwrap_or_default();
+    !matches!(locale.as_str(), "C" | "POSIX")
+}
+
+pub(crate) fn diagnostic(line: String) {
+    if is_listening() {
+        log(line);
+    } else {
+        eprintln!("{line}");
+    }
+}
+
+/// Log a captured child command without changing the command's behavior.
+pub(crate) fn command_output(program: &str, args: &[String], output: &std::process::Output) {
+    if !is_listening() {
+        return;
+    }
+    log(format!("$ {program} {}", args.join(" ")));
+    log(String::from_utf8_lossy(&output.stdout).into_owned());
+    log(String::from_utf8_lossy(&output.stderr).into_owned());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setup::presentation::{PartState, SetupPart};
+    use cortexkit_test_support::ScratchDir;
+
+    fn part(component: Component, name: &str, bytes: u64) -> SetupPart {
+        SetupPart {
+            component,
+            name: name.into(),
+            planned: "would install".into(),
+            download_bytes: bytes,
+            limit: None,
+        }
+    }
+
+    fn parts() -> Vec<SetupPart> {
+        vec![
+            part(Component::Core, "Daemon (subconscious)", 12_000_000),
+            part(
+                Component::Claustrum,
+                "Credential Vault (claustrum)",
+                4_000_000,
+            ),
+            part(Component::Broca, "Model Runner (broca)", 8_000_000),
+        ]
+    }
+
+    fn renderer(scratch: &ScratchDir, terminal: bool) -> TerminalRenderer<Vec<u8>> {
+        let log = SetupLog::at(scratch.path().join("setup/setup-20261204T171500Z.log")).unwrap();
+        TerminalRenderer::new(Vec::new(), log, terminal, true, false)
+    }
+
+    fn started(renderer: &mut TerminalRenderer<Vec<u8>>, dry_run: bool) {
+        renderer.handle(SetupEvent::Started {
+            parts: parts(),
+            total_download_bytes: 24_000_000,
+            dry_run,
+            removing: false,
+        });
+    }
+
+    fn successful_events(renderer: &mut TerminalRenderer<Vec<u8>>) {
+        started(renderer, false);
+        for (component, phrase, result) in [
+            (Component::Core, "starting", "installed, running"),
+            (Component::Claustrum, "protecting credentials", "installed"),
+            (Component::Broca, "downloading", "installed"),
+        ] {
+            renderer.handle(SetupEvent::Part {
+                component,
+                state: PartState::Working {
+                    phrase: phrase.into(),
+                },
+            });
+            renderer.handle(SetupEvent::Log {
+                line: "detailed engine output".into(),
+            });
+            renderer.handle(SetupEvent::Part {
+                component,
+                state: PartState::Done {
+                    result: result.into(),
+                },
+            });
+        }
+        renderer.handle(SetupEvent::Summary {
+            settings_path: PathBuf::from("~/.config/cortexkit/subc.jsonc"),
+        });
+        renderer.check().unwrap();
+    }
+
+    fn normalized(renderer: &TerminalRenderer<Vec<u8>>) -> String {
+        String::from_utf8(renderer.output().clone())
+            .unwrap()
+            .replace(
+                &crate::setup::components::display_home_path(renderer.log.path()),
+                "~/.local/state/cortexkit/setup/setup-20261204T171500Z.log",
+            )
+    }
+
+    #[test]
+    fn successful_tty_install_matches_final_screen_golden() {
+        let scratch = ScratchDir::new("setup-render-tty-success");
+        let mut renderer = renderer(&scratch, true);
+        successful_events(&mut renderer);
+        let output = normalized(&renderer);
+        assert!(
+            output.contains("\x1b["),
+            "TTY output must redraw live lines"
+        );
+        assert!(output.contains("⠋"), "working parts use a spinner");
+        let mut final_screen = renderer.final_screen();
+        final_screen = final_screen.replace(
+            &crate::setup::components::display_home_path(renderer.log.path()),
+            "~/.local/state/cortexkit/setup/setup-20261204T171500Z.log",
+        );
+        assert_eq!(
+            final_screen,
+            include_str!("../../../tests/golden/setup/install-tty.txt")
+        );
+    }
+
+    #[test]
+    fn successful_non_tty_install_matches_golden_without_ansi() {
+        let scratch = ScratchDir::new("setup-render-pipe-success");
+        let mut renderer = renderer(&scratch, false);
+        successful_events(&mut renderer);
+        let output = normalized(&renderer);
+        assert!(!output.contains("\x1b"));
+        assert!(!output.contains("waiting"));
+        assert!(!output.contains("detailed engine output"));
+        assert_eq!(
+            output,
+            include_str!("../../../tests/golden/setup/install-piped.txt")
+        );
+    }
+
+    #[test]
+    fn dry_run_matches_golden() {
+        let scratch = ScratchDir::new("setup-render-dry-run");
+        let mut renderer = renderer(&scratch, false);
+        started(&mut renderer, true);
+        renderer.handle(SetupEvent::Log {
+            line: "  1. would download and verify ck-mc\nproposed configuration diff:\n+    \"magic-context\": {}".into(),
+        });
+        renderer.handle(SetupEvent::Summary {
+            settings_path: PathBuf::from("~/.config/cortexkit/subc.jsonc"),
+        });
+        assert_eq!(
+            normalized(&renderer),
+            include_str!("../../../tests/golden/setup/dry-run.txt")
+        );
+        let log = std::fs::read_to_string(renderer.log.path()).unwrap();
+        assert!(log.contains("would download and verify ck-mc"));
+        assert!(log.contains("proposed configuration diff:"));
+    }
+
+    #[test]
+    fn failed_part_prints_only_its_last_ten_log_lines() {
+        let scratch = ScratchDir::new("setup-render-failure");
+        let mut renderer = renderer(&scratch, false);
+        started(&mut renderer, false);
+        renderer.handle(SetupEvent::Part {
+            component: Component::Core,
+            state: PartState::Done {
+                result: "installed, running".into(),
+            },
+        });
+        renderer.handle(SetupEvent::Part {
+            component: Component::Broca,
+            state: PartState::Working {
+                phrase: "downloading".into(),
+            },
+        });
+        for index in 0..12 {
+            renderer.handle(SetupEvent::Log {
+                line: format!("download detail {index}"),
+            });
+        }
+        renderer.handle(SetupEvent::Part {
+            component: Component::Broca,
+            state: PartState::Failed {
+                reason:
+                    "The download failed. Check the network connection, then run ck setup again."
+                        .into(),
+            },
+        });
+        renderer.handle(SetupEvent::Summary {
+            settings_path: PathBuf::from("~/.config/cortexkit/subc.jsonc"),
+        });
+        let output = normalized(&renderer);
+        assert!(!output.contains("download detail 1\n"));
+        assert!(output.contains("download detail 2\n"));
+        assert_eq!(
+            output,
+            include_str!("../../../tests/golden/setup/failure.txt")
+        );
+    }
+
+    #[test]
+    fn limited_part_and_prompt_match_goldens() {
+        let scratch = ScratchDir::new("setup-render-limited");
+        let mut limited = renderer(&scratch, false);
+        limited.handle(SetupEvent::Started {
+            parts: vec![
+                part(Component::Core, "Daemon (subconscious)", 12_000_000),
+                part(
+                    Component::Cerebellum,
+                    "Browser and Computer Use (cerebellum)",
+                    8_000_000,
+                ),
+            ],
+            total_download_bytes: 20_000_000,
+            dry_run: false,
+            removing: false,
+        });
+        limited.handle(SetupEvent::Part {
+            component: Component::Core,
+            state: PartState::Done {
+                result: "installed, running".into(),
+            },
+        });
+        limited.handle(SetupEvent::Part {
+            component: Component::Cerebellum,
+            state: PartState::Limited {
+                reason: "installed; the agent browser stays off until Google Chrome is installed."
+                    .into(),
+            },
+        });
+        limited.handle(SetupEvent::Summary {
+            settings_path: PathBuf::from("~/.config/cortexkit/subc.jsonc"),
+        });
+        assert_eq!(
+            normalized(&limited),
+            include_str!("../../../tests/golden/setup/limited.txt")
+        );
+
+        let scratch = ScratchDir::new("setup-render-prompt");
+        let mut prompted = renderer(&scratch, false);
+        started(&mut prompted, false);
+        prompted.handle(SetupEvent::Prompt {
+            sentence: "macOS will now ask for your password so Credential Vault can protect the vault key.".into(),
+        });
+        prompted.handle(SetupEvent::Part {
+            component: Component::Core,
+            state: PartState::Done {
+                result: "installed, running".into(),
+            },
+        });
+        prompted.handle(SetupEvent::Summary {
+            settings_path: PathBuf::from("~/.config/cortexkit/subc.jsonc"),
+        });
+        assert_eq!(
+            normalized(&prompted),
+            include_str!("../../../tests/golden/setup/prompt.txt")
+        );
+    }
+
+    #[test]
+    fn ascii_renderer_uses_plain_marks_without_escape_codes() {
+        let scratch = ScratchDir::new("setup-render-ascii");
+        let log = SetupLog::at(scratch.path().join("setup/setup.log")).unwrap();
+        let mut renderer = TerminalRenderer::new(Vec::new(), log, false, false, false);
+        renderer.handle(SetupEvent::Started {
+            parts: vec![part(Component::Core, "Daemon (subconscious)", 0)],
+            total_download_bytes: 0,
+            dry_run: false,
+            removing: false,
+        });
+        renderer.handle(SetupEvent::Part {
+            component: Component::Core,
+            state: PartState::Done {
+                result: "installed, running".into(),
+            },
+        });
+        let output = String::from_utf8(renderer.output().clone()).unwrap();
+        assert!(output.contains("  ok Daemon (subconscious)"), "{output}");
+        assert!(!output.contains('✓'));
+        assert!(!output.contains("\x1b"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_file_and_directory_are_owner_only() {
+        let scratch = ScratchDir::new("setup-render-log-modes");
+        let renderer = renderer(&scratch, false);
+        assert_eq!(fs_mode(renderer.log.path().parent().unwrap()), 0o700);
+        assert_eq!(fs_mode(renderer.log.path()), 0o600);
+    }
+
+    #[cfg(unix)]
+    fn fs_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+}

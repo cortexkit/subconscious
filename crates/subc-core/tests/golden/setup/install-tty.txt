@@ -1,0 +1,10 @@
+CortexKit setup
+This installs CortexKit Stack (2 modules, download about 24 MB).
+
+  ✓  Daemon (subconscious)         installed, running
+  ✓  Credential Vault (claustrum)  installed
+  ✓  Model Runner (broca)          installed
+
+Done. 3 of 3 parts are installed and healthy.
+Settings were written to ~/.config/cortexkit/subc.jsonc.
+Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log

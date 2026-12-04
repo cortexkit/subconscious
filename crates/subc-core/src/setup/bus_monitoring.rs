@@ -174,6 +174,11 @@ impl ConfTool for CkBusCommand {
                 target.ckbus.display()
             )
         })?;
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        super::presentation::command_output(&target.ckbus.to_string_lossy(), &args, &output);
         if !output.status.success() {
             let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
             return Err(if detail.is_empty() {

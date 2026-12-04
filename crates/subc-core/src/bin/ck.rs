@@ -6600,18 +6600,6 @@ mod setup_message_tests {
     }
 }
 
-fn print_verbose_setup_outcomes(plan: &setup::SetupPlan, verbose: bool) {
-    if verbose {
-        for outcome in plan
-            .outcomes
-            .iter()
-            .filter(|outcome| !outcome.is_default_setup_note())
-        {
-            println!("  outcome: {outcome}");
-        }
-    }
-}
-
 async fn fetch_supervised_roster(subc: Option<&Path>) -> Result<BTreeSet<String>, String> {
     #[cfg(feature = "test-support")]
     {

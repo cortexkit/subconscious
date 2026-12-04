@@ -285,7 +285,7 @@ fn native_host_register_runs_on_macos_only() {
             .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
             .unwrap();
     }
-    struct Register;
+    struct Register(std::sync::Arc<std::sync::atomic::AtomicBool>);
     impl CommandRunner for Register {
         fn run(
             &mut self,
@@ -294,6 +294,7 @@ fn native_host_register_runs_on_macos_only() {
         ) -> Result<runtime::CommandResult, String> {
             assert!(program.ends_with("ck-cerebellum-native-host"));
             assert_eq!(args, ["--register"]);
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(runtime::CommandResult {
                 success: true,
                 exit_code: Some(0),
@@ -301,11 +302,20 @@ fn native_host_register_runs_on_macos_only() {
             })
         }
     }
-    backend.runner = Box::new(Register);
+    let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    backend.runner = Box::new(Register(called.clone()));
     backend.platform = RuntimePlatform::Macos;
     backend
         .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
         .unwrap();
+    // Registration needs Chrome; without it the step succeeds without running
+    // the host, so the module still installs with the agent browser off.
+    let chrome_installed =
+        super::settings::cerebellum_precondition(RuntimePlatform::Macos).is_none();
+    assert_eq!(
+        called.load(std::sync::atomic::Ordering::SeqCst),
+        chrome_installed
+    );
 }
 
 #[test]

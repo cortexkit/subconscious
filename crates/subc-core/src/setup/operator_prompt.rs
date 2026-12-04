@@ -42,7 +42,13 @@ pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
             command.arg(source.path()).arg(&destination);
             Some(source)
         };
-        let status = command.status()?;
+        let status = if uninstall {
+            println!("Linux will now ask for your password so CortexKit can remove the policy that lets the daemon confirm requests with you.");
+            command.status()?
+        } else {
+            println!("Linux will now ask for your password so CortexKit can install the policy that lets the daemon confirm requests with you.");
+            command.status()?
+        };
         drop(source);
         if !status.success() {
             return Err(io::Error::other(format!(

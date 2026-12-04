@@ -210,6 +210,7 @@ impl CommandRunner for SystemCommandRunner {
             .args(args)
             .output()
             .map_err(|error| format!("could not run {program}: {error}"))?;
+        super::presentation::command_output(program, args, &output);
         Ok(CommandResult {
             success: output.status.success(),
             exit_code: output.status.code(),

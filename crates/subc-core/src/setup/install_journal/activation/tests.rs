@@ -266,6 +266,37 @@ fn undo_cancels_a_queued_candidate_before_restoring_files() {
 }
 
 #[test]
+fn replay_accepts_a_module_that_started_itself_with_the_expected_build_after_write_ahead() {
+    // A rescan can spawn the module before setup records the step, and the
+    // module registers between the write-ahead and the replay.
+    let step = Step {
+        target: PathBuf::from("fixture-module"),
+        action: Action::Activation {
+            module: Some("fixture-module".into()),
+            before: None,
+            after: Some(build("new")),
+            before_intent: None,
+        },
+    };
+    let mut runtime = Runtime {
+        live: Some(live("started by rescan", &build("new"))),
+        installed: build("new"),
+        calls: vec![],
+        fail_after_stop: false,
+        fail_start: false,
+    };
+    replay(&step, &mut runtime).unwrap();
+    assert!(runtime.calls.is_empty(), "{:?}", runtime.calls);
+
+    runtime.live = Some(live("someone else's build", &build("other")));
+    let error = replay(&step, &mut runtime).unwrap_err();
+    assert!(
+        error.contains("running process has changed since write-ahead"),
+        "{error}"
+    );
+}
+
+#[test]
 fn reactivation_mismatch_names_the_module_and_its_stop_command() {
     let mut runtime = Runtime {
         live: Some(live("unexpected", &build("wrong"))),

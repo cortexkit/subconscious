@@ -268,6 +268,9 @@ impl SetupBackend {
                 return Err(format!("no module settings writer for {component}"))
             }
             SetupOperation::EnsureBrocaKey { path, .. } => {
+                crate::setup::presentation::prompt(
+                    "Credential Vault may now ask your system key store for access to the vault key so Model Runner can protect its deployment key.",
+                );
                 let program = self.auth_program();
                 let mut auth = vault::Auth {
                     program: &program,
@@ -299,18 +302,25 @@ impl SetupBackend {
                 if self.platform != RuntimePlatform::Macos {
                     return Ok(());
                 }
-                let host = self.paths.binary_home.join(NATIVE_HOST);
-                let result = self
-                    .runner
-                    .run(&host.to_string_lossy(), &["--register".into()])?;
-                if result.exit_code != Some(0) {
-                    return Err(format!(
-                        "{NATIVE_HOST} --register failed{}: {}",
-                        vault::exit_description(&result),
-                        result.explanation()
-                    ));
+                // Without Chrome there is nothing to register with, and the
+                // settings step already left the agent browser off; the rest of
+                // the module installs normally.
+                if let Some(absent) = settings::cerebellum_precondition(self.platform) {
+                    format!("Chrome native messaging skipped: {absent}")
+                } else {
+                    let host = self.paths.binary_home.join(NATIVE_HOST);
+                    let result = self
+                        .runner
+                        .run(&host.to_string_lossy(), &["--register".into()])?;
+                    if result.exit_code != Some(0) {
+                        return Err(format!(
+                            "{NATIVE_HOST} --register failed{}: {}",
+                            vault::exit_description(&result),
+                            result.explanation()
+                        ));
+                    }
+                    "Chrome native messaging: ensured".into()
                 }
-                "Chrome native messaging: ensured".into()
             }
             SetupOperation::EnsureCerebellumExtension { path, url, sha256 } => {
                 let paths = extension::Paths::new(&self.paths.data_dir);

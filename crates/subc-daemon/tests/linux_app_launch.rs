@@ -370,7 +370,7 @@ impl Rig {
         timeout(BUDGET, async {
             loop {
                 if let Ok(published) =
-                    read_with_local_endpoint(&self.path("run/subc-connection.json"))
+                    read_with_local_endpoint(self.path("run/subc-connection.json"))
                 {
                     if let Some(LocalEndpoint::Unix { path }) = published.local_endpoint {
                         if let Ok(mut stream) = UnixStream::connect(path).await {

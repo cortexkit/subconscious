@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use super::{
-    model::{UpgradeOperation, UpgradeTarget},
+    model::{Component, UpgradeOperation, UpgradeTarget},
     planner::UpgradePlan,
 };
 
@@ -60,6 +60,9 @@ pub trait UpgradeExecutionBackend {
     }
     fn finish_verified(&mut self, _target: UpgradeTarget) -> Result<(), String> {
         Ok(())
+    }
+    fn repair_desktop(&mut self, _target: UpgradeTarget) -> Result<String, String> {
+        Err("Alfonso Desktop repair is not implemented by this backend".into())
     }
     fn configure_message_hub(&mut self, _target: UpgradeTarget) -> Result<(bool, String), String> {
         Err("message hub configuration is not implemented by this backend".into())
@@ -215,6 +218,9 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                 "download-and-verify",
                 backend.download_and_verify(*target),
             ),
+            UpgradeOperation::RepairDesktop { target } => {
+                (*target, "desktop-repair", backend.repair_desktop(*target))
+            }
             UpgradeOperation::CreateRollbackCopy { target } => (
                 *target,
                 "rollback-copy",
@@ -271,9 +277,11 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                         stage: "post-verification",
                         detail: format!("failed: {reason}"),
                     });
-                    let (reason, aborted) = if target.is_plexus_admin() {
-                        // The Plexus module has not been restarted yet; a bad
-                        // companion cannot leave a partly installed release.
+                    let (reason, aborted) = if target.is_plexus_admin()
+                        || target.component == Component::AlfonsoDesktop
+                    {
+                        // Plexus has not restarted and setup never starts the
+                        // desktop app. Undo the whole unverified release.
                         abort_before_activation(backend, reason)
                     } else {
                         (reason, false)
@@ -326,6 +334,7 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                         | "warm-execution"
                         | "plexus-catalog"
                         | "registration-channel-entry"
+                        | "desktop-repair"
                 ) {
                     abort_before_activation(backend, reason)
                 } else {

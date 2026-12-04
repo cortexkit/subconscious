@@ -549,7 +549,6 @@ impl Journal {
     }
 
     pub(super) fn prepare(&mut self, step: Step) -> Result<usize, String> {
-        let index = self.state.steps.len();
         crate::window::upgrade_recording::record(|recording| match &step.action {
             Action::File(file) | Action::Bundle(file) => recording.prepare_file(
                 self.id(),
@@ -566,6 +565,12 @@ impl Journal {
             ),
             _ => Ok(()),
         })?;
+        self.prepare_local(step)
+    }
+
+    /// Record a step for transaction recovery, not for a later upgrade undo.
+    pub(super) fn prepare_local(&mut self, step: Step) -> Result<usize, String> {
+        let index = self.state.steps.len();
         let record = match step.action {
             Action::Bootstrap { .. } => Record::Handover {
                 seal: make_seal(&self.state.steps, Some(&step))?,
@@ -615,7 +620,15 @@ impl Journal {
         })
     }
 
-    pub(super) fn recover(mut self, backend: &mut impl Recovery) -> Result<Outcome, String> {
+    pub(super) fn recover(self, backend: &mut impl Recovery) -> Result<Outcome, String> {
+        self.recover_with(backend, false)
+    }
+
+    fn recover_with(
+        mut self,
+        backend: &mut impl Recovery,
+        force_undo: bool,
+    ) -> Result<Outcome, String> {
         self.require_usable()?;
         if self.state.id.is_none() {
             // Creation does not authorize a change until the header is synced.
@@ -624,7 +637,8 @@ impl Journal {
         if let Some(outcome) = self.state.outcome {
             return self.discard(backend, outcome).map_err(String::from);
         }
-        if self.state.end == End::Sealed
+        if !force_undo
+            && self.state.end == End::Sealed
             && self.state.undo.is_none()
             && self.finish_forward(backend)?
         {
@@ -722,9 +736,17 @@ impl Journal {
     }
 
     pub(super) fn commit(mut self, backend: &mut impl Recovery) -> Result<Outcome, String> {
+        self.close_committed()?;
+        self.cleanup_committed(backend)
+    }
+
+    fn close_committed(&mut self) -> Result<(), String> {
         self.append(Record::Close {
             outcome: Outcome::Committed,
-        })?;
+        })
+    }
+
+    fn cleanup_committed(self, backend: &mut impl Recovery) -> Result<Outcome, String> {
         self.discard(backend, Outcome::Committed)
             .map_err(CleanupRefusal::after_commit)
     }

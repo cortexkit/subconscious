@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.78
+
+- Install Alfonso Desktop on Linux with `ck setup alfonso-desktop`. Setup and upgrade verify the app against the signed release index without running it, and update the launcher and saved index together with the app.
+
 ## 0.24.77
 
 - Add `ck app open` to ask the local daemon to open an installed desktop app.

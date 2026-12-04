@@ -118,6 +118,23 @@ struct SetupPaths {
 }
 
 impl SetupBackend {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn apply_desktop_fixture(
+        &mut self,
+        artifacts: ReleaseArtifactSource,
+    ) -> Result<(), String> {
+        self.artifacts = artifacts;
+        let plan = SetupPlan {
+            operations: vec![SetupOperation::InstallComponent {
+                component: Component::AlfonsoDesktop,
+            }],
+            outcomes: Vec::new(),
+            validation: Vec::new(),
+            permission_repair: false,
+        };
+        self.execute_transactions(&plan, false)
+    }
+
     pub fn current(executable: impl Into<PathBuf>) -> Result<Self, String> {
         Self::current_with_preview(executable, false)
     }
@@ -217,6 +234,16 @@ impl SetupBackend {
 
     pub fn observe(&mut self, request: &SetupRequest) -> Result<SetupObserved, String> {
         if !request.uninstall {
+            if request
+                .optional_components
+                .contains(&Component::AlfonsoDesktop)
+            {
+                if let PlatformObservation::Supported(target) = PlatformObservation::current() {
+                    if let Some(message) = Component::AlfonsoDesktop.unavailable_message(target) {
+                        return Err(message.into());
+                    }
+                }
+            }
             // `CK_TEST_SETUP_PREFLIGHT_OK` skips only this check, for tests that
             // exercise the real setup path on a Linux CI runner, which has no
             // systemd user manager to satisfy it.
@@ -443,7 +470,7 @@ impl SetupBackend {
             }
         }
         observed.requires_core = requires_core;
-        observed.stores = release_index.store_formats();
+        observed.stores = super::release_index::ReleaseIndexStores::store_formats(&release_index);
         observed.core_binary_present =
             self.paths.runtime_paths.daemon.is_file() || self.runtime_status.live;
         if observed.core_binary_present && !request.uninstall {
@@ -514,6 +541,9 @@ impl SetupBackend {
     pub fn print_dry_run(&mut self, plan: &SetupPlan) -> Result<(), String> {
         for operation in &plan.operations {
             if let SetupOperation::InstallComponent { component } = operation {
+                if *component == Component::AlfonsoDesktop {
+                    continue;
+                }
                 let release = self.artifacts.release_summary(*component)?;
                 println!(
                     "Installing {} ({}, {})",
@@ -538,6 +568,11 @@ impl SetupBackend {
             .any(|operation| matches!(operation, SetupOperation::RegisterRuntime));
         for operation in &plan.operations {
             match operation {
+                SetupOperation::InstallComponent {
+                    component: Component::AlfonsoDesktop,
+                } => {
+                    steps.push("would install or repair Alfonso Desktop and save the matching signed index".to_string());
+                }
                 SetupOperation::InstallComponent { component } => {
                     let release = self.artifacts.release_summary(*component)?;
                     for (binary, bytes) in release.assets {
@@ -1248,6 +1283,10 @@ impl SetupExecutor for SetupBackend {
     fn apply(&mut self, operation: &SetupOperation) -> Result<(), Self::Error> {
         match operation {
             SetupOperation::InstallComponent { component } => {
+                #[cfg(target_os = "linux")]
+                if *component == Component::AlfonsoDesktop {
+                    return super::desktop::install(&mut self.artifacts, &mut self.inventory);
+                }
                 let release = self.artifacts.release_summary(*component)?;
                 println!(
                     "Installing {} ({}, {})",

@@ -21,7 +21,7 @@ use super::{
     model::{
         AlphaTarget, Component, ReleaseAvailability, UpgradeObserved, UpgradeState, UpgradeTarget,
     },
-    release_index::ReleaseIndex,
+    release_index::{ReleaseIndex, ReleaseIndexStores, SignedIndex},
     update_cache::UpdateMetadata,
     update_check::{observed_from_metadata, InstalledBinary},
     upgrade_assets::{
@@ -41,6 +41,7 @@ mod journal;
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;
 
+#[cfg(all(test, unix))]
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -521,6 +522,18 @@ pub fn discover_managed_upgrade_targets(
                 .iter()
                 .find(|path| canonical_or_original(path) == executable)
                 .cloned()
+        } else if target.component == Component::AlfonsoDesktop {
+            #[cfg(target_os = "linux")]
+            {
+                let path = cortexkit_release_index::linux::LinuxPaths::from_env()
+                    .map_err(|error| error.to_string())?
+                    .app_install_path();
+                owned.contains(&path).then_some(path)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                None
+            }
         } else {
             owned_program(&owned, target.binary).map(Path::to_path_buf)
         };
@@ -578,6 +591,8 @@ pub fn discover_managed_upgrade_targets(
         }
         let installed_version = if missing_admin {
             String::new()
+        } else if target.component == Component::AlfonsoDesktop {
+            inventory_string(inventory, &destination, "version").unwrap_or_default()
         } else {
             installed_version(target, &destination)?
         };
@@ -594,7 +609,7 @@ pub fn discover_managed_upgrade_targets(
 }
 
 fn installed_version(target: UpgradeTarget, destination: &Path) -> Result<String, String> {
-    if target.binary == NATIVE_HOST {
+    if components::digest_only_binary(target.binary) {
         return Ok("version not reported".into());
     }
     #[cfg(feature = "test-support")]
@@ -740,6 +755,11 @@ pub fn observed_upgrade_targets(
         let core = index.components.get(Component::Core.label());
         observed.available_core_version = core.and_then(|entry| entry.version.clone());
         if let super::PlatformObservation::Supported(platform) = observed.platform {
+            observed.desktop_repair = index
+                .components
+                .get(Component::AlfonsoDesktop.label())
+                .and_then(|entry| entry.assets.get(platform.label()))
+                .is_some_and(|assets| assets.contains_key(Component::AlfonsoDesktop.label()));
             for &target in &observed.roster {
                 // Check programs upgrade would place, including newly added companions.
                 // The component binary table excludes ck itself and non-binary assets.
@@ -952,7 +972,7 @@ impl SystemUpgradeBackend {
         executable: impl Into<PathBuf>,
         subc: Option<PathBuf>,
         targets: Vec<ManagedUpgradeTarget>,
-        index: ReleaseIndex,
+        index: SignedIndex,
         output: UpgradeOutput,
     ) -> Result<Self, String> {
         let platform = match super::model::PlatformObservation::current() {
@@ -1005,7 +1025,7 @@ impl SystemUpgradeBackend {
         executable: impl Into<PathBuf>,
         config_path: impl Into<PathBuf>,
         targets: Vec<ManagedUpgradeTarget>,
-        index: ReleaseIndex,
+        index: SignedIndex,
         inventory: Inventory,
         output: UpgradeOutput,
     ) -> Self {
@@ -1046,7 +1066,7 @@ impl SystemUpgradeBackend {
             executable: executable.into(),
             subc: None,
             config_path: config_path.into(),
-            assets: ReleaseUpgradeAssetFetcher::from_index(index),
+            assets: ReleaseUpgradeAssetFetcher::from_signed_index(index),
             inventory,
             prepared: BTreeMap::new(),
             activated_inodes: BTreeMap::new(),
@@ -1302,7 +1322,16 @@ impl SystemUpgradeBackend {
         // ownership digest, the archive digest currency compares to the index,
         // and the self-reported version for the next dashboard. Version text is
         // not an update decision.
-        let version = if target.binary == NATIVE_HOST {
+        let version = if target.component == Component::AlfonsoDesktop {
+            #[cfg(target_os = "linux")]
+            {
+                Some(super::desktop::version(self.assets.signed_index())?.to_owned())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Err("Alfonso Desktop is only offered on Linux".into());
+            }
+        } else if components::digest_only_binary(target.binary) {
             None
         } else {
             binary_version(destination).ok()
@@ -1457,6 +1486,20 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             return Ok(());
         }
         self.verify_journal_activation(target)?;
+        #[cfg(target_os = "linux")]
+        if target.component == Component::AlfonsoDesktop {
+            let destination = self.target(target)?.destination.clone();
+            let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
+                .map_err(|error| error.to_string())?;
+            super::desktop::finish(
+                &paths,
+                &destination,
+                self.assets.signed_index(),
+                self.platform,
+                true,
+                &mut self.inventory,
+            )?;
+        }
         if target.is_daemon() {
             self.retire_flat_daemon()?;
             if let Some(nats) = self.core_cut.nats.as_mut() {
@@ -1465,6 +1508,24 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.core_cut.nats = None;
         }
         self.close_upgrade_journal(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn repair_desktop(&mut self, target: UpgradeTarget) -> Result<String, String> {
+        let destination = self.target(target)?.destination.clone();
+        let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
+            .map_err(|error| error.to_string())?;
+        self.inventory.start_transaction()?;
+        super::desktop::finish(
+            &paths,
+            &destination,
+            self.assets.signed_index(),
+            self.platform,
+            false,
+            &mut self.inventory,
+        )?;
+        self.close_upgrade_journal(true)?;
+        Ok("Alfonso Desktop launcher checked against the installed release".into())
     }
 
     fn configure_message_hub(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
@@ -1629,8 +1690,13 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn warm_execute(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        if target.binary == NATIVE_HOST {
-            return Ok("no version probe: the native host only accepts --register".into());
+        if components::digest_only_binary(target.binary) {
+            return Ok(if target.component == Component::AlfonsoDesktop {
+                "no version probe: the release is verified by digest"
+            } else {
+                "no version probe: the native host only accepts --register"
+            }
+            .into());
         }
         let destination = &self.target(target)?.destination;
         let output = Command::new(destination)
@@ -1758,7 +1824,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
 
     fn post_verify(&mut self, target: UpgradeTarget) -> Result<String, String> {
         let destination = self.target(target)?.destination.clone();
-        if target.binary == NATIVE_HOST {
+        if components::digest_only_binary(target.binary) {
             // The archive was verified before placement. Confirm that the
             // image at the destination is still the one placed from it.
             let inode = destination_inode(&destination)?;
@@ -2921,6 +2987,7 @@ pub(super) mod tests {
                         sha256: digest.to_string(),
                         bytes: 1,
                         reports: Some(version.to_string()),
+                        executable_sha256: None,
                     },
                 )]),
             )])

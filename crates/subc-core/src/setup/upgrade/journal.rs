@@ -269,6 +269,15 @@ impl SystemUpgradeBackend {
                 .destination = new_destination.clone();
         }
         let destination = new_destination.as_path();
+        #[cfg(target_os = "linux")]
+        if target.component == Component::AlfonsoDesktop {
+            super::super::desktop::place_helper(
+                &mut self.inventory,
+                destination,
+                &prepared.candidate,
+            )?;
+            super::super::desktop::fault("placement")?;
+        }
         self.activated_inodes
             .insert(target.label().into(), destination_inode(destination)?);
         self.record_replacement_digest(target, destination, Some(&prepared.archive_sha256))?;

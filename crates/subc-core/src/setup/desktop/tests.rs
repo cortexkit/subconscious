@@ -1,0 +1,479 @@
+use super::*;
+use crate::setup::{
+    components::{component_binaries_for_target, observe_unowned_binaries},
+    install_journal::system::SystemRecovery,
+    install_lock::{InstallHold, WAIT},
+    model::{
+        ComponentState, PlatformObservation, SetupObserved, SetupOperation, SetupRequest,
+        UpgradeOperation,
+    },
+    planner::{plan_setup, plan_upgrade},
+    release_index::fetch_index_with_verifying_key,
+    runtime::{self, RuntimePlatform, SystemCommandRunner},
+    update_cache::{CachedRelease, UpdateMetadata, UPDATE_CACHE_FORMAT_VERSION},
+    upgrade::{
+        discover_managed_upgrade_targets, observed_upgrade_targets, SystemUpgradeBackend,
+        UpgradeOutput,
+    },
+    upgrade_executor::execute_upgrade,
+};
+use base64::Engine as _;
+use cortexkit_release_index::{
+    linux::read_kept_pair, verify_and_parse_with_key, RELEASE_INDEX_KEY_GENERATION,
+};
+use cortexkit_test_support::ScratchDir;
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::json;
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    os::unix::fs::PermissionsExt as _,
+    process::Command,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const PLATFORM: AlphaTarget = if cfg!(target_arch = "aarch64") {
+    AlphaTarget::LinuxArm64
+} else {
+    AlphaTarget::LinuxX64
+};
+
+fn key() -> SigningKey {
+    let seed = base64::engine::general_purpose::STANDARD
+        .decode(
+            include_str!(
+                "../../../../cortexkit-release-index/tests/fixtures/index-signing-seed.b64"
+            )
+            .trim(),
+        )
+        .unwrap();
+    SigningKey::from_bytes(&seed.try_into().unwrap())
+}
+
+fn test_app(marker: &Path, version: &str) -> Vec<u8> {
+    format!(
+        "#!/bin/sh\ntouch '{}'\nprintf '%s\\n' '{version}'\n",
+        marker.display()
+    )
+    .into_bytes()
+}
+
+fn release(root: &Path, marker: &Path, version: &str, digest: Option<&str>) -> SignedIndex {
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let archive = root.join(format!("{version}.zip"));
+    let mut zip = ZipWriter::new(fs::File::create(&archive).unwrap());
+    for (name, contents) in [
+        (LINUX_APP_ID, test_app(marker, version)),
+        (HELPER, format!("helper for {version}").into_bytes()),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(&contents).unwrap();
+    }
+    zip.finish().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let mut asset = json!({
+        "url": format!("file://{}", archive.display()).replace(' ', "%20"),
+        "sha256": files::digest(&archive).unwrap().unwrap(),
+        "reports": null,
+    });
+    if let Some(digest) = digest {
+        asset["executable_sha256"] = json!(digest);
+    }
+    let bytes = serde_json::to_vec_pretty(&json!({
+        "schema": 1,
+        "channel": "alpha",
+        "generated_at_ms": now,
+        "components": { LINUX_APP_ID: {
+            "version": version,
+            "release": format!("v{version}"),
+            "assets": { "linux-x64": { LINUX_APP_ID: &asset }, "linux-arm64": { LINUX_APP_ID: &asset } },
+        } },
+    })).unwrap();
+    let key = key();
+    let signature = base64::engine::general_purpose::STANDARD.encode(key.sign(&bytes).to_bytes());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    let response_bytes = bytes.clone();
+    let header = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\nX-CortexKit-Signature-Ed25519: {signature}\r\n\r\n", bytes.len());
+    let request = std::thread::spawn(move || {
+        let (mut client, _) = server.accept().unwrap();
+        let _ = client.read(&mut [0; 4096]).unwrap();
+        client.write_all(header.as_bytes()).unwrap();
+        client.write_all(&response_bytes).unwrap();
+    });
+    let fetched = fetch_index_with_verifying_key(
+        &format!("http://{addr}/index.json"),
+        &key.verifying_key().to_bytes(),
+        RELEASE_INDEX_KEY_GENERATION,
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    request.join().unwrap();
+    assert_eq!((&fetched.bytes, &fetched.signature), (&bytes, &signature));
+    fetched
+}
+
+fn signed_release(root: &Path, marker: &Path, version: &str) -> SignedIndex {
+    use sha2::{Digest as _, Sha256};
+    release(
+        root,
+        marker,
+        version,
+        Some(&format!("{:x}", Sha256::digest(test_app(marker, version)))),
+    )
+}
+
+fn setup(paths: &LinuxPaths, index: SignedIndex) -> Result<(), String> {
+    crate::setup::SetupBackend::current(paths.ck_path())?
+        .apply_desktop_fixture(ReleaseArtifactSource::from_signed_index(index, PLATFORM))
+}
+
+fn assert_pair(paths: &LinuxPaths, expected: &SignedIndex) {
+    let root = paths.release_index_dir();
+    let pair = read_kept_pair(&root).unwrap();
+    assert_eq!(
+        (&pair.bytes, &pair.signature),
+        (&expected.bytes, &expected.signature)
+    );
+    let index = verify_and_parse_with_key(
+        &pair.bytes,
+        &pair.signature,
+        &key().verifying_key().to_bytes(),
+    )
+    .unwrap();
+    let generation = root.join(current_generation(&root).unwrap());
+    assert_eq!(
+        fs::metadata(&generation).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    for name in ["index.json", "index.json.sig"] {
+        assert_eq!(
+            fs::metadata(generation.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(
+        index.components[LINUX_APP_ID].assets[PLATFORM.label()][LINUX_APP_ID].executable_sha256,
+        files::digest(&paths.app_install_path()).unwrap()
+    );
+}
+
+fn staged_upgrade(
+    paths: &LinuxPaths,
+    manifest: &Path,
+    index: SignedIndex,
+    backup: bool,
+) -> Result<(), String> {
+    let inventory = Inventory::load(manifest, PLATFORM.label())?;
+    let targets = discover_managed_upgrade_targets(&inventory, &paths.ck_path(), None)?;
+    assert_eq!(targets.len(), 1);
+    let target = targets[0].target;
+    assert_eq!(target.component, Component::AlfonsoDesktop);
+    assert_eq!(targets[0].destination, paths.app_install_path());
+    let metadata = UpdateMetadata {
+        format_version: UPDATE_CACHE_FORMAT_VERSION,
+        checked_at_unix_secs: 0,
+        targets: std::collections::BTreeMap::from([(
+            LINUX_APP_ID.to_owned(),
+            CachedRelease {
+                version: version(&index)?.into(),
+                sha256: Some(
+                    index.components[LINUX_APP_ID].assets[PLATFORM.label()][LINUX_APP_ID]
+                        .sha256
+                        .clone(),
+                ),
+                reports_release_version: true,
+            },
+        )]),
+    };
+    let plan = plan_upgrade(&observed_upgrade_targets(
+        &metadata,
+        &targets,
+        Ok(Default::default()),
+        Some(&index),
+    ));
+    assert!(
+        plan.operations
+            .contains(&UpgradeOperation::ReplaceDestination { target }),
+        "{plan:?}"
+    );
+    let apply = || -> Result<(), String> {
+        let mut backend = SystemUpgradeBackend::new(
+            paths.ck_path(),
+            None,
+            targets.clone(),
+            index.clone(),
+            UpgradeOutput::Kept,
+        )?;
+        execute_upgrade(&plan, &mut backend).map_err(|error| error.to_string())?;
+        Ok(())
+    };
+    if backup {
+        let plan = crate::setup::upgrade_backup::plan_backup(&plan, &targets, &index, None, false)?;
+        let execution = plan.apply(None, true, apply)?;
+        execution.result?;
+        assert!(execution.recorded);
+        Ok(())
+    } else {
+        apply()
+    }
+}
+
+#[test]
+fn desktop_requires_an_explicit_linux_request() {
+    let app = Component::AlfonsoDesktop;
+    let install = SetupOperation::InstallComponent { component: app };
+    let mut observed = SetupObserved::unconfigured_current_host();
+    let explicit = SetupRequest::install(vec![app]);
+    for platform in [
+        AlphaTarget::LinuxX64,
+        AlphaTarget::LinuxArm64,
+        AlphaTarget::DarwinArm64,
+        AlphaTarget::WindowsX64,
+        AlphaTarget::WindowsArm64,
+    ] {
+        let linux = matches!(platform, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64);
+        observed.platform = PlatformObservation::Supported(platform);
+        observed.components.insert(app, ComponentState::Missing);
+        let bare = plan_setup(&observed, &SetupRequest::install(vec![]));
+        assert!(bare.operations.iter().all(|op| op.component() != Some(app)));
+        let plan = plan_setup(&observed, &explicit);
+        assert_eq!(plan.operations.contains(&install), linux);
+        assert_eq!(
+            !component_binaries_for_target(app, platform).is_empty(),
+            linux
+        );
+        if linux {
+            observed.components.insert(app, ComponentState::Correct);
+            assert!(plan_setup(&observed, &explicit)
+                .operations
+                .contains(&install));
+        } else {
+            assert!(plan.render().contains("not offered on this platform"));
+        }
+    }
+}
+
+#[test]
+fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
+    const CHILD: &str = "CK_DESKTOP_TRANSACTION_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let scratch = ScratchDir::new("desktop-transactions");
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "setup::desktop::tests::desktop_transactions_keep_signed_bytes_and_never_probe_the_app", "--nocapture"])
+            .env(CHILD, "1")
+            .env("HOME", scratch.path())
+            .env("XDG_DATA_HOME", scratch.join("data with space"))
+            .env("XDG_RUNTIME_DIR", scratch.join("runtime"))
+            .env("XDG_CONFIG_HOME", scratch.join("config"))
+            .env("CK_TEST_UPGRADE_UNDO_PRESENCE", "1")
+            .env("CK_TEST_UPGRADE_UNDO_STACK_OK", "1")
+            .env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
+            .output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let paths = LinuxPaths::from_env().unwrap();
+    let app = paths.app_install_path();
+    let data = paths.data_directory();
+    fs::create_dir_all(paths.ck_path().parent().unwrap()).unwrap();
+    fs::write(paths.ck_path(), b"bootstrapped ck fixture").unwrap();
+    let guard = ScratchDir::new("desktop-releases");
+    let marker = guard.join("app-was-run");
+    let v1 = signed_release(guard.path(), &marker, "1.0.0");
+    let v2 = signed_release(guard.path(), &marker, "2.0.0");
+    let manifest = data.join("installer-manifest.json");
+    let hold = InstallHold::take(&manifest, "desktop test", WAIT).unwrap();
+    let root = paths.release_index_dir();
+
+    for digest in [None, Some("11")] {
+        let invalid = release(guard.path(), &marker, "0.1.0", digest);
+        assert!(setup(&paths, invalid.clone())
+            .unwrap_err()
+            .contains("executable_sha256"));
+        assert!(!app.exists() && !helper_path(&app).exists() && !paths.launcher_path().exists());
+        assert!(!current_path(&root).exists() && !manifest.exists());
+        fs::write(&app, test_app(&marker, "0.1.0")).unwrap();
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(setup(&paths, invalid)
+            .unwrap_err()
+            .contains("executable_sha256"));
+        assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "0.1.0"));
+        assert!(!helper_path(&app).exists() && !manifest.exists());
+        fs::remove_file(&app).unwrap();
+    }
+
+    for stage in ["placement", "swap", "commit"] {
+        FAULT.set(Some(stage));
+        let error = setup(&paths, v1.clone()).unwrap_err();
+        FAULT.set(None);
+        assert!(
+            error.contains(&format!("injected desktop failure at {stage}")),
+            "{error}"
+        );
+        assert!(!app.exists() && !helper_path(&app).exists() && !paths.launcher_path().exists());
+        assert!(!current_path(&root).exists() && !manifest.exists());
+    }
+    setup(&paths, v1.clone()).unwrap();
+    assert_pair(&paths, &v1);
+    assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 1.0.0");
+    let launcher = fs::read_to_string(paths.launcher_path()).unwrap();
+    assert_eq!(
+        launcher.lines().find(|line| line.starts_with("Exec=")),
+        Some(
+            format!(
+                "Exec=\"{}\" app open alfonso-desktop",
+                paths.ck_path().display()
+            )
+            .as_str()
+        )
+    );
+    let generation = fs::read_link(current_path(&root)).unwrap();
+    setup(&paths, v2.clone()).unwrap();
+    assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
+    assert_pair(&paths, &v1);
+
+    fs::remove_file(current_path(&root)).unwrap();
+    fs::remove_file(paths.launcher_path()).unwrap();
+    setup(&paths, v1.clone()).unwrap();
+    assert_pair(&paths, &v1);
+    assert_eq!(fs::read_to_string(paths.launcher_path()).unwrap(), launcher);
+    let generation = fs::read_link(current_path(&root)).unwrap();
+
+    let config = data.join("subc.jsonc");
+    fs::write(&config, b"{}\n").unwrap();
+    let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
+    inventory.record("configuration", &config, Map::new());
+    inventory.save().unwrap();
+
+    let old_inventory = fs::read(&manifest).unwrap();
+    let old_launcher = b"old launcher bytes";
+    fs::write(paths.launcher_path(), old_launcher).unwrap();
+    let assert_restored = || {
+        assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "1.0.0"));
+        assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 1.0.0");
+        assert_eq!(fs::read(paths.launcher_path()).unwrap(), old_launcher);
+        assert_eq!(fs::read(&manifest).unwrap(), old_inventory);
+        assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
+        assert_pair(&paths, &v1);
+    };
+    for digest in [None, Some("23")] {
+        let invalid = release(guard.path(), &marker, "1.5.0", digest);
+        assert!(staged_upgrade(&paths, &manifest, invalid, false)
+            .unwrap_err()
+            .contains("executable_sha256"));
+        assert_restored();
+    }
+    for stage in ["placement", "swap", "commit"] {
+        FAULT.set(Some(stage));
+        let error = staged_upgrade(&paths, &manifest, v2.clone(), false).unwrap_err();
+        FAULT.set(None);
+        assert!(
+            error.contains(&format!("injected desktop failure at {stage}")),
+            "{error}"
+        );
+        assert_restored();
+    }
+
+    staged_upgrade(&paths, &manifest, v2.clone(), true).unwrap();
+    assert_pair(&paths, &v2);
+    assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 2.0.0");
+    assert_eq!(fs::read_to_string(paths.launcher_path()).unwrap(), launcher);
+    let current = fs::read_link(current_path(&root)).unwrap();
+    let kept: std::collections::BTreeSet<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| PathBuf::from(entry.unwrap().file_name()))
+        .collect();
+    assert_eq!(
+        kept,
+        [PathBuf::from("current"), current, generation]
+            .into_iter()
+            .collect()
+    );
+    #[cfg(feature = "test-support")]
+    let hold = {
+        drop(hold);
+        let runtime = runtime::session_runtime_paths(
+            RuntimePlatform::Linux,
+            &data.join("bin"),
+            &crate::setup::user_home().unwrap(),
+        );
+        fs::create_dir_all(runtime.definition.parent().unwrap()).unwrap();
+        fs::write(
+            &runtime.definition,
+            runtime::desired_definition_checked(RuntimePlatform::Linux, &runtime).unwrap(),
+        )
+        .unwrap();
+        let undo = crate::window::UndoReport::run(None, crate::window::UndoAction::Undo);
+        assert_eq!(undo.exit(), 0, "{}", undo.human());
+        assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "1.0.0"));
+        assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 1.0.0");
+        let still_v2 = read_kept_pair(&root).unwrap();
+        assert_eq!(still_v2.bytes, v2.bytes);
+        assert_eq!(still_v2.signature, v2.signature);
+        assert!(verify_digest(&app, &v2, PLATFORM).is_err());
+        let hold = InstallHold::take(&manifest, "desktop test", WAIT).unwrap();
+        staged_upgrade(&paths, &manifest, v2.clone(), false).unwrap();
+        assert_pair(&paths, &v2);
+        hold
+    };
+
+    let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
+    assert_eq!(
+        inventory.entry_for_path("managed-binary", &app).unwrap()["version"],
+        "2.0.0"
+    );
+    inventory.start_transaction().unwrap();
+    let system = runtime::runtime_paths(RuntimePlatform::Linux, &data.join("bin"), &data);
+    super::super::uninstall::uninstall(
+        RuntimePlatform::Linux,
+        &system,
+        None,
+        &mut SystemCommandRunner,
+        &mut inventory,
+        &data.join("subc.jsonc"),
+        &[],
+    )
+    .unwrap();
+    inventory
+        .commit_transaction(&mut SystemRecovery {
+            executable: &paths.ck_path(),
+            connection: None,
+            platform: RuntimePlatform::Linux,
+            paths: &system,
+            runner: &mut SystemCommandRunner,
+        })
+        .unwrap();
+    assert!(!app.exists() && !helper_path(&app).exists() && !paths.launcher_path().exists());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+
+    fs::write(&app, test_app(&marker, "1.0.0")).unwrap();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    let unowned = observe_unowned_binaries(
+        Component::AlfonsoDesktop,
+        &data.join("bin"),
+        &inventory,
+        &v1,
+        PLATFORM,
+    );
+    assert_eq!(unowned.len(), 1);
+    assert_eq!(unowned[0].path, app);
+    assert_eq!(unowned[0].version, None);
+    setup(&paths, v1.clone()).unwrap();
+    assert_pair(&paths, &v1);
+    assert!(!marker.exists(), "setup or upgrade ran the app");
+    drop(hold);
+}

@@ -9,6 +9,8 @@ mod config;
 mod conversion;
 mod daemon_bundle;
 mod definition;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod detection;
 pub(crate) mod file_modes;
 pub(crate) mod install_journal;

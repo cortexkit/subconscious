@@ -226,7 +226,7 @@ async fn apply_command(
     let index = source
         .cloned_index()
         .map_err(|error| CkError::Message(error.to_string()))?;
-    let planning_index = if check { None } else { Some(&index) };
+    let planning_index = if check { None } else { Some(&index.index) };
     let observed = setup::observed_upgrade_targets(&metadata, &discovered, roster, planning_index);
     let plan = setup::plan_upgrade(&observed);
     if plan.is_authorized() {

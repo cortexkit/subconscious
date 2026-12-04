@@ -90,12 +90,14 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
 
     // Refuse a direct Windows Cerebellum request even if one of its needs
     // would independently be unavailable. Installing needs cannot enable it.
-    if request.optional_components.contains(&Component::Cerebellum) {
-        if let Some(message) = Component::Cerebellum.unavailable_message(*target) {
-            plan.outcomes.push(PlanOutcome::Refusal {
-                reason: message.into(),
-            });
-            return plan;
+    for component in [Component::Cerebellum, Component::AlfonsoDesktop] {
+        if request.optional_components.contains(&component) {
+            if let Some(message) = component.unavailable_message(*target) {
+                plan.outcomes.push(PlanOutcome::Refusal {
+                    reason: message.into(),
+                });
+                return plan;
+            }
         }
     }
 
@@ -247,6 +249,11 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
                     .cloned()
                     .map(|message| PlanOutcome::SetupNote { message }),
             );
+        }
+        if component == Component::AlfonsoDesktop {
+            plan.operations
+                .push(SetupOperation::InstallComponent { component });
+            continue;
         }
         if needs_placement {
             plan.operations
@@ -469,7 +476,11 @@ fn component_refusal(
     if release_block.is_some() {
         return release_block;
     }
-    if let Some(reason) = unowned_binary_refusal(observed, component) {
+    // The desktop installer compares the unowned bytes to the verified zip
+    // without probing them. A missing version cannot decide adoption here.
+    if let Some(reason) = unowned_binary_refusal(observed, component)
+        .filter(|_| component != Component::AlfonsoDesktop)
+    {
         return Some(PlanOutcome::Refusal { reason });
     }
     if needs_placement {
@@ -980,6 +991,11 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
                 scope: format!("{target} is not installed"),
             }),
             UpgradeState::Current => {
+                if target.component == Component::AlfonsoDesktop && observed.desktop_repair {
+                    plan.operations
+                        .push(UpgradeOperation::RepairDesktop { target });
+                    continue;
+                }
                 append_registration_channel(&mut plan, target, observed);
                 plan.outcomes.push(PlanOutcome::Noop {
                     scope: format!("{target} is already current"),
@@ -2274,7 +2290,7 @@ mod tests {
             }}"#,
         )
         .unwrap();
-        index.store_formats()
+        crate::setup::release_index::ReleaseIndexStores::store_formats(&index)
     }
 
     #[test]
@@ -3216,6 +3232,7 @@ mod tests {
             available_core_version: None,
             installed_core_version: Some("1.0.0".to_string()),
             registration_channels_to_add: [aft].into_iter().collect(),
+            desktop_repair: false,
             supervised_modules,
             daemon_unreachable_reason: None,
         });

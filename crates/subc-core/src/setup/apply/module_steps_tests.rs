@@ -435,6 +435,7 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             bytes: bytes.len() as u64,
             reports: Some("1.0.0".into()),
+            executable_sha256: None,
         }
     }
     let root = ScratchDir::new("setup-component-local-refusal");
@@ -721,6 +722,7 @@ fn fresh_mac_extension_plan_precedes_enable_and_owned_old_program_gets_upgrade_h
         sha256: digit.to_string().repeat(64),
         bytes: 1,
         reports: None,
+        executable_sha256: None,
     };
     let index = ReleaseIndex {
         schema: 1,

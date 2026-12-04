@@ -33,6 +33,24 @@ pub(in crate::setup) fn place(
     content: Content<'_>,
 ) -> Result<(), String> {
     let index = prepare(journal, target, kind, &content)?;
+    finish_place(journal, index, content)
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::setup) fn place_local(
+    journal: &mut Journal,
+    target: &Path,
+    content: Content<'_>,
+) -> Result<(), String> {
+    let file = describe(journal, target, &content)?;
+    let index = journal.prepare_local(Step {
+        target: target.to_owned(),
+        action: Action::File(file),
+    })?;
+    finish_place(journal, index, content)
+}
+
+fn finish_place(journal: &mut Journal, index: usize, content: Content<'_>) -> Result<(), String> {
     #[cfg(feature = "test-support")]
     super::crash_hook("file-write-ahead");
     act(journal, index, content)?;

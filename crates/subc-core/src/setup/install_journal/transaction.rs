@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub(in crate::setup) struct Transaction {
     manifest: PathBuf,
     journal: Journal,
+    #[cfg(target_os = "linux")]
+    desktop: Option<super::super::desktop::Cleanup>,
 }
 
 impl Transaction {
@@ -20,6 +22,8 @@ impl Transaction {
         Ok(Self {
             manifest: manifest.to_owned(),
             journal: Journal::create(manifest)?,
+            #[cfg(target_os = "linux")]
+            desktop: None,
         })
     }
 
@@ -29,11 +33,23 @@ impl Transaction {
         Ok(Self {
             manifest: manifest.to_owned(),
             journal,
+            #[cfg(target_os = "linux")]
+            desktop: None,
         })
     }
 
     pub fn journal(&mut self) -> &mut Journal {
         &mut self.journal
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn finish_desktop(&mut self, cleanup: super::super::desktop::Cleanup) {
+        self.desktop = Some(cleanup);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn has_desktop_steps(&self) -> bool {
+        self.desktop.is_some()
     }
 
     pub fn write(&mut self, target: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
@@ -101,12 +117,28 @@ impl Transaction {
             return self.journal.recover(recovery);
         }
         let bytes = inventory.serialized();
-        files::place(
+        let placed = files::place(
             &mut self.journal,
             &self.manifest,
             files::Kind::Inventory,
             files::Content::Bytes(bytes.as_bytes(), 0o644),
-        )?;
+        );
+        #[cfg(target_os = "linux")]
+        if let Some(cleanup) = self.desktop.take() {
+            let closed = placed
+                .and_then(|()| super::super::desktop::fault("commit"))
+                .and_then(|()| self.journal.close_committed());
+            if let Err(error) = closed {
+                return match self.recover(recovery, true) {
+                    Ok(_) => Err(error),
+                    Err(undo) => Err(format!("{error}; install recovery stopped: {undo}")),
+                };
+            }
+            let result = self.journal.cleanup_committed(recovery);
+            cleanup.after_commit();
+            return result;
+        }
+        placed?;
         self.journal.commit(recovery)
     }
 
@@ -125,6 +157,10 @@ impl Transaction {
     }
 
     pub fn undo(self, recovery: &mut impl Recovery) -> Result<Outcome, String> {
+        self.recover(recovery, false)
+    }
+
+    fn recover(self, recovery: &mut impl Recovery, force_undo: bool) -> Result<Outcome, String> {
         if self.journal.poisoned {
             let id = self.journal.id().to_owned();
             drop(self.journal);
@@ -140,9 +176,9 @@ impl Transaction {
                     Journal::path(&self.manifest).display()
                 ));
             }
-            return journal.recover(recovery);
+            return journal.recover_with(recovery, force_undo);
         }
-        self.journal.recover(recovery)
+        self.journal.recover_with(recovery, force_undo)
     }
 }
 

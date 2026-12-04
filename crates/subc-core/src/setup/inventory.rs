@@ -453,9 +453,37 @@ impl Inventory {
         &mut self,
         recovery: &mut impl Recovery,
     ) -> Result<(), String> {
-        self.record_upgrade_inventory()?;
-        if let Some((transaction, _)) = self.active.take() {
-            transaction.commit(self, recovery)?;
+        let recording = self.record_upgrade_inventory();
+        #[cfg(target_os = "linux")]
+        if let Err(error) = &recording {
+            if self
+                .active
+                .as_ref()
+                .is_some_and(|(tx, _)| tx.has_desktop_steps())
+            {
+                if let Err(undo) = self.undo_transaction(recovery) {
+                    return Err(format!("{error}; install recovery stopped: {undo}"));
+                }
+            }
+        }
+        recording?;
+        if let Some((transaction, _prior)) = self.active.take() {
+            #[cfg(target_os = "linux")]
+            let desktop = transaction.has_desktop_steps();
+            let result = transaction.commit(self, recovery);
+            #[cfg(target_os = "linux")]
+            if result.is_err() && desktop {
+                // Commit might have failed after the ownership file was
+                // published, or while cleaning up a committed journal.
+                // Read whichever version recovery left on disk.
+                self.document = Self::read(
+                    self.path.clone(),
+                    self.document["platform"].as_str().unwrap_or("linux"),
+                )
+                .map_or(_prior, |inventory| inventory.document);
+                self.changed = false;
+            }
+            result?;
             self.changed = false;
         }
         Ok(())
@@ -510,6 +538,10 @@ impl Inventory {
                 .chain(after.keys())
                 .collect::<std::collections::BTreeSet<_>>();
             for (kind, path) in keys {
+                #[cfg(target_os = "linux")]
+                if kind == super::desktop::LAUNCHER_KIND {
+                    continue;
+                }
                 let key = (kind.clone(), path.clone());
                 let before = before.get(&key);
                 let after = after.get(&key);

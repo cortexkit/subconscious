@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.80
+
+- `ck setup` creates the message-signing key and starts the message bus after the Credential Vault, before starting modules that use the bus. Connected Devices starts with built-in defaults instead of a generated federation profile.
+
 ## 0.24.79
 
 - `ck setup` no longer tries to restart a newly installed module after rollback removes it.

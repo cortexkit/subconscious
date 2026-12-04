@@ -56,7 +56,7 @@ fn main() {
         }
         Some("grant") => println!("already granted (no change)"),
         Some("list") => {
-            let credentials = [SIGNER_ID, SYSACCOUNT_ID, ACCOUNT_ID]
+            let credentials = [SIGNER_ID, SYSACCOUNT_ID, ACCOUNT_ID, "signing:msgsig"]
                 .map(|id| json!({"id": id, "state": "active"}));
             println!("{}", json!({"v":1, "credentials": credentials}));
         }

@@ -1,9 +1,13 @@
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::Value;
+
+use super::inventory::Inventory;
 
 pub const MODULE: &str = "callosum";
 pub const DEVICES_READ: &str = "callosum.devices_read";
+pub(super) const LEGACY_PROFILE_RECEIPT: &str = "settings-receipt";
+const PROFILE_PATH: &str = "callosum/fed-profile.json";
 
 pub(super) fn profile_path(binary_home: &Path) -> PathBuf {
     binary_home
@@ -11,19 +15,11 @@ pub(super) fn profile_path(binary_home: &Path) -> PathBuf {
         .join("fed-profile.json")
 }
 
-pub(super) fn initial_profile(path: &Path) -> Value {
-    json!({
-        "device_key_path": path.with_file_name("legacy-device-key.json"),
-        "listen_addr": "0.0.0.0:7841",
-        "rendezvous": {
-            "account": true,
-            "control_url": "wss://rdv.cortexkit.io/v1/ws",
-            "relay_base_url": "wss://rdv.cortexkit.io",
-            "device_token_path": path.with_file_name("legacy-device-token.json"),
-        },
-        "peers": [],
-        "expose_profiles": {},
-    })
+pub(super) fn owned_profiles(inventory: &Inventory) -> impl Iterator<Item = PathBuf> {
+    inventory
+        .paths_for_kind(LEGACY_PROFILE_RECEIPT)
+        .into_iter()
+        .filter(|path| path.ends_with(PROFILE_PATH))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

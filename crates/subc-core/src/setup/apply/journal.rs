@@ -1,5 +1,7 @@
 use super::*;
-use crate::setup::install_journal::{activation, files, system::SystemRecovery, Build};
+use crate::setup::install_journal::{
+    activation, bootstrap::FileRecovery, files, system::SystemRecovery, Build,
+};
 use crate::setup::planner::{execute_setup_with_prepare, ExecutionMode};
 
 impl SetupBackend {
@@ -57,8 +59,7 @@ impl SetupBackend {
         uninstall: bool,
     ) -> Result<(), String> {
         let mut groups = BTreeMap::<Component, Vec<SetupOperation>>::new();
-        let mut grants = false;
-        let mut configure_bus = false;
+        let mut message_plane = Vec::new();
         let mut plexus_policies = false;
         let mut monitor = None;
         for operation in plan
@@ -66,12 +67,13 @@ impl SetupBackend {
             .iter()
             .filter(|operation| operation.mutates())
         {
-            if matches!(operation, SetupOperation::GrantMessageKeys) {
-                grants = true;
-                continue;
-            }
-            if matches!(operation, SetupOperation::ConfigureMessageBus) {
-                configure_bus = true;
+            if matches!(
+                operation,
+                SetupOperation::GrantMessageKeys
+                    | SetupOperation::ConfigureMessageHub
+                    | SetupOperation::ConfigureMessageBus
+            ) {
+                message_plane.push(operation);
                 continue;
             }
             if matches!(operation, SetupOperation::EnablePlexusAgentPolicies) {
@@ -91,11 +93,14 @@ impl SetupBackend {
         }
         self.prepare_apply(plan)?;
         let mut unchanged = Vec::new();
-        for component in std::iter::once(Component::Core).chain(
-            Component::ALL
-                .into_iter()
-                .filter(|&component| component != Component::Core),
-        ) {
+        for component in Component::ALL {
+            if component > Component::Claustrum && !message_plane.is_empty() {
+                // The vault owns the keys and grants. Commit the vault before
+                // touching them or starting the bus, even when it had no writes.
+                for operation in std::mem::take(&mut message_plane) {
+                    self.apply_message_plane_step(operation)?;
+                }
+            }
             let Some(operations) = groups.remove(&component) else {
                 if plan.validation.contains(&component) {
                     unchanged.push(component);
@@ -177,14 +182,6 @@ impl SetupBackend {
             self.inventory.commit_transaction(&mut recovery)?;
             self.complete_part(component, &subplan.operations);
         }
-        if grants {
-            // The vault owns idempotence for its grants; make them only once
-            // the installation whose keys will be used has been committed.
-            self.apply(&SetupOperation::GrantMessageKeys)?;
-        }
-        if configure_bus {
-            self.apply(&SetupOperation::ConfigureMessageBus)?;
-        }
         if plexus_policies {
             // The operator owns this change; do not ask until Plexus is committed.
             self.apply(&SetupOperation::EnablePlexusAgentPolicies)?;
@@ -222,6 +219,22 @@ impl SetupBackend {
             }
         }
         Ok(())
+    }
+
+    fn apply_message_plane_step(&mut self, operation: &SetupOperation) -> Result<(), String> {
+        if !matches!(operation, SetupOperation::ConfigureMessageHub) {
+            return self.apply(operation);
+        }
+        // The idle hub entry is a setup-owned edit. The bus manages its own
+        // journal and activation, so commit this edit before starting the bus.
+        self.inventory.start_transaction()?;
+        if let Err(error) = self.apply(operation) {
+            self.inventory
+                .undo_transaction(&mut FileRecovery)
+                .map_err(|undo| format!("{error}; install recovery stopped: {undo}"))?;
+            return Err(error);
+        }
+        self.inventory.commit_transaction(&mut FileRecovery)
     }
 
     fn monitor_nats_after_commit(

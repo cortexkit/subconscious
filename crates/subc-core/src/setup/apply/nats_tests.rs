@@ -162,6 +162,8 @@ fn core_repair_leaves_a_stopped_managed_nats_wrapper_to_the_bus_step() {
             assert!(!self.restarted.replace(true));
             let (_, document) = subc_jsonc::read_document(&self.config).unwrap();
             assert!(document["modules"]["subc-mcp"].is_object(), "Core must repair its gateway first");
+            assert!(document["modules"]["claustrum"].is_object(), "the vault part must be committed before bus activation");
+            assert!(document["modules"]["synapse"].is_null(), "bus activation must precede Synapse setup");
             Ok(())
         }
 
@@ -181,6 +183,7 @@ fn core_repair_leaves_a_stopped_managed_nats_wrapper_to_the_bus_step() {
                 "--json" => json!({"module":{"live":true}}).to_string(),
                 "grant" => "already granted (no change)".into(),
                 "list" => json!({"v":1,"credentials":[
+                    {"id":"signing:msgsig","state":"active"},
                     {"id":"signing:ck-bus-operator-signer:1","state":"active"},
                     {"id":"signing:ck-bus-sysaccount:1","state":"active"},
                     {"id":"signing:ck-bus-account:1","state":"active"}
@@ -228,12 +231,20 @@ fn core_repair_leaves_a_stopped_managed_nats_wrapper_to_the_bus_step() {
     backend.runner = Box::new(BusRunner(env));
 
     backend.execute_transactions(&SetupPlan {
-        operations: vec![SetupOperation::ConfigureComponent { component: Component::Core },
-            SetupOperation::GrantMessageKeys, SetupOperation::ConfigureMessageBus],
+        operations: vec![
+            SetupOperation::ConfigureComponent { component: Component::Core },
+            SetupOperation::ConfigureComponent { component: Component::Claustrum },
+            SetupOperation::GrantMessageKeys,
+            SetupOperation::ConfigureMessageHub,
+            SetupOperation::ConfigureMessageBus,
+            SetupOperation::ConfigureComponent { component: Component::Synapse },
+        ],
         outcomes: vec![], validation: vec![], permission_repair: false,
     }, false).unwrap();
 
     assert!(restarted.get());
+    let (_, document) = subc_jsonc::read_document(&backend.paths.config_path).unwrap();
+    assert!(document["modules"]["synapse"].is_object());
     assert!(backend.component_steps[&Component::Core].message_bus_changed);
     let row = backend.inventory.entry_for_path(bus::BUS_TRUST, &nats).unwrap();
     assert_eq!(row["activation_pending"], false);
@@ -332,8 +343,13 @@ fn message_plane_setup_uses_the_installed_vault_cli_after_it_is_live() {
             } else {
                 assert_eq!(Path::new(program), self.auth);
                 assert!(Path::new(program).is_absolute());
-                assert_eq!(args[0], "grant");
-                "already granted (no change)".into()
+                if *count == 1 {
+                    assert_eq!(args, ["list", "--json"]);
+                    serde_json::json!({"v":1,"credentials":[{"id":"signing:msgsig","state":"active"}]}).to_string()
+                } else {
+                    assert_eq!(args[0], "grant");
+                    "already granted (no change)".into()
+                }
             };
             *count += 1;
             Ok(runtime::CommandResult {
@@ -358,12 +374,12 @@ fn message_plane_setup_uses_the_installed_vault_cli_after_it_is_live() {
         calls: calls.clone(),
     });
     backend.apply(&SetupOperation::GrantMessageKeys).unwrap();
-    // One vault status read, then one grant per line: five signing keys, each
+    // One vault status read and one list, then one grant per line: five signing keys, each
     // for read and sign; the hub token audience; ck-bus's open on the bus seal
     // key and sign on the message-signing key; and Callosum's read on the three
     // public keys it announces to paired computers; and Entorhinal's read and
     // sign on the fleet-record key.
-    assert_eq!(*calls.lock().unwrap(), 19);
+    assert_eq!(*calls.lock().unwrap(), 20);
     assert!(!backend.component_steps[&Component::Claustrum].message_grants_changed);
 }
 

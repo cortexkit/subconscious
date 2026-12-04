@@ -5,6 +5,7 @@ use std::{
 
 use super::{
     apply::extension,
+    callosum,
     components::digest_file,
     install_journal,
     inventory::Inventory,
@@ -113,6 +114,14 @@ pub(super) fn uninstall_user_data(
         .push(format!("configuration: {}", config_path.display()));
     for store in store_paths {
         report.retained.push(format!("store: {}", store.display()));
+    }
+    for path in callosum::owned_profiles(inventory) {
+        remove_owned_path(
+            callosum::LEGACY_PROFILE_RECEIPT,
+            &path,
+            inventory,
+            &mut report,
+        )?;
     }
     uninstall_extension(inventory, &mut report)?;
     if platform == RuntimePlatform::Macos {

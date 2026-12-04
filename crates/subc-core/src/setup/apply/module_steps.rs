@@ -1,4 +1,4 @@
-use super::super::{callosum, release_index::ReleaseIndex};
+use super::super::release_index::ReleaseIndex;
 use super::{broca, components, extension, settings, vault, SetupBackend};
 use crate::{
     cli_output::println,
@@ -74,13 +74,10 @@ impl SetupBackend {
     ) -> Result<(Vec<SetupOperation>, Vec<String>), String> {
         let mut steps = Vec::new();
         let mut notes = Vec::new();
-        let path = if component == Component::Callosum {
-            callosum::profile_path(&self.paths.binary_home)
-        } else {
-            self.paths
-                .config_path
-                .with_file_name(format!("{}.jsonc", component.label()))
-        };
+        let path = self
+            .paths
+            .config_path
+            .with_file_name(format!("{}.jsonc", component.label()));
         if component == Component::Broca {
             let program = self.auth_program();
             let mut auth = vault::Auth {
@@ -111,7 +108,6 @@ impl SetupBackend {
             steps.push(SetupOperation::RegisterCerebellumNativeHost);
         }
         let settings = match component {
-            Component::Callosum => settings::plan(&path, &self.inventory, || Ok(None))?,
             Component::Cerebellum => settings::plan(&path, &self.inventory, || {
                 Ok(settings::cerebellum_precondition(self.platform))
             })?,
@@ -248,18 +244,6 @@ impl SetupBackend {
 
     pub(super) fn apply_module_step(&mut self, operation: &SetupOperation) -> Result<(), String> {
         let detail = match operation {
-            SetupOperation::WriteModuleSettings {
-                component: Component::Callosum,
-                path,
-            } => {
-                let bytes = serde_json::to_vec_pretty(&callosum::initial_profile(path))
-                    .map_err(|error| format!("could not encode the Callosum profile: {error}"))?;
-                if settings::write(path, &bytes, &mut self.inventory)? {
-                    format!("{}: ensured", path.display())
-                } else {
-                    settings::left_as_is(path)
-                }
-            }
             SetupOperation::WriteModuleSettings {
                 component: Component::Cerebellum,
                 path,

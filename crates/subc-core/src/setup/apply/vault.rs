@@ -232,7 +232,12 @@ impl Auth<'_> {
         Ok(changed)
     }
 
-    fn ensure_key(&mut self, listed: &[Credential], verb: &str, id: &str) -> Result<bool, String> {
+    pub(in crate::setup) fn ensure_key(
+        &mut self,
+        listed: &[Credential],
+        verb: &str,
+        id: &str,
+    ) -> Result<bool, String> {
         fn active(listed: &[Credential], id: &str) -> Result<bool, String> {
             match listed.iter().find(|key| key.id == id) {
                 Some(key) if key.state == "active" => Ok(true),

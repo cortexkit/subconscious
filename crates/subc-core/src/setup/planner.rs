@@ -159,9 +159,9 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
         }
     }
 
-    let mut newly_configured_modules = Vec::new();
     let mut core_is_being_installed = false;
     let mut omitted = BTreeMap::new();
+    let (mut runtime_operations, runtime_outcomes) = runtime_steps(observed);
     for component in selected {
         let partial = observed.partial_installs.get(&component);
         let state = partial.map_or_else(
@@ -255,10 +255,13 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
                 core_is_being_installed = !observed.core_binary_present;
             }
         }
-        match state {
-            ComponentState::Correct => plan.outcomes.push(PlanOutcome::Noop {
-                scope: format!("{component} is already correct"),
-            }),
+        let rescan = match state {
+            ComponentState::Correct => {
+                plan.outcomes.push(PlanOutcome::Noop {
+                    scope: format!("{component} is already correct"),
+                });
+                false
+            }
             ComponentState::Missing => {
                 plan.operations
                     .push(SetupOperation::ConfigureComponent { component });
@@ -267,7 +270,7 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
                         key_path: request.claustrum_key_path.clone(),
                     });
                 }
-                newly_configured_modules.push(component);
+                true
             }
             ComponentState::Configured => {
                 plan.outcomes
@@ -277,16 +280,37 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
                         key_path: request.claustrum_key_path.clone(),
                     });
                 }
-                if component.module_id().is_some() {
-                    newly_configured_modules.push(component);
-                }
+                component.module_id().is_some()
             }
-        }
+        };
         plan.operations.extend(module_steps.cloned());
         plan.validation.push(component);
+        if component == Component::Core {
+            plan.operations.append(&mut runtime_operations);
+        }
+        if rescan {
+            // Core also configures the MCP gateway. A live daemon must rescan to
+            // discover that entry, just as it does for optional modules.
+            plan.operations
+                .push(SetupOperation::RescanComponent { component });
+            if component.module_id().is_some() {
+                plan.operations
+                    .push(SetupOperation::EnableComponent { component });
+            }
+        }
     }
     append_needs_notes(observed, request, &mut plan);
+    plan.operations.extend(runtime_operations);
+    // Keep component refusals ahead of runtime diagnostics when both apply.
+    plan.outcomes.extend(runtime_outcomes);
 
+    let vault_available = !omitted.contains_key(&Component::Claustrum)
+        && (observed.component_state(Component::Claustrum) != ComponentState::Missing
+            || plan.validation.contains(&Component::Claustrum));
+    let mut message_plane = Vec::new();
+    if vault_available {
+        message_plane.push(SetupOperation::GrantMessageKeys);
+    }
     if observed.component_state(Component::Core) != ComponentState::Missing
         || observed.core_binary_present
         || plan.operations.iter().any(|op| {
@@ -298,57 +322,20 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
             )
         })
     {
-        plan.operations.push(SetupOperation::ConfigureMessageHub);
+        message_plane.push(SetupOperation::ConfigureMessageHub);
     }
-
-    match &observed.runtime {
-        RuntimeState::Missing => {
-            plan.operations.push(SetupOperation::RegisterRuntime);
-            plan.operations.push(SetupOperation::StartRuntime);
-        }
-        RuntimeState::Outdated { restart } => {
-            plan.operations
-                .push(SetupOperation::UpdateRuntimeDefinition { restart: *restart });
-        }
-        RuntimeState::Unowned { reason } => plan.outcomes.push(PlanOutcome::Refusal {
-            reason: reason.clone(),
-        }),
-        RuntimeState::Correct => plan.outcomes.push(PlanOutcome::Noop {
-            scope: "per-user runtime is already registered and live".to_string(),
-        }),
+    if vault_available {
+        message_plane.push(SetupOperation::ConfigureMessageBus);
     }
-
-    if !observed.restart_required.is_empty() {
-        if !matches!(observed.runtime, RuntimeState::Outdated { restart: true }) {
-            plan.operations.push(SetupOperation::RestartRuntime {
-                sections: observed.restart_required.clone(),
-            });
-        }
-        plan.outcomes.push(PlanOutcome::CoreRestartRequired {
-            sections: observed.restart_required.clone(),
-        });
-    }
-
-    for component in newly_configured_modules {
-        // Core also configures the MCP gateway. A live daemon must rescan to
-        // discover that entry, just as it does for optional modules.
-        plan.operations
-            .push(SetupOperation::RescanComponent { component });
-        if component.module_id().is_some() {
-            plan.operations
-                .push(SetupOperation::EnableComponent { component });
-        }
-    }
-
-    if !omitted.contains_key(&Component::Claustrum)
-        && (observed.component_state(Component::Claustrum) != ComponentState::Missing
-            || plan.validation.contains(&Component::Claustrum))
-    {
-        plan.operations.extend([
-            SetupOperation::GrantMessageKeys,
-            SetupOperation::ConfigureMessageBus,
-        ]);
-    }
+    let next_part = plan
+        .operations
+        .iter()
+        .position(|op| {
+            op.component()
+                .is_some_and(|component| component > Component::Claustrum)
+        })
+        .unwrap_or(plan.operations.len());
+    plan.operations.splice(next_part..next_part, message_plane);
 
     if plan.validation.contains(&Component::Plexus)
         && !observed
@@ -389,6 +376,38 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
         },
     ]);
     plan
+}
+
+fn runtime_steps(observed: &SetupObserved) -> (Vec<SetupOperation>, Vec<PlanOutcome>) {
+    let mut operations = Vec::new();
+    let mut outcomes = Vec::new();
+    match &observed.runtime {
+        RuntimeState::Missing => {
+            operations.push(SetupOperation::RegisterRuntime);
+            operations.push(SetupOperation::StartRuntime);
+        }
+        RuntimeState::Outdated { restart } => {
+            operations.push(SetupOperation::UpdateRuntimeDefinition { restart: *restart });
+        }
+        RuntimeState::Unowned { reason } => outcomes.push(PlanOutcome::Refusal {
+            reason: reason.clone(),
+        }),
+        RuntimeState::Correct => outcomes.push(PlanOutcome::Noop {
+            scope: "per-user runtime is already registered and live".to_string(),
+        }),
+    }
+
+    if !observed.restart_required.is_empty() {
+        if !matches!(observed.runtime, RuntimeState::Outdated { restart: true }) {
+            operations.push(SetupOperation::RestartRuntime {
+                sections: observed.restart_required.clone(),
+            });
+        }
+        outcomes.push(PlanOutcome::CoreRestartRequired {
+            sections: observed.restart_required.clone(),
+        });
+    }
+    (operations, outcomes)
 }
 
 fn component_refusal(
@@ -1409,10 +1428,7 @@ mod message_plane_tests {
             format!("claustrum-v{BUS_VAULT_FLOOR}"),
             BUS_VAULT_FLOOR.parse().ok(),
         ));
-        let plan = plan_setup(
-            &observed,
-            &SetupRequest::install(vec![Component::Claustrum]),
-        );
+        let plan = plan_setup(&observed, &SetupRequest::install(vec![Component::Synapse]));
         let grant = plan
             .operations
             .iter()
@@ -1430,13 +1446,19 @@ mod message_plane_tests {
                 )
             })
             .unwrap();
-        assert!(grant > enable);
+        assert_eq!(grant, enable + 1);
         assert_eq!(
-            plan.operations[grant + 1],
-            SetupOperation::ConfigureMessageBus
+            plan.operations[grant + 1..grant + 4],
+            [
+                SetupOperation::ConfigureMessageHub,
+                SetupOperation::ConfigureMessageBus,
+                SetupOperation::InstallComponent {
+                    component: Component::Synapse
+                },
+            ]
         );
         assert_eq!(
-            plan.operations[grant + 1].to_string(),
+            plan.operations[grant + 2].to_string(),
             "message bus: checked after the vault is live"
         );
 
@@ -2737,8 +2759,8 @@ mod tests {
         assert_eq!(
             report.applied,
             [
-                SetupOperation::ConfigureMessageHub,
                 SetupOperation::GrantMessageKeys,
+                SetupOperation::ConfigureMessageHub,
                 SetupOperation::ConfigureMessageBus,
                 SetupOperation::EnablePlexusAgentPolicies,
             ]
@@ -3012,7 +3034,6 @@ mod tests {
             executor.applied,
             vec![
                 SetupOperation::BootstrapClaustrum { key_path: None },
-                SetupOperation::ConfigureMessageHub,
                 SetupOperation::RescanComponent {
                     component: Component::Claustrum,
                 },
@@ -3020,6 +3041,7 @@ mod tests {
                     component: Component::Claustrum,
                 },
                 SetupOperation::GrantMessageKeys,
+                SetupOperation::ConfigureMessageHub,
                 SetupOperation::ConfigureMessageBus,
             ]
         );

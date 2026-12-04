@@ -418,7 +418,23 @@ fn new_steps_follow_component_order_and_defer_list_when_vault_bootstrap_is_pendi
     assert!(operations[key]
         .to_string()
         .contains("reads the vault when this step runs"));
-    assert!(key < position(|op| matches!(op, SetupOperation::EnableComponent { .. })));
+    let vault_enabled = position(|op| {
+        matches!(
+            op,
+            SetupOperation::EnableComponent {
+                component: Component::Claustrum
+            }
+        )
+    });
+    let broca_enabled = position(|op| {
+        matches!(
+            op,
+            SetupOperation::EnableComponent {
+                component: Component::Broca
+            }
+        )
+    });
+    assert!(vault_enabled < key && key < broca_enabled);
     assert!(!operations.contains(&SetupOperation::RegisterCerebellumNativeHost));
 }
 
@@ -559,7 +575,7 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
             let stdout = match args[0].as_str() {
                 "list" => {
                     assert!(program.ends_with("ck-auth"));
-                    r#"{"v":1,"credentials":[{"id":"opaque:broca-deployment:1","state":"active"},{"id":"kem:mac-push:1","state":"active"},{"id":"signing:agent-assertion:1","state":"active"}]}"#
+                    r#"{"v":1,"credentials":[{"id":"opaque:broca-deployment:1","state":"active"},{"id":"kem:mac-push:1","state":"active"},{"id":"signing:agent-assertion:1","state":"active"},{"id":"signing:msgsig","state":"active"}]}"#
                 }
                 "grant" => {
                     assert!(program.ends_with("ck-auth"));
@@ -622,8 +638,7 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
         assert!(settings::write(&file, b"{}\n", &mut backend.inventory).unwrap());
     }
     let profile = callosum::profile_path(&backend.paths.binary_home);
-    let bytes = serde_json::to_vec(&callosum::initial_profile(&profile)).unwrap();
-    assert!(settings::write(&profile, &bytes, &mut backend.inventory).unwrap());
+    assert!(settings::write(&profile, b"{}\n", &mut backend.inventory).unwrap());
     backend
         .inventory
         .commit_transaction(&mut FileRecovery)

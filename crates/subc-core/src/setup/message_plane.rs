@@ -2,10 +2,11 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::{config, runtime::CommandRunner};
+use super::{apply::vault::Auth, config, runtime::CommandRunner};
 
 pub(super) const GRANT_STEP: &str = "Let the message module use this computer's message-plane keys";
 pub(super) const HUB_STEP: &str = "Install an idle message hub entry";
+const MESSAGE_SIGNING_KEY: &str = "signing:msgsig";
 
 /// Individual signing and opening keys require the operator's grants, not a module's
 /// declaration. The vault CLI owns idempotence, including on older vaults.
@@ -16,6 +17,13 @@ pub(super) fn grant_keys(
     if !auth.is_absolute() {
         return Err("refusal: the vault CLI must have an absolute installed path".into());
     }
+    let mut vault = Auth {
+        program: auth,
+        runner,
+        wait: std::thread::sleep,
+    };
+    let listed = vault.list()?;
+    let minted = vault.ensure_key(&listed, "mint-signing-key", MESSAGE_SIGNING_KEY)?;
     let mut selectors = Vec::new();
     for key in [
         "signing:bus-leaf:1",
@@ -30,7 +38,7 @@ pub(super) fn grant_keys(
     }
     selectors.extend([
         ("reserved:ckbus", "exact", "kem:bus-seal:1", "open"),
-        ("reserved:ckbus", "exact", "signing:msgsig", "sign"),
+        ("reserved:ckbus", "exact", MESSAGE_SIGNING_KEY, "sign"),
         ("reserved:callosum", "exact", "kem:bus-seal:1", "read"),
         (
             "reserved:callosum",
@@ -63,8 +71,11 @@ pub(super) fn grant_keys(
             "account_token",
         ),
     ]);
-    let mut changed = false;
+    let mut changed = minted;
     let mut lines = Vec::new();
+    if minted {
+        lines.push(format!("Ensured message-signing key {MESSAGE_SIGNING_KEY}"));
+    }
     for (principal, kind, selector, operation) in selectors {
         let args = [
             "grant",
@@ -232,12 +243,22 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn fake_vault(root: &Path, fail: bool) -> std::path::PathBuf {
+    fn fake_vault(root: &Path, fail: bool, mint_exit: u8) -> std::path::PathBuf {
         let auth = root.join("vault cli");
         let log = root.join("calls");
         let seen = root.join("grants");
         let script = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\n\
+             case \"$*\" in\n\
+               'list --json')\n\
+                 if [ -f '{minted}' ]; then\n\
+                   echo '{{\"v\":1,\"credentials\":[{{\"id\":\"signing:msgsig\",\"state\":\"active\"}}]}}'\n\
+                 else\n\
+                   echo '{{\"v\":1,\"credentials\":[]}}'\n\
+                 fi\n\
+                 exit 0 ;;\n\
+               'mint-signing-key --id signing:msgsig') touch '{minted}'; exit {mint_exit} ;;\n\
+             esac\n\
              if [ '{fail}' = true ] && [ \"$7\" = signing:bus-hub-operator:1 ]; then\n\
                echo 'vault refused the operator grant' >&2; exit 7\n\
              fi\n\
@@ -249,6 +270,7 @@ mod tests {
              fi\n",
             log = log.display(),
             seen = seen.display(),
+            minted = root.join("minted").display(),
         );
         super::super::test_exec::write_executable(&auth, script.as_bytes());
         auth
@@ -258,7 +280,7 @@ mod tests {
     #[test]
     fn message_plane_grants_run_in_order_and_repeat_without_changes() {
         let root = ScratchDir::new("message-grants-repeat");
-        let auth = fake_vault(&root, false);
+        let auth = fake_vault(&root, false, 0);
         let mut runner = super::super::runtime::SystemCommandRunner;
         let first = grant_keys(&auth, &mut runner).unwrap();
         assert!(first.0);
@@ -284,7 +306,10 @@ mod tests {
             "grant --principal reserved:ckbus --selector-kind audience --selector cortexkit-hub --operation account_token",
         ];
         let calls = fs::read_to_string(root.join("calls")).unwrap();
-        assert_eq!(calls.lines().collect::<Vec<_>>(), expected);
+        let mut lines = calls.lines();
+        assert_eq!(lines.next(), Some("list --json"));
+        assert_eq!(lines.next(), Some("mint-signing-key --id signing:msgsig"));
+        assert_eq!(lines.collect::<Vec<_>>(), expected);
         let grants = fs::read(root.join("grants")).unwrap();
         let second = grant_keys(&auth, &mut runner).unwrap();
         assert!(!second.0);
@@ -292,7 +317,25 @@ mod tests {
         assert_eq!(fs::read(root.join("grants")).unwrap(), grants);
         assert_eq!(
             fs::read_to_string(root.join("calls")).unwrap(),
-            calls.repeat(2)
+            format!("{calls}list --json\n{}\n", expected.join("\n"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn message_plane_resolves_mint_exit_five_by_listing_before_granting() {
+        let root = ScratchDir::new("message-grants-uncertain-mint");
+        let auth = fake_vault(&root, false, 5);
+        let (changed, detail) =
+            grant_keys(&auth, &mut super::super::runtime::SystemCommandRunner).unwrap();
+        assert!(changed);
+        assert!(detail.contains("Ensured message-signing key signing:msgsig"));
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        assert!(
+            calls.starts_with(
+                "list --json\nmint-signing-key --id signing:msgsig\nlist --json\ngrant "
+            ),
+            "{calls}"
         );
     }
 
@@ -300,7 +343,7 @@ mod tests {
     #[test]
     fn message_plane_grant_failure_stops_with_stderr_and_rerun_command() {
         let root = ScratchDir::new("message-grants-failure");
-        let auth = fake_vault(&root, true);
+        let auth = fake_vault(&root, true, 0);
         let error = grant_keys(&auth, &mut super::super::runtime::SystemCommandRunner).unwrap_err();
         assert!(
             error.contains("vault refused the operator grant"),
@@ -319,7 +362,7 @@ mod tests {
                 .unwrap()
                 .lines()
                 .count(),
-            3
+            5
         );
     }
 

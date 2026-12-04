@@ -511,7 +511,8 @@ impl SetupBackend {
         ]
         .iter()
         .map(|kind| self.inventory.paths_for_kind(kind).len())
-        .sum();
+        .sum::<usize>()
+            + super::callosum::owned_profiles(&self.inventory).count();
         observed.permissions_need_tightening = self.permissions_need_tightening()?;
         if !request.uninstall {
             self.observe_module_steps(request, &release_index, &mut observed);

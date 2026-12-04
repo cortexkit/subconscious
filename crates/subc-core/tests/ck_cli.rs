@@ -3214,8 +3214,8 @@ fn setup_live_daemon_uses_core_release_not_connection_library_version() {
         if args.contains(&"--dry-run") {
             let stdout = text(&output.stdout);
             for line in [
-                "  1. would Install an idle message hub entry",
-                "  2. would Let the message module use this computer's message-plane keys",
+                "  1. would Let the message module use this computer's message-plane keys",
+                "  2. would Install an idle message hub entry",
                 "  3. message bus: checked after the vault is live",
             ] {
                 assert!(stdout.contains(line), "missing {line:?}:\n{stdout}");
@@ -4070,9 +4070,9 @@ fn setup_mc_dry_run_has_future_steps_and_the_config_diff() {
             platform_binary("ck-mc")
         ),
         "  4. would configure magic-context in ~/.config/cortexkit/subc.jsonc".to_string(),
-        "  5. would Install an idle message hub entry".to_string(),
-        "  6. would register magic-context with the daemon and check its health".to_string(),
-        "  7. would Let the message module use this computer's message-plane keys".to_string(),
+        "  5. would register magic-context with the daemon and check its health".to_string(),
+        "  6. would Let the message module use this computer's message-plane keys".to_string(),
+        "  7. would Install an idle message hub entry".to_string(),
         "proposed configuration diff:".to_string(),
         "+    \"magic-context\": {".to_string(),
         "+      \"registration_channel\": true".to_string(),
@@ -4361,7 +4361,9 @@ fn bare_setup_dry_run_plans_the_new_stack_modules_from_the_signed_index() {
         .join("callosum")
         .join("fed-profile.json");
     assert!(
-        stdout.contains(&format!("would write {}", profile.display())),
+        !stdout
+            .lines()
+            .any(|line| line.contains("would write") && line.contains("fed-profile.json")),
         "{stdout}"
     );
     assert!(!profile.exists());
@@ -4505,7 +4507,7 @@ fn setup_thalamus_installs_the_binary_without_the_bundled_host_plugins() {
 
 #[cfg(unix)]
 #[test]
-fn setup_callosum_creates_the_data_profile_once() {
+fn setup_callosum_uses_defaults_and_keeps_owned_legacy_profile_until_uninstall() {
     let fixture = SetupFixture::installed("ck-setup-callosum-profile");
     let index = serve_signed_index(|base| {
         let (mut index, mut blobs) = setup_index(base, None);
@@ -4538,22 +4540,7 @@ fn setup_callosum_creates_the_data_profile_once() {
     let data = fixture.data_home.join("cortexkit");
     let home = data.join("callosum");
     let path = home.join("fed-profile.json");
-    let profile: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(
-        profile,
-        json!({
-            "device_key_path": home.join("legacy-device-key.json"),
-            "listen_addr": "0.0.0.0:7841",
-            "rendezvous": {
-                "account": true,
-                "control_url": "wss://rdv.cortexkit.io/v1/ws",
-                "relay_base_url": "wss://rdv.cortexkit.io",
-                "device_token_path": home.join("legacy-device-token.json"),
-            },
-            "peers": [],
-            "expose_profiles": {},
-        })
-    );
+    assert!(!path.exists());
     let config = fs::read_to_string(fixture.config_home.join("cortexkit/subc.jsonc")).unwrap();
     let config: Value = serde_json::from_str(&subc_jsonc::jsonc_to_json(&config).unwrap()).unwrap();
     assert_eq!(
@@ -4567,10 +4554,36 @@ fn setup_callosum_creates_the_data_profile_once() {
         })
     );
 
-    let operator_edit = [fs::read(&path).unwrap().as_slice(), b"\n"].concat();
-    fs::write(&path, &operator_edit).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let operator_edit = b"{\"listen_addr\":\"127.0.0.1:7841\"}\n";
+    fs::write(&path, operator_edit).unwrap();
+    let manifest = data.join("installer-manifest.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let receipt = json!({"kind": "settings-receipt", "path": &path});
+    inventory["mutations"]
+        .as_array_mut()
+        .unwrap()
+        .push(receipt.clone());
+    fs::write(&manifest, serde_json::to_vec_pretty(&inventory).unwrap()).unwrap();
     assert_exit(&setup(), 0);
     assert_eq!(fs::read(&path).unwrap(), operator_edit);
+    let inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert!(inventory["mutations"]
+        .as_array()
+        .unwrap()
+        .contains(&receipt));
+
+    let output = fixture
+        .command(&index, &["setup", "--uninstall", "--yes"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(!path.exists());
+    let inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert!(!inventory["mutations"]
+        .as_array()
+        .unwrap()
+        .contains(&receipt));
 }
 
 // The apply path registers and starts the daemon through the service

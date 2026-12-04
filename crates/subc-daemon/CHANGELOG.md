@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.56.13
+
+- Tests: the phone approval tests wait up to 30 s for a card instead of 5 s, so a heavily loaded CI run no longer fails the full-writer-queue case on a slow first delivery.
+
 ## 0.56.12
 
 - Validate optional `module_name` declarations at HELLO and mirror them in

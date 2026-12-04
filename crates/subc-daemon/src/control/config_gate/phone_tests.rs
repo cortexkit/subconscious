@@ -49,6 +49,11 @@ impl crate::config_gate::ReviewAdmission for Admitted {
     }
 }
 
+// How long a test waits for the phone card to arrive. It only stops a hung test:
+// the card normally arrives within milliseconds, but a scheduled CI run with the
+// whole workspace's tests in parallel once took longer than 5 s.
+const PHONE_CARD_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
 struct Fixture {
     scratch: Scratch,
     owner: Arc<RuntimeOwner>,
@@ -540,11 +545,10 @@ impl Fixture {
     }
 
     async fn next_phone_request(&mut self) -> (u64, ConsentRequest, Vec<u8>) {
-        let mut outbound =
-            tokio::time::timeout(std::time::Duration::from_secs(5), self.frames.recv())
-                .await
-                .expect("trusted active phone must receive the card")
-                .expect("phone request");
+        let mut outbound = tokio::time::timeout(PHONE_CARD_BOUND, self.frames.recv())
+            .await
+            .expect("trusted active phone must receive the card")
+            .expect("phone request");
         assert_eq!(outbound.frame.header.ty, FrameType::Request);
         let request: ConsentRequest = serde_json::from_slice(&outbound.frame.body).unwrap();
         assert!(request.is_consistent());
@@ -947,7 +951,7 @@ async fn config_phone_relay_full_writer_queue_preserves_owned_withdrawal_and_blo
     assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
     assert_eq!(cancel.frame.header.corr, correlation);
     cancel.flushed.take().unwrap().send(()).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(PHONE_CARD_BOUND, async {
         while fixture.handler.config_phone_surface().await.is_none() {
             tokio::task::yield_now().await;
         }

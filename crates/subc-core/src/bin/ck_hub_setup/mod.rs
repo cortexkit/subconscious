@@ -285,20 +285,26 @@ fn report(result: Result<(), NotDone>, json: bool) {
     }
 }
 
+/// Asks until the answer is "first" or "add". Only end of input (no terminal
+/// answer at all) returns `None`, which skips the hub step; a typo never does.
 fn ask_computer(
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> io::Result<Option<SetupComputer>> {
     writeln!(output, "Is this your first CortexKit computer, or are you adding one to computers you already have?")?;
-    write!(output, "[first/add] ")?;
-    output.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    Ok(match answer.trim().to_ascii_lowercase().as_str() {
-        "first" => Some(SetupComputer::First),
-        "add" | "adding" => Some(SetupComputer::Additional),
-        _ => None,
-    })
+    loop {
+        write!(output, "Type first or add: ")?;
+        output.flush()?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 {
+            return Ok(None);
+        }
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "first" => return Ok(Some(SetupComputer::First)),
+            "add" | "adding" => return Ok(Some(SetupComputer::Additional)),
+            other => writeln!(output, "\"{other}\" is not one of the answers.")?,
+        }
+    }
 }
 
 pub(super) async fn run_setup(computer: Option<SetupComputer>, may_ask: bool) {
@@ -557,6 +563,21 @@ mod tests {
         let mut prompt = Vec::new();
         let answer = ask_computer(&mut &b"adding\n"[..], &mut prompt).unwrap();
         assert_eq!(answer, Some(SetupComputer::Additional));
-        assert_eq!(String::from_utf8(prompt).unwrap(), "Is this your first CortexKit computer, or are you adding one to computers you already have?\n[first/add] ");
+        assert_eq!(String::from_utf8(prompt).unwrap(), "Is this your first CortexKit computer, or are you adding one to computers you already have?\nType first or add: ");
+    }
+
+    #[test]
+    fn setup_hub_question_asks_again_after_an_unknown_answer() {
+        let mut prompt = Vec::new();
+        let answer = ask_computer(&mut &b"sdf\nfirst\n"[..], &mut prompt).unwrap();
+        assert_eq!(answer, Some(SetupComputer::First));
+        let prompt = String::from_utf8(prompt).unwrap();
+        assert!(
+            prompt.contains("\"sdf\" is not one of the answers."),
+            "{prompt}"
+        );
+        assert_eq!(prompt.matches("Type first or add: ").count(), 2, "{prompt}");
+        // End of input without an answer skips the hub step instead of guessing.
+        assert_eq!(ask_computer(&mut &b""[..], &mut Vec::new()).unwrap(), None);
     }
 }

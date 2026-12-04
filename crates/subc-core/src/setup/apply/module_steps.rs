@@ -268,9 +268,6 @@ impl SetupBackend {
                 return Err(format!("no module settings writer for {component}"))
             }
             SetupOperation::EnsureBrocaKey { path, .. } => {
-                crate::setup::presentation::prompt(
-                    "Credential Vault may now ask your system key store for access to the vault key so Model Runner can protect its deployment key.",
-                );
                 let program = self.auth_program();
                 let mut auth = vault::Auth {
                     program: &program,

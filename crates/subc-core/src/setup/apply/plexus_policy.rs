@@ -148,8 +148,11 @@ async fn enable_when_ready(admin: &Path, connection: &Path) -> Result<bool, Poli
 }
 
 fn ready(bytes: &[u8]) -> bool {
+    // `ck-plexus-admin connector-home status` prints the result object itself:
+    // `connectorHome` is at the top level. Only `admitted` decides; on a fresh
+    // single computer `state` reads "unknown" while Plexus already holds the lease.
     serde_json::from_slice::<Value>(bytes)
-        .is_ok_and(|status| status["result"]["connectorHome"]["admitted"] == true)
+        .is_ok_and(|status| status["connectorHome"]["admitted"] == true)
 }
 
 fn enabled(bytes: &[u8]) -> Option<bool> {
@@ -174,8 +177,8 @@ fn shell_path(path: &Path) -> String {
 mod tests {
     use super::*;
 
-    // Shape of `ck-plexus-admin connector-home status` output, with invented names.
-    const ADMITTED: &str = r#"{"result":{"role":"connector_home","connectorHome":{"holder_name":"test-operator","state":"held","admitted":true}}}"#;
+    // `ck-plexus-admin connector-home status` as printed on a fresh single computer.
+    const ADMITTED: &str = r#"{"connectorHome":{"admitted":true,"checkedAt":null,"code":null,"epoch":null,"holder_name":null,"lease":{"deadline_in_ms":25941,"gen":1,"handback":false,"holding":true,"yield_pending":false},"source":null,"state":"unknown"},"role":{"epoch":0,"held_here":false,"holder":null,"holder_name":null,"known":false,"role":"connector_home","source":null,"stale":true}}"#;
 
     #[test]
     fn plexus_readiness_requires_admitted_true() {
@@ -183,9 +186,9 @@ mod tests {
         for status in [
             ADMITTED.replace("\"admitted\":true", "\"admitted\":false"),
             ADMITTED.replace("\"admitted\":true", "\"admitted\":\"true\""),
-            ADMITTED.replace(",\"admitted\":true", ""),
+            ADMITTED.replace("\"admitted\":true,", ""),
             ADMITTED.replace("\"admitted\":true", "\"partiallyAdmitted\":true"),
-            r#"{"connectorHome":{"admitted":true}}"#.into(),
+            r#"{"result":{"connectorHome":{"admitted":true}}}"#.into(),
             "not JSON".into(),
         ] {
             assert!(!ready(status.as_bytes()), "{status}");

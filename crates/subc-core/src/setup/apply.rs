@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    io::IsTerminal,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -1144,14 +1143,11 @@ impl SetupBackend {
         });
         let directory = BootstrapDirectory::capture(&self.paths.data_dir)?;
         let result = run_auth_bootstrap(&auth, key_path, &self.paths.data_dir, |mut command| {
-            let may_prompt = key_path.is_none();
-            if super::presentation::is_listening() && may_prompt {
-                super::presentation::prompt(vault_bootstrap_prompt());
-            }
-            let status = if super::presentation::is_listening()
-                && (!may_prompt
-                    || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()))
-            {
+            // The vault creates its key in the system key store without asking
+            // on the terminal, so the bootstrap's own lines go to the setup log
+            // like every other child's output. A run without the setup screen
+            // keeps the terminal, as before.
+            let status = if super::presentation::is_listening() {
                 let output = command
                     .output()
                     .map_err(|error| format!("could not run ck auth bootstrap: {error}"))?;
@@ -1344,25 +1340,6 @@ fn run_auth_bootstrap(
         file_modes::tighten_owned_file(key_path, 0o600)?;
     }
     Ok(())
-}
-
-fn vault_bootstrap_prompt() -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        "macOS may ask for your password or Touch ID so Credential Vault can keep its key in your keychain."
-    }
-    #[cfg(target_os = "linux")]
-    {
-        "Your system keyring may ask for your password so Credential Vault can keep its key there."
-    }
-    #[cfg(windows)]
-    {
-        "Windows may ask you to confirm access so Credential Vault can keep its key in Credential Manager."
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        "Credential Vault will now ask you to approve access so it can protect the vault key."
-    }
 }
 
 fn auth_key_path_hint(data_dir: &Path) -> String {

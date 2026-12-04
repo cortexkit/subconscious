@@ -14,6 +14,13 @@ pub(in crate::setup) struct Prior {
 }
 
 impl Prior {
+    pub fn unconfigured_module() -> Self {
+        Self {
+            live: None,
+            intent: None,
+        }
+    }
+
     pub fn module_enabled(&self) -> bool {
         self.intent == Some(Intent::Module { enabled: true })
     }

@@ -29,6 +29,20 @@ impl ConfigChange {
     pub fn render_diff(&self) -> String {
         unified_insertion_diff(&self.before, &self.after, &self.path)
     }
+
+    pub(super) fn had_module(&self, module: &str) -> Result<bool, String> {
+        if self.before.is_empty() {
+            return Ok(false);
+        }
+        let strict = jsonc_to_json(&self.before)
+            .map_err(|error| format!("could not parse prior {}: {error}", self.path.display()))?;
+        let document: Value = serde_json::from_str(&strict)
+            .map_err(|error| format!("could not parse prior {}: {error}", self.path.display()))?;
+        Ok(document
+            .get("modules")
+            .and_then(|modules| modules.get(module))
+            .is_some())
+    }
 }
 
 fn unified_insertion_diff(before: &str, after: &str, path: &Path) -> String {

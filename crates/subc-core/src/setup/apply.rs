@@ -68,6 +68,8 @@ struct ComponentSteps {
     nats_migration: Option<super::nats_migration::Migration>,
     failed_bootstrap_directory: Option<BootstrapDirectory>,
     module_step_failed: bool,
+    added_module: bool,
+    rescan_activation: Option<usize>,
 }
 
 struct BootstrapDirectory {
@@ -1434,13 +1436,19 @@ impl SetupExecutor for SetupBackend {
                 } else {
                     None
                 };
-                components::configure_component(
+                let change = components::configure_component(
                     *component,
                     &self.paths.config_path,
                     &self.paths.binary_home,
                     self.paths.claustrum_key_path.as_deref(),
                     &mut self.inventory,
                 )?;
+                if let (Some(module), Some(change)) = (component.module_id(), change) {
+                    self.component_steps
+                        .entry(*component)
+                        .or_default()
+                        .added_module = !change.had_module(module)?;
+                }
                 if let Some(migration) = nats.as_mut() {
                     migration.apply_recorded(&mut self.inventory)?;
                     self.component_steps
@@ -1534,7 +1542,9 @@ impl SetupExecutor for SetupBackend {
                 }
                 Ok(())
             }
-            SetupOperation::RescanComponent { .. } => self.run_ck(&["module", "rescan"]),
+            SetupOperation::RescanComponent { component } => {
+                self.rescan_transactional_component(*component)
+            }
             SetupOperation::EnableComponent { component } => {
                 self.enable_transactional_module(*component)
             }

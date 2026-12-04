@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.79
+
+- `ck setup` no longer tries to restart a newly installed module after rollback removes it.
+
 ## 0.24.78
 
 - `ck setup` now presents a short part-by-part terminal screen, keeps detailed

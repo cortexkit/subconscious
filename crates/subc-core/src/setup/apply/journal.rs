@@ -419,6 +419,45 @@ impl SetupBackend {
         transaction.journal().done(index)
     }
 
+    pub(super) fn rescan_transactional_component(
+        &mut self,
+        component: Component,
+    ) -> Result<(), String> {
+        #[cfg(feature = "test-support")]
+        if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
+            return Ok(());
+        }
+        if let Some(module) = component.module_id() {
+            if self
+                .component_steps
+                .get(&component)
+                .is_some_and(|steps| steps.added_module && steps.rescan_activation.is_none())
+            {
+                let target = self.module_target(component, module)?;
+                let build = module_image_build(&target)?;
+                let transaction = self
+                    .inventory
+                    .transaction()
+                    .ok_or("new module rescan has no install transaction")?;
+                // A rescan can start the module before it returns, even if it
+                // reports an error. Record the state before setup added it so
+                // rollback stops it and does not try to bring it back.
+                let index = activation::prepare_with_before(
+                    transaction.journal(),
+                    &target,
+                    Some(module),
+                    activation::Prior::unconfigured_module(),
+                    Some(build),
+                )?;
+                self.component_steps
+                    .entry(component)
+                    .or_default()
+                    .rescan_activation = Some(index);
+            }
+        }
+        self.run_ck(&["module", "rescan"])
+    }
+
     pub(super) fn enable_transactional_module(
         &mut self,
         component: Component,
@@ -430,14 +469,7 @@ impl SetupBackend {
         let module = component
             .module_id()
             .expect("only modules are enabled by setup");
-        let target = components::component_binary_paths(component, &self.paths.binary_home)
-            .into_iter()
-            .next()
-            .ok_or_else(|| format!("no installed program for {module}"))?;
-        let build = Build::Image {
-            sha256: files::digest(&target)?
-                .ok_or_else(|| format!("module executable {} is missing", target.display()))?,
-        };
+        let target = self.module_target(component, module)?;
         let paths = &self.paths.runtime_paths;
         let mut recovery = SystemRecovery {
             executable: &self.executable,
@@ -447,27 +479,47 @@ impl SetupBackend {
             runner: &mut self.runner,
         };
         let mut control = recovery.control(&target, None);
-        let prior = activation::capture(&mut control, Some(module))?;
-        if prior.live.as_ref().is_some_and(|live| live.build == build) {
-            return Ok(());
-        }
         let transaction = self
             .inventory
             .transaction()
             .ok_or("module start has no install transaction")?;
-        let index = activation::prepare_with_before(
-            transaction.journal(),
-            &target,
-            Some(module),
-            prior,
-            Some(build),
-        )?;
-        let step = transaction.journal().step(index);
-        activation::replay(step, &mut control)?;
+        let journal = transaction.journal();
+        let rescan_activation = self
+            .component_steps
+            .get(&component)
+            .and_then(|steps| steps.rescan_activation);
+        let index = if let Some(index) = rescan_activation {
+            index
+        } else {
+            let build = module_image_build(&target)?;
+            let prior = activation::capture(&mut control, Some(module))?;
+            if prior.live.as_ref().is_some_and(|live| live.build == build) {
+                return Ok(());
+            }
+            activation::prepare_with_before(journal, &target, Some(module), prior, Some(build))?
+        };
+        let step = journal.step(index);
+        if rescan_activation.is_none() || !activation::verify(step, &mut control)? {
+            activation::replay(step, &mut control)?;
+        }
         activation::wait_verified(step, &mut control)?;
         let reported_build = control.reported_module_build(module);
-        transaction.journal().done_with_build(index, reported_build)
+        journal.done_with_build(index, reported_build)
     }
+
+    fn module_target(&self, component: Component, module: &str) -> Result<PathBuf, String> {
+        components::component_binary_paths(component, &self.paths.binary_home)
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("no installed program for {module}"))
+    }
+}
+
+fn module_image_build(target: &Path) -> Result<Build, String> {
+    Ok(Build::Image {
+        sha256: files::digest(target)?
+            .ok_or_else(|| format!("module executable {} is missing", target.display()))?,
+    })
 }
 
 fn matches_confirmed_setup(
@@ -498,6 +550,10 @@ fn stable_observation(mut observed: SetupObserved) -> SetupObserved {
     observed.restart_required.dedup();
     observed
 }
+
+#[cfg(all(test, unix))]
+#[path = "journal_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 mod prompt_tests {

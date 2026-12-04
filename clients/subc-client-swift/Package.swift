@@ -57,6 +57,7 @@ let package = Package(
                 .copy("Fixtures/scope-describe-federated-flow.json"),
                 .copy("Fixtures/ask-form-v1"),
                 .copy("Fixtures/ask-attachments-v1"),
+                .copy("Fixtures/ask-thread-delivered-v1"),
             ]
         ),
     ]

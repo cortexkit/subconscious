@@ -612,4 +612,91 @@ extension AskModelsTests {
         // The ask-wide list still carries every pointer, clarification first.
         XCTAssertEqual(ask.attachments?.map(\.artifactID), ["<artifact-1>", "<artifact-2>", "<artifact-3>"])
     }
+
+    /// The producer's own samples for clarification delivery
+    /// (Fixtures/ask-thread-delivered-v1). A person entry confirmed in the
+    /// asking Alfonso's chat carries `deliveredMs`; every other entry reads
+    /// nil, and the copies must still match the producer's digests.
+    func testAskThreadDeliveredSamplesDecodeDeliveredMs() throws {
+        let directory = try XCTUnwrap(Bundle.module.resourceURL)
+            .appendingPathComponent("ask-thread-delivered-v1", isDirectory: true)
+        let sums = try String(contentsOf: directory.appendingPathComponent("SHA256SUMS"), encoding: .utf8)
+        var digests: [String: String] = [:]
+        for line in sums.split(separator: "\n") {
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.count == 2 else { continue }
+            digests[String(fields[1])] = String(fields[0])
+        }
+
+        // Entry count and delivered entry indexes per file, checked against both
+        // the get reply and every watch change row in that file.
+        let expected: [String: (count: Int, delivered: Set<Int>)] = [
+            "mixed-thread-not-landed.json": (3, []),
+            "watch-change-landed.json": (3, [2]),
+            "unconfirmed.json": (4, [2]),
+        ]
+        XCTAssertEqual(Set(digests.keys), Set(expected.keys), "SHA256SUMS must list exactly the vendored samples")
+
+        for (file, expectation) in expected {
+            let data = try Data(contentsOf: directory.appendingPathComponent(file))
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            XCTAssertEqual(digest, digests[file], "\(file) differs from the producer's copy")
+
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let decoder = JSONDecoder()
+            var records: [(label: String, record: [String: Any])] = []
+            records.append(("get", try XCTUnwrap(object["get"] as? [String: Any])))
+            let watch = try XCTUnwrap(object["watch_pending_for_user"] as? [String: Any])
+            let changed = try XCTUnwrap(watch["changed"] as? [[String: Any]])
+            for (index, change) in changed.enumerated() {
+                records.append(("watch changed[\(index)]", try XCTUnwrap(change["row"] as? [String: Any])))
+            }
+
+            for (label, raw) in records {
+                let ask = try decoder.decode(AskRequest.self, from: JSONSerialization.data(withJSONObject: raw))
+                let thread = try XCTUnwrap(ask.thread, "\(file) \(label) has no thread")
+                XCTAssertEqual(thread.count, expectation.count, "\(file) \(label) entry count")
+                for (index, entry) in thread.enumerated() {
+                    if expectation.delivered.contains(index) {
+                        XCTAssertEqual(entry.deliveredMs, 1_700_000_000_000, "\(file) \(label) entry \(index)")
+                    } else {
+                        XCTAssertNil(entry.deliveredMs, "\(file) \(label) entry \(index)")
+                    }
+                }
+
+                // Re-encoding keeps the key omitted where it was absent, and
+                // keeps the value where it was present.
+                let reencoded = try XCTUnwrap(
+                    JSONSerialization.jsonObject(with: JSONEncoder().encode(ask)) as? [String: Any])
+                let rethread = try XCTUnwrap(reencoded["thread"] as? [[String: Any]])
+                XCTAssertEqual(rethread.count, expectation.count)
+                for (index, entry) in rethread.enumerated() {
+                    if expectation.delivered.contains(index) {
+                        XCTAssertEqual(
+                            (entry["deliveredMs"] as? NSNumber)?.int64Value,
+                            1_700_000_000_000,
+                            "\(file) \(label) re-encoded entry \(index)")
+                    } else {
+                        XCTAssertFalse(
+                            entry.keys.contains("deliveredMs"),
+                            "\(file) \(label) re-encoded entry \(index) must omit deliveredMs")
+                    }
+                }
+            }
+        }
+
+        // A constructed entry without delivery encodes with no such key, so an
+        // older producer or consumer never sees an explicit null.
+        let undelivered = AskThreadEntry(who: "user", text: "Waiting.", atMs: 1_700_000_000_000)
+        XCTAssertNil(undelivered.deliveredMs)
+        let undeliveredJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(undelivered)) as? [String: Any])
+        XCTAssertNil(undeliveredJSON["deliveredMs"])
+
+        let delivered = AskThreadEntry(
+            who: "user", text: "Sent.", atMs: 1_700_000_000_000, deliveredMs: 1_700_000_000_001)
+        XCTAssertEqual(
+            try JSONDecoder().decode(AskThreadEntry.self, from: JSONEncoder().encode(delivered)),
+            delivered)
+    }
 }

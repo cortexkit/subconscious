@@ -533,6 +533,12 @@ private struct AnyAskCodingKey: CodingKey {
 /// attachments on the ask by their `index`. `artifactIds` and `attachments` carry
 /// artifact pointers, such as photos the person attached to a clarification, in the
 /// order they were sent. Each is absent when the entry has none of that kind.
+///
+/// `deliveredMs` is the epoch-millisecond time at which a person-authored
+/// (`who == "user"`) clarification was confirmed in the asking Alfonso's chat.
+/// The producer omits it (never null) until then, and agent entries never carry
+/// it. Absent reads as nil; encoding omits it when nil, like the other
+/// optional members.
 public struct AskThreadEntry: Codable, Equatable, Hashable {
     public var who: String
     public var text: String
@@ -540,6 +546,7 @@ public struct AskThreadEntry: Codable, Equatable, Hashable {
     public var attachmentIndexes: [Int]?
     public var artifactIds: [String]?
     public var attachments: [AskAttachment]?
+    public var deliveredMs: Int64?
 
     public init(
         who: String,
@@ -547,7 +554,8 @@ public struct AskThreadEntry: Codable, Equatable, Hashable {
         atMs: Int64,
         attachmentIndexes: [Int]? = nil,
         artifactIds: [String]? = nil,
-        attachments: [AskAttachment]? = nil
+        attachments: [AskAttachment]? = nil,
+        deliveredMs: Int64? = nil
     ) {
         self.who = who
         self.text = text
@@ -555,6 +563,7 @@ public struct AskThreadEntry: Codable, Equatable, Hashable {
         self.attachmentIndexes = attachmentIndexes
         self.artifactIds = artifactIds
         self.attachments = attachments
+        self.deliveredMs = deliveredMs
     }
 }
 

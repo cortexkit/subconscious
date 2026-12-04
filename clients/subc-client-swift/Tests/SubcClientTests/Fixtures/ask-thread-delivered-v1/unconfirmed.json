@@ -1,0 +1,133 @@
+{
+  "get": {
+    "answerKind": "free_form",
+    "answerPhotos": true,
+    "askedAt": 1700000000000,
+    "askerAgentID": "head-placeholder",
+    "askerSessionID": "session-placeholder",
+    "blocking": false,
+    "deliver": "desktop",
+    "materialDamage": false,
+    "purpose": "general",
+    "question": "Placeholder question, revised?",
+    "recipientKind": "user",
+    "renudgeAttempts": 0,
+    "requestID": "ask:thread-delivered-placeholder",
+    "revision": 2,
+    "revisionDeliver": {
+      "deliver": "desktop",
+      "revision": 2
+    },
+    "revisions": [
+      {
+        "question": "Placeholder question?",
+        "revision": 1,
+        "supersededAtMs": 1700000000000
+      }
+    ],
+    "silencePolicy": {
+      "effectiveAutonomy": 0.0,
+      "mode": "block"
+    },
+    "thread": [
+      {
+        "atMs": 1700000000000,
+        "text": "Placeholder words from the person.",
+        "who": "user"
+      },
+      {
+        "atMs": 1700000000000,
+        "text": "Placeholder reply from the agent.",
+        "who": "agent"
+      },
+      {
+        "atMs": 1700000000000,
+        "deliveredMs": 1700000000000,
+        "text": "Placeholder words from the person.",
+        "who": "user"
+      },
+      {
+        "atMs": 1700000000000,
+        "text": "Placeholder reply from the agent.",
+        "who": "agent"
+      }
+    ],
+    "updatedAtMs": 1700000000000,
+    "urgency": "normal"
+  },
+  "watch_pending_for_user": {
+    "asOf": {
+      "incarnation": "00000000000000000000000000000000",
+      "seq": null
+    },
+    "changed": [
+      {
+        "row": {
+          "answerKind": "free_form",
+          "answerPhotos": true,
+          "askedAt": 1700000000000,
+          "askerAgentID": "head-placeholder",
+          "askerSessionID": "session-placeholder",
+          "blocking": false,
+          "deliver": "desktop",
+          "materialDamage": false,
+          "purpose": "general",
+          "question": "Placeholder question, revised?",
+          "recipientKind": "user",
+          "requestID": "ask:thread-delivered-placeholder",
+          "revision": 2,
+          "revisionDeliver": {
+            "deliver": "desktop",
+            "revision": 2
+          },
+          "revisions": [
+            {
+              "question": "Placeholder question?",
+              "revision": 1,
+              "supersededAtMs": 1700000000000
+            }
+          ],
+          "silencePolicy": {
+            "effectiveAutonomy": 0.0,
+            "mode": "block"
+          },
+          "thread": [
+            {
+              "atMs": 1700000000000,
+              "text": "Placeholder words from the person.",
+              "who": "user"
+            },
+            {
+              "atMs": 1700000000000,
+              "text": "Placeholder reply from the agent.",
+              "who": "agent"
+            },
+            {
+              "atMs": 1700000000000,
+              "deliveredMs": 1700000000000,
+              "text": "Placeholder words from the person.",
+              "who": "user"
+            },
+            {
+              "atMs": 1700000000000,
+              "text": "Placeholder reply from the agent.",
+              "who": "agent"
+            }
+          ],
+          "updatedAtMs": 1700000000000,
+          "urgency": "normal"
+        },
+        "version": null
+      }
+    ],
+    "cursor": {
+      "incarnation": "00000000000000000000000000000000",
+      "scope": null,
+      "seq": null
+    },
+    "ids": [
+      "ask:thread-delivered-placeholder"
+    ],
+    "kind": "changes"
+  }
+}

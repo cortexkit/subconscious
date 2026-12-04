@@ -3,10 +3,44 @@ title: The security model
 description: CortexKit's protections, their limits, and how to report a security problem.
 ---
 
-This page will explain what CortexKit protects, what it does not protect, and how to report a security problem.
+CortexKit runs as an ordinary program in your user account and serves your own computer. Your computers share data only through the message bus hub. This page explains what it protects, what it doesn't, and where the real boundary is.
 
 ## What CortexKit protects
 
+**Other user accounts on the same computer.** Your user account is the boundary. Another account can't reach your daemon or your modules:
+
+- The daemon listens only on your own computer (`127.0.0.1`), never on the network.
+- A program must prove it holds a secret key before the daemon accepts its connection. The daemon writes that key to a file only your account can read, and refuses to place it in a folder another user could change.
+- The daemon's working folder is private to your account, so other accounts can't even see which modules are running.
+
+**Programs pretending to be a module.** When the daemon starts a module, it gives that module a one-time secret. A module proves who it is with that secret, so another program can't register under a module's name or act with a module's rights. On macOS, modules signed with Apple's hardened runtime also refuse to let other programs attach a debugger to them.
+
+**Actions nobody intended.** CortexKit can ask a person to approve important changes with a system prompt, in the desktop app or on the phone. See [Approvals and prompts](./approvals.md).
+
+**Your secrets.** Keys, tokens and logins stay in the [Credential Vault](./vault.md), not in settings files.
+
+**Downloads.** `ck setup` and `ck upgrade` check every download against its published SHA-256 checksum. `ck` checks the signature on the list of releases the first time it runs `ck setup`, and refuses a list that is unsigned or wrongly signed. The install script itself relies on its HTTPS connection to `cortexkit.io`.
+
+**Traffic between your computers.** The local [message bus](./message-bus.md) listens only on your computer. The link to the hub uses TLS, and messages for another computer are encrypted for that computer and signed by the sender.
+
 ## What it does not protect
 
+**Other programs running as you.** Every program that runs under your account can do what you can: read your files, including the daemon's key, and look into other programs you run. CortexKit can't defend against them. That includes agents. If you run an agent you don't trust, run it under a separate user account; it then can't connect to your daemon or modules.
+
+**Prompts answered by such a program.** An approval stops an action nobody meant to take. It doesn't stop a program running as you that can also answer or hide the prompt.
+
+**Modules and the servers they run.** Modules run as your user, with your permissions. An MCP server that CortexKit runs for you has no sandbox of its own. Install only modules and MCP servers you would be willing to run directly.
+
+**Programs replaced on disk.** Someone who can write to your files can replace an installed program.
+
+**Administrators.** CortexKit doesn't defend against an administrator or `root` on your computer.
+
 ## Reporting a security problem
+
+Report security problems privately. Don't open a public issue, pull request or discussion, and don't use `ck doctor --issue`, which files public issues.
+
+Contact the maintainers through the address on the [CortexKit organization profile](https://github.com/cortexkit) on GitHub. Include:
+
+- the output of `ck --version` and `ck daemon`,
+- your platform (for example macOS on Apple silicon, Linux arm64 or Windows x64), and
+- the steps that reproduce the problem.

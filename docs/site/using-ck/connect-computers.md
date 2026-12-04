@@ -1,12 +1,70 @@
 ---
 title: Connect computers
-description: Checking hub status, joining a hub, and moving agents with ck.
+description: Checking hub status, joining a hub, and moving the hub with ck.
 ---
 
-This page will show how to check [hub](../how-it-works/message-bus.md#the-hub) status, join a hub, and move an agent using `ck hub` commands.
+The `ck hub` commands show and change which computer is your [hub](../how-it-works/message-bus.md#the-hub), the computer that holds the shared records for all your computers. To add a new computer from the start, follow [Add a second computer](../getting-started/second-computer.md) first: a computer must be paired before it can join.
+
+In every `ck hub` command, name a computer by its name or its fingerprint. Add `--json` to any of them for JSON output.
 
 ## ck hub status
 
+```sh
+ck hub status
+```
+
+This prints a table with a `Computer` and a `State` column, one row per computer. The states you can see include:
+
+| State | Meaning |
+| --- | --- |
+| `on the hub` | The computer uses the current hub. |
+| `connecting` | The computer is connecting to the hub. |
+| `waiting for the new hub` | A hub move is under way. |
+| `linked, sending its data` | The computer is linked and sending its records. |
+| `waiting for join confirmation` | A join is waiting for you to confirm it. |
+| `done` | The join or move finished. |
+| `offline: finishes when it reconnects` | The computer is offline. Its part finishes when it comes back. |
+| `needs attention: fenced` | The computer is held back and needs attention before it can continue. |
+
 ## ck hub join
 
+Run this on the computer that is joining, naming the hub computer:
+
+```sh
+ck hub join <computer>
+```
+
+The computer must already be paired with the hub computer. If it isn't, `ck` prints `Pair with <computer> first.`
+
+What happens:
+
+1. Your computer asks you to approve the hub change.
+2. `ck` prints a report that starts with `Joining the hub on <computer>:`. It lists the agents that come along and any that stay in the old fleet.
+3. You confirm the join when asked.
+4. `ck` follows the join until it prints `done`, with the number of project and agent IDs that changed.
+
+A computer that's already in the fleet must be awake and connected for the join to start. If it isn't, `ck` says so and this computer stays on its hub. Run `ck hub join` again later.
+
+If `ck` stops waiting, it says the join carries on by itself. Run `ck hub status` to see its progress.
+
+To cancel a join you confirmed, run this on the joining computer and confirm when asked:
+
+```sh
+ck hub join --cancel
+```
+
+On success it prints `Hub join cancelled.` and the computer keeps its current hub records. You can't cancel a join that has already started changing keys or records; follow it with `ck hub status` instead.
+
 ## ck hub move
+
+To make another computer the hub, run:
+
+```sh
+ck hub move <computer>
+```
+
+You can name this computer or a paired computer. Your computer asks you to approve the hub change. `ck` then prints each computer's progress as `<computer>: <state>`, using the states from `ck hub status`. If the computer is already the hub, `ck` prints `<computer> is already the hub.`
+
+`ck` waits up to 15 minutes for the move. To change that, add `--wait <minutes>`. If `ck` stops waiting, the move carries on by itself; run `ck hub status` to follow it. When the move is done, `ck` lists any computers that were offline. Those finish when they reconnect.
+
+The full usage is in the [`ck hub` reference](https://docs.cortexkit.io/using-ck/reference/hub).

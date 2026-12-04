@@ -3,12 +3,36 @@ title: What CortexKit is
 description: An overview of the CortexKit daemon, modules, and apps.
 ---
 
-This page will show how the [daemon and modules](../how-it-works/modules-and-daemon.md) fit together with the apps on each computer and what to expect from the alpha.
+CortexKit runs on your own computers and gives your AI agents shared tools, memory, and credentials. You install it once per computer with a one-line installer. After that you manage it with the `ck` command.
 
 ## The daemon and the modules
 
+Each computer runs one background service, the daemon. The daemon starts the modules, restarts them when they fail, and passes messages between them. Each module does one job. For example, [Credential Vault](https://docs.cortexkit.io/modules/claustrum) keeps secrets, [Approvals](https://docs.cortexkit.io/modules/cingulate) asks you before something important happens, and [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp) lets your agents use the tools the modules offer.
+
+You choose the modules during [first-time setup](./first-setup.md). Every installation includes the daemon, the [Message Bus](https://docs.cortexkit.io/modules/ckbus), MCP Gateway, and Credential Vault. [Modules and the daemon](../how-it-works/modules-and-daemon.md) explains how they fit together.
+
 ## The apps
+
+- **`ck`** is the command line. Type `ck` on its own in a terminal to open a full-screen view of the daemon, modules, agents, and paired devices. Type `ck <command>` to run one command. See [Using ck](../using-ck/index.md).
+- **The desktop app** shows your chats and approval requests and lets you change settings. See [Add the desktop app](./desktop-app.md).
+- **The CortexKit phone app** pairs with a computer so you can reach CortexKit from your phone. See [Add a phone](./phone.md).
 
 ## What runs on each computer
 
+Every computer you use runs its own daemon and its own modules. Your computers connect through a message bus. One of them is the hub: the computer that holds the shared records for all of them. The first computer you set up becomes the hub. [Add a second computer](./second-computer.md) shows how another computer joins it.
+
+CortexKit runs on:
+
+| System | Processors |
+| --- | --- |
+| macOS | Apple silicon |
+| Linux, with systemd | x64 and arm64 |
+| Windows | x64 and arm64 |
+
+Everything installs into your own user account. You don't need administrator rights.
+
 ## Alpha status
+
+CortexKit is in alpha. Commands, settings, and screens can change between releases, and some modules aren't available on every system yet. When something goes wrong, run `ck doctor` and see [Troubleshooting](../troubleshooting/index.md).
+
+Next: install CortexKit on [macOS](./install-macos.md), [Linux](./install-linux.md), or [Windows](./install-windows.md).

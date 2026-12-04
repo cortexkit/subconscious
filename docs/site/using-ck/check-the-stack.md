@@ -3,10 +3,80 @@ title: Check the stack
 description: Health checks, diagnostics, and logs for CortexKit.
 ---
 
-This page will show how to check health with `ck health`, diagnose problems with `ck doctor`, and [read the logs](../troubleshooting/logs.md).
+The stack is the daemon and the modules it runs. Use `ck health` for a quick look, `ck doctor` when something is wrong, and `ck module logs` to see what a module did.
 
 ## ck health
 
+```sh
+ck health
+```
+
+This prints one line per module: the module's ID, its status, and a short summary. The status is one of:
+
+| Status | Meaning |
+| --- | --- |
+| `healthy` | The module is running and answering. |
+| `degraded` | The module is running, but part of it isn't working. The summary says what. |
+| `unhealthy` | The module failed or stopped answering. |
+| `unknown` | The daemon has no answer from the module yet, for example right after it starts. |
+
+To check one module now, with its main figures, name it:
+
+```sh
+ck health <module-id>
+```
+
+Add `--verbose` to see every figure the module reports. If you see `no supervised modules`, the daemon runs no modules yet; run `ck setup` to install them.
+
+`ck health` needs a running daemon. To see whether the daemon and modules are running even when the daemon is down, run:
+
+```sh
+ck stack status
+```
+
+It prints the state of the service manager, the daemon's process and version, and one line per module.
+
 ## ck doctor
 
+```sh
+ck doctor
+```
+
+`ck doctor` checks the daemon, the modules, and the programs they need. It works even when the daemon is down.
+
+Its report has two parts. If something is wrong, it starts with a count such as `1 thing needs attention`, followed by one line per problem, each starting with `!`. Then comes `Fine`, a summary of everything that passed. [What ck doctor findings mean](../troubleshooting/doctor-findings.md) explains the findings.
+
+`ck doctor` exits with `0` when it finds no errors and `1` when it finds at least one. A warning appears under "needs attention" but doesn't change the exit code.
+
+Useful options:
+
+| Option | What it does |
+| --- | --- |
+| `--verbose` | Show every note, including the ones that passed. |
+| `--full` | Also run deeper checks, one module at a time. This can take a long time. |
+| `--fix` | Offer to fix what it found. It asks before each fix, and can undo a recent update if that's the cause. |
+| `--report <file>` | Save a full report to a file for yourself. This report is not cleaned of private details, so don't share it as is. |
+| `--issue` | Save cleaned-up reports and ask before filing them. See [Send a report](../troubleshooting/send-a-report.md). |
+
+The [`ck doctor` reference](https://docs.cortexkit.io/using-ck/reference/doctor) lists every option.
+
 ## Read logs
+
+To see recent log lines from every module and the daemon, run:
+
+```sh
+ck module logs
+```
+
+To see one module's logs, name it. These options narrow the output:
+
+```sh
+ck module logs <module-id> -n 50
+ck module logs <module-id> --since 10m
+ck module logs <module-id> --level warn
+ck module logs <module-id> -f
+```
+
+`-n` sets how many of the newest lines to show (200 by default). `--since` shows lines newer than a duration such as `10m` or `2h`. `--level` shows that level and anything more severe. `-f` keeps following new lines until you press Ctrl-C.
+
+[Where logs are](../troubleshooting/logs.md) shows where the log files are on each system.

@@ -3,10 +3,56 @@ title: Update and undo
 description: Updating CortexKit and reverting an update from the command line.
 ---
 
-This page will show how to run `ck upgrade`, explain the backup it takes, and show how to [undo an update](../how-it-works/updates.md) with `ck upgrade --undo`.
+CortexKit changes only when you run `ck upgrade`. These are the steps. [Updates and undo](../how-it-works/updates.md) explains what happens during each one.
 
 ## ck upgrade
 
+See what is newer, then the full plan. Neither command changes anything:
+
+```sh
+ck upgrade --check
+ck upgrade --dry-run
+```
+
+Then update:
+
+```sh
+ck upgrade
+```
+
+`ck upgrade` updates the daemon, then the modules, then `ck` itself. It checks that each one comes back healthy before it moves on.
+
 ## The backup before an update
 
+`ck upgrade` first asks whether to take a backup:
+
+```text
+Back up before upgrading? It takes about <size> bytes, and `ck upgrade --undo` works only with a backup. [Y/n]
+```
+
+Press Enter to take it. Without a backup, you can't undo the update. To answer in advance, add `--backup` or `--no-backup`.
+
+When the update is done, `ck upgrade` prints how long you can undo it:
+
+```text
+If something breaks, `ck upgrade --undo` puts the previous versions back until Tuesday 12:34.
+```
+
 ## ck upgrade --undo
+
+If something breaks after an update, run:
+
+```sh
+ck upgrade --undo
+```
+
+Undo asks you to confirm, then puts back the programs from before the update, and the module data copies taken before it. It restarts CortexKit when it's done. Anything a module wrote after its copy was taken is lost, and the confirmation names each data store and when its copy was taken.
+
+To see which updates you can still undo, or to give up undo for the newest one:
+
+```sh
+ck upgrade --undo --list
+ck upgrade --undo --forget
+```
+
+If an update left a module unhealthy, `ck doctor` also offers the undo. See [What ck doctor findings mean](../troubleshooting/doctor-findings.md).

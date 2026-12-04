@@ -3,8 +3,86 @@ title: What ck doctor findings mean
 description: How to read diagnostic findings and decide whether to approve a fix.
 ---
 
-This page will explain how to read a `ck doctor` finding and what happens when a fix needs [approval](../how-it-works/approvals.md).
+`ck doctor` sorts what it finds into two groups. "Things need attention" are problems. "Fine" sums up what works, with a count of notes. Each problem is one sentence, often followed by the command to run. This page explains how to read them and what happens when you let `ck doctor` fix something.
 
 ## Reading a finding
 
+A finding looks like this:
+
+```text
+  ! Model Runner has crashed at least three times in ten minutes.
+      Run: ck module stderr broca
+```
+
+The first line says what is wrong, using the module's name. The second line, when there is one, is the next step. Some lines have a different label; for example, an update that went wrong shows `Undo it: ck upgrade --undo`.
+
+Findings you are likely to see:
+
+| Finding | What to do |
+| --- | --- |
+| The daemon isn't running. | Run `ck stack start`. |
+| The stack was stopped on purpose. | Someone ran `ck stack stop`. Run `ck stack start` when you want it back. |
+| The stack's background service isn't installed in the service manager, or is loaded but isn't running. | Run `ck stack start`. |
+| The daemon is running but didn't answer. Check whether the system is waiting for your approval. | Look for an approval prompt, then run `ck daemon triage`. |
+| This installation is missing a program. | Run `ck setup`. |
+| A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). |
+| An operator stopped a module. | Run `ck module start <id>` if you want it running. |
+| A module isn't responding, or isn't accepting requests. | Run `ck module status <id>`. |
+| An update left something unhealthy. | Undo it with `ck upgrade --undo`, or let `ck doctor --fix` do it. See [Updates and undo](../how-it-works/updates.md). |
+| Only a little space is free on the disk holding the stack's data. | Free some space before you update. |
+| The stack's data, settings or connection files are accessible to other users. | Restrict access to the location named. |
+| This computer has no shared hub yet. | Run the command shown: `ck upgrade` on a lone computer, or `ck callosum hub set <computer>` when another computer is paired. See [The message bus and connected computers](../how-it-works/message-bus.md). |
+
+A module's "starting", "restarting" or "finishing work before it stops" is a passing state. Run `ck doctor` again in a minute.
+
+For more detail on each finding, run `ck doctor --verbose`. For the whole report in a form scripts can read, run `ck doctor --json`.
+
+## Module checks
+
+Many modules come with their own check, which `ck doctor` runs. A module check can find problems inside the module and offer to repair them.
+
+The normal run is quick. For a deeper check:
+
+```sh
+ck doctor --full
+```
+
+`--full` checks modules one at a time, and each check can take up to 30 minutes. If a deep check needs the module to stop, `ck doctor` asks first:
+
+```text
+Stop <module> for up to 30 minutes to finish its deep checks? Agents that use it wait until it is back. [y/N]
+```
+
 ## Fixes that ask first
+
+`ck doctor` changes nothing unless you ask it to fix:
+
+```sh
+ck doctor --fix
+```
+
+With `--fix`, it does two kinds of repair.
+
+**Undoing an update.** When an update left something unhealthy and can still be undone, `ck doctor --fix` undoes it, through the same approval as any other undo. After an undo, `ck doctor` skips module repairs; run `ck doctor --fix` again to apply them.
+
+**Module repairs.** Each repair a module offers is either safe or risky. `ck doctor --fix` offers the safe repairs first and the risky ones after them, one at a time. For each, it shows the module, the problem, the steps it will take and whether the module must stop:
+
+```text
+Model Runner: <the problem>
+  - <step>
+  - <step>
+The module must be stopped before applying this fix.
+Apply this fix? [y/N]
+```
+
+Nothing happens unless you type `y`. Read the steps before you answer, especially for a risky repair.
+
+If the module must stop, `ck doctor` stops it, applies the repair, and starts it again. Stopping or starting a module may itself ask for your approval.
+
+You need a terminal to answer. Without one, repairs are skipped (`no_terminal`). On Windows, type the answer in a console window.
+
+At the end, `ck doctor` prints one line per repair: whether you applied, declined or skipped it, the result (`fixed`, `refused` or `failed`), and whether the module was started again. If a repair is refused with `plan_changed`, the module changed while you were deciding; run `ck doctor` again.
+
+If the problem was found by a deep check, the finding suggests `ck doctor --full --fix`; run that to repair it.
+
+`--fix` checks only this computer's own daemon. It can't be combined with `--subc`.

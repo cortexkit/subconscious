@@ -5,9 +5,13 @@
 //! filesystem operations. No serialized event format is defined here.
 
 mod render;
+mod screen;
 
 pub(crate) use render::{command_output, diagnostic};
 pub use render::{SetupLog, TerminalRenderer, TerminalSession};
+pub use screen::{
+    confirm_question, full_screen_wanted, ScreenRenderer, ScreenSession, SetupSession,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -59,6 +63,8 @@ pub enum SetupEvent {
     },
     /// A plain-language announcement immediately before an OS or tool prompt.
     Prompt { sentence: String },
+    /// The prompt announced last has been answered or has gone away.
+    PromptEnded,
     /// A recovery or safety notice that must remain visible without --verbose.
     Notice { line: String },
     /// Detailed diagnostics. Normal terminal mode writes these only to the log.
@@ -124,6 +130,12 @@ pub fn prompt(sentence: impl Into<String>) {
     emit(SetupEvent::Prompt {
         sentence: sentence.into(),
     });
+}
+
+/// Call once the prompt announced with [`prompt`] has returned, however it
+/// ended.
+pub fn prompt_ended() {
+    emit(SetupEvent::PromptEnded);
 }
 
 pub fn important(line: impl Into<String>) {

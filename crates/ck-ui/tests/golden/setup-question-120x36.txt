@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit Stack (5 modules, download about 64 MB).                                                      
+                                                                                                                        
+  ✓ Daemon (subconscious)                  installed, running                                                           
+  ✓ Credential Vault (claustrum)           installed                                                                    
+  ✓ Model Runner (broca)                   installed                                                                    
+  ✓ Browser and Computer Use (cerebellum)  installed                                                                    
+  ✓ Agent Coordination (prefrontal)        installed                                                                    
+  ✓ Service Connections (plexus)           installed                                                                    
+                                                                                                                        
+  ╭─ Your computers ─────────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  Is this your first CortexKit computer, or are you adding one to computers you already have?                     │  
+  │                                                                                                                  │  
+  │    This is my first CortexKit computer                                                                           │  
+  │  ❯ Add this computer to my other computers                                                                       │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

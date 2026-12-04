@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit Stack (5 modules, download about 64 MB).                                                      
+                                                                                                                        
+  ✓ Daemon (subconscious)                  installed, running                                                           
+  ✓ Credential Vault (claustrum)           installed                                                                    
+  ✗ Model Runner (broca)                   The download failed. Check the network connection, then run ck setup again.  
+  ✓ Browser and Computer Use (cerebellum)  installed                                                                    
+  ⠸ Agent Coordination (prefrontal)        writing settings                                                             
+  ○ Service Connections (plexus)           waiting                                                                      
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                               Working… 

@@ -1,0 +1,207 @@
+//! The `ck setup` screen: its data, its keys, and the full-screen loop that
+//! shows it while setup runs.
+//!
+//! ck-ui can't depend on the setup engine (the engine's crate depends on
+//! ck-ui), so the setup command turns the engine's events into the plain
+//! types here: a row per part, the messages, the approval panel, the open
+//! question and the summary. [`SetupScreen`] owns the terminal from the
+//! moment setup starts until the person closes the summary.
+
+mod run;
+
+pub use run::{Input, SetupScreen, TerminalInput};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+/// The screen's title.
+pub const TITLE: &str = "CortexKit setup";
+
+/// The last line of the summary panel.
+pub const CLOSE_LINE: &str = "Press Enter to close";
+
+/// Where a part is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Not started.
+    Waiting,
+    /// What the plan would do, before the person confirms and in a dry run.
+    Planned,
+    Working,
+    Done,
+    /// Installed with a limitation.
+    Limited,
+    Failed,
+}
+
+/// One part of the plan, as its row shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// The part's name and id, such as "Model Runner (broca)".
+    pub name: String,
+    pub mark: Mark,
+    /// The short state text, such as "downloading 8 MB" or "installed".
+    pub text: String,
+}
+
+/// A question asked as a choice list: arrow keys move, Enter picks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    /// The panel's title.
+    pub title: String,
+    /// The question's sentences, above the choices.
+    pub body: Vec<String>,
+    pub choices: Vec<String>,
+    /// The choice the cursor is on.
+    pub selected: usize,
+}
+
+impl Question {
+    pub fn new(title: &str, body: &[&str], choices: &[&str]) -> Question {
+        Question {
+            title: title.to_string(),
+            body: body.iter().map(|line| line.to_string()).collect(),
+            choices: choices.iter().map(|choice| choice.to_string()).collect(),
+            selected: 0,
+        }
+    }
+}
+
+/// How a summary line reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    /// The count line of a run where every part is healthy.
+    Good,
+    /// A part installed with a limitation.
+    Warn,
+    /// A failed part, or a run that stopped.
+    Bad,
+    /// Where the settings and the log are.
+    Quiet,
+}
+
+/// Everything the setup screen shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupView {
+    /// The one line under the title that says what setup does, such as
+    /// "This installs CortexKit Stack (3 modules, download about 24 MB).".
+    /// Empty while setup is still looking at this computer.
+    pub header: String,
+    pub rows: Vec<Row>,
+    /// Notices and other lines that must stay readable, oldest first.
+    pub messages: Vec<String>,
+    /// The sentence that announces a system prompt (Touch ID or a
+    /// password), shown in a panel while the prompt is up.
+    pub prompt: Option<String>,
+    /// The question waiting for an answer.
+    pub question: Option<Question>,
+    /// The panel at the end, once setup has finished.
+    pub summary: Option<Vec<(String, Tone)>>,
+    /// Ten a second; drives the spinner of a working part.
+    pub tick: u64,
+}
+
+/// What a key press asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyOutcome {
+    /// Nothing the screen uses.
+    Ignored,
+    /// The cursor moved; draw again.
+    Moved,
+    /// The open question's choice at this index was picked.
+    Answer(usize),
+    /// The open question was dismissed without a choice (esc).
+    Dismissed,
+    /// The summary was closed.
+    Close,
+    /// Ctrl-C.
+    Interrupt,
+}
+
+impl SetupView {
+    /// Applies a key press. Only presses count: Windows also reports
+    /// releases, which would otherwise move the cursor twice.
+    pub fn key(&mut self, key: KeyEvent) -> KeyOutcome {
+        if key.kind == KeyEventKind::Release {
+            return KeyOutcome::Ignored;
+        }
+        let ctrl_c =
+            key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+        if let Some(question) = &mut self.question {
+            let last = question.choices.len().saturating_sub(1);
+            return match key.code {
+                _ if ctrl_c => KeyOutcome::Interrupt,
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab | KeyCode::Left => {
+                    question.selected = question.selected.saturating_sub(1);
+                    KeyOutcome::Moved
+                }
+                KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab | KeyCode::Right => {
+                    question.selected = (question.selected + 1).min(last);
+                    KeyOutcome::Moved
+                }
+                KeyCode::Enter => KeyOutcome::Answer(question.selected.min(last)),
+                KeyCode::Esc => KeyOutcome::Dismissed,
+                _ => KeyOutcome::Ignored,
+            };
+        }
+        if self.summary.is_some() {
+            return match key.code {
+                _ if ctrl_c => KeyOutcome::Close,
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => KeyOutcome::Close,
+                _ => KeyOutcome::Ignored,
+            };
+        }
+        if ctrl_c {
+            KeyOutcome::Interrupt
+        } else {
+            KeyOutcome::Ignored
+        }
+    }
+
+    /// Whether a part is working, so the spinner needs frames.
+    pub fn working(&self) -> bool {
+        self.rows.iter().any(|row| row.mark == Mark::Working)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn a_question_moves_with_the_arrows_and_answers_with_enter() {
+        let mut view = SetupView {
+            question: Some(Question::new("Install", &[], &["Install", "Cancel"])),
+            ..SetupView::default()
+        };
+        assert_eq!(view.key(press(KeyCode::Up)), KeyOutcome::Moved);
+        assert_eq!(view.question.as_ref().unwrap().selected, 0);
+        assert_eq!(view.key(press(KeyCode::Down)), KeyOutcome::Moved);
+        assert_eq!(view.key(press(KeyCode::Down)), KeyOutcome::Moved);
+        assert_eq!(view.question.as_ref().unwrap().selected, 1);
+        let mut release = press(KeyCode::Up);
+        release.kind = KeyEventKind::Release;
+        assert_eq!(view.key(release), KeyOutcome::Ignored);
+        assert_eq!(view.key(press(KeyCode::Char('x'))), KeyOutcome::Ignored);
+        assert_eq!(view.key(press(KeyCode::Enter)), KeyOutcome::Answer(1));
+        assert_eq!(view.key(press(KeyCode::Esc)), KeyOutcome::Dismissed);
+    }
+
+    #[test]
+    fn ctrl_c_interrupts_until_the_summary_shows() {
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let mut view = SetupView::default();
+        assert_eq!(view.key(press(KeyCode::Enter)), KeyOutcome::Ignored);
+        assert_eq!(view.key(ctrl_c), KeyOutcome::Interrupt);
+        view.question = Some(Question::new("Install", &[], &["Install", "Cancel"]));
+        assert_eq!(view.key(ctrl_c), KeyOutcome::Interrupt);
+        view.question = None;
+        view.summary = Some(Vec::new());
+        assert_eq!(view.key(ctrl_c), KeyOutcome::Close);
+        assert_eq!(view.key(press(KeyCode::Enter)), KeyOutcome::Close);
+    }
+}

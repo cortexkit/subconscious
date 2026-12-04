@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit Stack (5 modules, download about 64 MB).                                                      
+                                                                                                                        
+  - Daemon (subconscious)                  would update 0.24.78 → 0.24.80                                               
+  - Credential Vault (claustrum)           would install                                                                
+  - Model Runner (broca)                   would install                                                                
+  - Browser and Computer Use (cerebellum)  would install                                                                
+  - Agent Coordination (prefrontal)        would install                                                                
+  - Service Connections (plexus)           would install                                                                
+                                                                                                                        
+  ╭─ Install CortexKit? ─────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  ❯ Install                                                                                                       │  
+  │    Cancel                                                                                                        │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

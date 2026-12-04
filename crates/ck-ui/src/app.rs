@@ -1701,12 +1701,12 @@ fn write_restore(out: &mut impl Write) -> io::Result<()> {
     )
 }
 
-type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+pub(crate) type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
 
 /// Installs a panic hook that restores the terminal before the panic message
 /// prints, so the message lands on the normal screen. Returns the previous
 /// hook for [`restore_panic_hook`].
-fn install_panic_hook() -> Arc<PanicHook> {
+pub(crate) fn install_panic_hook() -> Arc<PanicHook> {
     let prev: Arc<PanicHook> = Arc::new(std::panic::take_hook());
     let chained = Arc::clone(&prev);
     std::panic::set_hook(Box::new(move |info| {
@@ -1717,7 +1717,7 @@ fn install_panic_hook() -> Arc<PanicHook> {
     prev
 }
 
-fn restore_panic_hook(prev: Arc<PanicHook>) {
+pub(crate) fn restore_panic_hook(prev: Arc<PanicHook>) {
     let _ = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| prev(info)));
 }

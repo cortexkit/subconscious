@@ -216,21 +216,22 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
         subc_core::setup::presentation::prompt(
             "CortexKit will now ask you to approve this computer as the message hub so your other computers can connect to it.",
         );
-        retry(
+        let set = retry(
             calls,
             callosum::MODULE,
             HUB_SET,
             json!({"self": true, "only_if_lone": true}),
         )
-        .await
-        .map_err(hub_failure)?;
+        .await;
+        subc_core::setup::presentation::prompt_ended();
+        set.map_err(hub_failure)?;
     }
     subc_core::setup::presentation::prompt(
         "CortexKit will now ask you to approve the shared agents and projects registry so your computers can use the same registry.",
     );
-    let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({}))
-        .await
-        .map_err(registry_failure)?;
+    let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({})).await;
+    subc_core::setup::presentation::prompt_ended();
+    let reply = reply.map_err(registry_failure)?;
     if reply.get("result").unwrap_or(&reply)["state"] != "enabled" {
         return Err(NotDone {
             reason: "Agents and Projects did not report the shared registry as enabled".into(),
@@ -285,13 +286,32 @@ fn report(result: Result<(), NotDone>, json: bool) {
     }
 }
 
+/// The hub question, as both the plain prompt and the setup screen ask it.
+pub(super) const HUB_QUESTION: &str =
+    "Is this your first CortexKit computer, or are you adding one to computers you already have?";
+
+/// The setup screen's answers to [`HUB_QUESTION`], in the order it lists them.
+pub(super) const HUB_CHOICES: [&str; 2] = [
+    "This is my first CortexKit computer",
+    "Add this computer to my other computers",
+];
+
+/// The answer the choice at `index` of [`HUB_CHOICES`] stands for.
+pub(super) fn hub_choice(index: usize) -> Option<SetupComputer> {
+    match index {
+        0 => Some(SetupComputer::First),
+        1 => Some(SetupComputer::Additional),
+        _ => None,
+    }
+}
+
 /// Asks until the answer is "first" or "add". Only end of input (no terminal
 /// answer at all) returns `None`, which skips the hub step; a typo never does.
 fn ask_computer(
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> io::Result<Option<SetupComputer>> {
-    writeln!(output, "Is this your first CortexKit computer, or are you adding one to computers you already have?")?;
+    writeln!(output, "{HUB_QUESTION}")?;
     loop {
         write!(output, "Type first or add: ")?;
         output.flush()?;
@@ -307,16 +327,15 @@ fn ask_computer(
     }
 }
 
-pub(super) async fn run_setup(computer: Option<SetupComputer>, may_ask: bool) {
-    let computer = computer.or_else(|| {
-        if may_ask {
-            ask_computer(&mut io::stdin().lock(), &mut io::stdout().lock())
-                .ok()
-                .flatten()
-        } else {
-            None
-        }
-    });
+/// Asks the hub question as plain lines on the terminal.
+pub(super) fn ask_on_terminal() -> Option<SetupComputer> {
+    ask_computer(&mut io::stdin().lock(), &mut io::stdout().lock())
+        .ok()
+        .flatten()
+}
+
+/// Sets up the hub for the answer given; `None` skips the step.
+pub(super) async fn run_setup(computer: Option<SetupComputer>) {
     match computer {
         Some(SetupComputer::First) => report(
             match connect(None).await {
@@ -556,6 +575,15 @@ mod tests {
             expected.push("entorhinal/identity_log.enable");
             assert_eq!(calls.requests, expected);
         }
+    }
+
+    #[test]
+    fn the_screen_choices_map_to_first_and_additional() {
+        assert_eq!(HUB_CHOICES[0], "This is my first CortexKit computer");
+        assert_eq!(hub_choice(0), Some(SetupComputer::First));
+        assert_eq!(HUB_CHOICES[1], "Add this computer to my other computers");
+        assert_eq!(hub_choice(1), Some(SetupComputer::Additional));
+        assert_eq!(hub_choice(HUB_CHOICES.len()), None);
     }
 
     #[test]

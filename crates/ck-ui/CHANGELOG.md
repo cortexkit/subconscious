@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.17
+
+- Add the `ck setup` screen (`setup` and `screens::setup`): a row per part that
+  changes in place, choice-list questions, an approval panel while a system
+  prompt is up, messages under the list, and a summary closed with Enter. Its
+  loop restores the terminal after the summary, after Ctrl-C and during a panic.
+
 ## 0.9.16
 
 - Use `subc-client-rs` 0.47.0 and `subc-transport` 0.19.0 for the re-released

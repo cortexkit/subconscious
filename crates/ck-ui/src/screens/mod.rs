@@ -13,6 +13,7 @@ pub mod overlays;
 pub mod pairing;
 pub mod save;
 pub mod settings;
+pub mod setup;
 pub mod upgrade;
 pub mod usage;
 

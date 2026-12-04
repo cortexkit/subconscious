@@ -83,11 +83,11 @@ impl SetupLog {
         &self.path
     }
 
-    fn line(&mut self, line: &str) -> io::Result<()> {
+    pub(super) fn line(&mut self, line: &str) -> io::Result<()> {
         writeln!(self.file, "{line}")
     }
 
-    fn flush(&mut self) -> io::Result<()> {
+    pub(super) fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
     }
 }
@@ -201,6 +201,8 @@ impl<W: Write> TerminalRenderer<W> {
             } => self.start(parts, total_download_bytes, dry_run, removing),
             SetupEvent::Part { component, state } => self.change_part(component, state),
             SetupEvent::Prompt { sentence } => self.announce_prompt(sentence),
+            // The plain screen leaves the announcement where it printed it.
+            SetupEvent::PromptEnded => Ok(()),
             SetupEvent::Notice { line } => self.visible_notice(&line),
             SetupEvent::Log { line } => self.log_line(&line),
             SetupEvent::NothingChanged => self.nothing_changed(),
@@ -238,26 +240,12 @@ impl<W: Write> TerminalRenderer<W> {
     }
 
     fn header_line(&self) -> String {
-        let modules = self
-            .parts
-            .iter()
-            .filter(|part| part.component != Component::Core)
-            .count();
-        let module_word = if modules == 1 { "module" } else { "modules" };
-        let action = match (self.removing, self.dry_run) {
-            (true, true) => "This would remove",
-            (true, false) => "This removes",
-            (false, true) => "This would install",
-            (false, false) => "This installs",
-        };
-        if self.removing {
-            format!("{action} CortexKit Stack ({modules} {module_word}).")
-        } else {
-            format!(
-                "{action} CortexKit Stack ({modules} {module_word}, download about {} MB).",
-                megabytes(self.total_download_bytes)
-            )
-        }
+        header_line(
+            &self.parts,
+            self.removing,
+            self.dry_run,
+            self.total_download_bytes,
+        )
     }
 
     fn change_part(&mut self, component: Component, state: PartState) -> io::Result<()> {
@@ -331,9 +319,9 @@ impl<W: Write> TerminalRenderer<W> {
 
     fn nothing_changed(&mut self) -> io::Result<()> {
         self.freeze();
-        write!(self.out, "\nNothing was changed.\n")?;
+        write!(self.out, "\n{NOTHING_CHANGED}\n")?;
         self.epilogue.push(String::new());
-        self.epilogue.push("Nothing was changed.".into());
+        self.epilogue.push(NOTHING_CHANGED.into());
         self.write_details()
     }
 
@@ -347,12 +335,7 @@ impl<W: Write> TerminalRenderer<W> {
             .values()
             .filter(|state| matches!(state, PartState::Done { .. }))
             .count();
-        let total = self.parts.len();
-        let line = if self.removing {
-            format!("Done. {healthy} of {total} parts were removed.")
-        } else {
-            format!("Done. {healthy} of {total} parts are installed and healthy.")
-        };
+        let line = done_line(healthy, self.parts.len(), self.removing);
         write!(self.out, "\n{line}\n")?;
         self.epilogue.push(String::new());
         self.epilogue.push(line);
@@ -368,10 +351,7 @@ impl<W: Write> TerminalRenderer<W> {
             }
         }
         if !self.removing {
-            let settings = format!(
-                "Settings were written to {}.",
-                super::super::components::display_home_path(settings_path)
-            );
+            let settings = settings_line(settings_path);
             writeln!(self.out, "{settings}")?;
             self.epilogue.push(settings);
         }
@@ -395,10 +375,7 @@ impl<W: Write> TerminalRenderer<W> {
             return Ok(());
         }
         self.details_shown = true;
-        let line = format!(
-            "Details: {}",
-            super::super::components::display_home_path(self.log.path())
-        );
+        let line = details_line(self.log.path());
         writeln!(self.out, "{line}")?;
         self.epilogue.push(line);
         self.out.flush()
@@ -430,53 +407,14 @@ impl<W: Write> TerminalRenderer<W> {
     }
 
     fn part_line(&self, component: Component) -> String {
-        let Some(part) = self.parts.iter().find(|part| part.component == component) else {
-            return String::new();
-        };
-        let width = self
-            .parts
-            .iter()
-            .map(|part| part.name.chars().count())
-            .max()
-            .unwrap_or(0);
-        let state = self.states.get(&component).unwrap_or(&PartState::Waiting);
-        let (mark, text) = match state {
-            _ if self.dry_run => (self.mark("-"), part.planned.clone()),
-            PartState::Waiting => (self.mark("-"), "waiting".to_string()),
-            PartState::Working { phrase } => {
-                let phrase = if phrase == "downloading" && part.download_bytes > 0 {
-                    format!("downloading {} MB", megabytes(part.download_bytes))
-                } else {
-                    phrase.clone()
-                };
-                (self.spinner(), phrase)
-            }
-            PartState::Done { result } => (self.mark("ok"), result.clone()),
-            PartState::Limited { reason } => (self.mark("!"), reason.clone()),
-            PartState::Failed { reason } => (self.mark("x"), reason.clone()),
-        };
-        format!("  {mark:<2} {name:<width$}  {text}", name = part.name)
-    }
-
-    fn mark(&self, unicode: &str) -> String {
-        if self.unicode {
-            match unicode {
-                "ok" => "✓".into(),
-                "x" => "✗".into(),
-                _ => unicode.into(),
-            }
-        } else {
-            unicode.into()
-        }
-    }
-
-    fn spinner(&self) -> String {
-        const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-        if self.unicode {
-            FRAMES[self.frame % FRAMES.len()].into()
-        } else {
-            "-".into()
-        }
+        plain_part_line(
+            &self.parts,
+            &self.states,
+            component,
+            self.dry_run,
+            self.unicode,
+            self.frame,
+        )
     }
 
     fn tick(&mut self) {
@@ -529,6 +467,115 @@ impl<W: Write> TerminalRenderer<W> {
 
 fn megabytes(bytes: u64) -> u64 {
     bytes.div_ceil(1_000_000)
+}
+
+/// The last line of a dry run, and of a run the person declined.
+pub(super) const NOTHING_CHANGED: &str = "Nothing was changed.";
+
+/// The line under the title that says what setup does.
+pub(super) fn header_line(
+    parts: &[SetupPart],
+    removing: bool,
+    dry_run: bool,
+    total_download_bytes: u64,
+) -> String {
+    let modules = parts
+        .iter()
+        .filter(|part| part.component != Component::Core)
+        .count();
+    let module_word = if modules == 1 { "module" } else { "modules" };
+    let action = match (removing, dry_run) {
+        (true, true) => "This would remove",
+        (true, false) => "This removes",
+        (false, true) => "This would install",
+        (false, false) => "This installs",
+    };
+    if removing {
+        format!("{action} CortexKit Stack ({modules} {module_word}).")
+    } else {
+        format!(
+            "{action} CortexKit Stack ({modules} {module_word}, download about {} MB).",
+            megabytes(total_download_bytes)
+        )
+    }
+}
+
+/// The summary's count of healthy parts.
+pub(super) fn done_line(healthy: usize, total: usize, removing: bool) -> String {
+    if removing {
+        format!("Done. {healthy} of {total} parts were removed.")
+    } else {
+        format!("Done. {healthy} of {total} parts are installed and healthy.")
+    }
+}
+
+pub(super) fn settings_line(settings_path: &Path) -> String {
+    format!(
+        "Settings were written to {}.",
+        super::super::components::display_home_path(settings_path)
+    )
+}
+
+pub(super) fn details_line(log: &Path) -> String {
+    format!(
+        "Details: {}",
+        super::super::components::display_home_path(log)
+    )
+}
+
+/// A working part's state text: a download names its size when the plan
+/// knows it.
+pub(super) fn working_text(part: &SetupPart, phrase: &str) -> String {
+    if phrase == "downloading" && part.download_bytes > 0 {
+        format!("downloading {} MB", megabytes(part.download_bytes))
+    } else {
+        phrase.to_string()
+    }
+}
+
+/// One part's row as plain text: its mark, its name padded to the longest
+/// name, and its state text.
+pub(super) fn plain_part_line(
+    parts: &[SetupPart],
+    states: &BTreeMap<Component, PartState>,
+    component: Component,
+    dry_run: bool,
+    unicode: bool,
+    frame: usize,
+) -> String {
+    let Some(part) = parts.iter().find(|part| part.component == component) else {
+        return String::new();
+    };
+    let width = parts
+        .iter()
+        .map(|part| part.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mark = |ascii: &str| -> String {
+        match (unicode, ascii) {
+            (true, "ok") => "✓".into(),
+            (true, "x") => "✗".into(),
+            _ => ascii.into(),
+        }
+    };
+    let state = states.get(&component).unwrap_or(&PartState::Waiting);
+    let (mark, text) = match state {
+        _ if dry_run => (mark("-"), part.planned.clone()),
+        PartState::Waiting => (mark("-"), "waiting".to_string()),
+        PartState::Working { phrase } => {
+            const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            let spinner = if unicode {
+                FRAMES[frame % FRAMES.len()]
+            } else {
+                "-"
+            };
+            (spinner.to_string(), working_text(part, phrase))
+        }
+        PartState::Done { result } => (mark("ok"), result.clone()),
+        PartState::Limited { reason } => (mark("!"), reason.clone()),
+        PartState::Failed { reason } => (mark("x"), reason.clone()),
+    };
+    format!("  {mark:<2} {name:<width$}  {text}", name = part.name)
 }
 
 /// Owns the stdout renderer and its spinner while setup runs on the caller.
@@ -631,14 +678,14 @@ impl Drop for TerminalSession {
 }
 
 #[cfg(windows)]
-fn unicode_supported() -> bool {
+pub(super) fn unicode_supported() -> bool {
     // Windows Terminal handles the Unicode marks. Other consoles use plain
     // marks rather than relying on the console's current text encoding.
     std::env::var_os("WT_SESSION").is_some()
 }
 
 #[cfg(not(windows))]
-fn unicode_supported() -> bool {
+pub(super) fn unicode_supported() -> bool {
     if std::env::var("TERM").is_ok_and(|term| term == "dumb") {
         return false;
     }
@@ -890,6 +937,32 @@ mod tests {
         prompted.handle(SetupEvent::Prompt {
             sentence: "macOS will now ask for your password so Credential Vault can protect the vault key.".into(),
         });
+        prompted.handle(SetupEvent::Part {
+            component: Component::Core,
+            state: PartState::Done {
+                result: "installed, running".into(),
+            },
+        });
+        prompted.handle(SetupEvent::Summary {
+            settings_path: PathBuf::from("~/.config/cortexkit/subc.jsonc"),
+        });
+        assert_eq!(
+            normalized(&prompted),
+            include_str!("../../../tests/golden/setup/prompt.txt")
+        );
+    }
+
+    /// The event the full screen uses to close its approval panel changes
+    /// nothing a piped or redirected run prints.
+    #[test]
+    fn a_prompt_that_ends_leaves_the_plain_output_byte_for_byte() {
+        let scratch = ScratchDir::new("setup-render-prompt-ended");
+        let mut prompted = renderer(&scratch, false);
+        started(&mut prompted, false);
+        prompted.handle(SetupEvent::Prompt {
+            sentence: "macOS will now ask for your password so Credential Vault can protect the vault key.".into(),
+        });
+        prompted.handle(SetupEvent::PromptEnded);
         prompted.handle(SetupEvent::Part {
             component: Component::Core,
             state: PartState::Done {

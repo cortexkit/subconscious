@@ -15,6 +15,9 @@ use ratatui::Terminal;
 #[path = "fixtures/resource_snapshot.rs"]
 mod resource_fixture;
 
+#[path = "fixtures/setup_views.rs"]
+mod setup_views;
+
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
 
 /// The design frames' state: broca selected in Modules, "br" typed in the
@@ -73,18 +76,24 @@ fn check(name: &str, app: &App, snap: &Snapshot) {
 }
 
 fn check_at(name: &str, app: &App, snap: &Snapshot, now: Timestamp) {
-    let (w, h) = {
-        let size = name.rsplit('-').next().unwrap();
-        let (w, h) = size.split_once('x').unwrap();
-        (w.parse().unwrap(), h.parse().unwrap())
-    };
-    let buf = render_at(app, snap, w, h, now);
+    let (w, h) = frame_size(name);
+    compare(name, &render_at(app, snap, w, h, now));
+}
+
+/// A golden name's size: `home-120x36` is 120 by 36.
+fn frame_size(name: &str) -> (u16, u16) {
+    let size = name.rsplit('-').next().unwrap();
+    let (w, h) = size.split_once('x').unwrap();
+    (w.parse().unwrap(), h.parse().unwrap())
+}
+
+fn compare(name: &str, buf: &Buffer) {
     let want_txt = std::fs::read_to_string(format!("{GOLDEN}/{name}.txt")).unwrap();
     let want_styles = std::fs::read_to_string(format!("{GOLDEN}/{name}.styles")).unwrap();
     let want_rows: Vec<&str> = want_txt.lines().collect();
-    let got_rows = glyph_rows(&buf);
+    let got_rows = glyph_rows(buf);
     let want_runs: Vec<&str> = want_styles.lines().filter(|l| !l.is_empty()).collect();
-    let got_runs = style_runs(&buf);
+    let got_runs = style_runs(buf);
 
     let mut report = String::new();
     let mut shown = 0;
@@ -785,4 +794,25 @@ fn computer_failure_reasons() {
         );
     }
     assert!(ck_ui::screens::computer::failure_reason("future_reason", "Studio PC").is_none());
+}
+
+/// The `ck setup` screen: the confirmation, parts working, the hub
+/// question, the approval panel, a limited part, a failed part and the
+/// summary. Each frame's view is in `fixtures/setup_views.rs`.
+#[test]
+fn setup_frames() {
+    for name in setup_views::FRAMES {
+        let (w, h) = frame_size(name);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| {
+                ck_ui::screens::setup::render(
+                    f.buffer_mut(),
+                    &setup_views::view(name),
+                    Theme::test(),
+                )
+            })
+            .unwrap();
+        compare(name, terminal.backend().buffer());
+    }
 }

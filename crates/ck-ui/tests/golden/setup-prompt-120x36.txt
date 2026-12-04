@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit Stack (5 modules, download about 64 MB).                                                      
+                                                                                                                        
+  ✓ Daemon (subconscious)                  installed, running                                                           
+  ✓ Credential Vault (claustrum)           installed                                                                    
+  ✓ Model Runner (broca)                   installed                                                                    
+  ✓ Browser and Computer Use (cerebellum)  installed                                                                    
+  ✓ Agent Coordination (prefrontal)        installed                                                                    
+  ⠸ Service Connections (plexus)           configuring                                                                  
+                                                                                                                        
+  ╭─ Waiting for your approval ──────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  CortexKit will now ask you to approve GitHub agent policies so Service Connections can let your coding agents   │  
+  │  use them.                                                                                                       │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                               Working… 

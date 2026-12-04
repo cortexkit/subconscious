@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.81
+
+- Interactive `ck setup` (stdin and stdout are terminals, no `--json`, `TERM` not
+  `dumb`) runs in the `ck` terminal app's full screen: Install/Cancel and the
+  first-or-add-computer question are choice lists, system prompts show in a
+  panel, and the summary stays in the terminal after the screen closes. Every
+  other run keeps the plain output unchanged.
+- Add `SetupEvent::PromptEnded`, emitted when a daemon confirmation returns.
+
 ## 0.24.80
 
 - `ck setup` creates the message-signing key and starts the message bus after the Credential Vault, before starting modules that use the bus. Connected Devices starts with built-in defaults instead of a generated federation profile.

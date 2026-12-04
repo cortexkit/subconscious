@@ -505,7 +505,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         return module_check_script(&running_executable()?, file, *runtime).await;
     }
     if let Command::Setup(request) = &args.command {
-        return ck_setup_cli::setup_command(&running_executable()?, request, ckni).await;
+        return ck_setup_cli::setup_command(&running_executable()?, request, ckni, args.json).await;
     }
     if let Command::SetupExtra(action) = args.command {
         return ck_setup_cli::run(action, args.subc, ckni).await;

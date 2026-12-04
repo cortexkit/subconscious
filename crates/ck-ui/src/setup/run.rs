@@ -1,0 +1,329 @@
+//! The full-screen loop behind [`SetupScreen`].
+//!
+//! Setup runs on the caller's thread and blocks there (downloads, installs,
+//! restarts), so the screen runs on its own thread: it draws the shared
+//! [`SetupView`] ten times a second, reads keys, and answers questions over
+//! a channel. Its [`TerminalGuard`] puts the terminal back when the loop
+//! ends, when the screen is dropped (also while a panic unwinds the setup
+//! thread), and before Ctrl-C ends the process.
+
+use std::io::{self, Write};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crossterm::event::Event;
+use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::Terminal;
+
+use super::{KeyOutcome, Question, SetupView};
+use crate::app::{
+    install_panic_hook, restore_panic_hook, CrosstermRawMode, PanicHook, RawMode, TerminalGuard,
+};
+use crate::theme::{detect_theme, Theme};
+
+/// How long the loop waits for a key before drawing the next spinner frame.
+const TICK: Duration = Duration::from_millis(100);
+
+/// Where the screen reads key presses. The real one is [`TerminalInput`];
+/// tests feed events without a terminal.
+pub trait Input: Send + 'static {
+    /// The next event, or `None` when none came within `timeout`.
+    fn next(&mut self, timeout: Duration) -> io::Result<Option<Event>>;
+}
+
+/// Key presses from the terminal.
+pub struct TerminalInput;
+
+impl Input for TerminalInput {
+    fn next(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
+        if crossterm::event::poll(timeout)? {
+            crossterm::event::read().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// What runs after Ctrl-C, once the terminal is back to normal.
+pub type Interrupt = Box<dyn FnOnce() + Send + 'static>;
+
+enum Command {
+    Ask(Question, Sender<Option<usize>>),
+    /// The summary shows; answer once the person closes it.
+    Close(Sender<()>),
+    /// Clear the terminal and draw every cell again, over anything a child
+    /// program printed on top of the screen.
+    Repaint,
+    Stop,
+}
+
+/// The setup screen while it is on the terminal.
+pub struct SetupScreen {
+    view: Arc<Mutex<SetupView>>,
+    commands: Sender<Command>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    panic_hook: Mutex<Option<Arc<PanicHook>>>,
+}
+
+impl SetupScreen {
+    /// Takes over this process's terminal. `interrupt` runs on Ctrl-C, after
+    /// the terminal is restored.
+    pub fn start(interrupt: Interrupt) -> io::Result<SetupScreen> {
+        let hook = install_panic_hook();
+        let started = (|| {
+            let guard = TerminalGuard::enter(io::stdout(), CrosstermRawMode)?;
+            // The background color query needs raw mode, and must finish
+            // before the loop starts reading keys.
+            let theme = detect_theme();
+            let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+            terminal.clear()?;
+            Ok(Self::spawn(
+                terminal,
+                guard,
+                TerminalInput,
+                theme,
+                interrupt,
+            ))
+        })();
+        match started {
+            Ok(screen) => {
+                *screen
+                    .panic_hook
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+                Ok(screen)
+            }
+            Err(error) => {
+                restore_panic_hook(hook);
+                Err(error)
+            }
+        }
+    }
+
+    /// [`SetupScreen::start`] with every terminal part supplied, so tests
+    /// can run the loop without a terminal.
+    pub fn start_with<B, W, R, I>(
+        terminal: Terminal<B>,
+        out: W,
+        raw: R,
+        input: I,
+        theme: Theme,
+        interrupt: Interrupt,
+    ) -> io::Result<SetupScreen>
+    where
+        B: Backend + Send + 'static,
+        W: Write + Send + 'static,
+        R: RawMode + Send + 'static,
+        I: Input,
+    {
+        let guard = TerminalGuard::enter(out, raw)?;
+        Ok(Self::spawn(terminal, guard, input, theme, interrupt))
+    }
+
+    fn spawn<B, W, R, I>(
+        terminal: Terminal<B>,
+        guard: TerminalGuard<W, R>,
+        input: I,
+        theme: Theme,
+        interrupt: Interrupt,
+    ) -> SetupScreen
+    where
+        B: Backend + Send + 'static,
+        W: Write + Send + 'static,
+        R: RawMode + Send + 'static,
+        I: Input,
+    {
+        let view = Arc::new(Mutex::new(SetupView::default()));
+        let (commands, receiver) = mpsc::channel();
+        let shared = Arc::clone(&view);
+        let thread = thread::Builder::new()
+            .name("ck-setup-screen".into())
+            .spawn(move || {
+                Loop {
+                    terminal,
+                    guard,
+                    input,
+                    theme,
+                    view: shared,
+                    commands: receiver,
+                    interrupt: Some(interrupt),
+                    asked: None,
+                    closing: None,
+                }
+                .run()
+            })
+            .ok();
+        SetupScreen {
+            view,
+            commands,
+            thread: Mutex::new(thread),
+            panic_hook: Mutex::new(None),
+        }
+    }
+
+    /// Changes what the screen shows; the next frame draws it.
+    pub fn update(&self, change: impl FnOnce(&mut SetupView)) {
+        change(&mut lock(&self.view));
+    }
+
+    /// What the screen shows now.
+    pub fn view(&self) -> SetupView {
+        lock(&self.view).clone()
+    }
+
+    /// Asks `question` and waits for the answer: the index of the picked
+    /// choice, or `None` when the person dismissed it or the screen is gone.
+    pub fn ask(&self, question: Question) -> Option<usize> {
+        let (answer, answered) = mpsc::channel();
+        self.commands.send(Command::Ask(question, answer)).ok()?;
+        answered.recv().ok().flatten()
+    }
+
+    /// Draws every cell again on the next frame.
+    pub fn repaint(&self) {
+        let _ = self.commands.send(Command::Repaint);
+    }
+
+    /// Waits until the person closes the summary (set it first with
+    /// [`SetupScreen::update`]), then gives the terminal back. Later calls
+    /// return at once.
+    pub fn close(&self) {
+        let (closed, waiting) = mpsc::channel();
+        if self.commands.send(Command::Close(closed)).is_ok() {
+            let _ = waiting.recv();
+        }
+        self.stop();
+    }
+
+    fn stop(&self) {
+        let _ = self.commands.send(Command::Stop);
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+        let hook = self
+            .panic_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(hook) = hook {
+            restore_panic_hook(hook);
+        }
+    }
+}
+
+impl Drop for SetupScreen {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn lock(view: &Mutex<SetupView>) -> MutexGuard<'_, SetupView> {
+    // A panic while the view was held leaves it readable; the screen should
+    // still be able to restore the terminal and show what it has.
+    view.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Loop<B: Backend, W: Write, R: RawMode, I: Input> {
+    terminal: Terminal<B>,
+    guard: TerminalGuard<W, R>,
+    input: I,
+    theme: Theme,
+    view: Arc<Mutex<SetupView>>,
+    commands: Receiver<Command>,
+    interrupt: Option<Interrupt>,
+    asked: Option<Sender<Option<usize>>>,
+    closing: Option<Sender<()>>,
+}
+
+impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
+    fn run(mut self) {
+        loop {
+            if !self.take_commands() {
+                break;
+            }
+            self.draw();
+            match self.input.next(TICK) {
+                Ok(Some(Event::Key(key))) => {
+                    let outcome = lock(&self.view).key(key);
+                    if !self.act(outcome) {
+                        break;
+                    }
+                }
+                // A resize needs nothing more: the next draw fits the new
+                // size and draws every cell.
+                Ok(_) => {}
+                // Without input the loop still draws; it only must not spin.
+                Err(_) => thread::sleep(TICK),
+            }
+            lock(&self.view).tick += 1;
+        }
+        let _ = self.guard.restore();
+    }
+
+    /// Takes the setup thread's requests. Returns false to stop.
+    fn take_commands(&mut self) -> bool {
+        loop {
+            match self.commands.try_recv() {
+                Ok(Command::Ask(question, answer)) => {
+                    lock(&self.view).question = Some(question);
+                    self.asked = Some(answer);
+                }
+                Ok(Command::Close(closed)) => self.closing = Some(closed),
+                Ok(Command::Repaint) => {
+                    let _ = self.terminal.clear();
+                }
+                Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return false,
+                Err(TryRecvError::Empty) => return true,
+            }
+        }
+    }
+
+    /// Carries out a key press. Returns false to stop.
+    fn act(&mut self, outcome: KeyOutcome) -> bool {
+        match outcome {
+            KeyOutcome::Answer(choice) => self.answer(Some(choice)),
+            KeyOutcome::Dismissed => self.answer(None),
+            KeyOutcome::Close => {
+                if let Some(closed) = self.closing.take() {
+                    let _ = self.guard.restore();
+                    let _ = closed.send(());
+                    return false;
+                }
+            }
+            KeyOutcome::Interrupt => {
+                // Put the terminal back before whatever the interrupt does,
+                // since it usually ends the process.
+                let _ = self.guard.restore();
+                self.asked = None;
+                if let Some(interrupt) = self.interrupt.take() {
+                    interrupt();
+                }
+                return false;
+            }
+            KeyOutcome::Ignored | KeyOutcome::Moved => {}
+        }
+        true
+    }
+
+    fn answer(&mut self, choice: Option<usize>) {
+        lock(&self.view).question = None;
+        if let Some(answer) = self.asked.take() {
+            let _ = answer.send(choice);
+        }
+    }
+
+    fn draw(&mut self) {
+        let view = lock(&self.view).clone();
+        let theme = self.theme;
+        let _ = self
+            .terminal
+            .draw(|frame| crate::screens::setup::render(frame.buffer_mut(), &view, theme));
+    }
+}

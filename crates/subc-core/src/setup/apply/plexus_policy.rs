@@ -128,11 +128,9 @@ async fn enable_when_ready(admin: &Path, connection: &Path) -> Result<bool, Poli
     crate::setup::presentation::prompt(
         "CortexKit will now ask you to approve GitHub agent policies so Service Connections can let your coding agents use them.",
     );
-    let enable = command("enable")
-        .stderr(Stdio::inherit())
-        .output()
-        .await
-        .map_err(|error| format!("could not run policy enable: {error}"))?;
+    let enable = command("enable").stderr(Stdio::inherit()).output().await;
+    crate::setup::presentation::prompt_ended();
+    let enable = enable.map_err(|error| format!("could not run policy enable: {error}"))?;
     crate::setup::presentation::command_output(
         &admin.to_string_lossy(),
         &["agent-policy".into(), "enable".into()],

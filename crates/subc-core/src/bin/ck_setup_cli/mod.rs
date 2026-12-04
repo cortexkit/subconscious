@@ -59,12 +59,41 @@ pub(super) async fn setup_command(
     program: &Path,
     request: &setup::SetupRequest,
     ckni: bool,
+    json: bool,
+) -> Result<(), CkError> {
+    use subc_core::setup::presentation;
+
+    let term = std::env::var("TERM").ok();
+    let full_screen = presentation::full_screen_wanted(
+        io::stdin().is_terminal(),
+        io::stdout().is_terminal(),
+        json,
+        ckni,
+        term.as_deref(),
+    );
+    let session = presentation::SetupSession::start(request.verbose, full_screen)
+        .map_err(CkError::Message)?;
+    let result = {
+        let _events = session.event_scope();
+        run_setup(program, request, ckni, &session).await
+    };
+    // The screen shows an error until it closes; ck prints it afterwards.
+    let error = match &result {
+        Ok(()) | Err(CkError::RenderedExit { .. }) => None,
+        Err(error) => Some(error.to_string()),
+    };
+    session.finish(error.as_deref());
+    result
+}
+
+async fn run_setup(
+    program: &Path,
+    request: &setup::SetupRequest,
+    ckni: bool,
+    session: &subc_core::setup::presentation::SetupSession,
 ) -> Result<(), CkError> {
     use subc_core::setup::presentation::{self, PartState, SetupEvent};
 
-    let session =
-        presentation::TerminalSession::stdout(request.verbose).map_err(CkError::Message)?;
-    let _events = session.event_scope();
     let settings_path = subc_daemon::daemon_config::default_config_path();
     let mut backend =
         setup::SetupBackend::current_with_preview(program.to_path_buf(), request.dry_run)
@@ -148,6 +177,10 @@ pub(super) async fn setup_command(
         .transpose()
         .map_err(CkError::Message)?;
     let confirmed = confirm_setup_if_interactive(request, stdin_terminal, stdout_terminal, || {
+        if let Some(screen) = session.screen() {
+            let question = presentation::confirm_question(request.uninstall);
+            return Ok(screen.ask(question) == Some(0));
+        }
         let answer = confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
             .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")));
         session.account_for_answer_line();
@@ -173,7 +206,22 @@ pub(super) async fn setup_command(
     drop(backend);
     session.freeze();
     if plan.configures_message_bus() {
-        ck_hub_setup::run_setup(request.computer, may_ask).await;
+        let computer = request.computer.or_else(|| {
+            if !may_ask {
+                return None;
+            }
+            match session.screen() {
+                Some(screen) => screen
+                    .ask(ck_ui::setup::Question::new(
+                        "Your computers",
+                        &[ck_hub_setup::HUB_QUESTION],
+                        &ck_hub_setup::HUB_CHOICES,
+                    ))
+                    .and_then(ck_hub_setup::hub_choice),
+                None => ck_hub_setup::ask_on_terminal(),
+            }
+        });
+        ck_hub_setup::run_setup(computer).await;
     }
     presentation::emit(SetupEvent::Summary { settings_path });
     session.check().map_err(CkError::Message)

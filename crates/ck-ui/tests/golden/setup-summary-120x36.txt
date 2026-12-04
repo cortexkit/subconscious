@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit Stack (5 modules, download about 64 MB).                                                      
+                                                                                                                        
+  ! Daemon (subconscious)                  installed; joining your other computers is not finished. The steps follow.   
+  ✓ Credential Vault (claustrum)           installed                                                                    
+  ✓ Model Runner (broca)                   installed                                                                    
+  ! Browser and Computer Use (cerebellum)  installed; the agent browser stays off until Google Chrome is installed.     
+  ✓ Agent Coordination (prefrontal)        installed                                                                    
+  ✓ Service Connections (plexus)           installed                                                                    
+                                                                                                                        
+  Message-bus hub: join your existing computers:                                                                        
+    1. On the new computer, run `ck callosum enroll`; approve the enrollment on an existing device.                     
+    2. On each computer, run `ck callosum pair --computer <name of the other computer>`.                                
+    3. On the new computer, run `ck hub join <hub computer>`.                                                           
+                                                                                                                        
+  ╭─ Summary ────────────────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  Done. 4 of 6 parts are installed and healthy.                                                                   │  
+  │  Daemon (subconscious): installed; joining your other computers is not finished. The steps follow.               │  
+  │  Browser and Computer Use (cerebellum): installed; the agent browser stays off until Google Chrome is            │  
+  │  installed.                                                                                                      │  
+  │  Settings were written to ~/.config/cortexkit/subc.jsonc.                                                        │  
+  │  Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log                                              │  
+  │                                                                                                                  │  
+  │  Press Enter to close                                                                                            │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏎  close                                                                                                              

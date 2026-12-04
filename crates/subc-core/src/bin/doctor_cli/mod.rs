@@ -38,7 +38,7 @@ usage:
   ck doctor --agent --stream [--from <file>] [--parent-window <handle>]
   ck doctor --json --stream [--from <file>] [--evidence]
   ck doctor --fix --json --stream --only <key>@<digest>[,...] [--force] [--evidence] [--parent-window <handle>]
-  ck doctor --issue --json --preview
+  ck doctor --issue --json --preview [--words-stdin]
   ck doctor --issue --json --stream --submit <digest> [--parent-window <handle>]
 
   --verbose        include every diagnostic note in plain text
@@ -48,6 +48,7 @@ usage:
   --fix            attempt to undo an update when offered, or ask to apply module fixes
   --issue          save sanitized module reports and ask before filing publicly
   --preview        save and print the sanitized issue send set without filing
+  --words-stdin    read the reporter's UTF-8 words from stdin for the issue preview
   --submit         ask for approval and file a saved send set by digest
   --agent          open the standalone Pi rescue agent for the local stack
   --forget         with --agent, remove only the local rescue login and exit

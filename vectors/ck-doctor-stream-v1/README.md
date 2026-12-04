@@ -7,12 +7,14 @@ Each sample has UTF-8, LF-terminated `<name>.stdout.jsonl` and a decimal `<name>
 Check without contacting a host daemon, OS prompt, model provider or GitHub:
 
 ```sh
+cargo build -p subc-core --features test-support --bin doctor-module-fixture
 cargo test -p subc-core --features test-support --bin ck doctor_stream_vectors
 ```
 
 For an intentional wire change, inspect the diff after regenerating:
 
 ```sh
+cargo build -p subc-core --features test-support --bin doctor-module-fixture
 UPDATE_GOLDEN=1 cargo test -p subc-core --features test-support --bin ck doctor_stream_vectors
 (cd vectors/ck-doctor-stream-v1 && LC_ALL=C shasum -a 256 */*.exit */*.jsonl */SHA256SUMS > SHA256SUMS)
 ```

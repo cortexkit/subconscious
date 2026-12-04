@@ -124,7 +124,12 @@ pub(super) fn route(argv: &[OsString]) -> Option<i32> {
     })();
     if !streaming {
         return Some(match outcome {
-            Ok(_) => match issue::preview(&mut std::io::stdout().lock()) {
+            Ok((options, _)) => match issue::preview(
+                &mut std::io::stdout().lock(),
+                options
+                    .has("--words-stdin")
+                    .then(|| std::io::stdin().lock()),
+            ) {
                 Ok(()) => 0,
                 Err(error) => {
                     eprintln!("Could not preview the doctor issue report: {error}");
@@ -234,6 +239,7 @@ fn parse<'a>(mut flags: impl Iterator<Item = &'a OsString>) -> Result<Options, R
             Some("--force") => "--force",
             Some("--evidence") => "--evidence",
             Some("--preview") => "--preview",
+            Some("--words-stdin") => "--words-stdin",
             Some("--from") => "--from",
             Some("--only") => "--only",
             Some("--parent-window") => "--parent-window",
@@ -365,7 +371,7 @@ fn validate(
             "--parent-window",
         ],
         Some(Mode::Issue) if !streaming && options.has("--json") && options.has("--preview") => {
-            &["--issue", "--json", "--preview"]
+            &["--issue", "--json", "--preview", "--words-stdin"]
         }
         _ => {
             return Err(Refusal::usage(

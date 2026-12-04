@@ -1188,6 +1188,75 @@ fn doctor_issue_refuses_non_public_api_responses_without_gh() {
 }
 
 #[test]
+fn doctor_issue_preview_reads_words_only_from_stdin() {
+    let mut rig = Rig::new();
+    rig.program("doctor-fixture", json!({}));
+    #[cfg(target_os = "linux")]
+    rig.seed_install();
+    let _daemon = WireDaemon::start(&rig, None, StartReply::Ack);
+    let api = FakeApi::public();
+    let preview = |extra: &[&str]| {
+        let mut command = rig.command(&["doctor", "--issue", "--json", "--preview"]);
+        command
+            .args(extra)
+            .env("CK_DOCTOR_WORDS", "words-from-environment")
+            .env("CK_DOCTOR_TEST_GITHUB_API", &api.base);
+        command
+    };
+
+    let input = rig.root.join("preview-input");
+    fs::write(&input, "words-from-stdin").unwrap();
+    for (flags, expected) in [
+        (vec![], ""),
+        (
+            vec!["--words-stdin"],
+            "In the person's own words:\nwords-from-stdin",
+        ),
+    ] {
+        let output = preview(&flags)
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let shown: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let body: Value =
+            serde_json::from_str(shown["targets"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["description"], expected);
+        assert!(!text(&output.stdout).contains("words-from-environment"));
+    }
+
+    let argv = preview(&["--words-stdin=words-from-argv"])
+        .output()
+        .unwrap();
+    assert_eq!(argv.status.code(), Some(2));
+    assert!(argv.stdout.is_empty());
+    assert!(!text(&argv.stderr).contains("words-from-argv"));
+
+    fs::write(&input, "x".repeat(4_001)).unwrap();
+    let oversize = preview(&["--words-stdin"])
+        .stdin(fs::File::open(&input).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(oversize.status.code(), Some(2));
+    assert!(oversize.stdout.is_empty());
+    assert!(text(&oversize.stderr).contains("words_too_long:"));
+
+    doctor_stream_refusal(
+        rig.output(&[
+            "doctor",
+            "--issue",
+            "--json",
+            "--stream",
+            "--submit",
+            &format!("sha256:{}", "0".repeat(64)),
+            "--words-stdin",
+        ]),
+        "usage",
+        Some("issue"),
+    );
+}
+
+#[test]
 fn doctor_issue_file_and_fallback_use_the_preview_and_hide_private_id() {
     const PRIVATE: &str = "person-doctor@example.invalid";
     for (auth, create, outcome) in [

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.73
+
+- `ck doctor --issue` previews can include the reporter's scrubbed words from stdin and show GitHub CLI sign-in state before confirmation.
+
 ## 0.24.72
 
 - Tests: the in-place upgrade rig starts again on another port when a parallel test took the one it picked, instead of failing "daemon did not come up".

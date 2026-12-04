@@ -582,7 +582,7 @@ On Windows, an app starts `ck` without a console window.
 | check | `ck doctor --json --stream` | `--from <file>`, `--evidence` |
 | fix | `ck doctor --fix --json --stream --only <key>@<digest>[,<key>@<digest>...]` | `--force`, `--evidence`, `--parent-window <handle>` |
 | agent | `ck doctor --agent --stream` | `--from <file>`, `--parent-window <handle>` |
-| issue preview | `ck doctor --issue --json --preview` | none |
+| issue preview | `ck doctor --issue --json --preview` | `--words-stdin` |
 | issue submit | `ck doctor --issue --json --stream --submit <digest>` | `--parent-window <handle>` |
 
 The additional options are accepted only where listed. `--stream` rejects
@@ -614,8 +614,9 @@ characters; truncation ends with `…`.
 | issue preview | Preview printed | Not used | Refusal; nothing on stdout |
 | issue submit | Every target filed | A filing failed | Refusal, report changed, or confirmation declined, unavailable or cancelled |
 
-Check and preview do not read stdin. A check only reads state, so an app can
-stop it by ending the process; no `end` is written in that case.
+Check does not read stdin. Issue preview reads stdin only with `--words-stdin`.
+A check only reads state, so an app can stop it by ending the process; no `end`
+is written in that case.
 
 #### Check events
 
@@ -747,8 +748,9 @@ already-approved nested fix finishes and its results are forwarded before
 Submit checks each previewed destination's repository and visibility before
 prompting and again after approval. An empty send set, missing or unreadable
 snapshot, or changed destination emits `error` and ends with exit 2. Nothing
-is filed in those cases. After approval and a successful recheck, `ck` files
-the exact saved text for each target.
+is filed in those cases. After approval and a successful recheck, `ck` checks
+GitHub CLI sign-in and files the exact saved text for each target. The sign-in
+state shown in the preview does not authorize filing.
 
 Fix and issue `confirm_wait.prompt` text matches the OS prompt. Long names
 are shortened with an ellipsis to fit the prompt; `plan` and the issue
@@ -771,12 +773,34 @@ fenced, untrusted context in its consent text.
 ### `ck.doctor.issue_preview/v1`
 
 `ck doctor --issue --json --preview` writes one JSON object:
-`{schema:"ck.doctor.issue_preview/v1",digest,targets:[{owner,repository,public,title,text}],kept_local:[{owner,sentence}]}`.
+`{schema:"ck.doctor.issue_preview/v1",digest,targets:[{owner,repository,public,title,text}],kept_local:[{owner,sentence}],gh?:{state,login?}}`.
 `digest` is `sha256:` of the canonical compact JSON of `targets`; each target's
 keys are sorted. Each `text` is the sanitized body that would be filed in that
 target's repository. The preview saves an owner-only snapshot keyed by the
 digest; submission does not rebuild the report from a later clock or log tail.
 Nothing is filed by previewing.
+
+To add the person's own words, run `ck doctor --issue --json --preview
+--words-stdin`. Write the words as UTF-8 to the child's stdin and close the
+pipe. Do not send the words in arguments or environment variables. Input longer
+than 4,000 Unicode code points is refused, not truncated: `ck` exits 2 with
+`words_too_long` on stderr and nothing on stdout. Invalid UTF-8 or unreadable
+stdin is also refused (`words_input`). The same secret scrubber used for report
+text runs on the words. Review the result before sending: the scrubber cannot
+catch every secret. If nothing remains, the report adds no section.
+Otherwise each target's `text` includes an “In the person's own words:” section
+in its description. The words are part of the target text and thus of the
+digest. When the words change, show a fresh preview and submit only its digest.
+Submit takes no words and cannot file one set using the digest for another.
+
+The preview may include `gh:{state,login?}`. `state` is `missing` when the
+GitHub CLI is not found, `signed_out` when it reports no working GitHub.com
+sign-in, `signed_in` when it reports a working sign-in, or `unknown` when the
+check cannot be read or times out. `login`, when present, is the account name
+reported by `gh`. Versions of `gh` that do not support JSON status give
+`unknown`. Older previews omit `gh`; treat that as `unknown` too. A `gh`
+problem does not stop previewing. This information is not part of the snapshot
+or its digest.
 
 The [sample streams](../vectors/ck-doctor-stream-v1/README.md) are intended for
 reader development. Pin the `ck-doctor-stream-v1` tag (or a later `v1.N` tag)

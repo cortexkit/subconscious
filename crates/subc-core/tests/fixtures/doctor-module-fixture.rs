@@ -270,6 +270,24 @@ fn fake_gh() {
     let (auth, create, sleep_ms) =
         serde_json::from_slice::<(i32, i32, u64)>(&fs::read("gh.json").unwrap()).unwrap();
     let code = match kind.as_str() {
+        "auth" if args.get(4).is_some_and(|arg| arg == "--json") => {
+            assert_eq!(
+                args,
+                [
+                    "auth",
+                    "status",
+                    "--hostname",
+                    "github.com",
+                    "--json",
+                    "hosts"
+                ]
+            );
+            thread::sleep(Duration::from_millis(sleep_ms));
+            if let Ok(bytes) = fs::read("gh.preview") {
+                io::stdout().write_all(&bytes).unwrap();
+            }
+            auth
+        }
         "auth" => auth,
         "issue" => {
             let index = args.iter().position(|arg| arg == "--body-file").unwrap();

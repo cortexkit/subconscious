@@ -16,29 +16,51 @@ fn doctor_stream_vectors_issue() {
         reads: AtomicU32::new(0),
     };
     SAMPLE_REPORT.set(Some((Duration::from_millis(1_788_602_402_000), [7; 32])));
-    let snapshot = prepare_preview(
-        &data,
-        [
-            (&alpha, manifest_for("alpha", ALPHA_TAIL)),
-            (&beta, manifest_for("beta", BETA_TAIL)),
-        ],
-        &logs,
-        |_| true,
-    )
-    .unwrap();
+    let build = |input| {
+        prepare_preview(
+            &data,
+            [
+                (&alpha, manifest_for("alpha", ALPHA_TAIL)),
+                (&beta, manifest_for("beta", BETA_TAIL)),
+            ],
+            &logs,
+            &read_words(input).unwrap(),
+            |_| true,
+        )
+        .unwrap()
+    };
+    let snapshot = build(b"".as_slice());
+    let with_words = build(b"The module stopped after I resumed my laptop.\n".as_slice());
     SAMPLE_REPORT.set(None);
-    let mut preview = Vec::new();
-    write_preview(&data, &snapshot, &mut preview).unwrap();
-    assert_eq!(preview.last(), Some(&b'\n'));
-    assert!(!preview.contains(&b'\r'));
-    let document: Value = serde_json::from_slice(&preview).unwrap();
+
+    let mut suite = Suite::new("issue");
+    let bin = fake_gh_on_path(&data);
+    let no_gh = data.join("empty-path");
+    fs::create_dir(&no_gh).unwrap();
+    fs::write(data.join("gh.json"), "[0,0,0]").unwrap();
+    let signed_in = r#"{"hosts":{"github.com":[{"active":false,"state":"error","login":"other-user"},{"active":true,"state":"success","login":"example-user"}]}}"#;
+    let mut preview = |name, snapshot: &Snapshot, path: &Path, stdout, expected| {
+        fs::write(data.join("gh.preview"), stdout).unwrap();
+        let (gh, _) = observe_fake_gh(&data, path, GH_LIMIT);
+        let mut bytes = Vec::new();
+        write_preview(&data, snapshot, gh, &mut bytes).unwrap();
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        assert!(!bytes.contains(&b'\r'));
+        let document: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(document["gh"], expected, "{name}");
+        assert_eq!(document["digest"], snapshot.digest, "{name}");
+        suite.sample(name, bytes, 0);
+        document
+    };
+    let document = preview("preview", &snapshot, &bin, "unreadable", json!({"state":"unknown"}));
     assert_eq!(document["schema"], PREVIEW_SCHEMA);
     assert_eq!(document["targets"][0]["owner"], "alpha");
     assert_eq!(document["targets"][1]["owner"], "beta");
     assert_eq!(document["kept_local"], json!([]));
-
-    let mut suite = Suite::new("issue");
-    suite.sample("preview", preview, 0);
+    preview("preview-gh-missing", &snapshot, &no_gh, "", json!({"state":"missing"}));
+    preview("preview-gh-signed-out", &snapshot, &bin, r#"{"hosts":{}}"#, json!({"state":"signed_out"}));
+    preview("preview-gh-signed-in", &snapshot, &bin, signed_in, json!({"state":"signed_in","login":"example-user"}));
+    preview("preview-with-words", &with_words, &bin, signed_in, json!({"state":"signed_in","login":"example-user"}));
     logs.changed.store(true, Relaxed);
     for (name, expected) in [("approved", 0), ("cancelled", 2), ("changed-snapshot", 2)] {
         let mut output = Vec::new();

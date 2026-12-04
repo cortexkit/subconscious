@@ -160,6 +160,77 @@ fn success(stdout: &str) -> Option<io::Result<Output>> {
     }))
 }
 
+fn fake_gh_on_path(data: &Path) -> PathBuf {
+    let bin = data.join("fake-bin");
+    fs::create_dir(&bin).unwrap();
+    let gh = bin.join(format!("gh{}", std::env::consts::EXE_SUFFIX));
+    let fixture = cortexkit_test_support::cargo_profile_bin("doctor-module-fixture");
+    fs::hard_link(&fixture, &gh)
+        .or_else(|_| fs::copy(&fixture, &gh).map(|_| ()))
+        .unwrap();
+    bin
+}
+
+fn observe_fake_gh(data: &Path, path: &Path, limit: Duration) -> (GhState, Option<io::ErrorKind>) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let interrupt = Interrupt::default();
+    let mut error = None;
+    let exe = path.join(format!("gh{}", std::env::consts::EXE_SUFFIX));
+    let command = if cfg!(windows) && !exe.exists() {
+        // Windows also searches the parent's PATH. Test a known-missing
+        // executable so a developer's real gh cannot handle this request.
+        tokio::process::Command::new(exe)
+    } else {
+        gh()
+    };
+    let state = runtime.block_on(async {
+        preview_gh(command, |command| {
+            command.env("PATH", path).current_dir(data);
+            let result = run_gh_until(
+                &interrupt,
+                "gh auth status",
+                command,
+                None,
+                Instant::now() + limit,
+            );
+            error = result
+                .as_ref()
+                .and_then(|result| result.as_ref().err())
+                .map(io::Error::kind);
+            result
+        })
+    });
+    (state, error)
+}
+
+#[test]
+fn doctor_issue_gh_timeout_is_unknown() {
+    let scratch = ScratchDir::new("doctor-issue-gh-timeout");
+    let data = fs::canonicalize(scratch.path()).unwrap();
+    let bin = fake_gh_on_path(&data);
+    fs::write(data.join("gh.json"), "[0,0,5000]").unwrap();
+    fs::write(data.join("gh.preview"), r#"{"hosts":{}}"#).unwrap();
+    let (state, error) = observe_fake_gh(&data, &bin, Duration::from_secs(1));
+    assert_eq!(error, Some(io::ErrorKind::TimedOut));
+    assert!(matches!(state, GhState::Unknown));
+}
+
+#[test]
+fn doctor_issue_gh_nonzero_exit_with_json_status_is_still_read() {
+    let scratch = ScratchDir::new("doctor-issue-gh-nonzero");
+    let data = fs::canonicalize(scratch.path()).unwrap();
+    let bin = fake_gh_on_path(&data);
+    fs::write(data.join("gh.json"), "[1,0,0]").unwrap();
+    fs::write(data.join("gh.preview"), r#"{"hosts":{"github.com":[]}}"#).unwrap();
+    let (state, error) = observe_fake_gh(&data, &bin, Duration::from_secs(10));
+    assert_eq!(error, None);
+    assert!(matches!(state, GhState::SignedOut));
+}
+
 #[test]
 fn doctor_issue_preview_submits_each_owners_exact_frozen_text_with_real_clock() {
     let scratch = ScratchDir::new("doctor-issue-preview");
@@ -180,6 +251,7 @@ fn doctor_issue_preview_submits_each_owners_exact_frozen_text_with_real_clock() 
                 (&gamma, ManifestOutcome::Invalid),
             ],
             &logs,
+            "",
             |_| true,
         )
         .unwrap()
@@ -187,14 +259,22 @@ fn doctor_issue_preview_submits_each_owners_exact_frozen_text_with_real_clock() 
     let before = report_time().unwrap();
     let snapshot = build();
     let mut preview = Vec::new();
-    write_preview(data, &snapshot, &mut preview).unwrap();
+    write_preview(data, &snapshot, GhState::Unknown, &mut preview).unwrap();
     let saved = data
         .join("doctor/reports")
         .join(snapshot_name(&snapshot.digest).unwrap());
-    assert_eq!(fs::read(&saved).unwrap(), preview);
     assert_private(&saved);
     assert!(preview.ends_with(b"\n"));
     let document: Value = serde_json::from_slice(&preview).unwrap();
+    let mut snapshot_document = document.clone();
+    assert_eq!(
+        snapshot_document.as_object_mut().unwrap().remove("gh"),
+        Some(json!({"state":"unknown"})),
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&saved).unwrap()).unwrap(),
+        snapshot_document,
+    );
     assert_eq!(document["schema"], "ck.doctor.issue_preview/v1");
     assert_eq!(document["digest"], snapshot.digest);
     assert_eq!(document["kept_local"][0]["owner"], "gamma");
@@ -375,6 +455,83 @@ fn doctor_issue_digest_hashes_only_canonical_targets() {
 }
 
 #[test]
+fn doctor_issue_words_change_digest_and_mismatched_words_are_refused() {
+    let scratch = ScratchDir::new("doctor-issue-words");
+    let data = scratch.path();
+    let alpha = program(data, "alpha");
+    let logs = Logs {
+        changed: AtomicBool::new(false),
+        reads: AtomicU32::new(0),
+    };
+    SAMPLE_REPORT.set(Some((Duration::from_secs(100), [7; 32])));
+    let build = |words| {
+        let description = read_words(words).unwrap();
+        prepare_preview(
+            data,
+            [(&alpha, manifest_for("alpha", ALPHA_TAIL))],
+            &logs,
+            &description,
+            |_| true,
+        )
+        .unwrap()
+    };
+    let without_words = build(b"".as_slice());
+    let scrubbed_empty = build(b" sk-this-is-a-fixture-token \n".as_slice());
+    let with_words = build(b"It failed on restart. sk-this-is-a-fixture-token".as_slice());
+    let changed_words = build(b"It failed on login.".as_slice());
+    SAMPLE_REPORT.set(None);
+    let report: Value = serde_json::from_str(&with_words.targets[0].text).unwrap();
+    assert_eq!(
+        report["description"],
+        "In the person's own words:\nIt failed on restart. [redacted]"
+    );
+    assert!(!with_words.targets[0]
+        .text
+        .contains("sk-this-is-a-fixture-token"));
+    assert_eq!(without_words.digest, scrubbed_empty.digest);
+    assert_ne!(without_words.digest, with_words.digest);
+    assert_ne!(with_words.digest, changed_words.digest);
+
+    for (confirmed, replacement) in [(&without_words, &with_words), (&with_words, &without_words)] {
+        let mut substituted = serde_json::to_value(replacement).unwrap();
+        substituted["digest"] = json!(confirmed.digest);
+        save_snapshot(
+            data,
+            &confirmed.digest,
+            &serde_json::to_vec(&substituted).unwrap(),
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        let code = submit_snapshot(
+            &mut stream::Events::new(&mut output),
+            || load_snapshot(data, &confirmed.digest).ok(),
+            |_| panic!("a mismatch must be refused before destination checks"),
+            |_| panic!("a mismatch must not prompt"),
+            |_| panic!("a mismatch must not file"),
+        )
+        .unwrap();
+        assert_eq!(code, 2);
+        let frames = lines(&output, &["start", "error", "end"], code);
+        assert_eq!(frames[1]["sentence"], CHANGED);
+    }
+}
+
+#[test]
+fn doctor_issue_words_limit_counts_unicode_code_points() {
+    let at_limit = "😀".repeat(4_000);
+    assert_eq!(
+        read_words(at_limit.as_bytes()).unwrap(),
+        format!("In the person's own words:\n{at_limit}")
+    );
+    for too_long in ["😀".repeat(4_001), "x".repeat(4_001)] {
+        let error = read_words(too_long.as_bytes()).unwrap_err();
+        assert!(error.to_string().starts_with("words_too_long:"));
+    }
+    let invalid_utf8 = read_words(b"\xff".as_slice()).unwrap_err();
+    assert!(invalid_utf8.to_string().starts_with("words_input:"));
+}
+
+#[test]
 fn doctor_issue_submit_refuses_missing_or_tampered_snapshot_without_prompting() {
     let scratch = ScratchDir::new("doctor-issue-missing");
     let data = scratch.path();
@@ -396,7 +553,7 @@ fn doctor_issue_submit_refuses_missing_or_tampered_snapshot_without_prompting() 
     };
     send();
     snapshot.targets[1].text = "Tampered bytes\n".into();
-    write_preview(data, &snapshot, &mut io::sink()).unwrap();
+    write_preview(data, &snapshot, GhState::Unknown, &mut io::sink()).unwrap();
     send();
 }
 

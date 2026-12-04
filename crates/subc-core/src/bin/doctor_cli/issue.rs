@@ -42,8 +42,10 @@ pub(super) use filing::{file, preview, submit};
 
 mod filing {
     use std::{
+        collections::HashMap,
         ffi::{OsStr, OsString},
         fs::File,
+        io::Read,
         path::{Path, PathBuf},
         process::{Output, Stdio},
         sync::Arc,
@@ -93,6 +95,7 @@ mod filing {
     const PUBLIC_CHECK_LIMIT: Duration = Duration::from_secs(10);
     const GH_LIMIT: Duration = Duration::from_secs(60);
     const REPORT_BYTES: usize = 64 * 1024;
+    const WORDS_CHARS: usize = 4_000;
     const FALLBACK_URL_CHARS: usize = 8_000;
     #[cfg(unix)]
     const DIRECTORY_FLAGS: OFlags = OFlags::DIRECTORY
@@ -113,6 +116,25 @@ mod filing {
         digest: String,
         targets: Vec<Target>,
         kept_local: Vec<KeptLocal>,
+    }
+
+    #[derive(Serialize)]
+    struct Preview<'a> {
+        #[serde(flatten)]
+        snapshot: &'a Snapshot,
+        gh: GhState,
+    }
+
+    #[derive(Serialize)]
+    #[serde(tag = "state", rename_all = "snake_case")]
+    enum GhState {
+        Missing,
+        SignedOut,
+        SignedIn {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            login: Option<String>,
+        },
+        Unknown,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -138,7 +160,39 @@ mod filing {
         Ok(format!("sha256:{:x}", Sha256::digest(canonical)))
     }
 
-    pub(in super::super) fn preview(out: &mut impl Write) -> io::Result<()> {
+    fn read_words(input: impl Read) -> io::Result<String> {
+        const MAX_BYTES: usize = WORDS_CHARS * 4;
+        let too_long = || io::Error::other("words_too_long: Use at most 4,000 characters.");
+        let mut bytes = Vec::new();
+        // Bound memory even when the pipe contains more data than a report can use.
+        input
+            .take((MAX_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| io::Error::other("words_input: Could not read words from stdin."))?;
+        if bytes.len() > MAX_BYTES {
+            return Err(too_long());
+        }
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| io::Error::other("words_input: Words from stdin must be UTF-8."))?;
+        if text.chars().count() > WORDS_CHARS {
+            return Err(too_long());
+        }
+        let scrubbed = redact_secrets(text);
+        let words = scrubbed.trim();
+        // The scrubber leaves a marker even if it removed all the reporter's words.
+        if words.is_empty()
+            || (scrubbed != text && words.split_whitespace().all(|word| word == "[redacted]"))
+        {
+            return Ok(String::new());
+        }
+        Ok(format!("In the person's own words:\n{words}"))
+    }
+
+    pub(in super::super) fn preview(
+        out: &mut impl Write,
+        words: Option<impl Read>,
+    ) -> io::Result<()> {
+        let description = words.map(read_words).transpose()?.unwrap_or_default();
         let data = setup::data_directory().map_err(io::Error::other)?;
         let terminal = Arc::new(Terminal::default());
         let interrupt = Arc::new(Interrupt::default());
@@ -158,19 +212,27 @@ mod filing {
         );
         let mut checked = run.checked;
         let manifests = manifests(&mut checked, &interrupt);
-        let snapshot = prepare_preview(&data, manifests, logs.as_ref(), |repository| {
-            public_now(repository, github_api.as_deref(), &interrupt)
-        })?;
+        let snapshot = prepare_preview(
+            &data,
+            manifests,
+            logs.as_ref(),
+            &description,
+            |repository| public_now(repository, github_api.as_deref(), &interrupt),
+        )?;
+        let gh = preview_gh(gh(), |command| {
+            run_gh(&interrupt, "gh auth status", command, None)
+        });
         if interrupt.signal().is_some() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        write_preview(&data, &snapshot, out)
+        write_preview(&data, &snapshot, gh, out)
     }
 
     fn prepare_preview<'a>(
         data: &Path,
         manifests: impl IntoIterator<Item = (&'a CheckedProgram, ManifestOutcome)>,
         logs: &dyn LogFallback,
+        description: &str,
         mut public: impl FnMut(&str) -> bool,
     ) -> io::Result<Snapshot> {
         let mut targets = Vec::new();
@@ -180,7 +242,8 @@ mod filing {
                 ManifestOutcome::Valid(manifest) => {
                     let title = redact_secrets(&default_title(program)).into_owned();
                     let now = report_time()?;
-                    let text = report_text(data, now, program, &manifest, logs, &title, "")?;
+                    let text =
+                        report_text(data, now, program, &manifest, logs, &title, description)?;
                     if let Some(repository) =
                         github_repository(manifest.repository()).filter(|repo| public(repo))
                     {
@@ -225,11 +288,18 @@ mod filing {
         })
     }
 
-    fn write_preview(data: &Path, snapshot: &Snapshot, out: &mut impl Write) -> io::Result<()> {
+    fn write_preview(
+        data: &Path,
+        snapshot: &Snapshot,
+        gh: GhState,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
         let mut bytes = serde_json::to_vec(snapshot)?;
         bytes.push(b'\n');
         save_snapshot(data, &snapshot.digest, &bytes)?;
-        out.write_all(&bytes)?;
+        // Sign-in can change before approval and is not part of the saved send set.
+        serde_json::to_writer(&mut *out, &Preview { snapshot, gh })?;
+        out.write_all(b"\n")?;
         out.flush()
     }
 
@@ -767,6 +837,58 @@ mod filing {
         command
     }
 
+    fn preview_gh(
+        mut command: tokio::process::Command,
+        run: impl FnOnce(&mut tokio::process::Command) -> Option<io::Result<Output>>,
+    ) -> GhState {
+        let result = run(command.args([
+            "auth",
+            "status",
+            "--hostname",
+            "github.com",
+            "--json",
+            "hosts",
+        ]));
+        let output = match result {
+            // gh can exit non-zero when no account is signed in. When it still
+            // prints a JSON status, the parse below decides, not the exit code.
+            Some(Ok(output)) if output.status.success() || !output.stdout.is_empty() => output,
+            Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => return GhState::Missing,
+            _ => return GhState::Unknown,
+        };
+
+        #[derive(Deserialize)]
+        struct Status {
+            hosts: HashMap<String, Vec<Account>>,
+        }
+        #[derive(Deserialize)]
+        struct Account {
+            active: bool,
+            state: String,
+            login: Option<String>,
+        }
+        let Ok(mut status) = serde_json::from_slice::<Status>(&output.stdout) else {
+            // Older versions of gh may not support JSON status.
+            return GhState::Unknown;
+        };
+        let accounts = status.hosts.remove("github.com").unwrap_or_default();
+        if accounts.is_empty() {
+            return GhState::SignedOut;
+        }
+        // Only the active account controls which credentials gh will file with.
+        let mut active = accounts.into_iter().filter(|account| account.active);
+        match (active.next(), active.next()) {
+            (Some(account), None) => match account.state.as_str() {
+                "success" => GhState::SignedIn {
+                    login: account.login.filter(|login| !login.trim().is_empty()),
+                },
+                "error" => GhState::SignedOut,
+                _ => GhState::Unknown,
+            },
+            _ => GhState::Unknown,
+        }
+    }
+
     fn create_command(repository: &str, title: &str, path: &Path) -> tokio::process::Command {
         let mut command = gh();
         command
@@ -798,7 +920,22 @@ mod filing {
         command: &mut tokio::process::Command,
         body: Option<&[u8]>,
     ) -> Option<io::Result<Output>> {
-        let deadline = Instant::now() + GH_LIMIT;
+        run_gh_until(
+            interrupt,
+            operation,
+            command,
+            body,
+            Instant::now() + GH_LIMIT,
+        )
+    }
+
+    fn run_gh_until(
+        interrupt: &Interrupt,
+        operation: &'static str,
+        command: &mut tokio::process::Command,
+        body: Option<&[u8]>,
+        deadline: Instant,
+    ) -> Option<io::Result<Output>> {
         let _guard = interrupt.protect(operation, deadline)?;
         Some(tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {

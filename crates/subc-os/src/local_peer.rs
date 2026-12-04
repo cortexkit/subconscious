@@ -83,6 +83,34 @@ pub struct CapturedPeer {
     observation: ObservedPeer,
     #[cfg(target_os = "macos")]
     token: Option<macos::AuditToken>,
+    #[cfg(target_os = "linux")]
+    linux_peer: Option<std::sync::Arc<LinuxSocketPeer>>,
+}
+
+/// Linux socket credentials and the kernel handle for the process that connected.
+/// A numeric PID is only a lookup key; a missing pidfd cannot authenticate it.
+#[cfg(target_os = "linux")]
+pub struct LinuxSocketPeer {
+    pid: u32,
+    uid: u32,
+    pidfd: Option<std::os::fd::OwnedFd>,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxSocketPeer {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn uid(&self) -> u32 {
+        self.uid
+    }
+
+    /// The retained `SO_PEERPIDFD`, if available. Never opened from the PID.
+    pub fn pidfd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        use std::os::fd::AsFd;
+        self.pidfd.as_ref().map(AsFd::as_fd)
+    }
 }
 
 impl std::fmt::Debug for CapturedPeer {
@@ -99,6 +127,8 @@ impl From<ObservedPeer> for CapturedPeer {
             observation,
             #[cfg(target_os = "macos")]
             token: None,
+            #[cfg(target_os = "linux")]
+            linux_peer: None,
         }
     }
 }
@@ -140,6 +170,13 @@ pub enum CodeVerificationError {
 impl CapturedPeer {
     pub fn observation(&self) -> &ObservedPeer {
         &self.observation
+    }
+
+    /// Kernel socket evidence, separate from the advisory observation. On an
+    /// older kernel the credentials can be present without a pidfd.
+    #[cfg(target_os = "linux")]
+    pub fn linux_socket_peer(&self) -> Option<&LinuxSocketPeer> {
+        self.linux_peer.as_deref()
     }
 
     /// Whether this capture can be submitted for macOS code verification.
@@ -284,7 +321,9 @@ pub fn check_dev_app_bundle(
 pub fn capture_unix_peer(socket: &impl std::os::fd::AsFd) -> CapturedPeer {
     #[cfg(target_os = "macos")]
     return macos::capture(socket.as_fd(), ForcedFailures::default());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::capture(socket.as_fd(), ForcedFailures::default()).0;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     observe_unix_peer(socket).into()
 }
 
@@ -306,14 +345,7 @@ pub fn capture_unix_peer_with_diagnostic_pid(
     socket: &impl std::os::fd::AsFd,
 ) -> (CapturedPeer, Option<u32>) {
     #[cfg(target_os = "linux")]
-    {
-        let (peer, diagnostic_pid) = linux::observe_with_pid(
-            socket.as_fd(),
-            ForcedFailures::default(),
-            linux::pidfd_alive,
-        );
-        (peer.into(), diagnostic_pid)
-    }
+    return linux::capture(socket.as_fd(), ForcedFailures::default());
     #[cfg(not(target_os = "linux"))]
     {
         use std::os::fd::AsRawFd;

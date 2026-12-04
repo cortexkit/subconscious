@@ -358,6 +358,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/gate.sh test published-wire-compat
 
+      - name: Linux 6.5+ non-root app stamp and bind withdrawal (SO_PEERPIDFD)
+        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        timeout-minutes: 15
+        env:
+          SUBC_REQUIRE_LINUX_APP_STAMP: '1'
+        run: cargo test --locked -p subc-daemon --features test-support --test linux_app_stamp stamp_real_daemon -- --exact --nocapture
+
       # Root can create cgroup v2 directories under /sys/fs/cgroup; require these tests so they cannot skip in CI.
       - name: Kernel cgroup tests
         if: ${{ !cancelled() && matrix.os == 'ubuntu' }}

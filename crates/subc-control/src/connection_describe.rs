@@ -41,6 +41,22 @@ pub struct ConnectionDescribeReply {
     /// A development build that has not received an operator-app stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dev_build: Option<ConnectionDevBuild>,
+    /// Why the caller's daemon-launched Linux app did not receive a stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux_app: Option<ConnectionLinuxApp>,
+}
+
+/// Diagnostic only. Modules receive the separate `operator_app` stamp on
+/// eligible route binds, not this field.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ConnectionLinuxApp {
+    Unstamped {
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 /// Diagnostic only: neither variant establishes operator-app identity.
@@ -68,6 +84,7 @@ impl ConnectionDescribeReply {
             local,
             operator_app,
             dev_build: None,
+            linux_app: None,
         }
     }
 }
@@ -115,6 +132,24 @@ mod tests {
             serde_json::from_value::<ConnectionDescribeReply>(wire).unwrap(),
             reply
         );
+    }
+
+    #[test]
+    fn connection_describe_linux_app_is_optional_and_reasons_are_open() {
+        let legacy = br#"{"op":"connection.describe","local":true,"operator_app":{"app":"fixture","pid":42}}"#;
+        let reply: ConnectionDescribeReply = serde_json::from_slice(legacy).unwrap();
+        assert_eq!(reply.linux_app, None);
+        assert_eq!(serde_json::to_vec(&reply).unwrap(), legacy);
+
+        let future = br#"{"op":"connection.describe","local":true,"linux_app":{"status":"unstamped","reason":"new_reason"}}"#;
+        let reply: ConnectionDescribeReply = serde_json::from_slice(future).unwrap();
+        assert_eq!(
+            reply.linux_app,
+            Some(ConnectionLinuxApp::Unstamped {
+                reason: "new_reason".into()
+            })
+        );
+        assert_eq!(serde_json::to_vec(&reply).unwrap(), future);
     }
 
     #[test]

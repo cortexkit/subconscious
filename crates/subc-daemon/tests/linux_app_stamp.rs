@@ -1,0 +1,504 @@
+#![cfg(all(target_os = "linux", feature = "test-support"))]
+
+use std::{
+    fs::{self, File},
+    os::unix::{
+        fs::{symlink, PermissionsExt},
+        net::UnixStream as StdUnixStream,
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use cortexkit_release_index::linux::{current_path, stage_generation, LINUX_APP_ID};
+use cortexkit_test_support::ScratchDir;
+use ed25519_dalek::{Signer as _, SigningKey};
+use rustix::process::{getuid, set_dumpable_behavior, DumpableBehavior};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use subc_protocol::{
+    manifest::{
+        CapabilityDeclarations, Concurrency, ExecutionMode, IdentityScope, ModuleManifest,
+        ProviderRole, Tool,
+    },
+    session::ModuleControlResponse,
+    BindIdentity, Flags, Frame, FrameType, ModuleHelloBody, Priority, RouteTarget,
+    PROTOCOL_VERSION,
+};
+use subc_transport::{
+    authenticate_client_with_role,
+    connection_file::{read_with_local_endpoint, ConnectionInfoWithLocalEndpoint},
+    read_frame, write_frame, LocalEndpoint,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufStream},
+    net::{TcpStream, UnixListener, UnixStream},
+    time::{sleep, timeout},
+};
+
+const BUDGET: Duration = Duration::from_secs(12);
+const MODULE: &str = "linux-stamp-target";
+const PROBE_DUMPABLE: &str = "linux-stamp-probe-dumpable";
+const PROBE_PROTECTED: &str = "linux-stamp-probe-protected";
+
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Rig(ScratchDir);
+
+impl Rig {
+    fn new() -> Self {
+        let rig = Self(ScratchDir::new("linux-stamp"));
+        for dir in [
+            "home",
+            "run",
+            "config/cortexkit",
+            "data/cortexkit/apps/alfonso-desktop",
+        ] {
+            fs::create_dir_all(rig.path(dir)).unwrap();
+        }
+        fs::set_permissions(rig.path("run"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(
+            rig.path("config/cortexkit/subc.jsonc"),
+            r#"{"version":1,"port":0,"modules":{}}"#,
+        )
+        .unwrap();
+        rig
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.0.join(path)
+    }
+
+    fn install(&self, image: &[u8], key: &SigningKey) {
+        fs::write(
+            self.path("data/cortexkit/apps/alfonso-desktop/alfonso-desktop"),
+            image,
+        )
+        .unwrap();
+        let asset = json!({
+            "url":"https://invalid.example/app.zip", "sha256":"archive",
+            "executable_sha256":format!("{:x}", Sha256::digest(image)),
+        });
+        let index = serde_json::to_vec(&json!({"schema":1,"channel":"test","generated_at_ms":0,
+            "components":{LINUX_APP_ID:{"version":"2.0.0","release":"test","assets":{
+                "linux-x64":{LINUX_APP_ID:asset}, "linux-arm64":{LINUX_APP_ID:asset},
+            }}}
+        }))
+        .unwrap();
+        let root = self.path("data/cortexkit/release-index");
+        let signature = STANDARD.encode(key.sign(&index).to_bytes());
+        symlink(
+            stage_generation(&root, &index, &signature).unwrap(),
+            current_path(&root),
+        )
+        .unwrap();
+    }
+
+    fn start(&self, yama: &str, probe: &str, key: &SigningKey) -> Daemon {
+        let log = File::create(self.path("daemon.log")).unwrap();
+        Daemon(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "isolated_daemon", "--ignored", "--nocapture"])
+                .env_clear()
+                .env("HOME", self.path("home"))
+                .env("XDG_DATA_HOME", self.path("data"))
+                .env("XDG_RUNTIME_DIR", self.path("run"))
+                .env("XDG_CONFIG_HOME", self.path("config"))
+                .env("SUBC_STAMP_TEST_ROOT", self.0.path())
+                .env("RUNE_LINUX_FRAME", probe)
+                .env("SUBC_TEST_LINUX_APP_ENABLED", "1")
+                .env("SUBC_TEST_LINUX_APP_FLOOR", "2.0.0")
+                .env("SUBC_TEST_YAMA_PTRACE_SCOPE", yama)
+                .env(
+                    "CK_TEST_RELEASE_INDEX_PUBKEY",
+                    STANDARD.encode(key.verifying_key().to_bytes()),
+                )
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "started by the Linux stamp test with isolated XDG paths"]
+async fn isolated_daemon() {
+    let root = PathBuf::from(std::env::var_os("SUBC_STAMP_TEST_ROOT").unwrap());
+    let config = subc_daemon::bootstrap::BootstrapConfig::from_env_for_daemon_binary()
+        .unwrap()
+        .with_local_listener_socket_dir(root.join("run/s"))
+        .with_capture_logs_dir(root.join("logs"))
+        .with_config_store_root(root.join("authority"))
+        .unwrap();
+    subc_daemon::bootstrap::run_with_config(config)
+        .await
+        .unwrap();
+}
+
+fn frame(kind: FrameType, corr: u64, body: &impl serde::Serialize) -> Frame {
+    Frame::build(
+        kind,
+        Flags::new(false, Priority::Interactive, false),
+        0,
+        0,
+        corr,
+        serde_json::to_vec(body).unwrap(),
+    )
+    .unwrap()
+}
+
+async fn recv(stream: &mut (impl AsyncRead + Unpin)) -> Frame {
+    timeout(BUDGET, read_frame(stream))
+        .await
+        .expect("daemon frame timed out")
+        .unwrap()
+        .expect("daemon closed connection")
+}
+
+async fn request(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    corr: u64,
+    body: &impl serde::Serialize,
+) -> Value {
+    write_frame(stream, &frame(FrameType::Request, corr, body))
+        .await
+        .unwrap();
+    let reply = recv(stream).await;
+    assert_eq!(reply.header.corr, corr);
+    assert_eq!(
+        reply.header.ty,
+        FrameType::Response,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    serde_json::from_slice(&reply.body).unwrap()
+}
+
+async fn connection_info(runtime: &Path) -> ConnectionInfoWithLocalEndpoint {
+    timeout(BUDGET, async {
+        loop {
+            if let Ok(info) = read_with_local_endpoint(runtime.join("subc-connection.json")) {
+                return info;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no daemon connection file at {}", runtime.display()))
+}
+
+async fn local(info: &ConnectionInfoWithLocalEndpoint) -> UnixStream {
+    let Some(LocalEndpoint::Unix { path }) = &info.local_endpoint else {
+        panic!("expected a Unix local endpoint");
+    };
+    let mut stream = UnixStream::connect(path).await.unwrap();
+    authenticate_client_with_role(&mut stream, &info.info, BUDGET, "test")
+        .await
+        .unwrap();
+    stream
+}
+
+async fn provider(info: &ConnectionInfoWithLocalEndpoint) -> TcpStream {
+    let endpoint = &info.info.endpoints[0];
+    let mut stream = TcpStream::connect((endpoint.host.as_str(), endpoint.port))
+        .await
+        .unwrap();
+    subc_transport::authenticate_client(&mut stream, &info.info, BUDGET)
+        .await
+        .unwrap();
+    let mut manifest = ModuleManifest::builder(MODULE, "1.0.0")
+        .provides(vec![ProviderRole::ToolProvider {
+            tools: vec![Tool {
+                name: "stamp.fixture".into(),
+                description: None,
+                execution_mode: ExecutionMode::Pure,
+                schema: json!({"type":"object"}),
+            }],
+            identity_scope: vec![IdentityScope::Project, IdentityScope::Session],
+            concurrency: Concurrency::ModuleManaged,
+            emits_push: false,
+            sub_supervises: false,
+        }])
+        .build();
+    manifest.capabilities = Some(CapabilityDeclarations {
+        provides: vec!["operator-app/v1".into()],
+        requires: vec![],
+        must_never_reach: vec![],
+    });
+    let hello = ModuleHelloBody {
+        protocol_ver: PROTOCOL_VERSION,
+        manifest,
+        launch_nonce: None,
+        resume_token: None,
+        module_capabilities: None,
+        control_ops: None,
+    };
+    write_frame(&mut stream, &frame(FrameType::Hello, 1, &hello))
+        .await
+        .unwrap();
+    let reply = recv(&mut stream).await;
+    assert_eq!(
+        reply.header.ty,
+        FrameType::HelloAck,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    stream
+}
+
+async fn relay_bind(probe: &mut BufStream<UnixStream>, provider: &mut TcpStream) -> Value {
+    probe.write_all(b"b").await.unwrap();
+    probe.flush().await.unwrap();
+    let request = recv(provider).await;
+    let bind: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(request.header.ty, FrameType::Request, "{bind}");
+    assert_eq!(bind["op"], "route.bind", "{bind}");
+    write_frame(
+        provider,
+        &frame(
+            FrameType::Response,
+            request.header.corr,
+            &ModuleControlResponse::RouteBindAck {},
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe_reply(probe).await["op"], "route.open");
+    bind
+}
+
+async fn probe_reply(probe: &mut BufStream<UnixStream>) -> Value {
+    let mut line = String::new();
+    let bytes = timeout(BUDGET, probe.read_line(&mut line))
+        .await
+        .expect("app probe reply timed out")
+        .unwrap();
+    assert_ne!(bytes, 0, "app probe closed without a reply");
+    serde_json::from_str(&line).unwrap()
+}
+
+async fn describe(stream: &mut UnixStream, corr: u64) -> Value {
+    request(
+        stream,
+        corr,
+        &subc_control::ConnectionDescribeRequest::new(),
+    )
+    .await
+}
+
+// The signed executable is this test binary. The launcher's allowlisted
+// environment selects the app branch of the sole non-ignored test.
+async fn run_probe(dumpable: bool) {
+    if !dumpable {
+        set_dumpable_behavior(DumpableBehavior::NotDumpable).unwrap();
+    }
+    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+    let mut daemon = local(&connection_info(&runtime).await).await;
+    let first = describe(&mut daemon, 1).await;
+    let mut control = BufStream::new(
+        UnixStream::connect(runtime.join("probe.sock"))
+            .await
+            .unwrap(),
+    );
+    let mut result = first;
+    let mut corr = 1;
+    loop {
+        control
+            .write_all(format!("{result}\n").as_bytes())
+            .await
+            .unwrap();
+        control.flush().await.unwrap();
+        corr += 1;
+        let mut command = [0];
+        if timeout(BUDGET, control.read(&mut command))
+            .await
+            .unwrap()
+            .unwrap()
+            == 0
+        {
+            break;
+        }
+        result = match command[0] {
+            b'b' => {
+                request(
+                    &mut daemon,
+                    corr,
+                    &json!({"op":"route.open",
+                        "target":RouteTarget::ToolProvider { module_id: MODULE.into() },
+                    "identity":BindIdentity::new("linux-stamp-fixture", format!("bind-{corr}")),
+                    }),
+                )
+                .await
+            }
+            b'u' => {
+                set_dumpable_behavior(DumpableBehavior::Dumpable).unwrap();
+                describe(&mut daemon, corr).await
+            }
+            command => panic!("unexpected probe command {command}"),
+        };
+    }
+}
+
+fn assert_description(body: &Value, stamp: Option<&Value>, reason: Option<&str>) {
+    assert_eq!(body["op"], "connection.describe", "{body}");
+    assert_eq!(body["local"], true, "{body}");
+    assert_eq!(body.get("operator_app"), stamp, "{body}");
+    assert_eq!(
+        body.get("linux_app"),
+        reason
+            .map(|reason| json!({"status":"unstamped","reason":reason}))
+            .as_ref(),
+        "{body}"
+    );
+}
+
+fn proc_hidepid() -> Option<String> {
+    let mounts = fs::read_to_string("/proc/self/mountinfo").expect("read proc mount options");
+    mounts.lines().find_map(|line| {
+        let (mount, filesystem) = line.split_once(" - ")?;
+        let opts = mount.split_whitespace().nth(5)?;
+        let mut filesystem = filesystem.split_whitespace();
+        if mount.split_whitespace().nth(4)? != "/proc" || filesystem.next()? != "proc" {
+            return None;
+        }
+        let super_opts = filesystem.nth(1)?;
+        opts.split(',')
+            .chain(super_opts.split(','))
+            .filter_map(|opt| opt.strip_prefix("hidepid="))
+            .find(|value| !matches!(*value, "0" | "off"))
+            .map(str::to_owned)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stamp_real_daemon() {
+    match std::env::var("RUNE_LINUX_FRAME").as_deref() {
+        Ok(PROBE_DUMPABLE) => return run_probe(true).await,
+        Ok(PROBE_PROTECTED) => return run_probe(false).await,
+        _ => {}
+    }
+    let required = std::env::var_os("SUBC_REQUIRE_LINUX_APP_STAMP").is_some();
+    if getuid().is_root() {
+        assert!(!required, "Linux stamp lane must run as a non-root user");
+        eprintln!(
+            "skipping Linux stamp cases as root: status ownership cannot distinguish dumpability"
+        );
+        return;
+    }
+    let (left, _right) = StdUnixStream::pair().unwrap();
+    let capture = subc_os::local_peer::capture_unix_peer(&left);
+    let has_peer_pidfd = capture.linux_socket_peer().unwrap().pidfd().is_some();
+    if !has_peer_pidfd {
+        assert!(
+            !required,
+            "SO_PEERPIDFD is required in the Linux 6.5+ stamp lane"
+        );
+        eprintln!("SO_PEERPIDFD is unavailable; real daemon candidates must refuse with peer_identity_unverified");
+    }
+    let hidepid = if has_peer_pidfd && !required {
+        proc_hidepid()
+    } else {
+        None
+    };
+
+    let seed = STANDARD
+        .decode(
+            include_str!("../../cortexkit-release-index/tests/fixtures/index-signing-seed.b64")
+                .trim(),
+        )
+        .unwrap();
+    let key = SigningKey::from_bytes(&seed.try_into().unwrap());
+    let image = fs::read(std::env::current_exe().unwrap()).unwrap();
+    for (yama, probe_mode, reason, withdraw_stamp) in [
+        ("0", PROBE_PROTECTED, Some("ptrace_unrestricted"), false),
+        ("1", PROBE_DUMPABLE, Some("dumpable"), false),
+        ("1", PROBE_PROTECTED, None, true),
+    ] {
+        if let (true, Some(hidepid)) = (withdraw_stamp, &hidepid) {
+            eprintln!("skipping the protected app's positive stamp and bind withdrawal: /proc has hidepid={hidepid}");
+            continue;
+        }
+        let rig = Rig::new();
+        rig.install(&image, &key);
+        let probe_server = UnixListener::bind(rig.path("run/probe.sock")).unwrap();
+        let _daemon = rig.start(yama, probe_mode, &key);
+        let info = connection_info(&rig.path("run")).await;
+        let mut caller = local(&info).await;
+        let reply = request(
+            &mut caller,
+            1,
+            &subc_control::AppOpenRequest::new(LINUX_APP_ID),
+        )
+        .await;
+        assert_eq!(reply["status"], "launched", "{reply}");
+        let pid = reply["pid"].as_u64().unwrap() as i32;
+        let pidfd = rustix::process::pidfd_open(
+            rustix::process::Pid::from_raw(pid).unwrap(),
+            rustix::process::PidfdFlags::empty(),
+        )
+        .unwrap();
+        let _app = App(pidfd);
+
+        assert_description(&describe(&mut caller, 2).await, None, None);
+        let (probe, _) = timeout(BUDGET, probe_server.accept())
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "app probe never connected: {}",
+                    fs::read_to_string(rig.path("daemon.log")).unwrap()
+                );
+            })
+            .unwrap();
+        let mut probe = BufStream::new(probe);
+        let stamp = json!({"app":LINUX_APP_ID,"pid":pid});
+        let expected_stamp = (has_peer_pidfd && reason.is_none()).then_some(&stamp);
+        let expected_reason = if has_peer_pidfd {
+            reason
+        } else {
+            Some("peer_identity_unverified")
+        };
+        assert_description(
+            &probe_reply(&mut probe).await,
+            expected_stamp,
+            expected_reason,
+        );
+
+        if withdraw_stamp || probe_mode == PROBE_DUMPABLE {
+            let mut provider = provider(&info).await;
+            let bind = relay_bind(&mut probe, &mut provider).await;
+            assert_eq!(bind.get("operator_app"), expected_stamp, "{bind}");
+            if !withdraw_stamp {
+                continue;
+            }
+            probe.write_all(b"u").await.unwrap();
+            probe.flush().await.unwrap();
+            let expected_reason = if has_peer_pidfd {
+                "dumpable"
+            } else {
+                "peer_identity_unverified"
+            };
+            assert_description(&probe_reply(&mut probe).await, None, Some(expected_reason));
+            let next_bind = relay_bind(&mut probe, &mut provider).await;
+            assert!(next_bind.get("operator_app").is_none(), "{next_bind}");
+        }
+    }
+}
+
+struct App(std::os::fd::OwnedFd);
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = rustix::process::pidfd_send_signal(&self.0, rustix::process::Signal::KILL);
+    }
+}

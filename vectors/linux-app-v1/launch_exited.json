@@ -1,0 +1,13 @@
+{
+  "reply": {
+    "linux_app": {
+      "reason": "launch_exited",
+      "status": "unstamped"
+    },
+    "local": true,
+    "op": "connection.describe"
+  },
+  "request": {
+    "op": "connection.describe"
+  }
+}

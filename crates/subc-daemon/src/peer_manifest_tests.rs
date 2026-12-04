@@ -422,6 +422,11 @@ async fn operator_app_bind_is_gated_independently_and_the_stamp_survives_route_c
                             .unwrap()
                             .insert(client.connection_id, stamp);
                     }
+                    // On Linux a stamp comes only from the kernel-verified socket
+                    // peer of a daemon launch (tests/linux_app_stamp.rs covers that
+                    // path through bind); an entry placed in the connection's stamp
+                    // map confers nothing there, for describe or for bind.
+                    let delivered = enabled && stamped && cfg!(not(target_os = "linux"));
                     let identity = BindIdentity::new("unit", "s");
                     let (bind, binding) =
                         bind_route(&handler, &target, &mut rx, &client, identity, None).await;
@@ -446,8 +451,7 @@ async fn operator_app_bind_is_gated_independently_and_the_stamp_survives_route_c
                     assert!(facts.local);
                     assert_eq!(
                         facts.operator_app,
-                        (enabled && stamped)
-                            .then(|| subc_protocol::peer::OperatorApp::new("fixture", 42))
+                        delivered.then(|| subc_protocol::peer::OperatorApp::new("fixture", 42))
                     );
                     if operator {
                         assert_eq!(
@@ -461,7 +465,7 @@ async fn operator_app_bind_is_gated_independently_and_the_stamp_survives_route_c
                     }
                     assert_eq!(
                         raw.get("operator_app"),
-                        (operator && enabled && stamped)
+                        (operator && delivered)
                             .then(|| json!({"app":"fixture", "pid":42}))
                             .as_ref()
                     );
@@ -471,11 +475,8 @@ async fn operator_app_bind_is_gated_independently_and_the_stamp_survives_route_c
                     );
                     assert!(raw.get("build_class").is_none());
                     assert_eq!(binding.principal, Principal::Direct);
-                    assert_eq!(
-                        binding.operator_app.is_some(),
-                        operator && enabled && stamped
-                    );
-                    if !observed && !(operator && enabled && stamped) {
+                    assert_eq!(binding.operator_app.is_some(), operator && delivered);
+                    if !observed && !(operator && delivered) {
                         let legacy: LegacyBind =
                             serde_json::from_slice(&bind.body).unwrap();
                         assert_eq!(bind.body, serde_json::to_vec(&legacy).unwrap());

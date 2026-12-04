@@ -372,6 +372,50 @@ mod unix {
             observe_unix_peer_forcing(&connection.stream, forced),
             ObservedPeer::Unobserved
         );
+        let (captured, diagnostic_pid) =
+            super::super::linux::capture(connection.stream.as_fd(), forced);
+        let credentials = captured.linux_socket_peer().unwrap();
+        assert_eq!(credentials.pid(), connection.child.0.id());
+        assert_eq!(credentials.uid(), rustix::process::getuid().as_raw());
+        assert!(credentials.pidfd().is_none());
+        assert_eq!(diagnostic_pid, Some(credentials.pid()));
+        assert_eq!(*captured.observation(), ObservedPeer::Unobserved);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_capture_keeps_the_socket_pidfd_after_the_stream_and_peer_exit() {
+        use std::os::fd::AsRawFd;
+
+        if !kernel_has_peer_pidfd() {
+            eprintln!("skipping capture test: kernel lacks SO_PEERPIDFD");
+            return;
+        }
+        let Connection {
+            stream,
+            mut child,
+            _path,
+        } = connect_fixture();
+        let (captured, diagnostic_pid) = capture_unix_peer_with_diagnostic_pid(&stream);
+        let clone = captured.clone();
+        drop(captured);
+        drop(stream);
+
+        let credentials = clone.linux_socket_peer().unwrap();
+        assert_eq!(credentials.pid(), child.0.id());
+        assert_eq!(diagnostic_pid, Some(credentials.pid()));
+        assert_eq!(
+            observation(clone.observation().clone()).pid,
+            credentials.pid()
+        );
+        let fd = credentials.pidfd().unwrap().as_raw_fd();
+        let fdinfo = || std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap();
+        assert!(fdinfo()
+            .lines()
+            .any(|line| line == format!("Pid:\t{}", child.0.id())));
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert!(fdinfo().lines().any(|line| line == "Pid:\t-1"));
     }
 
     #[cfg(target_os = "linux")]

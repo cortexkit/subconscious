@@ -12,6 +12,10 @@ use subc_os::local_peer::CapturedPeer;
 #[cfg(any(target_os = "macos", test))]
 use tokio::sync::watch;
 
+#[cfg(target_os = "linux")]
+#[path = "linux_stamp.rs"]
+mod linux_stamp;
+
 #[derive(Debug)]
 pub(super) struct PeerCapture {
     peer: CapturedPeer,
@@ -714,6 +718,7 @@ impl ControlHandler {
                 self.warn_route_fallback(connection, target_module_id, failure);
                 return None;
             }
+            #[cfg(not(target_os = "linux"))]
             let stamp = self
                 .deliverable_stamp(
                     connection,
@@ -721,6 +726,13 @@ impl ControlHandler {
                     Some((target_module_id, deadline)),
                 )
                 .await;
+            #[cfg(target_os = "linux")]
+            let stamp = {
+                let _ = (target_module_id, recognized);
+                self.deliverable_stamp(connection, deadline)
+                    .await
+                    .into_stamp()
+            };
             #[cfg(feature = "test-support")]
             let stamp =
                 if stamp.is_none() && self.test_operator_app_harness.as_deref() == Some(harness) {
@@ -789,6 +801,38 @@ impl ControlHandler {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    async fn deliverable_stamp(
+        &self,
+        connection: ConnectionId,
+        deadline: Instant,
+    ) -> linux_stamp::StampDecision {
+        use linux_stamp::StampDecision;
+
+        let Some(app) = self.operator_app_policy.app_id() else {
+            return StampDecision::NotCandidate;
+        };
+        let capture = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&connection)
+            .cloned();
+        let Some(peer) = capture
+            .as_ref()
+            .and_then(|capture| capture.peer.linux_socket_peer())
+        else {
+            return StampDecision::NotCandidate;
+        };
+        match linux_stamp::stamp_peer(&self.launch_table, app, peer, deadline).await {
+            StampDecision::Stamped(stamp) if !stamp.delivery_enabled(&self.operator_app_policy) => {
+                StampDecision::NotCandidate
+            }
+            decision => decision,
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
     async fn deliverable_stamp(
         &self,
         connection: ConnectionId,
@@ -840,6 +884,71 @@ impl ControlHandler {
         Some(stamp)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) async fn handle_connection_describe(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        self.describe_linux_connection(ctx, frame, |deadline| {
+            self.deliverable_stamp(ctx.connection_id, deadline)
+        })
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn describe_linux_connection<
+        F: std::future::Future<Output = linux_stamp::StampDecision>,
+    >(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+        stamp: impl FnOnce(Instant) -> F,
+    ) -> Result<Vec<Frame>, RouterError> {
+        use linux_stamp::StampDecision;
+
+        if serde_json::from_slice::<subc_control::ConnectionDescribeRequest>(&frame.body).is_err() {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "invalid_control_body",
+                "malformed connection.describe body",
+            )?]);
+        }
+        let local = self
+            .local_connections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&ctx.connection_id);
+        let deadline = Instant::now() + EVIDENCE_BUDGET;
+        let recognized = self
+            .recognize_operator_peer(ctx.connection_id, Admission::Immediate, deadline)
+            .await;
+        let (stamp, linux_app) = match stamp(deadline).await {
+            StampDecision::NotCandidate => (None, None),
+            StampDecision::Stamped(stamp) => (Some(stamp), None),
+            StampDecision::Unstamped(refusal) => (
+                None,
+                Some(subc_control::ConnectionLinuxApp::Unstamped {
+                    reason: refusal.reason().into(),
+                }),
+            ),
+        };
+        let mut reply = subc_control::ConnectionDescribeReply::new(
+            local,
+            self.connection_operator_app(stamp.as_ref()),
+        );
+        reply.linux_app = linux_app;
+        if reply.operator_app.is_none() {
+            reply.dev_build = recognized.dev_build;
+        }
+        Ok(vec![control_response_body_frame(
+            &frame,
+            &reply,
+            ops::CONNECTION_DESCRIBE,
+        )?])
+    }
+
+    #[cfg(not(target_os = "linux"))]
     pub(super) async fn handle_connection_describe(
         &self,
         ctx: &RouteCtx,

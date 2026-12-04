@@ -1,0 +1,179 @@
+use std::{
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    time::Instant,
+};
+
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use subc_os::local_peer::LinuxSocketPeer;
+use subc_protocol::peer::OperatorApp;
+use tokio::sync::watch;
+
+use crate::app_open::{LaunchTable, LinuxLaunchPhase, LiveLaunch};
+
+use super::OperatorAppStamp;
+
+pub(super) enum StampDecision {
+    NotCandidate,
+    Stamped(OperatorAppStamp),
+    Unstamped(StampRefusal),
+}
+
+impl StampDecision {
+    pub(super) fn into_stamp(self) -> Option<OperatorAppStamp> {
+        match self {
+            Self::Stamped(stamp) => Some(stamp),
+            Self::NotCandidate | Self::Unstamped(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum StampRefusal {
+    LaunchPending,
+    PeerIdentityUnverified,
+    PtraceUnrestricted,
+    Dumpable,
+    DumpableUnknown,
+    LaunchExited,
+}
+
+impl StampRefusal {
+    pub(super) fn reason(&self) -> &'static str {
+        match self {
+            Self::LaunchPending => "launch_pending",
+            Self::PeerIdentityUnverified => "peer_identity_unverified",
+            Self::PtraceUnrestricted => "ptrace_unrestricted",
+            Self::Dumpable => "dumpable",
+            Self::DumpableUnknown => "dumpable_unknown",
+            Self::LaunchExited => "launch_exited",
+        }
+    }
+}
+
+trait StampObservations: Sync {
+    fn peer_pidfd_pid(&self) -> Option<i32>;
+    fn ptrace_scope(&self) -> Option<u32>;
+    fn status_owner(&self, pid: u32) -> std::io::Result<u32>;
+    fn launch_still_live(&self, launch: LiveLaunch) -> bool;
+}
+
+struct KernelObservations<'a> {
+    peer: &'a LinuxSocketPeer,
+    launches: &'a LaunchTable,
+    app: &'a str,
+}
+
+impl StampObservations for KernelObservations<'_> {
+    fn peer_pidfd_pid(&self) -> Option<i32> {
+        let fd = self.peer.pidfd()?;
+        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).ok()?;
+        let pid = info.lines().find_map(|line| line.strip_prefix("Pid:"))?;
+        let pid: i32 = pid.trim().parse().ok()?;
+        // An exited but not yet reaped process can still have a PID in fdinfo.
+        // The socket pidfd polls readable as soon as the process exits.
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        if pid > 0 && !matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0)) {
+            return None;
+        }
+        Some(pid)
+    }
+
+    fn ptrace_scope(&self) -> Option<u32> {
+        #[cfg(feature = "test-support")]
+        if let Some(scope) = std::env::var_os("SUBC_TEST_YAMA_PTRACE_SCOPE") {
+            return scope.to_str()?.parse().ok();
+        }
+        std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    fn status_owner(&self, pid: u32) -> std::io::Result<u32> {
+        // The proc directory itself always reports the process's effective
+        // uid. Per-process files such as status become root-owned instead.
+        std::fs::metadata(format!("/proc/{pid}/status")).map(|metadata| metadata.uid())
+    }
+
+    fn launch_still_live(&self, launch: LiveLaunch) -> bool {
+        self.launches
+            .is_live_incarnation(self.app, launch.incarnation)
+    }
+}
+
+pub(super) async fn stamp_peer(
+    launches: &LaunchTable,
+    app: &str,
+    peer: &LinuxSocketPeer,
+    deadline: Instant,
+) -> StampDecision {
+    let Some(phase) = launches.observe_linux_launch(app, peer.pid()) else {
+        return StampDecision::NotCandidate;
+    };
+    let observations = KernelObservations {
+        peer,
+        launches,
+        app,
+    };
+    match stamp_conditions(phase, peer.uid(), deadline, &observations).await {
+        Ok(launch) => StampDecision::Stamped(OperatorAppStamp::linux_launch_stamp(
+            OperatorApp::new(app, launch.pid),
+            launch.incarnation,
+        )),
+        Err(reason) => StampDecision::Unstamped(reason),
+    }
+}
+
+async fn stamp_conditions(
+    mut phase: watch::Receiver<LinuxLaunchPhase>,
+    peer_uid: u32,
+    deadline: Instant,
+    observations: &impl StampObservations,
+) -> Result<LiveLaunch, StampRefusal> {
+    let launch = loop {
+        let current = *phase.borrow_and_update();
+        match current {
+            LinuxLaunchPhase::Live(launch) => break launch,
+            LinuxLaunchPhase::Failed => return Err(StampRefusal::LaunchPending),
+            LinuxLaunchPhase::Pending => {
+                let deadline = tokio::time::Instant::from_std(deadline);
+                if tokio::time::Instant::now() >= deadline
+                    || !matches!(
+                        tokio::time::timeout_at(deadline, phase.changed()).await,
+                        Ok(Ok(()))
+                    )
+                    || tokio::time::Instant::now() >= deadline
+                {
+                    return Err(StampRefusal::LaunchPending);
+                }
+            }
+        }
+    };
+    if observations
+        .peer_pidfd_pid()
+        .and_then(|pid| u32::try_from(pid).ok())
+        != Some(launch.pid)
+    {
+        return Err(StampRefusal::PeerIdentityUnverified);
+    }
+    if observations.ptrace_scope().unwrap_or(0) == 0 {
+        return Err(StampRefusal::PtraceUnrestricted);
+    }
+    if peer_uid == 0 {
+        return Err(StampRefusal::DumpableUnknown);
+    }
+    match observations.status_owner(launch.pid) {
+        Ok(0) => {}
+        Ok(owner) if owner == peer_uid => return Err(StampRefusal::Dumpable),
+        _ => return Err(StampRefusal::DumpableUnknown),
+    }
+    if !observations.launch_still_live(launch) {
+        return Err(StampRefusal::LaunchExited);
+    }
+    Ok(launch)
+}
+
+#[cfg(test)]
+#[path = "linux_stamp/tests.rs"]
+mod tests;

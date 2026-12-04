@@ -1,0 +1,13 @@
+{
+  "reply": {
+    "linux_app": {
+      "reason": "peer_identity_unverified",
+      "status": "unstamped"
+    },
+    "local": true,
+    "op": "connection.describe"
+  },
+  "request": {
+    "op": "connection.describe"
+  }
+}

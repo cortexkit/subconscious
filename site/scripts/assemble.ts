@@ -1,5 +1,6 @@
 import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { sanitizeModulePage } from './module-markdown.ts';
 import { releasePages } from './release-page.ts';
 
 type Component = {
@@ -59,15 +60,32 @@ writeJson(join(modules, 'meta.json'), {
 });
 
 const findPage = releasePages();
+
+async function preparePage(component: Component): Promise<
+  { reason: string } | { body: string; tag: string; digest: string; demotedLines: number[] }
+> {
+  // Release API and download failures are fatal, not page refusals.
+  const page = await findPage(component);
+  if ('reason' in page) return page;
+  try {
+    return { ...page, ...sanitizeModulePage(page.body) };
+  } catch {
+    return { reason: 'release page could not be sanitized' };
+  }
+}
+
 const outcomes: Record<string, { reason: string } | { tag: string; digest: string }> = {};
 for (const component of components) {
-  const page = await findPage(component);
+  const page = await preparePage(component);
   if ('reason' in page) {
     writeModule(component, "This module's page is not published yet.");
     reportPlaceholder(component, page.reason);
     outcomes[component.id] = { reason: page.reason };
   } else {
     writeModule(component, page.body);
+    for (const line of page.demotedLines) {
+      console.warn(`warning: module ${component.id}: module-${component.id}.md:${line}: demoted H1 to H2`);
+    }
     outcomes[component.id] = { tag: page.tag, digest: page.digest };
   }
 }

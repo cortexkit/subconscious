@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -29,6 +29,7 @@ async function fixture(t: TestContext, ids?: string[]) {
   cpSync(join(site, 'package.json'), join(fixtureSite, 'package.json'));
   cpSync(join(site, 'components.json'), join(fixtureSite, 'components.json'));
   cpSync(resolve(site, '../docs/site'), stack, { recursive: true });
+  symlinkSync(join(site, 'node_modules'), join(fixtureSite, 'node_modules'), 'junction');
   if (ids) writeFileSync(join(fixtureSite, 'components.json'), JSON.stringify(ids.map((id) => ({
     id, repository: `example/${id}`, name: `Plain name for ${id}`, description: `Description for ${id}`,
     ...(id === 'prefix' ? { tagPrefix: 'docs-' } : {}),
@@ -82,13 +83,16 @@ async function fixture(t: TestContext, ids?: string[]) {
     return { item, digest, pagePath, sidecarPath };
   }
 
-  async function run(variables: Record<string, string> = {}) {
-    const { stdout } = await exec(process.execPath, [script], {
+  function runAssembly(variables: Record<string, string> = {}) {
+    return exec(process.execPath, [script], {
       cwd: root,
       encoding: 'utf8',
       env: { ...process.env, GITHUB_API_URL: api, GITHUB_TOKEN: '', GITHUB_STEP_SUMMARY: '', ...variables },
     });
-    return stdout;
+  }
+
+  async function run(variables: Record<string, string> = {}) {
+    return (await runAssembly(variables)).stdout;
   }
 
   function modulePage(id: string) {
@@ -99,7 +103,7 @@ async function fixture(t: TestContext, ids?: string[]) {
     return JSON.parse(readFileSync(join(fixtureSite, '.assembled/manifest.json'), 'utf8')).modules;
   }
 
-  return { fixtureSite, stack, content, summary, run, modulePage, manifest, list, listPath, release, pair, replies, requests };
+  return { fixtureSite, stack, content, summary, run, runAssembly, modulePage, manifest, list, listPath, release, pair, replies, requests };
 }
 
 test('assembly drops stack source files removed since the previous run', async (t) => {
@@ -225,6 +229,32 @@ test('assembly reports refused release pages and leaves their placeholders', asy
   assert.equal(readFileSync(summary, 'utf8'), report);
 });
 
+test('a sanitizer exception refuses only its release page', async (t) => {
+  const { fixtureSite, summary, run, modulePage, manifest, list, release, pair } = await fixture(t, ['refused', 'published']);
+  const sanitizer = join(fixtureSite, 'scripts/module-markdown.ts');
+  renameSync(sanitizer, join(fixtureSite, 'scripts/module-markdown-original.ts'));
+  writeFileSync(sanitizer, `
+import { sanitizeModulePage as original } from './module-markdown-original.ts';
+export function sanitizeModulePage(source: string) {
+  if (source.startsWith('Simulated exception')) throw new Error(source);
+  return original(source);
+}
+`);
+  const refused = pair('refused', release('current', 2), 'Simulated exception\nuntrusted report text\n');
+  const published = pair('published', release('current', 2), 'A separate verified page.\n');
+  list('refused', [refused.item]);
+  list('published', [published.item]);
+
+  const reason = 'release page could not be sanitized';
+  const report = await run({ GITHUB_STEP_SUMMARY: summary });
+  assert.equal(report, `module refused: ${reason}\n`);
+  assert.equal(readFileSync(summary, 'utf8'), report);
+  assert.match(modulePage('refused'), /This module's page is not published yet\./);
+  assert.doesNotMatch(modulePage('refused'), /Simulated exception/);
+  assert.match(modulePage('published'), /A separate verified page\./);
+  assert.deepEqual(manifest(), { refused: { reason }, published: { tag: 'current', digest: published.digest } });
+});
+
 test('assembly replaces a previously verified module body when its checksum breaks', async (t) => {
   const { run, modulePage, manifest, list, release, pair, replies } = await fixture(t, ['changing']);
   const body = 'Distinct body from the first assembly.\n';
@@ -270,15 +300,13 @@ test('assembly treats download errors, network errors and malformed release JSON
 });
 
 test('verified release pages export as CommonMark while authored MDX still works', { timeout: 180_000 }, async (t) => {
-  const { fixtureSite, stack, run, manifest, list, release, pair } = await fixture(t, ['plain-markdown']);
+  const { fixtureSite, stack, runAssembly, modulePage, manifest, list, release, pair } = await fixture(t, ['plain-markdown', 'heading-forms']);
   for (const path of ['app', 'components', 'lib', 'package-lock.json',
     'postcss.config.mjs', 'source.config.ts', 'tsconfig.json']) {
     cpSync(join(site, path), join(fixtureSite, path), { recursive: true });
   }
   cpSync(join(site, 'next.config.mjs'), join(fixtureSite, 'next.original.config.mjs'));
-  // Turbopack resolves symlinks only inside its root. The fixture and the
-  // installed dependencies live in separate directories in this checkout.
-  symlinkSync(join(site, 'node_modules'), join(fixtureSite, 'node_modules'), 'junction');
+  // Turbopack's root must contain both the fixture and its linked dependencies.
   writeFileSync(join(fixtureSite, 'next.config.mjs'), `
 import original from './next.original.config.mjs';
 const config = await original;
@@ -287,6 +315,12 @@ export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.strin
   writeFileSync(join(stack, 'how-it-works/authored.mdx'), '---\ntitle: Authored MDX\n---\n\n<p>Authored expression {1+1}</p>\n');
 
   const body = [
+    '---',
+    'title: [malformed front matter',
+    'description: Untrusted description',
+    '---',
+    '# Some Name',
+    '',
     "import Foo from './no-release-component.js'",
     'export const frontmatter = { title: "Not the module name" }',
     '',
@@ -294,13 +328,48 @@ export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.strin
     '',
     '<Foo />',
     '',
-    '<script id="release-fixture-script">throw new Error("release script ran")</script>',
+    '<script id="release-fixture-script">/* example script */</script>',
     '',
-  ].join('\n');
+    '<div id="release-fixture-div">Literal block HTML</div>',
+    '',
+    'Literal inline <span>HTML</span>.',
+    '',
+    '[unsafe](javascript:alert(1)) and ![Image](https://example.com/a.png)',
+    '',
+    '[Unsafe reference][blocked] and [Relative](./another-page).',
+    '',
+    '[Get ![badge](https://example.com/badge.svg)](https://example.com/install)',
+    '',
+    '[![Reference badge][badge]][target]',
+    '',
+    '[Mail](mailto:docs@example.com) · [Fragment](#/example) · [HTTP](http://example.com)',
+    '',
+    '~~GFM strikethrough~~',
+    '',
+    '[blocked]: data:text/plain,example',
+    '[badge]: https://example.com/reference.svg',
+    '[target]: https://example.com/reference',
+    '',
+  ].join('\r\n');
   const { item, digest } = pair('plain-markdown', release('verified', 2), body);
   list('plain-markdown', [item]);
-  assert.equal(await run(), '');
+  const headings = pair('heading-forms', release('verified', 2), [
+    '---', 'ignored: yes', '---', '', 'Setext heading', '==============', '', '# ATX heading', '',
+  ].join('\n'));
+  list('heading-forms', [headings.item]);
+
+  const { stdout, stderr } = await runAssembly();
+  assert.equal(stdout, '');
+  assert.equal(stderr, [
+    'warning: module heading-forms: module-heading-forms.md:5: demoted H1 to H2',
+    'warning: module heading-forms: module-heading-forms.md:8: demoted H1 to H2',
+    '',
+  ].join('\n'));
   assert.deepEqual(manifest()['plain-markdown'], { tag: 'verified', digest });
+  assert.deepEqual(manifest()['heading-forms'], { tag: 'verified', digest: headings.digest });
+  assert.match(modulePage('plain-markdown'), /\ndescription: "Description for plain-markdown"\n/);
+  assert.doesNotMatch(modulePage('plain-markdown'), /malformed front matter|Untrusted description|Some Name/);
+  assert.match(modulePage('heading-forms'), /\nSetext heading\n-+\n\n## ATX heading\n/);
 
   await exec(process.execPath, [join(site, 'node_modules/next/dist/bin/next'), 'build'], {
     cwd: fixtureSite,
@@ -309,10 +378,30 @@ export default { ...config, turbopack: { ...config.turbopack, root: ${JSON.strin
   });
   const html = readFileSync(join(fixtureSite, 'out/modules/plain-markdown/index.html'), 'utf8');
   assert.match(html, /<h1[^>]*>Plain name for plain-markdown<\/h1>/);
+  assert.equal(html.match(/<h1\b/g)?.length, 1);
   assert.match(html, /import Foo from/);
   assert.match(html, /export const frontmatter/);
   assert.match(html, /<p>Release expression \{1\+1\}<\/p>/);
-  assert.doesNotMatch(html, /<Foo\b|<script\b[^>]*id="release-fixture-script"/i);
+  assert.match(html, /&lt;Foo \/&gt;/);
+  assert.match(html, /&lt;script id=&quot;release-fixture-script&quot;&gt;\/\* example script \*\/&lt;\/script&gt;/);
+  assert.match(html, /&lt;div id=&quot;release-fixture-div&quot;&gt;Literal block HTML&lt;\/div&gt;/);
+  assert.match(html, /Literal inline &lt;span&gt;HTML&lt;\/span&gt;/);
+  assert.doesNotMatch(html, /<Foo\b|<(?:script|div)\b[^>]*id="release-fixture-|<img\b/i);
+  assert.doesNotMatch(html, /href="(?:javascript:|data:|\.\/another-page)/i);
+  assert.match(html, /<p>unsafe and <a\b[^>]*href="https:\/\/example\.com\/a\.png"[^>]*>Image<\/a><\/p>/);
+  assert.match(html, /<p>Unsafe reference and Relative\.<\/p>/);
+  assert.match(html, /href="https:\/\/example\.com\/install"[^>]*>Get badge<\/a> <a\b[^>]*href="https:\/\/example\.com\/badge\.svg"[^>]*>badge<\/a>/);
+  assert.match(html, /href="https:\/\/example\.com\/reference"[^>]*>Reference badge<\/a> <a\b[^>]*href="https:\/\/example\.com\/reference\.svg"[^>]*>Reference badge<\/a>/);
+  assert.match(html, /href="mailto:docs@example\.com"/);
+  assert.match(html, /href="#\/example"/);
+  assert.match(html, /href="http:\/\/example\.com"/);
+  assert.match(html, /<del>GFM strikethrough<\/del>/);
+
+  const headingHtml = readFileSync(join(fixtureSite, 'out/modules/heading-forms/index.html'), 'utf8');
+  assert.match(headingHtml, /<h1[^>]*>Plain name for heading-forms<\/h1>/);
+  assert.equal(headingHtml.match(/<h1\b/g)?.length, 1);
+  assert.match(headingHtml, /<h2\b[^>]*><a\b[^>]*>Setext heading<\/a>/);
+  assert.match(headingHtml, /<h2\b[^>]*><a\b[^>]*>ATX heading<\/a>/);
   const authored = readFileSync(join(fixtureSite, 'out/how-it-works/authored/index.html'), 'utf8');
   assert.match(authored, /<p>Authored expression (?:<!-- -->)?2<\/p>/);
 });

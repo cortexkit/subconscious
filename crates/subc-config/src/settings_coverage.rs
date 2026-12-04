@@ -40,6 +40,7 @@ impl std::error::Error for SettingsCoverageError {}
 /// keys do not appear in setting keys. Collection entries with `properties`,
 /// `oneOf`, `anyOf`, or `allOf` are walked for setting keys unless their
 /// `x-ck-kind` is `json` or `credential_ref`.
+/// A string `oneOf` of titled constants has one setting key, just like an `enum`.
 /// A tagged `oneOf` or `anyOf` (object branches with distinct values for a shared
 /// discriminator) is covered by its own heading or any heading below it. Its
 /// branch keys may have headings but are not individually required. A tagged

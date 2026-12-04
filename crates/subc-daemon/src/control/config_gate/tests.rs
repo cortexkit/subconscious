@@ -9,6 +9,26 @@ mod plan_vectors;
 #[path = "plan_fields_tests.rs"]
 mod plan_fields;
 
+pub(super) fn titled_values_properties() -> Value {
+    json!({
+        "flow_install": {
+            "type": "object",
+            "unevaluatedProperties": false,
+            "properties": {
+                "self": {
+                    "type": "string",
+                    "description": "When to ask before installing a flow.",
+                    "oneOf": [
+                        {"const": "allow", "title": "Don't ask"},
+                        {"const": "ask", "title": "Ask me first", "description": "Require confirmation."}
+                    ],
+                    "default": "ask"
+                }
+            }
+        }
+    })
+}
+
 fn frame(body: Value) -> Frame {
     Frame::build(
         FrameType::Request,

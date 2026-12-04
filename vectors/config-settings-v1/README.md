@@ -22,6 +22,8 @@ invented. The credential reference is a reference, never a secret.
 | `schema-new-sessions.reply.json` | A `live` schema holding a field declared `x-ck-apply: new_sessions` |
 | `schema-display-hints.request.json` | Read the invented module whose schema describes a table and pickers |
 | `schema-display-hints.reply.json` | Two per-model columns sharing a table id, a model reference, an array of folder paths, and an ordered model ladder |
+| `schema-titled-values.request.json` | Read a schema with human-readable labels for a closed string setting |
+| `schema-titled-values.reply.json` | The `/flow_install/self` setting with a titled `oneOf`, an optional branch description, and its default |
 | `show.request.json` | Read the complete approved settings |
 | `show.reply.json` | Effective settings, sources and default/user documents |
 | `show.file-error.reply.json` | Approved settings retained alongside an invalid user-file diagnostic |
@@ -76,10 +78,14 @@ and immutable baseline. No module process is started.
 - `plan-edit.json`: a user edit request and its view without refusals.
 - `plan-edit-new-sessions.json`: a user edit with a `new_sessions` field and a
   `live` module transition that waits for neither a next start nor a daemon restart.
+- `plan-edit-titled-values.json`: set `/flow_install/self` to `"allow"`, recording
+  a single scalar field change from `"ask"`.
 - `plan-refused.json`: an edit refused by the schema, retained in the view. Such
   a plan cannot be applied. Clients read the keyed rows at `view.refusals`, which
   is absent when empty; the digest-bound plan also retains `edit_refusals` so the
   daemon can reject an apply of a refused plan.
+- `plan-refused-titled-values.json`: refuse a string outside the titled set for
+  `/flow_install/self`, identifying the allowed values in the refusal.
 - `plan-get.json`: the identical pending view, retrieved by digest.
 - `plan-discard.json`: dropping that pending plan without applying it.
 - `plan-base-changed.json`: `config_changed_since_review` because a touched

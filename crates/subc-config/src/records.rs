@@ -55,8 +55,8 @@ pub struct Refusal {
     pub code: RefusalCode,
     pub path: String,
     pub project_id: Option<String>,
-    /// The schema rule the value at `path` broke, when validation can name a
-    /// single one. It holds schema text, so it is never serialized: a
+    /// The rule broken at `path`, when validation can name a single one.
+    /// It can hold schema text, so it is never serialized: a
     /// serialized refusal keeps only the code and the pointer. Boxed so the
     /// many `Result<_, Refusal>` returns stay small.
     #[serde(skip)]
@@ -79,7 +79,7 @@ impl Refusal {
     }
 }
 
-/// The rule a refused settings value broke, with the bound or the allowed
+/// The rule a refused setting or declaration broke, with the bound or the allowed
 /// values the schema declares. It never holds the refused value itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -131,6 +131,9 @@ pub enum RefusalRule {
     /// `x-ck-bound`: a workspace or project value moves the inherited value
     /// the way the bound forbids.
     Bound { bound: Bound },
+    /// `oneOf`: the declared titled string values are malformed. Added last so
+    /// the earlier variants keep their discriminants.
+    TitledValuesSchema { message: &'static str },
 }
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -138,7 +141,11 @@ impl std::fmt::Display for Refusal {
             f,
             "{:?} at {} ({:?})",
             self.code, self.path, self.project_id
-        )
+        )?;
+        if let Some(RefusalRule::TitledValuesSchema { message }) = self.rule.as_deref() {
+            write!(f, ": {message}")?;
+        }
+        Ok(())
     }
 }
 impl std::error::Error for Refusal {}

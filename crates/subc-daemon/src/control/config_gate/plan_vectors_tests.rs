@@ -454,6 +454,7 @@ async fn config_plan_vectors_match_real_handler_bytes() {
         );
     }
     cases.insert("plan-edit-new-sessions.json", new_sessions_edit().await);
+    cases.extend(titled_value_edits().await);
     let directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
@@ -554,6 +555,66 @@ async fn new_sessions_edit() -> Value {
     );
     assert_eq!(normalized.digest, normalized.plan.digest().unwrap());
     json!({"request":request,"reply":{"op":"config.plan","view":normalized}})
+}
+
+async fn titled_value_edits() -> [(&'static str, Value); 2] {
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-titled-values");
+    let (mut handler, ctx, _rx) = edit_plan_handler(
+        &root,
+        b"{\"flow_install\":{\"self\":\"ask\"}}\n",
+        titled_values_properties(),
+    );
+    let path = "/flow_install/self";
+    let mut field = subc_config::FieldChange::new(
+        "demo",
+        path,
+        subc_config::RecordedValue::new(json!("ask")),
+        subc_config::RecordedValue::new(json!("allow")),
+        subc_config::ApplyKind::Live,
+    );
+    field.old_source = subc_config::Layer::User;
+    field.new_source = subc_config::Layer::User;
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![field.clone()], vec![]));
+    let request = |value| {
+        json!({
+            "op": "config.plan",
+            "base_generations": {"demo": 0},
+            "edits": [{"module_id": "demo", "layer": "user", "path": path, "set": value}],
+        })
+    };
+    let valid_request = request("allow");
+    let valid = call(&handler, &ctx, valid_request.clone()).await;
+    assert!(valid["view"].get("refusals").is_none());
+    assert_eq!(valid["view"]["plan"]["changeset"]["fields"], json!([field]));
+
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![], vec![]));
+    let invalid_request = request("outside");
+    let invalid = call(&handler, &ctx, invalid_request.clone()).await;
+    assert_eq!(
+        invalid["view"]["refusals"],
+        json!([{
+            "module_id": "demo", "path": path, "code": "value_invalid",
+            "message": "must be one of \"allow\", \"ask\""
+        }])
+    );
+
+    let sample = |request, view: &Value| {
+        let normalized = normalized_view(
+            serde_json::from_value(view.clone()).unwrap(),
+            root.to_str().unwrap(),
+        );
+        json!({"request":request,"reply":{"op":"config.plan","view":normalized}})
+    };
+    [
+        (
+            "plan-edit-titled-values.json",
+            sample(valid_request, &valid["view"]),
+        ),
+        (
+            "plan-refused-titled-values.json",
+            sample(invalid_request, &invalid["view"]),
+        ),
+    ]
 }
 
 fn plan_vector(name: &str) -> bool {

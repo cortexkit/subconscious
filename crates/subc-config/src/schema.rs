@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
 mod opaque;
+mod titled_values;
 
 fn schema_regex(pattern: &str) -> Option<Arc<Regex>> {
     const CACHE_LIMIT: usize = 256;
@@ -420,6 +421,7 @@ fn normalize(
     let policy = Value::Object(node.clone());
     validate_vocabulary(&policy, path)?;
     if !opaque {
+        titled_values::check_declaration(&policy, path)?;
         validate_display_hints(&policy, path)?;
     }
     if let Some(layers) = node.get("x-ck-layers") {
@@ -471,7 +473,10 @@ fn normalize(
             return Err(schema_error(path));
         }
     }
-    if let Some(branches) = node.get_mut("oneOf").filter(|_| !opaque) {
+    if let Some(branches) = node
+        .get_mut("oneOf")
+        .filter(|_| !opaque && policy["type"] != "string")
+    {
         let branches = branches.as_array_mut().ok_or_else(|| schema_error(path))?;
         if branches.len() < 2 {
             return Err(schema_error(path));
@@ -530,17 +535,21 @@ fn normalize(
                 .get("x-ck-ordering")
                 .and_then(Value::as_array)
                 .ok_or_else(|| schema_error(path))?;
-            let values = if kind == "boolean" {
-                serde_json::json!([false, true])
+            let boolean_values = [Value::Bool(false), Value::Bool(true)];
+            let values: Vec<&Value> = if kind == "boolean" {
+                boolean_values.iter().collect()
+            } else if let Some(constants) = titled_values::constants(&policy) {
+                constants.collect()
             } else {
                 node.get("enum")
-                    .cloned()
+                    .and_then(Value::as_array)
                     .ok_or_else(|| schema_error(path))?
+                    .iter()
+                    .collect()
             };
-            let values = values.as_array().ok_or_else(|| schema_error(path))?;
-            if (kind == "boolean" && order != values)
+            if (kind == "boolean" && order.as_slice() != boolean_values)
                 || order.len() != values.len()
-                || order.iter().any(|v| !values.contains(v))
+                || order.iter().any(|v| !values.contains(&v))
                 || order
                     .iter()
                     .enumerate()
@@ -612,8 +621,7 @@ fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
     {
         return Err(schema_error(path));
     }
-    if node.get("x-ck-path").is_some()
-        && (node["type"] != "string" || node["x-ck-kind"] != "path" || node.get("oneOf").is_some())
+    if node.get("x-ck-path").is_some() && (node["type"] != "string" || node["x-ck-kind"] != "path")
     {
         return Err(schema_error(path));
     }
@@ -645,7 +653,7 @@ fn validate_table_groups<'a>(
             return Err(schema_error(path));
         }
     }
-    if let Some(branches) = node["oneOf"].as_array() {
+    if let Some(branches) = tagged_branches(node) {
         for branch in branches {
             validate_table_groups(branch, path, tables)?;
         }
@@ -667,6 +675,13 @@ fn validate_table_groups<'a>(
         validate_table_groups(&node["items"], &pointer(path, "*"), tables)?;
     }
     Ok(())
+}
+
+fn tagged_branches(schema: &Value) -> Option<&[Value]> {
+    if is_opaque(schema) || schema["type"] == "string" {
+        return None;
+    }
+    schema.get("oneOf")?.as_array().map(Vec::as_slice)
 }
 
 fn discriminator(branches: &[Value]) -> Option<String> {
@@ -700,10 +715,7 @@ fn discriminator(branches: &[Value]) -> Option<String> {
     }
 }
 fn variant<'a>(s: &'a Value, value: &Value) -> Option<&'a Value> {
-    if is_opaque(s) {
-        return None;
-    }
-    let branches = s.get("oneOf")?.as_array()?;
+    let branches = tagged_branches(s)?;
     let key = discriminator(branches)?;
     branches.iter().find(|b| {
         value
@@ -778,7 +790,7 @@ fn validate_defaults(s: &Value, path: &str) -> Result<(), Refusal> {
     if let Some(items) = s.get("items") {
         validate_defaults(items, path)?;
     }
-    if let Some(branches) = s.get("oneOf").and_then(Value::as_array) {
+    if let Some(branches) = tagged_branches(s) {
         for branch in branches {
             validate_defaults(branch, path)?;
         }
@@ -839,7 +851,7 @@ fn validate_setup(
             let mut field = s;
             for token in relative[1..].split('/') {
                 if field.get("type").and_then(Value::as_str) != Some("object")
-                    || field.get("oneOf").is_some()
+                    || tagged_branches(field).is_some()
                     || credential(field)
                     || is_opaque(field)
                 {
@@ -853,7 +865,7 @@ fn validate_setup(
             }
             if !is_opaque(field)
                 && (field.get("type").and_then(Value::as_str) == Some("object")
-                    || field.get("oneOf").is_some()
+                    || tagged_branches(field).is_some()
                     || schema_contains_credential(field))
             {
                 return Err(schema_error(path));
@@ -898,7 +910,7 @@ fn validate_setup(
     if let Some(items) = s.get("items") {
         validate_setup(items, path, depth + 1, false, features)?;
     }
-    if let Some(branches) = s.get("oneOf").and_then(Value::as_array) {
+    if let Some(branches) = tagged_branches(s) {
         for branch in branches {
             validate_setup(branch, path, depth + 1, false, features)?;
         }
@@ -914,8 +926,7 @@ fn schema_contains_credential(s: &Value) -> bool {
                 .is_some_and(|props| props.values().any(schema_contains_credential))
         })
         || s.get("items").is_some_and(schema_contains_credential)
-        || s.get("oneOf")
-            .and_then(Value::as_array)
+        || tagged_branches(s)
             .is_some_and(|branches| branches.iter().any(schema_contains_credential))
 }
 
@@ -962,12 +973,11 @@ fn validate(
             Err(broke(RefusalRule::Credential))
         };
     }
-    if !opaque && s.get("oneOf").is_some() {
+    if let Some(branches) = tagged_branches(s) {
         if let Some(branch) = variant(s, value) {
             return validate(branch, value, path, layer, partial, c);
         }
         if partial {
-            let branches = s["oneOf"].as_array().expect("normalized union");
             let key = discriminator(branches).expect("normalized discriminator");
             if value.get(&key).is_none() {
                 // Without an inherited variant, a standalone layer check accepts
@@ -1004,6 +1014,13 @@ fn validate(
         {
             return Err(broke(RefusalRule::Enum {
                 values: values.clone(),
+            }));
+        }
+        if let Some(constants) = titled_values::constants(s)
+            .filter(|constants| !constants.clone().any(|constant| constant == value))
+        {
+            return Err(broke(RefusalRule::Enum {
+                values: constants.cloned().collect(),
             }));
         }
     }
@@ -1258,7 +1275,7 @@ fn merge(
         sources.insert(path.into(), layer);
         return Ok(());
     }
-    let schema = if let Some(branches) = s.get("oneOf").and_then(Value::as_array) {
+    let schema = if let Some(branches) = tagged_branches(s) {
         let key = discriminator(branches).expect("normalized union");
         if lower.get(&key).is_some()
             && higher.get(&key).is_some()
@@ -1501,6 +1518,7 @@ fn record(s: &Value, value: &Value) -> Result<Value, crate::CanonicalError> {
 
 fn strip_options(s: &mut Value) {
     let opaque = is_opaque(s);
+    let tagged = tagged_branches(s).is_some();
     let Some(node) = s.as_object_mut() else {
         return;
     };
@@ -1517,7 +1535,11 @@ fn strip_options(s: &mut Value) {
     if let Some(items) = node.get_mut("items") {
         strip_options(items);
     }
-    if let Some(branches) = node.get_mut("oneOf").and_then(Value::as_array_mut) {
+    if let Some(branches) = node
+        .get_mut("oneOf")
+        .filter(|_| tagged)
+        .and_then(Value::as_array_mut)
+    {
         branches.iter_mut().for_each(strip_options);
     }
 }

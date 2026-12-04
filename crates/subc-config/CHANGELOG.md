@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.19
+
+- Accept a string `oneOf` of titled constants as a scalar setting. Preserve the
+  titles in the normalized schema and validate values against the declared constants.
+
 ## 0.1.18
 
 - Check Settings headings for fields in collection entries defined by `oneOf`,

@@ -187,11 +187,7 @@ fn properties<'a>(schema: &'a Value, kind: &str) -> impl Iterator<Item = (&'a St
 }
 
 fn branches(schema: &Value) -> impl Iterator<Item = &Value> {
-    schema
-        .get("oneOf")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    super::tagged_branches(schema).into_iter().flatten()
 }
 
 fn collect_sections(

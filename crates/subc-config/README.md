@@ -98,11 +98,34 @@ clear them. Arrays replace in order, including `[]`, with complete items and no 
 Declared item ids must be unique. Outside opaque values, unknown keys and `null` are refused.
 A managed field normally has one type, but a nonempty `type` list can combine `string`, `number`,
 `integer`, and `boolean`. A higher layer replaces the value and can use a different listed type;
-`object`, `array`, and `null` are not permitted in a managed type list. Discriminated
-`oneOf` branches must have a unique required const discriminator. The first layer to set a union
+`object`, `array`, and `null` are not permitted in a managed type list. A managed `oneOf` must
+either list titled string values (below) or describe tagged object variants. Each variant
+must have a unique required const discriminator. The first layer to set a tagged union
 may select a different variant and replace the schema default wholesale, or deep-merge into the
 default's variant. A lower layer's edits to any field in a variant fix it for higher layers, even
 if the lower layer does not set the discriminator explicitly.
+
+For a string picker with human-readable labels, declare `type: "string"` and put at least two
+titled constants in `oneOf`. Each branch has a unique string `const`, a `title`, and optionally
+a string `description`, with no other branch keys. Titles must be trimmed, contain 1–80 Unicode
+characters, and have no control characters. The setting still needs its usual description and
+policies, and any default must equal one of the constants. For example, with inherited policies:
+
+```json
+{
+  "type": "string",
+  "description": "When to ask before installing a flow.",
+  "oneOf": [
+    {"const": "allow", "title": "Don't ask"},
+    {"const": "ask", "title": "Ask me first"}
+  ],
+  "default": "ask"
+}
+```
+
+Layers replace the string just as they would with `enum`. The normalized schema retains the
+titles, so changing a title changes the schema digest without changing the allowed values.
+
 Full effective schema and cross-field checks remain mandatory in the module's review reply; the
 shared helper's type/enum/range/required checks do not replace a full draft 2020-12 validator.
 

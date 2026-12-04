@@ -430,9 +430,7 @@ fn apply_for_path(schema: &Value, value: &Value, path: &str) -> Result<ApplyKind
 }
 
 fn select_branch<'a>(schema: &'a Value, value: Option<&Value>) -> &'a Value {
-    schema
-        .get("oneOf")
-        .and_then(Value::as_array)
+    super::tagged_branches(schema)
         .and_then(|branches| {
             branches.iter().find(|branch| {
                 let Some(properties) = branch.get("properties").and_then(Value::as_object) else {

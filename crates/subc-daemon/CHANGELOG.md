@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.17
+
+- Admit settings with a string `oneOf` of titled constants, and plan edits to
+  them as scalar field changes.
+
 ## 0.56.16
 
 - Refuse module routes from untrusted Alfonso Desktop builds on macOS, regardless of the target module’s capabilities. Channel-0 control stays available for trust diagnostics.

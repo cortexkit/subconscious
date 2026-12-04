@@ -1,6 +1,6 @@
 //! User-layer edits use approved documents when stamped and active files otherwise.
 
-use super::super::{capture::CapturedFile, GateSnapshot, InputKey};
+use super::super::{capture::CapturedFile, tagged_branches, GateSnapshot, InputKey};
 use super::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -139,7 +139,7 @@ pub(super) fn schema_path<'a>(
         if schema.get("type").and_then(Value::as_str) == Some("array") {
             return Err(invalid("arrays must be set whole"));
         }
-        if let Some(branches) = schema.get("oneOf").and_then(Value::as_array) {
+        if let Some(branches) = tagged_branches(schema) {
             schema = branches
                 .iter()
                 .find(|branch| {

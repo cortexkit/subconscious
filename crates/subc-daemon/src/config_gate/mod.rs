@@ -42,7 +42,8 @@ pub(crate) fn module_base_generation(body: &crate::config_store::StoreBody, modu
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use subc_config::{Changeset, Digest, Generation, Layer, Plan, Refusal};
+use serde_json::Value;
+use subc_config::{Changeset, Digest, Generation, Layer, Plan, Refusal, RefusalRule};
 use subc_control::config::{ConfigFileError, ConfigFileErrorLayer, ConfigPlanView};
 
 use crate::config_store::{CommitKind, ConfigStore, HistoryEntry, StoreError, StoreState, Tuple};
@@ -66,6 +67,14 @@ struct SettingsFile {
     content_digest: Option<Digest>,
 }
 type Result<T> = std::result::Result<T, GateError>;
+
+// Titled string choices are scalar settings, not branches with child fields.
+fn tagged_branches(schema: &Value) -> Option<&[Value]> {
+    if schema["type"] == "string" {
+        return None;
+    }
+    schema.get("oneOf")?.as_array().map(Vec::as_slice)
+}
 
 impl GateError {
     pub fn new(code: &str, detail: impl ToString) -> Self {
@@ -95,7 +104,13 @@ impl GateError {
         } else {
             "the schema root"
         };
-        Self::new("schema_invalid", format!("{module}: {detail}"))
+        let detail = match refusal.rule.as_deref() {
+            Some(RefusalRule::TitledValuesSchema { message }) => {
+                format!("{module}: {detail}: {message}")
+            }
+            _ => format!("{module}: {detail}"),
+        };
+        Self::new("schema_invalid", detail)
     }
 
     pub(crate) fn with_wire_detail(mut self, detail: serde_json::Value) -> Self {

@@ -1357,6 +1357,59 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     samples.push(("schema-display-hints.request.json".into(), body));
     samples.push(("schema-display-hints.reply.json".into(), reply));
 
+    let titled_rig = SettingsRig::new();
+    let properties = super::super::tests::titled_values_properties();
+    let mut declaration = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object", "unevaluatedProperties": false,
+        "x-ck-layers": ["user"], "x-ck-apply": "live",
+        "properties": properties
+    });
+    let path = titled_rig.root.join("cortexkit/sample-titled-values.jsonc");
+    let request_for = |schema| {
+        subc_protocol::config::ConfigDeclareRequest::new(schema, path.to_string_lossy(), vec![])
+    };
+    let field = &mut declaration["properties"]["flow_install"]["properties"]["self"];
+    let choice_type = field.as_object_mut().unwrap().remove("type").unwrap();
+    let error = titled_rig
+        .owner
+        .declare(
+            ConnectionId::new(17),
+            "sample-titled-values",
+            request_for(declaration.clone()),
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "schema_invalid");
+    assert_eq!(
+        error.detail,
+        "sample-titled-values: /flow_install/self: titled oneOf values require type: \"string\""
+    );
+
+    declaration["properties"]["flow_install"]["properties"]["self"]["type"] = choice_type;
+    titled_rig
+        .owner
+        .declare(
+            ConnectionId::new(17),
+            "sample-titled-values",
+            request_for(declaration),
+            true,
+        )
+        .unwrap();
+    let body = json!({"op":"config.schema","module_id":"sample-titled-values"});
+    let reply = self::handler(&titled_rig)
+        .handle_control_frame(&ctx, request(body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_eq!(
+        reply["schema"]["properties"]["flow_install"]["properties"]["self"]["oneOf"],
+        properties["flow_install"]["properties"]["self"]["oneOf"]
+    );
+    samples.push(("schema-titled-values.request.json".into(), body));
+    samples.push(("schema-titled-values.reply.json".into(), reply));
+
     let (modules, watch) = bad_number_rows().await;
     samples.push(("modules.declaration-error.reply.json".into(), modules));
     samples.push(("watch.declaration-error.resync.json".into(), watch));

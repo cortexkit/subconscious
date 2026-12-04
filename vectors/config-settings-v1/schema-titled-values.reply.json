@@ -1,0 +1,46 @@
+{
+  "module_id": "sample-titled-values",
+  "op": "config.schema",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "flow_install": {
+        "properties": {
+          "self": {
+            "default": "ask",
+            "description": "When to ask before installing a flow.",
+            "oneOf": [
+              {
+                "const": "allow",
+                "title": "Don't ask"
+              },
+              {
+                "const": "ask",
+                "description": "Require confirmation.",
+                "title": "Ask me first"
+              }
+            ],
+            "type": "string",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        },
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ]
+      }
+    },
+    "type": "object",
+    "unevaluatedProperties": false,
+    "x-ck-apply": "live",
+    "x-ck-layers": [
+      "user"
+    ]
+  },
+  "schema_digest": "sha256:8a6f00afb11755d001c65434b9eade4183200c649dc4e2c9ff089e12944e5e4b"
+}

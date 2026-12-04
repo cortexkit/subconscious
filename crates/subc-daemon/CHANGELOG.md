@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.14
+
+- Tests: check that replaying an agent command finish adds no CPU of its own,
+  independently of Windows job accounting crediting previously measured CPU.
+
 ## 0.56.13
 
 - Tests: the phone approval tests wait up to 30 s for a card instead of 5 s, so a heavily loaded CI run no longer fails the full-writer-queue case on a slow first delivery.

@@ -529,10 +529,11 @@ async fn exercise_agent_commands_with_validation(
             }],
             known: Some(Vec::new()),
         };
-        handler.resource_tracker.inject_validation_table_for_test(
-            subc_os::ProcessTable::read().unwrap(),
-            Duration::ZERO,
-        );
+        let finish_table = subc_os::ProcessTable::read().unwrap();
+        let finish_revision = finish_table.revision();
+        handler
+            .resource_tracker
+            .inject_validation_table_for_test(finish_table, Duration::ZERO);
         let replies = handler
             .handle_control_frame(&ctx, request(4, &batch))
             .await
@@ -556,18 +557,26 @@ async fn exercise_agent_commands_with_validation(
             readings.agent_commands.as_ref().unwrap()[0].process_count,
             0
         );
+        // A later Windows job sample can fund CPU measured before the root
+        // was removed. Replay against the older injected table and compare
+        // the committed ledger without taking a new sample.
+        let tracker = &handler.resource_tracker;
+        let (revision, cpu) = tracker.agent_cpu_at_revision_for_test("resource-module");
+        assert!(revision > finish_revision);
+        assert_eq!(cpu, credited);
+        assert_eq!(tracker.root_counts_for_test("resource-module").0, 0);
         handler
             .handle_control_frame(&ctx, request(5, &batch))
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), wire.recv())
+        let reply = tokio::time::timeout(Duration::from_secs(2), wire.recv())
             .await
             .unwrap()
             .unwrap();
-        let readings = measured(&handler, &handle, deadline, sampled_cpu).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
         assert_eq!(
-            readings.agent_commands.as_ref().unwrap()[0].cpu_ms,
-            credited,
+            tracker.agent_cpu_at_revision_for_test("resource-module"),
+            (revision, credited),
             "duplicate finish must be idempotent"
         );
         handler.resource_tracker.clear_validation_table_for_test();

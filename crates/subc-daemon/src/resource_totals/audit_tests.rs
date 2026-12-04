@@ -426,6 +426,52 @@ fn oversized_finish_cannot_credit_cpu_the_daemon_did_not_measure() {
 }
 
 #[test]
+fn delayed_job_cpu_funding_is_not_a_second_finish() {
+    use counter_model::{Demand, Kind};
+
+    let mut module = Module::default();
+    let command = root(10);
+    module.roots.insert(
+        command,
+        Command {
+            measured: true,
+            measured_cpu: 140,
+            credited_cpu: 125,
+            #[cfg(windows)]
+            root_exited: true,
+            ..Command::default()
+        },
+    );
+    module.cpu_model.observe(
+        Kind::WindowsJob,
+        1,
+        125,
+        &[Demand {
+            owner: Some(command),
+            identity: None,
+            cpu: 140,
+            before: 0,
+            inside_at_both_ends: true,
+        }],
+        0,
+    );
+    module.finish_at(command, None, 1_000);
+    assert!(!module.roots.contains_key(&command));
+    assert_eq!(module.cpu_model.rows(), (0, 125, 125));
+
+    // The job total can catch up with measured CPU after the root is gone.
+    module.cpu_model.observe(Kind::WindowsJob, 1, 140, &[], 125);
+    assert_eq!(module.cpu_model.rows(), (0, 140, 140));
+    let credited = module.cpu_model.rows().1;
+    module.finish_at(command, None, 1_001);
+    assert_eq!(
+        module.cpu_model.rows().1,
+        credited,
+        "duplicate finish must be idempotent"
+    );
+}
+
+#[test]
 fn ancestor_after_settle_cannot_transfer_the_same_inside_cpu_twice() {
     let mut module = Module::default();
     module.roots.insert(

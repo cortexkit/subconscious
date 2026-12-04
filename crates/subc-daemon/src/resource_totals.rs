@@ -352,6 +352,13 @@ impl Tracker {
     }
 
     #[cfg(test)]
+    pub(crate) fn agent_cpu_at_revision_for_test(&self, module_id: &str) -> (u64, u64) {
+        let state = self.state.lock().unwrap();
+        let module = &state.modules[module_id];
+        (module.table_revision, module.cpu_model.rows().1)
+    }
+
+    #[cfg(test)]
     pub(crate) fn inject_model_loss_for_test(&self, id: &str) {
         self.state
             .lock()

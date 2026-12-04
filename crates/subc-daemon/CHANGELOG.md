@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.18
+
+- Tests: pin which route openers cannot obtain operator app metadata on a module bind.
+- Revalidate the Windows launch incarnation before delivering cached operator app metadata. Windows delivery stays off by default.
+
 ## 0.56.17
 
 - Admit settings with a string `oneOf` of titled constants, and plan edits to

@@ -799,6 +799,15 @@ impl ControlHandler {
         if !stamp.delivery_enabled(&self.operator_app_policy) {
             return None;
         }
+        // A newly launched process can reuse the PID, but not the connection's incarnation.
+        #[cfg(windows)]
+        if stamp.launch_incarnation.is_some_and(|incarnation| {
+            self.launch_table
+                .match_live_pid(&stamp.app.app, stamp.app.pid)
+                != Some(incarnation)
+        }) {
+            return None;
+        }
         #[cfg(all(test, target_os = "macos"))]
         if stamp.delivery_fixture {
             return Some(stamp);

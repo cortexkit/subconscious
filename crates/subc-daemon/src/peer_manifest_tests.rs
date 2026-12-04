@@ -141,6 +141,16 @@ async fn bind_route(
         serde_json::to_vec(&request).unwrap(),
     )
     .unwrap();
+    bind_request(handler, target, target_rx, client, frame).await
+}
+
+async fn bind_request(
+    handler: &ControlHandler,
+    target: &RouteCtx,
+    target_rx: &mut mpsc::Receiver<crate::router::OutboundFrame>,
+    client: &RouteCtx,
+    frame: Frame,
+) -> (Frame, Arc<crate::forwarding::RouteBinding>) {
     let (opened, bind) = tokio::join!(handler.handle_control_frame(client, frame), async {
         let bind = tokio::time::timeout(Duration::from_secs(2), target_rx.recv())
             .await
@@ -164,6 +174,105 @@ async fn bind_route(
         panic!("accepted bind must be committed")
     };
     (bind, binding)
+}
+
+fn operator_app_handler(macos_enabled: bool, windows_enabled: bool) -> ControlHandler {
+    ControlHandler::default().with_test_operator_app_policy(
+        crate::operator_apps::TestOperatorAppPolicy {
+            macos_enabled,
+            windows_enabled,
+            linux_enabled: false,
+            app: "alfonso-desktop",
+            requirement: crate::operator_apps::MACOS_REQUIREMENT,
+            floor: semver::Version::new(1, 2, 10),
+            windows_publisher: None,
+            windows_path: None,
+            linux_path: None,
+            windows_breakaway: true,
+            linux_force_direct: false,
+        },
+    )
+}
+
+async fn operator_app_target(
+    handler: &ControlHandler,
+    connection: u64,
+    capabilities: Value,
+) -> (RouteCtx, mpsc::Receiver<crate::router::OutboundFrame>) {
+    let (target, mut rx) = route_ctx(ConnectionId::new(connection));
+    let mut hello: Value =
+        serde_json::from_slice(&hello_frame("target", PROTOCOL_VERSION, 1).body).unwrap();
+    hello["manifest"]["capabilities"] = json!({"provides": capabilities});
+    let hello = Frame::build(
+        FrameType::Hello,
+        control_flags(),
+        0,
+        0,
+        1,
+        serde_json::to_vec(&hello).unwrap(),
+    )
+    .unwrap();
+    hello_via_sink(handler, &target, &mut rx, hello).await;
+    (target, rx)
+}
+
+#[tokio::test]
+async fn operator_app_claim_in_route_open_is_ignored_at_both_locations() {
+    let handler = operator_app_handler(true, true);
+    let (target, mut rx) = operator_app_target(&handler, 1, json!(["operator-app/v1"])).await;
+    let (client, _client_rx) = route_ctx(ConnectionId::new(2));
+    handler.record_local_connection(client.connection_id);
+    let claim = json!({"app": "alfonso-desktop", "pid": std::process::id()});
+
+    for location in ["body", "identity"] {
+        let open = route_open_frame(30, "target", unique_project_root("claimed-operator-app"));
+        let mut body: Value = serde_json::from_slice(&open.body).unwrap();
+        if location == "body" {
+            body["operator_app"] = claim.clone();
+        } else {
+            body["identity"]["operator_app"] = claim.clone();
+        }
+        let open = Frame::build(
+            FrameType::Request,
+            control_flags(),
+            0,
+            0,
+            30,
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        let (bind, _) = bind_request(&handler, &target, &mut rx, &client, open).await;
+        let raw: Value = serde_json::from_slice(&bind.body).unwrap();
+        assert_eq!(raw["op"], "route.bind");
+        assert!(raw.get("operator_app").is_none(), "{location}: {raw}");
+        assert!(raw["identity"].get("operator_app").is_none(), "{location}: {raw}");
+    }
+}
+
+#[tokio::test]
+async fn operator_app_target_never_receives_route_bind_from_module_opener() {
+    let handler = operator_app_handler(true, true);
+    let (_target, mut rx) = operator_app_target(&handler, 1, json!(["operator-app/v1"])).await;
+    let (module, mut module_rx) = route_ctx(ConnectionId::new(2));
+    hello_via_sink(
+        &handler,
+        &module,
+        &mut module_rx,
+        hello_frame("opener", PROTOCOL_VERSION, 2),
+    )
+    .await;
+    let open = route_open_frame(30, "target", unique_project_root("module-opener"));
+    let replies = tokio::select! {
+        biased;
+        bind = rx.recv() => panic!("a module opener must not relay a route.bind: {bind:?}"),
+        replies = handler.handle_control_frame(&module, open) => replies.unwrap(),
+    };
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].header.ty, FrameType::Error);
+    assert_eq!(replies[0].header.corr, 30);
+    let error: subc_protocol::ErrorBody = serde_json::from_slice(&replies[0].body).unwrap();
+    assert_eq!(error.code, "unsupported_control_frame");
+    assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 }
 
 #[tokio::test]
@@ -816,21 +925,10 @@ async fn accepted_local_and_tcp_connections_relay_their_own_peer_snapshot() {
         SCHEMA_VERSION,
     };
 
-    let handler = Arc::new(ControlHandler::default());
-    let (target, mut target_rx) = route_ctx(ConnectionId::new(50_000));
-    let mut hello: Value =
-        serde_json::from_slice(&hello_frame("target", PROTOCOL_VERSION, 1).body).unwrap();
-    hello["manifest"]["capabilities"] = json!({"provides":["observed-peer/v1"]});
-    let hello = Frame::build(
-        FrameType::Hello,
-        control_flags(),
-        0,
-        0,
-        1,
-        serde_json::to_vec(&hello).unwrap(),
-    )
-    .unwrap();
-    hello_via_sink(&handler, &target, &mut target_rx, hello).await;
+    let handler = Arc::new(operator_app_handler(true, false));
+    let (target, mut target_rx) =
+        operator_app_target(&handler, 50_000, json!(["observed-peer/v1", "operator-app/v1"]))
+            .await;
     let router = Arc::new(crate::Router::with_control_handler(Arc::clone(&handler)));
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let info = ConnectionInfo {
@@ -886,7 +984,7 @@ async fn accepted_local_and_tcp_connections_relay_their_own_peer_snapshot() {
             assert!(!is_local, "macOS local peers have audit tokens");
         }
         assert_eq!(raw["principal"], json!({"kind":"direct"}));
-        assert!(raw.get("operator_app").is_none());
+        assert!(raw.get("operator_app").is_none(), "is_local={is_local}: {raw}");
         handler
             .handle_control_frame(&target, route_bind_ack(bind.header.corr))
             .await
@@ -905,10 +1003,68 @@ async fn accepted_local_and_tcp_connections_relay_their_own_peer_snapshot() {
     std::fs::remove_dir(&socket_dir).unwrap();
 }
 #[cfg(windows)]
+fn record_windows_peer(handler: &ControlHandler, connection: ConnectionId, pid: u32) {
+    use subc_os::local_peer::{CapturedPeer, ObservedPeer as OsPeer, PeerObservation, PeerUser};
+
+    handler.record_captured_peer(
+        connection,
+        CapturedPeer::from(OsPeer::Observed(PeerObservation {
+            user: PeerUser::Sid("S-1-5-21-1".to_string()),
+            pid,
+            exe: None,
+            signing_id: None,
+        })),
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn operator_app_bind_omits_windows_pid_not_in_launch_table() {
+    let handler = operator_app_handler(false, true);
+    let (target, mut rx) = operator_app_target(&handler, 1, json!(["operator-app/v1"])).await;
+    let pid = std::process::id();
+    let process = subc_os::Process::open(pid).unwrap().unwrap();
+    handler.launch_table.publish("alfonso-desktop", pid, process, None);
+    let (client, _client_rx) = route_ctx(ConnectionId::new(2));
+    record_windows_peer(&handler, client.connection_id, pid.wrapping_add(1));
+    let identity = BindIdentity::new("unit", "s");
+    let (bind, binding) = bind_route(&handler, &target, &mut rx, &client, identity, None).await;
+    let raw: Value = serde_json::from_slice(&bind.body).unwrap();
+    assert!(raw.get("operator_app").is_none(), "{raw}");
+    assert!(binding.operator_app.is_none());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn operator_app_bind_omits_a_replaced_windows_launch_incarnation() {
+    let handler = operator_app_handler(false, true);
+    let (target, mut rx) = operator_app_target(&handler, 1, json!(["operator-app/v1"])).await;
+    let pid = std::process::id();
+    let publish = || {
+        let process = subc_os::Process::open(pid).unwrap().unwrap();
+        handler.launch_table.publish("alfonso-desktop", pid, process, None)
+    };
+    let original = publish();
+    let (client, _client_rx) = route_ctx(ConnectionId::new(2));
+    record_windows_peer(&handler, client.connection_id, pid);
+    let identity = BindIdentity::new("unit", "s");
+    let (bind, _) = bind_route(&handler, &target, &mut rx, &client, identity.clone(), None).await;
+    let raw: Value = serde_json::from_slice(&bind.body).unwrap();
+    assert_eq!(raw["operator_app"], json!({"app": "alfonso-desktop", "pid": pid}));
+
+    // The same numeric PID can match a new launch, not the existing connection.
+    let replacement = publish();
+    assert_ne!(replacement, original);
+    assert_eq!(handler.launch_table.match_live_pid("alfonso-desktop", pid), Some(replacement));
+    let (bind, binding) = bind_route(&handler, &target, &mut rx, &client, identity, None).await;
+    let raw: Value = serde_json::from_slice(&bind.body).unwrap();
+    assert!(raw.get("operator_app").is_none(), "stale launch: {raw}");
+    assert!(binding.operator_app.is_none());
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn windows_launch_stamp_is_relayed_only_with_the_windows_switch() {
-    use subc_os::local_peer::{ObservedPeer as OsPeer, PeerObservation, PeerUser};
-
     for enabled in [false, true] {
         let handler = ControlHandler::default().with_test_operator_app_policy(
             crate::operator_apps::TestOperatorAppPolicy {
@@ -953,15 +1109,7 @@ async fn windows_launch_stamp_is_relayed_only_with_the_windows_switch() {
             .launch_table
             .publish("fixture", own_pid, process, None);
         let (client, _client_rx) = route_ctx(ConnectionId::new(2));
-        handler.record_captured_peer(
-            client.connection_id,
-            subc_os::local_peer::CapturedPeer::from(OsPeer::Observed(PeerObservation {
-                user: PeerUser::Sid("S-1-5-21-1".to_string()),
-                pid: own_pid,
-                exe: None,
-                signing_id: None,
-            })),
-        );
+        record_windows_peer(&handler, client.connection_id, own_pid);
         assert!(handler
             .launch_table
             .is_live_incarnation("fixture", incarnation));

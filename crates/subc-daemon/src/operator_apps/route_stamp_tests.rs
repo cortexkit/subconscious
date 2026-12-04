@@ -23,6 +23,7 @@ struct Fixture {
     lane: Arc<PeerIdentityLane>,
     checks: Arc<AtomicUsize>,
     caps: CapabilityDeclarations,
+    bundle: SignedAppFixture,
     _socket: std::os::unix::net::UnixStream,
     _process: SignedPeerFixture,
     _root: cortexkit_test_support::ScratchDir,
@@ -85,16 +86,7 @@ impl Fixture {
         .into();
         let store = dev_builds::TrustedBuilds::memory_for_tests();
         if trusted {
-            let code = check_dev_app_bundle(bundle.bundle(), identifier).unwrap();
-            store
-                .add(subc_control::TrustedAppBuild::new(
-                    identifier.into(),
-                    dev_builds::format_hash(code.cdhash),
-                    "1.2.10".into(),
-                    code.build_time,
-                    0,
-                ))
-                .unwrap();
+            add_dev_trust(&store, &bundle, identifier);
         }
         handler.operator_app_policy.trusted_builds = Arc::new(store);
         handler.operator_app_policy.test_lane = Some(lane.clone());
@@ -108,6 +100,7 @@ impl Fixture {
             lane,
             checks,
             caps,
+            bundle,
             _socket: socket,
             _process: process,
             _root: root,
@@ -208,6 +201,19 @@ impl Fixture {
     }
 }
 
+fn add_dev_trust(store: &dev_builds::TrustedBuilds, bundle: &SignedAppFixture, identifier: &str) {
+    let code = check_dev_app_bundle(bundle.bundle(), identifier).unwrap();
+    store
+        .add(subc_control::TrustedAppBuild::new(
+            identifier.into(),
+            dev_builds::format_hash(code.cdhash),
+            "1.2.10".into(),
+            code.build_time,
+            0,
+        ))
+        .unwrap();
+}
+
 fn assert_route_refused(
     opened: (Vec<Frame>, Option<Frame>),
     code: &str,
@@ -274,6 +280,23 @@ async fn desktop_route_open_requires_trust_on_all_modules_and_keeps_control() {
     assert_eq!(bind["operator_app"]["app"], "test-app");
     let bind = assert_route_admitted(trusted.route_open(false).await);
     assert!(bind.get("operator_app").is_none());
+}
+
+#[tokio::test]
+async fn desktop_route_open_refuses_a_dev_build_trusted_after_connection_open() {
+    let fixture = Fixture::with_app(dev_builds::IDENTIFIER, false, true, |_| {});
+    // Approve after capture but before the connection's first code check.
+    add_dev_trust(
+        &fixture.handler.operator_app_policy.trusted_builds,
+        &fixture.bundle,
+        dev_builds::IDENTIFIER,
+    );
+
+    assert_route_refused(
+        fixture.route_open(true).await,
+        subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED,
+    );
+    assert_eq!(fixture.checks.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]

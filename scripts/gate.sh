@@ -16,7 +16,8 @@ Usage: scripts/gate.sh {fast|lint|test|swift|ts|all} [check]
          test citations; source-file size pins; every wire-vector generator and
          SHA256SUMS; installer ShellCheck, Unix installer contract, and shell
          self-tests for release and placement scripts. Fails at the first bad check.
-  lint   CI's workspace all-targets and release clippy, subc-core all-targets
+  lint   Check that Linux release builds do not enable test-support, then run
+         CI's workspace all-targets and release clippy, subc-core all-targets
          clippy, then both workspace invocations for x86_64-pc-windows-gnu, and
          subc-os checked on its own for that target, where no other crate can
          switch on a windows-sys feature it forgot to declare, and subc-os checked
@@ -66,7 +67,7 @@ CI adapters (optional [check], for the existing job boundaries and conditions):
   fast: fmt, versions, metadata, metadata-online, paths, layout, links,
         citations, file-size, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
         installer, shell-tests
-  lint: workspace, release, alpha, windows, windows-release, musl
+  lint: linux-release-features, workspace, release, alpha, windows, windows-release, musl
   test: workspace, workspace-without-daemon, daemon, published-wire-compat, docs, alpha-setup,
         alpha-cli, alpha-inode
   swift: test, ios, macos
@@ -231,8 +232,32 @@ fast_check() {
   esac
 }
 
+linux_release_features() {
+  local target rc=0
+  for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+    printf 'Checking Linux release features for %s\n' "$target"
+    # Match the package selection in release.yml and exclude dev-dependency edges.
+    # Read each package's resolved features, not just individual feature edges.
+    if ! cargo tree --locked -e features,normal,build --target "$target" \
+      -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus \
+      --prefix none --format '{p} [{f}]' | awk -v target="$target" '
+        /^(subc-daemon|subc-core|cortexkit-release-index) v/ &&
+        /\[([^]]*,)?test-support(,[^]]*)?\]( \(\*\))?$/ && !reported[$1] {
+          printf "%s: %s has test-support enabled\n", target, $1
+          reported[$1] = 1
+          failed = 1
+        }
+        END { exit failed }
+      ' >&2; then
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
 lint_check() {
   case "$1" in
+    linux-release-features) step 'Linux release builds exclude test-support' linux_release_features ;;
     workspace) step 'Workspace clippy (all targets)' cargo clippy --workspace --all-targets --locked -- -D warnings ;;
     release) step 'Workspace clippy (release)' cargo clippy --workspace --release --locked -- -D warnings ;;
     alpha) step 'Alpha clippy' cargo clippy -p subc-core --all-targets --locked -- -D warnings ;;
@@ -414,7 +439,7 @@ case "$STAGE" in
       for check in fmt versions metadata paths layout links citations file-size core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
     fi ;;
   lint)
-    if [ -n "$CHECK" ]; then lint_check "$CHECK"; else collect workspace release alpha windows windows-release musl; fi ;;
+    if [ -n "$CHECK" ]; then lint_check "$CHECK"; else collect linux-release-features workspace release alpha windows windows-release musl; fi ;;
   test)
     if [ -n "$CHECK" ]; then test_check "$CHECK"; else
       CURRENT_STEP='Linux build-server prerequisite'

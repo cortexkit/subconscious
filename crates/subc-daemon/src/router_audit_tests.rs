@@ -105,7 +105,11 @@ async fn upgrade_goodbye_waits_for_writer_slot_and_blocks_late_cancel_and_pong()
     binding.flow.acquire_tagged(401, false).await.unwrap();
     let slot = module.egress.reserve_owned().await.unwrap();
     forwarding.set_upgrade_admission(crate::control::upgrade_in_place::Admission::Fenced);
-    let goodbye = module.egress.send_upgrade_goodbye(route_frame(FrameType::Goodbye, 0, 0, 0));
+    let goodbye = module.egress.send_upgrade_goodbye(
+        route_frame(FrameType::Goodbye, 0, 0, 0),
+        #[cfg(feature = "test-support")]
+        None,
+    );
     tokio::pin!(goodbye);
     assert!(poll_once(goodbye.as_mut()).await.is_pending());
     assert!(module_queue.try_recv().is_err(), "GOODBYE jumped a writer slot already held by a request");

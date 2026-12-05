@@ -612,6 +612,11 @@ mod unix {
     const PROBE_LIMIT: u64 = 64 * 1024;
     const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
     const BOOT_IDENTITY_WAIT: Duration = Duration::from_secs(2);
+    // Bound the old daemon's wait for both announcement frames to flush for
+    // every carried module. Give descheduled writers two seconds rather than
+    // unwinding and restarting those modules after a brief stall. This is a
+    // deadline, not a delay: successful flushes advance the upgrade immediately.
+    const ANNOUNCE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
     const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
 
     pub(crate) struct UpgradeStartup {
@@ -633,6 +638,8 @@ mod unix {
         #[cfg(feature = "test-support")]
         receipt_gate: Option<PathBuf>,
         notice_failure: Option<String>,
+        #[cfg(feature = "test-support")]
+        goodbye_writer_gate: Option<Arc<PathBuf>>,
         #[cfg(feature = "test-support")]
         freeze_gate: Option<PathBuf>,
         #[cfg(feature = "test-support")]
@@ -1331,7 +1338,8 @@ mod unix {
                 .as_deref()
                 .filter(|id| carried.contains_key(*id));
             let mut sends = tokio::task::JoinSet::new();
-            let budget = Instant::now() + Duration::from_millis(500);
+            let started = Instant::now();
+            let budget = started + ANNOUNCE_FLUSH_TIMEOUT;
             for target in connections {
                 if !carried.contains_key(&target.module_id) {
                     continue;
@@ -1361,19 +1369,46 @@ mod unix {
                 )
                 .map_err(io::Error::other)?;
                 progress.notice_attempted.insert(target.module_id.clone());
+                #[cfg(feature = "test-support")]
+                let goodbye_writer_gate = self.hooks.goodbye_writer_gate.clone();
                 sends.spawn(async move {
-                    let flushed = !inject
-                        && matches!(
-                            tokio::time::timeout_at(budget, async {
-                                // Both control frames use the same FIFO as data
-                                // requests. Their flush also covers every request
-                                // queued before the admission fence.
-                                target.sink.send_flushed(notice).await?;
-                                target.sink.send_upgrade_goodbye(goodbye).await
-                            })
-                            .await,
-                            Ok(Ok(()))
+                    let mut step = "notice";
+                    let mut step_started = started;
+                    let result = if inject {
+                        Err(io::Error::other("injected upgrade notice failure"))
+                    } else {
+                        match tokio::time::timeout_at(budget, async {
+                            // Both control frames use the same queue as data
+                            // requests, so their flush also covers requests
+                            // queued before the daemon stopped admitting new work.
+                            target.sink.send_flushed(notice).await?;
+                            step = "goodbye";
+                            step_started = Instant::now();
+                            target
+                                .sink
+                                .send_upgrade_goodbye(
+                                    goodbye,
+                                    #[cfg(feature = "test-support")]
+                                    goodbye_writer_gate,
+                                )
+                                .await
+                        })
+                        .await
+                        {
+                            Ok(result) => result.map_err(io::Error::other),
+                            Err(error) => Err(io::Error::new(io::ErrorKind::TimedOut, error)),
+                        }
+                    };
+                    let flushed = result.is_ok();
+                    if let Err(error) = result {
+                        warn!(
+                            module_id = target.module_id,
+                            step,
+                            waited_ms = step_started.elapsed().as_millis() as u64,
+                            %error,
+                            "upgrade announcement did not flush"
                         );
+                    }
                     (target.module_id, target.endpoint.connection_id, flushed)
                 });
             }
@@ -1381,8 +1416,6 @@ mod unix {
                 let (id, connection, flushed) = result.map_err(io::Error::other)?;
                 if flushed {
                     progress.announced.insert(id);
-                } else {
-                    warn!(module_id = id, "upgrade notice or GOODBYE did not flush");
                 }
                 forwarding.request_connection_close(
                     connection,

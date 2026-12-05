@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.57.3
+
+- Give carried modules' upgrade announcements two seconds to flush before
+  unwinding, and log the announcement step and elapsed wait if it fails.
+
 ## 0.57.2
 
 - Show schema-default sources for untouched settings inside an object first

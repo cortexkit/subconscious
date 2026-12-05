@@ -616,7 +616,11 @@ impl FrameSink {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) async fn send_upgrade_goodbye(&self, frame: Frame) -> Result<(), RouterError> {
+    pub(crate) async fn send_upgrade_goodbye(
+        &self,
+        frame: Frame,
+        #[cfg(feature = "test-support")] fixture_flush_gate: Option<Arc<std::path::PathBuf>>,
+    ) -> Result<(), RouterError> {
         let unavailable =
             || RouterError::backend(0, 0, "connection writer closed before upgrade GOODBYE");
         let charge = self
@@ -641,6 +645,10 @@ impl FrameSink {
         let (flushed, receipt) = tokio::sync::oneshot::channel();
         let mut outbound = OutboundFrame::charged(frame, charge);
         outbound.flushed = Some(flushed);
+        #[cfg(feature = "test-support")]
+        {
+            outbound.fixture_flush_gate = fixture_flush_gate;
+        }
         slots.next().expect("nonempty writer queue").send(outbound);
         drop(slots);
         receipt.await.map_err(|_| unavailable())

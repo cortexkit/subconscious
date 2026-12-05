@@ -178,7 +178,9 @@ impl Daemon {
         if let Some((key, value)) = hook {
             if matches!(
                 key,
-                "SUBC_TEST_UPGRADE_RECEIPT_GATE" | "SUBC_TEST_UPGRADE_FREEZE_GATE"
+                "SUBC_TEST_UPGRADE_RECEIPT_GATE"
+                    | "SUBC_TEST_UPGRADE_FREEZE_GATE"
+                    | "SUBC_TEST_UPGRADE_GOODBYE_GATE"
             ) {
                 launch.env(key, root.join(value));
             } else if real_resume && key == "SUBC_TEST_UPGRADE_EXEC_PATH" {
@@ -341,11 +343,16 @@ impl Daemon {
             let (kind, reply) = self
                 .call(json!({"op":"daemon.upgrade_in_place", "executable_sha256": checksum}))
                 .await
-                .unwrap();
+                .unwrap_or_else(|error| {
+                    panic!("upgrade request: {error}\n{}", self.timeout_diagnostics())
+                });
             let settings_busy = kind == FrameType::Error
                 && reply["code"] == "upgrade_busy"
                 && reply["detail"]["reason"] == "settings";
             if !settings_busy || Instant::now() >= deadline {
+                if kind == FrameType::Error && reply["code"] == "upgrade_failed" {
+                    eprintln!("{reply}\n{}", self.timeout_diagnostics());
+                }
                 return (kind, reply);
             }
             sleep(Duration::from_millis(50)).await;
@@ -1542,6 +1549,121 @@ async fn failed_notice_flush_aborts_without_claiming_announcement() {
     assert_eq!(error["detail"]["announced"], json!([]));
     assert_eq!(error["detail"]["restarted"], json!(["upgrade-child"]));
     assert_ne!(daemon.module_pid(Some(previous)).await, previous);
+    assert!(!daemon.handover().exists());
+    daemon.assert_local_serving().await;
+}
+
+async fn boot_with_goodbye_gate() -> (Daemon, tokio::net::UnixListener, [u32; 2]) {
+    let daemon = Daemon::boot_fixture(
+        Some(("SUBC_TEST_UPGRADE_GOODBYE_GATE", "gb.sock")),
+        "log",
+        "approve",
+        &[("upgrade-child", "carry"), ("z-ready-child", "carry")],
+        true,
+        false,
+    )
+    .await;
+    let gate = tokio::net::UnixListener::bind(daemon.root.join("gb.sock")).unwrap();
+    let pids = [
+        daemon.module_pid(None).await,
+        daemon.named_module_pid("z-ready-child", None).await,
+    ];
+    (daemon, gate, pids)
+}
+
+async fn accept_goodbye_writers(gate: &tokio::net::UnixListener) -> Vec<tokio::net::UnixStream> {
+    use tokio::io::AsyncReadExt;
+    timeout(UPGRADE_WAIT, async {
+        let mut writers = Vec::new();
+        for _ in 0..2 {
+            let (mut writer, _) = gate.accept().await.unwrap();
+            assert_eq!(writer.read_u8().await.unwrap(), 3);
+            writers.push(writer);
+        }
+        writers
+    })
+    .await
+    .expect("both registered module writers reached GOODBYE after flushing their notices")
+}
+
+#[tokio::test]
+async fn goodbye_flush_after_half_a_second_still_upgrades() {
+    use tokio::io::AsyncWriteExt;
+
+    let (daemon, gate, _) = boot_with_goodbye_gate().await;
+    let ((kind, receipt), released) =
+        tokio::join!(daemon.request_upgrade(daemon.stage_compatible()), async {
+            let mut writers = accept_goodbye_writers(&gate).await;
+            // Hold the real writers past the old 500 ms deadline, but leave
+            // time for them to flush within the current two-second deadline.
+            sleep(Duration::from_millis(750)).await;
+            for writer in &mut writers {
+                writer.write_u8(1).await?;
+            }
+            Ok::<(), io::Error>(())
+        },);
+    assert_eq!(kind, FrameType::Response, "{receipt}");
+    released.unwrap();
+    assert_eq!(
+        receipt["carried"],
+        json!(["upgrade-child", "z-ready-child"])
+    );
+    let outcome = timeout(WAIT, async {
+        loop {
+            let outcome = daemon.last_upgrade().await;
+            if outcome["outcome"] != "pending" {
+                break outcome;
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "carried modules did not resume:\n{}",
+            daemon.timeout_diagnostics()
+        )
+    });
+    assert_eq!(outcome["attempt_id"], receipt["attempt_id"]);
+    assert_eq!(outcome["outcome"], "upgraded");
+    assert_eq!(
+        outcome["modules"],
+        json!([
+            {"id":"upgrade-child", "disposition":"resumed"},
+            {"id":"z-ready-child", "disposition":"resumed"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn goodbye_flush_held_past_deadline_unwinds_both_carried_modules() {
+    let (daemon, gate, [held_pid, ready_pid]) = boot_with_goodbye_gate().await;
+    let request = daemon.request_upgrade(daemon.stage_compatible());
+    tokio::pin!(request);
+    let writers = tokio::select! {
+        writers = accept_goodbye_writers(&gate) => writers,
+        (_, reply) = &mut request => panic!("upgrade replied before both writers were held: {reply}"),
+    };
+    // Keep the gates open without releasing them until the daemon replies.
+    let (kind, error) = request.await;
+    drop(writers);
+    assert_eq!(kind, FrameType::Error);
+    assert_eq!(error["code"], "upgrade_failed", "{error}");
+    assert_eq!(error["detail"]["stage"], "reader_park");
+    assert_eq!(error["detail"]["announced"], json!([]));
+    assert_eq!(
+        error["detail"]["restarted"],
+        json!(["upgrade-child", "z-ready-child"])
+    );
+    assert_eq!(error["detail"]["stop_failed"], json!([]));
+    assert_eq!(error["detail"]["restart_failed"], json!([]));
+    assert_ne!(daemon.module_pid(Some(held_pid)).await, held_pid);
+    assert_ne!(
+        daemon
+            .named_module_pid("z-ready-child", Some(ready_pid))
+            .await,
+        ready_pid
+    );
     assert!(!daemon.handover().exists());
     daemon.assert_local_serving().await;
 }

@@ -19,6 +19,9 @@ impl Hooks {
             corrupt_hmac: std::env::var_os("SUBC_TEST_UPGRADE_CORRUPT_HMAC").is_some(),
             receipt_gate: std::env::var_os("SUBC_TEST_UPGRADE_RECEIPT_GATE").map(PathBuf::from),
             notice_failure: std::env::var("SUBC_TEST_UPGRADE_NOTICE_FAILURE").ok(),
+            goodbye_writer_gate: std::env::var_os("SUBC_TEST_UPGRADE_GOODBYE_GATE")
+                .map(PathBuf::from)
+                .map(Arc::new),
             refusal_writer_gate: freeze_gate.clone().map(Arc::new),
             freeze_gate,
             pause_local_listener: std::env::var_os("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER")

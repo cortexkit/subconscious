@@ -4,6 +4,8 @@
 
 - Keep setup full screen when it opens from the app. If the screen can't
   open, record the reason in the setup log before using the plain renderer.
+- Require subc-daemon 0.57.3 so in-place upgrades give slow announcement
+  writers more time before restarting carried modules.
 
 ## 0.24.88
 

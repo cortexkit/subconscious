@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.38
+
+- Report the hub as `not_set_up` until this computer first links to it, and
+  remember that link across ck-bus restarts so later outages report `unreachable`.
+
 ## 0.13.37
 
 - Declare `ck-bus` as the module's own name alongside `Message Bus`.

@@ -801,7 +801,7 @@ fn only_callosum_with_a_fed_computer_harness_names_a_forwarded_computer() {
 async fn each_op_answers_only_its_admitted_caller() {
     let fixture = Fixture::new();
     fixture.become_hub().await;
-    let leaf = crate::federation::leaf::tests::test_area();
+    let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
     let request = |method: &str, params: Value| json!({ "method": method, "params": params });
     let tls = request(
         "ckbus.hub_tls_sign",
@@ -856,7 +856,7 @@ async fn each_op_answers_only_its_admitted_caller() {
 async fn hub_status_answers_only_direct_and_forwarded_computer_callers() {
     let fixture = Fixture::new();
     let request = json!({"method": "ckbus.hub_status", "params": {}});
-    let leaf = crate::federation::leaf::tests::test_area();
+    let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
     leaf.apply_hub(HubView::None);
     let fed = format!("fed-computer:{PEER_FP}");
     for admitted in [

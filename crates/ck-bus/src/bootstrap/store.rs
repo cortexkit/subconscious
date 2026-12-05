@@ -1,11 +1,11 @@
-//! The two durable shapes bootstrap owns: `account.json` and `own_users.json`.
+//! The local store for account, user and federation state.
 //!
 //! Every write replaces a sibling `*.tmp` and flushes both the new file and its directory
-//! before returning, so a completed save survives a sudden power loss. A file that fails
-//! to parse is damaged, and damage is never repaired by rewriting: `account.json` fails
-//! closed, and a damaged `own_users.json` is left untouched and named.
+//! before returning, so a completed save survives a sudden power loss. Bootstrap does not
+//! rewrite damaged account or user records: `account.json` fails closed, and a damaged
+//! `own_users.json` is left untouched and named.
 //!
-//! Neither shape holds key material. `account.json` keeps only the PUBLIC half of the
+//! These records do not hold key material. `account.json` keeps only the PUBLIC half of the
 //! box account's identity key; its seed existed only in the memory of the process that
 //! created the account.
 
@@ -23,6 +23,7 @@ pub const OWN_USERS_FILE: &str = "own_users.json";
 /// The federation account's record, in the same shape as `account.json` with
 /// `acct` = `fed_<machine id>`.
 pub const FED_ACCOUNT_FILE: &str = "fed_account.json";
+const LAST_LINKED_HUB_FILE: &str = "last_linked_hub.json";
 
 /// What `account.json` names: the machine id and `{acct}` this store last served, and
 /// the box account's identity public key (`A...`), which is the account's id on the
@@ -62,7 +63,7 @@ pub enum OwnUsersFile {
     Damaged { path: PathBuf, reason: String },
 }
 
-/// The store root with bootstrap's two files.
+/// The store root for durable local state.
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
@@ -88,7 +89,12 @@ impl Store {
     /// Removes a stale `*.tmp` left by a write that died before its rename. It was
     /// never the file of record, so removing it loses nothing.
     pub fn remove_stale_tmp(&self) {
-        for name in [ACCOUNT_FILE, OWN_USERS_FILE, FED_ACCOUNT_FILE] {
+        for name in [
+            ACCOUNT_FILE,
+            OWN_USERS_FILE,
+            FED_ACCOUNT_FILE,
+            LAST_LINKED_HUB_FILE,
+        ] {
             let _ = fs::remove_file(self.root.join(format!("{name}.tmp")));
         }
     }
@@ -144,6 +150,29 @@ impl Store {
                 "acct": record.acct,
                 "account_public": record.account_public,
             }),
+        )
+    }
+
+    pub(crate) fn read_last_linked_hub(&self) -> Result<Option<String>, String> {
+        let path = self.root.join(LAST_LINKED_HUB_FILE);
+        read_json(&path)
+            .and_then(|value| {
+                value
+                    .map(|value| {
+                        value["fingerprint"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| "missing hub fingerprint".to_string())
+                    })
+                    .transpose()
+            })
+            .map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    pub(crate) fn write_last_linked_hub(&self, fingerprint: &str) -> io::Result<()> {
+        write_atomic(
+            &self.root.join(LAST_LINKED_HUB_FILE),
+            &json!({"fingerprint": fingerprint}),
         )
     }
 

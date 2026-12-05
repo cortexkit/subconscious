@@ -33,7 +33,8 @@ use super::{
     sign_code,
 };
 use crate::{
-    bootstrap::plane::LeafLink, credentials::roots::RootCredential,
+    bootstrap::{plane::LeafLink, store::Store},
+    credentials::roots::RootCredential,
     federation::test_support::KeyVault,
 };
 
@@ -215,10 +216,12 @@ struct Fixture {
     links: Arc<FakeLinks>,
     t0: Instant,
     clock: Arc<AtomicI64>,
+    store_dir: tempfile::TempDir,
 }
 
-pub(crate) fn test_area() -> Arc<LeafArea> {
-    Fixture::new().area
+pub(crate) fn test_area() -> (Arc<LeafArea>, tempfile::TempDir) {
+    let fixture = Fixture::new();
+    (fixture.area, fixture.store_dir)
 }
 
 impl Fixture {
@@ -227,6 +230,14 @@ impl Fixture {
     }
 
     fn with(local_hub: Arc<dyn LocalHub>, quiet: Arc<dyn OutboundQuiet>) -> Self {
+        Self::with_store(local_hub, quiet, tempfile::tempdir().unwrap())
+    }
+
+    fn with_store(
+        local_hub: Arc<dyn LocalHub>,
+        quiet: Arc<dyn OutboundQuiet>,
+        store_dir: tempfile::TempDir,
+    ) -> Self {
         let vault = Arc::new(KeyVault::default());
         vault.mint(&leaf_id(), KeyPair::new_user());
         let clock = Arc::new(AtomicI64::new(WALL_START));
@@ -246,6 +257,7 @@ impl Fixture {
             links: links.clone(),
             quiet,
             accounts: Arc::new(FixedAccount),
+            store: Store::new(store_dir.path().to_path_buf()),
         };
         let timing = Timing {
             // The report is read on every step, so each step sees the fake's answer.
@@ -262,6 +274,7 @@ impl Fixture {
             links,
             t0: Instant::now(),
             clock,
+            store_dir,
         }
     }
 
@@ -363,7 +376,7 @@ async fn a_peer_hub_opens_its_bridge_and_publishes_only_that_url_at_once() {
     assert_eq!(remote["deny_exports"], json!(["fedlocal.>", "fedout.>"]));
     assert_eq!(fixture.metric("fed.hub_kind"), "peer");
     assert_eq!(fixture.metric("fed.remote_state"), "connecting");
-    assert_eq!(fixture.metric("fed.hub_state"), "unreachable");
+    assert_eq!(fixture.metric("fed.hub_state"), "not_set_up");
     assert!(fixture.metric("fed.jwt_expires_at_ms").as_u64().is_some());
 
     fixture.links.up.store(true, Ordering::SeqCst);
@@ -412,7 +425,7 @@ async fn moving_keeps_the_old_remote_until_handoff_drains_and_the_new_hub_links(
     fixture.at(0).await;
     assert_eq!(
         fixture.metric("fed.hub_state"),
-        "unreachable",
+        "not_set_up",
         "first hub is not a move"
     );
     fixture.links.up.store(true, Ordering::SeqCst);
@@ -544,6 +557,7 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
     fixture.at(0).await;
     assert!(fixture.remotes().is_empty());
     assert_eq!(fixture.metric("fed.remote_state"), "self_hub_unavailable");
+    assert_eq!(fixture.metric("fed.hub_state"), "not_set_up");
 
     let local = Arc::new(FakeLocalHub {
         issued: AtomicUsize::new(0),
@@ -578,6 +592,56 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
         "a self hub is never asked through callosum"
     );
     assert!(fixture.callosum.bridges.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_self_hub_only_reports_outage_after_its_first_link() {
+    let local = Arc::new(FakeLocalHub {
+        issued: AtomicUsize::new(0),
+        pin: Mutex::new(PIN.to_owned()),
+    });
+    let hub = HubView::SelfHub {
+        fingerprint: HUB.to_owned(),
+        generation: Some("1".to_owned()),
+    };
+    let fixture = Fixture::with(local.clone(), Arc::new(AlwaysQuiet));
+    fixture.area.apply_hub(HubView::None);
+    assert_eq!(fixture.area.hub_status().state, "not_set_up");
+
+    fixture.area.apply_hub(hub.clone());
+    fixture.at(0).await;
+    assert!(!fixture.remotes().is_empty());
+    assert_eq!(fixture.area.hub_status().state, "not_set_up");
+    assert_eq!(fixture.metric("fed.hub_state"), "not_set_up");
+
+    *fixture.links.peer.lock().unwrap() = Some(("127.0.0.1".to_owned(), 7422));
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(1).await;
+    assert_eq!(fixture.area.hub_status().state, "ok");
+    assert!(fixture.area.hub_status().linked);
+
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.at(2).await;
+    assert_eq!(fixture.area.hub_status().state, "unreachable");
+    assert!(!fixture.area.hub_status().linked);
+
+    drop(fixture.area);
+    let restarted = Fixture::with_store(local, Arc::new(AlwaysQuiet), fixture.store_dir);
+    restarted.area.apply_hub(hub);
+    restarted.at(0).await;
+    assert_eq!(restarted.area.hub_status().state, "unreachable");
+    assert_eq!(restarted.metric("fed.hub_state"), "unreachable");
+
+    restarted.area.apply_hub(HubView::None);
+    restarted.area.apply_hub(HubView::Peer {
+        fingerprint: NEW_HUB.to_owned(),
+        spki_sha256: PIN.to_owned(),
+        candidates: Vec::new(),
+        generation: Some("2".to_owned()),
+    });
+    restarted.at(1).await;
+    assert_eq!(restarted.area.hub_status().state, "not_set_up");
+    assert_eq!(restarted.metric("fed.hub_state"), "not_set_up");
 }
 
 #[tokio::test]

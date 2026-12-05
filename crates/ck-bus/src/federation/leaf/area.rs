@@ -34,7 +34,7 @@ use super::{
     sign_code,
 };
 use crate::{
-    bootstrap::plane::LeafLink,
+    bootstrap::{plane::LeafLink, store::Store},
     credentials::{roots::RootCredential, vault::VaultSigning},
     issuance::{hub_unavailable_reason, HubReference, HubStatus},
 };
@@ -89,6 +89,7 @@ pub struct LeafDeps {
     pub links: Arc<dyn LeafLinks>,
     pub quiet: Arc<dyn OutboundQuiet>,
     pub accounts: Arc<dyn FederationAccounts>,
+    pub store: Store,
 }
 
 /// What `ckbus.leaf_watch` sends: the engine's `state` without its `v` and `type`.
@@ -196,6 +197,8 @@ struct Inner {
     hub: HubView,
     hub_known: bool,
     moving: bool,
+    last_linked_hub: Option<String>,
+    linked_hub_write: Option<Retry>,
     account: Option<String>,
     account_retry: Retry,
     local: Option<LocalHubIdentity>,
@@ -219,11 +222,13 @@ struct Inner {
 }
 
 impl Inner {
-    fn new() -> Self {
+    fn new(last_linked_hub: Option<String>) -> Self {
         Self {
             hub: HubView::None,
             hub_known: false,
             moving: false,
+            last_linked_hub,
+            linked_hub_write: None,
             account: None,
             account_retry: Retry::default(),
             local: None,
@@ -255,10 +260,16 @@ impl Inner {
             hub_unavailable_reason::MOVING
         } else if self.has_hub_link() {
             "ok"
-        } else if self.hub_known && self.hub == HubView::None {
+        } else if self.hub_known
+            && (self.hub == HubView::None
+                || (self.hub.is_selected()
+                    && !self.hub.fingerprint().is_some_and(|fingerprint| {
+                        self.last_linked_hub.as_deref() == Some(fingerprint)
+                    })))
+        {
             hub_unavailable_reason::NOT_SET_UP
         } else {
-            // Until Callosum answers, there may be a hub we have not learned about.
+            // An established link is down, or there is no usable answer from Callosum.
             hub_unavailable_reason::UNREACHABLE
         }
     }
@@ -311,11 +322,18 @@ impl LeafArea {
             remotes: Vec::new(),
             decided: false,
         });
+        let last_linked_hub = deps.store.read_last_linked_hub().unwrap_or_else(|error| {
+            log_event(
+                "ckbus.federation.linked_hub_read_failed",
+                json!({"error": error}),
+            );
+            None
+        });
         Arc::new(Self {
             deps,
             timing,
             leaf_key_id,
-            inner: Mutex::new(Inner::new()),
+            inner: Mutex::new(Inner::new(last_linked_hub)),
             published,
             inbox_route: watch::channel(None).0,
             inbox_drain: watch::channel(None).0,
@@ -532,6 +550,11 @@ impl LeafArea {
 
     /// One pass over everything due at `now`.
     pub async fn step(&self, now: Instant) {
+        self.advance(now).await;
+        self.save_linked_hub(now);
+    }
+
+    async fn advance(&self, now: Instant) {
         if self.draining_inbox(now).await {
             return;
         }
@@ -620,6 +643,45 @@ impl LeafArea {
                 inner.link.next_poll = None;
             } else if inner.has_hub_link() {
                 inner.moving = false;
+            }
+        }
+        if !inner.moving && inner.has_hub_link() {
+            // Callosum names the hub computer before it can serve TLS. Its fingerprint
+            // identifies the same hub across address and certificate changes.
+            if let Some(fingerprint) = hub.fingerprint() {
+                if inner.last_linked_hub.as_deref() != Some(fingerprint) {
+                    inner.last_linked_hub = Some(fingerprint.to_owned());
+                    inner.linked_hub_write = Some(Retry::default());
+                }
+            }
+        }
+    }
+
+    fn save_linked_hub(&self, now: Instant) {
+        let fingerprint = {
+            let inner = self.inner();
+            if !inner
+                .linked_hub_write
+                .as_ref()
+                .is_some_and(|retry| retry.due(now))
+            {
+                return;
+            }
+            inner
+                .last_linked_hub
+                .clone()
+                .expect("a pending write has a fingerprint")
+        };
+        match self.deps.store.write_last_linked_hub(&fingerprint) {
+            Ok(()) => self.inner().linked_hub_write = None,
+            Err(error) => {
+                log_event(
+                    "ckbus.federation.linked_hub_write_failed",
+                    json!({"error": error.to_string()}),
+                );
+                if let Some(retry) = self.inner().linked_hub_write.as_mut() {
+                    retry.failed(now);
+                }
             }
         }
     }

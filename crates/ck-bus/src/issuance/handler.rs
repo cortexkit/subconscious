@@ -445,7 +445,7 @@ impl ReadyHub {
             ),
             hub_unavailable_reason::NOT_SET_UP => Refusal::hub_unavailable(
                 hub_unavailable_reason::NOT_SET_UP,
-                "no hub has been set up on this computer",
+                "this computer's hub is not set up yet",
             ),
             _ => Refusal::hub_unreachable("the hub link is not available"),
         })

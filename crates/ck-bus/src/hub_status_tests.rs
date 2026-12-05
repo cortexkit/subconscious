@@ -29,7 +29,7 @@ impl ModuleHandler for Healthy {
 }
 
 async fn assert_hub_unavailable(rows: &[&[u8]], reason: &str) {
-    let leaf = test_area();
+    let (leaf, _store_dir) = test_area();
     for row in rows {
         leaf.apply_hub(parse_hub_body(row));
     }
@@ -60,11 +60,19 @@ async fn assert_hub_unavailable(rows: &[&[u8]], reason: &str) {
         br#"{"method":"ckbus.hub_credential_renew","params":{"credential_public":"current"}}"#,
     ] {
         let outcome = handler.answer(Some(&principal), request).await;
-        let Some(HandlerOutcome::ErrorWithDetail { code, detail, .. }) = outcome else {
+        let Some(HandlerOutcome::ErrorWithDetail {
+            code,
+            detail,
+            message,
+        }) = outcome
+        else {
             panic!("expected a detailed refusal, got {outcome:?}");
         };
         assert_eq!(code, "hub_unavailable");
         assert_eq!(detail, json!({ "reason": reason }));
+        if reason == "not_set_up" {
+            assert_eq!(message, "this computer's hub is not set up yet");
+        }
     }
 
     let health = LeafHandler::new(handler, leaf, "ckbus".into())
@@ -81,12 +89,17 @@ async fn no_hub_row_reports_not_set_up() {
 }
 
 #[tokio::test]
-async fn chosen_hub_with_no_link_reports_unreachable() {
+async fn chosen_hub_with_no_previous_link_reports_not_set_up() {
     assert_hub_unavailable(
         &[br#"{"hub":{"source":"self","fingerprint":"11111111111111111111111111111111"}}"#],
-        "unreachable",
+        "not_set_up",
     )
     .await;
+}
+
+#[tokio::test]
+async fn unknown_hub_reports_unreachable() {
+    assert_hub_unavailable(&[], "unreachable").await;
 }
 
 #[tokio::test(start_paused = true)]

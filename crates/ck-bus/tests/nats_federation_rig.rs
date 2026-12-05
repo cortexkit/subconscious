@@ -1205,7 +1205,10 @@ mod leaf_link {
         Operator, Proxy, Resolver, Server, RIG_LOCK,
     };
     use crate::{
-        bootstrap::plane::{LeafLink, NatsSystem, SystemPlane},
+        bootstrap::{
+            plane::{LeafLink, NatsSystem, SystemPlane},
+            store::Store,
+        },
         credentials::{roots::RootCredential, Credentials},
         federation::{
             hub::{
@@ -1856,6 +1859,7 @@ mod leaf_link {
 
     /// A leaf area for a peer hub pinned to `pin`, reached through the relay.
     fn leaf(
+        store: Store,
         hub_leaf_port: u16,
         bridge_port: u16,
         pin: &str,
@@ -1896,6 +1900,7 @@ mod leaf_link {
                 links: links.clone(),
                 quiet: Arc::new(AlwaysQuiet),
                 accounts: Arc::new(FixedAccount(fed.to_string())),
+                store,
             },
             Timing {
                 link_poll: Duration::from_millis(500),
@@ -1977,6 +1982,7 @@ mod leaf_link {
         // never asks for a signature and the hub sees no leaf.
         {
             let leaf = leaf(
+                Store::new(root.path().join("pair-wrong-pin/state")),
                 hub_leaf_port,
                 bridge.port,
                 &"00".repeat(32),
@@ -2013,6 +2019,7 @@ mod leaf_link {
 
         // The right pin: the link comes up on the area's remote with the hub's JWT.
         let leaf = leaf(
+            Store::new(root.path().join("pair/state")),
             hub_leaf_port,
             bridge.port,
             &pin,
@@ -2461,6 +2468,7 @@ mod leaf_link {
                     links: links.clone(),
                     quiet: Arc::new(AlwaysQuiet),
                     accounts: Arc::new(FixedAccount(fed.public_key())),
+                    store: Store::new(root.path().join("pair/state")),
                 },
                 Timing {
                     link_poll: Duration::from_millis(500),

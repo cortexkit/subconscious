@@ -245,6 +245,7 @@ pub fn start(
     store_root: &std::path::Path,
     ready: watch::Receiver<Option<Arc<Ready>>>,
 ) -> Arc<super::area::LeafArea> {
+    let store = Store::new(store_root.to_path_buf());
     let area = super::area::LeafArea::new(
         super::area::LeafDeps {
             callosum: federation.clone(),
@@ -258,8 +259,9 @@ pub fn start(
             accounts: Arc::new(ReadyFederationAccounts {
                 ready,
                 credentials,
-                store: Store::new(store_root.to_path_buf()),
+                store: store.clone(),
             }),
+            store,
         },
         super::area::Timing::default(),
     );

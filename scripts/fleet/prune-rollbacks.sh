@@ -14,6 +14,11 @@
 #
 # A manifest (sha256, size, name) is written before the first unlink.
 #
+# An owner can ask for an older rollback to stay longer than the newest N (for
+# example until a store restore is checked). Hold it with a `<rollback>.keep`
+# file beside it, ideally holding the reason; such a rollback is never pruned
+# and doesn't count toward N. Remove the `.keep` file when the owner releases it.
+#
 # Usage: prune-rollbacks.sh [--keep N] [--apply] [name ...]
 #   No names: every name found in staging, except the refused legacy one.
 #   Default is a dry run; --apply unlinks.
@@ -58,6 +63,7 @@ for name in ${names[@]+"${names[@]}"}; do
     continue
   fi
   ls | grep -E "^$(printf '%s' "$name" | sed 's/[.[\*^$]/\\&/g')$stamp_re" | sort \
+    | while IFS= read -r f; do [ -e "$f.keep" ] || printf '%s\n' "$f"; done \
     | awk -v keep="$KEEP" '{ line[NR] = $0 } END { for (i = 1; i <= NR - keep; i++) print line[i] }' >> "$list" || true
 done
 

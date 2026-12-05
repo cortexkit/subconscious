@@ -1764,7 +1764,8 @@ say "warm-exec at destination: $("$DEST" --version 2>&1 | head -1)"
 reconcile_cli_faces
 
 # Rollback retention: the newest three binary rollbacks are kept, which always
-# includes the one taken above. Without it every placement left a full copy
+# includes the one taken above, plus any older one an owner asked to hold (a
+# `<rollback>.keep` file beside it; see prune-rollbacks.sh). Without it every placement left a full copy
 # behind for good; staging had grown to 16 GB of them. Store snapshots are never
 # pruned here: an owner may need an older one until a backup restore is checked,
 # and this script can't see that, so the owner releases each snapshot by name.

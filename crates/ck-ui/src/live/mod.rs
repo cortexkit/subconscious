@@ -377,8 +377,6 @@ pub struct State {
     /// The token the last full `agent.fleet_identity` reply gave, sent with
     /// the next poll so an unchanged fleet answers without its rows.
     pub identity_token: Option<serde_json::Value>,
-    /// The same for `agent.fleet_residence`.
-    pub residence_token: Option<serde_json::Value>,
     /// The residence module that last gave a good reading, kept while
     /// neither name is serving during a restart.
     last_residence_module: Option<&'static str>,
@@ -470,7 +468,6 @@ impl State {
             identities: Part::default(),
             residences: Part::default(),
             identity_token: None,
-            residence_token: None,
             last_residence_module: None,
             places: Part::default(),
             counts: Part::default(),
@@ -638,24 +635,14 @@ impl State {
         self.last_residence_module.unwrap_or("prefrontal")
     }
 
-    /// The target and params for one scheduled reading. Residence tokens
-    /// belong to the module that answered, not to another installed name.
+    /// The target and params for one scheduled reading.
     pub fn poll_request(&self, poll: schedule::Polled) -> (&'static str, serde_json::Value) {
         let module = if poll.source == Source::Residence {
             self.residence_module()
         } else {
             poll.module
         };
-        let params = if poll.source == Source::Residence
-            && self
-                .last_residence_module
-                .is_some_and(|last| last != module)
-        {
-            serde_json::json!({})
-        } else {
-            self.poll_params(poll.source)
-        };
-        (module, params)
+        (module, self.poll_params(poll.source))
     }
 
     /// Records a scheduled reading with the id selected before the request,
@@ -675,12 +662,11 @@ impl State {
     }
 
     /// The params for the next poll of a module source in
-    /// [`schedule::POLLED`]: the fleet polls carry the last token their
-    /// source gave; every other source takes none.
+    /// [`schedule::POLLED`]: only the identity poll carries its last token.
+    /// The state poll always asks for the full reading.
     pub fn poll_params(&self, source: Source) -> serde_json::Value {
         let token = match source {
             Source::Identity => self.identity_token.as_ref(),
-            Source::Residence => self.residence_token.as_ref(),
             _ => None,
         };
         match token {
@@ -767,11 +753,9 @@ impl State {
                 map::agent_identities,
                 at,
             ),
-            Source::Residence => fleet(
+            Source::Residence => put(
                 &mut self.residences,
-                &mut self.residence_token,
-                reply,
-                map::agent_residences,
+                reply.and_then(|v| map::agent_residences(&v)),
                 at,
             ),
             Source::Counts => put(
@@ -1018,13 +1002,6 @@ pub fn assemble(state: &State, now: Timestamp) -> Snapshot {
         places: state.places.panel(Some(every::PLACES), |_| (), ()),
         counts: state.counts.panel(Some(every::COUNTS), |_| (), ()),
     };
-    // Without state the agents still list, each "unknown"; the refusal (or
-    // failure) shows in the panel's heading.
-    if agents.error.is_none() {
-        if let Some(err) = &state.residences.error {
-            agents.error = Some(format!("state {err}"));
-        }
-    }
     let devices = state
         .devices
         .panel(Some(every::DEVICES), Devices::clone, Devices::default());

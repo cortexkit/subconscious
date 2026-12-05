@@ -263,21 +263,28 @@ fn a_plan_that_replaces_the_daemon_says_so_and_its_confirmation_names_the_restar
 }
 
 #[test]
-fn a_refusal_shows_verbatim_and_offers_no_upgrade() {
-    let refusal = "ck upgrade manages only what ck setup installed. ck setup did not install these, so ck upgrade won't replace them:\n  ~/.local/share/cortexkit/bin/ck-auth\nMove them aside and run ck setup again. Nothing was changed.";
+fn a_raw_refusal_stays_off_screen_and_offers_no_upgrade() {
+    let refusal =
+        r#"refusal: --version output had no semantic version: "test module (abcdef) tree=clean\n""#;
     let plan = UpgradeCheck {
         rows: Vec::new(),
         refusal: Some(refusal.into()),
         stages: Vec::new(),
     };
-    let (mut app, snap) = updates_session(checked(Ok(plan)));
+    let (result, diagnostics) = CheckOnly(Ok(plan)).check_with_diagnostics();
+    assert_eq!(diagnostics, [refusal]);
+    let (mut app, snap) = updates_session(checked(result));
     let rows = render(&app, &snap);
-    let lines = wrap_verbatim(refusal, 92);
-    assert_eq!(lines.concat(), refusal.replace('\n', ""));
     let text = screen(&rows);
-    for line in &lines {
-        assert!(text.contains(line.as_str()), "{line:?} missing:\n{text}");
-    }
+    assert!(text.contains("Updates can't be checked"), "{text}");
+    assert!(
+        text.contains("The check couldn't make a safe update plan. Nothing was changed."),
+        "{text}"
+    );
+    assert!(
+        !text.contains("refusal:") && !text.contains("tree=clean"),
+        "{text}"
+    );
     assert!(!marked(&rows));
     assert!(!press(&mut app, &snap, KeyCode::Enter));
     assert!(!app.upgrade_confirm);
@@ -316,7 +323,7 @@ fn an_ownership_refusal_says_updates_cant_be_checked_and_draws_no_table() {
         "a refused check draws the table's rule:\n{text}"
     );
     for line in wrap_verbatim(refusal, 92) {
-        assert!(text.contains(line.as_str()), "{line:?} missing:\n{text}");
+        assert!(text.contains(line.as_str()), "missing {line:?}:\n{text}");
     }
     assert!(!marked(&rows));
     assert!(
@@ -324,6 +331,63 @@ fn an_ownership_refusal_says_updates_cant_be_checked_and_draws_no_table() {
         "{}",
         rows[35]
     );
+}
+
+#[test]
+fn a_failed_check_shows_one_plain_sentence_without_the_error_detail() {
+    let (result, diagnostics) =
+        CheckOnly(Err("refusal: raw failure code".into())).check_with_diagnostics();
+    assert_eq!(diagnostics, ["refusal: raw failure code"]);
+    let (app, snap) = updates_session(checked(result));
+    let text = screen(&render(&app, &snap));
+    assert!(
+        text.contains("The update check failed. Try again later."),
+        "{text}"
+    );
+    assert!(!text.contains("raw failure code"), "{text}");
+}
+
+#[test]
+fn a_check_failure_without_a_message_still_has_a_body() {
+    for (result, body) in [
+        (
+            Err(String::new()),
+            "The update check failed. Try again later.",
+        ),
+        (
+            Ok(UpgradeCheck {
+                refusal: Some("  ".into()),
+                ..UpgradeCheck::default()
+            }),
+            "The check couldn't make a safe update plan. Nothing was changed.",
+        ),
+    ] {
+        let (app, snap) = updates_session(checked(result));
+        let text = screen(&render(&app, &snap));
+        assert!(text.contains(body), "{text}");
+    }
+    let (app, snap) = updates_session(Updates::default());
+    let text = screen(&render(&app, &snap));
+    assert!(
+        text.contains("This program can't check for updates. Nothing was changed."),
+        "{text}"
+    );
+}
+
+struct CheckOnly(Result<UpgradeCheck, String>);
+
+impl UpgradeService for CheckOnly {
+    fn check(&self) -> Result<UpgradeCheck, String> {
+        self.0.clone()
+    }
+
+    fn run(
+        &self,
+        _: &mut dyn FnMut(UpgradeEvent),
+        _: &mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>,
+    ) -> UpgradeOutcome {
+        panic!("a failed check must not start an upgrade")
+    }
 }
 
 /// A scripted setup engine: counts its checks, and runs by reporting the

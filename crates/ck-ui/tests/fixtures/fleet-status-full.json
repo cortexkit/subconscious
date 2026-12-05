@@ -1,0 +1,62 @@
+{
+  "agents": [
+    {
+      "activity": "unknown",
+      "agentId": "agent_0000000000000001",
+      "board": { "lanes": [], "truncated": false },
+      "residence": null,
+      "unreadNoticeCount": 0,
+      "work": { "campaigns": 0, "consults": 0, "masons": 0, "sidekicks": 0 }
+    },
+    {
+      "activity": "busy",
+      "activityAtMs": 12000,
+      "agentId": "agent_0000000000000003",
+      "board": {
+        "lanes": [
+          {
+            "active": 1,
+            "blocked": 3,
+            "done": 1,
+            "laneId": "ln_11111111",
+            "onUser": 2,
+            "pending": 1,
+            "title": "Ship Fleet"
+          }
+        ],
+        "statusState": "focused",
+        "statusText": "Working the fleet wire",
+        "truncated": false,
+        "updatedAtMs": 5000
+      },
+      "latestActivityMs": 6000,
+      "pendingAskCount": 1,
+      "project": { "id": "project-team", "roots": ["/projects/team"] },
+      "residence": { "harness": "opencode", "session": "session-current", "state": "active" },
+      "unreadNoticeCount": 0,
+      "work": { "campaigns": 0, "consults": 1, "masons": 1, "sidekicks": 2 }
+    },
+    {
+      "activity": "idle",
+      "activityAtMs": 11500,
+      "agentId": "agent_0000000000000004",
+      "board": { "lanes": [], "truncated": false },
+      "latestActivityMs": 7000,
+      "pendingAskCount": 1,
+      "residence": { "harness": "opencode", "session": "session-unscoped", "state": "active" },
+      "unreadNoticeCount": 0,
+      "work": { "campaigns": 0, "consults": 0, "masons": 0, "sidekicks": 1 }
+    },
+    {
+      "activity": "unknown",
+      "agentId": "agent_0000000000000005",
+      "board": { "lanes": [], "truncated": false },
+      "residence": null,
+      "unreadNoticeCount": 0,
+      "work": { "campaigns": 0, "consults": 0, "masons": 0, "sidekicks": 0 }
+    }
+  ],
+  "token": "8480e91c334bbd83:1",
+  "unchanged": false,
+  "unreadNoticeCount": 0
+}

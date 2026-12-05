@@ -1082,8 +1082,10 @@ pub struct UpgradeObserved {
     pub stores: BTreeMap<Component, Result<StoreFormats, String>>,
     /// Core version in the signed index, used only when the daemon is upgraded.
     pub available_core_version: Option<String>,
-    /// Installed ck-subc release, read from the managed binary before planning.
+    /// Installed ck-subc release, observed before planning.
     pub installed_core_version: Option<String>,
+    /// Each omitted target and the installed program whose version was unknown.
+    pub(super) skipped_for_unknown_version: BTreeMap<UpgradeTarget, UpgradeTarget>,
     pub(super) registration_channels_to_add: BTreeSet<UpgradeTarget>,
     pub supervised_modules: BTreeSet<String>,
     pub daemon_unreachable_reason: Option<String>,
@@ -1106,6 +1108,7 @@ impl UpgradeObserved {
             stores: BTreeMap::new(),
             available_core_version: None,
             installed_core_version: None,
+            skipped_for_unknown_version: BTreeMap::new(),
             registration_channels_to_add: BTreeSet::new(),
             supervised_modules: BTreeSet::new(),
             daemon_unreachable_reason: None,

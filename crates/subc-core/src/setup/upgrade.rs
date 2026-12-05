@@ -9,6 +9,7 @@ use std::{
 
 use crate::cli_output::println;
 use serde_json::Value;
+use subc_control::CatalogEntry;
 use subc_transport::connection_file;
 
 use super::{
@@ -42,6 +43,7 @@ mod journal;
 mod plexus_tests;
 
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";
+pub(super) const VERSION_UNKNOWN: &str = "version unknown";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DaemonCatalogBuild {
@@ -54,7 +56,7 @@ pub struct DaemonCatalogBuild {
 pub struct ManagedUpgradeTarget {
     pub target: UpgradeTarget,
     pub destination: PathBuf,
-    /// Binary-reported version; the core release also gates module compatibility.
+    /// Observed version; the core release also gates module compatibility.
     pub installed_version: String,
     /// Archive digest recorded at placement. Currency is undecidable without it.
     pub installed_archive_sha256: Option<String>,
@@ -62,6 +64,10 @@ pub struct ManagedUpgradeTarget {
 }
 
 impl ManagedUpgradeTarget {
+    pub fn version_is_unknown(&self) -> bool {
+        self.installed_version == VERSION_UNKNOWN
+    }
+
     /// Whether setup still needs to prepare the installed module's Chrome extension.
     pub fn chrome_extension_refresh_needed(&self, index: &ReleaseIndex) -> Result<bool, String> {
         if !cfg!(target_os = "macos") || self.target.module_id() != Some("cerebellum") {
@@ -105,10 +111,18 @@ impl CoreBuildInfo {
 /// upgrade is allowed to replace.
 pub fn discover_current_upgrade_targets(
     executable: &Path,
-    daemon_catalog: Option<&DaemonCatalogBuild>,
+    _daemon_catalog: Option<&DaemonCatalogBuild>,
+) -> Result<Vec<ManagedUpgradeTarget>, String> {
+    discover_current_upgrade_targets_with_catalog(executable, &[], &mut Vec::new())
+}
+
+pub(super) fn discover_current_upgrade_targets_with_catalog(
+    executable: &Path,
+    catalog: &[CatalogEntry],
+    diagnostics: &mut Vec<String>,
 ) -> Result<Vec<ManagedUpgradeTarget>, String> {
     let inventory = load_current_inventory()?;
-    let mut targets = discover_managed_upgrade_targets(&inventory, executable, daemon_catalog)?;
+    let mut targets = discover_with_catalog(&inventory, executable, catalog, diagnostics)?;
     if targets.iter().any(|item| item.target.module_id().is_some()) {
         observe_registration_channels(&mut targets, &upgrade_config_path(&inventory));
     }
@@ -140,6 +154,24 @@ pub fn lock_and_discover_upgrade_targets(
     subc: Option<&Path>,
     check_only: bool,
     json: bool,
+) -> Result<UpgradeDiscovery, String> {
+    lock_and_discover_upgrade_targets_with_catalog(
+        executable,
+        subc,
+        check_only,
+        json,
+        &[],
+        &mut Vec::new(),
+    )
+}
+
+pub fn lock_and_discover_upgrade_targets_with_catalog(
+    executable: &Path,
+    subc: Option<&Path>,
+    check_only: bool,
+    json: bool,
+    catalog: &[CatalogEntry],
+    diagnostics: &mut Vec<String>,
 ) -> Result<UpgradeDiscovery, String> {
     let hold = if check_only {
         None
@@ -177,7 +209,8 @@ pub fn lock_and_discover_upgrade_targets(
             None => {}
         }
     }
-    let discovered = discover_current_upgrade_targets(executable, None)?;
+    let discovered =
+        discover_current_upgrade_targets_with_catalog(executable, catalog, diagnostics)?;
     Ok(UpgradeDiscovery::Ready(hold, discovered))
 }
 
@@ -490,10 +523,20 @@ fn tighten_upgrade_permissions(data_dir: &Path, inventory: &Inventory) -> Result
 }
 
 /// Discover owned binaries and absent later companions beside an owned daemon.
-pub fn discover_managed_upgrade_targets(
+#[cfg(all(test, unix))]
+fn discover_managed_upgrade_targets(
     inventory: &Inventory,
     executable: &Path,
     _daemon_catalog: Option<&DaemonCatalogBuild>,
+) -> Result<Vec<ManagedUpgradeTarget>, String> {
+    discover_with_catalog(inventory, executable, &[], &mut Vec::new())
+}
+
+fn discover_with_catalog(
+    inventory: &Inventory,
+    executable: &Path,
+    catalog: &[CatalogEntry],
+    diagnostics: &mut Vec<String>,
 ) -> Result<Vec<ManagedUpgradeTarget>, String> {
     let owned = components::owned_binary_paths(inventory);
     let executable = canonical_or_original(executable);
@@ -579,7 +622,7 @@ pub fn discover_managed_upgrade_targets(
         let installed_version = if missing_admin {
             String::new()
         } else {
-            installed_version(target, &destination)?
+            installed_version(target, &destination, inventory, catalog, diagnostics)
         };
         let installed_archive_sha256 = inventory_string(inventory, &destination, "archive_sha256");
         targets.push(ManagedUpgradeTarget {
@@ -593,15 +636,49 @@ pub fn discover_managed_upgrade_targets(
     Ok(targets)
 }
 
-fn installed_version(target: UpgradeTarget, destination: &Path) -> Result<String, String> {
+fn installed_version(
+    target: UpgradeTarget,
+    destination: &Path,
+    inventory: &Inventory,
+    catalog: &[CatalogEntry],
+    diagnostics: &mut Vec<String>,
+) -> String {
     if target.binary == NATIVE_HOST {
-        return Ok("version not reported".into());
+        return "version not reported".into();
+    }
+    if let Some(entry) = target
+        .module_id()
+        .and_then(|id| catalog.iter().find(|entry| entry.module_id == id))
+    {
+        let version = entry.module_version.as_deref();
+        let commit = entry
+            .provenance
+            .as_ref()
+            .and_then(|p| p.build_git_sha.as_deref());
+        diagnostics.push(format!(
+            "{target}: running version {version:?}, build commit {commit:?}"
+        ));
+        if let Some(version) = version.and_then(comparable_version) {
+            return version.to_owned();
+        }
     }
     #[cfg(feature = "test-support")]
     if let Some(version) = test_installed_version(target) {
-        return Ok(version);
+        return version;
     }
-    binary_version(destination)
+    if let Some(version) = inventory_string(inventory, destination, "version") {
+        if let Some(version) = comparable_version(&version) {
+            return version.to_owned();
+        }
+        diagnostics.push(format!("{target}: invalid recorded version {version:?}"));
+    }
+    match binary_version(destination) {
+        Ok(version) => version,
+        Err(error) => {
+            diagnostics.push(format!("{target}: {error}"));
+            VERSION_UNKNOWN.into()
+        }
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -734,7 +811,7 @@ pub fn observed_upgrade_targets(
         .collect();
     observed.installed_core_version = discovered
         .iter()
-        .find(|item| item.target.is_daemon())
+        .find(|item| item.target.is_daemon() && !item.version_is_unknown())
         .map(|item| item.installed_version.clone());
     if let Some(index) = index {
         let core = index.components.get(Component::Core.label());
@@ -779,6 +856,35 @@ pub fn observed_upgrade_targets(
             })
             .collect();
         observed.stores = index.store_formats();
+    }
+    // Archive digests cannot rule out a downgrade when the version is missing.
+    // An atomic release must also leave its other programs and assets untouched.
+    for item in discovered.iter().filter(|item| item.version_is_unknown()) {
+        let unknown = item.target;
+        for &target in &observed.roster {
+            let atomic_sibling = target.component == unknown.component
+                && (target.component.stops_before_upgrade()
+                    || target.component == Component::Plexus);
+            // Message hub companions need the matching daemon to activate them.
+            let daemon_group = |t: UpgradeTarget| {
+                t.is_daemon() || matches!(t.binary, "ck-nats-engine" | "ck-nats-server")
+            };
+            if target == unknown
+                || atomic_sibling
+                || (daemon_group(target) && daemon_group(unknown))
+            {
+                let source = observed
+                    .skipped_for_unknown_version
+                    .entry(target)
+                    .or_insert(unknown);
+                if target == unknown {
+                    *source = unknown;
+                }
+                observed
+                    .targets
+                    .insert(target.label().into(), UpgradeState::Current);
+            }
+        }
     }
     match roster {
         Ok(modules) => {
@@ -1956,16 +2062,20 @@ fn version_from_output(output: &[u8]) -> Result<String, String> {
     let output = String::from_utf8_lossy(output);
     output
         .split_whitespace()
-        .map(|token| token.trim_start_matches('v'))
-        .find(|token| {
-            super::model::CoreVersion::from_release(token).is_ok()
-                // MC's owner publishes build trains rather than numeric
-                // releases, and its --version line prints that train tag.
-                || token.strip_prefix("ck-mc-").is_some_and(|train| !train.is_empty()
-                    && train.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')))
-        })
+        .find_map(comparable_version)
         .map(ToOwned::to_owned)
         .ok_or_else(|| format!("refusal: --version output had no semantic version: {output:?}"))
+}
+
+fn comparable_version(text: &str) -> Option<&str> {
+    let version = text.trim().trim_start_matches('v');
+    (super::model::CoreVersion::from_release(version).is_ok()
+        // Versions beginning with `ck-mc-` are release identifiers even though they are not numeric.
+        || version.strip_prefix("ck-mc-").is_some_and(|train| {
+            !train.is_empty()
+                && train.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        }))
+    .then_some(version)
 }
 
 fn canonical_or_original(path: &Path) -> PathBuf {
@@ -2014,6 +2124,174 @@ pub(super) mod tests {
             path,
             format!("#!/bin/sh\necho 'binary {version}'\n").as_bytes(),
         );
+    }
+
+    #[cfg(unix)]
+    fn discover_test_module_versions(
+        catalog: &[CatalogEntry],
+        recorded_module: Option<&str>,
+    ) -> (Vec<ManagedUpgradeTarget>, UpgradeObserved, Vec<String>) {
+        use super::super::update_cache::CachedRelease;
+
+        let root = fixture_dir("version-sources");
+        let executable = root.join("ck");
+        let mut inventory =
+            Inventory::load(root.join("installer-manifest.json"), "linux-x64").unwrap();
+        for (binary, output, recorded) in [
+            ("ck-basal", "(abcdef) tree=clean", recorded_module),
+            ("ck-basal-worker", "1.0.0", None),
+            ("ck-aft", "(fedcba) tree=clean", Some("1.0.0")),
+        ] {
+            let path = root.join(binary);
+            version_binary(&path, output);
+            let mut fields = serde_json::Map::new();
+            if let Some(version) = recorded {
+                fields.insert("version".into(), version.into());
+            }
+            inventory.record("managed-binary", &path, fields);
+        }
+        let mut diagnostics = Vec::new();
+        let discovered =
+            discover_with_catalog(&inventory, &executable, catalog, &mut diagnostics).unwrap();
+        let metadata = UpdateMetadata {
+            format_version: 1,
+            checked_at_unix_secs: 1,
+            targets: ["ck-basal", "ck-basal-worker", "ck-aft"]
+                .into_iter()
+                .map(|binary| {
+                    (
+                        binary.into(),
+                        CachedRelease {
+                            version: "2.0.0".into(),
+                            sha256: Some("aa".repeat(32)),
+                            reports_release_version: binary != "ck-basal-worker",
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let observed = observed_upgrade_targets(
+            &metadata,
+            &discovered,
+            Ok(BTreeSet::from(["basal".into()])),
+            None,
+        );
+        (discovered, observed, diagnostics)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn module_version_from_the_running_manifest_beats_inventory_and_binary_output() {
+        use crate::setup::{plan_upgrade, UpgradeOperation};
+        use subc_protocol::manifest::ManifestProvenance;
+
+        let commit = "01".repeat(20);
+        let module = CatalogEntry::new("basal", vec![], vec![])
+            .with_module_version(Some("1.1.0".into()))
+            .with_provenance(Some(
+                ManifestProvenance::new().with_build_git_sha(Some(commit.clone())),
+            ));
+        let (discovered, observed, diagnostics) =
+            discover_test_module_versions(&[module], Some("9.0.0"));
+        let module = discovered
+            .iter()
+            .find(|item| item.target.binary == "ck-basal")
+            .unwrap();
+        assert_eq!(module.installed_version, "1.1.0");
+        assert!(diagnostics.iter().any(|line| line.contains(&commit)));
+        assert!(!diagnostics.iter().any(|line| line.contains("--version")));
+        let plan = plan_upgrade(&observed);
+        assert!(plan
+            .operations
+            .contains(&UpgradeOperation::ReplaceDestination {
+                target: module.target
+            }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn module_version_unknown_skips_its_atomic_group_but_checks_other_programs() {
+        use crate::setup::{plan_upgrade, wizard::plan_rows, UpgradeOperation};
+
+        let (discovered, observed, diagnostics) = discover_test_module_versions(&[], None);
+        let plan = plan_upgrade(&observed);
+        assert!(plan.is_authorized());
+        let replaced: Vec<_> = plan
+            .operations
+            .iter()
+            .filter_map(|operation| match operation {
+                UpgradeOperation::ReplaceDestination { target } => Some(target.binary),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replaced, ["ck-aft"]);
+        assert!(plan
+            .render()
+            .contains("Automations: version unknown, not updated."));
+        assert_eq!(
+            super::super::text::upgrade_current_summary(&discovered),
+            "No updates found for the programs that could be checked."
+        );
+        assert!(diagnostics
+            .iter()
+            .any(|line| line.contains("--version output had no semantic version")));
+        let rows = plan_rows(&discovered, &observed, &plan);
+        assert!(rows.iter().any(|row| row.component == "Automations"
+            && row.what == "version unknown, not updated"
+            && !row.replaces));
+    }
+
+    #[test]
+    fn unknown_daemon_group_version_does_not_leave_an_unpaired_message_hub_update() {
+        use super::super::update_cache::CachedRelease;
+        use crate::setup::{plan_upgrade, UpgradeOperation};
+
+        let programs = ["ck-nats-engine", "ck-nats-server", "ck-subc", "ck-aft"];
+        let discovered: Vec<_> = upgrade_roster(Component::ALL)
+            .into_iter()
+            .filter(|target| programs.contains(&target.binary))
+            .map(|target| ManagedUpgradeTarget {
+                target,
+                destination: target.label().into(),
+                installed_version: if target.binary == "ck-nats-server" {
+                    VERSION_UNKNOWN
+                } else {
+                    "1.0.0"
+                }
+                .into(),
+                installed_archive_sha256: None,
+                registration_channel_missing: false,
+            })
+            .collect();
+        let metadata = UpdateMetadata {
+            format_version: 1,
+            checked_at_unix_secs: 1,
+            targets: programs
+                .into_iter()
+                .map(|binary| {
+                    (
+                        binary.into(),
+                        CachedRelease {
+                            version: "2.0.0".into(),
+                            sha256: Some("aa".repeat(32)),
+                            reports_release_version: true,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let observed = observed_upgrade_targets(&metadata, &discovered, Ok(BTreeSet::new()), None);
+        let plan = plan_upgrade(&observed);
+        assert!(plan.is_authorized(), "{}", plan.render());
+        let replacing: Vec<_> = plan
+            .operations
+            .iter()
+            .filter_map(|op| match op {
+                UpgradeOperation::ReplaceDestination { target } => Some(target.binary),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replacing, ["ck-aft"]);
     }
 
     #[cfg(unix)]
@@ -2280,12 +2558,18 @@ pub(super) mod tests {
         let destination = root.join(NATIVE_HOST);
         let executable = b"#!/bin/sh\ntouch \"$0.was-run\"\nexit 2\n";
         write_executable(&destination, executable);
+        let mut backend = managed_backend(&root, target, &destination);
         assert_eq!(
-            installed_version(target, &destination).unwrap(),
+            installed_version(
+                target,
+                &destination,
+                &backend.inventory,
+                &[],
+                &mut Vec::new()
+            ),
             "version not reported"
         );
 
-        let mut backend = managed_backend(&root, target, &destination);
         stage_candidate(&mut backend, &root, target, executable);
         backend.create_rollback_copy(target).unwrap();
         backend.replace_destination(target).unwrap();

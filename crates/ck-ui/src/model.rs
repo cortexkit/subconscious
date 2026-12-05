@@ -663,7 +663,7 @@ impl ActivityLog {
 pub struct Agent {
     pub name: String,
     pub project: String,
-    /// "working", how long it has been idle ("idle 4m"), or "unknown".
+    /// "working", "idle" (with its age when known), or "unknown".
     pub state: String,
     pub machine: String,
     pub doing: Option<String>,
@@ -677,7 +677,7 @@ pub struct Agent {
 
 impl Agent {
     pub fn working(&self) -> bool {
-        self.state == "working"
+        self.state == "working" || self.state.starts_with("working ")
     }
 
     pub fn state_known(&self) -> bool {

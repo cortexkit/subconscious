@@ -11,7 +11,7 @@ use crate::model::{Daemon, Serves, Status};
 use crate::theme::{Bg, Fg, St};
 use crate::upgrade::{
     stage_label, PlanRow, RollbackAnswer, RollbackQuestion, Run, StageState, StageView,
-    UpgradeCheck,
+    UpgradeCheck, CHECK_FAILED, CHECK_REFUSED,
 };
 
 /// The sentence that says what replacing the daemon does. It shows, and the
@@ -124,36 +124,33 @@ pub fn draw(c: &mut Canvas, v: &View, x: i32) {
         _ if !updates.served => {
             lines.push(Line::Title("Updates".into(), None));
             lines.push(Line::Gap);
-            lines.push(Line::Text(
-                "This program can't check for updates.".into(),
+            check_failure_body(
+                &mut lines,
+                "This program can't check for updates. Nothing was changed.",
+                CHECK_FAILED,
+                dw,
                 St::D,
-            ));
+            );
         }
         None => {
             lines.push(Line::Title("Updates".into(), None));
             lines.push(Line::Gap);
             lines.push(Line::Text("Checking for updates…".into(), St::D));
         }
-        Some(Err(error)) => {
+        Some(Err(message)) => {
             lines.push(Line::Title("Updates".into(), None));
             lines.push(Line::Gap);
-            lines.push(Line::Text("Couldn't check for updates.".into(), St::E));
-            for l in wrap_verbatim(error, dw as usize) {
-                lines.push(Line::Text(l, St::D));
-            }
+            check_failure_body(&mut lines, message, CHECK_FAILED, dw, St::E);
         }
-        // A refused check looked at nothing: no versions, no component
-        // table and no "checked" age, only the refusal as the engine
-        // words it.
+        // A refused check has no version table or checked age, but an
+        // ownership refusal can name paths the person needs to move aside.
         Some(Ok(UpgradeCheck {
-            refusal: Some(refusal),
+            refusal: Some(message),
             ..
         })) => {
             lines.push(Line::Title(REFUSED.into(), None));
             lines.push(Line::Gap);
-            for l in wrap_verbatim(refusal, dw as usize) {
-                lines.push(Line::Text(l, St::W));
-            }
+            check_failure_body(&mut lines, message, CHECK_REFUSED, dw, St::W);
         }
         Some(Ok(plan)) => {
             let ck = plan.ck();
@@ -162,10 +159,13 @@ pub fn draw(c: &mut Canvas, v: &View, x: i32) {
             let title = match ck.filter(|r| r.replaces) {
                 Some(r) => format!("CortexKit {} is available", r.new),
                 None if plan.newer() => "Updates are available".to_string(),
+                None if plan.rows.iter().any(|r| r.installed == "unknown") => {
+                    "Some versions couldn't be checked".to_string()
+                }
                 None => "CortexKit is up to date".to_string(),
             };
             let have = ck
-                .filter(|r| !r.installed.is_empty())
+                .filter(|r| !r.installed.is_empty() && r.installed != "unknown")
                 .map(|r| format!("you have {}", r.installed));
             lines.push(Line::Title(title, have));
             if design {
@@ -267,6 +267,23 @@ pub fn draw(c: &mut Canvas, v: &View, x: i32) {
         ""
     };
     frame_end(c, &hints, status, St::D);
+}
+
+fn check_failure_body(
+    lines: &mut Vec<Line<'_>>,
+    message: &str,
+    fallback: &str,
+    dw: i32,
+    style: St,
+) {
+    let body = if message.trim().is_empty() {
+        fallback
+    } else {
+        message
+    };
+    for line in wrap_verbatim(body, dw.max(1) as usize) {
+        lines.push(Line::Text(line, style));
+    }
 }
 
 /// The question a running upgrade asks when a component it replaced fails:

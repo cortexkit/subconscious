@@ -36,6 +36,13 @@ pub trait UpgradeDaemon: Send + Sync + 'static {
     fn supervised_modules(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<String>, String>> + Send + '_>>;
+    /// Running modules' registered manifests, independently of supervision.
+    fn catalog(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<subc_control::CatalogEntry>, String>> + Send + '_>>
+    {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 /// The setup engine behind Settings → Updates.
@@ -53,6 +60,52 @@ struct Ready {
     observed: UpgradeObserved,
     discovered: Vec<ManagedUpgradeTarget>,
     index: super::release_index::ReleaseIndex,
+}
+
+#[derive(Default)]
+struct CheckDetails {
+    raw: Vec<String>,
+    refusal_body: Option<String>,
+}
+
+#[derive(Debug)]
+struct CheckError {
+    detail: String,
+    body: &'static str,
+}
+
+impl CheckError {
+    fn installation(detail: String) -> Self {
+        Self {
+            detail,
+            body: "Couldn't read the installation records. Run ck setup to check the installation.",
+        }
+    }
+
+    fn index(error: super::UpdateCheckError) -> Self {
+        use super::UpdateCheckError;
+        let body = match &error {
+            UpdateCheckError::IndexUnreachable { .. } => {
+                "Couldn't reach the update source. Check your connection and try again."
+            }
+            UpdateCheckError::IndexStale { .. } => {
+                "The list of available updates is out of date. Try again later."
+            }
+            UpdateCheckError::ExpiredTarget { .. } => {
+                "The update check took too long. Try again later."
+            }
+            UpdateCheckError::Source { .. } => {
+                "Couldn't read the list of available updates. Try again later."
+            }
+            UpdateCheckError::CacheWrite(_) => {
+                "Couldn't save the update check. Nothing was changed."
+            }
+        };
+        Self {
+            detail: error.to_string(),
+            body,
+        }
+    }
 }
 
 impl SetupUpgradeService {
@@ -73,18 +126,29 @@ impl SetupUpgradeService {
     /// the wizard shows, and the plan to run when there is one. Nothing is
     /// written: the engine's backend, which tightens permissions and sweeps
     /// old images when it starts, is set up only by [`Self::run`].
-    async fn plan(&self) -> Result<(UpgradeCheck, Option<Ready>), String> {
-        let discovered = super::discover_current_upgrade_targets(
+    async fn plan(
+        &self,
+        details: &mut CheckDetails,
+    ) -> Result<(UpgradeCheck, Option<Ready>), CheckError> {
+        let catalog = self.daemon.catalog().await.unwrap_or_else(|error| {
+            details.raw.push(format!("Module catalog: {error}"));
+            Vec::new()
+        });
+        let discovered = super::upgrade::discover_current_upgrade_targets_with_catalog(
             &self.executable,
-            None::<&super::DaemonCatalogBuild>,
-        )?;
-        let ownership = super::upgrade_ownership_outcomes(&self.executable, &discovered)?;
+            &catalog,
+            &mut details.raw,
+        )
+        .map_err(CheckError::installation)?;
+        let ownership = super::upgrade_ownership_outcomes(&self.executable, &discovered)
+            .map_err(CheckError::installation)?;
         if let Some(refusal) = super::text::upgrade_ownership_refusal(&ownership) {
+            details.refusal_body = Some(refusal.clone());
             return Ok((refused(refusal), None));
         }
         let roster: Vec<UpgradeTarget> = discovered.iter().map(|item| item.target).collect();
         self.plan_at(
-            &super::upgrade::current_manifest()?,
+            &super::upgrade::current_manifest().map_err(CheckError::installation)?,
             discovered,
             async move {
                 let cache = super::UpdateCache::from_environment();
@@ -92,14 +156,24 @@ impl SetupUpgradeService {
                     super::IndexReleaseSource::from_environment(super::TARGET_CHECK_BUDGET);
                 let metadata = match super::check_update_metadata(&cache, &source, &roster).await {
                     Ok(metadata) => metadata,
-                    Err(super::UpdateCheckError::IndexUnreachable { .. }) => {
-                        return Err(super::not_checked_from_cache(&cache).render())
+                    Err(error @ super::UpdateCheckError::IndexUnreachable { .. }) => {
+                        let mut failure = CheckError::index(error);
+                        failure.detail = format!(
+                            "{}\n{}",
+                            super::not_checked_from_cache(&cache).render(),
+                            failure.detail
+                        );
+                        return Err(failure);
                     }
-                    Err(error) => return Err(error.to_string()),
+                    Err(error) => return Err(CheckError::index(error)),
                 };
-                let index = source.cloned_index().map_err(|error| error.to_string())?;
+                let index = source.cloned_index().map_err(|error| CheckError {
+                    detail: error.to_string(),
+                    body: "Couldn't verify the list of available updates. Try again later.",
+                })?;
                 Ok((metadata, index))
             },
+            details,
         )
         .await
     }
@@ -114,11 +188,15 @@ impl SetupUpgradeService {
                     super::update_cache::UpdateMetadata,
                     super::release_index::ReleaseIndex,
                 ),
-                String,
+                CheckError,
             >,
         >,
-    ) -> Result<(UpgradeCheck, Option<Ready>), String> {
-        if let Some(refusal) = super::upgrade::unresumed_activation_refusal(manifest)? {
+        details: &mut CheckDetails,
+    ) -> Result<(UpgradeCheck, Option<Ready>), CheckError> {
+        if let Some(refusal) = super::upgrade::unresumed_activation_refusal(manifest)
+            .map_err(CheckError::installation)?
+        {
+            details.refusal_body = Some(refusal.clone());
             return Ok((refused(refusal), None));
         }
         let (metadata, index) = updates.await?;
@@ -126,9 +204,13 @@ impl SetupUpgradeService {
         let observed =
             super::observed_upgrade_targets(&metadata, &discovered, modules, Some(&index));
         let plan = super::plan_upgrade(&observed);
+        let refusal = super::text::upgrade_plan_refusal(&plan);
+        if refusal.is_some() {
+            details.refusal_body = Some(plan_refusal_body(&plan).into());
+        }
         let check = UpgradeCheck {
             rows: plan_rows(&discovered, &observed, &plan),
-            refusal: super::text::upgrade_plan_refusal(&plan),
+            refusal,
             stages: plan_stages(&plan),
         };
         let ready = (check.refusal.is_none()
@@ -143,6 +225,25 @@ impl SetupUpgradeService {
     }
 }
 
+fn plan_refusal_body(plan: &UpgradePlan) -> &'static str {
+    match plan
+        .outcomes
+        .iter()
+        .find(|outcome| outcome.blocks_execution())
+    {
+        Some(PlanOutcome::UnsupportedPlatform { .. }) => {
+            "Updates aren't available for this system. Nothing was changed."
+        }
+        Some(PlanOutcome::ReleaseIncomplete { .. }) => {
+            "An update hasn't been published for this system yet. Try again later."
+        }
+        Some(PlanOutcome::ReleaseUnresolvable { .. }) => {
+            "Couldn't find a release to install. Try again later."
+        }
+        _ => "The check couldn't make a safe update plan. Nothing was changed.",
+    }
+}
+
 fn refused(refusal: String) -> UpgradeCheck {
     UpgradeCheck {
         rows: Vec::new(),
@@ -153,7 +254,33 @@ fn refused(refusal: String) -> UpgradeCheck {
 
 impl UpgradeService for SetupUpgradeService {
     fn check(&self) -> Result<UpgradeCheck, String> {
-        self.runtime.block_on(self.plan()).map(|(check, _)| check)
+        self.runtime
+            .block_on(self.plan(&mut CheckDetails::default()))
+            .map(|(check, _)| check)
+            .map_err(|error| error.detail)
+    }
+
+    fn check_with_diagnostics(&self) -> (Result<UpgradeCheck, String>, Vec<String>) {
+        let mut details = CheckDetails::default();
+        let result = match self.runtime.block_on(self.plan(&mut details)) {
+            Ok((mut check, _)) => {
+                if let Some(detail) = check.refusal.take() {
+                    let body = details.refusal_body.unwrap_or_else(|| {
+                        "The check couldn't make a safe update plan. Nothing was changed.".into()
+                    });
+                    if body != detail {
+                        details.raw.push(detail);
+                    }
+                    check.refusal = Some(body);
+                }
+                Ok(check)
+            }
+            Err(error) => {
+                details.raw.push(error.detail);
+                Err(error.body.into())
+            }
+        };
+        (result, details.raw)
     }
 
     fn run(
@@ -191,9 +318,12 @@ impl SetupUpgradeService {
         {
             return stopped(error);
         }
-        let (check, ready) = match self.runtime.block_on(self.plan()) {
+        let (check, ready) = match self
+            .runtime
+            .block_on(self.plan(&mut CheckDetails::default()))
+        {
             Ok(planned) => planned,
-            Err(error) => return stopped(error),
+            Err(error) => return stopped(error.detail),
         };
         report(UpgradeEvent::Planned(check.clone()));
         if let Some(refusal) = check.refusal {
@@ -332,27 +462,51 @@ pub fn plan_rows(
                 || plan
                     .operations
                     .contains(&UpgradeOperation::StartModule { target });
-            let (installed, new, what) = match observed.target_state(target) {
-                UpgradeState::UpdateAvailable { from, to, .. } => {
-                    let what = if !replaced {
-                        refusal_for(plan, target).unwrap_or_else(|| "not upgraded".to_string())
-                    } else if target.is_daemon() {
-                        "replace · restarts everything".to_string()
-                    } else if let (true, Some(module)) = (restarted, target.module_id()) {
-                        format!("replace · restarts {module}")
+            let (installed, new, what) =
+                if observed.skipped_for_unknown_version.contains_key(&target) {
+                    if item.version_is_unknown() {
+                        (
+                            "unknown".into(),
+                            String::new(),
+                            "version unknown, not updated".into(),
+                        )
                     } else {
-                        "replace".to_string()
-                    };
-                    (from, to, what)
-                }
-                _ => (
-                    item.installed_version.clone(),
-                    item.installed_version.clone(),
-                    "up to date".to_string(),
-                ),
-            };
+                        (
+                            item.installed_version.clone(),
+                            String::new(),
+                            "not updated with its group".into(),
+                        )
+                    }
+                } else {
+                    match observed.target_state(target) {
+                        UpgradeState::UpdateAvailable { from, to, .. } => {
+                            let what = if !replaced {
+                                refusal_for(plan, target)
+                                    .unwrap_or_else(|| "not upgraded".to_string())
+                            } else if target.is_daemon() {
+                                "replace · restarts everything".to_string()
+                            } else if let (true, Some(module)) = (restarted, target.module_id()) {
+                                format!("replace · restarts {module}")
+                            } else {
+                                "replace".to_string()
+                            };
+                            (from, to, what)
+                        }
+                        _ => (
+                            item.installed_version.clone(),
+                            item.installed_version.clone(),
+                            "up to date".to_string(),
+                        ),
+                    }
+                };
             PlanRow {
-                component: if target.is_daemon() {
+                component: if item.version_is_unknown() {
+                    target
+                        .component
+                        .display_name()
+                        .unwrap_or(target.label())
+                        .to_string()
+                } else if target.is_daemon() {
                     format!("daemon ({target})")
                 } else {
                     target.to_string()
@@ -661,21 +815,26 @@ mod tests {
             tokio::runtime::Handle::current(),
         );
         let (check, _) = wizard
-            .plan_at(&manifest, Vec::new(), async {
-                Ok((
-                    super::super::update_cache::UpdateMetadata {
-                        format_version: super::super::update_cache::UPDATE_CACHE_FORMAT_VERSION,
-                        checked_at_unix_secs: 0,
-                        targets: BTreeMap::new(),
-                    },
-                    super::super::release_index::ReleaseIndex {
-                        schema: 1,
-                        channel: "alpha".into(),
-                        generated_at_ms: 0,
-                        components: BTreeMap::new(),
-                    },
-                ))
-            })
+            .plan_at(
+                &manifest,
+                Vec::new(),
+                async {
+                    Ok((
+                        super::super::update_cache::UpdateMetadata {
+                            format_version: super::super::update_cache::UPDATE_CACHE_FORMAT_VERSION,
+                            checked_at_unix_secs: 0,
+                            targets: BTreeMap::new(),
+                        },
+                        super::super::release_index::ReleaseIndex {
+                            schema: 1,
+                            channel: "alpha".into(),
+                            generated_at_ms: 0,
+                            components: BTreeMap::new(),
+                        },
+                    ))
+                },
+                &mut CheckDetails::default(),
+            )
             .await
             .unwrap();
         assert!(check.refusal.is_none(), "{:?}", check.refusal);

@@ -793,7 +793,7 @@ async fn run_app(subc: Option<&Path>) -> Result<(), CkError> {
     if let Ok(executable) = running_executable() {
         options.upgrade = Some(Arc::new(setup::wizard::SetupUpgradeService::new(
             executable,
-            Box::new(CkUpgradeDaemon {
+            Box::new(ck_upgrade_cli::CkUpgradeDaemon {
                 subc: subc.map(Path::to_path_buf),
             }),
             tokio::runtime::Handle::current(),
@@ -809,31 +809,6 @@ async fn run_app(subc: Option<&Path>) -> Result<(), CkError> {
     )
     .await
     .map_err(|error| CkError::Message(format!("the ck app stopped: {error}")))
-}
-
-/// What the app's update wizard asks of the daemon, answered as `ck
-/// upgrade` answers it: the connection file post-activation checks read, and
-/// the modules the daemon supervises.
-struct CkUpgradeDaemon {
-    subc: Option<PathBuf>,
-}
-
-impl setup::wizard::UpgradeDaemon for CkUpgradeDaemon {
-    fn connection_path(&self) -> Option<PathBuf> {
-        self.subc.clone().or_else(|| {
-            discover_connection_file(self.subc.as_deref())
-                .ok()
-                .map(|found| found.path)
-        })
-    }
-
-    fn supervised_modules(
-        &self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<BTreeSet<String>, String>> + Send + '_>,
-    > {
-        Box::pin(fetch_supervised_roster(self.subc.as_deref()))
-    }
 }
 
 /// What the app's daemon-down screen asks of `ck`: the setup engine's view

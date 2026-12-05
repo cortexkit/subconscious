@@ -44,8 +44,7 @@ pub struct StageRef {
 }
 
 /// What the setup engine planned: a row per component, the refusal that
-/// stops the plan (exactly as `ck upgrade` prints it), and the stages a run
-/// takes, in order.
+/// stops the plan, and the stages a run takes, in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UpgradeCheck {
     pub rows: Vec<PlanRow>,
@@ -171,12 +170,30 @@ pub struct Rollback {
     pub answer: Option<RollbackAnswer>,
 }
 
-/// The setup engine, as the update wizard uses it. Both methods block (they
+pub(crate) const CHECK_FAILED: &str = "The update check failed. Try again later.";
+pub(crate) const CHECK_REFUSED: &str =
+    "The check couldn't make a safe update plan. Nothing was changed.";
+
+/// The setup engine, as the update wizard uses it. Its methods block (they
 /// read the release index, run binaries and wait for restarts); the live
 /// layer calls them on a blocking thread.
 pub trait UpgradeService: Send + Sync + 'static {
     /// Plans an upgrade without changing anything.
     fn check(&self) -> Result<UpgradeCheck, String>;
+    /// Plans for display. The error or refusal in the first value must be
+    /// plain, actionable text; anything technical goes in the diagnostic lines.
+    fn check_with_diagnostics(&self) -> (Result<UpgradeCheck, String>, Vec<String>) {
+        match self.check() {
+            Err(detail) => (Err(CHECK_FAILED.into()), vec![detail]),
+            Ok(mut check) => {
+                let diagnostics = check.refusal.take().map_or_else(Vec::new, |detail| {
+                    check.refusal = Some(CHECK_REFUSED.into());
+                    vec![detail]
+                });
+                (Ok(check), diagnostics)
+            }
+        }
+    }
     /// Plans again and runs the plan, reporting the plan and then each
     /// stage's start and result through `report`. When a replaced component
     /// fails, the run asks through `ask` whether to roll it back and waits

@@ -503,7 +503,7 @@ fn workspaces_and_machines_count_the_joined_agents() {
 }
 
 #[test]
-fn fleet_polls_carry_their_token_and_an_unchanged_reply_keeps_the_rows_and_resets_their_age() {
+fn identity_tokens_reuse_current_rows_while_state_is_polled_in_full() {
     let mut s = State::empty("This computer");
     // The first polls carry no token.
     assert_eq!(s.poll_params(Source::Identity), json!({}));
@@ -512,34 +512,32 @@ fn fleet_polls_carry_their_token_and_an_unchanged_reply_keeps_the_rows_and_reset
     assert!(s.record_module_reply(Source::Identity, Ok(identity_reply("t1")), at(0.0)));
     assert!(s.record_module_reply(Source::Residence, Ok(residence_reply("r1")), at(0.0)));
     assert_eq!(s.poll_params(Source::Identity), json!({ "token": "t1" }));
-    assert_eq!(s.poll_params(Source::Residence), json!({ "token": "r1" }));
+    assert_eq!(s.poll_params(Source::Residence), json!({}));
     // Sources that take no token never get one.
     assert_eq!(s.poll_params(Source::Usage), json!({}));
     assert_eq!(s.poll_params(Source::Counts), json!({}));
 
-    // Sixty seconds on, both answer unchanged, with no rows.
+    // Sixty seconds on, the identity is unchanged and state is read again.
     let unchanged_identity = json!({ "result": {
         "agents": [], "token": "t1", "generation": 1, "incarnation": "i",
         "logPosition": 4, "unchanged": true
     }});
-    let unchanged_state = json!({ "token": "r2", "unchanged": true, "agents": [] });
     assert!(s.record_module_reply(Source::Identity, Ok(unchanged_identity), at(60.0)));
-    assert!(s.record_module_reply(Source::Residence, Ok(unchanged_state), at(60.0)));
+    assert!(s.record_module_reply(Source::Residence, Ok(residence_reply("r2")), at(60.0)));
     assert_eq!(s.identities.value.as_ref().unwrap().len(), 3);
     assert_eq!(s.residences.value.as_ref().unwrap().len(), 3);
     assert_eq!((s.identities.at, s.residences.at), (at(60.0), at(60.0)));
-    // A newer token in an unchanged reply is the one sent next.
-    assert_eq!(s.poll_params(Source::Residence), json!({ "token": "r2" }));
+    assert_eq!(s.poll_params(Source::Residence), json!({}));
     let snap = assemble(&s, at(60.0));
     assert_eq!(snap.agents.data.list.len(), 3);
     assert_eq!(snap.agents.data.sources.state.received_at, at(60.0));
 
-    // A refusal keeps the rows as a last good reading, and the token.
+    // A refusal keeps the rows as a last good reading.
     let refused = json!({ "error": { "code": "principal_not_permitted" } });
     assert!(!s.record_module_reply(Source::Residence, Ok(refused), at(75.0)));
     assert_eq!(s.residences.value.as_ref().unwrap().len(), 3);
     assert_eq!(s.residences.at, at(60.0));
-    assert_eq!(s.poll_params(Source::Residence), json!({ "token": "r2" }));
+    assert_eq!(s.poll_params(Source::Residence), json!({}));
 
     // An unchanged reply with no rows on hand can't be shown: it records
     // nothing and drops the token, so the next poll asks for every row.
@@ -583,19 +581,18 @@ fn render_live(snap: &Snapshot) -> Buffer {
 }
 
 #[test]
-fn a_refused_state_source_reads_unknown_with_its_code() {
+fn a_refused_state_source_shows_unavailable_without_its_code() {
     let buf = render_live(&live_state(Some("principal_not_permitted")));
     let heading = row(&buf, 3);
     // Nobody is known to be working: the heading counts the agents only,
-    // and names the refusal.
+    // and says the source is unavailable without printing the refusal.
     assert!(heading.starts_with("  Agents 3  "), "{heading}");
     assert!(!heading.contains("working"), "{heading}");
     assert!(
-        heading
-            .trim_end()
-            .ends_with("state unknown · principal_not_permitted"),
+        heading.trim_end().ends_with("Agent states unavailable"),
         "{heading}"
     );
+    assert!(!heading.contains("principal_not_permitted"), "{heading}");
     for y in FIRST..FIRST + 3 {
         assert_eq!(text(&buf, STATE_X, y, 7), "unknown", "{}", row(&buf, y));
         assert!(!row(&buf, y).contains("idle"), "{}", row(&buf, y));

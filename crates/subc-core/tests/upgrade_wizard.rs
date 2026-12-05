@@ -103,6 +103,11 @@ fn the_wizard_refuses_with_the_text_ck_upgrade_check_prints() {
         let check = service.check().expect("a refusal is a plan, not an error");
         let refusal = check.refusal.clone().expect("the wizard refuses too");
         assert_eq!(printed, format!("{refusal}\n"));
+        let (displayed, _) = service.check_with_diagnostics();
+        assert_eq!(
+            displayed.unwrap().refusal.as_deref(),
+            Some(refusal.as_str())
+        );
         assert!(check.rows.is_empty() && check.stages.is_empty());
         if unowned {
             assert!(

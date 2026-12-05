@@ -774,6 +774,48 @@ fn agents_120x36() {
     check("agents-120x36", &app, &Snapshot::fixture());
 }
 
+fn fresh_computer_agents(state_error: Option<ck_ui::model::Fault>) -> Snapshot {
+    use ck_ui::live::{assemble, schedule::Source, State};
+    use serde_json::json;
+
+    let now = Snapshot::fixture_now();
+    let mut state = State::empty("This computer");
+    state.record_module_reply(Source::Identity, Ok(json!({"agents": []})), now);
+    let reply = state_error.map_or_else(|| Ok(json!({"agents": [], "unchanged": false})), Err);
+    state.record_module_reply(Source::Residence, reply, now);
+    state.record_module_reply(
+        Source::Counts,
+        Ok(json!({"workspaces": 0, "projects": 0})),
+        now,
+    );
+    let mut snap = Snapshot::fixture();
+    snap.agents = assemble(&state, now).agents;
+    snap
+}
+
+#[test]
+fn fresh_computer_agents_on_home() {
+    check("fresh-home-160x48", &app(), &fresh_computer_agents(None));
+}
+
+#[test]
+fn fresh_computer_agents_on_agents_screen() {
+    let mut app = app();
+    app.tab = Tab::Agents;
+    check("fresh-agents-120x36", &app, &fresh_computer_agents(None));
+}
+
+#[test]
+fn agent_state_source_unavailable_on_agents_screen() {
+    let mut app = app();
+    app.tab = Tab::Agents;
+    check(
+        "agents-states-unavailable-120x36",
+        &app,
+        &fresh_computer_agents(Some(ck_ui::model::Fault::code("unknown_method"))),
+    );
+}
+
 fn computer_frame(name: &str) -> (App, Snapshot) {
     use ck_ui::computer::{self, Opened, Session, Watch};
     use serde_json::Value;

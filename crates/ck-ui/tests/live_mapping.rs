@@ -452,16 +452,57 @@ fn without_state_every_agent_is_unknown_never_idle() {
 }
 
 #[test]
-fn a_refused_residence_source_shows_its_code_on_the_agents_panel() {
+fn fleet_status_sample_decodes_activity_residence_and_project() {
+    let reply: Value =
+        serde_json::from_str(include_str!("fixtures/fleet-status-full.json")).unwrap();
+    let states = map::agent_residences(&reply).unwrap();
+    assert_eq!(states.len(), 4);
+    let busy = &states["agent_0000000000000003"];
+    assert_eq!(busy.activity, "busy");
+    assert_eq!(busy.activity_at, Some(Timestamp::from_unix_millis(12_000)));
+    let home = busy.residence.as_ref().unwrap();
+    assert_eq!(
+        (&*home.harness, &*home.session, &*home.state),
+        ("opencode", "session-current", "active")
+    );
+    let project = busy.project.as_ref().unwrap();
+    assert_eq!(project.id, "project-team");
+    assert_eq!(project.roots, ["/projects/team"]);
+    assert_eq!(states["agent_0000000000000004"].activity, "idle");
+    assert!(states["agent_0000000000000001"].residence.is_none());
+
+    let ids = map::agent_identities(&json!({"agents": [
+        {"agentId": "agent_0000000000000003", "displayName": "First"},
+        {"agentId": "agent_0000000000000004", "displayName": "Second", "project": {"name": "Named"}}
+    ]}))
+    .unwrap();
+    let agents = map::agents(
+        &ids,
+        Some(&states),
+        None,
+        (None, None),
+        Timestamp::from_unix_millis(72_000),
+    );
+    assert_eq!(agents.working, 1);
+    assert_eq!(agents.list[0].state, "working 1m");
+    assert_eq!(agents.list[0].project, "team");
+    assert_eq!(agents.list[0].machine, "unknown");
+    assert_eq!(agents.list[1].state, "idle 1m");
+    assert_eq!(agents.list[1].project, "Named");
+}
+
+#[test]
+fn a_refused_residence_source_keeps_its_code_in_source_detail() {
     let mut s = State::empty("This computer");
     s.identities
         .set(map::agent_identities(&identity_reply()).unwrap(), now());
     s.residences.fail("principal_not_permitted");
     let snap = assemble(&s, now());
     assert!(snap.agents.loaded);
+    assert!(snap.agents.error.is_none());
     assert_eq!(
-        snap.agents.error.as_deref(),
-        Some("state principal_not_permitted")
+        snap.agents.data.sources.state.error.as_deref(),
+        Some("principal_not_permitted")
     );
     assert!(snap.agents.data.list.iter().all(|a| a.state == "unknown"));
 }

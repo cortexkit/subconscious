@@ -56,7 +56,7 @@ pub enum Source {
     Devices,
     /// entorhinal `agent.fleet_identity`.
     Identity,
-    /// prefrontal `agent.fleet_residence`.
+    /// Agent activity and residence from the fleet status read.
     Residence,
     /// entorhinal `agent.where_many`, for where each agent lives.
     Places,
@@ -361,7 +361,7 @@ pub const POLLED: [Polled; 5] = [
     Polled {
         source: Source::Residence,
         module: "prefrontal",
-        method: "agent.fleet_residence",
+        method: "fleet.status",
         every: every::AGENTS,
     },
     Polled {
@@ -492,7 +492,7 @@ mod tests {
                 let residence_targets: Arc<Mutex<Vec<&'static str>>> =
                     Arc::clone(&residence_targets);
                 move |module: &'static str, method: &'static str, params: Value| {
-                    if method == "agent.fleet_residence" {
+                    if method == "fleet.status" {
                         residence_targets.lock().unwrap().push(module);
                     }
                     sent.lock()
@@ -661,19 +661,12 @@ mod tests {
             at
         ));
         roster(&mut state, &[]);
-        assert_eq!(
-            state.poll_request(poll),
-            ("prefrontal-core", json!({"token": "r1"}))
-        );
+        assert_eq!(state.poll_request(poll), ("prefrontal-core", json!({})));
 
         roster(&mut state, &[("prefrontal", "running")]);
         let (new, params) = state.poll_request(poll);
         assert_eq!(new, "prefrontal");
-        assert_eq!(
-            params,
-            json!({}),
-            "another module must not receive the old token"
-        );
+        assert_eq!(params, json!({}));
         for reply in [
             Err(Fault::code("unreachable")),
             Ok(json!({"error": {"code": "refused"}})),
@@ -891,10 +884,7 @@ mod tests {
                 "token": "t1", "generation": 1, "incarnation": "i", "logPosition": 4,
                 "unchanged": false
             }})),
-            "agent.fleet_residence" if tokened => {
-                Ok(json!({ "token": "r1", "unchanged": true, "agents": [] }))
-            }
-            "agent.fleet_residence" => Ok(json!({
+            "fleet.status" => Ok(json!({
                 "token": "r1", "unchanged": false,
                 "agents": [
                     { "agentId": "a1", "residence": null, "activity": "busy",
@@ -932,7 +922,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn with_every_poll_answering_unchanged_no_agents_column_is_dimmed_after_75_s() {
+    async fn full_state_polls_and_unchanged_identity_keep_agents_fresh_after_75_s() {
         let run = Scripted::answering(Showing::tab(Tab::Agents), Duration::ZERO, fleet_unchanged);
         // Where agents live is read once, at the start; it ages against a
         // minute, so it stays fresh throughout.
@@ -945,8 +935,7 @@ mod tests {
         }
         run_for(80.0).await;
 
-        // Identity and state are polled every 15 s, each poll after the
-        // first carrying the token the first reply gave.
+        // Identity uses its token; state always requests full rows.
         let polls = |method: &str| -> Vec<Value> {
             run.params
                 .lock()
@@ -965,10 +954,7 @@ mod tests {
                 .map(|(_, t)| *t)
                 .collect()
         };
-        for (method, token) in [
-            ("agent.fleet_identity", "t1"),
-            ("agent.fleet_residence", "r1"),
-        ] {
+        for method in ["agent.fleet_identity", "fleet.status"] {
             assert_eq!(
                 reads(method),
                 [0.0, 15.0, 30.0, 45.0, 60.0, 75.0],
@@ -976,14 +962,19 @@ mod tests {
             );
             let sent = polls(method);
             assert_eq!(sent[0], json!({}), "{method}");
+            let expected = if method == "fleet.status" {
+                json!({})
+            } else {
+                json!({ "token": "t1" })
+            };
             assert!(
-                sent[1..].iter().all(|p| *p == json!({ "token": token })),
+                sent[1..].iter().all(|p| *p == expected),
                 "{method}: {sent:?}"
             );
         }
 
-        // Every unchanged reply kept the rows and started their age again,
-        // so 80 s in, five seconds after the last reply, nothing is dimmed.
+        // Both replies restarted the age, so five seconds after the last
+        // reply nothing is dimmed.
         let now = run.now();
         let snap = assemble(&run.state.lock().unwrap(), now);
         let rows: Vec<(&str, &str)> = snap

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.21
+
+- Home and Agents say when agent states are unavailable and show “No agents
+  yet” for an empty list. Agent activity comes from the current fleet status
+  operation; session residence does not stand in for machine location.
+- Settings → Updates keeps raw errors in diagnostics and identifies programs
+  it couldn't compare instead of calling them up to date.
+
 ## 0.9.20
 
 - Build against subc-protocol 0.39.5 and subc-client-rs 0.47.4.

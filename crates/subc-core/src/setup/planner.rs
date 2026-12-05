@@ -917,6 +917,15 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
     // asset on a release we already refuse must not block unrelated upgrades.
     let mut malformed_stores = BTreeSet::new();
     for &target in &observed.roster {
+        if let Some(&unknown) = observed.skipped_for_unknown_version.get(&target) {
+            if target == unknown {
+                let name = target.component.display_name().unwrap_or(target.label());
+                plan.outcomes.push(PlanOutcome::SetupNote {
+                    message: format!("{name}: version unknown, not updated."),
+                });
+            }
+            continue;
+        }
         let component = target.component;
         if let Some(Err(reason)) = observed.stores.get(&component) {
             if (matches!(
@@ -938,7 +947,9 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
     // A missing program has no release digest, so it may look current.
     // Refuse incomplete indexed releases before planning any writes.
     for &target in &observed.roster {
-        if malformed_stores.contains(&target.component) {
+        if malformed_stores.contains(&target.component)
+            || observed.skipped_for_unknown_version.contains_key(&target)
+        {
             continue;
         }
         if let ReleaseAvailability::NotYetPublished {
@@ -957,16 +968,18 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
         return plan;
     }
 
-    if let Some(&target) = observed
-        .roster
-        .iter()
-        .find(|t| t.is_daemon() && observed.target_state(**t) != UpgradeState::NotInstalled)
-    {
+    if let Some(&target) = observed.roster.iter().find(|t| {
+        t.is_daemon()
+            && observed.target_state(**t) != UpgradeState::NotInstalled
+            && !observed.skipped_for_unknown_version.contains_key(t)
+    }) {
         plan.operations
             .push(UpgradeOperation::ConfigureMessageHub { target });
     }
     for &target in &observed.roster {
-        if malformed_stores.contains(&target.component) {
+        if malformed_stores.contains(&target.component)
+            || observed.skipped_for_unknown_version.contains_key(&target)
+        {
             continue;
         }
         if target.component.stops_before_upgrade() {
@@ -3226,6 +3239,7 @@ mod tests {
             stores: BTreeMap::new(),
             available_core_version: None,
             installed_core_version: Some("1.0.0".to_string()),
+            skipped_for_unknown_version: BTreeMap::new(),
             registration_channels_to_add: [aft].into_iter().collect(),
             supervised_modules,
             daemon_unreachable_reason: None,

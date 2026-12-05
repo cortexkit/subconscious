@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use serde::Deserialize;
 use serde_json::Value;
 use subc_control::{
     ActivityEntry as WireActivity, ChildResourceUsage, LaunchSpecAgreement, PendingReloadVerdict,
@@ -989,14 +990,30 @@ pub fn agent_identities(reply: &Value) -> Result<Vec<AgentIdentity>, Fault> {
         .collect())
 }
 
-/// An agent's state from prefrontal's `agent.fleet_residence`.
+/// An agent's state from `fleet.status`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentResidence {
     /// "busy", "idle" or "unknown".
     pub activity: String,
     pub activity_at: Option<Timestamp>,
+    pub residence: Option<FleetResidence>,
+    pub project: Option<FleetProject>,
     pub doing: Option<String>,
     pub pending_asks: Option<u32>,
+}
+
+/// A session residence is not the machine that holds the agent.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct FleetResidence {
+    pub harness: String,
+    pub session: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct FleetProject {
+    pub id: String,
+    pub roots: Vec<String>,
 }
 
 pub fn agent_residences(reply: &Value) -> Result<HashMap<String, AgentResidence>, Fault> {
@@ -1007,7 +1024,7 @@ pub fn agent_residences(reply: &Value) -> Result<HashMap<String, AgentResidence>
     let list = body
         .get("agents")
         .and_then(Value::as_array)
-        .ok_or_else(|| Fault::sentence("unexpected fleet_residence reply"))?;
+        .ok_or_else(|| Fault::sentence("unexpected fleet status reply"))?;
     Ok(list
         .iter()
         .filter_map(|a| {
@@ -1024,6 +1041,12 @@ pub fn agent_residences(reply: &Value) -> Result<HashMap<String, AgentResidence>
                         .get("activityAtMs")
                         .and_then(Value::as_i64)
                         .map(Timestamp::from_unix_millis),
+                    residence: a
+                        .get("residence")
+                        .and_then(|v| FleetResidence::deserialize(v).ok()),
+                    project: a
+                        .get("project")
+                        .and_then(|v| FleetProject::deserialize(v).ok()),
                     doing: a
                         .get("board")
                         .and_then(|b| b.get("statusText"))
@@ -1120,16 +1143,37 @@ pub fn agents(
         .map(|i| {
             let r = residences.and_then(|r| r.get(&i.id));
             let state = match r.map(|r| r.activity.as_str()) {
-                Some("busy") => "working".to_string(),
-                Some("idle") => match r.and_then(|r| r.activity_at) {
-                    Some(t) => format!("idle {}", ago(now.secs_since(t).max(0.0))),
-                    None => "idle".to_string(),
-                },
+                Some(activity @ ("busy" | "idle")) => {
+                    let label = if activity == "busy" {
+                        "working"
+                    } else {
+                        "idle"
+                    };
+                    match r.and_then(|r| r.activity_at) {
+                        Some(t) => format!("{label} {}", ago(now.secs_since(t).max(0.0))),
+                        None => label.to_string(),
+                    }
+                }
                 _ => "unknown".to_string(),
+            };
+            let project = if i.project.is_empty() {
+                r.and_then(|r| r.project.as_ref())
+                    .and_then(|p| {
+                        p.roots.iter().find_map(|root| {
+                            root.trim_end_matches(['/', '\\'])
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .filter(|name| !name.is_empty() && !name.ends_with(':'))
+                        })
+                    })
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                i.project.clone()
             };
             Agent {
                 name: i.name.clone(),
-                project: i.project.clone(),
+                project,
                 state,
                 machine: places
                     .and_then(|p| p.get(&i.id))

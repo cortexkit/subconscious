@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.87
+
+- The app and `ck upgrade` check registered module versions before using
+  saved install records or running `--version`. An unreadable version skips
+  that program and any programs it must update with, not the entire check.
+
 ## 0.24.86
 
 - Require subc-daemon 0.56.23, which tells opted-in modules when the daemon

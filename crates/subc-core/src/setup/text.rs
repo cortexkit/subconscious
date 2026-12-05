@@ -101,7 +101,12 @@ pub fn upgrade_current_summary(discovered: &[ManagedUpgradeTarget]) -> String {
             components.push(format!("{target} {}", item.installed_version));
         }
     }
-    if components.is_empty() {
+    if discovered
+        .iter()
+        .any(ManagedUpgradeTarget::version_is_unknown)
+    {
+        "No updates found for the programs that could be checked.".into()
+    } else if components.is_empty() {
         upgrade_nothing_managed_refusal()
     } else {
         format!("Everything is up to date ({}).", components.join(" · "))

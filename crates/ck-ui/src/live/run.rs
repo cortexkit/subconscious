@@ -837,7 +837,10 @@ async fn module_request(
                             call_options(),
                         )
                         .await
-                        .map_err(ModuleFailure::Call)?;
+                        .map_err(|error| {
+                            shared.raw(&format!("{module} {method}"), control_error(&error));
+                            ModuleFailure::Call(error)
+                        })?;
                     routes.insert(module.to_string(), h);
                     h
                 }
@@ -1375,15 +1378,21 @@ async fn handle_requests(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Re
 struct DaemonApply(Arc<Shared>);
 
 /// The session's update check: the setup engine plans an upgrade, off the
-/// async runtime because planning reads the release index and runs the
-/// installed binaries for their versions.
+/// async runtime because planning can read files or probe installed binaries.
 async fn check_updates(shared: Arc<Shared>) {
     let Some(service) = shared.upgrade.clone() else {
         return;
     };
-    let result = tokio::task::spawn_blocking(move || service.check())
-        .await
-        .unwrap_or_else(|e| Err(format!("the update check stopped: {e}")));
+    let (result, diagnostics) =
+        tokio::task::spawn_blocking(move || service.check_with_diagnostics())
+            .await
+            .unwrap_or_else(|e| {
+                (
+                    Err("The update check stopped unexpectedly. Try again.".into()),
+                    vec![format!("the update check stopped: {e}")],
+                )
+            });
+    shared.raw("updates", diagnostics.join("\n"));
     shared.update(|s| {
         s.upgrade.check = Some(crate::upgrade::Checked { at: now(), result });
     });

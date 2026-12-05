@@ -717,6 +717,10 @@ fn activity_list(
 fn agent_list(c: &mut Canvas, v: &View, (cx, top, cw, last): (i32, i32, i32, i32), project: bool) {
     let rows = (last - top + 1).max(0) as usize;
     let list = &v.snap.agents.data.list;
+    if rows > 0 && v.snap.agents.loaded && list.is_empty() {
+        c.put(cx, top, "No agents yet", St::D);
+        return;
+    }
     // Like every list here: when the agents outnumber the rows, the last row
     // says how many are left out.
     let overflow = list.len() > rows;
@@ -746,6 +750,25 @@ fn agent_list(c: &mut Canvas, v: &View, (cx, top, cw, last): (i32, i32, i32, i32
         let state = trunc(&a.state, (cw - name_w).max(0) as usize);
         c.right(cx + cw, y, &state, state_st);
     }
+}
+
+fn agents_heading(c: &mut Canvas, v: &View, (x, y, w): (i32, i32, i32)) -> bool {
+    let panel = &v.snap.agents;
+    let state = &panel.data.sources.state;
+    let normal = if panel.loaded && !panel.data.list.is_empty() && state.loaded {
+        format!("{} working", panel.data.working)
+    } else {
+        String::new()
+    };
+    let mut meta = v.meta(panel, &normal);
+    if panel.error.is_some() {
+        meta.text = "Agents unavailable".into();
+    } else if state.error.is_some() {
+        meta = v.meta(state, "");
+        meta.text = "Agent states unavailable".into();
+    }
+    heading_st(c, x, y, w, "Agents", &meta.text, meta.st);
+    meta.dim
 }
 
 // ---- 120 columns -------------------------------------------------------------
@@ -884,9 +907,7 @@ fn draw_regular(c: &mut Canvas, v: &View) {
     activity_list(c, v, (ax, 26 + dy, dw, last), 46, false);
 
     // Agents, with each one's project once the panel has room for it.
-    let agents = &snap.agents;
-    let meta = format!("{} working", agents.data.working);
-    let dim = panel_heading(c, v, (cx, 24 + dy, cw), "Agents", agents, &meta);
+    let dim = agents_heading(c, v, (cx, 24 + dy, cw));
     agent_list(c, v, (cx, 26 + dy, cw, last), cw >= 44);
     if dim {
         c.dim_rect(cx, 26 + dy, cw, last - 25 - dy);
@@ -1238,24 +1259,24 @@ fn draw_large(c: &mut Canvas, v: &View) {
     activity_list(c, v, (ax, top + 2, dw, last), dw - 25 - 20, true);
 
     let agents = &snap.agents.data;
-    let meta = format!("{} working", agents.working);
-    let dim = panel_heading(c, v, (cx, top, cw), "Agents", &snap.agents, &meta);
+    let dim = agents_heading(c, v, (cx, top, cw));
     // The agents leave a blank row and then the summary line above the
     // footer.
     let room = (last - top - 3).max(0) as usize;
     let shown = agents.list.len().min(room);
     agent_list(c, v, (cx, top + 2, cw, top + 1 + room as i32), true);
-    let opt = |n: Option<u32>, one: &str, many: &str| match n {
-        Some(n) => count(n as usize, one, many),
-        None => format!("{UNKNOWN} {many}"),
-    };
-    let summary = format!(
-        "{} · {} · {}",
-        opt(agents.machines, "machine", "machines"),
-        opt(agents.workspaces, "workspace", "workspaces"),
-        opt(agents.projects, "project", "projects"),
-    );
-    c.put(cx, top + 3 + shown as i32, &summary, St::F);
+    if !agents.list.is_empty() {
+        let summary = [
+            (agents.machines, "machine", "machines"),
+            (agents.workspaces, "workspace", "workspaces"),
+            (agents.projects, "project", "projects"),
+        ]
+        .into_iter()
+        .filter_map(|(n, one, many)| n.map(|n| count(n as usize, one, many)))
+        .collect::<Vec<_>>()
+        .join(" · ");
+        c.put(cx, top + 3 + shown as i32, &summary, St::F);
+    }
     if dim {
         c.dim_rect(cx, top + 2, cw, last - top - 1);
     }

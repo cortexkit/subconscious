@@ -185,6 +185,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &AgentsState, typing: bool) {
     c.put(2, 3, "Agents", St::B);
     let summary = match (snap.agents.loaded, sources.state.loaded) {
         (false, _) => UNKNOWN.to_string(),
+        (true, _) if agents.list.is_empty() => "0".to_string(),
         (true, true) => format!("{} · {} working", agents.list.len(), agents.working),
         // Without a state reading nobody is known to be working.
         (true, false) => agents.list.len().to_string(),
@@ -258,7 +259,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &AgentsState, typing: bool) {
                 "Reading entorhinal…"
             }
         } else if agents.list.is_empty() {
-            "No live agents"
+            "No agents yet"
         } else {
             "No agent matches"
         };
@@ -298,10 +299,8 @@ pub fn draw(c: &mut Canvas, v: &View, state: &AgentsState, typing: bool) {
 }
 
 /// The heading's note on the list's sources: each one whose reading is old
-/// or failing, by what it gives the list ("state 45s ago", "machines
-/// last good reading · 6m ago"), or that identity is still being read. A
-/// state source that never answered reads "state unknown" with its error,
-/// such as the code prefrontal refuses ck with.
+/// or failing, or that identity is still being read. Raw failures are kept
+/// in source detail rather than shown in the heading.
 fn source_notes(v: &View, snap: &Snapshot) -> (String, St) {
     let sources = &snap.agents.data.sources;
     let mut parts = Vec::new();
@@ -310,14 +309,18 @@ fn source_notes(v: &View, snap: &Snapshot) -> (String, St) {
         ("state", &sources.state),
         ("machines", &sources.places),
     ] {
+        if panel.error.is_some() {
+            parts.push(match label {
+                "state" => "Agent states unavailable".to_string(),
+                _ => format!("{label} unavailable"),
+            });
+            continue;
+        }
         let meta = v.meta(panel, "");
         if meta.text.is_empty() {
             continue;
         }
-        match (&panel.error, panel.loaded) {
-            (Some(err), false) if label == "state" => parts.push(format!("state unknown · {err}")),
-            _ => parts.push(format!("{label} {}", meta.text)),
-        }
+        parts.push(format!("{label} {}", meta.text));
     }
     if parts.is_empty() && !snap.agents.loaded {
         return ("reading entorhinal…".to_string(), St::D);
@@ -421,6 +424,8 @@ fn panels(c: &mut Canvas, v: &View, y: i32, body: i32) {
     // Machines: one row per machine holding any listed agent.
     let normal = if sources.places.loaded {
         agents.machine_list.len().to_string()
+    } else if v.snap.agents.loaded && agents.list.is_empty() {
+        String::new()
     } else {
         UNKNOWN.to_string()
     };

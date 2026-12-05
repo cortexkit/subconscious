@@ -1,16 +1,62 @@
 #[cfg(feature = "test-support")]
 use std::env;
-use std::{collections::BTreeSet, ffi::OsString, path::Path};
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+};
 
+use subc_control::CatalogEntry;
 use subc_core::setup::{self, text::upgrade_current_summary};
 
 use super::{
-    ck_hub_setup, discover_connection_file, fetch_supervised_roster, CkError, Command, UPGRADE_HELP,
+    ck_hub_setup, discover_connection_file, fetch_supervised_roster, CkClient, CkError, Command,
+    UPGRADE_HELP,
 };
 
 mod backup;
 pub(super) mod record;
 mod undo_command;
+
+/// The app and CLI read the same daemon catalog when planning upgrades.
+pub(super) struct CkUpgradeDaemon {
+    pub(super) subc: Option<PathBuf>,
+}
+
+impl setup::wizard::UpgradeDaemon for CkUpgradeDaemon {
+    fn connection_path(&self) -> Option<PathBuf> {
+        self.subc.clone().or_else(|| {
+            discover_connection_file(self.subc.as_deref())
+                .ok()
+                .map(|found| found.path)
+        })
+    }
+
+    fn supervised_modules(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<String>, String>> + Send + '_>> {
+        Box::pin(fetch_supervised_roster(self.subc.as_deref()))
+    }
+
+    fn catalog(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CatalogEntry>, String>> + Send + '_>> {
+        Box::pin(fetch_upgrade_catalog(self.subc.as_deref()))
+    }
+}
+
+async fn fetch_upgrade_catalog(subc: Option<&Path>) -> Result<Vec<CatalogEntry>, String> {
+    let resolved = discover_connection_file(subc).map_err(|error| error.to_string())?;
+    let mut client = CkClient::connect(resolved)
+        .await
+        .map_err(|error| error.to_string())?;
+    client
+        .catalog_list()
+        .await
+        .map_err(|error| error.to_string())
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Undo {
@@ -154,15 +200,32 @@ async fn apply_command(
             print!("{message}");
         }
     };
-    // Keep the discovered path for post-restart verification (core versions come from the binary).
+    // Keep the discovered path for post-restart verification.
     let connection = discover_connection_file(subc).ok();
     let connection_path = subc
         .map(Path::to_path_buf)
         .or_else(|| connection.as_ref().map(|found| found.path.clone()));
+    let mut diagnostics = Vec::new();
+    let catalog = fetch_upgrade_catalog(connection_path.as_deref())
+        .await
+        .unwrap_or_else(|error| {
+            diagnostics.push(format!("Module catalog: {error}"));
+            Vec::new()
+        });
     let discovery = setup::with_upgrade_output(json, || {
-        setup::lock_and_discover_upgrade_targets(executable, subc, check || dry_run, json)
-    })
-    .map_err(CkError::rejected)?;
+        setup::lock_and_discover_upgrade_targets_with_catalog(
+            executable,
+            subc,
+            check || dry_run,
+            json,
+            &catalog,
+            &mut diagnostics,
+        )
+    });
+    for detail in diagnostics {
+        tracing::debug!(%detail, "Installed version discovery");
+    }
+    let discovery = discovery.map_err(CkError::rejected)?;
     let (install_hold, discovered) = match discovery {
         setup::UpgradeDiscovery::Ready(hold, discovered) => (hold, discovered),
         setup::UpgradeDiscovery::Recovered(finished) => {
@@ -256,6 +319,11 @@ async fn apply_command(
         } else {
             Err(CkError::RenderedExit { exit_code: 1 })
         };
+    }
+    for outcome in &plan.outcomes {
+        if let setup::PlanOutcome::SetupNote { message } = outcome {
+            line!("{message}");
+        }
     }
     if let Some(message) = setup::text::upgrade_plan_refusal(&plan) {
         line!("{message}");

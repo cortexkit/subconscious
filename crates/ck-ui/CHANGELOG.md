@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.22
+
+- Reuse the terminal palette between the app and setup. Painted backgrounds
+  supply readable text colors even when the terminal palette is misdetected.
+
 ## 0.9.21
 
 - The app offers “Set up now” when the daemon service isn't installed and

@@ -7,7 +7,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
@@ -208,9 +208,16 @@ impl<'a> Canvas<'a> {
     /// Adds a style to `w` cells without changing their glyphs.
     pub fn paint(&mut self, x: i32, y: i32, w: i32, st: St) {
         let style = self.theme.patch(st);
+        let keep_fg = Style { fg: None, ..style };
         for i in x..x + w {
             if let Some(cell) = self.cell_mut(i, y) {
-                cell.set_style(style);
+                // Row selection and search highlights keep existing text colors.
+                // The background's ink only replaces the terminal default.
+                cell.set_style(if st.fg.is_none() && cell.fg != Color::Reset {
+                    keep_fg
+                } else {
+                    style
+                });
             }
         }
     }

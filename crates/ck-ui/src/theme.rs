@@ -2,10 +2,11 @@
 //! terminal in use.
 //!
 //! Screens never name a color. They name a role (dim text, the accent, a
-//! selected row's background), and the theme turns the role into a color. Body
-//! text stays `Color::Reset`, the terminal's own ink, so ck looks at home in any
-//! terminal; color marks status, focus and selection only.
+//! selected row's background), and the theme turns the role into a color.
+//! Plain text on the terminal's own background uses the terminal's ink. On a
+//! painted background, the theme also supplies ink so the text stays readable.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use ratatui::style::{Color, Modifier, Style};
@@ -293,6 +294,7 @@ pub struct Theme {
 // Indexed colors of the test theme. Foreground and background roles use
 // separate ranges so the inverse never confuses the two.
 const TEST_FG_BASE: u8 = 1;
+const TEST_INK: u8 = TEST_FG_BASE + Fg::ALL.len() as u8;
 const TEST_BG_BASE: u8 = 101;
 
 impl Theme {
@@ -379,6 +381,21 @@ impl Theme {
         }
     }
 
+    fn background_ink(&self, bg: Bg) -> Color {
+        match bg {
+            Bg::Acc => self.fg(Fg::OnAcc),
+            Bg::QrLight => self.fg(Fg::QrDark),
+            Bg::Sel | Bg::AccBg | Bg::Key | Bg::Track | Bg::Hl | Bg::Add | Bg::Del => {
+                match (self.colors, self.mode) {
+                    (Colors::Palette, Mode::Light) => rgb(0x000000),
+                    (Colors::Palette, Mode::Dark) => rgb(0xFFFFFF),
+                    (Colors::None, _) => Color::Reset,
+                    (Colors::Test, _) => Color::Indexed(TEST_INK),
+                }
+            }
+        }
+    }
+
     fn modifier(mods: u8) -> Modifier {
         let mut m = Modifier::empty();
         if mods & BOLD != 0 {
@@ -393,21 +410,23 @@ impl Theme {
         m
     }
 
-    /// The complete style for a cell: unset roles become `Color::Reset`, the
-    /// terminal's own colors.
+    /// The complete style for a cell. Without a painted background or an
+    /// explicit foreground, the text uses the terminal's own ink.
     pub fn style(&self, st: St) -> Style {
         Style::default()
-            .fg(st.fg.map_or(Color::Reset, |f| self.fg(f)))
-            .bg(st.bg.map_or(Color::Reset, |b| self.bg(b)))
-            .add_modifier(Self::modifier(st.mods))
+            .fg(Color::Reset)
+            .bg(Color::Reset)
+            .patch(self.patch(st))
     }
 
-    /// A style that only adds what `st` names, for painting over cells that
-    /// already have a style, such as a selected row's background.
+    /// A style for painting over cells, such as a selected row. A background
+    /// without a named foreground comes with its own ink.
     pub fn patch(&self, st: St) -> Style {
         let mut s = Style::default().add_modifier(Self::modifier(st.mods));
         if let Some(f) = st.fg {
             s = s.fg(self.fg(f));
+        } else if let Some(b) = st.bg {
+            s = s.fg(self.background_ink(b));
         }
         if let Some(b) = st.bg {
             s = s.bg(self.bg(b));
@@ -422,7 +441,8 @@ impl Theme {
     pub fn test_roles(fg: Color, bg: Color, modifier: Modifier) -> (String, String, String) {
         let fg = match fg {
             Color::Reset => "-".to_string(),
-            Color::Indexed(i) if (TEST_FG_BASE..TEST_FG_BASE + 9).contains(&i) => {
+            Color::Indexed(TEST_INK) => "ink".to_string(),
+            Color::Indexed(i) if (TEST_FG_BASE..TEST_INK).contains(&i) => {
                 Fg::ALL[usize::from(i - TEST_FG_BASE)].name().to_string()
             }
             _ => "?".to_string(),
@@ -603,21 +623,57 @@ pub fn query_terminal_background() -> Option<String> {
     }
 }
 
-/// The theme for this process: reads `NO_COLOR` and `CK_THEME`, and asks the
-/// terminal only when `CK_THEME` doesn't decide. Raw mode must be on.
+/// The theme for this process. The first screen picks a mode using `CK_THEME`
+/// or the terminal's reply, and later screens reuse it. Raw mode must be on
+/// for the first call. `NO_COLOR` still controls whether colors are painted.
 pub fn detect_theme() -> Theme {
-    let no_color = std::env::var("NO_COLOR").ok();
-    let ck_theme = std::env::var("CK_THEME").ok();
-    let reply = if ck_theme_decides(ck_theme.as_deref()) {
-        None
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    detect_theme_with(
+        &MODE,
+        std::env::var("NO_COLOR").ok().as_deref(),
+        std::env::var("CK_THEME").ok().as_deref(),
+        query_terminal_background,
+    )
+}
+
+fn detect_theme_with(
+    cached: &OnceLock<Mode>,
+    no_color: Option<&str>,
+    ck_theme: Option<&str>,
+    query: impl FnOnce() -> Option<String>,
+) -> Theme {
+    let mode = *cached.get_or_init(|| {
+        let reply = if ck_theme_decides(ck_theme) {
+            None
+        } else {
+            query()
+        };
+        choose_mode(ck_theme, reply.as_deref())
+    });
+    if no_color.is_some() {
+        Theme::no_color(mode)
     } else {
-        query_terminal_background()
-    };
-    theme_for(no_color.as_deref(), ck_theme.as_deref(), reply.as_deref())
+        Theme::new(mode)
+    }
 }
 #[cfg(test)]
 mod inline_tests {
     use super::*;
+
+    #[test]
+    fn setup_and_reopened_app_reuse_the_first_apps_terminal_mode() {
+        let process_mode = OnceLock::new();
+        let app = detect_theme_with(&process_mode, None, None, || {
+            Some("\x1b]11;rgb:0000/0000/0000\x07".into())
+        });
+        assert_eq!(app, Theme::dark());
+
+        let no_second_query = || panic!("the terminal was already asked for its background");
+        let setup = detect_theme_with(&process_mode, None, None, no_second_query);
+        let reopened_app = detect_theme_with(&process_mode, None, None, no_second_query);
+        assert_eq!(setup, app);
+        assert_eq!(reopened_app, app);
+    }
 
     #[test]
     fn inline_text_uses_the_palette_and_restores_only_the_foreground() {

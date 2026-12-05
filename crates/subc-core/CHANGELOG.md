@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.88
+
+- Require ck-ui 0.9.22 so interactive setup reuses the app's terminal palette
+  and selection and footer text stay readable on dark terminals.
+
 ## 0.24.87
 
 - When the daemon service isn't installed, bare `ck` offers interactive setup

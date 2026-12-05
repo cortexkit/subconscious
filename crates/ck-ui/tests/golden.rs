@@ -7,10 +7,12 @@ use ck_ui::app::{App, Overlay, Request, Tab};
 use ck_ui::live::settings::{PreviewOutcome, PreviewReply};
 use ck_ui::model::{Daemon, ServiceStatus};
 use ck_ui::screens::logs::LogState;
+use ck_ui::theme::Bg;
 use ck_ui::time::{Timestamp, UtcOffset};
 use ck_ui::{Snapshot, Theme};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
+use ratatui::style::Color;
 use ratatui::Terminal;
 
 #[path = "fixtures/resource_snapshot.rs"]
@@ -1079,17 +1081,50 @@ fn computer_failure_reasons() {
 #[test]
 fn setup_frames() {
     for name in setup_views::FRAMES {
-        let (w, h) = frame_size(name);
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|f| {
-                ck_ui::screens::setup::render(
-                    f.buffer_mut(),
-                    &setup_views::view(name),
-                    Theme::test(),
-                )
-            })
-            .unwrap();
-        compare(name, terminal.backend().buffer());
+        compare(name, &render_setup(name, Theme::test()));
+    }
+}
+
+fn render_setup(name: &str, theme: Theme) -> Buffer {
+    let (w, h) = frame_size(name);
+    let view = setup_views::view(name);
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal
+        .draw(|f| ck_ui::screens::setup::render(f.buffer_mut(), &view, theme))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+#[test]
+fn setup_confirm_row_and_footer_keys_have_explicit_foregrounds() {
+    let name = "setup-confirm-120x36";
+    for (theme, ink) in [
+        (Theme::light(), Color::Rgb(0, 0, 0)),
+        (Theme::dark(), Color::Rgb(255, 255, 255)),
+    ] {
+        let buf = render_setup(name, theme);
+        for cell in buf.content().iter().filter(|cell| cell.bg != Color::Reset) {
+            assert_ne!(cell.fg, Color::Reset, "{:?}: {cell:?}", theme.mode());
+        }
+        for (bg, glyph) in [
+            (Bg::Sel, "I"),
+            (Bg::Key, "↑"),
+            (Bg::Key, "↓"),
+            (Bg::Key, "⏎"),
+        ] {
+            assert!(
+                buf.content().iter().any(|cell| {
+                    cell.bg == theme.bg(bg) && cell.fg == ink && cell.symbol() == glyph
+                }),
+                "{:?}: {glyph} must use palette ink on {bg:?}",
+                theme.mode()
+            );
+        }
+
+        let colorless = render_setup(name, Theme::no_color(theme.mode()));
+        assert!(colorless
+            .content()
+            .iter()
+            .all(|cell| { cell.fg == Color::Reset && cell.bg == Color::Reset }));
     }
 }

@@ -111,6 +111,7 @@ pub struct TerminalRenderer<W: Write> {
     drawn_lines: usize,
     frame: usize,
     epilogue: Vec<String>,
+    summary_notes: Vec<String>,
     details_shown: bool,
     last_prompt: Option<String>,
     error: Option<(io::ErrorKind, String)>,
@@ -136,6 +137,7 @@ impl<W: Write> TerminalRenderer<W> {
             drawn_lines: 0,
             frame: 0,
             epilogue: Vec::new(),
+            summary_notes: Vec::new(),
             details_shown: false,
             last_prompt: None,
             error: None,
@@ -204,6 +206,11 @@ impl<W: Write> TerminalRenderer<W> {
             // The plain screen leaves the announcement where it printed it.
             SetupEvent::PromptEnded => Ok(()),
             SetupEvent::Notice { line } => self.visible_notice(&line),
+            SetupEvent::SummaryNote { line } => {
+                self.log.line(&line)?;
+                self.summary_notes.push(line);
+                Ok(())
+            }
             SetupEvent::Log { line } => self.log_line(&line),
             SetupEvent::NothingChanged => self.nothing_changed(),
             SetupEvent::Summary { settings_path } => self.summary(&settings_path),
@@ -253,21 +260,28 @@ impl<W: Write> TerminalRenderer<W> {
             return Ok(());
         }
         match state {
-            PartState::Working { .. } => self.current_part = Some(component),
-            PartState::Done { .. } | PartState::Limited { .. } | PartState::Failed { .. } => {
-                self.current_part = None
+            PartState::Working { .. } | PartState::ModelDownload { .. } => {
+                self.current_part = Some(component);
             }
+            PartState::Done { .. }
+            | PartState::Skipped { .. }
+            | PartState::Limited { .. }
+            | PartState::Failed { .. } => self.current_part = None,
             PartState::Waiting => {}
         }
         let terminal_state = matches!(
             state,
-            PartState::Done { .. } | PartState::Limited { .. } | PartState::Failed { .. }
+            PartState::Done { .. }
+                | PartState::Skipped { .. }
+                | PartState::Limited { .. }
+                | PartState::Failed { .. }
         );
         let failed = matches!(state, PartState::Failed { .. });
+        let append_progress = self.terminal && matches!(state, PartState::ModelDownload { .. });
         self.states.insert(component, state);
         if self.live {
             self.redraw_parts()?;
-        } else if terminal_state {
+        } else if terminal_state || append_progress {
             self.write_part(component)?;
             if failed {
                 self.write_failure_detail(component)?;
@@ -343,12 +357,20 @@ impl<W: Write> TerminalRenderer<W> {
             let state = self.states.get(&part.component);
             if matches!(
                 state,
-                Some(PartState::Limited { .. } | PartState::Failed { .. })
+                Some(
+                    PartState::Skipped { .. }
+                        | PartState::Limited { .. }
+                        | PartState::Failed { .. }
+                )
             ) {
                 let line = self.part_line(part.component);
                 writeln!(self.out, "{line}")?;
                 self.epilogue.push(line);
             }
+        }
+        for line in &self.summary_notes {
+            writeln!(self.out, "{line}")?;
+            self.epilogue.push(line.clone());
         }
         if !self.removing {
             let settings = settings_line(settings_path);
@@ -425,10 +447,12 @@ impl<W: Write> TerminalRenderer<W> {
 
     fn tick(&mut self) {
         if !self.live
-            || !self
-                .states
-                .values()
-                .any(|state| matches!(state, PartState::Working { .. }))
+            || !self.states.values().any(|state| {
+                matches!(
+                    state,
+                    PartState::Working { .. } | PartState::ModelDownload { .. }
+                )
+            })
         {
             return;
         }
@@ -473,6 +497,51 @@ impl<W: Write> TerminalRenderer<W> {
 
 fn megabytes(bytes: u64) -> u64 {
     bytes.div_ceil(1_000_000)
+}
+
+/// A rough size for people: "1.2 GB" from a gigabyte up, whole megabytes below.
+fn rough_size(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
+    } else {
+        format!("{} MB", megabytes(bytes))
+    }
+}
+
+/// The Local AI Engine row while its model downloads, e.g. "downloading the model, 600 MB of 1.2 GB".
+#[doc(hidden)]
+pub fn model_download_progress_text(done: u64, total: u64) -> String {
+    format!(
+        "downloading the model, {} of {}",
+        rough_size(done),
+        rough_size(total)
+    )
+}
+
+pub(super) fn model_download_question_text(bytes: u64, update: bool) -> String {
+    let size = rough_size(bytes);
+    let action = if update { "Update" } else { "Download" };
+    format!("{action} the local AI model for memory search (about {size})?")
+}
+
+pub fn ask_model_download(
+    bytes: u64,
+    update: bool,
+    input: &mut impl io::BufRead,
+    output: &mut impl Write,
+) -> io::Result<bool> {
+    write!(
+        output,
+        "{} [y/N] ",
+        model_download_question_text(bytes, update)
+    )?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
 }
 
 /// The last line of a dry run, and of a run the person declined.
@@ -568,7 +637,7 @@ pub(super) fn plain_part_line(
     let (mark, text) = match state {
         _ if dry_run => (mark("-"), part.planned.clone()),
         PartState::Waiting => (mark("-"), "waiting".to_string()),
-        PartState::Working { phrase } => {
+        PartState::Working { phrase } | PartState::ModelDownload { phrase } => {
             const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
             let spinner = if unicode {
                 FRAMES[frame % FRAMES.len()]
@@ -578,6 +647,7 @@ pub(super) fn plain_part_line(
             (spinner.to_string(), working_text(part, phrase))
         }
         PartState::Done { result } => (mark("ok"), result.clone()),
+        PartState::Skipped { reason } => (mark("-"), reason.clone()),
         PartState::Limited { reason } => (mark("!"), reason.clone()),
         PartState::Failed { reason } => (mark("x"), reason.clone()),
     };
@@ -801,6 +871,60 @@ mod tests {
                 &crate::setup::components::display_home_path(renderer.log.path()),
                 "~/.local/state/cortexkit/setup/setup-20261204T171500Z.log",
             )
+    }
+
+    #[test]
+    fn model_download_question_matches_plain_golden_and_requires_yes() {
+        let expected = "Download the local AI model for memory search (about 1.2 GB)? [y/N] ";
+        for (input, download) in [("\n", false), ("n\n", false), ("yes\n", true), ("", false)] {
+            let mut out = Vec::new();
+            assert_eq!(
+                ask_model_download(1_203_010_848, false, &mut input.as_bytes(), &mut out).unwrap(),
+                download
+            );
+            assert_eq!(out, expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn model_download_progress_matches_plain_golden_after_the_rows_freeze() {
+        let scratch = ScratchDir::new("setup-model-progress");
+        let mut renderer = renderer(&scratch, true);
+        renderer.handle(SetupEvent::Started {
+            parts: vec![part(
+                Component::Synapse,
+                "Local AI Engine (synapse)",
+                24_000_000,
+            )],
+            total_download_bytes: 24_000_000,
+            dry_run: false,
+            removing: false,
+        });
+        renderer.freeze();
+        let start = renderer.output().len();
+        for phrase in [
+            "queued",
+            "downloading the model, 600 MB of 1.2 GB",
+            "verifying",
+        ] {
+            renderer.handle(SetupEvent::Part {
+                component: Component::Synapse,
+                state: PartState::ModelDownload {
+                    phrase: phrase.into(),
+                },
+            });
+        }
+        renderer.handle(SetupEvent::Part {
+            component: Component::Synapse,
+            state: PartState::Done {
+                result: "model installed".into(),
+            },
+        });
+        renderer.check().unwrap();
+        assert_eq!(
+            &renderer.output()[start..],
+            include_bytes!("../../../tests/golden/setup/model-progress.txt")
+        );
     }
 
     #[test]

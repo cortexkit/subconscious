@@ -7,10 +7,15 @@
 mod render;
 mod screen;
 
+#[doc(hidden)]
+pub use render::ask_model_download;
+#[doc(hidden)]
+pub use render::model_download_progress_text;
 pub(crate) use render::{command_output, diagnostic};
 pub use render::{SetupLog, TerminalRenderer, TerminalSession};
 pub use screen::{
-    confirm_question, full_screen_wanted, ScreenRenderer, ScreenSession, SetupSession,
+    confirm_question, full_screen_wanted, model_download_question, ScreenRenderer, ScreenSession,
+    SetupSession,
 };
 
 use std::{
@@ -42,7 +47,9 @@ pub struct SetupPart {
 pub enum PartState {
     Waiting,
     Working { phrase: String },
+    ModelDownload { phrase: String },
     Done { result: String },
+    Skipped { reason: String },
     Limited { reason: String },
     Failed { reason: String },
 }
@@ -67,6 +74,8 @@ pub enum SetupEvent {
     PromptEnded,
     /// A recovery or safety notice that must remain visible without --verbose.
     Notice { line: String },
+    /// An optional follow-up that belongs in the closing summary.
+    SummaryNote { line: String },
     /// Detailed diagnostics. Normal terminal mode writes these only to the log.
     Log { line: String },
     /// The person declined an existing setup question.
@@ -164,6 +173,19 @@ pub fn done(component: Component, result: impl Into<String>) {
         },
     });
 }
+
+pub(super) fn skipped(component: Component, reason: impl Into<String>) {
+    emit(SetupEvent::Part {
+        component,
+        state: PartState::Skipped {
+            reason: reason.into(),
+        },
+    });
+}
+
+#[doc(hidden)]
+pub const MODEL_DOWNLOAD_CONTINUES: &str =
+    "The local AI model download continues in the background.";
 
 pub fn limited(component: Component, reason: impl Into<String>) {
     emit(SetupEvent::Part {

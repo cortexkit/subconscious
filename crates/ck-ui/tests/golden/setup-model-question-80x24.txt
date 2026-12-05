@@ -1,0 +1,24 @@
+ ◆ CortexKit setup                                                              
+────────────────────────────────────────────────────────────────────────────────
+                                                                                
+  This installs CortexKit Stack (1 module, download about 24 MB).               
+                                                                                
+  ✓ Local AI Engine (synapse)  installed                                        
+                                                                                
+  ╭─ Local AI Engine ────────────────────────────────────────────────────────╮  
+  │                                                                          │  
+  │  Download the local AI model for memory search (about 1.2 GB)?           │  
+  │                                                                          │  
+  │    Download                                                              │  
+  │  ❯ Skip                                                                  │  
+  │                                                                          │  
+  ╰──────────────────────────────────────────────────────────────────────────╯  
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                       

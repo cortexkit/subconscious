@@ -198,6 +198,7 @@ fn draw_row(c: &mut Canvas, x: i32, y: i32, w: i32, name_w: i32, row: &Row, tick
         Mark::Planned => ("-", St::D, St::NONE, St::D),
         Mark::Working => (SPIN[(tick % 10) as usize], St::A, St::B, St::NONE),
         Mark::Done => ("✓", St::O, St::NONE, St::D),
+        Mark::Skipped => ("-", St::D, St::NONE, St::NONE),
         Mark::Limited => ("!", St::W, St::NONE, St::W),
         Mark::Failed => ("✗", St::E, St::B, St::E),
     };

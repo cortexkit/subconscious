@@ -15,6 +15,8 @@ use super::{
     Command,
 };
 
+mod synapse;
+
 pub(super) const SETUP_HELP: &str = "ck setup — plan managed CortexKit installation
 
 usage:
@@ -81,7 +83,7 @@ pub(super) async fn setup_command(
         .map_err(CkError::Message)?;
     let result = {
         let _events = session.event_scope();
-        run_setup(program, request, ckni, &session).await
+        run_setup(program, request, ckni, json, &session).await
     };
     // The screen shows an error until it closes; ck prints it afterwards.
     let error = match &result {
@@ -96,6 +98,7 @@ async fn run_setup(
     program: &Path,
     request: &setup::SetupRequest,
     ckni: bool,
+    json: bool,
     session: &subc_core::setup::presentation::SetupSession,
 ) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation::{self, PartState, SetupEvent};
@@ -149,6 +152,14 @@ async fn run_setup(
     };
     presentation::emit(started);
     log_setup_outcomes(&plan);
+    let has_synapse = !request.uninstall
+        && !request.dry_run
+        && parts
+            .iter()
+            .any(|part| part.component == setup::Component::Synapse);
+    let (stdin_terminal, stdout_terminal) = (io::stdin().is_terminal(), io::stdout().is_terminal());
+    let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
+    let may_offer_model = may_ask && !json;
 
     if plan.mutation_count() == 0 {
         for part in parts {
@@ -161,6 +172,11 @@ async fn run_setup(
             } else {
                 presentation::done(part.component, "already current");
             }
+        }
+        if has_synapse {
+            let opctl = backend.synapse_opctl_path();
+            drop(backend);
+            synapse::offer(session, may_offer_model, &opctl).await?;
         }
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
@@ -183,8 +199,6 @@ async fn run_setup(
             .map_err(CkError::Message);
     }
 
-    let (stdin_terminal, stdout_terminal) = (io::stdin().is_terminal(), io::stdout().is_terminal());
-    let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
     ckni_refuses_to_ask(ckni, request, stdin_terminal, stdout_terminal)?;
     let paused = setup_would_ask(request, stdin_terminal, stdout_terminal)
         .then(|| backend.pause_confirmation(&plan, request))
@@ -219,10 +233,12 @@ async fn run_setup(
         session.check().map_err(CkError::Message)?;
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
-    // The install has committed. Do not hold its lock while asking about the hub.
+    let opctl =
+        (has_synapse && !backend.synapse_backend_skipped()).then(|| backend.synapse_opctl_path());
+    // The install has committed. Do not hold its lock while asking about the model or the hub.
     drop(backend);
-    session.freeze();
     if plan.configures_message_bus() {
+        session.freeze();
         let computer = request.computer.or_else(|| {
             if !may_ask {
                 return None;
@@ -239,6 +255,9 @@ async fn run_setup(
             }
         });
         ck_hub_setup::run_setup(computer).await;
+    }
+    if let Some(opctl) = opctl {
+        synapse::offer(session, may_offer_model, &opctl).await?;
     }
     presentation::emit(SetupEvent::Summary { settings_path });
     session

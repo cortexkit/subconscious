@@ -18,10 +18,11 @@ use ck_ui::setup::{Mark, Question, Row, SetupScreen, SetupView, Tone};
 use super::{
     listen,
     render::{
-        details_line, done_line, header_line, plain_part_line, settings_line, unicode_supported,
-        working_text, NOTHING_CHANGED,
+        details_line, done_line, header_line, model_download_question_text, plain_part_line,
+        settings_line, unicode_supported, working_text, NOTHING_CHANGED,
     },
     EventScope, PartState, SetupEvent, SetupEventSink, SetupLog, SetupPart, TerminalSession,
+    MODEL_DOWNLOAD_CONTINUES,
 };
 use crate::setup::model::Component;
 
@@ -46,6 +47,16 @@ pub fn confirm_question(removing: bool) -> Question {
     } else {
         Question::new("Install CortexKit?", &[], &["Install", "Cancel"])
     }
+}
+
+pub fn model_download_question(bytes: u64, update: bool) -> Question {
+    let mut question = Question::new(
+        "Local AI Engine",
+        &[&model_download_question_text(bytes, update)],
+        &["Download", "Skip"],
+    );
+    question.selected = 1;
+    question
 }
 
 /// How the run ended, once it has.
@@ -75,6 +86,7 @@ pub struct ScreenRenderer {
     total_download_bytes: u64,
     /// Notices and important lines, also printed after the screen closes.
     messages: Vec<String>,
+    summary_notes: Vec<String>,
     /// Lines only the screen shows, such as an error the caller prints
     /// itself once the screen is gone.
     screen_only: Vec<String>,
@@ -99,6 +111,7 @@ impl ScreenRenderer {
             states: BTreeMap::new(),
             total_download_bytes: 0,
             messages: Vec::new(),
+            summary_notes: Vec::new(),
             screen_only: Vec::new(),
             prompt: None,
             details: Vec::new(),
@@ -185,6 +198,11 @@ impl ScreenRenderer {
                 self.messages.push(line);
                 Ok(())
             }
+            SetupEvent::SummaryNote { line } => {
+                self.log.line(&line)?;
+                self.summary_notes.push(line);
+                Ok(())
+            }
             SetupEvent::Log { line } => {
                 for line in line.lines() {
                     self.log.line(line)?;
@@ -256,8 +274,11 @@ impl ScreenRenderer {
             _ if self.dry_run => (Mark::Planned, part.planned.clone()),
             PartState::Waiting if !self.live => (Mark::Planned, part.planned.clone()),
             PartState::Waiting => (Mark::Waiting, "waiting".to_string()),
-            PartState::Working { phrase } => (Mark::Working, working_text(part, phrase)),
+            PartState::Working { phrase } | PartState::ModelDownload { phrase } => {
+                (Mark::Working, working_text(part, phrase))
+            }
             PartState::Done { result } => (Mark::Done, result.clone()),
+            PartState::Skipped { reason } => (Mark::Skipped, reason.clone()),
             PartState::Limited { reason } => (Mark::Limited, reason.clone()),
             PartState::Failed { reason } => (Mark::Failed, reason.clone()),
         };
@@ -298,6 +319,9 @@ impl ScreenRenderer {
                 let mut lines = vec![(done_line(healthy, self.parts.len(), self.removing), tone)];
                 for part in &self.parts {
                     match self.states.get(&part.component) {
+                        Some(PartState::Skipped { reason }) => {
+                            lines.push((format!("{}: {reason}", part.name), Tone::Plain))
+                        }
                         Some(PartState::Limited { reason }) => {
                             lines.push((format!("{}: {reason}", part.name), Tone::Warn))
                         }
@@ -307,6 +331,11 @@ impl ScreenRenderer {
                         _ => {}
                     }
                 }
+                lines.extend(
+                    self.summary_notes
+                        .iter()
+                        .map(|line| (line.clone(), Tone::Plain)),
+                );
                 if !self.removing {
                     lines.push((settings_line(settings_path), Tone::Quiet));
                 }
@@ -333,11 +362,16 @@ impl ScreenRenderer {
                 for part in &self.parts {
                     if matches!(
                         self.states.get(&part.component),
-                        Some(PartState::Limited { .. } | PartState::Failed { .. })
+                        Some(
+                            PartState::Skipped { .. }
+                                | PartState::Limited { .. }
+                                | PartState::Failed { .. }
+                        )
                     ) {
                         summary.push(self.plain_row(part.component, unicode));
                     }
                 }
+                summary.extend(self.summary_notes.iter().cloned());
                 if !self.removing {
                     summary.push(settings_line(settings_path));
                 }
@@ -363,6 +397,12 @@ impl ScreenRenderer {
             .collect();
         if !lines.is_empty() {
             lines.push(String::new());
+        }
+        if matches!(
+            self.states.get(&Component::Synapse),
+            Some(PartState::ModelDownload { .. })
+        ) {
+            lines.push(MODEL_DOWNLOAD_CONTINUES.to_string());
         }
         lines.push(details_line(self.log.path()));
         lines

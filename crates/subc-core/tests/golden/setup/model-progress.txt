@@ -1,0 +1,4 @@
+  ⠋  Local AI Engine (synapse)  queued
+  ⠋  Local AI Engine (synapse)  downloading the model, 600 MB of 1.2 GB
+  ⠋  Local AI Engine (synapse)  verifying
+  ✓  Local AI Engine (synapse)  model installed

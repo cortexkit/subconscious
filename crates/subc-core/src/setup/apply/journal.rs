@@ -146,13 +146,37 @@ impl SetupBackend {
                 if uninstall {
                     self.stop_before_uninstall()?;
                 }
-                execute_setup_with_prepare(&subplan, ExecutionMode::Apply, self, false)?;
+                // The probe runs with the signed worker binaries beside the engine,
+                // but before setup writes any Synapse settings or starts it.
+                let remaining;
+                let plan_to_apply = if matches!(
+                    subplan.operations.first(),
+                    Some(SetupOperation::InstallComponent {
+                        component: Component::Synapse
+                    })
+                ) {
+                    self.apply(&subplan.operations[0])?;
+                    if let Some(reason) =
+                        super::super::synapse::backend_skip_reason(&self.paths.binary_home)
+                    {
+                        return Ok(Some(reason));
+                    }
+                    remaining = SetupPlan {
+                        operations: subplan.operations[1..].to_vec(),
+                        ..subplan.clone()
+                    };
+                    &remaining
+                } else {
+                    &subplan
+                };
+                execute_setup_with_prepare(plan_to_apply, ExecutionMode::Apply, self, false)?;
                 self.verify_transaction(
                     component,
                     uninstall,
                     plan.validation.contains(&component),
                     fusiform_is_starting,
-                )
+                )?;
+                Ok::<_, String>(None)
             })();
             let mut recovery = SystemRecovery {
                 executable: &self.executable,
@@ -161,6 +185,24 @@ impl SetupBackend {
                 paths: &self.paths.runtime_paths,
                 runner: &mut self.runner,
             };
+            if let Ok(Some(reason)) = &applied {
+                super::super::presentation::log(format!("Local AI Engine: {reason}"));
+                self.inventory
+                    .undo_transaction(&mut recovery)
+                    .inspect_err(|error| {
+                        super::super::presentation::log(format!(
+                            "Local AI Engine rollback failed: {error}"
+                        ));
+                    })?;
+                super::super::presentation::log("Local AI Engine: rolled back staged files");
+                self.component_steps
+                    .entry(component)
+                    .or_default()
+                    .backend_skipped = true;
+                self.active_part = None;
+                super::super::presentation::skipped(component, reason);
+                continue;
+            }
             if let Err(error) = applied {
                 if let Err(undo) = self.inventory.undo_transaction(&mut recovery) {
                     return Err(format!("{error}; install recovery stopped: {undo}"));

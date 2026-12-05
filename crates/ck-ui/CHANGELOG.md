@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.24
+
+- Show parts that setup left out, such as Local AI Engine on an unsupported
+  computer, without styling them as warnings.
+
 ## 0.9.23
 
 - Stop reading input before handing the terminal to setup. Setup clears its

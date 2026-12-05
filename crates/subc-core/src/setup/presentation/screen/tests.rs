@@ -69,6 +69,62 @@ fn only_an_interactive_terminal_gets_the_full_screen() {
 mod terminal_handoff;
 
 #[test]
+fn model_question_defaults_to_skip_and_names_a_stale_model_as_an_update() {
+    let question = model_download_question(1_203_010_848, false);
+    assert_eq!(question.choices, ["Download", "Skip"]);
+    assert_eq!(question.selected, 1);
+    assert_eq!(
+        question.body,
+        ["Download the local AI model for memory search (about 1.2 GB)?"]
+    );
+    assert_eq!(
+        model_download_question(1_203_010_848, true).body,
+        ["Update the local AI model for memory search (about 1.2 GB)?"]
+    );
+}
+
+#[test]
+fn model_progress_stays_on_its_row_and_interrupt_says_it_continues() {
+    let scratch = ScratchDir::new("setup-screen-model");
+    let mut renderer = renderer(&scratch, false);
+    renderer.handle(SetupEvent::Started {
+        parts: vec![part(
+            Component::Synapse,
+            "Local AI Engine (synapse)",
+            24_000_000,
+        )],
+        total_download_bytes: 24_000_000,
+        dry_run: false,
+        removing: false,
+    });
+    renderer.handle(SetupEvent::Part {
+        component: Component::Synapse,
+        state: PartState::ModelDownload {
+            phrase: "downloading the model, 600 MB of 1.2 GB".into(),
+        },
+    });
+    assert_eq!(
+        rows(&view(&renderer)),
+        [(Mark::Working, "downloading the model, 600 MB of 1.2 GB")]
+    );
+    assert!(renderer
+        .interrupted_lines(true)
+        .iter()
+        .any(|line| line == MODEL_DOWNLOAD_CONTINUES));
+
+    renderer.handle(SetupEvent::Part {
+        component: Component::Synapse,
+        state: PartState::Done {
+            result: "model installed".into(),
+        },
+    });
+    assert!(!renderer
+        .interrupted_lines(true)
+        .iter()
+        .any(|line| line == MODEL_DOWNLOAD_CONTINUES));
+}
+
+#[test]
 fn the_rows_show_the_plan_until_a_part_starts_then_change_in_place() {
     let scratch = ScratchDir::new("setup-screen-rows");
     let mut renderer = renderer(&scratch, false);

@@ -37,6 +37,8 @@ mod module_steps;
 mod module_steps_tests;
 mod settings;
 pub(super) mod share_keys;
+#[cfg(all(test, unix))]
+mod synapse_tests;
 pub(super) mod vault;
 
 pub struct SetupBackend {
@@ -66,6 +68,7 @@ struct ComponentSteps {
     nats_migration: Option<super::nats_migration::Migration>,
     failed_bootstrap_directory: Option<BootstrapDirectory>,
     module_step_failed: bool,
+    backend_skipped: bool,
     added_module: bool,
     rescan_activation: Option<usize>,
 }
@@ -832,6 +835,9 @@ impl SetupBackend {
         }
         for operation in &plan.operations {
             if let SetupOperation::EnableComponent { component } = operation {
+                if *component == Component::Synapse && self.synapse_backend_skipped() {
+                    continue;
+                }
                 let module_id = component
                     .module_id()
                     .expect("setup enables only daemon modules");
@@ -872,6 +878,18 @@ impl SetupBackend {
             );
         }
         Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn synapse_backend_skipped(&self) -> bool {
+        self.component_steps
+            .get(&Component::Synapse)
+            .is_some_and(|steps| steps.backend_skipped)
+    }
+
+    #[doc(hidden)]
+    pub fn synapse_opctl_path(&self) -> PathBuf {
+        components::desired_binary_path(&self.paths.binary_home, "ck-synapse-opctl")
     }
 
     fn run_ck(&self, args: &[&str]) -> Result<(), String> {

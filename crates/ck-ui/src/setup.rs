@@ -28,6 +28,8 @@ pub enum Mark {
     Planned,
     Working,
     Done,
+    /// Setup left the part unchanged, without an error.
+    Skipped,
     /// Installed with a limitation.
     Limited,
     Failed,

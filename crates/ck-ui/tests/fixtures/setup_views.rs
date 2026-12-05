@@ -4,7 +4,7 @@
 use ck_ui::setup::{Mark, Question, Row, SetupView, Tone};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 7] = [
+pub const FRAMES: [&str; 9] = [
     "setup-confirm-120x36",
     "setup-working-120x36",
     "setup-question-120x36",
@@ -12,6 +12,8 @@ pub const FRAMES: [&str; 7] = [
     "setup-limited-120x36",
     "setup-failed-120x36",
     "setup-summary-120x36",
+    "setup-model-question-80x24",
+    "setup-model-progress-80x24",
 ];
 
 const NAMES: [&str; 6] = [
@@ -155,6 +157,28 @@ pub fn view(name: &str) -> SetupView {
                 (SETTINGS, Tone::Quiet),
                 (DETAILS, Tone::Quiet),
             ]);
+        }
+        "setup-model-question-80x24" | "setup-model-progress-80x24" => {
+            let asking = name == "setup-model-question-80x24";
+            view.header = "This installs CortexKit Stack (1 module, download about 24 MB).".into();
+            view.rows = vec![Row {
+                name: "Local AI Engine (synapse)".into(),
+                mark: if asking { Done } else { Working },
+                text: if asking {
+                    "installed".into()
+                } else {
+                    "downloading the model, 600 MB of 1.2 GB".into()
+                },
+            }];
+            if asking {
+                let mut question = Question::new(
+                    "Local AI Engine",
+                    &["Download the local AI model for memory search (about 1.2 GB)?"],
+                    &["Download", "Skip"],
+                );
+                question.selected = 1;
+                view.question = Some(question);
+            }
         }
         other => panic!("no setup frame named {other}"),
     }

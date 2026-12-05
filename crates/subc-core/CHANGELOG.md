@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.90
+
+- Check GPU support before enabling Local AI Engine and offer the local memory
+  search model as a separate, optional download after setup installs the engine.
+- Require ck-ui 0.9.24 for neutral setup rows on unsupported computers.
+
 ## 0.24.89
 
 - Keep setup full screen when it opens from the app. If the screen can't

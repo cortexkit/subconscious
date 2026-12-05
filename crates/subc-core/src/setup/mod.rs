@@ -34,6 +34,7 @@ mod retained_binary;
 pub(crate) mod runtime;
 #[allow(dead_code, reason = "backed upgrade execution is not wired yet")]
 mod store_snapshot;
+mod synapse;
 pub(crate) use store_snapshot::{canonical_store_file, open_store_reader};
 pub(crate) mod systemd_unit;
 #[cfg(all(test, unix))]

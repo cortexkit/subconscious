@@ -186,4 +186,50 @@ final class DeviceApprovalPairTests: XCTestCase {
             XCTAssertEqual($0 as? DeviceApprovalError, DeviceApprovalError(code: .invalidField, field: "target_roster"))
         }
     }
+
+    /// Replies recorded from the account service's real routes: the approving
+    /// computer's list, its approve challenge, and the joining computer's status.
+    private func recorded(_ name: String) throws -> (status: Int, body: Data) {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../vectors/device-approval-pair-v2/pair-replies.json").standardizedFileURL
+        let file = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let reply = try XCTUnwrap(file[name] as? [String: Any])
+        return (try XCTUnwrap(reply["status"] as? Int), Data(try XCTUnwrap(reply["body"] as? String).utf8))
+    }
+
+    func testRecordedPairListChallengeAndStatusDecode() throws {
+        let list = try recorded("approvals_list")
+        guard case .approvals(let views, let cursor) = try DeviceApprovalRequests.approvals()
+            .decodeReply(list.body, statusCode: list.status) else { return XCTFail("approvals reply") }
+        XCTAssertNil(cursor)
+        let view = try XCTUnwrap(views.first)
+        XCTAssertEqual(views.count, 1)
+        XCTAssertEqual(view.target.roster, .pair)
+        XCTAssertEqual(view.target.fingerprint.hex, "2b962523606032db28b6f80807f3d5126917c6f6dda626f8a35337cda5ac9652")
+        XCTAssertEqual(view.target.machine?.ed25519PublicKey.rawValue, "8ca63145907a2e6c5fb3dc0791c0189b8252da3e4143704b3b2ca4e526f25dd1")
+
+        // The recorded approver is a computer, so its challenge signs the computer
+        // tag; rebuilding it from the challenge's own fields must give the same line,
+        // and its pair target must be the card the list showed.
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: recorded("approval_challenge").body) as? [String: Any])
+        let target = try DeviceApprovalTarget(ApprovalJSONObject(values: body))
+        XCTAssertEqual(target, view.target)
+        var fields: [String: String] = [:]
+        for name in ApprovalTranscriptBuilder.orders["A"]! where !name.hasPrefix("predecessor_") {
+            fields[name] = try XCTUnwrap(body[name] as? String, name)
+        }
+        ["predecessor_device_id_or_dash", "predecessor_approval_generation_or_dash",
+         "predecessor_approval_fingerprint_or_dash"].forEach { fields[$0] = "-" }
+        let built = try ApprovalTranscriptBuilder.build(family: "A", tag: "ck-device-approval-v1", fields: fields)
+        XCTAssertEqual(built.string, body["transcript"] as? String)
+        // The phone's own decoder signs only phone-tagged lines, never a computer's challenge.
+        XCTAssertThrowsError(try ActionChallenge(json: recorded("approval_challenge").body))
+
+        let status = try recorded("status_after_collect")
+        guard case .enrollment(let joined, _) = try DeviceApprovalRequests.enrollmentStatus(enrollmentID: "01Q9GD6E00XDRGGMZKQ66FMS85")
+            .decodeReply(status.body, statusCode: status.status) else { return XCTFail("status reply") }
+        XCTAssertEqual(joined.state, "active")
+        XCTAssertTrue(joined.accessReady)
+        XCTAssertEqual(joined.target, view.target)
+    }
 }

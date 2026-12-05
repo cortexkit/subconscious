@@ -148,8 +148,51 @@ impl<R: CommandRunner + ?Sized> CommandRunner for Box<R> {
 
 const USER_MANAGER_HINT: &str = "refusal: systemd-user-manager-unavailable: systemd is available, but no user session bus is reachable. Log in normally, or run `loginctl enable-linger $USER` then start a new login session; if it exists, export `XDG_RUNTIME_DIR=/run/user/$(id -u)`.";
 const SYSTEMD_UNAVAILABLE: &str = "refusal: systemd-unavailable: Linux setup is unsupported because systemd is not available on this host.";
+const LAUNCHCTL_DOMAIN_UNAVAILABLE: &str = "125: Domain does not support specified action";
+pub(super) const MACOS_DESKTOP_SIGN_IN: &str = "Sign in to this Mac's desktop";
 
-/// Check before setup reads release metadata or changes any files.
+fn macos_desktop_sign_in_hint() -> String {
+    let account = std::env::var("USER")
+        .ok()
+        .filter(|user| !user.trim().is_empty())
+        .map_or_else(|| "using this account".into(), |user| format!("as {user}"));
+    format!(
+        "{MACOS_DESKTOP_SIGN_IN} {account}, then run ck setup again. CortexKit runs in your desktop session, but no desktop session is available for this account now."
+    )
+}
+
+pub(super) fn preflight_macos(runner: &mut impl CommandRunner) -> Result<(), String> {
+    // A user domain can exist over SSH even when the GUI domain needed by
+    // the LaunchAgent doesn't. Ask launchd about the domain, not the job.
+    let domain = format!("gui/{}", current_uid());
+    let result = runner.run("launchctl", &["print".into(), domain.clone()])?;
+    if result.success {
+        return Ok(());
+    }
+    let explanation = result.explanation();
+    if result.exit_code == Some(125) || explanation.contains(LAUNCHCTL_DOMAIN_UNAVAILABLE) {
+        return Err(format!(
+            "{} Nothing was changed.",
+            macos_desktop_sign_in_hint()
+        ));
+    }
+    Err(format!(
+        "could not check your desktop session: `launchctl print {domain}` said: {explanation}"
+    ))
+}
+
+pub(super) fn macos_bootstrap_hint(detail: &str) -> Option<String> {
+    // The session can disappear after preflight. Only translate a domain
+    // failure from GUI registration, not other launchctl failures.
+    let bootstrap =
+        detail.strip_prefix("could not register cortexkit.subc: `launchctl bootstrap gui/")?;
+    let (_, explanation) = bootstrap.split_once("` said: ")?;
+    explanation
+        .contains(LAUNCHCTL_DOMAIN_UNAVAILABLE)
+        .then(macos_desktop_sign_in_hint)
+}
+
+/// Check the Linux user manager before setup reads release metadata.
 pub fn preflight<R: CommandRunner>(
     platform: RuntimePlatform,
     runner: &mut R,

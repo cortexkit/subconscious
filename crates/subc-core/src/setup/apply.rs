@@ -127,6 +127,22 @@ impl SetupBackend {
     }
 
     #[doc(hidden)]
+    pub fn current_for_request(
+        executable: impl Into<PathBuf>,
+        request: &SetupRequest,
+    ) -> Result<Self, String> {
+        // Opening the inventory can create lock files or recover an install.
+        // Check the desktop session before either can happen.
+        if RuntimePlatform::current() == RuntimePlatform::Macos
+            && !request.uninstall
+            && !stubbed_runtime_preflight()
+        {
+            runtime::preflight_macos(&mut SystemCommandRunner)?;
+        }
+        Self::current_with_preview(executable, request.dry_run)
+    }
+
+    #[doc(hidden)]
     pub fn current_with_preview(
         executable: impl Into<PathBuf>,
         preview: bool,
@@ -137,9 +153,8 @@ impl SetupBackend {
         let binary_home = data_dir.join("bin");
         let runtime_home = user_home()?;
         let runtime_paths = runtime::session_runtime_paths(platform, &binary_home, &runtime_home);
-        // The lock comes first, before anything setup observes or plans, and
-        // as this process's hold: anything setup then loads under the lock
-        // shares it rather than waiting on it. The inventory keeps it held.
+        // Loads during recovery share this process's lock instead of waiting
+        // on it. The inventory then keeps it held through planning.
         let manifest = data_dir.join("installer-manifest.json");
         let platform_label = PlatformObservation::current().to_string();
         let inventory = if preview {
@@ -228,18 +243,8 @@ impl SetupBackend {
     }
 
     pub fn observe(&mut self, request: &SetupRequest) -> Result<SetupObserved, String> {
-        if !request.uninstall {
-            // `CK_TEST_SETUP_PREFLIGHT_OK` skips only this check, for tests that
-            // exercise the real setup path on a Linux CI runner, which has no
-            // systemd user manager to satisfy it.
-            #[cfg(feature = "test-support")]
-            let stub_runtime = env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some()
-                || env::var_os("CK_TEST_SETUP_PREFLIGHT_OK").is_some();
-            #[cfg(not(feature = "test-support"))]
-            let stub_runtime = false;
-            if !stub_runtime {
-                runtime::preflight(self.platform, &mut self.runner)?;
-            }
+        if !request.uninstall && !stubbed_runtime_preflight() {
+            runtime::preflight(self.platform, &mut self.runner)?;
         }
 
         #[cfg(feature = "test-support")]
@@ -1719,6 +1724,14 @@ pub fn start_installed_service() -> Result<(), String> {
     let paths =
         runtime::session_runtime_paths(platform, &data_directory()?.join("bin"), &user_home()?);
     runtime::start_installed(platform, &paths, &mut SystemCommandRunner)
+}
+
+fn stubbed_runtime_preflight() -> bool {
+    // Tests without a session manager can skip just preflight and exercise the
+    // remaining setup steps with their own service-manager fixtures.
+    cfg!(feature = "test-support")
+        && (env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some()
+            || env::var_os("CK_TEST_SETUP_PREFLIGHT_OK").is_some())
 }
 
 pub fn data_directory() -> Result<PathBuf, String> {

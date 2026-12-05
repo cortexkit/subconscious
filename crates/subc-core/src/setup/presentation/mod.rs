@@ -186,7 +186,9 @@ pub fn failed(component: Component, detail: &str) {
 }
 
 fn plain_failure(detail: &str) -> String {
-    if detail.contains("could not reach") || detail.contains("network error") {
+    if let Some(hint) = super::runtime::macos_bootstrap_hint(detail) {
+        hint
+    } else if detail.contains("could not reach") || detail.contains("network error") {
         "The download failed. Check the network connection, then run ck setup again.".into()
     } else if detail.contains("conflicting user-owned configuration") {
         "Existing settings need your review. See the log, then run ck setup again.".into()

@@ -14,7 +14,7 @@ use std::{
 use super::{
     is_listening, listen, log, EventScope, PartState, SetupEvent, SetupEventSink, SetupPart,
 };
-use crate::setup::model::Component;
+use crate::setup::{model::Component, runtime::MACOS_DESKTOP_SIGN_IN};
 
 #[cfg(unix)]
 use std::fs::OpenOptions;
@@ -360,6 +360,12 @@ impl<W: Write> TerminalRenderer<W> {
     }
 
     fn write_failure_detail(&mut self, component: Component) -> io::Result<()> {
+        // The sign-in instruction replaces launchctl's diagnostic on screen.
+        // The command and its output remain in the setup log.
+        if matches!(self.states.get(&component), Some(PartState::Failed { reason }) if reason.starts_with(MACOS_DESKTOP_SIGN_IN))
+        {
+            return self.write_details();
+        }
         if let Some(lines) = self.part_logs.get(&component) {
             for line in lines.iter().rev().take(10).rev() {
                 let line = format!("    {line}");
@@ -891,6 +897,42 @@ mod tests {
             output,
             include_str!("../../../tests/golden/setup/failure.txt")
         );
+    }
+
+    #[test]
+    fn setup_bootstrap_error_125_shows_desktop_sign_in_and_keeps_raw_log() {
+        let scratch = ScratchDir::new("setup-render-macos-bootstrap");
+        let mut renderer = renderer(&scratch, false);
+        started(&mut renderer, false);
+        renderer.handle(SetupEvent::Part {
+            component: Component::Core,
+            state: PartState::Working {
+                phrase: "registering".into(),
+            },
+        });
+        let raw = "Bootstrap failed: 125: Domain does not support specified action";
+        let detail = format!(
+            "could not register cortexkit.subc: `launchctl bootstrap gui/501 /fixture.plist` said: {raw}"
+        );
+        renderer.handle(SetupEvent::Log {
+            line: detail.clone(),
+        });
+        renderer.handle(SetupEvent::Part {
+            component: Component::Core,
+            state: PartState::Failed {
+                reason: super::super::plain_failure(&detail),
+            },
+        });
+        renderer.check().unwrap();
+
+        let output = normalized(&renderer);
+        assert!(output.contains("Sign in to this Mac's desktop"), "{output}");
+        assert!(output.contains("then run ck setup again."), "{output}");
+        assert!(!output.contains("Nothing was changed."), "{output}");
+        assert!(!output.contains(raw), "{output}");
+        assert!(output.contains("Details: "), "{output}");
+        let log = std::fs::read_to_string(renderer.log.path()).unwrap();
+        assert!(log.contains(&detail), "{log}");
     }
 
     #[test]

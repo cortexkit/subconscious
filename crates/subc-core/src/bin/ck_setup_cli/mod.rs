@@ -96,8 +96,7 @@ async fn run_setup(
 
     let settings_path = subc_daemon::daemon_config::default_config_path();
     let mut backend =
-        setup::SetupBackend::current_with_preview(program.to_path_buf(), request.dry_run)
-            .map_err(CkError::Message)?;
+        setup::SetupBackend::current_for_request(program, request).map_err(CkError::Message)?;
     backend.set_rescan_preview(preview_rescan_restart_required);
     let observed = backend.observe(request).map_err(CkError::Message)?;
     let plan = setup::plan_setup(&observed, request);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.83
+
+- On macOS, `ck setup` now asks you to sign in to the desktop before changing
+  the installation if your desktop session is unavailable. The same guidance
+  appears if the session disappears before the daemon can register.
+
 ## 0.24.82
 
 - Require ck-ui 0.9.18 for the optional-motor, backup-enrollment and readable,

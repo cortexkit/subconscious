@@ -2886,6 +2886,70 @@ fn setup_core_drift_floor_refusal_is_actionable_and_never_mutates() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_refuses_without_changes_when_the_macos_desktop_session_is_missing() {
+    let root = TempDir::new("setup-missing-desktop-session");
+    let tools = root.path().join("tools");
+    let home = root.path().join("home");
+    let data = root.path().join("data");
+    let config = root.path().join("config");
+    let state = root.path().join("state");
+    let calls = root.path().join("launchctl-calls");
+    fs::create_dir(&tools).unwrap();
+    fs::create_dir(&home).unwrap();
+    write_executable(
+        &tools.join("launchctl"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CK_TEST_LAUNCHCTL_CALLS\"\n\
+         echo 'Could not print domain: 125: Domain does not support specified action' >&2\nexit 125\n",
+    );
+
+    let run = |args: &[&str]| {
+        direct_ck_command()
+            .args(args)
+            .env("HOME", &home)
+            .env("USER", "desktop-user")
+            .env("XDG_DATA_HOME", &data)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_STATE_HOME", &state)
+            .env("PATH", &tools)
+            .env("SUBC_CONNECTION_FILE", home.join("no-daemon.json"))
+            .env("CK_TEST_LAUNCHCTL_CALLS", &calls)
+            .env_remove("CK_TEST_SETUP_CONTROL_OK")
+            .env_remove("CK_TEST_SETUP_PREFLIGHT_OK")
+            .output()
+            .unwrap()
+    };
+
+    let expected_call = format!("print gui/{}\n", rustix::process::getuid().as_raw());
+    for args in [&["setup"][..], &["setup", "--dry-run"][..]] {
+        let output = run(args);
+        assert_exit(&output, 1);
+        let combined = format!("{}{}", text(&output.stdout), text(&output.stderr));
+        assert!(
+            combined.contains(
+                "Sign in to this Mac's desktop as desktop-user, then run ck setup again."
+            ),
+            "{combined}"
+        );
+        assert!(combined.contains("Nothing was changed."), "{combined}");
+        assert!(!combined.contains("Domain does not support"), "{combined}");
+        assert_eq!(fs::read_to_string(&calls).unwrap(), expected_call);
+        fs::remove_file(&calls).unwrap();
+        assert!(
+            !data.exists(),
+            "setup must not even create its lock directory"
+        );
+        assert!(!config.exists(), "setup must not write settings");
+        assert!(!runtime_definition(&home).exists());
+    }
+
+    let json = run(&["--json", "setup"]);
+    assert_exit(&json, 2);
+    assert!(text(&json.stderr).contains("--json is not supported for ck setup"));
+    assert!(!calls.exists(), "argument validation precedes preflight");
+}
+
 #[test]
 #[cfg(unix)]
 fn setup_unowned_refusals_match_dry_run_without_downloads_or_changes() {

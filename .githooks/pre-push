@@ -261,11 +261,27 @@ if command -v gh >/dev/null 2>&1; then
   # (workflow renamed, default branch moved, repo activity-disabled after 60
   # days) reports exactly what a healthy one reports. Age is the discriminator.
   #
-  # 48h rather than 24h because GitHub's scheduler is LATE AND VARIABLE. The
-  # bound is now DERIVED rather than guessed, which it was when first written:
+  # 72h rather than 24h because GitHub's scheduler is LATE AND VARIABLE, and
+  # since December it also drops a run now and then. The bound is DERIVED
+  # rather than guessed, which it was when first written:
   #
   #   floor = one cron period (24h) + the observed maximum delay
-  #         = 24h + 8h19m ~= 32.3h      ->  48h still clears it
+  #         = 24h + 23h57m ~= 48h       ->  48h no longer cleared it; 72h does,
+  #           with room for one dropped run
+  #
+  # Measured 2026-12-05 over 11-28..12-05, the same three repos. The delay
+  # climbed day by day to almost 24h. Then one daily run never happened: the
+  # 12-04 delivery is either the 3 December run at about +25h or the 4 December
+  # run at about +1h, and the other one is missing.
+  #   subconscious  `17 3`  11-28 +8h40m, 11-30 +10h40m, 12-01 +18h11m,
+  #                         12-02 +23h20m, then one delivery at 12-04 04:31Z
+  #   cerebellum    `17 4`  11-30 +11h11m, 12-01 +18h22m, 12-02 +23h33m,
+  #                         then one delivery at 12-04 05:14Z
+  #   fusiform      `0 6`   11-30 +11h53m, 12-01 +18h47m, 12-02 +23h57m,
+  #                         then one delivery at 12-04 06:37Z
+  # The longest gap between two deliveries in the last 60 runs was 31h32m. A
+  # dropped run while the delay sits near 24h could leave about 48h, which is
+  # why the bound moved past it. Re-read the series before trusting the bound.
   #
   # Measured 2026-11-05 over 10-20..11-05, the same three repos:
   #   subconscious  `17 3`  range +4h58m..+8h07m
@@ -273,8 +289,7 @@ if command -v gh >/dev/null 2>&1; then
   #   fusiform      `0 6`   range +4h02m..+8h19m
   # The delay is NOT stationary: in late October it rose about 70 minutes a
   # week with no clock change in between, and the maximum moved from 5h36m
-  # (measured 2026-09-20) to 8h19m. If that rate held, the floor would reach
-  # 48h within about 14 weeks, so re-read the series before trusting the bound.
+  # (measured 2026-09-20) to 8h19m.
   #
   # First measured 2026-09-20, three repos, raw distributions not summaries:
   #   subconscious  `0 6`   n=14  mean +4h19m  range +3h40m..+5h02m
@@ -312,7 +327,7 @@ import sys,datetime
 t=datetime.datetime.fromisoformat('$ts'.replace('Z','+00:00'))
 print(int((datetime.datetime.now(datetime.timezone.utc)-t).total_seconds()//3600))
 " 2>/dev/null || true; })
-  if [ -n "${sched_age_h:-}" ] && [ "$sched_age_h" -gt 48 ] 2>/dev/null; then
+  if [ -n "${sched_age_h:-}" ] && [ "$sched_age_h" -gt 72 ] 2>/dev/null; then
     echo "" >&2
     echo "pre-push NOTICE: the last SCHEDULED run is ${sched_age_h}h old." >&2
     echo "  A cron that stopped firing leaves a green last run and looks healthy." >&2

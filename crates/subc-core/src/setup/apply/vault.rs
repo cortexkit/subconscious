@@ -101,6 +101,16 @@ pub(super) fn component_grants(component: Component) -> &'static [Grant] {
                 "read",
             ),
             ("reserved:callosum", "exact", "signing:msgsig", "read"),
+            // Connected Devices checks that a joining computer's possession
+            // proofs pair with this computer's own account machine key, so it
+            // reads that key's public half. `ck account login` mints the key later;
+            // an exact grant may exist before its key does.
+            (
+                "reserved:callosum",
+                "exact",
+                "signing:ck-account-machine:1",
+                "read",
+            ),
         ],
         Component::Thalamus => &[
             (

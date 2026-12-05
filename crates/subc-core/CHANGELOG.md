@@ -5,6 +5,8 @@
 - Check GPU support before enabling Local AI Engine and offer the local memory
   search model as a separate, optional download after setup installs the engine.
 - Require ck-ui 0.9.24 for neutral setup rows on unsupported computers.
+- Grant Connected Devices exact `read` on `signing:ck-account-machine:1`, so it can
+  check that a joining computer pairs with this computer's own account key.
 
 ## 0.24.89
 

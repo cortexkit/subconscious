@@ -920,6 +920,8 @@ pub struct ApprovedRollbackProgram {
 #[cfg(test)]
 #[path = "runtime_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::capture_plan::show_map_keys_sample;
 #[cfg(all(test, unix, feature = "test-support"))]
 pub(crate) use tests::capture_plan::RouteSettingsRig;
 

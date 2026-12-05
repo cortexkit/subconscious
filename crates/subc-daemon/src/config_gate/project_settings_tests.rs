@@ -1,6 +1,7 @@
 use super::*;
 use crate::router::test_log::{captured_logs, log_capture};
 use crate::{router::RouteCtx, ControlHandler, FrameSink};
+use serde_json::Value;
 use subc_control::config::{ConfigControlResponse, ConfigThrough};
 use subc_os::local_peer::{ObservedPeer, PeerObservation, PeerUser};
 use subc_protocol::{Frame, FrameType};
@@ -20,6 +21,70 @@ async fn show(
         .settings_show_project(BTreeSet::new(), "a".into(), project.into(), through)
         .await?;
     Ok(serde_json::to_value(response).unwrap())
+}
+
+pub(crate) async fn show_map_keys_sample() -> (Value, Value) {
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        let map = json!({
+            "type":"object","unevaluatedProperties":false,"default":{"default":65},
+            "patternProperties":{"^[a-z0-9./-]+$":{
+                "type":"integer","description":"Execution threshold percentage.","default":65
+            }}
+        });
+        declaration.schema["properties"] = json!({
+            "execute_threshold_percentage":map,
+            "optional":{
+                "type":"object","unevaluatedProperties":false,"x-ck-required":false,
+                "properties":{"execute_threshold_percentage":map}
+            }
+        });
+    });
+    let layer = |keys| {
+        json!({
+            "execute_threshold_percentage":keys,
+            "optional":{"execute_threshold_percentage":keys}
+        })
+    };
+    let user = layer(json!({"openai/gpt-5.5":70,"shared":1}));
+    let project = layer(json!({"anthropic/claude-5":60,"shared":2}));
+    std::fs::write(&rig.rig.declaration.user_file, user.to_string()).unwrap();
+    let project_root = root(&rig.project_scratch, "map-keys");
+    let project_file = root(&project_root, ".cortexkit").join("a.jsonc");
+    std::fs::write(project_file, project.to_string()).unwrap();
+    rig.set_projects(vec![member("sample-project", None, &[&project_root])]);
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&plan).await.unwrap();
+
+    let handler = status_handler(&rig);
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let ctx = RouteCtx {
+        connection_id: ConnectionId::new(80),
+        egress: FrameSink::new(tx),
+    };
+    owner_connection(&handler, ctx.connection_id);
+    let body = json!({"op":"config.show","module_id":"a","project_id":"sample-project"});
+    let frames = request(&handler, &ctx, 91, body.clone()).await;
+    assert_eq!(frames.len(), 1);
+    let reply: Value = serde_json::from_slice(&frames[0].body).unwrap();
+    assert_eq!(frames[0].header.ty, FrameType::Response, "{reply}");
+    assert_eq!(
+        reply["effective"],
+        layer(json!({"default":65,"openai/gpt-5.5":70,"anthropic/claude-5":60,"shared":2}))
+    );
+    assert_eq!(
+        reply["sources"],
+        json!({
+            "/execute_threshold_percentage/anthropic~1claude-5":"project",
+            "/execute_threshold_percentage/default":"default",
+            "/execute_threshold_percentage/openai~1gpt-5.5":"user",
+            "/execute_threshold_percentage/shared":"project",
+            "/optional/execute_threshold_percentage/anthropic~1claude-5":"project",
+            "/optional/execute_threshold_percentage/default":"default",
+            "/optional/execute_threshold_percentage/openai~1gpt-5.5":"user",
+            "/optional/execute_threshold_percentage/shared":"project"
+        })
+    );
+    (body, reply)
 }
 
 #[tokio::test]

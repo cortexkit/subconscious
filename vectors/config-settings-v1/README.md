@@ -31,6 +31,8 @@ invented. The credential reference is a reference, never a secret.
 | `show.file-error.reply.json` | Approved settings retained alongside an invalid user-file diagnostic |
 | `show-default.request.json` | Read through the default layer |
 | `show-default.reply.json` | Defaults and their sources |
+| `show-map-keys.request.json` | Read a project's merged map settings |
+| `show-map-keys.reply.json` | Per-key sources from default, user and project, including escaped keys and defaults inside an optional group |
 | `watch.request.json` | Watch only the sample module |
 | `watch.resync.json` | Initial complete replacement state |
 | `watch.declaration-error.resync.json` | Initial state with a declaration diagnostic on just the affected row |

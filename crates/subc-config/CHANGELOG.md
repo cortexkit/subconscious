@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.21
+
+- Attribute newly materialized object members to their schema defaults unless
+  a layer supplies their values.
+
 ## 0.1.20
 
 - Admit `x-ck-level` on named settings and object groups. Refuse levels below

@@ -1,0 +1,66 @@
+{
+  "base_generation": 2,
+  "effective": {
+    "execute_threshold_percentage": {
+      "anthropic/claude-5": 60,
+      "default": 65,
+      "openai/gpt-5.5": 70,
+      "shared": 2
+    },
+    "optional": {
+      "execute_threshold_percentage": {
+        "anthropic/claude-5": 60,
+        "default": 65,
+        "openai/gpt-5.5": 70,
+        "shared": 2
+      }
+    }
+  },
+  "layers": [
+    {
+      "document": {
+        "execute_threshold_percentage": {
+          "openai/gpt-5.5": 70,
+          "shared": 1
+        },
+        "optional": {
+          "execute_threshold_percentage": {
+            "openai/gpt-5.5": 70,
+            "shared": 1
+          }
+        }
+      },
+      "layer": "user"
+    },
+    {
+      "document": {
+        "execute_threshold_percentage": {
+          "anthropic/claude-5": 60,
+          "shared": 2
+        },
+        "optional": {
+          "execute_threshold_percentage": {
+            "anthropic/claude-5": 60,
+            "shared": 2
+          }
+        }
+      },
+      "layer": "project",
+      "project_id": "sample-project"
+    }
+  ],
+  "module_id": "a",
+  "op": "config.show",
+  "project_id": "sample-project",
+  "sources": {
+    "/execute_threshold_percentage/anthropic~1claude-5": "project",
+    "/execute_threshold_percentage/default": "default",
+    "/execute_threshold_percentage/openai~1gpt-5.5": "user",
+    "/execute_threshold_percentage/shared": "project",
+    "/optional/execute_threshold_percentage/anthropic~1claude-5": "project",
+    "/optional/execute_threshold_percentage/default": "default",
+    "/optional/execute_threshold_percentage/openai~1gpt-5.5": "user",
+    "/optional/execute_threshold_percentage/shared": "project"
+  },
+  "stamped": true
+}

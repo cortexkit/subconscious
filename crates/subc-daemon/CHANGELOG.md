@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.57.2
+
+- Show schema-default sources for untouched settings inside an object first
+  supplied by a higher layer, including individual dynamic map keys.
+
 ## 0.57.1
 
 - Admit `x-ck-level` display hints at declaration and preserve them in `config.schema`.

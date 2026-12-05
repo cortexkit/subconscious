@@ -1397,23 +1397,25 @@ fn merge(
                     target.insert(key.clone(), value.clone());
                     continue;
                 }
-                let mut initial = default
-                    .or_else(|| {
-                        // The first layer to set an optional object starts
-                        // from its members' defaults.
-                        if value.is_object() && !is_opaque(child) && !credential(child) {
-                            member_defaults(child)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_else(|| {
-                        if value.is_object() {
-                            serde_json::json!({})
-                        } else {
-                            value.clone()
-                        }
-                    });
+                let initial = default.or_else(|| {
+                    // The first layer to set an optional object starts
+                    // from its members' defaults.
+                    if value.is_object() && !is_opaque(child) && !credential(child) {
+                        member_defaults(child)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(default) = &initial {
+                    mark_sources(child, default, &child_path, Layer::Default, sources);
+                }
+                let mut initial = initial.unwrap_or_else(|| {
+                    if value.is_object() {
+                        serde_json::json!({})
+                    } else {
+                        value.clone()
+                    }
+                });
                 merge(child, &mut initial, value, &child_path, layer, sources, c)?;
                 target.insert(key.clone(), initial);
             }
@@ -2853,6 +2855,40 @@ mod tests {
         assert_eq!(
             proposed_schema(number).unwrap().defaults(),
             json!({"setting":1})
+        );
+    }
+
+    #[test]
+    fn optional_object_materializes_default_map_key_sources() {
+        let mut map = field("object", json!({"default": 65}));
+        map["unevaluatedProperties"] = json!(false);
+        map["patternProperties"] = json!({"^[a-z/]+$": field("integer", json!(0))});
+        let mut optional = object(json!({"map": map}));
+        optional["x-ck-required"] = json!(false);
+        let s = schema(json!({"optional": optional}));
+        assert_eq!(s.defaults(), json!({}));
+
+        let reviewed = s
+            .review_tuple(
+                &layers(
+                    json!({"optional": {"map": {"user/key": 70, "shared": 1}}}),
+                    json!({"optional": {"map": {"project/key": 60, "shared": 2}}}),
+                ),
+                &context(),
+            )
+            .unwrap();
+        assert_eq!(
+            reviewed.effective,
+            json!({"optional": {"map": {"default": 65, "user/key": 70, "project/key": 60, "shared": 2}}})
+        );
+        assert_eq!(
+            reviewed.sources,
+            BTreeMap::from([
+                ("/optional/map/default".into(), Layer::Default),
+                ("/optional/map/user~1key".into(), Layer::User),
+                ("/optional/map/project~1key".into(), Layer::Project),
+                ("/optional/map/shared".into(), Layer::Project),
+            ])
         );
     }
 

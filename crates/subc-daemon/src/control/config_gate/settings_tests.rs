@@ -1198,6 +1198,9 @@ async fn config_settings_vectors_match_real_handler_bytes() {
         samples.push((format!("{name}.request.json"), body));
         samples.push((format!("{name}.reply.json"), reply));
     }
+    let (body, reply) = crate::config_gate::runtime::show_map_keys_sample().await;
+    samples.push(("show-map-keys.request.json".into(), body));
+    samples.push(("show-map-keys.reply.json".into(), reply));
     let empty_rig = SettingsRig::new();
     empty_rig
         .owner

@@ -477,6 +477,7 @@ async fn config_pending_settings_workspace_capture_excludes_a_sibling_newly_in_q
 mod project_edit_tests;
 #[path = "project_settings_tests.rs"]
 mod project_settings_tests;
+pub(crate) use project_settings_tests::show_map_keys_sample;
 #[path = "unstamped_project_tests.rs"]
 mod unstamped_project_tests;
 

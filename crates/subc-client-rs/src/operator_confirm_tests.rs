@@ -261,7 +261,8 @@ async fn operator_confirm_daemon_errors_map_to_unit_variants() {
 }
 
 /// Only the exact code plus `detail.reason` `unsupported_platform` names the
-/// missing prompt; every other presence failure, including that reason under
+/// missing prompt, and only the exact code plus `timeout` names an unanswered
+/// prompt; every other presence failure, including those reasons under
 /// another code or a missing detail, stays `PresenceUnavailable`.
 #[tokio::test]
 async fn operator_confirm_unsupported_platform_is_distinct_from_other_presence_failures() {
@@ -270,6 +271,16 @@ async fn operator_confirm_unsupported_platform_is_distinct_from_other_presence_f
             serde_json::json!({"code": "operator_presence_unavailable", "message": "refused",
                 "detail": {"reason": "unsupported_platform"}}),
             OperatorConfirmError::PresenceUnsupportedPlatform,
+        ),
+        (
+            serde_json::json!({"code": "operator_presence_unavailable", "message": "refused",
+                "detail": {"reason": "timeout"}}),
+            OperatorConfirmError::PresenceTimedOut,
+        ),
+        (
+            serde_json::json!({"code": "some_new_code", "message": "refused",
+                "detail": {"reason": "timeout"}}),
+            OperatorConfirmError::PresenceUnavailable,
         ),
         (
             serde_json::json!({"code": "operator_presence_unavailable", "message": "refused",

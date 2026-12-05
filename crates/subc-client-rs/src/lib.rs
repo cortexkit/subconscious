@@ -1470,6 +1470,16 @@ impl ModuleHandle {
                     {
                         OperatorConfirmError::PresenceUnsupportedPlatform
                     }
+                    error_codes::OPERATOR_PRESENCE_UNAVAILABLE
+                        if body
+                            .detail
+                            .as_ref()
+                            .and_then(|detail| detail.get("reason"))
+                            .and_then(serde_json::Value::as_str)
+                            == Some("timeout") =>
+                    {
+                        OperatorConfirmError::PresenceTimedOut
+                    }
                     error_codes::OPERATOR_SUMMARY_INVALID => OperatorConfirmError::SummaryInvalid,
                     error_codes::OPERATOR_REQUEST_NOT_PERMITTED | "not_registered" => {
                         OperatorConfirmError::NotPermitted
@@ -1932,9 +1942,10 @@ pub enum OperatorConfirmError {
         retry_after_ms: Option<u64>,
     },
     /// The daemon could not get an answer from the operator: the prompt
-    /// failed or timed out, the connection dropped, or the reply was unknown
-    /// or malformed. A withdrawn prompt can instead come back as
-    /// [`OperatorConfirmError::Declined`].
+    /// failed, the connection dropped, or the reply was unknown or malformed.
+    /// A prompt nobody answered in time is
+    /// [`OperatorConfirmError::PresenceTimedOut`] instead, and a withdrawn
+    /// prompt can come back as [`OperatorConfirmError::Declined`].
     PresenceUnavailable,
     /// The daemon has no operator prompt on this platform (today Linux), so
     /// it showed none. It answered `operator_presence_unavailable` with
@@ -1957,6 +1968,13 @@ pub enum OperatorConfirmError {
     OperationInvalid,
     NotPermitted,
     Unsupported,
+    // Last, so adding it keeps the earlier variants' discriminants.
+    /// The prompt was shown but nobody answered it before the daemon's
+    /// deadline: `operator_presence_unavailable` with `detail.reason`
+    /// `timeout`. The write is refused like every other variant; the separate
+    /// variant only lets a module tell the person that the prompt went
+    /// unanswered rather than that it couldn't be shown.
+    PresenceTimedOut,
 }
 
 impl fmt::Display for OperatorConfirmError {
@@ -1967,6 +1985,7 @@ impl fmt::Display for OperatorConfirmError {
                 "operator confirmation refused without asking: a recent decline holds new prompts for a short time"
             }
             Self::PresenceUnavailable => "operator confirmation is unavailable",
+            Self::PresenceTimedOut => "nobody answered the confirmation prompt in time",
             Self::PresenceUnsupportedPlatform => {
                 "operator confirmation has no prompt on this platform"
             }

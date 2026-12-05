@@ -5,6 +5,11 @@
 - Add `ServeOptions::with_drain_daemon_shutdown` and a `DaemonShutdown` drain
   reason so supervised modules can distinguish loss of their kept processes
   from a module restart.
+- Add `OperatorConfirmError::PresenceTimedOut`, returned when the daemon
+  answers `operator_presence_unavailable` with `detail.reason` `timeout`: the
+  prompt was shown and nobody answered it in time. Before, this was
+  `PresenceUnavailable`, so a module could only tell the person the prompt
+  couldn't be shown. It still refuses the write.
 
 ## 0.47.3
 

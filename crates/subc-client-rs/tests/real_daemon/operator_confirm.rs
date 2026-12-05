@@ -775,7 +775,7 @@ async fn helper_drop_cancel_prompts_next_request() {
 #[tokio::test]
 async fn timeout_withdraws_and_answers() {
     let h = Harness::clocks("hang", 5000, 300, 1000, true).await;
-    assert_eq!(h.confirm("timeout").await["result"], "unavailable");
+    assert_eq!(h.confirm("timeout").await["result"], "timed_out");
     h.event("withdraw", "timeout").await;
     h.audit("operator_presence_unavailable", "timeout", Some("timeout"))
         .await;
@@ -850,7 +850,7 @@ async fn timeout_before_confirm_discards_late_success() {
     let mut next = h
         .request("operator-confirm-module-2", json!({"summary":"next"}))
         .await;
-    assert_eq!(first.reply().await["result"], "unavailable");
+    assert_eq!(first.reply().await["result"], "timed_out");
     h.event("withdraw", "timeout").await;
     h.audit("operator_presence_unavailable", "timeout", Some("race"))
         .await;
@@ -873,7 +873,7 @@ async fn stuck_provider_refuses_until_provider_returns() {
     let mut queued = h
         .request("operator-confirm-module-2", json!({"summary":"queued"}))
         .await;
-    assert_eq!(first.reply().await["result"], "unavailable");
+    assert_eq!(first.reply().await["result"], "timed_out");
     h.audit("operator_presence_unavailable", "timeout", Some("hung"))
         .await;
     assert_eq!(

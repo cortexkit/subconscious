@@ -88,8 +88,9 @@ pub trait OperatorProvider: Send + Sync + 'static {
         publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult;
 
-    /// Configuration approval requires an interactive response. Providers that
-    /// distinguish policy grants override this instead of reusing legacy approval.
+    /// Configuration approval requires an interactive response. The default
+    /// reuses `prompt`, which already refuses a grant made without a prompt;
+    /// test providers override this to answer settings prompts separately.
     fn prompt_gate(
         &self,
         text: &str,
@@ -167,25 +168,6 @@ impl OperatorProvider for OsProvider {
     fn config_gate_ready(&self) -> bool {
         cfg!(any(target_os = "macos", windows, target_os = "linux"))
     }
-    fn prompt_gate(
-        &self,
-        text: &str,
-        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
-    ) -> ProviderResult {
-        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-        {
-            gate_os_outcome(subc_presence::prompt(
-                text,
-                Box::new(move |handle| publish(Arc::new(OsWithdraw(handle)))),
-            ))
-        }
-        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-        {
-            let _ = (text, publish);
-            ProviderResult::Unavailable
-        }
-    }
-
     fn prompt(
         &self,
         text: &str,
@@ -207,15 +189,17 @@ impl OperatorProvider for OsProvider {
 }
 
 /// Convert the operating-system prompt's result into the daemon's provider
-/// result. Legacy prompts accept an OS policy-rule grant even without an
-/// interactive prompt. Keeping this separate from the platform bindings lets
-/// tests on every host verify that errors and unavailable providers never
-/// grant a write.
+/// result. Every confirmation means a person at this computer answered, so an
+/// OS policy-rule grant made without showing a prompt (a site polkit rule on
+/// Linux) is unavailable, not approval: a module's destructive action and a
+/// settings change alike need someone to have seen the request. Keeping this
+/// separate from the platform bindings lets tests on every host verify that
+/// errors and unavailable providers never grant a write.
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn os_outcome(outcome: subc_presence::Outcome) -> ProviderResult {
     match outcome {
         subc_presence::Outcome::Approved => ProviderResult::Approved,
-        subc_presence::Outcome::AuthorizedWithoutPrompt => ProviderResult::Approved,
+        subc_presence::Outcome::AuthorizedWithoutPrompt => ProviderResult::Unavailable,
         subc_presence::Outcome::Declined => ProviderResult::Declined,
         subc_presence::Outcome::ProviderError => ProviderResult::Unavailable,
         subc_presence::Outcome::ProviderErrorWithReason { reason } => {
@@ -245,14 +229,6 @@ fn os_outcome(outcome: subc_presence::Outcome) -> ProviderResult {
         },
         // Future presence providers must fail closed until explicitly mapped.
         _ => ProviderResult::Unavailable,
-    }
-}
-
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-fn gate_os_outcome(outcome: subc_presence::Outcome) -> ProviderResult {
-    match outcome {
-        subc_presence::Outcome::AuthorizedWithoutPrompt => ProviderResult::Unavailable,
-        other => os_outcome(other),
     }
 }
 
@@ -302,7 +278,7 @@ mod os_outcome_tests {
             ),
         ] {
             assert_eq!(
-                Gate::from_operator_outcome(&Outcome::from_provider(gate_os_outcome(outcome))),
+                Gate::from_operator_outcome(&Outcome::from_provider(os_outcome(outcome))),
                 expected
             );
         }
@@ -317,10 +293,10 @@ mod os_outcome_tests {
     }
 
     #[test]
-    fn policy_authorization_still_approves_legacy_prompts() {
+    fn policy_authorization_without_a_prompt_never_approves() {
         assert_eq!(
             os_outcome(subc_presence::Outcome::AuthorizedWithoutPrompt),
-            ProviderResult::Approved
+            ProviderResult::Unavailable
         );
     }
 

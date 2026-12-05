@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.57.4
+
+- `operator.confirm` and every other operator confirmation now need a person to
+  answer a prompt on every platform. On Linux, a site polkit rule that grants
+  the CortexKit action without asking used to confirm a module's request; it
+  now answers unavailable, as settings approval already did.
+
 ## 0.57.3
 
 - Give carried modules' upgrade announcements two seconds to flush before

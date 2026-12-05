@@ -1215,7 +1215,7 @@ mod unix {
                         registry,
                         snapshot,
                         None,
-                        RouteCloseReason::Disable,
+                        RouteCloseReason::DaemonShutdown,
                     )
                     .await?;
                     drain::drain_for_upgrade(spec, runtime, registry, snapshot, child, notice).await
@@ -2463,6 +2463,9 @@ mod unix {
         /// is first rebuilt into a slot of its own, so it can be ended with
         /// its pin as proof once the module process has exited.
         pub(crate) fn stop_with_container(mut self, roster: &ChildRoster) -> UnresolvedChild {
+            // After exec the selected child has lost its old connection and
+            // has not registered with the new daemon. There is no connection
+            // on which to send module.draining if the child is rejected.
             let slot = containment::Slot::default();
             let container = match self.rebuild_container(roster, &slot) {
                 Some(Ok(_)) => Some(slot),

@@ -5,7 +5,8 @@ use subc_protocol::{
     error_codes,
     manifest::ModuleManifest,
     session::{ModuleControlCommand, LIVE_UPGRADE_CAPABILITY},
-    ErrorBody, Flags, ModuleHelloAckBody, ModuleHelloBody, Priority, PROTOCOL_VERSION,
+    ErrorBody, Flags, ModuleHelloAckBody, ModuleHelloBody, Priority, RouteCloseReason,
+    PROTOCOL_VERSION,
 };
 
 const TEST_TOKEN: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
@@ -57,6 +58,19 @@ fn live_upgrade_notice_matches_golden_bytes() {
         },
         include_str!("golden/module_control_command_upgrading.json"),
     );
+}
+
+#[test]
+fn daemon_shutdown_drain_reason_round_trips_and_cannot_reopen() {
+    let reason = RouteCloseReason::DaemonShutdown;
+    assert_wire(
+        ModuleControlCommand::Draining {
+            reason,
+            deadline_ms: 123,
+        },
+        r#"{"op":"module.draining","reason":"daemon_shutdown","deadline_ms":123}"#,
+    );
+    assert!(!reason.may_reopen());
 }
 
 #[test]

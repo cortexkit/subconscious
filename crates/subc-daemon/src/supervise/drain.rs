@@ -104,6 +104,17 @@ impl Supervisor {
             .module_connections()
             .map_err(SuperviseError::Forwarding)?
         {
+            // Only the module's notice changes. Client route notices below
+            // retain `restart`, even for clients that negotiate close reasons.
+            let module_reason = if shutdown_reason == RouteCloseReason::Restart {
+                daemon_stop_notice_reason(
+                    self.supervisor_handle.as_ref(),
+                    connection.endpoint.connection_id,
+                    shutdown_reason,
+                )
+            } else {
+                shutdown_reason
+            };
             let target = ModuleDrainTarget {
                 endpoint: connection.endpoint,
                 sink: connection.sink,
@@ -116,7 +127,7 @@ impl Supervisor {
                     true,
                     send_module_draining(
                         &connection.module_id,
-                        shutdown_reason,
+                        module_reason,
                         deadline_ms,
                         &target,
                         true,
@@ -136,8 +147,6 @@ impl Supervisor {
             let routes = forwarding
                 .endpoint_routes(target.endpoint)
                 .map_err(SuperviseError::Forwarding)?;
-            // Only an announced restart promises that modules are coming back.
-            // Client route notices retain their existing reconnect semantics.
             let mut recipients = Vec::new();
             let mut clients: Vec<(crate::forwarding::GoodbyeTarget, Vec<u16>)> = Vec::new();
             for route in routes {
@@ -1187,6 +1196,14 @@ pub(super) async fn begin_forwarding_drain_with(
         registry,
         scope,
     } = context;
+    // The old image stops modules it cannot carry as before, including the
+    // `disable` route notices sent to clients. Only module.draining can differ.
+    let daemon_upgrade_stop = reason == RouteCloseReason::DaemonShutdown;
+    let reason = if daemon_upgrade_stop {
+        RouteCloseReason::Disable
+    } else {
+        reason
+    };
     debug_assert_ne!(reason, RouteCloseReason::Crash);
     let terminal = matches!(reason, RouteCloseReason::Disable);
     let drain_started_at = Instant::now();
@@ -1306,7 +1323,24 @@ pub(super) async fn begin_forwarding_drain_with(
     });
     {
         if !accepting {
-            send_module_draining(&spec.module_id, reason, deadline_ms, target, false, false).await;
+            let module_reason = if daemon_upgrade_stop {
+                daemon_stop_notice_reason(
+                    runtime.supervisor_handle.as_ref(),
+                    target.endpoint.connection_id,
+                    reason,
+                )
+            } else {
+                reason
+            };
+            send_module_draining(
+                &spec.module_id,
+                module_reason,
+                deadline_ms,
+                target,
+                false,
+                false,
+            )
+            .await;
         }
         #[cfg(feature = "test-support")]
         forwarding.wait_before_route_closing_for_test().await;
@@ -1432,6 +1466,18 @@ pub(super) async fn begin_forwarding_drain_with(
     } else {
         StopNotice::SentOverConnection
     })
+}
+
+fn daemon_stop_notice_reason(
+    supervisor: Option<&SupervisorHandle>,
+    connection: crate::ConnectionId,
+    legacy_reason: RouteCloseReason,
+) -> RouteCloseReason {
+    if supervisor.is_some_and(|handle| handle.accepts_daemon_shutdown_drain(connection)) {
+        RouteCloseReason::DaemonShutdown
+    } else {
+        legacy_reason
+    }
 }
 
 pub(super) fn control_flags() -> Flags {

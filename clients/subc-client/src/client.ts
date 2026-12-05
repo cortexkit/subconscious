@@ -602,8 +602,8 @@ export const ACCEPTS_CLOSE_REASONS = Object.freeze([
   "scope_carrier_removed", "scope_delegation_changed", "scope_parent_ended", "authority_changed",
 ] as const);
 
-/** A known route-close reason, excluding forward-compatible unknown values. */
-export type KnownRouteCloseReason = typeof ACCEPTS_CLOSE_REASONS[number];
+/** A known wire reason, including the module-only `daemon_shutdown`. */
+export type KnownRouteCloseReason = typeof ACCEPTS_CLOSE_REASONS[number] | "daemon_shutdown";
 
 /** A route-close reason decoded from a daemon control push. */
 export type RouteCloseReason = KnownRouteCloseReason | "unknown";
@@ -631,6 +631,7 @@ export function parseRouteCloseReason(reason: unknown): RouteCloseReason {
   switch (reason) {
     case "reload":
     case "restart":
+    case "daemon_shutdown":
     case "disable":
     case "crash":
     case "capability_denied":
@@ -653,6 +654,7 @@ export function classifyRouteCloseReason(reason: unknown): RouteCloseDisposition
     case "authority_changed":
       return "may_reopen";
     case "disable":
+    case "daemon_shutdown":
     case "crash":
     case "capability_denied":
     case "scope_ended":

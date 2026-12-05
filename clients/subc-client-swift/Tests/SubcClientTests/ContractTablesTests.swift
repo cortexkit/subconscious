@@ -141,13 +141,20 @@ final class ContractTablesTests: XCTestCase {
         }
     }
 
-    func testReaderSkewCloseReasonListCoversEveryMappedReason() throws {
+    func testReaderSkewCloseReasonListCoversEveryMappedClientReason() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let tables = try decoder.decode(DecisionTables.self, from: Data(contentsOf: loadGoldenURL(name: "decision_tables")))
-        XCTAssertEqual(Set(ACCEPTED_ROUTE_CLOSE_REASONS), Set(tables.routeCloseDisposition.keys))
+        XCTAssertEqual(Set(ACCEPTED_ROUTE_CLOSE_REASONS),
+                       Set(tables.routeCloseDisposition.keys).subtracting(["daemon_shutdown"]))
         XCTAssertEqual(ACCEPTED_ROUTE_CLOSE_REASONS.count, Set(ACCEPTED_ROUTE_CLOSE_REASONS).count)
         XCTAssertEqual(tables.routeCloseDisposition["authority_changed"], "may_reopen")
         XCTAssertEqual(tables.routeOpenRetryable["stale_authority_epoch"], "retryable")
+    }
+
+    func testDaemonShutdownIsModuleOnlyAndCannotReopen() {
+        XCTAssertEqual(RouteCloseReason.daemonShutdown.rawValue, "daemon_shutdown")
+        XCTAssertFalse(RouteCloseReason.daemonShutdown.mayReopen)
+        XCTAssertFalse(ACCEPTED_ROUTE_CLOSE_REASONS.contains("daemon_shutdown"))
     }
 }

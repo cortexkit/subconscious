@@ -845,10 +845,12 @@ pub enum RouteCloseReason {
     ScopeCarrierRemoved,
     ScopeDelegationChanged,
     ScopeParentEnded,
+    /// Module drain only: processes kept across module restarts end now.
+    DaemonShutdown,
     Unknown(String),
 }
 
-/// Close reasons understood by this SDK, declared only after the daemon
+/// Client route close reasons understood by this SDK, declared only after the daemon
 /// advertises `route-close-reasons/v1` so older daemons see unchanged requests.
 pub const ACCEPTED_CLOSE_REASONS: &[&str] = &[
     "reload",
@@ -901,6 +903,7 @@ impl RouteCloseReason {
         match reason {
             "reload" => Self::Reload,
             "restart" => Self::Restart,
+            "daemon_shutdown" => Self::DaemonShutdown,
             "authority_changed" => Self::AuthorityChanged,
             "disable" => Self::Disable,
             "crash" => Self::Crash,
@@ -915,18 +918,10 @@ impl RouteCloseReason {
 
     /// Unknown reasons take the strictest action: never reopen on their behalf.
     pub fn disposition(&self) -> RouteCloseDisposition {
-        match self {
-            Self::Reload | Self::Restart | Self::AuthorityChanged => {
-                RouteCloseDisposition::MayReopen
-            }
-            Self::Disable
-            | Self::Crash
-            | Self::CapabilityDenied
-            | Self::ScopeEnded
-            | Self::ScopeCarrierRemoved
-            | Self::ScopeDelegationChanged
-            | Self::ScopeParentEnded
-            | Self::Unknown(_) => RouteCloseDisposition::MustNotReopen,
+        if matches!(self, Self::Reload | Self::Restart | Self::AuthorityChanged) {
+            RouteCloseDisposition::MayReopen
+        } else {
+            RouteCloseDisposition::MustNotReopen
         }
     }
 }

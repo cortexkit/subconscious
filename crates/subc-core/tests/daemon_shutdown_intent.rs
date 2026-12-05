@@ -29,6 +29,10 @@ struct Daemon {
 
 impl Daemon {
     async fn start(window_ms: Option<u64>) -> Self {
+        Self::start_with_modules(window_ms, &[]).await
+    }
+
+    async fn start_with_modules(window_ms: Option<u64>, modules: &[(&str, &str)]) -> Self {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -37,9 +41,20 @@ impl Daemon {
         for dir in ["data", "runtime", "config/cortexkit"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
+        let configured: serde_json::Map<_, _> = modules
+            .iter()
+            .map(|&(id, fixture)| {
+                (id.to_owned(), json!({
+                    "program": env!("CARGO_BIN_EXE_channel-module-rs"),
+                    "protocol": "subc", "enabled": true, "reserved": true,
+                    "registration_channel": true,
+                    "env": {"CHANNEL_MODULE_ROOT": root.path(), "CHANNEL_MODULE_UPGRADE_FIXTURE": fixture},
+                }))
+            })
+            .collect();
         fs::write(
             root.join("config/cortexkit/subc.jsonc"),
-            r#"{"version":1,"modules":{}}"#,
+            serde_json::to_vec(&json!({"version":1,"modules":configured})).unwrap(),
         )
         .unwrap();
         let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-subc-under-test")));
@@ -75,6 +90,15 @@ impl Daemon {
         })
         .await
         .expect("daemon did not publish its connection file");
+        for (id, _) in modules {
+            timeout(Duration::from_secs(10), async {
+                while !daemon.root.join(format!("{id}.registered")).exists() {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{id} did not register"));
+        }
         daemon
     }
 
@@ -82,8 +106,9 @@ impl Daemon {
         timeout(Duration::from_secs(3), async {
             let info = subc_transport::read_for_client(&self.connection).unwrap();
             let endpoint = &info.endpoints[0];
-            let address = std::net::SocketAddr::new(endpoint.host.parse().unwrap(), endpoint.port);
-            let mut stream = TcpStream::connect(address).await.unwrap();
+            let mut stream = TcpStream::connect((endpoint.host.as_str(), endpoint.port))
+                .await
+                .unwrap();
             authenticate_client(&mut stream, &info, Duration::from_secs(2))
                 .await
                 .unwrap();
@@ -101,6 +126,16 @@ impl Daemon {
         })
         .await
         .unwrap()
+    }
+
+    fn drain_reasons(&self, id: &str) -> Vec<Value> {
+        let events = fs::read_to_string(self.root.join(format!("{id}.events"))).unwrap_or_default();
+        events
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["event"] == "draining")
+            .map(|event| event["reason"].clone())
+            .collect()
     }
 
     async fn stop(&mut self) {
@@ -202,6 +237,48 @@ async fn shutdown_notice(announce: bool, window_ms: Option<u64>, expected: Route
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn announced_daemon_restart_calls_on_draining_before_connection_end() {
     shutdown_notice(true, None, RouteCloseReason::Restart).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn announced_daemon_shutdown_sends_new_reason_only_to_opted_in_modules() {
+    let mut daemon = Daemon::start_with_modules(
+        None,
+        &[
+            ("opted-in", "drain-daemon-shutdown"),
+            ("legacy", "legacy-drain"),
+        ],
+    )
+    .await;
+    let reply = daemon
+        .request(json!({"op":"daemon.shutdown_intent", "intent":"restart"}))
+        .await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    daemon.stop().await;
+    assert_eq!(daemon.drain_reasons("legacy"), [json!("restart")]);
+    assert_eq!(daemon.drain_reasons("opted-in"), [json!("daemon_shutdown")]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opted_in_module_restart_still_sends_restart() {
+    let mut daemon =
+        Daemon::start_with_modules(None, &[("opted-in", "drain-daemon-shutdown")]).await;
+    let reply = daemon
+        .request(json!({"op":"supervisor.restart", "module_id":"opted-in"}))
+        .await;
+    assert_eq!(reply.header.ty, FrameType::Response, "{:?}", reply.body);
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let reasons = daemon.drain_reasons("opted-in");
+            if !reasons.is_empty() {
+                assert_eq!(reasons, [json!("restart")]);
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("module did not receive its restart notice");
+    daemon.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

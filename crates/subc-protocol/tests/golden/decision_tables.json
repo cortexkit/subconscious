@@ -75,6 +75,7 @@
     "authority_changed": "may_reopen",
     "capability_denied": "must_not_reopen",
     "crash": "must_not_reopen",
+    "daemon_shutdown": "must_not_reopen",
     "disable": "must_not_reopen",
     "reload": "may_reopen",
     "restart": "may_reopen",

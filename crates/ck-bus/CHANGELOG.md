@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.39
+
+- Build against subc-protocol 0.39.5, subc-client-rs 0.47.4 and subc-daemon 0.56.23.
+
+## 0.13.39
+
+- Build against subc-protocol 0.39.5, subc-client-rs 0.47.4 and subc-daemon 0.56.23.
+
 ## 0.13.38
 
 - Report the hub as `not_set_up` until this computer first links to it, and

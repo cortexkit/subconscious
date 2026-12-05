@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.56.23
+
+- Tell opted-in supervised modules when an announced daemon shutdown or an
+  in-place upgrade will end their kept processes. Module restarts and client
+  route notices keep their existing reasons.
+
 ## 0.56.22
 
 - Return a retryable `target_unavailable` when a module registration disappears

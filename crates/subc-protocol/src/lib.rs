@@ -495,7 +495,7 @@ pub mod error_codes {
 
 pub use frame::{Frame, FrameBuildError};
 
-/// Why subc is closing a module's client routes.
+/// Why subc is draining a module or closing its client routes.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -520,10 +520,15 @@ pub enum RouteCloseReason {
     ScopeDelegationChanged,
     /// The scope's parent ended, so its stamp no longer names a live parent.
     ScopeParentEnded,
+    /// The daemon itself is stopping, or its in-place upgrade will not carry
+    /// this module. Anything the module keeps across its own restarts, such as
+    /// a carried process group, ends with it.
+    DaemonShutdown,
 }
 
 impl RouteCloseReason {
     /// Whether an opener may immediately reopen after this close.
+    /// `DaemonShutdown` cannot reopen: the same daemon is no longer available.
     pub fn may_reopen(self) -> bool {
         matches!(self, Self::Reload | Self::Restart | Self::AuthorityChanged)
     }

@@ -13,8 +13,9 @@ use sha2::{Digest, Sha256};
 use subc_client_rs::{
     async_trait,
     config::{ConfigDeclareRequest, ConfigReviewReply, ConfigReviewRequest, ConfigState},
-    BindDecision, CallOptions, ConnectionEnd, HandlerOutcome, ModuleHandle, ModuleHandler,
-    RequestCtx, RouteBindRequest, ScopeCallError, ScopeSyncReply, ServeOptions, SubcConsumer,
+    BindDecision, CallOptions, ConnectionEnd, DrainNotice, HandlerOutcome, ModuleHandle,
+    ModuleHandler, RequestCtx, RouteBindRequest, RouteCloseReason, ScopeCallError, ScopeSyncReply,
+    ServeOptions, SubcConsumer,
 };
 use subc_protocol::{
     manifest::{CapabilityDeclarations, Concurrency, ModuleManifest, ProviderRole},
@@ -172,6 +173,21 @@ impl ModuleHandler for Module {
         }
     }
 
+    async fn on_draining_notice(&self, notice: DrainNotice) {
+        if matches!(
+            self.upgrade_fixture.as_deref(),
+            Some("drain-daemon-shutdown" | "legacy-drain")
+        ) {
+            let reason = match notice.reason {
+                RouteCloseReason::DaemonShutdown => "daemon_shutdown",
+                RouteCloseReason::Restart => "restart",
+                RouteCloseReason::Disable => "disable",
+                reason => panic!("unexpected fixture drain reason: {reason:?}"),
+            };
+            self.event(json!({"event":"draining", "reason":reason}));
+        }
+    }
+
     async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
         self.event(json!({
             "event":"bind", "principal":request.principal, "identity":request.identity,
@@ -266,6 +282,7 @@ async fn run() {
     };
     let (handle, serving) = ServeOptions::default()
         .with_live_upgrade(live_upgrade)
+        .with_drain_daemon_shutdown(upgrade_fixture.as_deref() == Some("drain-daemon-shutdown"))
         .serve_from_env_with_handle(manifest, module.clone())
         .await
         .unwrap()

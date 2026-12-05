@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.39.5
+
+- Define the module-only `daemon_shutdown` drain reason and the
+  `drain-daemon-shutdown/v1` HELLO capability. This reason cannot reopen a route.
+
 ## 0.39.4
 
 - Name the terminal `operator_carrier_required` and retryable `operator_verification_unavailable` refusals for `route.open`. The wire envelope version is unchanged.

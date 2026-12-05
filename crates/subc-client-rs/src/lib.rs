@@ -518,6 +518,7 @@ pub struct ModuleHandle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DrainNotice {
+    /// [`RouteCloseReason::DaemonShutdown`] means processes kept across the module's own restarts end now.
     pub reason: RouteCloseReason,
     pub deadline: SystemTime,
     /// Admission is still open. Persist accepted work before answering it.
@@ -2930,6 +2931,7 @@ pub struct ServeOptions {
     writer_drain_timeout: Duration,
     stop_handle: ModuleStopHandle,
     live_upgrade: bool,
+    drain_daemon_shutdown: bool,
     connection_file: Option<PathBuf>,
 }
 
@@ -2941,6 +2943,7 @@ impl Default for ServeOptions {
             prefix_child: false,
             stop_handle: ModuleStopHandle::new(),
             live_upgrade: false,
+            drain_daemon_shutdown: false,
             connection_file: None,
         }
     }

@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::{json, Value};
 
+/// Reasons [`RouteCloseReason::from_wire`] decodes that the daemon sends only in a
+/// module's `module.draining` notice, never on a client route. They stay out of
+/// [`ACCEPTED_CLOSE_REASONS`] so a client's `route.open` doesn't claim it handles them.
+const MODULE_DRAIN_ONLY_CLOSE_REASONS: &[&str] = &["daemon_shutdown"];
+
 fn fixture() -> (Arc<SubcConsumer>, mpsc::Receiver<WriteCommand>) {
     let shared = Arc::new(Shared::new(
         PathBuf::from("unused"),
@@ -471,9 +476,18 @@ fn reader_skew_declared_close_reasons_cover_every_mapped_variant() {
         .iter()
         .map(|name| (*name).to_string())
         .collect();
+    let drain_only: BTreeSet<_> = MODULE_DRAIN_ONLY_CLOSE_REASONS
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    assert!(
+        declared.is_disjoint(&drain_only),
+        "a module-drain-only reason must not be declared on client routes"
+    );
     assert_eq!(
-        mapped, declared,
-        "every handled wire reason must be declared"
+        mapped,
+        declared.union(&drain_only).cloned().collect(),
+        "every handled wire reason must be declared or listed as module-drain-only"
     );
 }
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Recognize the module-only `daemon_shutdown` reason as terminal without
+  advertising it to the daemon as a client route close reason.
+
 - Retry `route.open` when the daemon cannot finish checking a desktop build.
   An untrusted desktop build is a terminal refusal on that connection.
 

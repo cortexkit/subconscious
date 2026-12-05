@@ -22,6 +22,8 @@ invented. The credential reference is a reference, never a secret.
 | `schema-new-sessions.reply.json` | A `live` schema holding a field declared `x-ck-apply: new_sessions` |
 | `schema-display-hints.request.json` | Read the invented module whose schema describes a table and pickers |
 | `schema-display-hints.reply.json` | Two per-model columns sharing a table id, a model reference, an array of folder paths, and an ordered model ladder |
+| `schema-setting-levels.request.json` | Read the invented module whose settings have technical levels |
+| `schema-setting-levels.reply.json` | A tagged leaf, group, tagged union, and array; one group child inherits the level and the other declares a more technical level |
 | `schema-titled-values.request.json` | Read a schema with human-readable labels for a closed string setting |
 | `schema-titled-values.reply.json` | The `/flow_install/self` setting with a titled `oneOf`, an optional branch description, and its default |
 | `show.request.json` | Read the complete approved settings |

@@ -1,0 +1,153 @@
+{
+  "module_id": "sample-setting-levels",
+  "op": "config.schema",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "backend": {
+        "default": {
+          "mode": "local"
+        },
+        "description": "Where to store notes.",
+        "oneOf": [
+          {
+            "properties": {
+              "directory": {
+                "description": "Storage location.",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-required": false
+              },
+              "mode": {
+                "const": "local",
+                "default": "local",
+                "description": "Storage mode.",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object",
+            "unevaluatedProperties": false,
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          },
+          {
+            "properties": {
+              "endpoint": {
+                "description": "Storage location.",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-required": false
+              },
+              "mode": {
+                "const": "remote",
+                "default": "remote",
+                "description": "Storage mode.",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object",
+            "unevaluatedProperties": false,
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        ],
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-level": "advanced"
+      },
+      "enabled": {
+        "default": true,
+        "description": "Keep a history of recent notes.",
+        "type": "boolean",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-level": "simple"
+      },
+      "history": {
+        "properties": {
+          "cache_limit": {
+            "default": 1000,
+            "description": "Maximum cached notes.",
+            "type": "integer",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ],
+            "x-ck-level": "expert"
+          },
+          "days": {
+            "default": 30,
+            "description": "Days to keep notes.",
+            "type": "integer",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        },
+        "title": "History",
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-level": "advanced"
+      },
+      "search_paths": {
+        "default": [],
+        "description": "Extra paths to search for notes.",
+        "items": {
+          "description": "A search path.",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "type": "array",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-level": "expert"
+      }
+    },
+    "type": "object",
+    "unevaluatedProperties": false,
+    "x-ck-apply": "live",
+    "x-ck-layers": [
+      "user"
+    ]
+  },
+  "schema_digest": "sha256:68ebbf53584d71076f899819f3b69b584e86a083acb24d030510f6fd51d7315d"
+}

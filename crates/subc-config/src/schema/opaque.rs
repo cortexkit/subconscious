@@ -19,12 +19,12 @@ pub(super) fn normalize(
         let here = pointer(path, key);
         let bad = || schema_error(&here);
         match key.as_str() {
-            "x-ck-kind" | "x-ck-bound" | "x-ck-options" | "x-ck-action" if !leaf => {
+            "x-ck-kind" | "x-ck-bound" | "x-ck-options" | "x-ck-action" | "x-ck-level" if !leaf => {
                 return Err(bad());
             }
             "x-ck-kind" | "x-ck-bound" | "x-ck-options" | "x-ck-action" | "x-ck-layers"
             | "x-ck-apply" | "x-ck-required" | "x-ck-ordering" | "x-ck-setup" | "x-ck-section"
-            | "x-ck-order" | "default" | "const" => {}
+            | "x-ck-order" | "x-ck-level" | "default" | "const" => {}
             "description" | "title" | "$comment" if value.is_string() => {}
             "deprecated" | "readOnly" | "writeOnly" if value.is_boolean() => {}
             "examples" if value.is_array() => {}

@@ -210,6 +210,11 @@ annotations give apps more display hints:
   example a fallback ladder of models or runners. The desktop Settings form
   shows reorder controls only for such lists. Absent means the order carries no
   meaning: apps keep the stored order when saving and show no reorder controls.
+- `x-ck-level` sets the minimum technical level for showing a setting:
+  `"simple"`, `"advanced"`, or `"expert"`, from least to most technical.
+  It belongs on a named property of an object, including a grouping object.
+  Tag a tagged union, array, dynamic map, or opaque JSON setting as a whole,
+  not its branches, items, values, or nested JSON schemas. Do not tag the schema root.
 
 `x-ck-table` and `x-ck-key-kind` are allowed only on dynamic maps: objects
 with `patternProperties` and no named `properties`. Maps sharing a table id
@@ -217,13 +222,24 @@ must use the exact same `patternProperties` key pattern string and the same
 `x-ck-key-kind` (or all omit it). `x-ck-ordered` is allowed only on a schema
 whose `type` is `"array"`, and only the value `true` is admitted: `false` and
 any other value are refused, since absence is the only way to say unordered.
-A bad value, placement or conflicting column
-refuses the declaration as `schema_invalid` at the offending node. The four
-annotations are forbidden inside opaque `x-ck-kind: "json"` schemas. They do
-not affect value validation or layer merging (arrays still replace wholesale)
-or approval semantics and never appear in review
-text. A daemon that predates them refuses them and with them the module's whole
-declaration, so use them only after the running daemon accepts them.
+A bad value, placement or conflicting column refuses the declaration as
+`schema_invalid` at the offending path. Unlike `x-ck-level`, the table, key kind,
+path and order annotations are forbidden even on the opaque JSON setting itself.
+These display hints do not affect value validation, layer merging (arrays still
+replace wholesale) or approval semantics and never appear in review text. A daemon
+that predates an annotation refuses it and with it the module's whole declaration,
+so use an annotation only after the running daemon accepts it.
+
+When a setting omits `x-ck-level`, it inherits the nearest object group's declared
+level. An explicit level on a descendant must be the same or more technical;
+a simpler one is refused as `schema_invalid`. Apps treat a leaf with no declared
+or inherited level as `advanced`, and treat any unrecognized level as `expert`.
+An explicitly tagged group hides its whole subtree below its declared level.
+An untagged group is visible when any setting inside it is visible. The same
+visibility rule applies to sections named by `x-ck-section`: those strings have
+no level of their own. `config.schema` carries explicit `x-ck-level` annotations
+through unchanged, and the canonical schema digest includes them. It does not
+fill in inherited or default levels.
 
 A managed value can list scalar types (`string`, `number`, `integer`, `boolean`).
 An overlay replaces it and may use a different listed type. For arbitrary JSON

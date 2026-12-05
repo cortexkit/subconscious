@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.20
+
+- Admit `x-ck-level` on named settings and object groups. Refuse levels below
+  a declared ancestor's and preserve the declared levels for settings readers.
+
 ## 0.1.19
 
 - Accept a string `oneOf` of titled constants as a scalar setting. Preserve the

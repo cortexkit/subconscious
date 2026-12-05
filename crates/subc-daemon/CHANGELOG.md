@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.57.1
+
+- Admit `x-ck-level` display hints at declaration and preserve them in `config.schema`.
+
 ## 0.57.0
 
 - Refuse live catalog updates that change a known management operation's kind

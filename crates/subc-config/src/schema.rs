@@ -111,6 +111,7 @@ impl Schema {
         {
             return Err(schema_error(""));
         }
+        validate_levels(&normalized, "", false, None)?;
         validate_table_groups(&normalized, "", &mut BTreeMap::new())?;
         let result = Self { normalized };
         // A malformed or out-of-picker default is a declaration error, not a late
@@ -629,6 +630,75 @@ fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
         && (node["x-ck-ordered"] != true || node["type"] != "array" || node.get("oneOf").is_some())
     {
         return Err(schema_error(path));
+    }
+    Ok(())
+}
+
+fn validate_levels(
+    node: &Value,
+    path: &str,
+    setting: bool,
+    inherited: Option<u8>,
+) -> Result<(), Refusal> {
+    // Compare levels after resolving local references and applying their overrides.
+    // Keep undeclared levels out of the schema; readers apply the fallback.
+    let mut level = inherited;
+    if let Some(value) = node.get("x-ck-level") {
+        let declared = match value.as_str() {
+            Some("simple") => 0,
+            Some("advanced") => 1,
+            Some("expert") => 2,
+            _ => return Err(schema_error(path)),
+        };
+        if !setting || inherited.is_some_and(|parent| declared < parent) {
+            return Err(schema_error(path));
+        }
+        level = Some(declared);
+    }
+
+    let named_settings = (setting || path.is_empty())
+        && node["type"] == "object"
+        && node.get("oneOf").is_none()
+        && !credential(node)
+        && !is_opaque(node);
+    // Only descend into schema positions, not literal defaults or examples.
+    for keyword in ["properties", "patternProperties", "dependentSchemas"] {
+        if let Some(children) = node.get(keyword).and_then(Value::as_object) {
+            let named = keyword == "properties" && named_settings;
+            for (key, child) in children {
+                let path = if named {
+                    pointer(path, key)
+                } else {
+                    pointer(&pointer(path, keyword), key)
+                };
+                validate_levels(child, &path, named, level)?;
+            }
+        }
+    }
+    for keyword in ["oneOf", "anyOf", "allOf", "prefixItems"] {
+        if let Some(children) = node.get(keyword).and_then(Value::as_array) {
+            let path = pointer(path, keyword);
+            for (i, child) in children.iter().enumerate() {
+                validate_levels(child, &pointer(&path, &i.to_string()), false, level)?;
+            }
+        }
+    }
+    for keyword in [
+        "items",
+        "additionalProperties",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "contains",
+        "propertyNames",
+        "not",
+        "if",
+        "then",
+        "else",
+        "contentSchema",
+    ] {
+        if let Some(child) = node.get(keyword) {
+            validate_levels(child, &pointer(path, keyword), false, level)?;
+        }
     }
     Ok(())
 }
@@ -1948,6 +2018,174 @@ mod tests {
         union["type"] = json!(["string", "boolean"]);
         union["x-ck-ordered"] = json!(true);
         display_refused_at(display_schema(json!({"ladder":union})), "/ladder");
+    }
+
+    fn with_level(mut node: Value, level: &str) -> Value {
+        node["x-ck-level"] = json!(level);
+        node
+    }
+
+    fn level_union() -> Value {
+        let branch = |tag: &str| {
+            let mut discriminator = field("string", json!(tag));
+            discriminator["const"] = json!(tag);
+            let mut variant = object(json!({"mode":discriminator}));
+            variant["required"] = json!(["mode"]);
+            variant
+        };
+        json!({"oneOf":[branch("local"),branch("remote")]})
+    }
+
+    #[test]
+    fn display_hints_level_accepts_named_settings_and_keeps_absence() {
+        let mut array = field("array", json!([]));
+        array["items"] = field("integer", json!(1));
+        let schema = schema(json!({
+            "plain":with_level(field("integer", json!(1)), "simple"),
+            "group":with_level(object(json!({
+                "inherited":field("integer", json!(1)),
+                "same":with_level(field("integer", json!(1)), "advanced"),
+                "more":with_level(field("integer", json!(1)), "expert")
+            })), "advanced"),
+            "untagged":object(json!({"simple":with_level(field("integer", json!(1)), "simple")})),
+            "union":with_level(level_union(), "simple"),
+            "array":with_level(array, "advanced"),
+            "map":with_level(display_map("^[a-z]+$"), "expert"),
+            "absent":field("integer", json!(1))
+        }));
+        let fields = &schema.normalized()["properties"];
+        for (key, level) in [
+            ("plain", "simple"),
+            ("group", "advanced"),
+            ("union", "simple"),
+            ("array", "advanced"),
+            ("map", "expert"),
+        ] {
+            assert_eq!(fields[key]["x-ck-level"], level);
+        }
+        let group = &fields["group"]["properties"];
+        assert_eq!(group["same"]["x-ck-level"], "advanced");
+        assert_eq!(group["more"]["x-ck-level"], "expert");
+        assert!(group["inherited"].get("x-ck-level").is_none());
+        assert!(fields["absent"].get("x-ck-level").is_none());
+        assert!(fields["untagged"].get("x-ck-level").is_none());
+    }
+
+    #[test]
+    fn display_hints_level_refuses_unknown_and_non_string_values() {
+        for value in [
+            json!("intermediate"),
+            json!("Expert"),
+            json!(2),
+            json!(null),
+        ] {
+            let mut leaf = field("integer", json!(1));
+            leaf["x-ck-level"] = value;
+            display_refused_at(display_schema(json!({"leaf/~":leaf})), "/leaf~1~0");
+        }
+    }
+
+    #[test]
+    fn display_hints_level_refuses_the_schema_root() {
+        display_refused_at(with_level(display_schema(json!({})), "simple"), "");
+    }
+
+    #[test]
+    fn display_hints_level_refuses_a_simpler_descendant_through_untagged_groups() {
+        let leaf = with_level(field("integer", json!(1)), "simple");
+        let group = with_level(
+            object(json!({"middle":object(json!({"leaf":leaf}))})),
+            "expert",
+        );
+        display_refused_at(display_schema(json!({"group":group})), "/group/middle/leaf");
+    }
+
+    #[test]
+    fn display_hints_level_checks_the_nearest_declaration_after_ref_overrides() {
+        let mut declaration = display_schema(json!({"group":{
+            "$ref":"#/$defs/group","x-ck-level":"advanced"
+        }}));
+        declaration["$defs"] = json!({"group":with_level(object(json!({
+            "leaf":with_level(field("integer", json!(1)), "advanced")
+        })), "expert")});
+        assert!(Schema::new(declaration.clone()).is_ok());
+        declaration["properties"]["group"]["x-ck-level"] = json!("expert");
+        display_refused_at(declaration, "/group/leaf");
+    }
+
+    #[test]
+    fn display_hints_level_refuses_union_branches_and_their_properties() {
+        let mut union = level_union();
+        union["oneOf"][0]["x-ck-level"] = json!("advanced");
+        display_refused_at(display_schema(json!({"union":union})), "/union/oneOf/0");
+
+        let mut union = level_union();
+        union["oneOf"][1]["properties"]["mode"]["x-ck-level"] = json!("simple");
+        display_refused_at(
+            display_schema(json!({"union":union})),
+            "/union/oneOf/1/properties/mode",
+        );
+
+        // Managed anyOf is already refused at the setting before level checks.
+        let mut union = level_union();
+        let mut branches = union.as_object_mut().unwrap().remove("oneOf").unwrap();
+        branches[0]["x-ck-level"] = json!("expert");
+        union["anyOf"] = branches;
+        display_refused_at(display_schema(json!({"union":union})), "/union");
+    }
+
+    #[test]
+    fn display_hints_level_refuses_items_and_prefix_items() {
+        let tagged = with_level(field("integer", json!(1)), "expert");
+        let mut array = field("array", json!([]));
+        array["items"] = tagged.clone();
+        display_refused_at(
+            display_schema(json!({"array":array.clone()})),
+            "/array/items",
+        );
+
+        array["items"] = field("integer", json!(1));
+        array["prefixItems"] = json!([object(json!({"nested":tagged}))]);
+        display_refused_at(
+            display_schema(json!({"array":array})),
+            "/array/prefixItems/0/properties/nested",
+        );
+    }
+
+    #[test]
+    fn display_hints_level_refuses_dynamic_map_values() {
+        let pattern = "^[a-z/]+$";
+        let tagged = with_level(field("integer", json!(1)), "simple");
+        let mut map = display_map(pattern);
+        map["patternProperties"][pattern] = tagged.clone();
+        display_refused_at(
+            display_schema(json!({"map":map})),
+            "/map/patternProperties/^[a-z~1]+$",
+        );
+
+        // Managed open maps are already refused before level checks.
+        let mut map = object(json!({}));
+        map["additionalProperties"] = tagged;
+        display_refused_at(display_schema(json!({"map":map})), "/map");
+    }
+
+    #[test]
+    fn display_hints_level_accepts_an_opaque_leaf_but_not_its_subschemas() {
+        let mut opaque = with_level(
+            field("object", json!({"x-ck-level":"literal data"})),
+            "expert",
+        );
+        opaque["x-ck-kind"] = json!("json");
+        let admitted = schema(json!({"opaque":opaque.clone()}));
+        assert_eq!(
+            admitted.normalized()["properties"]["opaque"]["x-ck-level"],
+            "expert"
+        );
+        opaque["properties"] = json!({"nested":with_level(json!({"type":"string"}), "expert")});
+        display_refused_at(
+            display_schema(json!({"opaque":opaque})),
+            "/opaque/properties/nested/x-ck-level",
+        );
     }
 
     #[test]

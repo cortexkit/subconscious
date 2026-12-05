@@ -13,6 +13,7 @@
     "x-ck-key-kind": { "enum": ["model_ref"] },
     "x-ck-path": { "enum": ["folder", "file"] },
     "x-ck-ordered": { "enum": [true] },
+    "x-ck-level": { "enum": ["simple", "advanced", "expert"] },
     "type": {
       "oneOf": [
         { "enum": ["string", "number", "integer", "boolean", "object", "array"] },

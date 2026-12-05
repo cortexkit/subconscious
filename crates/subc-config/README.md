@@ -61,7 +61,7 @@ and refuse the module's whole declaration, so a module declares `new_sessions` o
 core it runs under accepts it.
 
 `x-ck-kind: "model_ref"` marks a single value as a model id. Optional display annotations
-let apps present tables and pickers:
+let apps present tables and pickers and filter settings by technical level:
 
 - `x-ck-table` is a table id matching `^[a-z][a-z0-9_]{0,39}$`. Maps with the same id
   in one module form a table whose rows are the union of their keys. Each map is a
@@ -75,17 +75,31 @@ let apps present tables and pickers:
   a fallback ladder of models or runners. The Settings form shows reorder controls
   only for such lists. Absent means the order carries no meaning: apps keep the
   stored order when saving and show no reorder controls.
+- `x-ck-level` sets the minimum technical level for showing a setting: `"simple"`,
+  `"advanced"`, or `"expert"`, in increasing order. Put it on a named property of
+  an object, including a grouping object or a whole array, tagged union, dynamic map,
+  or opaque JSON setting. Do not put it at the schema root or inside union branches,
+  array item schemas, map value schemas, or opaque JSON subschemas.
 
 `x-ck-table` and `x-ck-key-kind` require a dynamic map (an object with `patternProperties`
 and no named `properties`). All columns of a table must have the exact same key pattern
 string and the same `x-ck-key-kind`, or all omit the key kind. `x-ck-ordered` requires
 `type: "array"`, and only the value `true` is admitted: `false` or any other value is
 refused, since absence is the only way to say unordered. Invalid values, placements
-and conflicting columns are refused as `schema_invalid` at the offending node. All four
-annotations are display hints only: they do not change value validation, layer merging
+and conflicting columns are refused as `schema_invalid` at the offending path.
+These annotations are display hints only: they do not change value validation, layer merging
 (arrays still replace wholesale) or approval semantics
 and are never part of review text. Earlier cores refuse the annotations and the module's whole
 declaration; use them only once the running core accepts them.
+
+A setting without `x-ck-level` inherits the nearest object group's declared level.
+A child may declare the same level or a more technical one, but not a simpler one.
+Readers treat a leaf with neither a declaration nor an inherited level as `advanced`,
+and treat an unrecognized level as `expert`. An explicitly tagged group hides its
+whole subtree below its declared level. An untagged group is visible when at least
+one of its settings is visible, as is a section named by `x-ck-section` (section
+strings have no level of their own). `config.schema` preserves explicit levels
+without filling in inherited or default levels. The schema digest covers the annotations.
 
 Allowed layers are user, workspace, project, in that order; defaults sit below user. There is no
 agent layer. Canonical project/workspace root identity, registry mappings, shared-root deduplication
@@ -145,7 +159,8 @@ lengths and regex patterns, numeric ranges, object properties, patterns, names, 
 keys, and array items, prefix items, lengths and uniqueness. Boolean subschemas and acyclic local
 JSON Pointer `$ref`s are supported. Unsupported keywords refuse the schema at the keyword's path.
 Do not put `x-ck-kind`, `x-ck-bound`, `x-ck-options`, `x-ck-action`, `x-ck-table`, `x-ck-key-kind`,
-`x-ck-path`, or `x-ck-ordered` inside the opaque schema.
+`x-ck-path`, `x-ck-ordered`, or `x-ck-level` inside the opaque schema. `x-ck-level` is allowed on
+the opaque setting itself.
 
 `x-ck-bound` restricts only workspace and project writes. Each is compared against the effective
 value from lower layers, or the schema default if no lower layer supplied a value. An optional

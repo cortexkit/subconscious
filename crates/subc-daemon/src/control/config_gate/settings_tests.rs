@@ -1357,6 +1357,84 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     samples.push(("schema-display-hints.request.json".into(), body));
     samples.push(("schema-display-hints.reply.json".into(), reply));
 
+    let levels_rig = SettingsRig::new();
+    let backends = [("local", "directory"), ("remote", "endpoint")].map(|(mode, key)| {
+        json!({
+            "type":"object","unevaluatedProperties":false,"required":["mode"],
+            "properties":{
+                "mode":{"type":"string","description":"Storage mode.","const":mode,"default":mode},
+                key:{"type":"string","description":"Storage location.","x-ck-required":false}
+            }
+        })
+    });
+    levels_rig
+        .owner
+        .declare(
+            ConnectionId::new(18),
+            "sample-setting-levels",
+            subc_protocol::config::ConfigDeclareRequest::new(
+                json!({
+                    "$schema":"https://json-schema.org/draft/2020-12/schema",
+                    "type":"object","unevaluatedProperties":false,
+                    "x-ck-layers":["user"],"x-ck-apply":"live",
+                    "properties":{
+                        "enabled":{
+                            "type":"boolean","description":"Keep a history of recent notes.",
+                            "default":true,"x-ck-level":"simple"
+                        },
+                        "history":{
+                            "type":"object","title":"History","unevaluatedProperties":false,
+                            "x-ck-level":"advanced",
+                            "properties":{
+                                "days":{"type":"integer","description":"Days to keep notes.","default":30},
+                                "cache_limit":{
+                                    "type":"integer","description":"Maximum cached notes.",
+                                    "default":1000,"x-ck-level":"expert"
+                                }
+                            }
+                        },
+                        "backend":{
+                            "description":"Where to store notes.","oneOf":backends,
+                            "default":{"mode":"local"},"x-ck-level":"advanced"
+                        },
+                        "search_paths":{
+                            "type":"array","description":"Extra paths to search for notes.",
+                            "default":[],"x-ck-level":"expert",
+                            "items":{"type":"string","description":"A search path.","x-ck-required":false}
+                        }
+                    }
+                }),
+                levels_rig
+                    .root
+                    .join("cortexkit/sample-setting-levels.jsonc")
+                    .to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap();
+    let body = json!({"op":"config.schema","module_id":"sample-setting-levels"});
+    let reply = self::handler(&levels_rig)
+        .handle_control_frame(&ctx, request(body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    let fields = &reply["schema"]["properties"];
+    assert_eq!(fields["enabled"]["x-ck-level"], "simple");
+    assert_eq!(fields["history"]["x-ck-level"], "advanced");
+    let history = &fields["history"]["properties"];
+    assert_eq!(history["cache_limit"]["x-ck-level"], "expert");
+    assert!(history["days"].get("x-ck-level").is_none());
+    assert_eq!(fields["backend"]["x-ck-level"], "advanced");
+    assert_eq!(fields["search_paths"]["x-ck-level"], "expert");
+    assert_eq!(
+        reply["schema_digest"],
+        json!(subc_config::digest(subc_config::PURPOSE_SCHEMA, &reply["schema"]).unwrap())
+    );
+    samples.push(("schema-setting-levels.request.json".into(), body));
+    samples.push(("schema-setting-levels.reply.json".into(), reply));
+
     let titled_rig = SettingsRig::new();
     let properties = super::super::tests::titled_values_properties();
     let mut declaration = json!({

@@ -630,18 +630,20 @@ impl Registry {
         Ok(self.lock_inner()?.modules.get(module_id).cloned())
     }
 
+    /// Check the grant only on the active incarnation the caller inspected.
+    /// `None` means it is gone or replaced, not that it denied the grant.
     pub(crate) fn grants_control_op(
         &self,
         module_id: &str,
+        connection_id: ConnectionId,
         op: &str,
-    ) -> Result<bool, RegistryError> {
+    ) -> Result<Option<bool>, RegistryError> {
         Ok(self
             .lock_inner()?
             .modules
             .get(module_id)
-            .is_some_and(|registration| {
-                registration.control_ops.iter().any(|granted| granted == op)
-            }))
+            .filter(|registration| registration.connection_id == connection_id)
+            .map(|registration| registration.control_ops.iter().any(|granted| granted == op)))
     }
 
     /// Unlike the published-only catalog view, admission sees staged active

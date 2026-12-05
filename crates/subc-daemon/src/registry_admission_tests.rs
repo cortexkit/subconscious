@@ -100,10 +100,18 @@ fn route_admission_cache_reuses_immutable_views_across_all_registry_lifecycles()
         .unwrap();
     let active = changed(&registry, &empty);
     assert!(empty.modules.is_empty());
-    assert!(registry
-        .grants_control_op("provider", "route.bind")
-        .unwrap());
-    assert!(!registry.grants_control_op("provider", "missing").unwrap());
+    assert_eq!(
+        registry
+            .grants_control_op("provider", ConnectionId::new(1), "route.bind")
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        registry
+            .grants_control_op("provider", ConnectionId::new(1), "missing")
+            .unwrap(),
+        Some(false)
+    );
 
     let generation = registry.generation().unwrap();
     registry

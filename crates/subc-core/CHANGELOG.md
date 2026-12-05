@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.84
+
+- Require subc-daemon 0.56.22, whose `route.open` answers a retryable
+  `target_unavailable` when the target module restarts mid-open.
+
 ## 0.24.83
 
 - On macOS, `ck setup` now asks you to sign in to the desktop before changing

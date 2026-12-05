@@ -1665,29 +1665,6 @@ impl ControlHandler {
 }
 
 impl ControlHandler {
-    pub(super) fn guard_module_control_op(
-        &self,
-        frame: &Frame,
-        module_id: &str,
-        op: &str,
-    ) -> Result<Option<Frame>, RouterError> {
-        if self.module_grants_op(module_id, op, frame.header.corr)? {
-            return Ok(None);
-        }
-
-        Ok(Some(control_error_frame(
-            frame,
-            "op_not_allowed",
-            format!("module_id '{module_id}' did not grant control op '{op}'"),
-        )?))
-    }
-
-    fn module_grants_op(&self, module_id: &str, op: &str, corr: u64) -> Result<bool, RouterError> {
-        self.registry
-            .grants_control_op(module_id, op)
-            .map_err(|err| RouterError::backend(0, corr, err.to_string()))
-    }
-
     pub(super) fn handle_status_update(
         &self,
         endpoint: ModuleEndpointId,

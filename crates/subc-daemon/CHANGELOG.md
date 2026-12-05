@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.22
+
+- Return a retryable `target_unavailable` when a module registration disappears
+  or changes during `route.open`, rather than treating it as a grant denial.
+
 ## 0.56.21
 
 - Use module display names in operator confirmation prompts when available.

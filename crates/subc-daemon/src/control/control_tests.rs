@@ -3261,7 +3261,7 @@ fn hello_ack_delivers_resolved_storage_descriptor_per_module() {
 }
 
 #[test]
-fn hello_control_ops_none_is_baseline_and_guard_rejects_synthetic_gated_op() {
+fn hello_control_ops_none_grants_only_baseline_ops() {
     let registry = Arc::new(Registry::default());
     let handler = ControlHandler::new(Arc::clone(&registry));
     let conn = ConnectionId::new(1);
@@ -3275,17 +3275,18 @@ fn hello_control_ops_none_is_baseline_and_guard_rejects_synthetic_gated_op() {
     let registration = registry.get_module("aft").unwrap().unwrap();
     assert_eq!(registration.control_ops, module_baseline_control_ops());
 
-    let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 77, Vec::new()).unwrap();
-    assert!(handler
-        .guard_module_control_op(&frame, "aft", "route.bind")
-        .unwrap()
-        .is_none());
-    let error = handler
-        .guard_module_control_op(&frame, "aft", "test.synthetic")
-        .unwrap()
-        .expect("synthetic ungranted op should be rejected");
-    assert_eq!(error.header.ty, FrameType::Error);
-    assert_eq!(parse_error(&error)["code"], "op_not_allowed");
+    assert_eq!(
+        registry
+            .grants_control_op("aft", conn, "route.bind")
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        registry
+            .grants_control_op("aft", conn, "test.synthetic")
+            .unwrap(),
+        Some(false)
+    );
 }
 
 #[test]
@@ -3315,11 +3316,139 @@ fn hello_control_ops_some_adds_optional_grants() {
             "future.synthetic".to_string(),
         ]
     );
-    let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 78, Vec::new()).unwrap();
-    assert!(handler
-        .guard_module_control_op(&frame, "aft", "future.synthetic")
-        .unwrap()
-        .is_none());
+    assert_eq!(
+        registry
+            .grants_control_op("aft", registration.connection_id, "future.synthetic")
+            .unwrap(),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn route_open_bind_grant_registration_vanished() {
+    assert_route_open_bind_grant_retries_after_registration_change(None).await;
+}
+
+#[tokio::test]
+async fn route_open_bind_grant_registration_replaced() {
+    assert_route_open_bind_grant_retries_after_registration_change(Some(ConnectionId::new(12)))
+        .await;
+}
+
+struct ChangeRegistrationAtLivenessCheck {
+    registry: Arc<Registry>,
+    original: ConnectionId,
+    replacement: Option<ConnectionId>,
+}
+
+impl ModuleProcessLiveness for ChangeRegistrationAtLivenessCheck {
+    fn process_live(&self, module_id: &str) -> Option<bool> {
+        // The liveness probe runs after the registration snapshot. Change only
+        // the registry, as teardown deregisters before cleaning up forwarding.
+        let mut removed = self.registry.deregister_connection(self.original).unwrap();
+        let original = removed.pop().expect("route.open saw the original module");
+        assert_eq!(original.manifest.module_id, module_id);
+        if let Some(replacement) = self.replacement {
+            // The replacement's grants do not apply to the snapshot's connection.
+            self.registry
+                .register_with_control_ops(
+                    original.manifest,
+                    original.negotiated_ver,
+                    replacement,
+                    Vec::new(),
+                )
+                .unwrap();
+        }
+        Some(true)
+    }
+}
+
+async fn assert_route_open_bind_grant_retries_after_registration_change(
+    replacement: Option<ConnectionId>,
+) {
+    let registry = Arc::new(Registry::default());
+    let (module_ctx, mut module_rx) = route_ctx(ConnectionId::new(10));
+    let handler = ControlHandler::new(Arc::clone(&registry)).with_process_liveness(Arc::new(
+        ChangeRegistrationAtLivenessCheck {
+            registry,
+            original: module_ctx.connection_id,
+            replacement,
+        },
+    ));
+    hello_via_sink(
+        &handler,
+        &module_ctx,
+        &mut module_rx,
+        hello_frame("target", PROTOCOL_VERSION, 7),
+    )
+    .await;
+    let (client_ctx, _client_rx) = route_ctx(ConnectionId::new(11));
+    let replies = handler
+        .handle_control_frame(
+            &client_ctx,
+            route_open_frame(77, "target", unique_project_root("route-bind-grant")),
+        )
+        .await
+        .unwrap();
+    let [refusal] = replies.as_slice() else {
+        panic!("expected one route.open refusal, got {replies:?}");
+    };
+    assert_eq!(refusal.header.ty, FrameType::Error);
+    let error = parse_error(refusal);
+    assert_eq!(error["code"], "target_unavailable", "{error}");
+    assert_eq!(error["message"], "module_id 'target' is not active");
+    assert!(subc_protocol::error_codes::is_retryable_route_open(
+        error["code"].as_str().unwrap()
+    ));
+    assert!(module_rx.try_recv().is_err(), "no route.bind was relayed");
+}
+
+#[tokio::test]
+async fn route_open_bind_grant_denied_for_live_registration() {
+    let registry = Arc::new(Registry::default());
+    let handler = ControlHandler::new(Arc::clone(&registry));
+    let (module_ctx, mut module_rx) = route_ctx(ConnectionId::new(10));
+    // A real HELLO always grants route.bind; bypass HELLO to exercise the denial.
+    let registration = registry
+        .register_with_control_ops(
+            manifest("target", PROTOCOL_VERSION),
+            PROTOCOL_VERSION,
+            module_ctx.connection_id,
+            Vec::new(),
+        )
+        .unwrap();
+    handler
+        .forwarding
+        .register_module_connection(
+            module_ctx.connection_id,
+            registration.manifest.module_id.clone(),
+            registration.negotiated_ver,
+            manifest_concurrency(&registration.manifest),
+            module_ctx.egress.clone(),
+        )
+        .unwrap();
+    let (client_ctx, _client_rx) = route_ctx(ConnectionId::new(11));
+    let replies = handler
+        .handle_control_frame(
+            &client_ctx,
+            route_open_frame(77, "target", unique_project_root("route-bind-grant-denied")),
+        )
+        .await
+        .unwrap();
+    let [refusal] = replies.as_slice() else {
+        panic!("expected one route.open refusal, got {replies:?}");
+    };
+    assert_eq!(refusal.header.ty, FrameType::Error);
+    let error = parse_error(refusal);
+    assert_eq!(error["code"], "op_not_allowed", "{error}");
+    assert_eq!(
+        error["message"],
+        "module_id 'target' did not grant control op 'route.bind'"
+    );
+    assert!(!subc_protocol::error_codes::is_retryable_route_open(
+        error["code"].as_str().unwrap()
+    ));
+    assert!(module_rx.try_recv().is_err(), "no route.bind was relayed");
 }
 
 #[tokio::test]

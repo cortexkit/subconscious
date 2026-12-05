@@ -878,6 +878,24 @@ impl ControlHandler {
         )
     }
 
+    fn inactive_registration_refusal_frame(
+        &self,
+        ctx: &RouteCtx,
+        caller: &RouteOpenCaller,
+        frame: &Frame,
+        module_id: &str,
+    ) -> Result<Frame, RouterError> {
+        self.route_open_refusal_frame(
+            ctx,
+            caller,
+            frame,
+            module_id,
+            "registration_not_active",
+            error_codes::TARGET_UNAVAILABLE,
+            format!("module_id '{module_id}' is not active"),
+        )
+    }
+
     fn route_open_recovery_detail(
         &self,
         module_id: &str,
@@ -1476,14 +1494,11 @@ impl ControlHandler {
         }
 
         if registration.state != ChannelState::Active {
-            return Ok(vec![self.route_open_refusal_frame(
+            return Ok(vec![self.inactive_registration_refusal_frame(
                 ctx,
                 &caller,
                 &frame,
                 &target_module_id,
-                "registration_not_active",
-                "target_unavailable",
-                format!("module_id '{target_module_id}' is not active"),
             )?]);
         }
 
@@ -1558,17 +1573,34 @@ impl ControlHandler {
             )?]);
         }
 
-        if let Some(error) =
-            self.guard_module_control_op(&frame, &target_module_id, "route.bind")?
+        // Teardown can remove or replace the registration after the snapshot,
+        // even while its forwarding endpoint still looks live. An open must
+        // retry admission instead of treating a stale snapshot as a grant denial.
+        match self
+            .registry
+            .grants_control_op(&target_module_id, registration.connection_id, "route.bind")
+            .map_err(|err| RouterError::backend(0, frame.header.corr, err.to_string()))?
         {
-            self.observe_route_open_refusal(
-                ctx,
-                &caller,
-                &target_module_id,
-                "op_not_allowed",
-                "op_not_allowed",
-            );
-            return Ok(vec![error]);
+            None => {
+                return Ok(vec![self.inactive_registration_refusal_frame(
+                    ctx,
+                    &caller,
+                    &frame,
+                    &target_module_id,
+                )?]);
+            }
+            Some(false) => {
+                return Ok(vec![self.route_open_refusal_frame(
+                    ctx,
+                    &caller,
+                    &frame,
+                    &target_module_id,
+                    "op_not_allowed",
+                    "op_not_allowed",
+                    format!("module_id '{target_module_id}' did not grant control op 'route.bind'"),
+                )?]);
+            }
+            Some(true) => {}
         }
 
         let principal = match (&attested, consumer_identity.is_some()) {

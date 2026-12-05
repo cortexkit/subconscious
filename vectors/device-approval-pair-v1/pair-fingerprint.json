@@ -1,0 +1,44 @@
+{
+  "family": "F",
+  "rule": "SHA-256 of the UTF-8 line; code = first 8 digest bytes as unsigned big-endian integer mod 10^12, zero-padded, dddd-dddd-dddd",
+  "cases": [
+    {
+      "name": "pair",
+      "ok": true,
+      "roster": "pair",
+      "machine_ed25519_hex": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "x25519_hex": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+      "ed25519_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+      "preimage": "ck-device-fingerprint-v1|pair|d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+      "fingerprint_hex": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+      "code": "0902-8992-6003"
+    },
+    {
+      "name": "low-order X25519 key",
+      "ok": false,
+      "roster": "pair",
+      "device_id": "0000000000000000000000000000000000000000000000000000000000000000",
+      "x25519_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "ed25519_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+      "machine_ed25519_hex": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+    },
+    {
+      "name": "machine and device Ed25519 keys equal",
+      "ok": false,
+      "roster": "pair",
+      "device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+      "x25519_hex": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+      "ed25519_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+      "machine_ed25519_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0"
+    },
+    {
+      "name": "device id is not the X25519 key",
+      "ok": false,
+      "roster": "pair",
+      "device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+      "x25519_hex": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+      "ed25519_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+      "machine_ed25519_hex": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+    }
+  ]
+}

@@ -24,8 +24,8 @@ enum ApprovalTranscriptBuilder {
     ]
 
     // Signature self-checks also reject a blocklisted target id in an otherwise
-    // correctly signed A/D line. When target_roster is rendezvous, the suffix's
-    // target_device_id is the X25519 identifier.
+    // correctly signed A/D line. When target_roster is rendezvous or pair, the
+    // suffix's target_device_id is the X25519 identifier.
     static func checkVerifiedTarget(_ bytes: Data) throws {
         guard let line = String(data: bytes, encoding: .utf8) else { return }
         let domains = [
@@ -41,7 +41,7 @@ enum ApprovalTranscriptBuilder {
             let names = ["audience"] + orders[family]!
             try approvalRequire(suffix.count == names.count, "transcript")
             let fields = Dictionary(uniqueKeysWithValues: zip(names, suffix))
-            if fields["target_roster"] == "rendezvous" {
+            if fields["target_roster"] == "rendezvous" || fields["target_roster"] == "pair" {
                 _ = try DeviceApprovalGrammar.x25519(fields["target_device_id"]!, field: "target_device_id")
             }
             return
@@ -64,8 +64,10 @@ enum ApprovalTranscriptBuilder {
             else if field == "actor_key_id" { _ = try DeviceApprovalGrammar.actorKeyID(value) }
             else if field == "kind" {
                 _ = try DeviceApprovalGrammar.removalKind(value, roster: targetRoster!)
-            } else if field.hasSuffix("roster") {
+            } else if field == "target_roster" {
                 _ = try DeviceApprovalGrammar.roster(value, field: field)
+            } else if field.hasSuffix("roster") {
+                _ = try DeviceApprovalGrammar.memberRoster(value, field: field)
             } else if field.hasSuffix("fingerprint") {
                 _ = try DeviceApprovalGrammar.hex32(value, field: field)
             } else if field == "device_id" || field.hasSuffix("device_id") {
@@ -74,9 +76,9 @@ enum ApprovalTranscriptBuilder {
                 else if field == "target_device_id" { roster = targetRoster! }
                 else {
                     let rosterField = field == "approver_device_id" ? "approver_roster" : "actor_roster"
-                    roster = try DeviceApprovalGrammar.roster(get(rosterField), field: rosterField)
+                    roster = try DeviceApprovalGrammar.memberRoster(get(rosterField), field: rosterField)
                 }
-                if field == "target_device_id" && roster == .rendezvous {
+                if field == "target_device_id" && (roster == .rendezvous || roster == .pair) {
                     _ = try DeviceApprovalGrammar.x25519(value, field: field)
                 } else {
                     _ = try DeviceApprovalGrammar.deviceID(value, roster: roster, field: field)
@@ -87,11 +89,15 @@ enum ApprovalTranscriptBuilder {
             } else { _ = try DeviceApprovalGrammar.ulid(value, field: field) }
         }
         if family == "A" {
-            _ = try DeviceApprovalPredecessor.fromTranscript(
+            let predecessor = try DeviceApprovalPredecessor.fromTranscript(
                 deviceID: get("predecessor_device_id_or_dash"),
                 approvalGeneration: get("predecessor_approval_generation_or_dash"),
                 approvalFingerprint: get("predecessor_approval_fingerprint_or_dash"), roster: targetRoster!)
+            // A pair only ever adds a computer; it never replaces one.
+            try approvalRequire(targetRoster != .pair || predecessor == nil, "predecessor")
         }
+        // A pair is approved or cancelled as one, but never removed as one.
+        if family == "D" { try approvalRequire(targetRoster != .pair, "target_roster") }
         if family == "M" {
             let actor = try get("actor_account")
             try approvalRequire(actor == fields["primary_account"] || actor == fields["secondary_account"], "actor_account")

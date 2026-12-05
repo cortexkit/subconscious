@@ -8,7 +8,11 @@ public struct DeviceApprovalValue: Equatable, Sendable {
 }
 
 public enum DeviceApprovalRoster: String, Sendable {
-    case rendezvous, machine
+    /// `pair` is a computer's machine key and Connected Devices keys joining
+    /// together under one approval. It only ever names a target (in views,
+    /// notices and an approve or cancel transcript), never a device that
+    /// approves or acts, and a pair is never removed as one.
+    case rendezvous, machine, pair
 }
 
 /// The common byte grammar for new device-approval domains. No validator trims or folds text.
@@ -26,6 +30,13 @@ public enum DeviceApprovalGrammar {
         guard let roster = DeviceApprovalRoster(rawValue: value) else {
             throw DeviceApprovalError(code: .invalidField, field: field)
         }
+        return roster
+    }
+
+    /// A roster a device actually belongs to, for approvers and actors.
+    public static func memberRoster(_ value: String, field: String) throws -> DeviceApprovalRoster {
+        let roster = try roster(value, field: field)
+        try approvalRequire(roster != .pair, field)
         return roster
     }
 
@@ -98,7 +109,8 @@ public enum DeviceApprovalGrammar {
     public static func deviceID(_ value: String, roster: DeviceApprovalRoster,
                                 field: String) throws -> DeviceApprovalValue {
         switch roster {
-        case .rendezvous: return try hex32(value, field: field)
+        // A pair is identified by its Connected Devices X25519 key, as a rendezvous device is.
+        case .rendezvous, .pair: return try hex32(value, field: field)
         case .machine: return try ulid(value, field: field)
         }
     }

@@ -1,22 +1,39 @@
 import Foundation
 
+/// The vault's machine key that joins with a computer's Connected Devices keys in a pair.
+public struct DeviceApprovalMachineKey: Equatable, Sendable {
+    public let keyID: DeviceApprovalValue
+    public let ed25519PublicKey: DeviceApprovalValue
+
+    init(_ object: ApprovalJSONObject) throws {
+        try object.exact(["key_id", "ed25519_pubkey_hex"], prefix: "machine.")
+        keyID = try DeviceApprovalGrammar.ulid(object.string("key_id", prefix: "machine."), field: "machine.key_id")
+        ed25519PublicKey = try DeviceApprovalGrammar.ed25519(object.string("ed25519_pubkey_hex", prefix: "machine."),
+                                                             field: "machine.ed25519_pubkey_hex")
+    }
+}
+
 public struct DeviceApprovalTarget: Equatable, Sendable {
     public let roster: DeviceApprovalRoster
     public let deviceID: DeviceApprovalValue
     public let ed25519PublicKey: DeviceApprovalValue
     public let x25519PublicKey: DeviceApprovalValue?
+    /// Present only for a pair; the code the person types covers it too.
+    public let machine: DeviceApprovalMachineKey?
     public let fingerprint: DeviceApprovalFingerprint
 
     init(_ object: ApprovalJSONObject) throws {
         roster = try DeviceApprovalGrammar.roster(object.string("target_roster"), field: "target_roster")
         deviceID = try DeviceApprovalGrammar.deviceID(object.string("target_device_id"), roster: roster, field: "target_device_id")
         ed25519PublicKey = try DeviceApprovalGrammar.ed25519(object.string("ed25519_pubkey_hex"), field: "ed25519_pubkey_hex")
-        if roster == .rendezvous {
+        if roster == .rendezvous || roster == .pair {
             x25519PublicKey = try DeviceApprovalGrammar.x25519(object.string("x25519_pubkey_hex"), field: "x25519_pubkey_hex")
             try approvalRequire(deviceID == x25519PublicKey, "target_device_id")
         } else { x25519PublicKey = nil }
+        machine = roster == .pair ? try DeviceApprovalMachineKey(object.object("machine")) : nil
         fingerprint = try DeviceApprovalFingerprint(roster: roster, ed25519Hex: ed25519PublicKey.rawValue,
-                                                    x25519Hex: x25519PublicKey?.rawValue)
+                                                    x25519Hex: x25519PublicKey?.rawValue,
+                                                    machineEd25519Hex: machine?.ed25519PublicKey.rawValue)
         _ = try DeviceApprovalGrammar.hex32(object.string("target_approval_fingerprint"), field: "target_approval_fingerprint")
         try approvalRequire(fingerprint.hex == object.string("target_approval_fingerprint"),
                             "target_approval_fingerprint", .fingerprintMismatch)
@@ -48,12 +65,16 @@ struct ApprovalChallengeContext: Sendable {
     static func decode(_ json: Data, family: String, extra: [String], target: Bool = false) throws -> (ApprovalJSONObject, Self) {
         let object = try ApprovalJSONObject(json: json)
         var names = ApprovalTranscriptBuilder.orders[family]!.filter { !$0.hasPrefix("predecessor_") }
+        var objects: [String] = []
         if target {
             names += ["ed25519_pubkey_hex"]
             let roster = try DeviceApprovalGrammar.roster(object.string("target_roster"), field: "target_roster")
-            if roster == .rendezvous { names += ["x25519_pubkey_hex"] }
+            // A pair is approved or cancelled as one, but never removed as one.
+            try approvalRequire(roster != .pair || family == "A", "target_roster")
+            if roster == .rendezvous || roster == .pair { names += ["x25519_pubkey_hex"] }
+            if roster == .pair { objects += ["machine"] }
         }
-        try object.exact(names + extra)
+        try object.exact(names + objects + extra)
         var fields: [String: String] = [:]
         for name in names { fields[name] = try object.string(name) }
         return (object, Self(fields: fields))
@@ -118,6 +139,8 @@ public struct ActionChallenge: Sendable {
         fields["predecessor_device_id_or_dash"] = predecessor?.deviceID.rawValue ?? "-"
         fields["predecessor_approval_generation_or_dash"] = predecessor?.approvalGeneration.rawValue ?? "-"
         fields["predecessor_approval_fingerprint_or_dash"] = predecessor?.approvalFingerprint.rawValue ?? "-"
+        // A pair only ever adds a computer; it never replaces one.
+        try approvalRequire(target.roster != .pair || predecessor == nil, "predecessor")
         context = ApprovalChallengeContext(fields: fields)
         transcript = try context.checked(family: "A", tag: action == .approve ? "ck-phone-device-approval-v1" : "ck-phone-device-cancel-v1", object: object)
         approver = try DeviceApprovalActor(fields, approver: true)

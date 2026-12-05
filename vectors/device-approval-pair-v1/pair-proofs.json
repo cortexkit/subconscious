@@ -1,0 +1,87 @@
+{
+  "family": "Q",
+  "keys": {
+    "machine_ed25519_seed_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+    "device_ed25519_seed_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+    "device_x25519_private_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+    "server_eph_x25519_private_hex": "4444444444444444444444444444444444444444444444444444444444444444"
+  },
+  "device": {
+    "roster": "pair",
+    "device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+    "x25519_hex": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+    "ed25519_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+    "machine_ed25519_hex": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  },
+  "metadata": {
+    "name": "Ismet’s MacBook Pro",
+    "platform": "macos",
+    "push_seal_pubkey_hex": "30d3c865a48fceb3d6118577cf2e5f228d6ff69866264757785b253cb7a4806a",
+    "capabilities": [
+      "device-approval-v1",
+      "fed-serve"
+    ]
+  },
+  "metadata_json": "{\"capabilities\":[\"device-approval-v1\",\"fed-serve\"],\"name\":\"Ismet’s MacBook Pro\",\"platform\":\"macos\",\"push_seal_pubkey_hex\":\"30d3c865a48fceb3d6118577cf2e5f228d6ff69866264757785b253cb7a4806a\"}",
+  "fields": {
+    "audience": "account.cortexkit.io",
+    "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "flow_id": "01ARZ3NDEKTSV4RRFFQ69G5FB0",
+    "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+    "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "expires_at_ms": "2000000000000",
+    "server_eph_x25519_hex": "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b",
+    "pair_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+    "metadata_sha256": "557fb5ca52c6e8c1a44bc371e903b489c1f304f40c41797152feb004cc8b575e"
+  },
+  "transcripts": {
+    "ck-pair-machine-v1": "ck-pair-machine-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|01ARZ3NDEKTSV4RRFFQ69G5FB0|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000|ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0|557fb5ca52c6e8c1a44bc371e903b489c1f304f40c41797152feb004cc8b575e",
+    "ck-pair-device-ed25519-v1": "ck-pair-device-ed25519-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|01ARZ3NDEKTSV4RRFFQ69G5FB0|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000|ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0|557fb5ca52c6e8c1a44bc371e903b489c1f304f40c41797152feb004cc8b575e",
+    "ck-pair-device-x25519-v1": "ck-pair-device-x25519-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|01ARZ3NDEKTSV4RRFFQ69G5FB0|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000|ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0|557fb5ca52c6e8c1a44bc371e903b489c1f304f40c41797152feb004cc8b575e"
+  },
+  "x25519_proof_rule": "HMAC-SHA256(key = SHA-256(\"rdv-v1 pop\" || X25519(device_priv, server_eph_pub)), message = SHA-256(transcript))",
+  "proofs": {
+    "machine_sig_hex": "1025e6d5558669fec89481df5fed3578b89c45b137b9a14f0ae857c387958cf719f18d760520f1d580dff8cf46abca32356cf6699f32fdb48cf0dab1f422fe0e",
+    "device_ed25519_sig_hex": "e35b239e2cb97edecd410c3abffe94fd1a261b3fa1f6e2e58aef6558c279bf3a63a7f884c97144ebc11613ade46ec6fa8810e41d9386c951fbcd50ca091f720f",
+    "device_x25519_proof_hex": "acdd652e998b6d798aaf4640f2000817eac5d1de60a7ed17015a949fdad37337"
+  },
+  "now_ms": "1999999999999",
+  "refusals": [
+    {
+      "name": "machine proof replaced by the device Ed25519 proof",
+      "proofs": {
+        "machine_sig_hex": "e35b239e2cb97edecd410c3abffe94fd1a261b3fa1f6e2e58aef6558c279bf3a63a7f884c97144ebc11613ade46ec6fa8810e41d9386c951fbcd50ca091f720f",
+        "device_ed25519_sig_hex": "e35b239e2cb97edecd410c3abffe94fd1a261b3fa1f6e2e58aef6558c279bf3a63a7f884c97144ebc11613ade46ec6fa8810e41d9386c951fbcd50ca091f720f",
+        "device_x25519_proof_hex": "acdd652e998b6d798aaf4640f2000817eac5d1de60a7ed17015a949fdad37337"
+      }
+    },
+    {
+      "name": "metadata hash of a different name",
+      "fields": {
+        "audience": "account.cortexkit.io",
+        "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "flow_id": "01ARZ3NDEKTSV4RRFFQ69G5FB0",
+        "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expires_at_ms": "2000000000000",
+        "server_eph_x25519_hex": "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b",
+        "pair_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+        "metadata_sha256": "380f4f54260eeaa26c684330c80cff62fdb051b83abcbfd9e0df6c71fdb878ac"
+      },
+      "proofs": {
+        "machine_sig_hex": "1025e6d5558669fec89481df5fed3578b89c45b137b9a14f0ae857c387958cf719f18d760520f1d580dff8cf46abca32356cf6699f32fdb48cf0dab1f422fe0e",
+        "device_ed25519_sig_hex": "e35b239e2cb97edecd410c3abffe94fd1a261b3fa1f6e2e58aef6558c279bf3a63a7f884c97144ebc11613ade46ec6fa8810e41d9386c951fbcd50ca091f720f",
+        "device_x25519_proof_hex": "acdd652e998b6d798aaf4640f2000817eac5d1de60a7ed17015a949fdad37337"
+      }
+    },
+    {
+      "name": "checked at expires_at_ms (expired)",
+      "now_ms": "2000000000000",
+      "proofs": {
+        "machine_sig_hex": "1025e6d5558669fec89481df5fed3578b89c45b137b9a14f0ae857c387958cf719f18d760520f1d580dff8cf46abca32356cf6699f32fdb48cf0dab1f422fe0e",
+        "device_ed25519_sig_hex": "e35b239e2cb97edecd410c3abffe94fd1a261b3fa1f6e2e58aef6558c279bf3a63a7f884c97144ebc11613ade46ec6fa8810e41d9386c951fbcd50ca091f720f",
+        "device_x25519_proof_hex": "acdd652e998b6d798aaf4640f2000817eac5d1de60a7ed17015a949fdad37337"
+      }
+    }
+  ]
+}

@@ -77,7 +77,8 @@ public struct DeviceApprovalEnrollmentView: Sendable {
     init(_ object: ApprovalJSONObject) throws {
         let roster = try DeviceApprovalGrammar.roster(object.string("roster"), field: "roster")
         var names = ["enrollment_id", "account", "roster", "device_id", "fingerprint", "ed25519_pubkey_hex", "device_name", "platform", "signin_method", "created_at_ms", "activate_after_ms", "state", "state_version", "installation_acknowledged", "access_ready", "automatic_hold", "predecessor", "projection_failure"]
-        if roster == .rendezvous { names.append("x25519_pubkey_hex") }
+        if roster == .rendezvous || roster == .pair { names.append("x25519_pubkey_hex") }
+        if roster == .pair { names.append("machine") }
         try object.exact(names)
         var fields = object.values
         fields["target_roster"] = try object.string("roster")
@@ -101,6 +102,8 @@ public struct DeviceApprovalEnrollmentView: Sendable {
         accessReady = try object.bool("access_ready")
         automaticHold = try object.nullableLiteral("automatic_hold", approvalHolds)
         predecessor = try object.predecessor(roster: roster)
+        // A pair only ever adds a computer; it never replaces one.
+        try approvalRequire(roster != .pair || predecessor == nil, "predecessor")
         projectionFailure = try object.nullableLiteral("projection_failure", ["enroll_limit", "backlog_capacity", "replacement_conflict", "invalid_projection"])
     }
 }
@@ -126,6 +129,8 @@ public struct DeviceApprovalRemovalView: Sendable {
 
     init(_ object: ApprovalJSONObject) throws {
         let roster = try DeviceApprovalGrammar.roster(object.string("target_roster"), field: "target_roster")
+        // A computer's two halves are removed one roster at a time, never as a pair.
+        try approvalRequire(roster != .pair, "target_roster")
         var names = ["removal_id", "account", "target_roster", "target_device_id", "target_approval_generation", "target_approval_fingerprint", "ed25519_pubkey_hex", "kind", "device_name", "platform", "signin_method", "created_at_ms", "execute_after_ms", "state", "state_version", "automatic_hold", "owner_fenced", "external_cleanup_pending"]
         if roster == .rendezvous { names.append("x25519_pubkey_hex") }
         try object.exact(names)

@@ -1,0 +1,255 @@
+{
+  "family": "A",
+  "keys": {
+    "computer_ed25519_seed_hex": "5555555555555555555555555555555555555555555555555555555555555555",
+    "machine_ed25519_seed_hex": "6666666666666666666666666666666666666666666666666666666666666666",
+    "phone_p256_private_hex": "7777777777777777777777777777777777777777777777777777777777777777"
+  },
+  "target": {
+    "roster": "pair",
+    "device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+    "x25519_hex": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+    "ed25519_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+    "machine_ed25519_hex": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  },
+  "now_ms": "1999999999999",
+  "cases": [
+    {
+      "tag": "ck-device-approval-v1",
+      "actor": {
+        "algorithm": "ed25519",
+        "approval_generation": "4",
+        "device": {
+          "roster": "rendezvous",
+          "device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+          "x25519_hex": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+          "ed25519_hex": "c6822637c7d310ec57627be00ba259d253749f4aaf644470cffbe53a35f73242"
+        }
+      },
+      "fields": {
+        "audience": "account.cortexkit.io",
+        "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "lifecycle_generation": "0",
+        "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expires_at_ms": "2000000000000",
+        "target_roster": "pair",
+        "enrollment_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enrollment_version": "1",
+        "target_device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+        "target_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+        "predecessor_device_id_or_dash": "-",
+        "predecessor_approval_generation_or_dash": "-",
+        "predecessor_approval_fingerprint_or_dash": "-",
+        "approver_roster": "rendezvous",
+        "approver_device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+        "approver_generation": "4",
+        "actor_key_id": "-"
+      },
+      "transcript": "ck-device-approval-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|pair|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|-|-|-|rendezvous|ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411|4|-|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "d00215584cd19b8b462428a36fcb36a6735040b9f78dcbc06ac0770ed9d49ff8f4e6ff6c489a96da39b61ffbc89ea1d59532d2c98a62c0015c031f328259450c"
+    },
+    {
+      "tag": "ck-device-cancel-v1",
+      "actor": {
+        "algorithm": "ed25519",
+        "approval_generation": "4",
+        "device": {
+          "roster": "rendezvous",
+          "device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+          "x25519_hex": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+          "ed25519_hex": "c6822637c7d310ec57627be00ba259d253749f4aaf644470cffbe53a35f73242"
+        }
+      },
+      "fields": {
+        "audience": "account.cortexkit.io",
+        "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "lifecycle_generation": "0",
+        "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expires_at_ms": "2000000000000",
+        "target_roster": "pair",
+        "enrollment_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enrollment_version": "1",
+        "target_device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+        "target_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+        "predecessor_device_id_or_dash": "-",
+        "predecessor_approval_generation_or_dash": "-",
+        "predecessor_approval_fingerprint_or_dash": "-",
+        "approver_roster": "rendezvous",
+        "approver_device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+        "approver_generation": "4",
+        "actor_key_id": "-"
+      },
+      "transcript": "ck-device-cancel-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|pair|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|-|-|-|rendezvous|ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411|4|-|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "7e4fe566a33cd6f34215916fa1998f27df809af758df1b81b59f1dc4dc44c404b9ce3363188e331cfe274c74c7120b2cda05a0640af03fa7f497dbe0f3a3f007"
+    },
+    {
+      "tag": "cortexkit-machine-approve|v1",
+      "actor": {
+        "algorithm": "ed25519",
+        "approval_generation": "2",
+        "device": {
+          "roster": "machine",
+          "device_id": "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+          "ed25519_hex": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746"
+        }
+      },
+      "fields": {
+        "audience": "account.cortexkit.io",
+        "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "lifecycle_generation": "0",
+        "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expires_at_ms": "2000000000000",
+        "target_roster": "pair",
+        "enrollment_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enrollment_version": "1",
+        "target_device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+        "target_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+        "predecessor_device_id_or_dash": "-",
+        "predecessor_approval_generation_or_dash": "-",
+        "predecessor_approval_fingerprint_or_dash": "-",
+        "approver_roster": "machine",
+        "approver_device_id": "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+        "approver_generation": "2",
+        "actor_key_id": "-"
+      },
+      "transcript": "cortexkit-machine-approve|v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|pair|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|-|-|-|machine|01ARZ3NDEKTSV4RRFFQ69G5FAY|2|-|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "7f55ac05158fae728413ab3ab86e8f9a53eee8fb5d9311ad87f05d2820ca678c5b9dff33248767df319ce3eaa6c8e599edf00f8fec5d1411539116e20732c508"
+    },
+    {
+      "tag": "cortexkit-machine-cancel|v1",
+      "actor": {
+        "algorithm": "ed25519",
+        "approval_generation": "2",
+        "device": {
+          "roster": "machine",
+          "device_id": "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+          "ed25519_hex": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746"
+        }
+      },
+      "fields": {
+        "audience": "account.cortexkit.io",
+        "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "lifecycle_generation": "0",
+        "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expires_at_ms": "2000000000000",
+        "target_roster": "pair",
+        "enrollment_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enrollment_version": "1",
+        "target_device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+        "target_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+        "predecessor_device_id_or_dash": "-",
+        "predecessor_approval_generation_or_dash": "-",
+        "predecessor_approval_fingerprint_or_dash": "-",
+        "approver_roster": "machine",
+        "approver_device_id": "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+        "approver_generation": "2",
+        "actor_key_id": "-"
+      },
+      "transcript": "cortexkit-machine-cancel|v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|pair|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|-|-|-|machine|01ARZ3NDEKTSV4RRFFQ69G5FAY|2|-|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "33f984373bf97c810a9d932c4eb3296d38c362478c1da140b948a24f074b0f099d6964d016d8ada505f6f3401b9b7f39ccc37da75643a88b3c074f26f49c0401"
+    },
+    {
+      "tag": "ck-phone-device-approval-v1",
+      "actor": {
+        "algorithm": "p256",
+        "approval_generation": "3",
+        "key_id": "01ARZ3NDEKTSV4RRFFQ69G5FB2",
+        "p256_pubkey_hex": "04e45054eb5b1abd976650f7f395bf51d0d8dd193e0174e7a14a1c8c127fbdf2dbaefe3293b0445f3f92bf8e108202e009415c899499620c71b7f6df9021132c9c",
+        "device": {
+          "roster": "rendezvous",
+          "device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+          "x25519_hex": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+          "ed25519_hex": "c6822637c7d310ec57627be00ba259d253749f4aaf644470cffbe53a35f73242"
+        }
+      },
+      "fields": {
+        "audience": "account.cortexkit.io",
+        "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "lifecycle_generation": "0",
+        "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expires_at_ms": "2000000000000",
+        "target_roster": "pair",
+        "enrollment_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enrollment_version": "1",
+        "target_device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+        "target_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+        "predecessor_device_id_or_dash": "-",
+        "predecessor_approval_generation_or_dash": "-",
+        "predecessor_approval_fingerprint_or_dash": "-",
+        "approver_roster": "rendezvous",
+        "approver_device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+        "approver_generation": "3",
+        "actor_key_id": "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+      },
+      "transcript": "ck-phone-device-approval-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|pair|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|-|-|-|rendezvous|ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411|3|01ARZ3NDEKTSV4RRFFQ69G5FB2|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "300f3bd75637f23321c0968cb2688085f8ed865c7b1fdb6f3a93cf4fc16d898e15e4f7a3ae199d754f84c7cf0fd3c26640c5fe3184dba257c7101c184b4b2762"
+    },
+    {
+      "tag": "ck-phone-device-cancel-v1",
+      "actor": {
+        "algorithm": "p256",
+        "approval_generation": "3",
+        "key_id": "01ARZ3NDEKTSV4RRFFQ69G5FB2",
+        "p256_pubkey_hex": "04e45054eb5b1abd976650f7f395bf51d0d8dd193e0174e7a14a1c8c127fbdf2dbaefe3293b0445f3f92bf8e108202e009415c899499620c71b7f6df9021132c9c",
+        "device": {
+          "roster": "rendezvous",
+          "device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+          "x25519_hex": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+          "ed25519_hex": "c6822637c7d310ec57627be00ba259d253749f4aaf644470cffbe53a35f73242"
+        }
+      },
+      "fields": {
+        "audience": "account.cortexkit.io",
+        "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "lifecycle_generation": "0",
+        "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expires_at_ms": "2000000000000",
+        "target_roster": "pair",
+        "enrollment_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enrollment_version": "1",
+        "target_device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+        "target_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+        "predecessor_device_id_or_dash": "-",
+        "predecessor_approval_generation_or_dash": "-",
+        "predecessor_approval_fingerprint_or_dash": "-",
+        "approver_roster": "rendezvous",
+        "approver_device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+        "approver_generation": "3",
+        "actor_key_id": "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+      },
+      "transcript": "ck-phone-device-cancel-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|pair|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|-|-|-|rendezvous|ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411|3|01ARZ3NDEKTSV4RRFFQ69G5FB2|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "845b07b8a41542dae95dba1eebb828b33c0547da52ee14ab5b1506a3b1ff83b70373a8f0b460d1a9b3aa8ed582176484649887a47c2e40b23fac624ed395014c"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "pair target with a predecessor",
+      "fields": {
+        "audience": "account.cortexkit.io",
+        "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "lifecycle_generation": "0",
+        "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expires_at_ms": "2000000000000",
+        "target_roster": "pair",
+        "enrollment_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        "enrollment_version": "1",
+        "target_device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+        "target_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+        "predecessor_device_id_or_dash": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+        "predecessor_approval_generation_or_dash": "1",
+        "predecessor_approval_fingerprint_or_dash": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97",
+        "approver_roster": "rendezvous",
+        "approver_device_id": "ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411",
+        "approver_generation": "4",
+        "actor_key_id": "-"
+      }
+    }
+  ]
+}

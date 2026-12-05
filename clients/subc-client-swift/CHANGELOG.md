@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Read and approve a computer joining with one approval: a `pair` target
+  carries the vault's machine key (`DeviceApprovalTarget.machine`) beside its
+  Connected Devices keys, and its 12-digit code covers all three. Views and
+  approve or cancel challenges refuse a pair without the machine key, with a
+  predecessor, or as an approver; a pair is never removed as one.
+
 - Name the terminal, module-only reason as `RouteCloseReason.daemonShutdown`.
   The client route close reason declaration is unchanged.
 

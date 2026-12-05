@@ -1,0 +1,67 @@
+{
+  "family": "P",
+  "keys": {
+    "device_ed25519_seed_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+    "machine_ed25519_seed_hex": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "target": {
+    "roster": "pair",
+    "device_id": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+    "x25519_hex": "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+    "ed25519_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+    "machine_ed25519_hex": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  },
+  "fields": {
+    "audience": "account.cortexkit.io",
+    "account": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "lifecycle_generation": "0",
+    "challenge_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+    "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "expires_at_ms": "2000000000000",
+    "enrollment_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+    "enrollment_version": "1",
+    "target_approval_generation": "1",
+    "owner_generation": "1",
+    "target_approval_fingerprint": "bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97"
+  },
+  "now_ms": "1999999999999",
+  "cases": [
+    {
+      "tag": "ck-device-collect-v1",
+      "transcript": "ck-device-collect-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|1|1|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "16804d8d663e302ff665f41969ed90ac1caf0c6a2598567e186612e5fc987585f3584dc24fdb935022e95413f0167e4a59446b9ca329a29b39b2170a0e1bb105"
+    },
+    {
+      "tag": "ck-device-refresh-v1",
+      "transcript": "ck-device-refresh-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|1|1|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "846b313e490d1b8c39b5b07d6f3e42a90f1455e315683edfd3ab87bf33d509522964ef0cb5839cc51b63d4d472c3b6ce30f6a7818bfd63b375e2b1a335ad2c0d"
+    },
+    {
+      "tag": "ck-device-withdraw-v1",
+      "transcript": "ck-device-withdraw-v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|1|1|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "67308f8013bde5d0572abb02b8d26b7f977a3d213c581c005b4c418a1e967ff20fb5271b8487b9b117b0c9740285e449191ae4626c1eb8520b9dc2c857ae6d0f"
+    },
+    {
+      "tag": "cortexkit-machine-collect|v1",
+      "transcript": "cortexkit-machine-collect|v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|1|1|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "a318174be904b5e8505c10d0265eea6e3f1746292f15abd3c4a7713cfde0ede8b71d7c447d702b927c0176cfd57438116b147042c73c3c7dfd53a5cd84a8e10c"
+    },
+    {
+      "tag": "cortexkit-machine-refresh|v1",
+      "transcript": "cortexkit-machine-refresh|v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|1|1|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "8969fe27285ae2e75ebb9303d1f7b48a4e5130548967a70cd975db915e48ab6557d2a045cfc08dee11d43931dd3b24f3bbb7c18481f05433eac141fb74847401"
+    },
+    {
+      "tag": "cortexkit-machine-withdraw|v1",
+      "transcript": "cortexkit-machine-withdraw|v1|account.cortexkit.io|01ARZ3NDEKTSV4RRFFQ69G5FAV|0|01ARZ3NDEKTSV4RRFFQ69G5FAW|1|1|1|bda8f9387e66df73d48532a2094e306f8bd22d6a7865f46d042b818527f84a97|01ARZ3NDEKTSV4RRFFQ69G5FAX|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|2000000000000",
+      "signature_hex": "5165b72cc5f10db2462d117f899d0a375a8214369e5b155217297be54283ece68f47ca702b3dd84fe8d12bd1040b3952204b88109d96a9de31afcbfd4310290d"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "device tag signed with the machine key",
+      "tag": "ck-device-collect-v1",
+      "signature_hex": "b7164b725519a67c02d9c3296734abf1bb383d1b45c2125ff77ae8035e8059da6ae2333f1af8681b518cdf4bbbbcd51ac756a4387aa23a11a73eee81cd66500e"
+    }
+  ]
+}

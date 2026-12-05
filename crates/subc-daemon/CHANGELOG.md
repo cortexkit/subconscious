@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.57.0
+
+- Refuse live catalog updates that change a known management operation's kind
+  or a known tool's execution mode. Removing a name does not reset its kind;
+  changing it requires a new HELLO registration.
+- `RegistryError` gains `OperationKindChanged` and is now `#[non_exhaustive]`,
+  so later refusals can be added without another breaking release.
+
 ## 0.56.23
 
 - Tell opted-in supervised modules when an announced daemon shutdown or an

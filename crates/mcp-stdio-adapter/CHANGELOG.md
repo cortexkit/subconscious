@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.20
+
+- Test builds use subc-daemon 0.57.
+
 ## 0.8.19
 
 - Use `subc-client-rs` 0.47.0 and update test builds to `subc-daemon` 0.56.0

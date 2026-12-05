@@ -5,7 +5,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use subc_protocol::manifest::{CapabilityDeclarations, ModuleManifest, ProviderRole};
+use subc_protocol::manifest::{
+    CapabilityDeclarations, ExecutionMode, ManagementOperationKind, ModuleManifest, ProviderRole,
+};
 use tokio::sync::watch;
 use tracing::info;
 
@@ -72,6 +74,91 @@ pub struct ModuleRegistration {
     pub state: ChannelState,
     pub connection_id: ConnectionId,
     pub control_ops: Vec<String>,
+}
+
+#[derive(Debug)]
+struct RegisteredModule {
+    registration: ModuleRegistration,
+    operation_kinds: CatalogOperationKinds,
+}
+
+impl RegisteredModule {
+    fn new(registration: ModuleRegistration) -> Self {
+        Self {
+            operation_kinds: CatalogOperationKinds::from_roles(&registration.manifest.provides),
+            registration,
+        }
+    }
+}
+
+impl std::ops::Deref for RegisteredModule {
+    type Target = ModuleRegistration;
+
+    fn deref(&self) -> &Self::Target {
+        &self.registration
+    }
+}
+
+#[derive(Debug, Default)]
+struct CatalogOperationKinds {
+    // Keep removed names: a caller may still have the older catalog cached.
+    tools: HashMap<String, Option<ExecutionMode>>,
+    management: HashMap<String, Option<ManagementOperationKind>>,
+}
+
+impl CatalogOperationKinds {
+    fn from_roles(roles: &[ProviderRole]) -> Self {
+        fn record<K: PartialEq>(kinds: &mut HashMap<String, Option<K>>, name: &str, kind: K) {
+            // Conflicting declarations leave the name without a single kind.
+            kinds
+                .entry(name.to_owned())
+                .and_modify(|previous| {
+                    if previous.as_ref() != Some(&kind) {
+                        *previous = None;
+                    }
+                })
+                .or_insert(Some(kind));
+        }
+
+        let mut kinds = Self::default();
+        for role in roles {
+            match role {
+                ProviderRole::ToolProvider { tools, .. } => {
+                    for tool in tools {
+                        record(&mut kinds.tools, &tool.name, tool.execution_mode);
+                    }
+                }
+                ProviderRole::ManagementSurface { operations, .. } => {
+                    for op in operations {
+                        record(&mut kinds.management, &op.name, op.kind.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        kinds
+    }
+
+    fn record_update(&mut self, roles: &[ProviderRole]) -> Result<(), RegistryError> {
+        fn check<K: PartialEq>(
+            known: &HashMap<String, Option<K>>,
+            proposed: &HashMap<String, Option<K>>,
+        ) -> Result<(), RegistryError> {
+            for (name, kind) in proposed {
+                if kind.is_none() || known.get(name).is_some_and(|previous| previous != kind) {
+                    return Err(RegistryError::OperationKindChanged { name: name.clone() });
+                }
+            }
+            Ok(())
+        }
+
+        let proposed = Self::from_roles(roles);
+        check(&self.tools, &proposed.tools)?;
+        check(&self.management, &proposed.management)?;
+        self.tools.extend(proposed.tools);
+        self.management.extend(proposed.management);
+        Ok(())
+    }
 }
 
 pub(crate) struct ConfigReviewRegistration {
@@ -199,7 +286,10 @@ pub(crate) struct RegistrationView<'a>(&'a RegistryInner);
 impl RegistrationView<'_> {
     /// The active registration for `module_id`.
     pub(crate) fn active(&self, module_id: &str) -> Option<&ModuleRegistration> {
-        self.0.modules.get(module_id)
+        self.0
+            .modules
+            .get(module_id)
+            .map(|entry| &entry.registration)
     }
 
     /// The registration `connection_id` holds, in whichever slot: active, swap
@@ -211,6 +301,7 @@ impl RegistrationView<'_> {
             .chain(self.0.candidates.values())
             .chain(self.0.superseded.iter())
             .find(|registration| registration.connection_id == connection_id)
+            .map(|entry| &entry.registration)
     }
 }
 
@@ -222,12 +313,12 @@ struct RegistryInner {
     // The value counts accepted active registrations. Keep that evidence even
     // when register and disconnect coalesce before a supervisor receives them.
     module_changes: HashMap<String, watch::Sender<u64>>,
-    modules: HashMap<String, ModuleRegistration>,
+    modules: HashMap<String, RegisteredModule>,
     /// Swap candidates by module id: registered, never routable, never listed.
-    candidates: HashMap<String, ModuleRegistration>,
+    candidates: HashMap<String, RegisteredModule>,
     /// Former incumbents demoted by a promotion, kept only so their own
     /// connection can still find and remove them. Never routable, never listed.
-    superseded: Vec<ModuleRegistration>,
+    superseded: Vec<RegisteredModule>,
     /// Connections whose HELLO passed the launch-nonce check required for a
     /// reserved module or swap candidate. Kept outside ModuleRegistration so
     /// adding this catalog fact does not break callers that construct the public
@@ -387,7 +478,9 @@ impl Registry {
             control_ops,
         };
 
-        inner.modules.insert(module_id, registration.clone());
+        inner
+            .modules
+            .insert(module_id, RegisteredModule::new(registration.clone()));
         inner.admission_cache = None;
         if nonce_verified {
             inner.nonce_verified.insert(connection_id);
@@ -502,7 +595,9 @@ impl Registry {
             connection_id,
             control_ops,
         };
-        inner.candidates.insert(module_id, registration.clone());
+        inner
+            .candidates
+            .insert(module_id, RegisteredModule::new(registration.clone()));
         if nonce_verified {
             inner.nonce_verified.insert(connection_id);
         } else {
@@ -598,19 +693,20 @@ impl Registry {
         let Some(promoted) = inner.candidates.remove(module_id) else {
             return Ok(None);
         };
-        let superseded = inner
-            .modules
-            .insert(module_id.to_string(), promoted.clone());
-        if let Some(superseded) = superseded.clone() {
+        let promoted_registration = promoted.registration.clone();
+        let superseded = inner.modules.insert(module_id.to_string(), promoted);
+        let superseded_registration = superseded.as_ref().map(|entry| entry.registration.clone());
+        if let Some(superseded) = superseded {
             let replaced_connection_id = superseded.connection_id.get();
-            inner
-                .superseded_by
-                .insert(superseded.connection_id, promoted.connection_id);
+            inner.superseded_by.insert(
+                superseded.connection_id,
+                promoted_registration.connection_id,
+            );
             inner.superseded.push(superseded);
             info!(
                 target: "subc.registry",
                 module_id = %module_id,
-                connection_id = promoted.connection_id.get(),
+                connection_id = promoted_registration.connection_id.get(),
                 replaced = true,
                 replaced_connection_id,
                 "module registration promoted"
@@ -619,15 +715,19 @@ impl Registry {
         inner.bump_generation();
         inner.notify_module_changed(module_id);
         Ok(Some(RegistryCutover {
-            promoted,
-            superseded,
+            promoted: promoted_registration,
+            superseded: superseded_registration,
         }))
     }
 
     /// The ACTIVE registration for `module_id`. Candidates and superseded
     /// incumbents are never returned: this is the lookup routing decisions use.
     pub fn get_module(&self, module_id: &str) -> Result<Option<ModuleRegistration>, RegistryError> {
-        Ok(self.lock_inner()?.modules.get(module_id).cloned())
+        Ok(self
+            .lock_inner()?
+            .modules
+            .get(module_id)
+            .map(|entry| entry.registration.clone()))
     }
 
     /// Check the grant only on the active incarnation the caller inspected.
@@ -660,7 +760,7 @@ impl Registry {
         let mut modules = inner
             .modules
             .values()
-            .map(|registration| Arc::new(RouteRegistration::from(registration)))
+            .map(|entry| Arc::new(RouteRegistration::from(&entry.registration)))
             .collect::<Vec<_>>();
         modules.sort_by(|a, b| a.module_id.cmp(&b.module_id));
         let mut connections: HashMap<_, _> = modules
@@ -670,7 +770,7 @@ impl Registry {
         for registration in inner.candidates.values().chain(inner.superseded.iter()) {
             connections
                 .entry(registration.connection_id)
-                .or_insert_with(|| Arc::new(RouteRegistration::from(registration)));
+                .or_insert_with(|| Arc::new(RouteRegistration::from(&registration.registration)));
         }
         let snapshot = Arc::new(RouteAdmissionSnapshot {
             modules,
@@ -697,7 +797,11 @@ impl Registry {
         &self,
         module_id: &str,
     ) -> Result<Option<ModuleRegistration>, RegistryError> {
-        Ok(self.lock_inner()?.candidates.get(module_id).cloned())
+        Ok(self
+            .lock_inner()?
+            .candidates
+            .get(module_id)
+            .map(|entry| entry.registration.clone()))
     }
 
     /// The registration held in one specific slot. See [`RegistrationSlot`].
@@ -706,13 +810,14 @@ impl Registry {
         slot: RegistrationSlot<'_>,
     ) -> Result<Option<ModuleRegistration>, RegistryError> {
         let inner = self.lock_inner()?;
-        Ok(match slot {
-            RegistrationSlot::Active(module_id) => inner.modules.get(module_id).cloned(),
-            RegistrationSlot::Candidate(module_id) => inner.candidates.get(module_id).cloned(),
+        let registration = match slot {
+            RegistrationSlot::Active(module_id) => inner.modules.get(module_id),
+            RegistrationSlot::Candidate(module_id) => inner.candidates.get(module_id),
             RegistrationSlot::Connection(connection_id) => inner
                 .find_by_connection(connection_id)
-                .map(|(_, registration)| registration.clone()),
-        })
+                .map(|(_, registration)| registration),
+        };
+        Ok(registration.map(|entry| entry.registration.clone()))
     }
 
     pub fn active_registration_count(&self) -> Result<usize, RegistryError> {
@@ -728,7 +833,7 @@ impl Registry {
             .modules
             .values()
             .filter(|registration| !inner.unpublished.contains(&registration.connection_id))
-            .cloned()
+            .map(|entry| entry.registration.clone())
             .collect::<Vec<_>>();
         modules.sort_by(|left, right| left.manifest.module_id.cmp(&right.manifest.module_id));
         Ok((inner.generation, modules))
@@ -751,7 +856,7 @@ impl Registry {
             .into_iter()
             .map(|registration| {
                 (
-                    registration.clone(),
+                    registration.registration.clone(),
                     inner.nonce_verified.contains(&registration.connection_id),
                 )
             })
@@ -766,7 +871,11 @@ impl Registry {
     /// shows the module yet does not change their verdicts.
     pub fn list_registered_modules(&self) -> Result<Vec<ModuleRegistration>, RegistryError> {
         let inner = self.lock_inner()?;
-        let mut modules = inner.modules.values().cloned().collect::<Vec<_>>();
+        let mut modules = inner
+            .modules
+            .values()
+            .map(|entry| entry.registration.clone())
+            .collect::<Vec<_>>();
         modules.sort_by(|left, right| left.manifest.module_id.cmp(&right.manifest.module_id));
         Ok(modules)
     }
@@ -816,7 +925,7 @@ impl Registry {
         };
         Ok(registration
             .filter(|registration| !inner.unpublished.contains(&registration.connection_id))
-            .cloned())
+            .map(|entry| entry.registration.clone()))
     }
 
     pub fn generation(&self) -> Result<u64, RegistryError> {
@@ -833,7 +942,7 @@ impl Registry {
         let Some(registration) = inner.modules.get_mut(module_id) else {
             return Ok(false);
         };
-        registration.state = state;
+        registration.registration.state = state;
         inner.notify_module_changed(module_id);
         Ok(true)
     }
@@ -847,7 +956,7 @@ impl Registry {
         Ok(self
             .lock_inner()?
             .find_by_connection(connection_id)
-            .map(|(_, registration)| registration.clone()))
+            .map(|(_, entry)| entry.registration.clone()))
     }
 
     pub(crate) fn module_id_for_connection(
@@ -873,8 +982,8 @@ impl Registry {
         let registration = inner
             .registration_mut(slot, connection_id)
             .expect("registration discovered under the same registry lock must still exist");
-        registration.manifest.role_declarations = role_declarations;
-        let updated = registration.clone();
+        registration.registration.manifest.role_declarations = role_declarations;
+        let updated = registration.registration.clone();
         if matches!(slot, SlotKind::Active) && !inner.unpublished.contains(&connection_id) {
             inner.bump_generation();
         }
@@ -934,6 +1043,8 @@ impl Registry {
                 return Err(RegistryError::CallerAttestationCapabilityChanged);
             }
         }
+        registration.operation_kinds.record_update(&provides)?;
+        let registration = &mut registration.registration;
         registration.manifest.provides = provides;
         if let Some(capabilities) = capabilities {
             registration.manifest.capabilities = Some(capabilities);
@@ -989,7 +1100,8 @@ impl Registry {
             .map(|(module_id, _)| module_id.clone())
             .collect();
         for module_id in candidate_ids {
-            if let Some(mut registration) = inner.candidates.remove(&module_id) {
+            if let Some(entry) = inner.candidates.remove(&module_id) {
+                let mut registration = entry.registration;
                 registration.state = ChannelState::Closed;
                 closed.push(registration);
             }
@@ -1003,7 +1115,8 @@ impl Registry {
             .map(|registration| registration.connection_id)
             .collect();
         inner.superseded = kept;
-        closed.extend(removed.into_iter().map(|mut registration| {
+        closed.extend(removed.into_iter().map(|entry| {
+            let mut registration = entry.registration;
             registration.state = ChannelState::Closed;
             registration
         }));
@@ -1106,9 +1219,9 @@ impl RegistryInner {
     fn find_by_connection(
         &self,
         connection_id: ConnectionId,
-    ) -> Option<(SlotKind, &ModuleRegistration)> {
+    ) -> Option<(SlotKind, &RegisteredModule)> {
         let owned_by =
-            |registration: &&ModuleRegistration| registration.connection_id == connection_id;
+            |registration: &&RegisteredModule| registration.connection_id == connection_id;
         self.modules
             .values()
             .find(owned_by)
@@ -1131,9 +1244,9 @@ impl RegistryInner {
         &mut self,
         slot: SlotKind,
         connection_id: ConnectionId,
-    ) -> Option<&mut ModuleRegistration> {
+    ) -> Option<&mut RegisteredModule> {
         let owned_by =
-            |registration: &&mut ModuleRegistration| registration.connection_id == connection_id;
+            |registration: &&mut RegisteredModule| registration.connection_id == connection_id;
         match slot {
             SlotKind::Active => self.modules.values_mut().find(owned_by),
             SlotKind::Candidate => self.candidates.values_mut().find(owned_by),
@@ -1142,7 +1255,7 @@ impl RegistryInner {
     }
 
     fn close_module(&mut self, module_id: &str, listed: bool) -> Option<ModuleRegistration> {
-        let mut registration = self.modules.remove(module_id)?;
+        let mut registration = self.modules.remove(module_id)?.registration;
         registration.state = ChannelState::Closed;
         if listed {
             self.bump_generation();
@@ -1160,11 +1273,15 @@ impl RegistryInner {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RegistryError {
     FederatedCapabilityChanged,
     /// A `catalog.update` tried to add or drop `caller-attestation/v1`, which
     /// decides whether binds carry `caller` and so is fixed at HELLO.
     CallerAttestationCapabilityChanged,
+    OperationKindChanged {
+        name: String,
+    },
     DuplicateModuleId {
         module_id: String,
     },
@@ -1193,6 +1310,10 @@ impl fmt::Display for RegistryError {
             Self::CallerAttestationCapabilityChanged => write!(
                 f,
                 "caller-attestation/v1 is fixed at HELLO; restart the module to change it"
+            ),
+            Self::OperationKindChanged { name } => write!(
+                f,
+                "operation {name:?} has a fixed read/mutate kind; restart the module (send a new HELLO) to change it"
             ),
             Self::DuplicateModuleId { module_id } => {
                 write!(f, "module_id '{module_id}' is already registered")

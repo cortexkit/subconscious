@@ -421,6 +421,13 @@ impl ControlHandler {
                     "caller-attestation/v1 is fixed at HELLO; restart the module to change it",
                 )?])
             }
+            Err(err @ crate::registry::RegistryError::OperationKindChanged { .. }) => {
+                return Ok(vec![control_error_frame(
+                    &frame,
+                    "catalog_update_frozen_field",
+                    err.to_string(),
+                )?])
+            }
             result => {
                 result.map_err(|err| RouterError::backend(0, frame.header.corr, err.to_string()))?
             }

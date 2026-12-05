@@ -406,6 +406,194 @@ async fn catalog_update_provider_declarations_frozen_on_raw_frame() {
     );
 }
 
+async fn operation_catalog() -> (ControlHandler, RouteCtx, Vec<ProviderRole>) {
+    let handler = ControlHandler::new(Arc::new(Registry::default()));
+    let (ctx, mut rx) = route_ctx(ConnectionId::new(1));
+    let mut initial = manifest("declaring", PROTOCOL_VERSION);
+    initial.provides.push(ProviderRole::ManagementSurface {
+        operations: vec![ManagementOperation {
+            name: "inspect".into(),
+            kind: ManagementOperationKind::Query,
+            description: None,
+        }],
+        config_schema: json!({}),
+        observability: vec![],
+        identity_scope: vec![],
+        concurrency: Concurrency::default(),
+    });
+    let provides = initial.provides.clone();
+    hello_via_sink(
+        &handler,
+        &ctx,
+        &mut rx,
+        hello_frame_with_manifest(initial, 1),
+    )
+    .await;
+    (handler, ctx, provides)
+}
+
+fn management_operations(provides: &mut [ProviderRole]) -> &mut Vec<ManagementOperation> {
+    let ProviderRole::ManagementSurface { operations, .. } = &mut provides[1] else {
+        panic!("expected a management surface");
+    };
+    operations
+}
+
+fn catalog_tools(provides: &mut [ProviderRole]) -> &mut Vec<Tool> {
+    let ProviderRole::ToolProvider { tools, .. } = &mut provides[0] else {
+        panic!("expected a tool provider");
+    };
+    tools
+}
+
+async fn update_operation_catalog(
+    handler: &ControlHandler,
+    ctx: &RouteCtx,
+    provides: &[ProviderRole],
+    ready: Option<bool>,
+) -> Frame {
+    let body = ModuleControlRequestFromModule::CatalogUpdate {
+        provides: provides.to_vec(),
+        capabilities: None,
+        ready,
+    };
+    let request = Frame::build(
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        2,
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    let mut replies = handler.handle_control_frame(ctx, request).await.unwrap();
+    assert_eq!(replies.len(), 1);
+    replies.pop().unwrap()
+}
+
+async fn assert_operation_kind_refused(
+    handler: &ControlHandler,
+    ctx: &RouteCtx,
+    provides: &[ProviderRole],
+    name: &str,
+) {
+    let before = handler
+        .registry
+        .get_module_by_connection(ctx.connection_id)
+        .unwrap()
+        .unwrap();
+    let generation = handler.registry.generation().unwrap();
+    let reply = update_operation_catalog(handler, ctx, provides, Some(false)).await;
+    assert_eq!(
+        reply.header.ty,
+        FrameType::Error,
+        "live kind change must be refused"
+    );
+    let error = parse_error(&reply);
+    assert_eq!(error["code"], "catalog_update_frozen_field");
+    assert_eq!(
+        error["message"],
+        format!("operation {name:?} has a fixed read/mutate kind; restart the module (send a new HELLO) to change it")
+    );
+    assert_eq!(
+        handler
+            .registry
+            .get_module_by_connection(ctx.connection_id)
+            .unwrap(),
+        Some(before)
+    );
+    assert_eq!(handler.registry.generation().unwrap(), generation);
+}
+
+async fn assert_operation_catalog_updated(
+    handler: &ControlHandler,
+    ctx: &RouteCtx,
+    provides: &[ProviderRole],
+) {
+    let generation = handler.registry.generation().unwrap();
+    let reply = update_operation_catalog(handler, ctx, provides, None).await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(
+        handler
+            .registry
+            .get_module_by_connection(ctx.connection_id)
+            .unwrap()
+            .unwrap()
+            .manifest
+            .provides,
+        provides
+    );
+    assert_eq!(handler.registry.generation().unwrap(), generation + 1);
+}
+
+#[tokio::test]
+async fn catalog_update_operation_kind_refuses_management_flip() {
+    let (handler, ctx, mut provides) = operation_catalog().await;
+    management_operations(&mut provides)[0].kind = ManagementOperationKind::Mutate;
+    assert_operation_kind_refused(&handler, &ctx, &provides, "inspect").await;
+}
+
+#[tokio::test]
+async fn catalog_update_operation_kind_refuses_tool_flip() {
+    let (handler, ctx, mut provides) = operation_catalog().await;
+    catalog_tools(&mut provides)[0].execution_mode = ExecutionMode::Mutating;
+    assert_operation_kind_refused(&handler, &ctx, &provides, "read").await;
+}
+
+#[tokio::test]
+async fn catalog_update_operation_kind_allows_addition_and_removal() {
+    let (handler, ctx, mut provides) = operation_catalog().await;
+    // The existing tool named "read" is in a different role.
+    management_operations(&mut provides).push(ManagementOperation {
+        name: "read".into(),
+        kind: ManagementOperationKind::Mutate,
+        description: None,
+    });
+    assert_operation_catalog_updated(&handler, &ctx, &provides).await;
+
+    management_operations(&mut provides).remove(0);
+    assert_operation_catalog_updated(&handler, &ctx, &provides).await;
+}
+
+#[tokio::test]
+async fn catalog_update_operation_kind_allows_metadata_changes() {
+    let (handler, ctx, mut provides) = operation_catalog().await;
+    management_operations(&mut provides)[0].description = Some("Inspect the status".into());
+    assert_operation_catalog_updated(&handler, &ctx, &provides).await;
+
+    catalog_tools(&mut provides)[0].schema =
+        json!({"type": "object", "description": "Read status"});
+    assert_operation_catalog_updated(&handler, &ctx, &provides).await;
+}
+
+#[tokio::test]
+async fn catalog_update_operation_kind_survives_removal() {
+    let (handler, ctx, mut provides) = operation_catalog().await;
+    catalog_tools(&mut provides).push(Tool {
+        name: "write".into(),
+        description: None,
+        execution_mode: ExecutionMode::Mutating,
+        schema: json!({"type": "object"}),
+    });
+    assert_operation_catalog_updated(&handler, &ctx, &provides).await;
+
+    let mut tool = catalog_tools(&mut provides).remove(1);
+    let mut operation = management_operations(&mut provides).remove(0);
+    assert_operation_catalog_updated(&handler, &ctx, &provides).await;
+
+    operation.kind = ManagementOperationKind::Mutate;
+    management_operations(&mut provides).push(operation);
+    assert_operation_kind_refused(&handler, &ctx, &provides, "inspect").await;
+
+    management_operations(&mut provides)[0].kind = ManagementOperationKind::Query;
+    tool.execution_mode = ExecutionMode::Unfenceable;
+    catalog_tools(&mut provides).push(tool);
+    assert_operation_kind_refused(&handler, &ctx, &provides, "write").await;
+
+    catalog_tools(&mut provides)[1].execution_mode = ExecutionMode::Mutating;
+    assert_operation_catalog_updated(&handler, &ctx, &provides).await;
+}
+
 async fn watch(handler: &ControlHandler, ctx: &RouteCtx) {
     let request = Frame::build(
         FrameType::Request,

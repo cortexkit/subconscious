@@ -865,6 +865,15 @@ to a module that lists it.
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |
 | `operator.confirm` | Request | Ask the person at the machine to confirm one in-flight write (section 5.1). |
 
+**Live provider role updates.** A named operation's read/mutate kind is fixed
+for the life of its registration. `catalog.update` may add or remove management
+operations and tools, or edit their descriptions and schemas. It cannot change a
+management operation's `kind` or a tool's `execution_mode` for a name already
+advertised in that role, even if a previous update removed the name. The daemon
+refuses the whole update with `catalog_update_frozen_field` and leaves the
+catalog and its generation unchanged. To change the kind, restart the module
+and send a new `HELLO`.
+
 **Project settings delivery.** Modules may receive `config.changed {project_id}`
 after declaring on a delivery connection, even if they have not yet requested
 that project. The push is a hint: fetch the view with `config.get {project_id}`.

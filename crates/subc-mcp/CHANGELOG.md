@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.32
+
+- Test builds use subc-daemon 0.57.
+
 ## 0.2.31
 
 - Declare `ck-subc-mcp` as the module's own name alongside `MCP Gateway`.

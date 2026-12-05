@@ -2062,7 +2062,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.8.19"
+version = "0.8.20"
 dependencies = [
  "cortexkit-log",
  "cortexkit-store-types",
@@ -3421,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.56.23"
+version = "0.57.0"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
@@ -3490,7 +3490,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.31"
+version = "0.2.32"
 dependencies = [
  "async-trait",
  "cortexkit-log",

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.23
+
+- Stop reading input before handing the terminal to setup. Setup clears its
+  opening screen without asking for the cursor position and retries background
+  detection if the terminal doesn't answer the first request.
+
 ## 0.9.22
 
 - Reuse the terminal palette between the app and setup. Painted backgrounds

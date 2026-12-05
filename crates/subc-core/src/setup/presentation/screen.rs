@@ -420,6 +420,10 @@ impl ScreenSession {
     /// Takes over the terminal. Fails, leaving the terminal as it was, when
     /// the screen can't start.
     pub fn start(verbose: bool) -> Result<Self, String> {
+        Self::start_with_log(verbose, SetupLog::create()?).map_err(|(error, _)| error)
+    }
+
+    fn start_with_log(verbose: bool, log: SetupLog) -> Result<Self, (String, SetupLog)> {
         let slot: Arc<Mutex<Option<Arc<Mutex<ScreenRenderer>>>>> = Arc::new(Mutex::new(None));
         let interrupt = {
             let slot = Arc::clone(&slot);
@@ -428,12 +432,11 @@ impl ScreenSession {
                 interrupted(renderer.as_deref());
             })
         };
-        let screen = SetupScreen::start(interrupt)
-            .map_err(|error| format!("could not open the setup screen: {error}"))?;
-        let renderer = Arc::new(Mutex::new(ScreenRenderer::new(
-            SetupLog::create()?,
-            verbose,
-        )));
+        let screen = match SetupScreen::start(interrupt) {
+            Ok(screen) => screen,
+            Err(error) => return Err((format!("could not open the setup screen: {error}"), log)),
+        };
+        let renderer = Arc::new(Mutex::new(ScreenRenderer::new(log, verbose)));
         *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&renderer));
         Ok(Self {
             shared: Arc::new(Shared { renderer, screen }),
@@ -518,12 +521,19 @@ impl SetupSession {
     /// The full screen when `full_screen` (see [`full_screen_wanted`]) and
     /// it can start; the plain renderer otherwise.
     pub fn start(verbose: bool, full_screen: bool) -> Result<Self, String> {
-        if full_screen {
-            if let Ok(screen) = ScreenSession::start(verbose) {
-                return Ok(Self::Screen(screen));
+        if !full_screen {
+            return TerminalSession::stdout(verbose).map(Self::Plain);
+        }
+        match ScreenSession::start_with_log(verbose, SetupLog::create()?) {
+            Ok(screen) => Ok(Self::Screen(screen)),
+            Err((error, mut log)) => {
+                log.line(&format!("{error}; using the plain setup renderer"))
+                    .map_err(|write| {
+                        format!("could not write {}: {write}", log.path().display())
+                    })?;
+                Ok(Self::Plain(TerminalSession::stdout_with_log(verbose, log)))
             }
         }
-        TerminalSession::stdout(verbose).map(Self::Plain)
     }
 
     pub fn event_scope(&self) -> EventScope {

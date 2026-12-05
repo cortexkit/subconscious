@@ -204,6 +204,9 @@ fn setup_releases_its_lock_at_confirmation_and_refuses_a_stale_answer() {
             command.env_remove(name);
         }
     }
+    // Test the lock around the line-mode prompt without relying on a failed
+    // terminal query to select that renderer.
+    command.env("TERM", "dumb");
     let mut reader = pty.master.try_clone_reader().unwrap();
     let mut writer = pty.master.take_writer().unwrap();
     let (send, ready) = std::sync::mpsc::channel();

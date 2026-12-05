@@ -600,27 +600,54 @@ impl Osc11Collector {
     }
 }
 
-/// Asks the terminal for its background color and waits up to
-/// [`OSC11_TIMEOUT`] for the answer. The terminal must already be in raw mode,
-/// and nothing else may be reading terminal events yet.
+/// Asks the terminal for its background color, waiting up to [`OSC11_TIMEOUT`]
+/// per attempt. The terminal must already be in raw mode, and nothing else
+/// may be reading terminal events yet.
 pub fn query_terminal_background() -> Option<String> {
-    use std::io::Write;
+    use std::io::{self, Write};
+    query_background_with(
+        || {
+            let mut out = io::stdout();
+            out.write_all(OSC11_QUERY.as_bytes())?;
+            out.flush()
+        },
+        |timeout| {
+            if crossterm::event::poll(timeout)? {
+                crossterm::event::read().map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+    )
+}
+
+fn query_background_with(
+    mut send: impl FnMut() -> std::io::Result<()>,
+    mut next: impl FnMut(Duration) -> std::io::Result<Option<crossterm::event::Event>>,
+) -> Option<String> {
     use std::time::Instant;
-    let mut out = std::io::stdout();
-    out.write_all(OSC11_QUERY.as_bytes()).ok()?;
-    out.flush().ok()?;
-    let deadline = Instant::now() + OSC11_TIMEOUT;
     let mut collector = Osc11Collector::default();
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || !crossterm::event::poll(left).ok()? {
-            return None;
+    let mut collect = |wait| {
+        let deadline = Instant::now() + OSC11_TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            let event = next(if wait { left } else { Duration::ZERO }).ok()??;
+            if collector.feed(&event) {
+                return std::mem::take(&mut collector)
+                    .reply()
+                    .filter(|reply| parse_osc11(reply).is_some())
+                    .map(str::to_string);
+            }
         }
-        let event = crossterm::event::read().ok()?;
-        if collector.feed(&event) {
-            return collector.reply().map(str::to_string);
-        }
-    }
+    };
+    (send().ok().and_then(|()| collect(true)))
+        // A late reply may already be queued. Finish reading it before
+        // sending a second request, which could leave an extra reply behind.
+        .or_else(|| collect(false))
+        .or_else(|| send().ok().and_then(|()| collect(true)))
 }
 
 /// The theme for this process. The first screen picks a mode using `CK_THEME`
@@ -659,6 +686,67 @@ fn detect_theme_with(
 #[cfg(test)]
 mod inline_tests {
     use super::*;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use std::cell::Cell;
+
+    fn background_reply() -> impl Iterator<Item = Event> {
+        [Event::Key(KeyEvent::new(
+            KeyCode::Char(']'),
+            KeyModifiers::ALT,
+        ))]
+        .into_iter()
+        .chain(
+            "11;rgb:0000/0000/0000"
+                .chars()
+                .map(|c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))),
+        )
+        .chain([Event::Key(KeyEvent::new(
+            KeyCode::Char('g'),
+            KeyModifiers::CONTROL,
+        ))])
+    }
+
+    #[test]
+    fn background_query_uses_a_late_reply_before_sending_again() {
+        let sends = Cell::new(0);
+        let mut reply = background_reply();
+        let background = query_background_with(
+            || {
+                sends.set(sends.get() + 1);
+                Ok(())
+            },
+            |timeout| {
+                Ok(if timeout.is_zero() {
+                    reply.next()
+                } else {
+                    None
+                })
+            },
+        );
+        assert_eq!(background.as_deref(), Some("11;rgb:0000/0000/0000"));
+        assert_eq!(sends.get(), 1);
+    }
+
+    #[test]
+    fn background_query_retries_after_an_empty_drain() {
+        let sends = Cell::new(0);
+        let mut reply = background_reply();
+        let background = query_background_with(
+            || {
+                sends.set(sends.get() + 1);
+                Ok(())
+            },
+            |timeout| {
+                Ok(if sends.get() == 2 && !timeout.is_zero() {
+                    reply.next()
+                } else {
+                    None
+                })
+            },
+        );
+        assert_eq!(background.as_deref(), Some("11;rgb:0000/0000/0000"));
+        assert_eq!(sends.get(), 2);
+    }
 
     #[test]
     fn setup_and_reopened_app_reuse_the_first_apps_terminal_mode() {

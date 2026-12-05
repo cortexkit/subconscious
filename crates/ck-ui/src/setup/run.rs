@@ -78,14 +78,10 @@ impl SetupScreen {
             // before the loop starts reading keys.
             let theme = detect_theme();
             let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-            terminal.clear()?;
-            Ok(Self::spawn(
-                terminal,
-                guard,
-                TerminalInput,
-                theme,
-                interrupt,
-            ))
+            // The buffers are new and nothing needs the cursor's old position.
+            // Terminal::clear would ask the terminal for it before clearing.
+            terminal.backend_mut().clear()?;
+            Self::spawn(terminal, guard, TerminalInput, theme, interrupt)
         })();
         match started {
             Ok(screen) => {
@@ -119,7 +115,7 @@ impl SetupScreen {
         I: Input,
     {
         let guard = TerminalGuard::enter(out, raw)?;
-        Ok(Self::spawn(terminal, guard, input, theme, interrupt))
+        Self::spawn(terminal, guard, input, theme, interrupt)
     }
 
     fn spawn<B, W, R, I>(
@@ -128,7 +124,7 @@ impl SetupScreen {
         input: I,
         theme: Theme,
         interrupt: Interrupt,
-    ) -> SetupScreen
+    ) -> io::Result<SetupScreen>
     where
         B: Backend + Send + 'static,
         W: Write + Send + 'static,
@@ -153,14 +149,13 @@ impl SetupScreen {
                     closing: None,
                 }
                 .run()
-            })
-            .ok();
-        SetupScreen {
+            })?;
+        Ok(SetupScreen {
             view,
             commands,
-            thread: Mutex::new(thread),
+            thread: Mutex::new(Some(thread)),
             panic_hook: Mutex::new(None),
-        }
+        })
     }
 
     /// Changes what the screen shows; the next frame draws it.

@@ -65,6 +65,9 @@ fn only_an_interactive_terminal_gets_the_full_screen() {
     assert!(!full_screen_wanted(true, true, false, false, Some("dumb")));
 }
 
+#[cfg(unix)]
+mod terminal_handoff;
+
 #[test]
 fn the_rows_show_the_plan_until_a_part_starts_then_change_in_place() {
     let scratch = ScratchDir::new("setup-screen-rows");

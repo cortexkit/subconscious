@@ -6,10 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{
-    Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::Buffer;
 use ratatui::Terminal;
@@ -1805,6 +1804,21 @@ fn forward_requests(
 /// The shortest time between two frames: at most 60 a second.
 const FRAME: Duration = Duration::from_micros(16_667);
 
+async fn next_terminal_event(next_poll: &mut tokio::time::Instant) -> io::Result<Event> {
+    // Dropping crossterm's EventStream wakes the terminal reader and can
+    // interrupt the next screen's cursor or background-color query. Poll
+    // here instead, waiting between polls only when there is no input.
+    loop {
+        if *next_poll > tokio::time::Instant::now() {
+            tokio::time::sleep_until(*next_poll).await;
+        }
+        if event::poll(Duration::ZERO)? {
+            return event::read();
+        }
+        *next_poll = tokio::time::Instant::now() + FRAME;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunExit {
     Quit,
@@ -1843,7 +1857,7 @@ async fn event_loop(mut rx: watch::Receiver<Snapshot>, options: RunOptions) -> i
     let size = terminal.size()?;
     app.size = (size.width, size.height);
 
-    let mut events = EventStream::new();
+    let mut next_input_poll = tokio::time::Instant::now();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ticker.tick().await;
@@ -1874,17 +1888,14 @@ async fn event_loop(mut rx: watch::Receiver<Snapshot>, options: RunOptions) -> i
                 dirty = false;
                 last_draw = tokio::time::Instant::now();
             }
-            event = events.next() => match event {
-                Some(Ok(event)) => {
-                    let size = terminal.size()?;
-                    let snap = rx.borrow().clone();
-                    if app.handle_event(&event, &snap, (size.width, size.height)) {
-                        dirty = true;
-                    }
-                    forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
+            event = next_terminal_event(&mut next_input_poll) => {
+                let event = event?;
+                let size = terminal.size()?;
+                let snap = rx.borrow().clone();
+                if app.handle_event(&event, &snap, (size.width, size.height)) {
+                    dirty = true;
                 }
-                Some(Err(e)) => return Err(e),
-                None => return Ok(RunExit::Quit),
+                forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
             },
             _ = ticker.tick() => {
                 app.tick += 1;

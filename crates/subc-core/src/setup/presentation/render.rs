@@ -593,12 +593,15 @@ pub struct TerminalSession {
 
 impl TerminalSession {
     pub fn stdout(verbose: bool) -> Result<Self, String> {
+        Ok(Self::stdout_with_log(verbose, SetupLog::create()?))
+    }
+
+    pub(super) fn stdout_with_log(verbose: bool, log: SetupLog) -> Self {
         let terminal = io::stdout().is_terminal();
         let unicode = unicode_supported();
         // Older Windows console builds cannot reliably redraw with terminal
         // control sequences. They still get append-only output and plain ASCII marks.
         let terminal = terminal && (!cfg!(windows) || unicode);
-        let log = SetupLog::create()?;
         let renderer = Arc::new(Mutex::new(TerminalRenderer::new(
             io::stdout(),
             log,
@@ -623,11 +626,11 @@ impl TerminalSession {
                 }
             })
         });
-        Ok(Self {
+        Self {
             renderer,
             stop,
             spinner,
-        })
+        }
     }
 
     pub fn event_scope(&self) -> EventScope {

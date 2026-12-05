@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.22"
+version = "0.9.23"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -1005,7 +1005,6 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
- "futures-core",
  "mio",
  "parking_lot",
  "rustix",
@@ -3371,7 +3370,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.88"
+version = "0.24.89"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

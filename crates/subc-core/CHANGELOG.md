@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.89
+
+- Keep setup full screen when it opens from the app. If the screen can't
+  open, record the reason in the setup log before using the plain renderer.
+
 ## 0.24.88
 
 - Require ck-ui 0.9.22 so interactive setup reuses the app's terminal palette

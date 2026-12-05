@@ -852,6 +852,13 @@ fn computer_frame(name: &str) -> (App, Snapshot) {
     let now = Snapshot::fixture_now().unix_millis();
     if name.starts_with("picker") {
         app.computer.picker = true;
+        app.computer.rendezvous = match name {
+            "picker-account-check" => None,
+            "picker-not-enrolled" => Some(computer::Rendezvous::NotEnrolled),
+            "picker-waiting-for-approval" => Some(computer::Rendezvous::WaitingForApproval),
+            "picker-account-unreachable" => Some(computer::Rendezvous::Unreachable),
+            _ => Some(computer::Rendezvous::Connected),
+        };
         let key = match name {
             "picker-empty" => "candidates_empty",
             "picker-list-waiting" => "candidates_waiting",
@@ -1006,6 +1013,16 @@ macro_rules! computer_golden {
     };
 }
 computer_golden!(computer_picker, "picker");
+computer_golden!(computer_picker_account_check, "picker-account-check");
+computer_golden!(computer_picker_not_enrolled, "picker-not-enrolled");
+computer_golden!(
+    computer_picker_waiting_for_approval,
+    "picker-waiting-for-approval"
+);
+computer_golden!(
+    computer_picker_account_unreachable,
+    "picker-account-unreachable"
+);
 computer_golden!(computer_picker_waiting, "picker-list-waiting");
 computer_golden!(computer_picker_empty, "picker-empty");
 computer_golden!(computer_picker_refused, "picker-refused");

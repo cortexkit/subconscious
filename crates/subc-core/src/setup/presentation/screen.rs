@@ -619,6 +619,17 @@ impl SetupSession {
         }
     }
 
+    /// Lets a foreground command own the terminal, then resumes presentation.
+    pub fn with_terminal<T>(&self, run: impl FnOnce() -> T) -> io::Result<T> {
+        match self {
+            Self::Plain(session) => {
+                session.freeze();
+                Ok(run())
+            }
+            Self::Screen(session) => session.shared.screen.with_terminal(run),
+        }
+    }
+
     /// Ends the run's presentation. The screen waits for the person to
     /// close its summary; the plain renderer has already printed its own.
     pub fn finish(&self, error: Option<&str>) {

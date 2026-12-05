@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.25
+
+- Read account status before showing the Add a computer list. Hand the terminal
+  to setup for sign-in or approval when needed, then reopen the app.
+- Let the setup screen release and reclaim the terminal for foreground commands.
+
 ## 0.9.24
 
 - Show parts that setup left out, such as Local AI Engine on an unsupported

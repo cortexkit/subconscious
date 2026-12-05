@@ -174,6 +174,45 @@ fn registry(id: Option<&str>, state: &str) -> Value {
     json!({"result":{"installed_hub_id":id,"state":state,"moves_held":state != "installed"}})
 }
 
+#[tokio::test]
+async fn setup_only_treats_the_chosen_hub_as_joined_when_its_registry_is_installed() {
+    let devices = roster(peer_hub(), "established");
+    for (id, state, joined) in [
+        (NEW, "installed", true),
+        (NEW, "join_pending", false),
+        (OLD, "installed", false),
+    ] {
+        let mut calls = Calls::default();
+        calls.sample(false, bus(Some(NEW), "ok"), registry(Some(id), state));
+        let hub = status::discover_setup_hub(&mut calls, &devices).await;
+        assert_eq!(hub.joined, joined);
+        assert_eq!(hub.paired, [(PEER.to_owned(), "Studio".to_owned())]);
+        let target = hub.target.unwrap();
+        assert_eq!(
+            (target.fingerprint.as_str(), target.via.as_str()),
+            (PEER, PEER)
+        );
+        assert!(calls.0.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn setup_finds_the_hub_reported_by_another_paired_computer() {
+    const HUB: &str = "dddddddddddddddddddddddddddddddd";
+    let mut devices = roster(Value::Null, "established");
+    devices["devices"][0]["hub_conflict"] = json!({"their_hub_fingerprint": HUB});
+    devices["devices"].as_array_mut().unwrap().push(json!({
+        "fingerprint": HUB, "name": "Actual hub", "device_class": "computer", "trust": "verified",
+    }));
+    let hub = status::discover_setup_hub(&mut Calls::default(), &devices).await;
+    let target = hub.target.unwrap();
+    assert_eq!(
+        (target.fingerprint.as_str(), target.via.as_str()),
+        (HUB, PEER)
+    );
+    assert!(!hub.joined);
+}
+
 fn refusal(code: &str, detail: Option<Value>) -> CallFailure {
     CallFailure::Refused(ErrorBody {
         code: code.into(),

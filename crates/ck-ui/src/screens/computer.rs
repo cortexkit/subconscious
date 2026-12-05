@@ -1,6 +1,6 @@
 //! Named-computer picker, pairing ceremony and details frames.
 
-use crate::computer::{platform, short_id, Flow, Session, Watch};
+use crate::computer::{platform, short_id, Flow, Rendezvous, Session, Watch};
 use crate::draw::{chrome, frame_end, heading, pad_right, trunc, Canvas};
 use crate::model::{Status, Tab};
 use crate::theme::{Bg, St};
@@ -32,6 +32,10 @@ pub fn picker(c: &mut Canvas, v: &View, flow: &Flow) {
     let l = x + 4;
     let top = y + 5;
     let by = y + 21;
+    if flow.session.is_none() && flow.rendezvous != Some(Rendezvous::Connected) {
+        account_status(c, v, flow.rendezvous, l, top, by);
+        return;
+    }
     let mut sx = l;
     let at = flow.session.as_ref().map_or(0, |s| match s.state {
         Watch::Waiting | Watch::Connecting | Watch::Expired { .. } => 1,
@@ -192,6 +196,48 @@ pub fn picker(c: &mut Canvas, v: &View, flow: &Flow) {
         " esc  Close ",
         false,
     );
+}
+
+fn account_status(c: &mut Canvas, v: &View, state: Option<Rendezvous>, l: i32, top: i32, by: i32) {
+    let lines: &[&str] = match state {
+        None => {
+            c.put(l, top, spinner(v.tick), St::A);
+            c.put(l + 2, top, "Checking this computer's account status", St::NONE);
+            &[]
+        }
+        Some(Rendezvous::NotEnrolled) => &[
+            "This computer isn't signed in to your CortexKit account.",
+            "Computers join each other through the account.",
+            "",
+            "Without an account, each computer works on its own. Phones can still be added with a QR code.",
+        ],
+        Some(Rendezvous::WaitingForApproval) => &[
+            "Waiting for approval on one of your other computers.",
+            "On that computer, open the Alfonso app's Approvals screen,",
+            "or run `ck callosum devices approve`.",
+        ],
+        Some(Rendezvous::Unreachable) => &["Connected Devices can't reach the account service right now."],
+        Some(Rendezvous::Connected) => &[],
+    };
+    for (offset, line) in lines.iter().enumerate() {
+        c.put(
+            l,
+            top + offset as i32,
+            line,
+            if offset == 0 { St::NONE } else { St::D },
+        );
+    }
+    let mut close = l;
+    if let Some(state) = state.filter(|state| state.offers_setup()) {
+        let label = if state == Rendezvous::WaitingForApproval {
+            " ⏎  Show approval code "
+        } else {
+            " ⏎  Sign in "
+        };
+        button(c, l, by, label, true);
+        close += 26;
+    }
+    button(c, close, by, " esc  Close ", false);
 }
 
 fn countdown(deadline: i64, now: i64) -> String {

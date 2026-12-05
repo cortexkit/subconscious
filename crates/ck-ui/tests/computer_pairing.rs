@@ -1,4 +1,4 @@
-use ck_ui::computer::{self, Command, Event, Flow};
+use ck_ui::computer::{self, Command, Event, Flow, Rendezvous};
 use ck_ui::live::computer::Computer;
 use ck_ui::live::pairing::{CallFailure, Callosum, WatchStream};
 use ck_ui::model::Devices;
@@ -22,6 +22,20 @@ fn sample(id: &str) -> Value {
         .clone()
 }
 
+fn open_connected(flow: &mut Flow) {
+    flow.open();
+    let Command::ReadRendezvous { ticket } = flow.outbox.remove(0) else {
+        panic!("the picker must read account status before candidates");
+    };
+    flow.absorb(
+        Event::Rendezvous {
+            ticket,
+            state: Rendezvous::Connected,
+        },
+        &Devices::default(),
+    );
+}
+
 #[test]
 fn published_samples_are_byte_exact() {
     assert_eq!(
@@ -34,7 +48,7 @@ fn published_samples_are_byte_exact() {
 fn picker_skips_unavailable_and_uses_fingerprint_after_refresh() {
     let list = computer::candidates(&sample("candidates_synced")["reply"]).unwrap();
     let mut flow = Flow::default();
-    flow.open();
+    open_connected(&mut flow);
     let Command::Candidates { ticket } = flow.outbox.remove(0) else {
         panic!()
     };
@@ -211,7 +225,7 @@ async fn live_picker_and_forget_drive_published_bodies() {
 
 fn opened_flow() -> Flow {
     let mut flow = Flow::default();
-    flow.open();
+    open_connected(&mut flow);
     let Command::Candidates { ticket } = flow.outbox.remove(0) else {
         panic!()
     };
@@ -361,7 +375,7 @@ fn every_published_ceremony_state_and_wrong_shapes_are_checked() {
 #[test]
 fn failed_open_refreshes_list_and_late_open_is_cancelled() {
     let mut flow = Flow::default();
-    flow.open();
+    open_connected(&mut flow);
     let Command::Candidates { ticket } = flow.outbox.remove(0) else {
         panic!()
     };
@@ -695,7 +709,7 @@ async fn live_sharing_drives_published_on_off_and_refusal_bodies() {
 #[test]
 fn picker_read_failure_hides_stale_choices_until_a_fresh_reply() {
     let mut flow = Flow::default();
-    flow.open();
+    open_connected(&mut flow);
     let Command::Candidates { ticket } = flow.outbox.remove(0) else {
         panic!()
     };

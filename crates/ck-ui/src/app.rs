@@ -122,6 +122,7 @@ pub struct App {
     pub tick: u64,
     pub quit: bool,
     setup_requested: bool,
+    setup_join_requested: bool,
     /// The window's columns and rows as of the last event. Moving through
     /// Home's attention list depends on how many rows the layout gives it.
     pub size: (u16, u16),
@@ -188,6 +189,7 @@ impl App {
             tick: 0,
             quit: false,
             setup_requested: false,
+            setup_join_requested: false,
             size: (120, 36),
             back: None,
             log: None,
@@ -536,6 +538,16 @@ impl App {
                     || self.computer.detail.is_some())
             {
                 return false;
+            }
+            if self.computer.picker
+                && key.code == KeyCode::Enter
+                && self
+                    .computer
+                    .rendezvous
+                    .is_some_and(|state| state.offers_setup())
+            {
+                self.setup_join_requested = true;
+                return true;
             }
             if self.computer.key(key.code, &snap.devices.data) {
                 self.pump_computer();
@@ -1671,21 +1683,26 @@ pub struct TerminalGuard<W: Write, R: RawMode> {
 }
 
 impl<W: Write, R: RawMode> TerminalGuard<W, R> {
-    pub fn enter(out: W, mut raw: R) -> io::Result<Self> {
-        raw.enable()?;
-        // From here on, dropping the guard undoes whatever got switched on.
+    pub fn enter(out: W, raw: R) -> io::Result<Self> {
         let mut guard = TerminalGuard {
             out,
             raw,
-            active: true,
+            active: false,
         };
+        guard.resume()?;
+        Ok(guard)
+    }
+
+    pub(crate) fn resume(&mut self) -> io::Result<()> {
+        self.raw.enable()?;
+        // From here on, dropping the guard undoes whatever got switched on.
+        self.active = true;
         crossterm::execute!(
-            guard.out,
+            self.out,
             crossterm::terminal::EnterAlternateScreen,
             crossterm::event::EnableMouseCapture,
             crossterm::cursor::Hide
-        )?;
-        Ok(guard)
+        )
     }
 
     /// Restores the terminal now. Later calls, and the drop, do nothing.
@@ -1824,6 +1841,8 @@ pub enum RunExit {
     Quit,
     /// The app has closed and restored the terminal for interactive setup.
     Setup,
+    /// The app has closed and restored the terminal to join other computers.
+    SetupJoin,
 }
 
 /// Runs the app full screen until the user quits or chooses setup, showing
@@ -1874,6 +1893,9 @@ async fn event_loop(mut rx: watch::Receiver<Snapshot>, options: RunOptions) -> i
     loop {
         if app.setup_requested {
             return Ok(RunExit::Setup);
+        }
+        if app.setup_join_requested {
+            return Ok(RunExit::SetupJoin);
         }
         if app.quit {
             return Ok(RunExit::Quit);
@@ -1926,6 +1948,53 @@ mod tests {
     use super::*;
     use crate::live::schedule::Showing;
     use crate::live::{assemble, State};
+
+    #[test]
+    fn add_a_computer_checks_account_before_listing_or_handing_off_to_join() {
+        use crate::computer::{Command, Event, Rendezvous};
+
+        for (wire, expected) in [
+            ("not_enrolled", Rendezvous::NotEnrolled),
+            ("waiting_for_approval", Rendezvous::WaitingForApproval),
+            ("connected", Rendezvous::Connected),
+            ("unreachable", Rendezvous::Unreachable),
+            ("unknown_future_state", Rendezvous::Unreachable),
+        ] {
+            let mut app = App::new(Theme::test());
+            app.tab = Tab::Devices;
+            let mut snap = Snapshot::fixture();
+            app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snap);
+            let [Request::Computer(Command::ReadRendezvous { ticket })] = app.requests.as_slice()
+            else {
+                panic!("expected a fresh devices read before candidates");
+            };
+            let state = Rendezvous::from_devices(
+                &serde_json::json!({"self":{"rendezvous": wire, "unknown": true}}),
+            );
+            assert_eq!(state, expected);
+            snap.computer.push((
+                1,
+                Event::Rendezvous {
+                    ticket: *ticket,
+                    state,
+                },
+            ));
+            app.requests.clear();
+            app.on_snapshot(&snap, Snapshot::fixture_now());
+            assert_eq!(
+                app.requests
+                    .iter()
+                    .any(|r| matches!(r, Request::Computer(Command::Candidates { .. }))),
+                state == Rendezvous::Connected,
+            );
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snap);
+            assert_eq!(
+                app.setup_join_requested,
+                matches!(wire, "not_enrolled" | "waiting_for_approval")
+            );
+            assert!(!app.setup_requested);
+        }
+    }
 
     #[test]
     fn down_screen_enter_requests_setup_only_when_the_service_needs_it() {

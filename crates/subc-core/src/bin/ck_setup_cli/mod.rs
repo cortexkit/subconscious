@@ -9,7 +9,7 @@ use subc_core::setup::text::human_blocking_outcome;
 use subc_core::setup::{self, CommandResult, CommandRunner, SystemCommandRunner};
 
 use super::{
-    ck_hub_setup, ckni_refuses_to_ask, confirm_setup, confirm_setup_if_interactive,
+    ck_hub_setup, ck_startup, ckni_refuses_to_ask, confirm_setup, confirm_setup_if_interactive,
     discover_connection_file, policy_root_cli, preview_rescan_restart_required, running_executable,
     setup_no_change_summary, setup_unavailable_message, setup_would_ask, CkClient, CkError,
     Command,
@@ -27,6 +27,7 @@ usage:
   ck setup --uninstall [--dry-run]
   ck setup operator-prompt [--uninstall]
   ck setup share-keys --with <paired-computer>
+  ck setup join
 
   Components: aft, mc, insula, claustrum, synapse, fusiform, cingulate,
   entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal,
@@ -38,6 +39,7 @@ usage:
   ck setup --with basal adds cingulate and entorhinal (and their needs).
   --key-path is valid whenever claustrum is selected, directly or as a need.
   share-keys exchanges Broca deployment keys. Run it on both computers after pairing.
+  join signs in, pairs with your other computers and joins their message hub.
   Module settings live in per-module JSONC files. On macOS the Cerebellum
   browser extension is a separate release asset, not a binary.
 
@@ -50,11 +52,13 @@ usage:
   full operation list, settings diffs, diagnostics and child-process output.";
 
 const SHARE_HELP: &str = "usage: ck setup share-keys --with <paired-computer>\n\nExchange Broca deployment keys after pairing two separately set-up computers. Run on both computers, naming the other by its name, fingerprint, or fed-computer member ID.";
+const JOIN_HELP: &str = "usage: ck setup join [--yes|-y]\n\nSign in to your CortexKit account, pair with your other computers, and join their message hub. Steps already finished are skipped. With --yes, or without an interactive terminal, only show how to continue.";
 
 #[derive(Debug)]
 pub(super) enum Extra {
     OperatorPrompt { uninstall: bool },
     ShareKeys(String),
+    Join { yes: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,6 +164,7 @@ async fn run_setup(
     let (stdin_terminal, stdout_terminal) = (io::stdin().is_terminal(), io::stdout().is_terminal());
     let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
     let may_offer_model = may_ask && !json;
+    let may_join = may_ask && !json;
 
     if plan.mutation_count() == 0 {
         for part in parts {
@@ -173,9 +178,12 @@ async fn run_setup(
                 presentation::done(part.component, "already current");
             }
         }
-        if has_synapse {
-            let opctl = backend.synapse_opctl_path();
-            drop(backend);
+        let opctl = has_synapse.then(|| backend.synapse_opctl_path());
+        drop(backend);
+        if !request.dry_run && request.computer == Some(setup::SetupComputer::Additional) {
+            join_summary(session, program, may_join).await;
+        }
+        if let Some(opctl) = opctl {
             synapse::offer(session, may_offer_model, &opctl).await?;
         }
         presentation::emit(SetupEvent::Summary { settings_path });
@@ -254,7 +262,13 @@ async fn run_setup(
                 None => ck_hub_setup::ask_on_terminal(),
             }
         });
-        ck_hub_setup::run_setup(computer).await;
+        if computer == Some(setup::SetupComputer::Additional) {
+            join_summary(session, program, may_join).await;
+        } else {
+            ck_hub_setup::run_first_computer(computer == Some(setup::SetupComputer::First)).await;
+        }
+    } else if !request.uninstall && request.computer == Some(setup::SetupComputer::Additional) {
+        join_summary(session, program, may_join).await;
     }
     if let Some(opctl) = opctl {
         synapse::offer(session, may_offer_model, &opctl).await?;
@@ -266,6 +280,19 @@ async fn run_setup(
         .map_err(CkError::Message)
 }
 
+async fn join_summary(
+    session: &setup::presentation::SetupSession,
+    program: &Path,
+    interactive: bool,
+) {
+    let line = if interactive {
+        ck_hub_setup::join_other_computers(session, program, None).await
+    } else {
+        ck_hub_setup::JOIN_REMINDER.to_owned()
+    };
+    setup::presentation::emit(setup::presentation::SetupEvent::SummaryNote { line });
+}
+
 fn log_setup_outcomes(plan: &setup::SetupPlan) {
     for outcome in &plan.outcomes {
         setup::presentation::log(format!("  outcome: {outcome}"));
@@ -274,6 +301,18 @@ fn log_setup_outcomes(plan: &setup::SetupPlan) {
 
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     if let Some((verb, rest)) = tail.split_first() {
+        if verb == "join" {
+            return match rest {
+                [] => Ok(Command::SetupExtra(Extra::Join { yes: false })),
+                [arg] if matches!(arg.to_str(), Some("--yes" | "-y")) => {
+                    Ok(Command::SetupExtra(Extra::Join { yes: true }))
+                }
+                [arg] if matches!(arg.to_str(), Some("help" | "--help" | "-h")) => {
+                    Ok(Command::Help(JOIN_HELP.into()))
+                }
+                _ => Err(CkError::Usage(JOIN_HELP.into())),
+            };
+        }
         if verb == "share-keys" {
             return match rest {
                 [help] if matches!(help.to_str(), Some("help" | "--help" | "-h")) => {
@@ -313,8 +352,16 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     parse_setup_command(tail).map(Command::Setup)
 }
 
-pub(super) async fn run(action: Extra, subc: Option<PathBuf>, ckni: bool) -> Result<(), CkError> {
+pub(super) async fn run(
+    action: Extra,
+    subc: Option<PathBuf>,
+    ckni: bool,
+    json: bool,
+) -> Result<(), CkError> {
     match action {
+        Extra::Join { yes } => {
+            join_command(&running_executable()?, subc.as_deref(), ckni, json, yes).await
+        }
         Extra::OperatorPrompt { uninstall } => setup::operator_prompt::run(
             uninstall,
             !ckni && io::stdin().is_terminal() && io::stdout().is_terminal(),
@@ -341,6 +388,34 @@ pub(super) async fn run(action: Extra, subc: Option<PathBuf>, ckni: bool) -> Res
             .map_err(CkError::rejected)
         }
     }
+}
+
+pub(super) async fn join_command(
+    program: &Path,
+    subc: Option<&Path>,
+    ckni: bool,
+    json: bool,
+    yes: bool,
+) -> Result<(), CkError> {
+    if ck_startup::service_status(subc) == ck_ui::model::ServiceStatus::NotInstalled {
+        return Err(CkError::NotSetUp { json });
+    }
+    if ckni || json || yes || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        println!("{}", ck_hub_setup::JOIN_REMINDER);
+        return Ok(());
+    }
+    let term = std::env::var("TERM").ok();
+    let full_screen =
+        setup::presentation::full_screen_wanted(true, true, false, false, term.as_deref());
+    let session =
+        setup::presentation::SetupSession::start(false, full_screen).map_err(CkError::Message)?;
+    {
+        let _events = session.event_scope();
+        let line = ck_hub_setup::join_other_computers(&session, program, subc).await;
+        session.important(&line);
+    }
+    session.finish(None);
+    session.check().map_err(CkError::Message)
 }
 
 struct ShareRunner(tokio::runtime::Handle);

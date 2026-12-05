@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit Stack (5 modules, download about 64 MB).                                                      
+                                                                                                                        
+  ✓ Daemon (subconscious)                  installed, running                                                           
+  ✓ Credential Vault (claustrum)           installed                                                                    
+  ✓ Model Runner (broca)                   installed                                                                    
+  ✓ Browser and Computer Use (cerebellum)  installed                                                                    
+  ✓ Agent Coordination (prefrontal)        installed                                                                    
+  ✓ Service Connections (plexus)           installed                                                                    
+                                                                                                                        
+  ╭─ Choose the hub computer ────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  Which paired computer holds your message hub?                                                                   │  
+  │                                                                                                                  │  
+  │  ❯ Build box                                                                                                     │  
+  │    Studio PC                                                                                                     │  
+  │    Skip                                                                                                          │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

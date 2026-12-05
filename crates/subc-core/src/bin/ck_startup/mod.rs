@@ -100,18 +100,28 @@ pub(super) async fn run_app(subc: Option<&Path>) -> Result<(), CkError> {
         )
         .await
         .map_err(|error| CkError::Message(format!("the ck app stopped: {error}")))?;
-        if exit == RunExit::Quit {
-            return Ok(());
-        }
-        let setup = ck_setup_cli::setup_command(
-            &running_executable()?,
-            &setup::SetupRequest::install(Vec::new()),
-            false,
-            false,
-        )
-        .await?;
-        if setup == ck_setup_cli::SetupCompletion::Skipped {
-            return Ok(());
+        match exit {
+            RunExit::Quit => return Ok(()),
+            RunExit::Setup => {
+                let setup = ck_setup_cli::setup_command(
+                    &running_executable()?,
+                    &setup::SetupRequest::install(Vec::new()),
+                    false,
+                    false,
+                )
+                .await?;
+                if setup == ck_setup_cli::SetupCompletion::Skipped {
+                    return Ok(());
+                }
+            }
+            RunExit::SetupJoin => {
+                if let Err(error) =
+                    ck_setup_cli::join_command(&running_executable()?, subc, false, false, false)
+                        .await
+                {
+                    eprintln!("{error}");
+                }
+            }
         }
     }
 }

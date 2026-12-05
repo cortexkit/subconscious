@@ -49,6 +49,13 @@ impl Computer {
             let result = this.callosum.call(method, params, timeout).await;
             let result = reply(result);
             let event = match command {
+                Command::ReadRendezvous { ticket } => Event::Rendezvous {
+                    ticket,
+                    state: result.as_ref().map_or(
+                        computer::Rendezvous::Unreachable,
+                        computer::Rendezvous::from_devices,
+                    ),
+                },
                 Command::Candidates { ticket } => Event::Candidates {
                     ticket,
                     result: result.and_then(|v| computer::candidates(&v)),

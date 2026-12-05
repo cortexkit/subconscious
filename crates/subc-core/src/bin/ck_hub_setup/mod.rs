@@ -17,7 +17,10 @@ use super::{
     discover_connection_file, policy_root_cli, CkClient, CkError, CONTROL_RESPONSE_TIMEOUT,
 };
 
-const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or pair this one with your hub computer (`ck callosum pair --computer <name>`).";
+mod join;
+pub(super) use join::{join_other_computers, JOIN_REMINDER};
+
+const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or `ck setup join` to join your other computers.";
 
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY_ENABLE: &str = "identity_log.enable";
@@ -421,35 +424,18 @@ pub(super) fn ask_on_terminal() -> Option<SetupComputer> {
         .flatten()
 }
 
-/// Sets up the hub for the answer given; `None` skips the step.
-pub(super) async fn run_setup(computer: Option<SetupComputer>) {
-    match computer {
-        Some(SetupComputer::First) => report(
+/// Provisions the first computer's hub only when requested.
+pub(super) async fn run_first_computer(first: bool) {
+    if first {
+        report(
             match connect(None).await {
                 Ok(mut calls) => first_computer(&mut calls).await,
                 Err(_) => Err(unavailable(Step::Hub)),
             },
             false,
-        ),
-        Some(SetupComputer::Additional) => {
-            subc_core::setup::presentation::limited(
-                subc_core::setup::Component::Core,
-                "installed; joining your other computers is not finished. The steps follow.",
-            );
-            subc_core::setup::presentation::important(
-                "Message-bus hub: join your existing computers:",
-            );
-            subc_core::setup::presentation::important(
-                "  1. On the new computer, run `ck callosum enroll`; approve the enrollment on an existing device.",
-            );
-            subc_core::setup::presentation::important(
-                "  2. On each computer, run `ck callosum pair --computer <name of the other computer>`.",
-            );
-            subc_core::setup::presentation::important(
-                "  3. On the new computer, run `ck hub join <hub computer>`.",
-            );
-        }
-        None => subc_core::setup::presentation::notice(HUB_SKIPPED),
+        );
+    } else {
+        presentation::notice(HUB_SKIPPED);
     }
 }
 

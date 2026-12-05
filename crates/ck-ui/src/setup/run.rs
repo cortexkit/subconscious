@@ -56,6 +56,7 @@ enum Command {
     /// Clear the terminal and draw every cell again, over anything a child
     /// program printed on top of the screen.
     Repaint,
+    Suspend(Sender<io::Result<()>>, Receiver<Sender<io::Result<()>>>),
     Stop,
 }
 
@@ -181,6 +182,24 @@ impl SetupScreen {
         let _ = self.commands.send(Command::Repaint);
     }
 
+    /// Releases the terminal and stops reading keys until `run` returns.
+    pub fn with_terminal<T>(&self, run: impl FnOnce() -> T) -> io::Result<T> {
+        let gone = |_| io::Error::other("the setup screen closed during terminal handoff");
+        let (ready, released) = mpsc::channel();
+        let (resume, suspended) = mpsc::channel();
+        self.commands
+            .send(Command::Suspend(ready, suspended))
+            .map_err(|_| io::Error::other("the setup screen is closed"))?;
+        released.recv().map_err(gone)??;
+        let result = run();
+        let (ready, resumed) = mpsc::channel();
+        resume
+            .send(ready)
+            .map_err(|_| io::Error::other("could not resume the setup screen"))?;
+        resumed.recv().map_err(gone)??;
+        Ok(result)
+    }
+
     /// Waits until the person closes the summary (set it first with
     /// [`SetupScreen::update`]), then gives the terminal back. Later calls
     /// return at once.
@@ -277,6 +296,25 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                 }
                 Ok(Command::Repaint) => {
                     let _ = self.terminal.clear();
+                }
+                Ok(Command::Suspend(ready, suspended)) => {
+                    let restored = self.guard.restore();
+                    let ok = restored.is_ok();
+                    if ready.send(restored).is_err() || !ok {
+                        return false;
+                    }
+                    let Ok(resumed) = suspended.recv() else {
+                        return false;
+                    };
+                    let result = self.guard.resume().and_then(|()| {
+                        self.terminal
+                            .clear()
+                            .map_err(|_| io::Error::other("could not redraw the setup screen"))
+                    });
+                    let ok = result.is_ok();
+                    if resumed.send(result).is_err() || !ok {
+                        return false;
+                    }
                 }
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return false,
                 Err(TryRecvError::Empty) => return true,

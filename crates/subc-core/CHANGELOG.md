@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.91
+
+- Let setup sign in, pair with existing computers, and join their message hub
+  without leaving the operator to run three commands. Resume with `ck setup join`.
+- Require ck-ui 0.9.25 for the Add a computer account states and terminal handoff.
+
 ## 0.24.90
 
 - Check GPU support before enabling Local AI Engine and offer the local memory

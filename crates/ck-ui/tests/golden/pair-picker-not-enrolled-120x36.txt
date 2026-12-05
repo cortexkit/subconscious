@@ -1,0 +1,36 @@
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+───────────────────────────────────────────────────────────────────────━━━━━━━━━────────────────────────────────────────
+                                                                                                                        
+  This c╭─ Add a computer ─────────────────────────────────────────────────────────────────────────────────────╮        
+  ──────│                                                                                                      │──────  
+  Machin│                                                                                                      │        
+  Pairin│                                                                                                      │        
+  Daemon│                                                                                                      │        
+  Accoun│   This computer isn't signed in to your CortexKit account.                                           │        
+  Vault │   Computers join each other through the account.                                                     │        
+        │                                                                                                      │        
+  Paired│   Without an account, each computer works on its own. Phones can still be added with a QR code.      │     3  
+  ──────│                                                                                                      │──────  
+    Devi│                                                                                                      │        
+  ● Cort│                                                                                                      │        
+  ● iPho│                                                                                                      │        
+  ○ test│                                                                                                      │        
+        │                                                                                                      │        
+        │                                                                                                      │        
+    a Ad│                                                                                                      │        
+        │                                                                                                      │        
+        │                                                                                                      │        
+  Recent│                                                                                                      │ today  
+  ──────│                                                                                                      │──────  
+  20:49 │    ⏎  Sign in                esc  Close                                                              │        
+  20:41 │                                                                                                      │        
+  18:02 │                                                                                                      │        
+  11:31 │                                                                                                      │        
+  09:36 │                                                                                                      │        
+        │                                                                                                      │        
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  a  add a phone    ⏎  details    x  forget    ↑↓  move                                                   from callosum 

@@ -181,11 +181,15 @@ pub(super) async fn read_roster(calls: &mut impl ModuleCalls) -> Result<Roster, 
     parse_roster(&reply)
 }
 
-fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
-    let body = match reply.get("result") {
+fn roster_body(reply: &Value) -> &Value {
+    match reply.get("result") {
         Some(result) if reply.as_object().is_some_and(|object| object.len() == 1) => result,
         _ => reply,
-    };
+    }
+}
+
+fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
+    let body = roster_body(reply);
     let hub = body.get("hub").and_then(parse_hub);
     let devices = body["devices"]
         .as_array()
@@ -231,6 +235,100 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
         computers,
         unpaired_hub: body.get("unpaired_hub").cloned(),
     })
+}
+
+#[derive(Default)]
+pub(in super::super) struct SetupHub {
+    pub paired: Vec<(String, String)>,
+    pub target: Option<SetupHubTarget>,
+    pub joined: bool,
+}
+
+pub(in super::super) struct SetupHubTarget {
+    pub fingerprint: String,
+    pub via: String,
+}
+
+/// Reads the same local hub and registry status as `ck hub status`, with the
+/// hub claims from the inventory that `ck hub join` uses to select a fleet.
+pub(in super::super) async fn setup_hub(calls: &mut super::CkClient, reply: &Value) -> SetupHub {
+    discover_setup_hub(calls, reply).await
+}
+
+pub(super) async fn discover_setup_hub(calls: &mut impl ModuleCalls, reply: &Value) -> SetupHub {
+    let Ok(roster) = parse_roster(reply) else {
+        return SetupHub::default();
+    };
+    let verified = roster_body(reply)["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|device| device["trust"] == "verified")
+        .filter_map(fingerprint)
+        .collect::<std::collections::BTreeSet<_>>();
+    let peers = roster
+        .computers
+        .iter()
+        .filter(|c| !c.this_computer && verified.contains(c.fingerprint.as_str()));
+    let claims = peers
+        .clone()
+        .filter_map(|c| c.conflicting_hub().ok().flatten())
+        .collect::<std::collections::BTreeSet<_>>();
+    let current_peer = match &roster.hub {
+        Some(Hub::Peer(fp)) => Some(fp.as_str()),
+        _ => None,
+    };
+    let configured = current_peer.or_else(|| roster.unpaired_hub.as_ref().and_then(fingerprint));
+    let target = match claims.len() {
+        0 => configured,
+        1 => claims.first().copied(),
+        _ => None,
+    };
+    let joined = if let Some(current) = current_peer.filter(|fp| Some(*fp) == target) {
+        verified.contains(current)
+            && match read_bus(calls, None).await {
+                Ok(bus) => match bus.linked_id() {
+                    Some(id) => read_registry(calls, None).await.is_ok_and(|registry| {
+                        registry.state == RegistryState::Installed
+                            && registry.installed_hub_id.as_deref() == Some(id)
+                    }),
+                    None => false,
+                },
+                Err(_) => false,
+            }
+    } else {
+        false
+    };
+    SetupHub {
+        paired: peers
+            .clone()
+            .map(|c| (c.fingerprint.clone(), c.display_name()))
+            .collect(),
+        target: target.map(|fp| {
+            // Hub join follows the selected peer's claim. If only another
+            // peer reported this hub, pass that peer as the command's target.
+            let reported_by_target = roster.computer_by_fingerprint(fp).is_some_and(|c| {
+                c.conflicting_hub()
+                    .is_ok_and(|claim| claim.or(configured) == Some(fp))
+            });
+            let via = if reported_by_target {
+                fp
+            } else {
+                peers
+                    .clone()
+                    .find_map(|c| {
+                        (c.conflicting_hub().ok().flatten() == Some(fp))
+                            .then_some(c.fingerprint.as_str())
+                    })
+                    .unwrap_or(fp)
+            };
+            SetupHubTarget {
+                fingerprint: fp.to_owned(),
+                via: via.to_owned(),
+            }
+        }),
+        joined,
+    }
 }
 
 #[derive(Deserialize)]

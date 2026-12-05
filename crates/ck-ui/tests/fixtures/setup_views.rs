@@ -4,7 +4,7 @@
 use ck_ui::setup::{Mark, Question, Row, SetupView, Tone};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 9] = [
+pub const FRAMES: [&str; 13] = [
     "setup-confirm-120x36",
     "setup-working-120x36",
     "setup-question-120x36",
@@ -14,6 +14,10 @@ pub const FRAMES: [&str; 9] = [
     "setup-summary-120x36",
     "setup-model-question-80x24",
     "setup-model-progress-80x24",
+    "setup-join-sign-in-120x36",
+    "setup-join-pair-120x36",
+    "setup-join-choose-hub-120x36",
+    "setup-join-hub-120x36",
 ];
 
 const NAMES: [&str; 6] = [
@@ -27,7 +31,6 @@ const NAMES: [&str; 6] = [
 
 const CHROME: &str = "installed; the agent browser stays off until Google Chrome is installed.";
 const NETWORK: &str = "The download failed. Check the network connection, then run ck setup again.";
-const JOINING: &str = "installed; joining your other computers is not finished. The steps follow.";
 
 fn rows(states: [(Mark, &str); 6]) -> Vec<Row> {
     NAMES
@@ -130,33 +133,29 @@ pub fn view(name: &str) -> SetupView {
             ]);
         }
         "setup-summary-120x36" => {
-            view.rows = rows([
-                (Limited, JOINING),
-                done,
-                done,
-                (Limited, CHROME),
-                done,
-                done,
-            ]);
-            view.messages = vec![
-                "Message-bus hub: join your existing computers:".into(),
-                "  1. On the new computer, run `ck callosum enroll`; approve the enrollment on an existing device.".into(),
-                "  2. On each computer, run `ck callosum pair --computer <name of the other computer>`.".into(),
-                "  3. On the new computer, run `ck hub join <hub computer>`.".into(),
-            ];
+            view.rows = rows([running, done, done, (Limited, CHROME), done, done]);
             view.summary = summary(&[
-                ("Done. 4 of 6 parts are installed and healthy.", Tone::Plain),
-                (
-                    "Daemon (subconscious): installed; joining your other computers is not finished. The steps follow.",
-                    Tone::Warn,
-                ),
+                ("Done. 5 of 6 parts are installed and healthy.", Tone::Plain),
                 (
                     "Browser and Computer Use (cerebellum): installed; the agent browser stays off until Google Chrome is installed.",
                     Tone::Warn,
                 ),
+                ("Join your other computers: pair with Build box / join the hub. Run `ck setup join` to finish.", Tone::Plain),
                 (SETTINGS, Tone::Quiet),
                 (DETAILS, Tone::Quiet),
             ]);
+        }
+        "setup-join-sign-in-120x36"
+        | "setup-join-pair-120x36"
+        | "setup-join-choose-hub-120x36"
+        | "setup-join-hub-120x36" => {
+            view.rows = rows([running, done, done, done, done, done]);
+            view.question = Some(match name {
+                "setup-join-sign-in-120x36" => Question::new("Sign in to join", &["Sign in to your CortexKit account now to join your other computers?"], &["Sign in now", "Skip for now"]),
+                "setup-join-pair-120x36" => Question::new("Pair with a computer", &["Pair with Build box (Linux) now?", "On Build box, open the Alfonso app's Computers screen or run `ck callosum pair --computer \"New Mac\"`, then confirm the same 6-digit code on both computers."], &["Pair now", "Skip"]),
+                "setup-join-choose-hub-120x36" => Question::new("Choose the hub computer", &["Which paired computer holds your message hub?"], &["Build box", "Studio PC", "Skip"]),
+                _ => Question::new("Join the message hub", &["Use Build box's message hub for this computer?"], &["Join the hub", "Skip"]),
+            });
         }
         "setup-model-question-80x24" | "setup-model-progress-80x24" => {
             let asking = name == "setup-model-question-80x24";

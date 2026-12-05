@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit Stack (5 modules, download about 64 MB).                                                      
+                                                                                                                        
+  ✓ Daemon (subconscious)                  installed, running                                                           
+  ✓ Credential Vault (claustrum)           installed                                                                    
+  ✓ Model Runner (broca)                   installed                                                                    
+  ✓ Browser and Computer Use (cerebellum)  installed                                                                    
+  ✓ Agent Coordination (prefrontal)        installed                                                                    
+  ✓ Service Connections (plexus)           installed                                                                    
+                                                                                                                        
+  ╭─ Pair with a computer ───────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  Pair with Build box (Linux) now?                                                                                │  
+  │  On Build box, open the Alfonso app's Computers screen or run `ck callosum pair --computer "New Mac"`, then      │  
+  │  confirm the same 6-digit code on both computers.                                                                │  
+  │                                                                                                                  │  
+  │  ❯ Pair now                                                                                                      │  
+  │    Skip                                                                                                          │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

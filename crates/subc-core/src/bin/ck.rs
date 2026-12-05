@@ -514,7 +514,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
             .map(|_| ());
     }
     if let Command::SetupExtra(action) = args.command {
-        return ck_setup_cli::run(action, args.subc, ckni).await;
+        return ck_setup_cli::run(action, args.subc, ckni, args.json).await;
     }
     if let Command::Upgrade {
         check,

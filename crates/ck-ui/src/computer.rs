@@ -15,6 +15,30 @@ pub struct Candidate {
     pub state: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Rendezvous {
+    NotEnrolled,
+    WaitingForApproval,
+    Connected,
+    Unreachable,
+}
+
+impl Rendezvous {
+    pub fn from_devices(reply: &Value) -> Self {
+        let body = reply.get("result").unwrap_or(reply);
+        match body["self"]["rendezvous"].as_str() {
+            Some("not_enrolled") => Self::NotEnrolled,
+            Some("waiting_for_approval") => Self::WaitingForApproval,
+            Some("connected") => Self::Connected,
+            _ => Self::Unreachable,
+        }
+    }
+
+    pub(crate) fn offers_setup(self) -> bool {
+        matches!(self, Self::NotEnrolled | Self::WaitingForApproval)
+    }
+}
+
 pub fn platform(value: &str) -> &str {
     match value {
         "macos" => "macOS",
@@ -63,6 +87,7 @@ pub struct ShareCall {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    ReadRendezvous { ticket: u64 },
     Candidates { ticket: u64 },
     Forget { ticket: u64, fingerprint: String },
     ReadDevices,
@@ -77,6 +102,7 @@ pub enum Command {
 impl Command {
     pub fn request(&self) -> Option<(&'static str, Value)> {
         match self {
+            Self::ReadRendezvous { .. } => Some(("callosum.devices_read", json!({}))),
             Self::Candidates { .. } => Some(("callosum.pairing_candidates_read", json!({}))),
             Self::Forget { fingerprint, .. } => {
                 Some(("callosum.unpair", json!({ "fingerprint": fingerprint })))
@@ -104,6 +130,10 @@ impl Command {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    Rendezvous {
+        ticket: u64,
+        state: Rendezvous,
+    },
     Candidates {
         ticket: u64,
         result: Result<(bool, Vec<Candidate>), Refusal>,
@@ -179,6 +209,7 @@ pub struct Flow {
     pub session: Option<Session>,
     pub opening: Option<Candidate>,
     pub picker: bool,
+    pub rendezvous: Option<Rendezvous>,
     pub waiting: bool,
     pub candidates: Vec<Candidate>,
     pub selected: Option<String>,
@@ -214,11 +245,16 @@ impl Flow {
 
     pub fn open(&mut self) {
         self.picker = true;
+        self.rendezvous = None;
         self.waiting = true;
         self.error = None;
         self.list_failed = false;
         self.candidates.clear();
-        self.read_candidates();
+        self.ticket += 1;
+        self.busy = true;
+        self.outbox.push(Command::ReadRendezvous {
+            ticket: self.ticket,
+        });
     }
 
     fn read_candidates(&mut self) {
@@ -241,7 +277,7 @@ impl Flow {
                 });
             }
         }
-        if self.picker && now >= self.poll_at {
+        if self.picker && self.rendezvous == Some(Rendezvous::Connected) && now >= self.poll_at {
             self.poll_at = now + 3_000;
             self.read_candidates();
         }
@@ -372,6 +408,14 @@ impl Flow {
 
     pub fn absorb(&mut self, event: Event, devices: &Devices) {
         match event {
+            Event::Rendezvous { ticket, state } if self.picker && ticket == self.ticket => {
+                self.busy = false;
+                self.rendezvous = Some(state);
+                if state == Rendezvous::Connected {
+                    self.poll_at = self.now + 3_000;
+                    self.read_candidates();
+                }
+            }
             Event::Shared { ticket, result }
                 if self
                     .share_pending

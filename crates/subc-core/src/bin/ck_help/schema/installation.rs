@@ -37,6 +37,9 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("setup operator-prompt", "", "print commands for an operator with administrator approval", false, [UNINSTALL]),
     command!("setup share-keys", "--with <paired-computer>", "exchange deployment keys with a paired computer", false, [COMPUTER],
         detail = "Run this command on both computers after pairing."),
+    command!("setup join", "", "join your other computers", true, [
+        flag("--yes|-y", "show how to continue without prompting"),
+    ], detail = "Sign in to your CortexKit account, pair with your other computers, and join their message hub. Steps already finished are skipped. With --yes, --json, or without an interactive terminal, print only a reminder."),
 
     command!("stack", "<command>", "stop, start, or check the stack", false, []),
     command!("stack stop", "", "stop the stack and wait for it to settle", true, [

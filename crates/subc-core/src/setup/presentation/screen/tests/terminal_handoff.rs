@@ -54,6 +54,8 @@ fn the_terminal_handoff_runs_setup_full_screen_and_reopens_the_app() {
     let mut responses = [
         ("Set up now", b'\r'),
         ("Install CortexKit?", b'\r'),
+        ("Foreground command input:", b'Z'),
+        ("Continue setup?", b'\r'),
         ("Set up now", b'q'),
     ]
     .into_iter()
@@ -82,6 +84,9 @@ fn the_terminal_handoff_runs_setup_full_screen_and_reopens_the_app() {
         if let Some(&(prompt, key)) = responses.peek() {
             if terminal.screen().contents().contains(prompt) {
                 input.write_all(&[key]).unwrap();
+                if key == b'Z' {
+                    input.write_all(b"\r").unwrap();
+                }
                 input.flush().unwrap();
                 responses.next();
             }
@@ -92,10 +97,7 @@ fn the_terminal_handoff_runs_setup_full_screen_and_reopens_the_app() {
     drop(receive);
     read.join().unwrap();
     assert!(status.success(), "{}", String::from_utf8_lossy(&transcript));
-    assert!(
-        responses.next().is_none(),
-        "did not reach all three screens"
-    );
+    assert!(responses.next().is_none(), "did not reach all screens");
 }
 
 fn run_screens() {
@@ -124,6 +126,23 @@ fn run_screens() {
         screen.ask(confirm_question(false)),
         Some(0),
         "setup did not receive Enter"
+    );
+    session
+        .with_terminal(|| {
+            println!("Foreground command input:");
+            std::io::stdout().flush().unwrap();
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer).unwrap();
+            assert_eq!(answer.trim(), "Z");
+        })
+        .unwrap();
+    assert_eq!(
+        screen.ask(ck_ui::setup::Question::new(
+            "Continue setup?",
+            &[],
+            &["Continue"]
+        )),
+        Some(0)
     );
     drop(session);
 

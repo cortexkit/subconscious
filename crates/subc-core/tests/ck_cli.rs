@@ -2109,6 +2109,7 @@ impl SetupFixture {
                         | "--dry-run"
                         | "--uninstall"
                         | "share-keys"
+                        | "join"
                         | "operator-prompt"
                 )
             })
@@ -3512,7 +3513,7 @@ fn setup_without_a_terminal_or_with_yes_skips_only_the_hub_without_a_choice() {
 }
 
 #[test]
-fn setup_adding_a_computer_prints_enrollment_pairing_and_join() {
+fn setup_adding_a_computer_without_a_terminal_prints_only_the_join_reminder() {
     let fixture = SetupFixture::installed("ck-setup-add-computer");
     let index = serve_signed_index(|base| setup_index(base, None));
     let output = fixture
@@ -3521,16 +3522,63 @@ fn setup_adding_a_computer_prints_enrollment_pairing_and_join() {
         .unwrap();
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
-    assert!(stdout.contains("joining your other computers is not finished"));
-    assert!(stdout.contains(
-        "On the new computer, run `ck callosum enroll`; approve the enrollment on an existing device."
-    ));
-    assert!(stdout.contains(
-        "On each computer, run `ck callosum pair --computer <name of the other computer>`."
-    ));
-    assert!(stdout.contains("On the new computer, run `ck hub join <hub computer>`."));
-    assert!(!stdout.contains("on both computers"));
+    assert!(stdout.contains("Done. 2 of 2 parts are installed and healthy."));
+    assert_eq!(
+        stdout
+            .matches("Join your other computers: run `ck setup join` in a terminal.")
+            .count(),
+        1
+    );
+    assert!(!stdout.contains("joining your other computers is not finished"));
+    assert!(!stdout.contains("ck callosum enroll"));
+    assert!(!stdout.contains("ck callosum pair --computer"));
+    assert!(!stdout.contains("ck hub join"));
     assert!(!stdout.contains("hub set self"));
+}
+
+#[test]
+fn setup_join_help_and_noninteractive_runs_do_not_start_joining() {
+    let fixture = SetupFixture::installed("ck-setup-join");
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let help = fixture
+        .command(&index, &["setup", "join", "--help"])
+        .output()
+        .unwrap();
+    assert_exit(&help, 0);
+    let help = text(&help.stdout);
+    assert!(help.contains("usage:\n  ck setup join"), "{help}");
+    assert!(
+        help.contains("Steps already finished are skipped."),
+        "{help}"
+    );
+
+    for args in [
+        &["setup", "join"][..],
+        &["setup", "join", "--yes"],
+        &["--json", "setup", "join"],
+    ] {
+        let output = fixture.command(&index, args).output().unwrap();
+        assert_exit(&output, 0);
+        assert_eq!(
+            text(&output.stdout).trim(),
+            "Join your other computers: run `ck setup join` in a terminal."
+        );
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn setup_join_refuses_when_cortexkit_is_not_installed() {
+    let fixture = SetupFixture::new("ck-setup-join-fresh", false);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let output = fixture
+        .command(&index, &["setup", "join"])
+        .env_remove("SUBC_CONNECTION_FILE")
+        .output()
+        .unwrap();
+    assert_exit(&output, 2);
+    assert!(text(&output.stderr)
+        .contains("CortexKit isn't set up on this computer yet. Run `ck setup` to install it."));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

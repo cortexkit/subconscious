@@ -1,0 +1,77 @@
+name: Documentation site
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'
+  push:
+    branches: [master]
+    paths:
+      - 'site/**'
+      - 'docs/site/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build documentation artifact
+    if: github.event_name != 'workflow_dispatch' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - &rust
+        uses: dtolnay/rust-toolchain@stable
+      - &build
+        name: Build static export
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: site/scripts/build.sh --build-ck
+      - &upload
+        name: Upload static export
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docs-site
+          path: site/out
+          if-no-files-found: error
+
+  deploy:
+    name: Build documentation artifact and deploy if enabled
+    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    env:
+      HAS_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+    steps:
+      - *checkout
+      - *node
+      - *rust
+      - *build
+      - *upload
+      - name: Confirm the selected ref is the default branch
+        id: default-ref
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # GitHub expression comparisons ignore case, but Git refs do not.
+          if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo 'matches=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install pinned Wrangler
+        if: &deploy_enabled ${{ steps.default-ref.outputs.matches == 'true' && vars.DOCS_SITE_DEPLOY == 'true' && env.HAS_CLOUDFLARE_API_TOKEN == 'true' }}
+        run: npm install --global wrangler@4.128.0
+      - name: Deploy static export
+        if: *deploy_enabled
+        env:
+          DOCS_SITE_DEPLOY: ${{ vars.DOCS_SITE_DEPLOY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: site/scripts/deploy.sh

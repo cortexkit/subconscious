@@ -7,6 +7,13 @@ dependencies, assemble the content, and export to `site/out/`. For a local
 preview instead, run `npm ci` and `CK_BIN=../target/release/ck npm run assemble`
 in this directory before `npm run dev`.
 
+The documentation workflow runs `site/scripts/build.sh --build-ck` to build
+`ck` and export in one command. It uploads `site/out/` as the `docs-site`
+artifact. Only a manual run from the default branch can deploy, and only with
+`DOCS_SITE_DEPLOY=true` and a `CLOUDFLARE_API_TOKEN` secret. Set the
+`CLOUDFLARE_ACCOUNT_ID` repository variable to select the Cloudflare account.
+The Worker config does not publish to a domain or enable a `workers.dev` URL.
+
 Assembly replaces `content/docs/` with stack pages and a page for every module
 in `components.json`. It reads GitHub releases using `GITHUB_TOKEN` when set;
 `GITHUB_API_URL` can point at a test server instead of `https://api.github.com`.
@@ -32,3 +39,5 @@ To run the export tests, build `ck` as above, then run `npm ci`,
 this directory. The tests replace the generated `content/docs/` and `out/`
 trees with fixture builds and serve the export over HTTP. Run
 `npm run test:assembly` separately for the assembly and settings fixtures.
+Run `node --test tests/deploy.test.ts` to build an export with fixture release
+inputs and check the deploy guards without contacting Cloudflare.

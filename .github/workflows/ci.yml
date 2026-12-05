@@ -213,6 +213,8 @@ jobs:
     # ubuntu-latest now resolves to 26.04, which the pinned Playwright Chromium
     # does not support yet.
     runs-on: ubuntu-24.04
+    # A passing run takes about 10 minutes; fail a hung one instead of waiting six hours.
+    timeout-minutes: 30
     permissions:
       contents: read
     env:

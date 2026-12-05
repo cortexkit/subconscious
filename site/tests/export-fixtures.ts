@@ -70,7 +70,11 @@ export async function exportFixtures(t: TestContext, site: string) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  t.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    // close() waits for active connections; a client's kept-alive request must not hang teardown.
+    server.closeAllConnections();
+  }));
   const address = server.address();
   assert(address && typeof address === 'object');
   api = `http://127.0.0.1:${address.port}`;

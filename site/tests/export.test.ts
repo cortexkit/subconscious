@@ -31,7 +31,15 @@ async function serveExport(t: TestContext) {
     out, '--listen', 'tcp://127.0.0.1:0', '--no-clipboard', '--no-request-logging',
   ], { cwd: site, env: { ...process.env, NO_UPDATE_CHECK: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
   const closed = once(server, 'close');
-  t.after(async () => { server.kill(); await closed; });
+  t.after(async () => {
+    // serve shuts down gracefully on SIGTERM and waits for open connections,
+    // and teardown can run while the browser still holds some. Force it after
+    // a few seconds so a lingering connection can't hang the test run.
+    server.kill();
+    const force = setTimeout(() => server.kill('SIGKILL'), 5_000);
+    await closed;
+    clearTimeout(force);
+  });
   const lines = createInterface({ input: server.stdout });
   for await (const line of lines) {
     const url = /Accepting connections at (http:\/\/127\.0\.0\.1:\d+)/.exec(line)?.[1];

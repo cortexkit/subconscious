@@ -2,6 +2,10 @@
 
 ## 0.24.87
 
+- `ck setup` waits for this computer's own link to its new hub (`fed.hub_state=ok`),
+  not only for the hub server (`fed.hub_setup=ready`), before turning on the
+  shared registry, and allows 120 s for it. Hub credentials come only after
+  that link, so the registry step no longer times out on a fresh computer.
 - The app and `ck upgrade` check registered module versions before using
   saved install records or running `--version`. An unreadable version skips
   that program and any programs it must update with, not the entire check.

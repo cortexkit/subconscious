@@ -26,7 +26,7 @@ const HUB_REMEDY: &str = "Run `ck callosum hub set self` later.";
 const REGISTRY_REMEDY: &str = "Run `ck projects log enable` later.";
 
 const HUB_SET_WINDOW: Duration = Duration::from_secs(45);
-const HUB_READY_WINDOW: Duration = Duration::from_secs(60);
+const HUB_READY_WINDOW: Duration = Duration::from_secs(120);
 const REGISTRY_WINDOW: Duration = Duration::from_secs(60);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_millis(250);
@@ -270,12 +270,15 @@ fn registry_failure(error: CallFailure) -> NotDone {
 
 async fn wait_for_hub(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
     let mut last_metrics = Value::Null;
-    // The local hub reports ready only after its credentials and streams are in place.
+    // The hub server reports `fed.hub_setup=ready` once its credentials and streams
+    // are in place. Hub credentials for modules are issued only after this
+    // computer's own leaf has linked to it (`fed.hub_state=ok`), which can come
+    // tens of seconds later, so the registry step waits for both.
     if time::timeout(HUB_READY_WINDOW, async {
         loop {
             if let Ok(mut health) = calls.hub_health().await {
                 let metrics = health["metrics"].take();
-                if metrics["fed.hub_setup"] == "ready" {
+                if metrics["fed.hub_setup"] == "ready" && metrics["fed.hub_state"] == "ok" {
                     return;
                 }
                 last_metrics = metrics;
@@ -289,8 +292,8 @@ async fn wait_for_hub(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
         return Ok(());
     }
     presentation::log(format!(
-        "Message hub readiness timed out (fed.hub_setup={}, fed.hub_setup_error={})",
-        last_metrics["fed.hub_setup"], last_metrics["fed.hub_setup_error"]
+        "Message hub readiness timed out (fed.hub_setup={}, fed.hub_setup_error={}, fed.hub_state={})",
+        last_metrics["fed.hub_setup"], last_metrics["fed.hub_setup_error"], last_metrics["fed.hub_state"]
     ));
     Err(NotDone {
         step: Step::Registry,
@@ -491,7 +494,14 @@ mod tests {
         async fn hub_health(&mut self) -> Result<Value, CallFailure> {
             self.requests.push("ckbus/health".into());
             let state = self.health_states.pop_front().unwrap_or("ready");
-            Ok(json!({"status":"ok","metrics":{"fed.hub_setup":state}}))
+            // A ready hub server with this computer's leaf linked, as ck-bus reports it;
+            // "ready_unlinked" is a ready server whose leaf hasn't linked yet.
+            let (setup, linked) = match state {
+                "ready" => ("ready", "ok"),
+                "ready_unlinked" => ("ready", "not_set_up"),
+                other => (other, "not_set_up"),
+            };
+            Ok(json!({"status":"ok","metrics":{"fed.hub_setup":setup,"fed.hub_state":linked}}))
         }
 
         async fn call(
@@ -573,9 +583,29 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn registry_waits_for_this_computers_link_after_the_hub_is_ready() {
+        let mut calls = FakeModules {
+            health_states: VecDeque::from(["ready_unlinked", "ready_unlinked", "ready"]),
+            ..FakeModules::default()
+        };
+        first_computer(&mut calls).await.unwrap();
+        assert_eq!(
+            calls.requests,
+            [
+                "callosum/callosum.devices_read",
+                "callosum/callosum.hub_set",
+                "ckbus/health",
+                "ckbus/health",
+                "ckbus/health",
+                "entorhinal/identity_log.enable"
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn hub_readiness_timeout_does_not_send_registry_enable() {
         let mut calls = FakeModules {
-            health_states: VecDeque::from(vec!["setting_up"; 61]),
+            health_states: VecDeque::from(vec!["setting_up"; 121]),
             ..FakeModules::default()
         };
         let started = Instant::now();

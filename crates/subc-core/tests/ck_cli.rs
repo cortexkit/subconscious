@@ -3625,7 +3625,7 @@ async fn setup_first_computer_puts_the_registry_refusal_in_the_log_not_the_summa
                         module_id: "ckbus".into(),
                         status: subc_protocol::session::HealthStatus::Ok,
                         detail: None,
-                        metrics: Some(json!({"fed.hub_setup":"ready"})),
+                        metrics: Some(json!({"fed.hub_setup":"ready","fed.hub_state":"ok"})),
                         summary: None,
                     },
                 )),

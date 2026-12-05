@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use ck_ui::app::{App, Tab};
 use ck_ui::live::{self, DaemonService, LiveOptions};
+use ck_ui::model::ServiceStatus;
 use ck_ui::time::Timestamp;
 use ck_ui::{Request, Theme};
 use ratatui::buffer::Buffer;
@@ -32,8 +33,8 @@ use ratatui::layout::Rect;
 struct LookOnly;
 
 impl DaemonService for LookOnly {
-    fn service_status(&self) -> String {
-        "unknown".into()
+    fn service_status(&self) -> ServiceStatus {
+        ServiceStatus::Other("unknown".into())
     }
     fn start_service(&self) -> Result<String, String> {
         Err("live_frame only looks".into())

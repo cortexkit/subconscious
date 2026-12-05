@@ -16,7 +16,9 @@ use ratatui::Terminal;
 use tokio::sync::watch;
 
 use crate::draw::{tab_spans, Canvas};
-use crate::model::{ActionKind, Daemon, LogView, Module, PaletteCommand, Panel, Snapshot, Status};
+use crate::model::{
+    ActionKind, Daemon, LogView, Module, PaletteCommand, Panel, ServiceStatus, Snapshot, Status,
+};
 use crate::pairing::flow::{Flow, Reading};
 use crate::screens::activity::ActivityState;
 use crate::screens::agents::AgentsState;
@@ -120,6 +122,7 @@ pub struct App {
     /// Seconds since the app started.
     pub tick: u64,
     pub quit: bool,
+    setup_requested: bool,
     /// The window's columns and rows as of the last event. Moving through
     /// Home's attention list depends on how many rows the layout gives it.
     pub size: (u16, u16),
@@ -185,6 +188,7 @@ impl App {
             palette_sel: 0,
             tick: 0,
             quit: false,
+            setup_requested: false,
             size: (120, 36),
             back: None,
             log: None,
@@ -347,7 +351,7 @@ impl App {
             // screen until the daemon is back rather than giving way to the
             // daemon-down screen.
             if !upgrade_holds_screen(snap, now) {
-                if self.down_log {
+                if self.down_log && d.service != ServiceStatus::NotInstalled {
                     let panel = Panel::new(
                         snap.daemon.received_at,
                         LogView {
@@ -500,10 +504,17 @@ impl App {
             // restarting.
             return false;
         }
-        if matches!(snap.daemon.data, Daemon::Down(_)) {
+        if let Daemon::Down(d) = &snap.daemon.data {
             match key.code {
                 KeyCode::Char('q') => self.request_quit(),
+                KeyCode::Enter if d.service == ServiceStatus::NotInstalled => {
+                    self.setup_requested = true;
+                }
+                _ if d.service == ServiceStatus::NotInstalled => return false,
                 KeyCode::Char('t') => self.theme = self.theme.toggled(),
+                KeyCode::Enter if !self.down_log && d.service.needs_setup() => {
+                    self.setup_requested = true;
+                }
                 KeyCode::Enter if !self.down_log => self.requests.push(Request::StartDaemon),
                 KeyCode::Char('l') => self.down_log = !self.down_log,
                 KeyCode::Esc if self.down_log => self.down_log = false,
@@ -1794,13 +1805,20 @@ fn forward_requests(
 /// The shortest time between two frames: at most 60 a second.
 const FRAME: Duration = Duration::from_micros(16_667);
 
-/// Runs the app full screen until the user quits, showing whatever snapshot
-/// `rx` holds.
-pub async fn run(rx: watch::Receiver<Snapshot>) -> io::Result<()> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RunExit {
+    Quit,
+    /// The app has closed and restored the terminal for interactive setup.
+    Setup,
+}
+
+/// Runs the app full screen until the user quits or chooses setup, showing
+/// whatever snapshot `rx` holds.
+pub async fn run(rx: watch::Receiver<Snapshot>) -> io::Result<RunExit> {
     run_with(rx, RunOptions::default()).await
 }
 
-pub async fn run_with(rx: watch::Receiver<Snapshot>, options: RunOptions) -> io::Result<()> {
+pub async fn run_with(rx: watch::Receiver<Snapshot>, options: RunOptions) -> io::Result<RunExit> {
     let prev_hook = install_panic_hook();
     let result = async {
         let mut guard = TerminalGuard::enter(io::stdout(), CrosstermRawMode)?;
@@ -1813,7 +1831,7 @@ pub async fn run_with(rx: watch::Receiver<Snapshot>, options: RunOptions) -> io:
     result
 }
 
-async fn event_loop(mut rx: watch::Receiver<Snapshot>, options: RunOptions) -> io::Result<()> {
+async fn event_loop(mut rx: watch::Receiver<Snapshot>, options: RunOptions) -> io::Result<RunExit> {
     // Ask for the background color before anything else reads terminal
     // input, so the reply isn't taken for key presses.
     let theme = tokio::task::spawn_blocking(detect_theme)
@@ -1840,8 +1858,11 @@ async fn event_loop(mut rx: watch::Receiver<Snapshot>, options: RunOptions) -> i
     }
 
     loop {
+        if app.setup_requested {
+            return Ok(RunExit::Setup);
+        }
         if app.quit {
-            return Ok(());
+            return Ok(RunExit::Quit);
         }
         let frame_at = last_draw + FRAME;
         tokio::select! {
@@ -1863,7 +1884,7 @@ async fn event_loop(mut rx: watch::Receiver<Snapshot>, options: RunOptions) -> i
                     forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
                 }
                 Some(Err(e)) => return Err(e),
-                None => return Ok(()),
+                None => return Ok(RunExit::Quit),
             },
             _ = ticker.tick() => {
                 app.tick += 1;
@@ -1894,6 +1915,36 @@ mod tests {
     use super::*;
     use crate::live::schedule::Showing;
     use crate::live::{assemble, State};
+
+    #[test]
+    fn down_screen_enter_requests_setup_only_when_the_service_needs_it() {
+        for service in [ServiceStatus::NotInstalled, ServiceStatus::NotLoaded] {
+            let has_log = service == ServiceStatus::NotLoaded;
+            let mut snap = Snapshot::fixture_daemon_down();
+            let Daemon::Down(down) = &mut snap.daemon.data else {
+                panic!("expected a stopped daemon");
+            };
+            down.service = service;
+
+            let mut app = App::new(Theme::test());
+            app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), &snap);
+            assert_eq!(app.down_log, has_log);
+            assert!(!app.setup_requested);
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snap);
+            if app.down_log {
+                assert!(!app.setup_requested);
+                app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &snap);
+                app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snap);
+            }
+            assert!(app.setup_requested);
+            assert!(app.requests.is_empty());
+
+            let mut app = App::new(Theme::test());
+            app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), &snap);
+            assert!(app.quit);
+            assert!(!app.setup_requested);
+        }
+    }
 
     #[test]
     fn the_run_loop_tells_the_live_layer_what_shows_each_time_it_changes() {

@@ -185,7 +185,7 @@ async fn connect(
 /// seconds.
 async fn supervise(shared: Arc<Shared>, file: Option<PathBuf>) {
     loop {
-        match connect(file.as_deref(), CALL_TIMEOUT).await {
+        let failure = match connect(file.as_deref(), CALL_TIMEOUT).await {
             Ok((consumer, daemon_ver)) => {
                 let consumer = Arc::new(consumer);
                 let dropped = Arc::new(Notify::new());
@@ -231,26 +231,30 @@ async fn supervise(shared: Arc<Shared>, file: Option<PathBuf>) {
                         });
                     }
                 });
+                None
             }
-            Err(reason) => shared.update(|s| {
+            Err(reason) => Some(reason),
+        };
+        let service = Arc::clone(&shared.service);
+        let observed = tokio::task::spawn_blocking(move || {
+            (service.service_status(), service.daemon_log_tail(40))
+        })
+        .await;
+        // Publish the first down screen with its service state, not before
+        // we know whether the person needs to set up or start the daemon.
+        shared.update(|s| {
+            if let Some(reason) = failure {
                 let lost_at = match &s.connection {
                     Connection::Down { lost_at, .. } => *lost_at,
                     _ => None,
                 };
                 s.connection = Connection::Down { lost_at, reason };
-            }),
-        }
-        let service = Arc::clone(&shared.service);
-        if let Ok((status, tail)) = tokio::task::spawn_blocking(move || {
-            (service.service_status(), service.daemon_log_tail(40))
-        })
-        .await
-        {
-            shared.update(|s| {
+            }
+            if let Ok((status, tail)) = observed {
                 s.service = status;
                 s.daemon_log = tail;
-            });
-        }
+            }
+        });
         tokio::time::sleep(secs(every::RECONNECT)).await;
     }
 }

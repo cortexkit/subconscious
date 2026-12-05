@@ -55,12 +55,18 @@ pub(super) enum Extra {
     ShareKeys(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SetupCompletion {
+    Completed,
+    Skipped,
+}
+
 pub(super) async fn setup_command(
     program: &Path,
     request: &setup::SetupRequest,
     ckni: bool,
     json: bool,
-) -> Result<(), CkError> {
+) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation;
 
     let term = std::env::var("TERM").ok();
@@ -79,7 +85,7 @@ pub(super) async fn setup_command(
     };
     // The screen shows an error until it closes; ck prints it afterwards.
     let error = match &result {
-        Ok(()) | Err(CkError::RenderedExit { .. }) => None,
+        Ok(_) | Err(CkError::RenderedExit { .. }) => None,
         Err(error) => Some(error.to_string()),
     };
     session.finish(error.as_deref());
@@ -91,7 +97,7 @@ async fn run_setup(
     request: &setup::SetupRequest,
     ckni: bool,
     session: &subc_core::setup::presentation::SetupSession,
-) -> Result<(), CkError> {
+) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation::{self, PartState, SetupEvent};
 
     let settings_path = subc_daemon::daemon_config::default_config_path();
@@ -106,7 +112,7 @@ async fn run_setup(
         log_setup_outcomes(&plan);
         session.check().map_err(CkError::Message)?;
         return if plan.is_authorized() {
-            Ok(())
+            Ok(SetupCompletion::Skipped)
         } else {
             Err(CkError::RenderedExit { exit_code: 1 })
         };
@@ -130,7 +136,10 @@ async fn run_setup(
             session.important(&line);
         }
         log_setup_outcomes(&plan);
-        return session.check().map_err(CkError::Message);
+        return session
+            .check()
+            .map(|()| SetupCompletion::Skipped)
+            .map_err(CkError::Message);
     }
 
     let started = backend.presentation_start(&observed, &plan, request);
@@ -154,7 +163,10 @@ async fn run_setup(
             }
         }
         presentation::emit(SetupEvent::Summary { settings_path });
-        return session.check().map_err(CkError::Message);
+        return session
+            .check()
+            .map(|()| SetupCompletion::Completed)
+            .map_err(CkError::Message);
     }
 
     if request.dry_run {
@@ -165,7 +177,10 @@ async fn run_setup(
             .print_proposed_diffs(&plan, request)
             .map_err(CkError::Message)?;
         presentation::emit(SetupEvent::Summary { settings_path });
-        return session.check().map_err(CkError::Message);
+        return session
+            .check()
+            .map(|()| SetupCompletion::Skipped)
+            .map_err(CkError::Message);
     }
 
     let (stdin_terminal, stdout_terminal) = (io::stdin().is_terminal(), io::stdout().is_terminal());
@@ -187,7 +202,10 @@ async fn run_setup(
     })?;
     if !confirmed {
         presentation::emit(SetupEvent::NothingChanged);
-        return session.check().map_err(CkError::Message);
+        return session
+            .check()
+            .map(|()| SetupCompletion::Skipped)
+            .map_err(CkError::Message);
     }
     if let Some(paused) = paused {
         backend
@@ -223,7 +241,10 @@ async fn run_setup(
         ck_hub_setup::run_setup(computer).await;
     }
     presentation::emit(SetupEvent::Summary { settings_path });
-    session.check().map_err(CkError::Message)
+    session
+        .check()
+        .map(|()| SetupCompletion::Completed)
+        .map_err(CkError::Message)
 }
 
 fn log_setup_outcomes(plan: &setup::SetupPlan) {

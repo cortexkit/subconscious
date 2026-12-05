@@ -4,7 +4,7 @@
 //! The app shows a [`model::Snapshot`] it reads from a `watch` channel and
 //! never waits on the network itself; whoever owns the channel fetches the
 //! data, and [`live`] is the owner that reads it from the daemon and its
-//! modules. [`app::run`] takes over the terminal until the user quits.
+//! modules. [`app::run`] takes over the terminal until the user quits or chooses setup.
 
 #![forbid(unsafe_code)]
 
@@ -23,7 +23,7 @@ pub mod theme;
 pub mod time;
 pub mod upgrade;
 
-pub use app::{run, run_with, App, Request, RunOptions};
+pub use app::{run, run_with, App, Request, RunExit, RunOptions};
 pub use model::Snapshot;
 pub use theme::Theme;
 

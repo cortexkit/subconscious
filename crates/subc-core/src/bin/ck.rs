@@ -30,6 +30,8 @@ mod ck_hub;
 mod ck_hub_setup;
 mod ck_rescan_text;
 mod ck_setup_cli;
+mod ck_startup;
+use ck_startup::{decorate_error, run_app};
 mod ck_upgrade_cli;
 use ck_upgrade_cli::upgrade_command;
 mod ck_upgrade_in_place;
@@ -67,9 +69,7 @@ use std::{
     fmt, fs,
     io::{self, IsTerminal},
     path::{Path, PathBuf},
-    process,
-    sync::Arc,
-    thread,
+    process, thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -429,6 +429,10 @@ pub(crate) async fn main() {
     ck_help::dispatch_early(&argv, ckni);
     match run(argv).await {
         Ok(()) => process::exit(0),
+        Err(err @ CkError::NotSetUp { json: true }) => {
+            ck_startup::print_not_set_up_json();
+            process::exit(err.exit_code());
+        }
         Err(err) if ckni => {
             if let Some(text) = ckni::error_text(&err) {
                 eprintln!("{text}");
@@ -505,7 +509,9 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         return module_check_script(&running_executable()?, file, *runtime).await;
     }
     if let Command::Setup(request) = &args.command {
-        return ck_setup_cli::setup_command(&running_executable()?, request, ckni, args.json).await;
+        return ck_setup_cli::setup_command(&running_executable()?, request, ckni, args.json)
+            .await
+            .map(|_| ());
     }
     if let Command::SetupExtra(action) = args.command {
         return ck_setup_cli::run(action, args.subc, ckni).await;
@@ -780,37 +786,6 @@ async fn fleet_lint_command(config: Option<&Path>, verbose: bool) -> Result<(), 
     }
 }
 
-/// The full-screen app, fed by the live layer from the daemon whose
-/// connection file `--subc` gives, or the one discovery finds.
-async fn run_app(subc: Option<&Path>) -> Result<(), CkError> {
-    let service = Arc::new(CkDaemonService {
-        subc: subc.map(Path::to_path_buf),
-    });
-    let mut options = ck_ui::live::LiveOptions::new(subc.map(Path::to_path_buf), service);
-    // Settings → Updates runs the same engine as `ck upgrade`, for this ck.
-    // Without its own path, ck can't tell which installed ck it is, and the
-    // section says it can't check.
-    if let Ok(executable) = running_executable() {
-        options.upgrade = Some(Arc::new(setup::wizard::SetupUpgradeService::new(
-            executable,
-            Box::new(ck_upgrade_cli::CkUpgradeDaemon {
-                subc: subc.map(Path::to_path_buf),
-            }),
-            tokio::runtime::Handle::current(),
-        )));
-    }
-    let live = ck_ui::live::start(options);
-    ck_ui::run_with(
-        live.snapshots,
-        ck_ui::RunOptions {
-            requests: Some(live.requests),
-            ..ck_ui::RunOptions::default()
-        },
-    )
-    .await
-    .map_err(|error| CkError::Message(format!("the ck app stopped: {error}")))
-}
-
 /// What the app's daemon-down screen asks of `ck`: the setup engine's view
 /// of the installed service, the operation that starts it, the daemon's own log as `ck
 /// daemon triage` reads it, and the data home.
@@ -819,10 +794,8 @@ struct CkDaemonService {
 }
 
 impl ck_ui::live::DaemonService for CkDaemonService {
-    fn service_status(&self) -> String {
-        setup::installed_service_facts()
-            .map(|facts| facts.summary())
-            .unwrap_or_else(|_| "unknown".to_string())
+    fn service_status(&self) -> ck_ui::model::ServiceStatus {
+        ck_startup::service_status(self.subc.as_deref())
     }
 
     fn start_service(&self) -> Result<String, String> {
@@ -7148,37 +7121,12 @@ fn decode_error_body(body: &[u8]) -> String {
     }
 }
 
-fn decorate_error(error: CkError, json: bool, subc: Option<&Path>) -> CkError {
-    if json {
-        return error;
-    }
-    let footer = match &error {
-        CkError::Discovery { .. } | CkError::Connection { .. } => Some(
-            "Check the connection file path above, then run `ck daemon --subc <connection-file>`"
-                .to_string(),
-        ),
-        CkError::Rejected { message, .. }
-            if message.contains("module_id '") && message.contains("not supervised") =>
-        {
-            Some(next_step("ck module list", "to see valid module ids", subc))
-        }
-        CkError::Rejected { message, .. } if message.contains("unknown provider '") => {
-            Some(next_step("ck quota", "to list connected providers", subc))
-        }
-        _ => None,
-    };
-    match footer {
-        Some(footer) => CkError::WithFooter {
-            error: Box::new(error),
-            footer,
-        },
-        None => error,
-    }
-}
-
 #[derive(Debug)]
 enum CkError {
     Usage(String),
+    NotSetUp {
+        json: bool,
+    },
     Discovery {
         tried: Vec<TriedCandidate>,
     },
@@ -7257,7 +7205,7 @@ impl CkError {
 
     fn exit_code(&self) -> i32 {
         match self {
-            Self::Usage(_) | Self::Discovery { .. } => 2,
+            Self::Usage(_) | Self::NotSetUp { .. } | Self::Discovery { .. } => 2,
             Self::Connection { .. } => 3,
             Self::Rejected { .. }
             | Self::Message(_)
@@ -7281,6 +7229,7 @@ impl fmt::Display for CkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(message) => write!(f, "{message}"),
+            Self::NotSetUp { .. } => f.write_str(ck_startup::NOT_SET_UP_MESSAGE),
             Self::Discovery { tried } => {
                 let rendered = tried
                     .iter()

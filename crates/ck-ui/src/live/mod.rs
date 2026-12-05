@@ -86,7 +86,7 @@ pub mod every {
 /// manager commands); the live layer calls them off the async runtime.
 pub trait DaemonService: Send + Sync + 'static {
     /// The service manager's view, such as "loaded · restarts on failure".
-    fn service_status(&self) -> String;
+    fn service_status(&self) -> crate::model::ServiceStatus;
     /// Starts the installed service. `Ok` carries what happened, `Err` why
     /// it couldn't.
     fn start_service(&self) -> Result<String, String>;
@@ -136,8 +136,8 @@ pub struct ModuleLogLine {
 pub struct NoService;
 
 impl DaemonService for NoService {
-    fn service_status(&self) -> String {
-        "unknown".into()
+    fn service_status(&self) -> crate::model::ServiceStatus {
+        crate::model::ServiceStatus::Other("unknown".into())
     }
     fn start_service(&self) -> Result<String, String> {
         Err("this program can't start the daemon".into())
@@ -408,7 +408,7 @@ pub struct State {
     pub pending_restarts: std::collections::HashSet<String>,
     /// The status each module had when ck last looked, and since when.
     pub status_since: HashMap<String, (Status, Option<Timestamp>)>,
-    pub service: String,
+    pub service: crate::model::ServiceStatus,
     pub daemon_log: Vec<String>,
     pub down_note: Option<String>,
     /// The latest results of the Add a phone exchange, numbered in arrival
@@ -484,7 +484,7 @@ impl State {
             last_result: None,
             pending_restarts: std::collections::HashSet::new(),
             status_since: HashMap::new(),
-            service: "unknown".into(),
+            service: crate::model::ServiceStatus::Other("unknown".into()),
             daemon_log: Vec::new(),
             down_note: None,
             pairing: std::collections::VecDeque::new(),

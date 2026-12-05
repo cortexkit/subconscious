@@ -482,7 +482,7 @@ fn the_down_screen_starts_the_service_shows_the_log_and_says_how_it_waits() {
         stopped_at: None,
         stopped_by: String::new(),
         last_line: "unknown".into(),
-        service: "unknown".into(),
+        service: ck_ui::model::ServiceStatus::Other("unknown".into()),
         note: None,
         log_tail: Vec::new(),
     });

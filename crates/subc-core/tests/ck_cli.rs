@@ -9557,20 +9557,94 @@ async fn quota_json_emits_wrapped_reply_verbatim() {
 }
 
 #[test]
-fn discovery_failure_lists_tried_paths_and_exits_2() {
+fn discovery_failure_without_a_service_suggests_setup_in_text_and_json() {
+    let run = |args: &[&str]| {
+        ck_command()
+            .args(args)
+            .env_remove("SUBC_CONNECTION_FILE")
+            .output()
+            .unwrap()
+    };
+    let message = "CortexKit isn't set up on this computer yet. Run `ck setup` to install it.";
+
+    let output = run(&["module", "list"]);
+    assert_exit(&output, 2);
+    assert!(output.stdout.is_empty());
+    assert_eq!(text(&output.stderr), format!("{message}\n"));
+
+    let output = run(&["module", "list", "--json"]);
+    assert_exit(&output, 2);
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"code": "not_set_up", "message": message})
+    );
+}
+
+#[test]
+fn discovery_failure_for_a_named_daemon_does_not_suggest_local_setup() {
+    let temp = TempDir::new("ck-named-daemon");
+    let missing = temp.path().join("missing.json");
+    for mut command in [
+        {
+            let mut command = ck_command();
+            command.arg("--subc").arg(&missing);
+            command
+        },
+        {
+            let mut command = ck_command();
+            command.env("SUBC_CONNECTION_FILE", &missing);
+            command
+        },
+    ] {
+        let output = command.args(["module", "list"]).output().unwrap();
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty());
+        let stderr = text(&output.stderr);
+        assert!(
+            stderr.contains("no usable subc connection file found"),
+            "{stderr}"
+        );
+        assert!(stderr.contains(&missing.display().to_string()), "{stderr}");
+        assert!(!stderr.contains("Run `ck setup`"), "{stderr}");
+    }
+}
+
+#[test]
+fn discovery_failure_when_the_installed_daemon_is_stopped_lists_tried_paths() {
     let runtime = TempDir::new("ck-empty-runtime");
     let home = TempDir::new("ck-empty-home");
     let tmp = TempDir::new("ck-empty-tmp");
+    let definition = runtime_definition(home.path());
+    fs::create_dir_all(definition.parent().unwrap()).unwrap();
+    fs::write(&definition, "Restart=on-failure\n").unwrap();
 
-    let output = ck_command()
-        .args(["module", "list", "--json"])
-        .env("XDG_RUNTIME_DIR", runtime.path())
-        .env("HOME", home.path())
-        .env("TMPDIR", tmp.path())
-        .env("TMP", tmp.path())
-        .env("TEMP", tmp.path())
-        .output()
-        .unwrap();
+    #[cfg(unix)]
+    let tools = TempDir::new("ck-stopped-service-manager");
+    #[cfg(unix)]
+    write_executable(
+        &tools.path().join(service_manager_program()),
+        "#!/bin/sh\ncase \"$*\" in *is-active*) echo inactive; exit 3;; esac\necho 'state = not running'\n",
+    );
+
+    let run = |args: &[&str]| {
+        let mut command = ck_command();
+        #[cfg(unix)]
+        command.env("PATH", tools.path());
+        command
+            .args(args)
+            .env_remove("SUBC_CONNECTION_FILE")
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("TMPDIR", tmp.path())
+            .env("TMP", tmp.path())
+            .env("TEMP", tmp.path())
+            .output()
+            .unwrap()
+    };
+    let output = run(&["module", "list", "--json"]);
 
     assert_exit(&output, 2);
     assert!(
@@ -9595,15 +9669,7 @@ fn discovery_failure_lists_tried_paths_and_exits_2() {
     assert!(stderr.contains(&home_connection_file(home.path()).display().to_string()));
     assert!(stderr.contains(&tmp.path().display().to_string()));
 
-    let text_output = ck_command()
-        .args(["module", "list"])
-        .env("XDG_RUNTIME_DIR", runtime.path())
-        .env("HOME", home.path())
-        .env("TMPDIR", tmp.path())
-        .env("TMP", tmp.path())
-        .env("TEMP", tmp.path())
-        .output()
-        .unwrap();
+    let text_output = run(&["module", "list"]);
     assert_exit(&text_output, 2);
     let text_stderr = text(&text_output.stderr);
     assert!(text_stderr.contains("next:"), "stderr:\n{text_stderr}");

@@ -249,7 +249,7 @@ pub(super) fn color_enabled(ckni: bool, stdout_terminal: bool, no_color: bool) -
 
 pub(super) fn exit_code(error: &CkError) -> i32 {
     match error {
-        CkError::Usage(_) | CkError::FleetLintConfig(_) => 2,
+        CkError::Usage(_) | CkError::NotSetUp { .. } | CkError::FleetLintConfig(_) => 2,
         CkError::Discovery { .. } | CkError::Connection { .. } => 3,
         CkError::WithFooter { error, .. } => exit_code(error),
         CkError::StackWindowExit { exit_code } | CkError::DaemonUpgradeExit { exit_code } => {
@@ -283,6 +283,10 @@ fn error_parts(error: &CkError) -> Option<(&str, String, String)> {
         CkError::Usage(_) | CkError::FleetLintConfig(_) => {
             ("usage", "Run ckni --help for the commands.".into())
         }
+        CkError::NotSetUp { .. } => (
+            super::ck_startup::NOT_SET_UP_CODE,
+            "After setup finishes, try the command again.".into(),
+        ),
         CkError::Discovery { .. } | CkError::Connection { .. } => (
             "daemon_unreachable",
             "Check the connection file, then run ckni daemon --subc <connection-file>.".into(),

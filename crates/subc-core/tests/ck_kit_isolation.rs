@@ -40,9 +40,27 @@ fn tried_paths(stderr: &str) -> Vec<String> {
         .collect()
 }
 
+/// Where setup installs the daemon's service definition for a `ck` run by the
+/// kit: under its HOME, or on Linux under its `XDG_CONFIG_HOME`, which the
+/// systemd user manager searches. With it present, `ck` treats CortexKit as
+/// installed, so a failed discovery reports the connection-file paths it
+/// tried instead of offering setup.
+fn service_definition(client_root: &Path) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        client_root.join("home/Library/LaunchAgents/cortexkit.subc.plist")
+    } else if cfg!(windows) {
+        client_root.join("home/cortexkit-subc-daemon.xml")
+    } else {
+        client_root.join("config/systemd/user/cortexkit-subc.service")
+    }
+}
+
 #[test]
 fn ck_in_the_kit_reaches_only_the_kit_daemon() {
     let kit = Kit::boot("ck-kit-isolation", &[]);
+    let definition = service_definition(&kit.client_root());
+    std::fs::create_dir_all(definition.parent().unwrap()).unwrap();
+    std::fs::write(&definition, "").unwrap();
 
     // Without --subc, ck looks only inside the test's own folders and finds
     // nothing there.

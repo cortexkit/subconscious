@@ -2,6 +2,8 @@
 
 ## 0.9.21
 
+- The app offers “Set up now” when the daemon service isn't installed and
+  “Repair with setup” when it's installed but not loaded.
 - Home and Agents say when agent states are unavailable and show “No agents
   yet” for an empty list. Agent activity comes from the current fleet status
   operation; session residence does not stand in for machine location.

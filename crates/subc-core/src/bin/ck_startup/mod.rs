@@ -1,0 +1,117 @@
+use std::{env, path::Path, sync::Arc};
+
+use ck_ui::{model::ServiceStatus, RunExit};
+
+use super::{
+    ck_setup_cli, ck_upgrade_cli, next_step, running_executable, setup, CkDaemonService, CkError,
+};
+
+pub(super) const NOT_SET_UP_MESSAGE: &str =
+    "CortexKit isn't set up on this computer yet. Run `ck setup` to install it.";
+pub(super) const NOT_SET_UP_CODE: &str = "not_set_up";
+
+pub(super) fn print_not_set_up_json() {
+    println!(
+        "{}",
+        serde_json::json!({"code": NOT_SET_UP_CODE, "message": NOT_SET_UP_MESSAGE})
+    );
+}
+
+fn uses_default_connection(connection: Option<&Path>) -> bool {
+    connection.is_none()
+        && !env::var_os("SUBC_CONNECTION_FILE").is_some_and(|value| !value.is_empty())
+}
+
+pub(super) fn service_status(connection: Option<&Path>) -> ServiceStatus {
+    match setup::installed_service_facts() {
+        Ok(facts) if uses_default_connection(connection) && !facts.installed => {
+            ServiceStatus::NotInstalled
+        }
+        Ok(facts) if uses_default_connection(connection) && !facts.loaded => {
+            ServiceStatus::NotLoaded
+        }
+        Ok(facts) => ServiceStatus::Other(facts.summary()),
+        Err(_) => ServiceStatus::Other("unknown".into()),
+    }
+}
+
+pub(super) fn decorate_error(error: CkError, json: bool, subc: Option<&Path>) -> CkError {
+    // An explicitly selected daemon needn't be installed as a local service.
+    if matches!(error, CkError::Discovery { .. })
+        && uses_default_connection(subc)
+        && setup::installed_service_facts().is_ok_and(|facts| !facts.installed)
+    {
+        return CkError::NotSetUp { json };
+    }
+    if json {
+        return error;
+    }
+    let footer = match &error {
+        CkError::Discovery { .. } | CkError::Connection { .. } => Some(
+            "Check the connection file path above, then run `ck daemon --subc <connection-file>`"
+                .to_string(),
+        ),
+        CkError::Rejected { message, .. }
+            if message.contains("module_id '") && message.contains("not supervised") =>
+        {
+            Some(next_step("ck module list", "to see valid module ids", subc))
+        }
+        CkError::Rejected { message, .. } if message.contains("unknown provider '") => {
+            Some(next_step("ck quota", "to list connected providers", subc))
+        }
+        _ => None,
+    };
+    match footer {
+        Some(footer) => CkError::WithFooter {
+            error: Box::new(error),
+            footer,
+        },
+        None => error,
+    }
+}
+
+/// Runs the app and hands the restored terminal to the normal setup flow if
+/// requested. The live layer keeps watching for the daemon while setup runs.
+pub(super) async fn run_app(subc: Option<&Path>) -> Result<(), CkError> {
+    let service = Arc::new(CkDaemonService {
+        subc: subc.map(Path::to_path_buf),
+    });
+    let mut options = ck_ui::live::LiveOptions::new(subc.map(Path::to_path_buf), service);
+    // Settings → Updates runs the same engine as `ck upgrade`, for this ck.
+    // Without its own path, ck can't tell which installed ck it is, and the
+    // section says it can't check.
+    if let Ok(executable) = running_executable() {
+        options.upgrade = Some(Arc::new(setup::wizard::SetupUpgradeService::new(
+            executable,
+            Box::new(ck_upgrade_cli::CkUpgradeDaemon {
+                subc: subc.map(Path::to_path_buf),
+            }),
+            tokio::runtime::Handle::current(),
+        )));
+    }
+    let live = ck_ui::live::start(options);
+    loop {
+        let exit = ck_ui::run_with(
+            live.snapshots.clone(),
+            ck_ui::RunOptions {
+                requests: Some(live.requests.clone()),
+                ..ck_ui::RunOptions::default()
+            },
+        )
+        .await
+        .map_err(|error| CkError::Message(format!("the ck app stopped: {error}")))?;
+        if exit == RunExit::Quit {
+            return Ok(());
+        }
+        let setup = ck_setup_cli::setup_command(
+            &running_executable()?,
+            &setup::SetupRequest::install(Vec::new()),
+            false,
+            false,
+        )
+        .await?;
+        if setup == ck_setup_cli::SetupCompletion::Skipped {
+            return Ok(());
+        }
+    }
+}

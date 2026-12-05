@@ -386,6 +386,20 @@ pub struct DaemonRunning {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum ServiceStatus {
+    NotInstalled,
+    NotLoaded,
+    /// The service is loaded, or the manager's state isn't known.
+    Other(String),
+}
+
+impl ServiceStatus {
+    pub fn needs_setup(&self) -> bool {
+        matches!(self, Self::NotInstalled | Self::NotLoaded)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct DaemonDown {
     /// When the daemon stopped, if anything says.
     pub stopped_at: Option<Timestamp>,
@@ -394,7 +408,7 @@ pub struct DaemonDown {
     /// The daemon's last log line.
     pub last_line: String,
     /// The service manager's view, such as "loaded · restarts on failure".
-    pub service: String,
+    pub service: ServiceStatus,
     /// A line under the buttons: what starting the service did, or how ck is
     /// waiting for the daemon to come back.
     pub note: Option<String>,
@@ -1155,7 +1169,7 @@ impl Snapshot {
                 stopped_at: Some(fixture::today(now, "09:29:51")),
                 stopped_by: "by launchd, a normal shutdown".into(),
                 last_line: "subc daemon stopping: SIGTERM".into(),
-                service: "loaded · restarts on failure".into(),
+                service: ServiceStatus::Other("loaded · restarts on failure".into()),
                 note: None,
                 log_tail: Vec::new(),
             }),

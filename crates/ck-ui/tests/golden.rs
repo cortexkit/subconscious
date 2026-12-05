@@ -5,6 +5,7 @@
 
 use ck_ui::app::{App, Overlay, Request, Tab};
 use ck_ui::live::settings::{PreviewOutcome, PreviewReply};
+use ck_ui::model::{Daemon, ServiceStatus};
 use ck_ui::screens::logs::LogState;
 use ck_ui::time::{Timestamp, UtcOffset};
 use ck_ui::{Snapshot, Theme};
@@ -523,6 +524,26 @@ fn help_120x36() {
 #[test]
 fn down_120x36() {
     check("down-120x36", &app(), &Snapshot::fixture_daemon_down());
+}
+
+#[test]
+fn down_not_set_up_120x36() {
+    let mut snap = Snapshot::fixture_daemon_down();
+    let Daemon::Down(down) = &mut snap.daemon.data else {
+        panic!("expected a stopped daemon");
+    };
+    down.service = ServiceStatus::NotInstalled;
+    check("down-not-set-up-120x36", &app(), &snap);
+}
+
+#[test]
+fn down_installed_not_loaded_120x36() {
+    let mut snap = Snapshot::fixture_daemon_down();
+    let Daemon::Down(down) = &mut snap.daemon.data else {
+        panic!("expected a stopped daemon");
+    };
+    down.service = ServiceStatus::NotLoaded;
+    check("down-installed-not-loaded-120x36", &app(), &snap);
 }
 
 #[test]

@@ -2,6 +2,9 @@
 
 ## 0.24.87
 
+- When the daemon service isn't installed, bare `ck` offers interactive setup
+  and reopens the app after setup completes. Daemon commands tell you to run
+  `ck setup` if they can't find a daemon and its service isn't installed.
 - `ck setup` waits for this computer's own link to its new hub (`fed.hub_state=ok`),
   not only for the hub server (`fed.hub_setup=ready`), before turning on the
   shared registry, and allows 120 s for it. Hub credentials come only after

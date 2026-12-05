@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.19
+
+- Discard buffered keys before a setup question or summary accepts input.
+
 ## 0.9.18
 
 - Home hides the optional Build server panel rows and heading warning when

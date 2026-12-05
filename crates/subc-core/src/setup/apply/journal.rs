@@ -60,7 +60,6 @@ impl SetupBackend {
     ) -> Result<(), String> {
         let mut groups = BTreeMap::<Component, Vec<SetupOperation>>::new();
         let mut message_plane = Vec::new();
-        let mut plexus_policies = false;
         let mut monitor = None;
         for operation in plan
             .operations
@@ -74,10 +73,6 @@ impl SetupBackend {
                     | SetupOperation::ConfigureMessageBus
             ) {
                 message_plane.push(operation);
-                continue;
-            }
-            if matches!(operation, SetupOperation::EnablePlexusAgentPolicies) {
-                plexus_policies = true;
                 continue;
             }
             if let SetupOperation::MonitorNatsServer { target } = operation {
@@ -181,10 +176,6 @@ impl SetupBackend {
             }
             self.inventory.commit_transaction(&mut recovery)?;
             self.complete_part(component, &subplan.operations);
-        }
-        if plexus_policies {
-            // The operator owns this change; do not ask until Plexus is committed.
-            self.apply(&SetupOperation::EnablePlexusAgentPolicies)?;
         }
         if let Some(target) = monitor {
             check_monitor_ownership(&self.inventory, target)?;

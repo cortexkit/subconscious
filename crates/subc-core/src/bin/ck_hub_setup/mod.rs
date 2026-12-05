@@ -5,16 +5,16 @@ use std::{
 };
 
 use serde_json::{json, Value};
+use subc_control::ClientControlRequest;
 use subc_core::setup::{
     callosum::{self, Hub},
-    SetupComputer,
+    presentation, Component, SetupComputer,
 };
 use subc_protocol::ErrorBody;
 use tokio::time::{self, Instant};
 
 use super::{
-    discover_connection_file, policy_root_cli, response_budget, CkClient, CkError,
-    CONTROL_RESPONSE_TIMEOUT,
+    discover_connection_file, policy_root_cli, CkClient, CkError, CONTROL_RESPONSE_TIMEOUT,
 };
 
 const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or pair this one with your hub computer (`ck callosum pair --computer <name>`).";
@@ -25,10 +25,10 @@ const REGISTRY_MODULE: &str = "entorhinal";
 const HUB_REMEDY: &str = "Run `ck callosum hub set self` later.";
 const REGISTRY_REMEDY: &str = "Run `ck projects log enable` later.";
 
-// The hub area must start its server and create the streams after Callosum
-// records this computer as the hub. Give startup retries 45 seconds per phase;
-// a request that prompts has the CLI's usual separate operator response budget.
-const RETRY_WINDOW: Duration = Duration::from_secs(45);
+const HUB_SET_WINDOW: Duration = Duration::from_secs(45);
+const HUB_READY_WINDOW: Duration = Duration::from_secs(60);
+const REGISTRY_WINDOW: Duration = Duration::from_secs(60);
+const HEALTH_INTERVAL: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug)]
@@ -50,6 +50,8 @@ impl CallFailure {
 }
 
 trait ModuleCalls {
+    async fn hub_health(&mut self) -> Result<Value, CallFailure>;
+
     async fn call(
         &mut self,
         module: &str,
@@ -59,6 +61,15 @@ trait ModuleCalls {
 }
 
 impl ModuleCalls for CkClient {
+    async fn hub_health(&mut self) -> Result<Value, CallFailure> {
+        // A live probe avoids relying on the supervisor's cached, size-capped metrics.
+        Ok(self
+            .rpc_value(ClientControlRequest::SupervisorHealthProbe {
+                module_id: "ckbus".into(),
+            })
+            .await?)
+    }
+
     async fn call(
         &mut self,
         module: &str,
@@ -67,7 +78,7 @@ impl ModuleCalls for CkClient {
     ) -> Result<Value, CallFailure> {
         let route = policy_root_cli::open_management(self, module, "setup-hub").await?;
         let timeout = if method == REGISTRY_ENABLE {
-            CONTROL_RESPONSE_TIMEOUT + response_budget::operator()
+            REGISTRY_WINDOW
         } else {
             CONTROL_RESPONSE_TIMEOUT
         };
@@ -86,8 +97,25 @@ impl ModuleCalls for CkClient {
 
 #[derive(Debug)]
 struct NotDone {
+    step: Step,
     reason: String,
     remedy: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Hub,
+    Registry,
+}
+
+impl NotDone {
+    fn summary(&self) -> String {
+        let unfinished = match self.step {
+            Step::Hub => "the message hub isn't ready yet",
+            Step::Registry => "the shared agents and projects registry isn't on yet",
+        };
+        format!("installed; {unfinished}: {}. {}", self.reason, self.remedy)
+    }
 }
 
 impl std::fmt::Display for NotDone {
@@ -100,8 +128,13 @@ impl std::fmt::Display for NotDone {
     }
 }
 
-fn unavailable(module: &str, remedy: &'static str) -> NotDone {
+fn unavailable(step: Step) -> NotDone {
+    let (module, remedy) = match step {
+        Step::Hub => ("Connected Devices", HUB_REMEDY),
+        Step::Registry => ("Agents and Projects", REGISTRY_REMEDY),
+    };
     NotDone {
+        step,
         reason: format!("{module} did not answer"),
         remedy,
     }
@@ -111,7 +144,7 @@ async fn read_devices(calls: &mut impl ModuleCalls) -> Result<Value, NotDone> {
     calls
         .call(callosum::MODULE, callosum::DEVICES_READ, json!({}))
         .await
-        .map_err(|_| unavailable("Connected Devices", HUB_REMEDY))
+        .map_err(|_| unavailable(Step::Hub))
 }
 
 fn retry_delay(method: &str, refusal: &ErrorBody) -> Option<Duration> {
@@ -140,26 +173,47 @@ async fn retry(
     method: &str,
     params: Value,
 ) -> Result<Value, CallFailure> {
-    let deadline = Instant::now() + RETRY_WINDOW;
+    let registry = method == REGISTRY_ENABLE;
+    let deadline = Instant::now()
+        + if registry {
+            REGISTRY_WINDOW
+        } else {
+            HUB_SET_WINDOW
+        };
+    let mut last_refusal = None;
     loop {
-        let result = calls.call(module, method, params.clone()).await;
-        if let Err(CallFailure::Refused(refusal)) = &result {
-            if let Some(delay) = retry_delay(method, refusal) {
+        let call = calls.call(module, method, params.clone());
+        let result = if registry {
+            match time::timeout_at(deadline, call).await {
+                Ok(result) => result,
+                Err(_) => return Err(last_refusal.unwrap_or(CallFailure::Unavailable)),
+            }
+        } else {
+            call.await
+        };
+        if let Err(CallFailure::Refused(refusal)) = result {
+            presentation::log(format!(
+                "{method} refused ({}): {}",
+                refusal.code, refusal.message
+            ));
+            if let Some(delay) = retry_delay(method, &refusal) {
                 if delay < deadline.saturating_duration_since(Instant::now()) {
                     time::sleep(delay).await;
                     if Instant::now() < deadline {
+                        last_refusal = Some(CallFailure::Refused(refusal));
                         continue;
                     }
                 }
             }
+            return Err(CallFailure::Refused(refusal));
         }
-        return result;
+        return result.map_err(|error| last_refusal.unwrap_or(error));
     }
 }
 
 fn hub_failure(error: CallFailure) -> NotDone {
     let CallFailure::Refused(refusal) = error else {
-        return unavailable("Connected Devices", HUB_REMEDY);
+        return unavailable(Step::Hub);
     };
     let reason = match refusal.code.as_str() {
         "fed_operator_confirmation_refused" => "hub approval was declined or unavailable".into(),
@@ -176,9 +230,10 @@ fn hub_failure(error: CallFailure) -> NotDone {
         "fed_not_ready" | "fed_operator_confirmation_backoff" => {
             "Connected Devices was not ready to set the hub".into()
         }
-        _ => format!("Connected Devices could not set the hub ({})", refusal.code),
+        _ => "Connected Devices could not set the hub; see the setup log".into(),
     };
     NotDone {
+        step: Step::Hub,
         reason,
         remedy: HUB_REMEDY,
     }
@@ -186,54 +241,87 @@ fn hub_failure(error: CallFailure) -> NotDone {
 
 fn registry_failure(error: CallFailure) -> NotDone {
     let CallFailure::Refused(refusal) = error else {
-        return unavailable("Agents and Projects", REGISTRY_REMEDY);
+        return unavailable(Step::Registry);
     };
     let reason = match refusal.code.as_str() {
         "agents_not_imported" => {
             return NotDone {
+                step: Step::Registry,
                 reason: "Agent Coordination has not started yet".into(),
                 remedy: "Start Agent Coordination once, then run `ck projects log enable`.",
             }
         }
         "operator_declined" => "shared registry approval was declined".into(),
         "operator_presence_unavailable" => "shared registry approval was unavailable".into(),
-        "hub_not_ready" | "hub_unavailable" | "identity_log_contended" => {
-            "the shared registry was not ready to enable".into()
+        "hub_not_ready" => "Agents and Projects could not get access to the message hub yet".into(),
+        "hub_unavailable" => "Agents and Projects could not reach the message hub".into(),
+        "identity_log_contended" => "another change to the shared registry was in progress".into(),
+        "epoch_key_unavailable" => {
+            "this computer is missing a key needed for the shared registry".into()
         }
-        _ => format!(
-            "Agents and Projects could not enable the shared registry ({})",
-            refusal.code
-        ),
+        _ => "Agents and Projects could not turn it on; see the setup log".into(),
     };
     NotDone {
+        step: Step::Registry,
         reason,
         remedy: REGISTRY_REMEDY,
     }
 }
 
+async fn wait_for_hub(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
+    let mut last_metrics = Value::Null;
+    // The local hub reports ready only after its credentials and streams are in place.
+    if time::timeout(HUB_READY_WINDOW, async {
+        loop {
+            if let Ok(mut health) = calls.hub_health().await {
+                let metrics = health["metrics"].take();
+                if metrics["fed.hub_setup"] == "ready" {
+                    return;
+                }
+                last_metrics = metrics;
+            }
+            time::sleep(HEALTH_INTERVAL).await;
+        }
+    })
+    .await
+    .is_ok()
+    {
+        return Ok(());
+    }
+    presentation::log(format!(
+        "Message hub readiness timed out (fed.hub_setup={}, fed.hub_setup_error={})",
+        last_metrics["fed.hub_setup"], last_metrics["fed.hub_setup_error"]
+    ));
+    Err(NotDone {
+        step: Step::Registry,
+        reason: "the message hub did not finish starting".into(),
+        remedy: REGISTRY_REMEDY,
+    })
+}
+
 async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), NotDone> {
+    presentation::working(Component::Core, "setting up the message hub");
     if hub != Hub::ThisComputer {
-        subc_core::setup::presentation::prompt(
-            "CortexKit will now ask you to approve this computer as the message hub so your other computers can connect to it.",
-        );
-        let set = retry(
+        retry(
             calls,
             callosum::MODULE,
             HUB_SET,
             json!({"self": true, "only_if_lone": true}),
         )
-        .await;
-        subc_core::setup::presentation::prompt_ended();
-        set.map_err(hub_failure)?;
+        .await
+        .map_err(hub_failure)?;
     }
-    subc_core::setup::presentation::prompt(
-        "CortexKit will now ask you to approve the shared agents and projects registry so your computers can use the same registry.",
+    wait_for_hub(calls).await?;
+    presentation::working(
+        Component::Core,
+        "turning on the shared agents and projects registry",
     );
-    let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({})).await;
-    subc_core::setup::presentation::prompt_ended();
-    let reply = reply.map_err(registry_failure)?;
+    let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({}))
+        .await
+        .map_err(registry_failure)?;
     if reply.get("result").unwrap_or(&reply)["state"] != "enabled" {
         return Err(NotDone {
+            step: Step::Registry,
             reason: "Agents and Projects did not report the shared registry as enabled".into(),
             remedy: REGISTRY_REMEDY,
         });
@@ -244,6 +332,7 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
 async fn first_computer(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
     let body = read_devices(calls).await?;
     let hub = callosum::hub(&body).map_err(|reason| NotDone {
+        step: Step::Hub,
         reason: reason.into(),
         remedy: HUB_REMEDY,
     })?;
@@ -264,14 +353,9 @@ async fn connect(subc: Option<&Path>) -> Result<CkClient, CkError> {
 }
 
 fn report(result: Result<(), NotDone>, json: bool) {
-    if let Err(error) = &result {
-        subc_core::setup::presentation::limited(
-            subc_core::setup::Component::Core,
-            format!(
-                "installed; message hub setup is not finished. {}",
-                error.remedy
-            ),
-        );
+    match &result {
+        Ok(()) => presentation::done(Component::Core, "installed, running"),
+        Err(error) => presentation::limited(Component::Core, error.summary()),
     }
     let message = match result {
         Ok(()) => {
@@ -340,7 +424,7 @@ pub(super) async fn run_setup(computer: Option<SetupComputer>) {
         Some(SetupComputer::First) => report(
             match connect(None).await {
                 Ok(mut calls) => first_computer(&mut calls).await,
-                Err(_) => Err(unavailable("Connected Devices", HUB_REMEDY)),
+                Err(_) => Err(unavailable(Step::Hub)),
             },
             false,
         ),
@@ -384,7 +468,9 @@ mod tests {
         hub: Value,
         devices: Value,
         set_failure: Option<ErrorBody>,
+        health_states: VecDeque<&'static str>,
         registry_failures: VecDeque<&'static str>,
+        registry_delay: Duration,
     }
 
     impl Default for FakeModules {
@@ -394,12 +480,20 @@ mod tests {
                 hub: Value::Null,
                 devices: json!({"self":{"fingerprint":"local"},"devices":[]}),
                 set_failure: None,
+                health_states: VecDeque::new(),
                 registry_failures: VecDeque::new(),
+                registry_delay: Duration::ZERO,
             }
         }
     }
 
     impl ModuleCalls for FakeModules {
+        async fn hub_health(&mut self) -> Result<Value, CallFailure> {
+            self.requests.push("ckbus/health".into());
+            let state = self.health_states.pop_front().unwrap_or("ready");
+            Ok(json!({"status":"ok","metrics":{"fed.hub_setup":state}}))
+        }
+
         async fn call(
             &mut self,
             module: &str,
@@ -428,6 +522,7 @@ mod tests {
                     json!({})
                 }
                 "identity_log.enable" => {
+                    time::sleep(self.registry_delay).await;
                     if let Some(code) = self.registry_failures.pop_front() {
                         return Err(CallFailure::Refused(ErrorBody::new(
                             code,
@@ -452,23 +547,60 @@ mod tests {
             calls.requests,
             [
                 "callosum/callosum.devices_read",
+                "ckbus/health",
                 "entorhinal/identity_log.enable"
             ]
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn first_on_a_fresh_computer_sets_hub_and_enables_registry() {
-        let mut calls = FakeModules::default();
+        let mut calls = FakeModules {
+            health_states: VecDeque::from(["setting_up", "ready"]),
+            ..FakeModules::default()
+        };
         first_computer(&mut calls).await.unwrap();
         assert_eq!(
             calls.requests,
             [
                 "callosum/callosum.devices_read",
                 "callosum/callosum.hub_set",
+                "ckbus/health",
+                "ckbus/health",
                 "entorhinal/identity_log.enable"
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hub_readiness_timeout_does_not_send_registry_enable() {
+        let mut calls = FakeModules {
+            health_states: VecDeque::from(vec!["setting_up"; 61]),
+            ..FakeModules::default()
+        };
+        let started = Instant::now();
+        let error = first_computer(&mut calls).await.unwrap_err();
+        assert_eq!(started.elapsed(), HUB_READY_WINDOW);
+        assert!(error
+            .summary()
+            .contains("the message hub did not finish starting"));
+        assert!(!calls
+            .requests
+            .iter()
+            .any(|request| request == "entorhinal/identity_log.enable"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn registry_deadline_preserves_the_last_refusal_when_a_retry_takes_too_long() {
+        let mut calls = FakeModules {
+            registry_failures: VecDeque::from(["hub_unavailable"]),
+            registry_delay: Duration::from_secs(31),
+            ..FakeModules::default()
+        };
+        let started = Instant::now();
+        let error = first_computer(&mut calls).await.unwrap_err();
+        assert_eq!(started.elapsed(), REGISTRY_WINDOW);
+        assert!(error.summary().contains("could not reach the message hub"));
     }
 
     #[tokio::test]
@@ -478,7 +610,16 @@ mod tests {
             ..FakeModules::default()
         };
         first_computer(&mut calls).await.unwrap();
-        assert_eq!(&calls.requests[2..], ["entorhinal/identity_log.enable"; 3]);
+        assert_eq!(&calls.requests[3..], ["entorhinal/identity_log.enable"; 3]);
+    }
+
+    #[test]
+    fn missing_key_has_a_plain_registry_reason_and_remedy() {
+        let error = registry_failure(CallFailure::Refused(ErrorBody::new(
+            "epoch_key_unavailable",
+            "the vault has no fleet epoch key",
+        )));
+        assert_eq!(error.summary(), "installed; the shared agents and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later.");
     }
 
     #[test]
@@ -508,7 +649,7 @@ mod tests {
         assert_eq!(&calls.requests[1..3], ["callosum/callosum.hub_set"; 2]);
 
         let mut calls = FakeModules {
-            set_failure: Some(refusal(RETRY_WINDOW.as_millis() as u64 + 1)),
+            set_failure: Some(refusal(HUB_SET_WINDOW.as_millis() as u64 + 1)),
             ..FakeModules::default()
         };
         first_computer(&mut calls).await.unwrap_err();
@@ -572,6 +713,7 @@ mod tests {
             if hub.is_null() {
                 expected.push("callosum/callosum.hub_set");
             }
+            expected.push("ckbus/health");
             expected.push("entorhinal/identity_log.enable");
             assert_eq!(calls.requests, expected);
         }

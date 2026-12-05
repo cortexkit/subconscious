@@ -35,7 +35,6 @@ mod journal;
 mod module_steps;
 #[cfg(test)]
 mod module_steps_tests;
-mod plexus_policy;
 mod settings;
 pub(super) mod share_keys;
 pub(super) mod vault;
@@ -690,8 +689,7 @@ impl SetupBackend {
                 | SetupOperation::GrantComponentVault { .. }
                 | SetupOperation::RegisterCerebellumNativeHost
                 | SetupOperation::EnsureCerebellumExtension { .. }
-                | SetupOperation::EnsurePlexusCatalog { .. }
-                | SetupOperation::EnablePlexusAgentPolicies) => {
+                | SetupOperation::EnsurePlexusCatalog { .. }) => {
                     steps.push(format!("would {operation}"));
                 }
                 SetupOperation::AdoptRunningCk { path } => steps.push(format!(
@@ -850,7 +848,6 @@ impl SetupBackend {
                         | SetupOperation::GrantComponentVault {
                             component: Component::Plexus
                         }
-                        | SetupOperation::EnablePlexusAgentPolicies
                 )
             });
         let maintenance_changed = self.component_steps.values().any(|steps| {
@@ -1459,19 +1456,6 @@ impl SetupExecutor for SetupBackend {
                         .module_step_failed = true;
                 }
                 result
-            }
-            SetupOperation::EnablePlexusAgentPolicies => {
-                let admin = self
-                    .paths
-                    .binary_home
-                    .join(components::platform_binary("ck-plexus-admin"));
-                let changed =
-                    plexus_policy::offer(&admin, &subc_daemon::bootstrap::connection_file_path());
-                self.component_steps
-                    .entry(Component::Plexus)
-                    .or_default()
-                    .plexus_maintenance_changed |= changed;
-                Ok(())
             }
             SetupOperation::GrantMessageKeys => {
                 println!("{}", super::message_plane::GRANT_STEP);

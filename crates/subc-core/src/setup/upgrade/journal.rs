@@ -272,6 +272,17 @@ impl SystemUpgradeBackend {
         self.activated_inodes
             .insert(target.label().into(), destination_inode(destination)?);
         self.record_replacement_digest(target, destination, Some(&prepared.archive_sha256))?;
+        if target.module_id().is_some() {
+            let binary_home = destination.parent().ok_or("module binary has no parent")?;
+            super::super::cli_faces::place(
+                target.component,
+                binary_home,
+                target.binary,
+                &mut self.inventory,
+            )?;
+        }
+        #[cfg(windows)]
+        super::super::cli_faces::refresh_copies(destination, &mut self.inventory)?;
         if target.is_self_replacing() {
             super::super::ckni::refresh_after_ck_replacement(
                 destination,

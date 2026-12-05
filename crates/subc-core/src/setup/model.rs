@@ -793,7 +793,6 @@ pub enum SetupOperation {
         url: String,
         sha256: String,
     },
-    EnablePlexusAgentPolicies,
     ConfigureMessageHub,
     AdoptRunningCk {
         path: std::path::PathBuf,
@@ -857,7 +856,6 @@ impl SetupOperation {
                     | Self::BootstrapClaustrum { .. }
                     | Self::GrantMessageKeys
                     | Self::ConfigureMessageBus
-                    | Self::EnablePlexusAgentPolicies
                     | Self::ConfigureMessageHub
                     | Self::AdoptRunningCk { .. }
                     | Self::LinkCkni { .. }
@@ -887,9 +885,7 @@ impl SetupOperation {
             Self::RegisterCerebellumNativeHost | Self::EnsureCerebellumExtension { .. } => {
                 Some(Component::Cerebellum)
             }
-            Self::EnsurePlexusCatalog { .. } | Self::EnablePlexusAgentPolicies => {
-                Some(Component::Plexus)
-            }
+            Self::EnsurePlexusCatalog { .. } => Some(Component::Plexus),
             Self::BootstrapClaustrum { .. } => Some(Component::Claustrum),
             Self::ConfigureMessageHub => Some(Component::Core),
             Self::ObservePlatform
@@ -952,7 +948,6 @@ impl fmt::Display for SetupOperation {
             Self::RegisterCerebellumNativeHost => formatter.write_str("ensure Chrome native messaging with ck-cerebellum-native-host --register"),
             Self::EnsureCerebellumExtension { path, .. } => write!(formatter, "extract Chrome extension to {}; load that folder in chrome://extensions with Developer mode on; macOS permissions: Accessibility, Screen Recording and Input Monitoring", path.display()),
             Self::EnsurePlexusCatalog { path, .. } => write!(formatter, "verify and replace the Plexus catalog at {}", path.display()),
-            Self::EnablePlexusAgentPolicies => formatter.write_str("wait until Plexus is this computer's connector host, then offer to turn on signed GitHub agent policies if they are off"),
             Self::ConfigureMessageHub => formatter.write_str(super::message_plane::HUB_STEP),
             Self::AdoptRunningCk { path } => {
                 write!(formatter, "adopt running ck binary at {}", path.display())

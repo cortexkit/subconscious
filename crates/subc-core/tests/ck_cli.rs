@@ -2152,7 +2152,7 @@ fn assert_setup_maintenance_summary(output: &Output) {
         "CortexKit",
         "Credential Vault",
         "Done. 1 of 2 parts are installed and healthy.",
-        "message hub setup is not finished. Run `ck callosum hub set self` later.",
+        "the message hub isn't ready yet: Connected Devices did not answer. Run `ck callosum hub set self` later.",
         if cfg!(windows) {
             r"Settings were written to ~\.config\cortexkit\subc.jsonc."
         } else {
@@ -3539,33 +3539,17 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
     #[cfg(unix)]
     set_setup_managed_modes(&fixture);
     let index = serve_signed_index(|base| setup_index(base, None));
-    let call = |method, params, reply| ScriptedControlStep {
-        expected: ClientControlRequest::RouteOpen {
-            target: RouteTarget::ManagementSurface {
-                module_id: "callosum".into(),
-            },
-            identity: BindIdentity::new("ck", "setup-hub"),
-            busy_refusals: None,
-            consumer_identity: None,
-            consumer_capabilities: None,
-            role_versions: None,
-            admission_facts: None,
-            scope: None,
-        },
-        action: ScriptedControlAction::RouteUnary {
-            request: json!({"method": method, "params": params}),
-            reply,
-        },
-    };
     let mut daemon = ScriptedDaemon::start(
         "ck-setup-hub-declined",
         vec![
-            call(
+            setup_hub_call(
+                "callosum",
                 "callosum.devices_read",
                 json!({}),
                 Ok(json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]})),
             ),
-            call(
+            setup_hub_call(
+                "callosum",
                 "callosum.hub_set",
                 json!({"self":true,"only_if_lone":true}),
                 Err(subc_protocol::ErrorBody::new(
@@ -3585,11 +3569,103 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
     assert_exit(&output, 0);
     assert!(output.stderr.is_empty());
     let stdout = text(&output.stdout);
-    assert!(stdout.contains("approve this computer as the message hub"));
-    assert!(
-        stdout.contains("message hub setup is not finished. Run `ck callosum hub set self` later.")
-    );
+    assert!(!stdout.contains("Waiting for your approval"));
+    assert!(!stdout.contains("approve this computer as the message hub"));
+    assert!(stdout.contains("the message hub isn't ready yet: hub approval was declined or unavailable. Run `ck callosum hub set self` later."));
     assert!(stdout.contains("Done. 1 of 2 parts are installed and healthy."));
+}
+
+fn setup_hub_call(
+    module: &str,
+    method: &str,
+    params: Value,
+    reply: Result<Value, subc_protocol::ErrorBody>,
+) -> ScriptedControlStep {
+    ScriptedControlStep {
+        expected: ClientControlRequest::RouteOpen {
+            target: RouteTarget::ManagementSurface {
+                module_id: module.into(),
+            },
+            identity: BindIdentity::new("ck", "setup-hub"),
+            busy_refusals: None,
+            consumer_identity: None,
+            consumer_capabilities: None,
+            role_versions: None,
+            admission_facts: None,
+            scope: None,
+        },
+        action: ScriptedControlAction::RouteUnary {
+            request: json!({"method": method, "params": params}),
+            reply,
+        },
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_first_computer_puts_the_registry_refusal_in_the_log_not_the_summary() {
+    let fixture = SetupFixture::installed("ck-setup-registry-key-missing");
+    #[cfg(unix)]
+    set_setup_managed_modes(&fixture);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let mut daemon = ScriptedDaemon::start(
+        "ck-setup-registry-key-missing",
+        vec![
+            setup_hub_call(
+                "callosum",
+                "callosum.devices_read",
+                json!({}),
+                Ok(json!({"hub":{"source":"self"},"self":{"fingerprint":"local"},"devices":[]})),
+            ),
+            ScriptedControlStep {
+                expected: ClientControlRequest::SupervisorHealthProbe {
+                    module_id: "ckbus".into(),
+                },
+                action: ScriptedControlAction::Reply(Box::new(
+                    ClientControlResponse::SupervisorHealthProbe {
+                        module_id: "ckbus".into(),
+                        status: subc_protocol::session::HealthStatus::Ok,
+                        detail: None,
+                        metrics: Some(json!({"fed.hub_setup":"ready"})),
+                        summary: None,
+                    },
+                )),
+            },
+            setup_hub_call(
+                "entorhinal",
+                "identity_log.enable",
+                json!({}),
+                Err(subc_protocol::ErrorBody::new(
+                    "epoch_key_unavailable",
+                    "the vault has no fleet epoch key",
+                )),
+            ),
+        ],
+    )
+    .await;
+    let state = fixture._root.path().join("registry-state");
+    let output = fixture
+        .command(&index, &["setup", "claustrum", "--first-computer"])
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env("XDG_STATE_HOME", &state)
+        .output()
+        .unwrap();
+    daemon.assert_complete().await;
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(!stdout.contains("Waiting for your approval"));
+    assert!(!stdout.contains("epoch_key_unavailable"));
+    assert!(!stdout.contains("the vault has no fleet epoch key"));
+    assert!(stdout.contains("the shared agents and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later."));
+    let log_dir = if cfg!(windows) {
+        fixture.data_home.join("cortexkit/setup")
+    } else {
+        state.join("cortexkit/setup")
+    };
+    assert!(fs::read_dir(log_dir).unwrap().any(|entry| {
+        fs::read_to_string(entry.unwrap().path()).unwrap().contains(
+            "identity_log.enable refused (epoch_key_unavailable): the vault has no fleet epoch key",
+        )
+    }));
 }
 
 /// Places the test CLI in the fixture's `cmd` folder, where the bootstrap
@@ -4207,7 +4283,7 @@ fn setup_share_keys_help_and_misuse_do_not_need_a_daemon() {
 }
 
 #[test]
-fn setup_plexus_dry_run_lists_programs_catalog_grants_and_post_health_policy() {
+fn setup_plexus_dry_run_lists_programs_catalog_and_grants_without_agent_policy() {
     let fixture = SetupFixture::installed("ck-setup-plexus-plan");
     let index = serve_signed_index(|base| {
         let (mut index, blobs) = setup_index(base, None);
@@ -4459,7 +4535,22 @@ fn setup_basal_places_the_unmodified_pair_and_writes_only_one_reserved_entry() {
             index["components"][component] = index_component("v0.1.0", Some("0.1.0"), &target, []);
         }
         for (component, binary, version) in &programs {
-            let archive = fixture_archive(fixture._root.path(), binary, version, 0);
+            let archive = if *binary == "ck-entorhinal" {
+                stored_zip(&[(
+                    binary,
+                    br#"#!/bin/sh
+case "$1" in
+  --manifest) echo '{"manifest":{"cli_faces":[{"name":"projects","binary":"ck-entorhinal"},{"name":"test-new-face","binary":"ck-entorhinal"}]}}' ;;
+  --version) echo 'ck-entorhinal 0.1.0' ;;
+  --ck-domain) test "${0##*/}" = ck-projects && echo 'Projects' ;;
+  log) test "${0##*/}" = ck-projects && echo "$*" ;;
+  *) exit 64 ;;
+esac
+"#,
+                )])
+            } else {
+                fixture_archive(fixture._root.path(), binary, version, 0)
+            };
             let path = format!("/{binary}.zip");
             index["components"][*component]["assets"][&target][*binary] = fixture_asset(
                 format!("{base}{path}"),
@@ -4478,6 +4569,18 @@ fn setup_basal_places_the_unmodified_pair_and_writes_only_one_reserved_entry() {
     assert_exit(&output, 0);
     let data = fixture.data_home.join("cortexkit");
     let bin = data.join("bin");
+    for face in ["ck-projects", "ck-test-new-face"] {
+        assert_eq!(
+            fs::read_link(bin.join(face)).unwrap(),
+            bin.join("ck-entorhinal")
+        );
+    }
+    let projects = fixture
+        .command(&index, &["projects", "log", "enable"])
+        .output()
+        .unwrap();
+    assert_exit(&projects, 0);
+    assert_eq!(text(&projects.stdout).trim(), "log enable");
     for (_, binary, version) in &programs[2..] {
         assert_eq!(
             fs::read(bin.join(binary)).unwrap(),

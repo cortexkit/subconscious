@@ -272,10 +272,14 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
         loop {
             match self.commands.try_recv() {
                 Ok(Command::Ask(question, answer)) => {
+                    self.discard_pending_input();
                     lock(&self.view).question = Some(question);
                     self.asked = Some(answer);
                 }
-                Ok(Command::Close(closed)) => self.closing = Some(closed),
+                Ok(Command::Close(closed)) => {
+                    self.discard_pending_input();
+                    self.closing = Some(closed);
+                }
                 Ok(Command::Repaint) => {
                     let _ = self.terminal.clear();
                 }
@@ -283,6 +287,12 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                 Err(TryRecvError::Empty) => return true,
             }
         }
+    }
+
+    fn discard_pending_input(&mut self) {
+        // A key pressed during the previous step must not answer a question
+        // or dismiss a summary the person has not had a chance to read.
+        while let Ok(Some(_)) = self.input.next(Duration::ZERO) {}
     }
 
     /// Carries out a key press. Returns false to stop.
@@ -325,5 +335,80 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
         let _ = self
             .terminal
             .draw(|frame| crate::screens::setup::render(frame.buffer_mut(), &view, theme));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setup::Tone;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::backend::TestBackend;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Raw;
+
+    impl RawMode for Raw {
+        fn enable(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn disable(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct BufferedEnter {
+        queued: bool,
+        fresh: Arc<AtomicBool>,
+    }
+
+    impl Input for BufferedEnter {
+        fn next(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
+            if self.queued {
+                self.queued = false;
+            } else if timeout.is_zero() {
+                return Ok(None);
+            } else {
+                self.fresh.store(true, Ordering::Relaxed);
+            }
+            Ok(Some(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            ))))
+        }
+    }
+
+    #[test]
+    fn an_enter_queued_before_the_summary_does_not_close_it() {
+        let (commands, receiver) = mpsc::channel();
+        let (closed, waiting) = mpsc::channel();
+        let fresh = Arc::new(AtomicBool::new(false));
+        let input = BufferedEnter {
+            queued: true,
+            fresh: Arc::clone(&fresh),
+        };
+        let view = Arc::new(Mutex::new(SetupView {
+            summary: Some(vec![("Done.".into(), Tone::Plain)]),
+            ..SetupView::default()
+        }));
+        commands.send(Command::Close(closed)).unwrap();
+        Loop {
+            terminal: Terminal::new(TestBackend::new(80, 24)).unwrap(),
+            guard: TerminalGuard::enter(io::sink(), Raw).unwrap(),
+            input,
+            theme: Theme::test(),
+            view,
+            commands: receiver,
+            interrupt: None,
+            asked: None,
+            closing: None,
+        }
+        .run();
+        assert_eq!(waiting.try_recv(), Ok(()));
+        assert!(
+            fresh.load(Ordering::Relaxed),
+            "the queued Enter closed the summary before a new Enter arrived"
+        );
     }
 }

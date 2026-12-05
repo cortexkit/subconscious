@@ -718,7 +718,7 @@ pub fn component_binary_paths(component: Component, binary_home: &Path) -> Vec<s
         .collect()
 }
 
-fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
+pub(super) fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
     if cfg!(target_os = "macos") && binary == "ck-subc" {
         super::daemon_bundle::executable(binary_home)
     } else {
@@ -1083,6 +1083,11 @@ pub fn install_component<S: ArtifactSource>(
         accepted?;
         record_placement(component, &destination, digests, &stores, inventory)?;
         println!("  placed {}", display_home_path(&destination));
+    }
+    for binary in component_binaries(component) {
+        if supervised_module_id(binary).is_some() {
+            super::cli_faces::place(component, binary_home, binary, inventory)?;
+        }
     }
     Ok(())
 }

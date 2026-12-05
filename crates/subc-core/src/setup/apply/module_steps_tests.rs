@@ -617,11 +617,7 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
     backend.platform = RuntimePlatform::Macos;
     backend.runner = Box::new(UnchangedVault);
     fs::create_dir_all(&backend.paths.binary_home).unwrap();
-    write_executable(&backend.executable, b"#!/bin/sh\nprintf '%s\\n' '{\"status\":\"ok\",\"metrics\":{\"connectorHome\":{\"state\":\"held\",\"lease\":{\"holding\":true}}}}'\n");
-    write_executable(
-        &backend.paths.binary_home.join("ck-plexus-admin"),
-        b"#!/bin/sh\ncase \"$1 $2\" in\n'connector-home status') printf '%s\\n' '{\"result\":{\"connectorHome\":{\"admitted\":true}}}' ;;\n'agent-policy preview') printf '%s\\n' '{\"enabled\":true}' ;;\n*) exit 64 ;;\nesac\n",
-    );
+    write_executable(&backend.executable, b"#!/bin/sh\nexit 0\n");
     fs::write(
         &backend.paths.config_path,
         "{\"version\":1,\"modules\":{\"ckbus\":{}}}\n",

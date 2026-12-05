@@ -337,16 +337,6 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
         .unwrap_or(plan.operations.len());
     plan.operations.splice(next_part..next_part, message_plane);
 
-    if plan.validation.contains(&Component::Plexus)
-        && !observed
-            .partial_installs
-            .get(&Component::Plexus)
-            .is_some_and(|partial| !partial.module_matches_release)
-    {
-        plan.operations
-            .push(SetupOperation::EnablePlexusAgentPolicies);
-    }
-
     // After every rescan this run makes: a rescan applies a new health check
     // live, and nats-server opens its new listener only when it restarts, so
     // a rescan after this write would probe a listener that is not there yet.
@@ -2762,7 +2752,6 @@ mod tests {
                 SetupOperation::GrantMessageKeys,
                 SetupOperation::ConfigureMessageHub,
                 SetupOperation::ConfigureMessageBus,
-                SetupOperation::EnablePlexusAgentPolicies,
             ]
         );
         assert_eq!(executor.applied, report.applied);

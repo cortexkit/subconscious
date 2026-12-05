@@ -116,7 +116,7 @@ fn a_prompt_shows_its_panel_until_it_ends_and_asks_for_a_repaint() {
     let scratch = ScratchDir::new("setup-screen-prompt");
     let mut renderer = renderer(&scratch, false);
     started(&mut renderer, false);
-    let sentence = "CortexKit will now ask you to approve GitHub agent policies so Service Connections can let your coding agents use them.";
+    let sentence = "Your computer will ask for your password to set up the key vault.";
     renderer.handle(SetupEvent::Prompt {
         sentence: sentence.into(),
     });

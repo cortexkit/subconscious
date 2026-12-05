@@ -4,6 +4,7 @@ mod bus_monitoring;
 #[doc(hidden)]
 pub mod callosum;
 mod ckni;
+mod cli_faces;
 mod components;
 mod config;
 mod conversion;

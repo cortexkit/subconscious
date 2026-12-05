@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.24.85
+
+- Setup no longer asks to enable GitHub agent policies during installation.
+- Show hub and shared-registry setup as progress. Wait for the hub to finish
+  starting before enabling the registry, and explain refusals in the summary
+  while keeping the service's reply in the setup log.
+- Install the command names declared by a module, such as `ck projects`, and
+  update them when upgrading the module.
+- Require ck-ui 0.9.19 so queued keys cannot dismiss setup questions or the
+  summary before they can be read.
+
 ## 0.24.84
 
 - Require subc-daemon 0.56.22, whose `route.open` answers a retryable

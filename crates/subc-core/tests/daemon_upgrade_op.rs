@@ -807,6 +807,41 @@ async fn real_resume_republishes_and_keeps_the_registered_child_reachable() {
     assert_real_resume(json!({})).await;
 }
 
+#[tokio::test]
+async fn in_place_upgrade_notifies_the_non_adopted_opted_in_module_of_daemon_shutdown() {
+    let daemon = Daemon::boot_fixture_with(
+        None,
+        "log",
+        "approve",
+        &[
+            ("opted-in", "drain-daemon-shutdown"),
+            ("legacy", "legacy-drain"),
+        ],
+        false,
+        false,
+        json!({"carry_containment": true}),
+    )
+    .await;
+    daemon.named_module_pid("opted-in", None).await;
+    daemon.named_module_pid("legacy", None).await;
+    let (ty, receipt) = daemon.request_upgrade(daemon.stage_compatible()).await;
+    assert_eq!(ty, FrameType::Response, "{receipt}");
+    assert_eq!(receipt["outcome"], "exec_started");
+    for (id, reason) in [("opted-in", "daemon_shutdown"), ("legacy", "disable")] {
+        let events = fs::read_to_string(daemon.root.join(format!("{id}.events"))).unwrap();
+        let drains: Vec<Value> = events
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["event"] == "draining")
+            .collect();
+        assert_eq!(
+            drains,
+            [json!({"event": "draining", "reason": reason})],
+            "{id}"
+        );
+    }
+}
+
 /// A module that keeps its process container across restarts runs in a
 /// daemon-pinned process group rather than a group of its own. Without a
 /// cgroup (every Mac, and Linux with placement disabled as here) that pinned

@@ -781,6 +781,12 @@ informational: restart and reload reasons still classify as `MayReopen`.
 
 What a module does with these is in [`module-surface.md`](module-surface.md).
 
+`daemon_shutdown` is a module-only `module.draining` reason. A supervised
+primary opts in through HELLO `module_capabilities` with
+`drain-daemon-shutdown/v1`. It receives the reason during an announced daemon
+shutdown or when the old daemon stops it before an in-place upgrade that will
+not adopt it. The daemon never sends `daemon_shutdown` in client route pushes.
+
 `projects.enumerate` uses the same channel-0 request/response framing as
 `consent/v1`, not a routed capability request. The request is
 `{"op":"projects.enumerate"}`. Success is

@@ -182,6 +182,9 @@ pub enum ModuleControlCommand {
 /// Opt-in to staying alive and reconnecting across an in-place daemon upgrade.
 pub const LIVE_UPGRADE_CAPABILITY: &str = "live-upgrade/v1";
 
+/// Opt-in to the `daemon_shutdown` reason in `module.draining` on a supervised primary.
+pub const DRAIN_DAEMON_SHUTDOWN_CAPABILITY: &str = "drain-daemon-shutdown/v1";
+
 /// Opt-in to keeping route admission open during a module restart's long-work phase.
 pub const ACCEPTING_DRAIN_CAPABILITY: &str = "accepting-drain/v1";
 

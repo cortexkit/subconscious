@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.38"
+version = "0.13.39"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.19"
+version = "0.9.20"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -3328,7 +3328,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.47.3"
+version = "0.47.4"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -3371,7 +3371,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.85"
+version = "0.24.86"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3421,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.56.22"
+version = "0.56.23"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
@@ -3562,7 +3562,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.39.4"
+version = "0.39.5"
 dependencies = [
  "base64 0.22.1",
  "serde",

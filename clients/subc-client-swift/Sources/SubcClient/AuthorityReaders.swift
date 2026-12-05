@@ -59,6 +59,8 @@ public struct RouteOpenTarget: Hashable, Sendable {
 public struct RouteCloseReason: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
+    /// A module-only drain reason; it is not negotiated on client routes.
+    public static let daemonShutdown = Self(rawValue: "daemon_shutdown")
     public var mayReopen: Bool {
         ["reload", "restart", "authority_changed"].contains(rawValue)
     }
@@ -66,7 +68,7 @@ public struct RouteCloseReason: RawRepresentable, Hashable, Sendable {
 
 public let ROUTE_CLOSE_REASONS_CAPABILITY = "route-close-reasons/v1"
 
-/// Every reason this client maps, including the conservative unknown fallback.
+/// Every client route reason this client maps, including the conservative unknown fallback.
 /// Sent only after the daemon advertises the close-reason carrier.
 public let ACCEPTED_ROUTE_CLOSE_REASONS = [
     "authority_changed", "capability_denied", "crash", "disable", "reload", "restart",

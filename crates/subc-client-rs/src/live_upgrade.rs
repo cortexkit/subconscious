@@ -2,7 +2,7 @@
 
 use super::*;
 use std::sync::OnceLock;
-use subc_protocol::session::LIVE_UPGRADE_CAPABILITY;
+use subc_protocol::session::{DRAIN_DAEMON_SHUTDOWN_CAPABILITY, LIVE_UPGRADE_CAPABILITY};
 use tokio_util::task::AbortOnDropHandle;
 
 /// A daemon `module.upgrading` notice for the current connection.
@@ -158,13 +158,35 @@ impl ServeOptions {
         self.live_upgrade = enabled;
         self
     }
+
+    /// Opt a supervised primary connection into the `daemon_shutdown` drain
+    /// reason. Off by default. This is advertised in HELLO `module_capabilities`.
+    pub fn with_drain_daemon_shutdown(mut self, enabled: bool) -> Self {
+        self.drain_daemon_shutdown = enabled;
+        self
+    }
 }
 
 fn advertises_upgrade(options: &ServeOptions, has_launch_nonce: bool) -> bool {
     cfg!(any(target_os = "linux", target_os = "macos"))
         && options.live_upgrade
-        && !options.prefix_child
-        && (options.registration_channel || has_launch_nonce)
+        && supervised_primary(options, has_launch_nonce)
+}
+
+fn supervised_primary(options: &ServeOptions, has_launch_nonce: bool) -> bool {
+    !options.prefix_child && (options.registration_channel || has_launch_nonce)
+}
+
+fn module_capabilities(live_upgrade: bool, drain_daemon_shutdown: bool) -> Option<Vec<String>> {
+    let capabilities: Vec<_> = [
+        (live_upgrade, LIVE_UPGRADE_CAPABILITY),
+        (drain_daemon_shutdown, DRAIN_DAEMON_SHUTDOWN_CAPABILITY),
+    ]
+    .into_iter()
+    .filter(|(enabled, _)| *enabled)
+    .map(|(_, capability)| capability.to_owned())
+    .collect();
+    (!capabilities.is_empty()).then_some(capabilities)
 }
 
 pub(super) async fn register_connection<S, H>(
@@ -193,15 +215,20 @@ where
     let mut can_resume = false;
     let handshake = async {
         let nonce = initial_launch_nonce()?;
-        can_resume = advertises_upgrade(&options, nonce.is_some())
+        let upgrade = advertises_upgrade(&options, nonce.is_some());
+        let shutdown = cfg!(unix)
+            && options.drain_daemon_shutdown
+            && supervised_primary(&options, nonce.is_some());
+        let launched = (upgrade || shutdown)
             && (nonce.is_none() || registration::is_launched_module(&manifest.module_id)?);
+        can_resume = upgrade && launched;
         stamp_launch_nonce_source(&mut manifest, nonce.as_deref());
         let frame = hello_frame(
             manifest.clone(),
             declaration.is_some(),
             &control_ops,
             nonce,
-            can_resume,
+            module_capabilities(can_resume, shutdown && launched),
             None,
         )?;
         send_outbound(&tx, frame).await?;
@@ -451,7 +478,7 @@ async fn serve_generations<H: ModuleHandler>(
             if !dispatcher.data_tasks.is_empty() {
                 retired.push(dispatcher);
             }
-            let session = match reconnect(path, deadline, &shared, &options.stop_handle).await {
+            let session = match reconnect(path, deadline, &shared, &options).await {
                 Some((stream, ack, manifest)) => {
                     // Keep the handshake on its own deadline. Wait only after ACK,
                     // while the handle still points to the fenced old connection.
@@ -818,7 +845,7 @@ fn hello_frame(
     config_gate: bool,
     extra_control_ops: &[String],
     launch_nonce: Option<String>,
-    live_upgrade: bool,
+    module_capabilities: Option<Vec<String>>,
     resume_token: Option<String>,
 ) -> Result<Frame, SubcModuleError> {
     let mut control_ops = vec![MODULE_CONTROL_OP_HEALTH_CHECK.to_string()];
@@ -827,7 +854,7 @@ fn hello_frame(
     }
     control_ops.extend_from_slice(extra_control_ops);
     let body = serde_json::to_vec(&ModuleHelloBody {
-        module_capabilities: live_upgrade.then(|| vec![LIVE_UPGRADE_CAPABILITY.to_owned()]),
+        module_capabilities,
         resume_token,
         manifest,
         protocol_ver: PROTOCOL_VERSION,
@@ -843,7 +870,7 @@ async fn reconnect(
     path: &Path,
     deadline: Instant,
     old: &ModuleHandleShared,
-    stop: &ModuleStopHandle,
+    options: &ServeOptions,
 ) -> Option<(Box<dyn ModuleStream>, ModuleHelloAckBody, ModuleManifest)> {
     let (manifest, token) = {
         let old = old.lock_inner();
@@ -860,7 +887,7 @@ async fn reconnect(
             .map(Vec::as_slice)
             .unwrap_or_default(),
         None,
-        true,
+        module_capabilities(true, options.drain_daemon_shutdown),
         Some(token),
     )
     .ok()?;
@@ -878,7 +905,7 @@ async fn reconnect(
     };
     tokio::select! {
         biased;
-        () = stop.token.cancelled() => None,
+        () = options.stop_handle.token.cancelled() => None,
         () = tokio::time::sleep_until(deadline) => None,
         result = attempts => result,
     }

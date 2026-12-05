@@ -25,6 +25,7 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use subc_protocol::session::{DRAIN_DAEMON_SHUTDOWN_CAPABILITY, LIVE_UPGRADE_CAPABILITY};
 use subtle::ConstantTimeEq;
 use tokio::{sync::oneshot, time::Instant};
 
@@ -36,7 +37,6 @@ use crate::{
 
 pub(crate) const REFUSED: &str = subc_protocol::error_codes::RESUME_REFUSED;
 pub(crate) const REFUSAL_MESSAGE: &str = "module resume refused";
-const TOKEN_CAPABILITY: &str = "live-upgrade/v1";
 const TOKEN_PLACEHOLDER: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 type TokenHash = [u8; 32];
@@ -373,10 +373,33 @@ pub(crate) struct ResumeWitnesses {
     pub(crate) launch_nonce_sha256: Option<TokenHash>,
     pub(crate) provider_declarations: Option<String>,
     pub(crate) opted_in: bool,
+    connection: ConnectionId,
+    drain_daemon_shutdown: bool,
     resumed: bool,
 }
 
 impl SupervisorHandle {
+    pub(super) fn accepts_daemon_shutdown_drain(&self, connection: ConnectionId) -> bool {
+        // A primary that used its launch nonce is not in registration_connections.
+        // Match the connection that supplied HELLO, not just the module id, since
+        // a swap can have more than one live generation of the same module.
+        self.registration_launches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .any(|spawn| {
+                spawn
+                    .resume_witnesses
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .as_ref()
+                    .is_some_and(|witness| {
+                        witness.connection == connection && witness.drain_daemon_shutdown
+                    })
+            })
+    }
+
     /// Consumer identity may survive a resume only when the primary originally
     /// registered by nonce. This hash never authorizes an ordinary HELLO.
     pub(super) fn resumed_nonce_consumer(
@@ -416,6 +439,7 @@ pub(crate) struct HelloToken<'a> {
     pub(crate) nonce: Option<&'a str>,
     pub(crate) declarations: Option<String>,
     pub(crate) opted_in: bool,
+    drain_daemon_shutdown: bool,
 }
 
 impl<'a> HelloToken<'a> {
@@ -435,14 +459,11 @@ impl<'a> HelloToken<'a> {
                 Ok(None)
             };
         }
-        let opted_in = hello
-            .get("module_capabilities")
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|item| item.as_str() == Some(TOKEN_CAPABILITY))
-            });
+        let capabilities = hello.get("module_capabilities").and_then(Value::as_array);
+        let has_capability = |capability| {
+            capabilities
+                .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(capability)))
+        };
         Ok(Some(Self {
             resume,
             spawn,
@@ -451,7 +472,8 @@ impl<'a> HelloToken<'a> {
             owner,
             nonce: launch_nonce,
             declarations: canonical_declarations(hello)?,
-            opted_in,
+            opted_in: has_capability(LIVE_UPGRADE_CAPABILITY),
+            drain_daemon_shutdown: has_capability(DRAIN_DAEMON_SHUTDOWN_CAPABILITY),
         }))
     }
 
@@ -497,6 +519,8 @@ impl PersistedHelloToken<'_> {
                 launch_nonce_sha256,
                 provider_declarations: hello.declarations,
                 opted_in: hello.opted_in,
+                connection: hello.connection,
+                drain_daemon_shutdown: hello.drain_daemon_shutdown,
                 resumed,
             });
         };

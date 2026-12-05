@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.47.4
+
+- Add `ServeOptions::with_drain_daemon_shutdown` and a `DaemonShutdown` drain
+  reason so supervised modules can distinguish loss of their kept processes
+  from a module restart.
+
 ## 0.47.3
 
 - Add a plain summary when queued requests make the SDK report degraded health

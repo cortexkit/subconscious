@@ -183,13 +183,19 @@ describe("reader skew", () => {
     expect(classifyRouteCloseReason("authority_changed")).toBe("may_reopen");
   });
 
+  test("daemon shutdown is recognized but is not a negotiated client close reason", () => {
+    expect(parseRouteCloseReason("daemon_shutdown")).toBe("daemon_shutdown");
+    expect(classifyRouteCloseReason("daemon_shutdown")).toBe("must_not_reopen");
+    expect(sdk.ACCEPTS_CLOSE_REASONS as readonly string[]).not.toContain("daemon_shutdown");
+  });
+
   test("stale authority epoch refusal is retryable", () => {
     expect(isRetryableRouteOpenCode("stale_authority_epoch")).toBe(true);
   });
 
-  test("close reason declaration covers every mapped golden reason", () => {
+  test("close reason declaration covers every mapped client golden reason", () => {
     const tables = JSON.parse(readFileSync(new URL("../../../crates/subc-protocol/tests/golden/decision_tables.json", import.meta.url), "utf8"));
-    const known = Object.keys(tables.route_close_disposition).filter((reason) => parseRouteCloseReason(reason) !== "unknown");
+    const known = Object.keys(tables.route_close_disposition).filter((reason) => reason !== "daemon_shutdown" && parseRouteCloseReason(reason) !== "unknown");
     const declared: readonly string[] = sdk.ACCEPTS_CLOSE_REASONS;
     expect([...declared].sort()).toEqual(known.sort());
     expect(sdk.ACCEPTS_CLOSE_REASONS).toContain("authority_changed");

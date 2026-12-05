@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.20
+
+- Build against subc-protocol 0.39.5 and subc-client-rs 0.47.4.
+
 ## 0.9.19
 
 - Discard buffered keys before a setup question or summary accepts input.

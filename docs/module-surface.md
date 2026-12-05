@@ -377,30 +377,36 @@ connection `module.draining` with the shutdown's absolute `deadline_ms`, before
 GOODBYE and EOF. Delivery is best effort within a short notice budget. On Windows
 the daemon sends no shutdown notice; the module's connection just ends.
 
-The reason is `restart` when a planned restart was announced within the last 120
-seconds, measured on a clock that keeps counting while the computer sleeps. `ck
+When a planned restart was announced within the last 120 seconds, the reason is
+`daemon_shutdown` for a supervised primary that listed `drain-daemon-shutdown/v1`
+in HELLO `module_capabilities`, and `restart` for every other connection,
+including self-connecting and prefix modules. This is a HELLO capability, not a
+manifest `capabilities.provides` entry. Rust modules can declare it with
+`ServeOptions::with_drain_daemon_shutdown(true)`. The announcement window is
+measured on a clock that keeps counting while the computer sleeps. `ck
 upgrade` and `ck setup` announce before they restart the daemon, and scripts can
 announce with the script-only command `ck daemon announce-restart`. A later
 announcement replaces an earlier one. Without a live announcement the reason is
 `disable`: the daemon cannot promise that the module is coming back.
 
-Modules should stop accepting work and seal for shutdown on either notice, but
+Modules should stop accepting work and seal for shutdown on these notices, but
 may preserve long-running work across `restart` as they do for a module restart.
-Treat `disable` as a stop. A connection that ends without `module.draining`,
+Treat both `disable` and `daemon_shutdown` as a stop: processes you keep across
+your own restarts end now. A connection that ends without `module.draining`,
 because the notice failed, the platform sends none, or the daemon died, must
-also be treated as a stop. Only the module's notice reason depends on the
-announcement: clients' `route.closing` and `route.closed` still carry `restart`,
-and the shutdown drain, GOODBYE and EOF sequence is unchanged.
+also be treated as a stop. Clients never receive `daemon_shutdown` in
+`route.closing` or `route.closed`; during daemon shutdown those still carry
+`restart`. The shutdown drain, GOODBYE and EOF sequence is unchanged.
 
 ### Daemon upgrade in place
 
 On macOS and Linux, `ck daemon upgrade --in-place` replaces the running daemon
-with a newer build in the same process, without stopping modules. A module
+with a newer build in the same process, carrying eligible modules. A module
 opts in by listing `live-upgrade/v1` in its HELLO `module_capabilities`. Its
 HELLO_ACK then carries a `resume_token`: 32 random bytes, unpadded base64url,
 good for one reconnect. Keep the newest one in memory only.
 
-Before the switch the daemon sends each opted-in module `module.upgrading`
+Before the switch the daemon sends each module selected for adoption `module.upgrading`
 with `reconnect_by_ms`, an absolute Unix-millisecond deadline. Convert it once
 to a monotonic deadline and treat it as a ceiling. Then the connection ends.
 The module keeps running, with its stores, caches and in-flight work. It
@@ -423,8 +429,13 @@ already running when the connection ended has an unknown outcome. Recover it
 the way a restart does: fetch its late result or withdraw it, never resend a
 call that may have run.
 
-A module that did not opt in, or that misses the deadline, is restarted by the
-new daemon as before. A connection that ends without `module.upgrading` is
+A module that was not selected for adoption is drained and stopped by the old
+daemon. Its `module.draining` reason is `daemon_shutdown` if its supervised
+primary declared `drain-daemon-shutdown/v1`, otherwise `disable`. Client route
+notices for that stop still carry `disable`. If verification rejects a selected
+child after the switch, the new daemon has no registered connection to send a
+drain notice on. A module that misses the deadline is restarted as before.
+A connection that ends without `module.upgrading` is
 still a stop. The Rust and TypeScript SDKs implement this reconnect when the
 module declares the capability.
 Rust modules can use `ModuleHandler::on_upgrading` to pause local work before

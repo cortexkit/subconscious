@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.86
+
+- Require subc-daemon 0.56.23, which tells opted-in modules when the daemon
+  shutdown ends processes they keep across their own restarts.
+
 ## 0.24.85
 
 - Setup no longer asks to enable GitHub agent policies during installation.

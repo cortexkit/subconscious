@@ -2,7 +2,7 @@ use super::*;
 use config::{
     ConfigDeclareRequest, ConfigGetReply, ConfigStatus, ConfigView, CONFIG_GATE_CAPABILITY,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use subc_transport::{
     authenticate_server,
     connection_file::{ConnectionInfo, Endpoint, LocalEndpoint, SCHEMA_VERSION},
@@ -32,6 +32,35 @@ fn live_upgrade_capability_requires_opted_in_primary() {
         ..tcp
     };
     assert!(!advertises_upgrade(&prefix, true));
+}
+
+#[tokio::test]
+async fn daemon_shutdown_drain_opt_in_is_declared_in_hello() {
+    for (enabled, expected) in [
+        (true, json!(["drain-daemon-shutdown/v1"])),
+        (false, Value::Null),
+    ] {
+        let manifest = ModuleManifest::builder("test-module", "1").build();
+        let options = ServeOptions {
+            registration_channel: true,
+            ..ServeOptions::default().with_drain_daemon_shutdown(enabled)
+        };
+        let stop = options.stop_handle.clone();
+        let (module, mut daemon) = tokio::io::duplex(8192);
+        let registration = tokio::spawn(register_connection(
+            module,
+            manifest.clone(),
+            Probe(Arc::new(Observed::default())),
+            options,
+        ));
+        let hello = recv(&mut daemon).await;
+        let body: Value = serde_json::from_slice(&hello.body).unwrap();
+        assert_eq!(hello.header.ty, FrameType::Hello);
+        assert_eq!(body["module_capabilities"], expected);
+        assert_eq!(body["manifest"], serde_json::to_value(manifest).unwrap());
+        stop.stop();
+        assert!(registration.await.unwrap().unwrap().is_none());
+    }
 }
 
 #[derive(Default)]
@@ -338,7 +367,9 @@ async fn live_upgrade_fences_new_calls_and_resumes_with_scope_first() {
     let old_closed = handle.closed();
     let options = ServeOptions {
         connection_file: Some(local.file.clone()),
-        ..ServeOptions::default().with_live_upgrade(true)
+        ..ServeOptions::default()
+            .with_live_upgrade(true)
+            .with_drain_daemon_shutdown(true)
     };
     let serving = tokio::spawn(connection_serve_future_with_options(
         reader,
@@ -481,6 +512,10 @@ async fn live_upgrade_fences_new_calls_and_resumes_with_scope_first() {
 
     let (mut resumed, hello) = local.hello().await;
     assert_eq!(hello.resume_token.as_deref(), Some("fixture-token-1"));
+    assert_eq!(
+        hello.module_capabilities.unwrap(),
+        ["live-upgrade/v1", "drain-daemon-shutdown/v1"]
+    );
     assert!(hello.launch_nonce.is_none());
     assert_eq!(hello.manifest.ready, Some(false));
     assert_eq!(hello.manifest.provides, vec![role]);
@@ -897,7 +932,7 @@ async fn reconnect_without_ack(refusal: Option<&str>) {
     let deadline = Instant::now() + BUDGET;
     let task = tokio::spawn({
         let path = local.file.clone();
-        async move { reconnect(&path, deadline, &handle.shared(), &ModuleStopHandle::new()).await }
+        async move { reconnect(&path, deadline, &handle.shared(), &ServeOptions::default()).await }
     });
     let (mut socket, _) = local.hello().await;
     if let Some(code) = refusal {

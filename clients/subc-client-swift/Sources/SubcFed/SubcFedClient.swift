@@ -2459,17 +2459,32 @@ public actor SubcFedClient {
                 }
                 let establishment: FedSessionEngine.EstablishmentFacts
                 do {
+                    let completed: (@Sendable (FedSessionEngine.ReconciliationReport) async -> Void)?
                     if automaticRecovery != nil || lostRecoverySource != nil {
-                        establishment = try await dialed.engine.establish { [weak self, weak engine = dialed.engine] report in
+                        completed = { [weak self, weak engine = dialed.engine] report in
                             guard let engine else { return }
                             await self?.reconciliationCompleted(on: engine, report: report)
                         }
                     } else {
-                        establishment = try await dialed.engine.establish(reconciliationCompleted: nil)
+                        completed = nil
+                    }
+                    let clock = self.clock
+                    let started = clock.nowNanoseconds()
+                    let deadline = Self.deadline(from: started, adding: dialPolicy.nanoseconds(for: .fedNegotiation))
+                    establishment = try await FedStageDeadlineRunner(clock: clock).runCancellable(
+                        stage: .fedNegotiation, deadline: deadline
+                    ) {
+                        guard clock.nowNanoseconds() < deadline else { throw FedDeadlineError.timedOut(.fedNegotiation) }
+                        let facts = try await dialed.engine.establish(
+                            transportReadyAtMs: started / 1_000_000, reconciliationCompleted: completed
+                        )
+                        guard clock.nowNanoseconds() < deadline else { throw FedDeadlineError.timedOut(.fedNegotiation) }
+                        return facts
                     }
                 } catch {
                     await dialed.transport.close()
                     await dialed.engine.disconnect()
+                    if isDialStale(generation) { throw FedFailure.cancelled }
                     throw error
                 }
                 // Re-validate after the establish await: a concurrent disconnect or

@@ -57,6 +57,11 @@ final class DeadlineClassificationTests: XCTestCase {
         XCTAssertTrue(fedFailurePermitsCandidateFallback(.transport(.eof)))
         XCTAssertTrue(fedFailurePermitsAutomaticReconnect(.transport(.eof)))
         XCTAssertTrue(fedFailurePermitsCandidateFallback(.timedOut(.relayAuthentication)))
+        XCTAssertTrue(fedFailurePermitsAutomaticReconnect(.timedOut(.fedNegotiation)))
+        let earlierStages: [FedCandidateStage] = [.carrierConnect, .webSocketUpgrade, .relayAuthentication, .noiseHandshake]
+        for stage in earlierStages {
+            XCTAssertFalse(fedFailurePermitsAutomaticReconnect(.timedOut(stage)), "unexpected reconnect for \(stage)")
+        }
     }
 
     func testHandshakeAuthenticationFailureIsTerminalFedFailure() async throws {

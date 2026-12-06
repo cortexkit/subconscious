@@ -1969,27 +1969,28 @@ async fn serve_bound_daemon(
         // respawned. Also before allowing a second signal to cut the bounded
         // wait short, so the journal marker is queued first.
         supervisor.begin_daemon_shutdown();
-        // Stop the self-watchdog before closing the listener. Its next tick would
-        // connect to that listener, fail, and log an ERROR indistinguishable from
-        // a wedged daemon, once for every interval a planned stop lasts.
-        drop(_watchdog_task);
-        // Dropping the listener stops new accepts, not established connections:
-        // their detached tasks must remain live throughout notice and drain. The
-        // local endpoint stops accepting the same way.
-        drop(serve_task);
-        drop(local_serve_task);
+        let stop_accepting_connections = || {
+            // Stop the watchdog before closing the listeners so a planned
+            // shutdown is not reported as a wedged daemon.
+            drop(_watchdog_task);
+            // Established connections keep running on their detached tasks.
+            drop(serve_task);
+            drop(local_serve_task);
+        };
         let second_sigterm = async {
             terminate.recv().await;
             std::time::Instant::now()
         };
         tokio::pin!(second_sigterm);
+        // Keep the drain's start even if a second SIGTERM cancels the future.
+        let drain_started = tokio::time::Instant::now();
         let mut escalation_started = tokio::select! {
             biased;
             at = second_sigterm.as_mut() => {
                 info!("second SIGTERM: abandoning daemon shutdown wait");
                 Some(at)
             }
-            result = supervisor.drain_for_daemon_shutdown() => {
+            result = supervisor.drain_for_daemon_shutdown(stop_accepting_connections) => {
                 if let Err(error) = result {
                     warn!(%error, "daemon shutdown drain failed; exiting anyway");
                 }
@@ -2004,7 +2005,7 @@ async fn serve_bound_daemon(
         // signals at each child's own drain deadline.
         let already_escalated = escalation_started.is_some();
         supervisor
-            .end_children_for_daemon_shutdown(already_escalated, async {
+            .end_children_for_daemon_shutdown(Some(drain_started), already_escalated, async {
                 if already_escalated {
                     std::future::pending::<()>().await;
                 } else {

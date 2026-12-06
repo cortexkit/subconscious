@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.39.6
+
+- Define the `drain-daemon-shutdown/v2` HELLO capability. It adds a
+  `module.drain_ready` request from the module after an accepting daemon shutdown
+  notice, without changing the existing request or notice encoding.
+
 ## 0.39.5
 
 - Define the module-only `daemon_shutdown` drain reason and the

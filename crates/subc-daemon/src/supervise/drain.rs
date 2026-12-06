@@ -12,6 +12,40 @@ use super::*;
 /// where a stuck request will never settle).
 pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
+// Long enough for running tool calls to finish or be handed back, without
+// letting a stuck call hold daemon shutdown indefinitely.
+#[cfg(unix)]
+const DAEMON_SHUTDOWN_TOOL_CALL_BUDGET: Duration = Duration::from_secs(20);
+
+/// How long a graceful stop can take before signalling children that remain.
+/// The tail adds up to 4.75 s: 0.5 s from TERM to KILL, 0.25 s to reap, 2 s to
+/// drain process-group pipes, and 2 s to flush the terminal journal. At most
+/// 29 + 4.75 = 33.75 s leaves 1.25 s under `DAEMON_STOP_TIMEOUT_SECS` (35 s),
+/// the launchd and systemd stop timeout set in `crates/subc-core/src/setup/runtime.rs`.
+#[cfg(unix)]
+const DAEMON_SHUTDOWN_SIGNAL_BUDGET: Duration = Duration::from_secs(29);
+
+#[cfg(unix)]
+struct ShutdownReadiness<'a> {
+    forwarding: &'a ForwardingTable,
+    started: Instant,
+    outcome: &'static str,
+}
+
+#[cfg(unix)]
+impl Drop for ShutdownReadiness<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.forwarding.end_daemon_shutdown_waits() {
+            warn!(%error, "could not clear daemon shutdown readiness waits");
+        }
+        info!(
+            outcome = self.outcome,
+            elapsed_ms = self.started.elapsed().as_millis() as u64,
+            "daemon shutdown tool-call wait ended"
+        );
+    }
+}
+
 /// Once the module is ready, let ordinary RPCs finish without keeping callers
 /// locked out for another long-work budget.
 const ACCEPTING_DRAIN_IN_FLIGHT_WINDOW: Duration = Duration::from_secs(5);
@@ -63,16 +97,18 @@ impl Supervisor {
         }
     }
 
-    /// Announce a cut while established connections can still carry replies.
-    /// These budgets bound the attempt to deliver notices and the wait for
-    /// routes to drain; neither guarantees delivery or child completion, and
-    /// they are local policy, not an estimate of launchd's unknown kill ceiling.
+    /// Let opted-in modules finish running tool calls while others still serve,
+    /// then stop accepting connections and perform the ordinary forwarding drain.
     #[cfg(unix)]
-    pub(crate) async fn drain_for_daemon_shutdown(&self) -> Result<(), SuperviseError> {
+    pub(crate) async fn drain_for_daemon_shutdown(
+        &self,
+        stop_accepting_connections: impl FnOnce(),
+    ) -> Result<(), SuperviseError> {
         const NOTICE_BUDGET: Duration = Duration::from_millis(500);
         const DRAIN_BUDGET: Duration = Duration::from_secs(2);
         const MARKER_BUDGET: Duration = Duration::from_millis(500);
         let Some(forwarding) = &self.forwarding else {
+            stop_accepting_connections();
             return Ok(());
         };
         // `begin_daemon_shutdown` only queued the shutdown marker. Let it reach
@@ -86,17 +122,19 @@ impl Supervisor {
                 );
             }
         }
+        let shutdown_reason = self
+            .supervisor_handle
+            .as_ref()
+            .map(SupervisorHandle::take_daemon_shutdown_reason)
+            .unwrap_or(RouteCloseReason::Disable);
+        let announced = self.wait_for_daemon_shutdown_readiness(forwarding).await?;
+        stop_accepting_connections();
         let notice_started = Instant::now();
         let modules = forwarding
             .begin_daemon_drain()
             .map_err(SuperviseError::Forwarding)?;
         let deadline_ms =
             unix_ms_now().saturating_add((NOTICE_BUDGET + DRAIN_BUDGET).as_millis() as u64);
-        let shutdown_reason = self
-            .supervisor_handle
-            .as_ref()
-            .map(SupervisorHandle::take_daemon_shutdown_reason)
-            .unwrap_or(RouteCloseReason::Disable);
         let mut modules_told = 0;
         let mut notices = tokio::task::JoinSet::new();
         let mut drains = Vec::new();
@@ -104,6 +142,9 @@ impl Supervisor {
             .module_connections()
             .map_err(SuperviseError::Forwarding)?
         {
+            if announced.contains(&connection.endpoint.connection_id) {
+                continue;
+            }
             // Only the module's notice changes. Client route notices below
             // retain `restart`, even for clients that negotiate close reasons.
             let module_reason = if shutdown_reason == RouteCloseReason::Restart {
@@ -252,6 +293,92 @@ impl Supervisor {
         Ok(())
     }
 
+    #[cfg(unix)]
+    async fn wait_for_daemon_shutdown_readiness(
+        &self,
+        forwarding: &ForwardingTable,
+    ) -> Result<HashSet<crate::ConnectionId>, SuperviseError> {
+        let Some(handle) = &self.supervisor_handle else {
+            return Ok(HashSet::new());
+        };
+        let mut pending = Vec::new();
+        for connection in forwarding
+            .module_connections()
+            .map_err(SuperviseError::Forwarding)?
+        {
+            if let Some(spawn) =
+                handle.daemon_shutdown_ready_spawn(connection.endpoint.connection_id)
+            {
+                if let Some(ready) = forwarding
+                    .begin_daemon_shutdown_wait(connection.endpoint)
+                    .map_err(SuperviseError::Forwarding)?
+                {
+                    pending.push((connection, spawn, ready));
+                }
+            }
+        }
+        if pending.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut phase = ShutdownReadiness {
+            forwarding,
+            started: Instant::now(),
+            outcome: "interrupted",
+        };
+        let mut modules: Vec<_> = pending
+            .iter()
+            .map(|(connection, _, _)| &connection.module_id)
+            .collect();
+        modules.sort_unstable();
+        info!(?modules, "daemon shutdown tool-call wait began");
+        let deadline = phase.started + DAEMON_SHUTDOWN_TOOL_CALL_BUDGET;
+        let deadline_ms =
+            unix_ms_now().saturating_add(DAEMON_SHUTDOWN_TOOL_CALL_BUDGET.as_millis() as u64);
+        let mut announced = HashSet::new();
+        let mut waits = tokio::task::JoinSet::new();
+        for (connection, spawn, mut ready) in pending {
+            announced.insert(connection.endpoint.connection_id);
+            let target = ModuleDrainTarget {
+                endpoint: connection.endpoint,
+                sink: connection.sink,
+                negotiated_ver: connection.negotiated_ver,
+                abandoned_bindings: Vec::new(),
+                excluded_subscriptions: 0,
+            };
+            waits.spawn(async move {
+                tokio::select! {
+                    _ = spawn.wait_retired() => {}
+                    _ = &mut ready => {}
+                    sent = send_module_draining(
+                        &connection.module_id, RouteCloseReason::DaemonShutdown,
+                        deadline_ms, &target, true, true,
+                    ) => {
+                        if !sent {
+                            warn!(module_id = %connection.module_id, "daemon shutdown tool-call notice delivery failed");
+                        }
+                        tokio::select! {
+                            _ = spawn.wait_retired() => {}
+                            _ = ready => {}
+                        }
+                    }
+                }
+            });
+        }
+        phase.outcome = match timeout_at(deadline, async {
+            while let Some(result) = waits.join_next().await {
+                if let Err(error) = result {
+                    warn!(%error, "daemon shutdown tool-call wait failed");
+                }
+            }
+        })
+        .await
+        {
+            Ok(()) => "done",
+            Err(_) => "deadline",
+        };
+        Ok(announced)
+    }
+
     /// The last step of a graceful daemon shutdown, after the notice and the
     /// drain: send every registered module a module GOODBYE, the same planned
     /// stop signal `ck module stop` gives, then close every connection so each
@@ -266,6 +393,7 @@ impl Supervisor {
     #[cfg(unix)]
     pub(crate) async fn end_children_for_daemon_shutdown(
         &self,
+        drain_started: Option<Instant>,
         already_escalated: bool,
         escalate: impl std::future::Future<Output = ()>,
     ) {
@@ -306,6 +434,7 @@ impl Supervisor {
         };
         crate::child_roster::end_children_for_daemon_shutdown(
             &self.child_roster,
+            drain_started.map(|started| started + DAEMON_SHUTDOWN_SIGNAL_BUDGET),
             escalated,
             remaining_escalate,
         )

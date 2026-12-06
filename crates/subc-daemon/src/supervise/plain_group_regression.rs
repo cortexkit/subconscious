@@ -183,7 +183,7 @@ async fn ordinary_unix_restart_stop_and_shutdown_send_term_to_the_group() {
     let _shutdown_module = start(spec);
     wait_for(dir.join("ready"), 3).await;
     supervisor
-        .end_children_for_daemon_shutdown(false, std::future::pending())
+        .end_children_for_daemon_shutdown(None, false, std::future::pending())
         .await;
     // Shutdown returns only after the group has no live members or its TERM grace has
     // ended in a KILL, so the helper has already written its line when it returns.

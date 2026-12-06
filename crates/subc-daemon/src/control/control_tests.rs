@@ -8637,7 +8637,7 @@ impl RouteClosedFixture {
             ));
             closing.flushed.take().unwrap().send(()).unwrap();
         };
-        let (result, ()) = tokio::join!(self.supervisor.drain_for_daemon_shutdown(), notices);
+        let (result, ()) = tokio::join!(self.supervisor.drain_for_daemon_shutdown(|| {}), notices);
         result.unwrap();
     }
 

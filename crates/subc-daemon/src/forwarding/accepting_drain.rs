@@ -28,6 +28,33 @@ pub(super) fn wake_accepting_drains_for_shutdown_locked(inner: &ForwardingInner)
 }
 
 impl ForwardingTable {
+    /// Track readiness without closing route admission. A primary already in
+    /// another drain owns that drain's `module.drain_ready` context.
+    #[cfg(unix)]
+    pub(crate) fn begin_daemon_shutdown_wait(
+        &self,
+        endpoint: ModuleEndpointId,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<()>>, ForwardingError> {
+        let mut inner = self.write_inner()?;
+        if inner.daemon_draining
+            || inner.accepting_drains.contains_key(&endpoint)
+            || inner.draining_endpoints.contains_key(&endpoint)
+            || inner.daemon_shutdown_waits.contains_key(&endpoint)
+            || inner.endpoint_by_connection.get(&endpoint.connection_id) != Some(&endpoint)
+        {
+            return Ok(None);
+        }
+        let (ready, wait) = tokio::sync::oneshot::channel();
+        inner.daemon_shutdown_waits.insert(endpoint, ready);
+        Ok(Some(wait))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn end_daemon_shutdown_waits(&self) -> Result<(), ForwardingError> {
+        self.write_inner()?.daemon_shutdown_waits.clear();
+        Ok(())
+    }
+
     pub(crate) fn begin_accepting_drain(
         &self,
         module_id: &str,
@@ -45,6 +72,10 @@ impl ForwardingTable {
             || inner.draining_endpoints.contains_key(&endpoint)
             || inner.accepting_drains.contains_key(&endpoint)
         {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        if inner.daemon_shutdown_waits.contains_key(&endpoint) {
             return Ok(None);
         }
         let (phase_ended, receiver) = watch::channel(false);
@@ -79,6 +110,17 @@ impl ForwardingTable {
         let Some(&endpoint) = inner.endpoint_by_connection.get(&connection_id) else {
             return Ok(false);
         };
+        #[cfg(unix)]
+        if inner.daemon_shutdown_waits.contains_key(&endpoint) {
+            let module = module_connection_for_endpoint_locked(&inner, endpoint)
+                .expect("a shutdown wait belongs to a registered endpoint");
+            module.sink.try_send(ack)?;
+            if let Some(ready) = inner.daemon_shutdown_waits.remove(&endpoint) {
+                let _ = ready.send(());
+            }
+            // Only the daemon's second phase closes route admission.
+            return Ok(true);
+        }
         let Some(drain) = inner.accepting_drains.get(&endpoint) else {
             return Ok(false);
         };

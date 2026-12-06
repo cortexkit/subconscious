@@ -372,12 +372,29 @@ spawning new ones ([`data-model.md`](data-model.md) section 3).
 
 ### Daemon shutdown
 
-On macOS and Linux, a graceful daemon shutdown tries to send every module
-connection `module.draining` with the shutdown's absolute `deadline_ms`, before
-GOODBYE and EOF. Delivery is best effort within a short notice budget. On Windows
-the daemon sends no shutdown notice; the module's connection just ends.
+On macOS and Linux, a graceful daemon stop or restart first gives supervised
+primaries that declared `drain-daemon-shutdown/v2` in HELLO
+`module_capabilities` up to 20 seconds to finish running tool calls. The daemon
+sends those primaries `module.draining` with reason `daemon_shutdown`,
+`accepting: true`, and an absolute `deadline_ms`. Every other module keeps
+serving normally during this wait, including requests from those primaries.
 
-When a planned restart was announced within the last 120 seconds, the reason is
+After a `daemon_shutdown` notice that carries `accepting: true`, send
+`module.drain_ready` on the registered primary's channel 0 as soon as running
+tool calls finish or have been handed back. The daemon moves on as soon as
+every participating primary is ready, disconnects, or exits, or after the 20 s
+deadline. A primary already draining for a module restart or reload keeps its
+ordinary drain and does not hold up this phase. Either token may be declared on
+its own; v2 also counts as v1. A v1-only module never adds a wait.
+
+The daemon then closes admission and performs its usual forwarding drain. It
+tries to send all other module connections `module.draining` with the absolute
+`deadline_ms`, within a 500 ms notice budget, then gives forwarding up to 2 s
+to drain before GOODBYE and EOF. On Windows the daemon sends no shutdown notice;
+the module's connection just ends.
+
+For those ordinary notices, when a planned restart was announced within the last
+120 seconds, the reason is
 `daemon_shutdown` for a supervised primary that listed `drain-daemon-shutdown/v1`
 in HELLO `module_capabilities`, and `restart` for every other connection,
 including self-connecting and prefix modules. This is a HELLO capability, not a
@@ -396,7 +413,7 @@ your own restarts end now. A connection that ends without `module.draining`,
 because the notice failed, the platform sends none, or the daemon died, must
 also be treated as a stop. Clients never receive `daemon_shutdown` in
 `route.closing` or `route.closed`; during daemon shutdown those still carry
-`restart`. The shutdown drain, GOODBYE and EOF sequence is unchanged.
+`restart`.
 
 ### Daemon upgrade in place
 
@@ -431,10 +448,12 @@ call that may have run.
 
 A module that was not selected for adoption is drained and stopped by the old
 daemon. Its `module.draining` reason is `daemon_shutdown` if its supervised
-primary declared `drain-daemon-shutdown/v1`, otherwise `disable`. Client route
-notices for that stop still carry `disable`. If verification rejects a selected
-child after the switch, the new daemon has no registered connection to send a
-drain notice on. A module that misses the deadline is restarted as before.
+primary declared `drain-daemon-shutdown/v1` or `drain-daemon-shutdown/v2`,
+otherwise `disable`. There is no `accepting: true` and no `module.drain_ready`
+wait on this path. Client route notices for that stop still carry `disable`.
+If verification rejects a selected child after the switch, the new daemon has
+no registered connection to send a drain notice on. A module that misses the
+deadline is restarted as before.
 A connection that ends without `module.upgrading` is
 still a stop. The Rust and TypeScript SDKs implement this reconnect when the
 module declares the capability.

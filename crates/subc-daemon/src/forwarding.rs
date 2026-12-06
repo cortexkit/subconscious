@@ -751,6 +751,8 @@ struct ForwardingInner {
     upgrade_fenced: bool,
     operator_confirms: Arc<crate::operator_confirm::OperatorConfirms>,
     daemon_draining: bool,
+    #[cfg(unix)]
+    daemon_shutdown_waits: HashMap<ModuleEndpointId, tokio::sync::oneshot::Sender<()>>,
     /// Whether forwarding reached quiescence during daemon shutdown, for each
     /// active endpoint present when shutdown began. A pending wait is false
     /// because it has not proved quiescence. Endpoint generations prevent a
@@ -4451,6 +4453,8 @@ fn remove_module_connection_locked(
     inner.operator_confirms.module_closed(endpoint);
     inner.draining_endpoints.remove(&endpoint);
     inner.accepting_drains.remove(&endpoint);
+    #[cfg(unix)]
+    inner.daemon_shutdown_waits.remove(&endpoint);
     inner.daemon_drain_results.remove(&endpoint);
     let module_id = inner.module_id_by_endpoint.remove(&endpoint);
     if let Some(module_id) = module_id.as_ref() {

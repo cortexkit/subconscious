@@ -185,6 +185,10 @@ pub const LIVE_UPGRADE_CAPABILITY: &str = "live-upgrade/v1";
 /// Opt-in to the `daemon_shutdown` reason in `module.draining` on a supervised primary.
 pub const DRAIN_DAEMON_SHUTDOWN_CAPABILITY: &str = "drain-daemon-shutdown/v1";
 
+/// Also report `module.drain_ready` after an accepting `daemon_shutdown` notice
+/// on the supervised primary, once running tool calls are finished or handed back.
+pub const DRAIN_DAEMON_SHUTDOWN_V2_CAPABILITY: &str = "drain-daemon-shutdown/v2";
+
 /// Opt-in to keeping route admission open during a module restart's long-work phase.
 pub const ACCEPTING_DRAIN_CAPABILITY: &str = "accepting-drain/v1";
 

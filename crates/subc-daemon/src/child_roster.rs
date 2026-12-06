@@ -25,6 +25,9 @@ use std::{
 use subc_control::ModuleProtocol;
 use tracing::warn;
 
+#[cfg(all(test, unix))]
+type ShutdownSignal = (rustix::process::Signal, tokio::time::Instant);
+
 use crate::live_children::{
     AdoptedPids, ExecutableIdentity, LiveChild, ProtectedChild, RecordedChild, RetainedReason,
 };
@@ -51,6 +54,8 @@ pub(crate) struct RosterEntry {
     /// The module's resolved drain budget, shared with its supervisor so a
     /// configuration rescan that changes it is seen at shutdown.
     drain_budget: Arc<Mutex<Duration>>,
+    #[cfg(all(test, unix))]
+    shutdown_signals: Option<tokio::sync::mpsc::UnboundedSender<ShutdownSignal>>,
 }
 
 impl RosterEntry {
@@ -522,6 +527,18 @@ pub(crate) struct RosterGuard {
 }
 
 impl RosterGuard {
+    #[cfg(all(test, unix))]
+    pub(crate) fn observe_shutdown_signals(
+        &self,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<ShutdownSignal> {
+        let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+        lock(&self.inner.live)
+            .get_mut(&self.key)
+            .unwrap()
+            .shutdown_signals = Some(send);
+        receive
+    }
+
     /// Return the durable identity for the exact launch owned by this guard.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn recorded_identity(&self) -> Option<RecordedChild> {
@@ -1201,6 +1218,8 @@ impl ChildRoster {
                 recorded,
                 resume_token_sha256: None,
                 drain_budget: Arc::clone(&self.drain_budget),
+                #[cfg(all(test, unix))]
+                shutdown_signals: None,
             },
         );
         let guard = RosterGuard {
@@ -1272,6 +1291,8 @@ impl ChildRoster {
                     recorded: identity,
                     resume_token_sha256: recorded.resume_token_sha256,
                     drain_budget: Arc::clone(&self.drain_budget),
+                    #[cfg(all(test, unix))]
+                    shutdown_signals: None,
                 },
             );
             Ok(RosterGuard {
@@ -1338,6 +1359,8 @@ impl ChildRoster {
                     },
                     resume_token_sha256: None,
                     drain_budget: Arc::clone(&self.drain_budget),
+                    #[cfg(all(test, unix))]
+                    shutdown_signals: None,
                 },
             );
             Ok(RosterGuard {
@@ -1719,20 +1742,13 @@ mod unix_shutdown {
     use crate::supervise::plain_group::TERM_GRACE;
     use subc_control::ModuleProtocol;
 
-    /// The longest any one child is waited on before escalation, whatever its
-    /// drain budget says.
-    ///
-    /// Modules are outside the daemon's process group, so if the service
-    /// manager SIGKILLs the daemon before this stop finishes, whatever the
-    /// daemon has not ended survives it. A subc module has already had its EOF
-    /// and finishes its own teardown regardless, but a `protocol: "none"` child
-    /// would be orphaned. So the whole shutdown must fit inside the service
-    /// manager's stop timeout: the 0.5 s notice and 2 s drain before this, this
-    /// cap, group TERM grace and pipe drain, and [`CHILD_REAP_BOUND`] after it
-    /// come to less than 32 s,
-    /// under the 35 s `ExitTimeOut` / `TimeoutStopSec` that `ck setup` writes
-    /// (see `desired_definition`). 25 s covers BROCA's teardown (10 s run grace,
-    /// then a seal, inside a 20 s budget; 12 s measured) with room to spare.
+    /// The longest any one child is waited on before escalation. 25 s covers
+    /// Model Runner's teardown (10 s run grace, then a seal, inside a 20 s
+    /// budget; 12 s measured) with room to spare. The daemon's overall
+    /// graceful-stop deadline (`DAEMON_SHUTDOWN_SIGNAL_BUDGET` in
+    /// supervise/drain.rs) can shorten it after a long drain: modules run
+    /// outside the daemon's process group, so if the service manager kills the
+    /// daemon mid-stop, a `protocol: "none"` child it has not ended is orphaned.
     const CHILD_SHUTDOWN_CAP: Duration = Duration::from_secs(25);
     /// For a subc module still running at its deadline: the time between the
     /// SIGTERM sent then and the SIGKILL. Long enough for a handler to write a
@@ -1754,7 +1770,9 @@ mod unix_shutdown {
     ///
     /// Escalation happens per child, at that child's own deadline: its
     /// resolved drain budget (per-module `drain_timeout_ms`, else the daemon
-    /// default), capped at [`CHILD_SHUTDOWN_CAP`]. At the deadline a subc
+    /// default), capped at [`CHILD_SHUTDOWN_CAP`] and the time left until
+    /// `signal_deadline`. The cap leaves at least one second after connection
+    /// close, even if the overall deadline was reached. At the deadline a subc
     /// module still running gets SIGTERM and then SIGKILL after [`TERM_TO_KILL`],
     /// whether the target is an ordinary group or an individual child.
     /// A `protocol: "none"` child has already been asked. All children are
@@ -1771,22 +1789,28 @@ mod unix_shutdown {
     /// record to know that the module may still have a container.
     pub(crate) async fn end_children_for_daemon_shutdown(
         roster: &ChildRoster,
+        signal_deadline: Option<Instant>,
         already_escalated: bool,
         escalate: impl Future<Output = ()>,
     ) {
         roster.close();
+        let started = Instant::now();
+        let cap = signal_deadline.map_or(CHILD_SHUTDOWN_CAP, |deadline| {
+            deadline
+                .saturating_duration_since(started)
+                .clamp(Duration::from_secs(1), CHILD_SHUTDOWN_CAP)
+        });
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         tokio::join!(
-            end_live_children(roster, already_escalated, escalate),
-            flush_pending_fences(roster),
+            end_live_children(roster, started, cap, already_escalated, escalate),
+            flush_pending_fences(roster, started, cap),
         );
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        end_live_children(roster, already_escalated, escalate).await;
+        end_live_children(roster, started, cap, already_escalated, escalate).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    async fn flush_pending_fences(roster: &ChildRoster) {
-        let start = Instant::now();
+    async fn flush_pending_fences(roster: &ChildRoster, start: Instant, cap: Duration) {
         let cadence = Duration::from_millis(100);
         let mut expired = HashSet::new();
         let mut writing = None;
@@ -1795,7 +1819,7 @@ mod unix_shutdown {
             let pending: Vec<_> = lock(&roster.inner.retained)
                 .iter()
                 .filter_map(|entry| {
-                    let deadline = start + entry.pending_fence_budget?.min(CHILD_SHUTDOWN_CAP);
+                    let deadline = start + entry.pending_fence_budget?.min(cap);
                     let child = &entry.recorded.child;
                     Some((child.module_id.clone(), child.pid, deadline))
                 })
@@ -1867,11 +1891,12 @@ mod unix_shutdown {
 
     async fn end_live_children(
         roster: &ChildRoster,
+        started: Instant,
+        cap: Duration,
         already_escalated: bool,
         escalate: impl Future<Output = ()>,
     ) {
         tokio::pin!(escalate);
-        let started = Instant::now();
         let mut termed = HashMap::new();
         let mut killed = HashSet::new();
         let mut last_kill: Option<Instant> = None;
@@ -1896,12 +1921,12 @@ mod unix_shutdown {
                 if killed.contains(key) {
                     continue;
                 }
-                let deadline = started + budget(entry);
+                let deadline = started + budget(entry, cap);
                 let term_sent = termed.get(key).copied();
                 let due =
                     if !escalated && entry.recorded.plain_group.is_some() && term_sent.is_some() {
                         let grace = match entry.protocol {
-                            ModuleProtocol::None => budget(entry).min(TERM_GRACE),
+                            ModuleProtocol::None => budget(entry, cap).min(TERM_GRACE),
                             ModuleProtocol::Subc => TERM_TO_KILL,
                         };
                         term_sent
@@ -1992,8 +2017,8 @@ mod unix_shutdown {
         );
     }
 
-    fn budget(entry: &RosterEntry) -> Duration {
-        (*lock(&entry.drain_budget)).min(CHILD_SHUTDOWN_CAP)
+    fn budget(entry: &RosterEntry, cap: Duration) -> Duration {
+        (*lock(&entry.drain_budget)).min(cap)
     }
 
     fn shutdown_signal(
@@ -2196,6 +2221,11 @@ mod unix_shutdown {
     }
 
     fn signal(entry: &RosterEntry, signal: Signal) {
+        #[cfg(test)]
+        if let Some(signals) = &entry.shutdown_signals {
+            let _ = signals.send((signal, Instant::now()));
+            return;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(adopted) = &entry.adopted_signal {
             if let Some(adopted) = adopted.upgrade() {
@@ -2374,7 +2404,8 @@ mod retained_container_tests {
     #[tokio::test]
     async fn shutdown_makes_a_pending_fence_durable_even_after_a_second_request() {
         let (_dir, path, roster) = unwritable_fence("shutdown-fence-retry", Duration::from_secs(3));
-        let shutdown = end_children_for_daemon_shutdown(&roster, true, std::future::pending());
+        let shutdown =
+            end_children_for_daemon_shutdown(&roster, None, true, std::future::pending());
         tokio::pin!(shutdown);
         tokio::select! {
             biased;
@@ -2401,7 +2432,7 @@ mod retained_container_tests {
         let start = tokio::time::Instant::now();
         tokio::time::timeout(
             Duration::from_secs(2),
-            end_children_for_daemon_shutdown(&roster, true, std::future::pending()),
+            end_children_for_daemon_shutdown(&roster, None, true, std::future::pending()),
         )
         .await
         .expect("unwritable fence kept shutdown alive after its budget");
@@ -2472,7 +2503,9 @@ mod retained_container_tests {
         let start = tokio::time::Instant::now();
         tokio::time::timeout(
             Duration::from_secs(3),
-            end_children_for_daemon_shutdown(&roster, false, async { writing.await.unwrap() }),
+            end_children_for_daemon_shutdown(&roster, None, false, async {
+                writing.await.unwrap()
+            }),
         )
         .await
         .expect("stalled fence writer kept shutdown alive after its budget");
@@ -2526,6 +2559,7 @@ mod retained_container_tests {
             .unwrap()
             .block_on(end_children_for_daemon_shutdown(
                 &roster,
+                None,
                 true,
                 std::future::pending(),
             ));

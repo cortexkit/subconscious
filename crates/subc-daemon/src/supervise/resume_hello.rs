@@ -25,7 +25,9 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use subc_protocol::session::{DRAIN_DAEMON_SHUTDOWN_CAPABILITY, LIVE_UPGRADE_CAPABILITY};
+use subc_protocol::session::{
+    DRAIN_DAEMON_SHUTDOWN_CAPABILITY, DRAIN_DAEMON_SHUTDOWN_V2_CAPABILITY, LIVE_UPGRADE_CAPABILITY,
+};
 use subtle::ConstantTimeEq;
 use tokio::{sync::oneshot, time::Instant};
 
@@ -38,6 +40,9 @@ use crate::{
 pub(crate) const REFUSED: &str = subc_protocol::error_codes::RESUME_REFUSED;
 pub(crate) const REFUSAL_MESSAGE: &str = "module resume refused";
 const TOKEN_PLACEHOLDER: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+#[cfg(all(test, unix))]
+mod shutdown_tests;
 
 type TokenHash = [u8; 32];
 type AttemptId = [u8; 16];
@@ -375,11 +380,30 @@ pub(crate) struct ResumeWitnesses {
     pub(crate) opted_in: bool,
     connection: ConnectionId,
     drain_daemon_shutdown: bool,
+    #[cfg(unix)]
+    daemon_shutdown_ready: bool,
     resumed: bool,
 }
 
 impl SupervisorHandle {
     pub(super) fn accepts_daemon_shutdown_drain(&self, connection: ConnectionId) -> bool {
+        self.daemon_shutdown_drain_spawn(connection, |witness| witness.drain_daemon_shutdown)
+            .is_some()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn daemon_shutdown_ready_spawn(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<Arc<RegistrationSpawn>> {
+        self.daemon_shutdown_drain_spawn(connection, |witness| witness.daemon_shutdown_ready)
+    }
+
+    fn daemon_shutdown_drain_spawn(
+        &self,
+        connection: ConnectionId,
+        opted_in: impl Fn(&ResumeWitnesses) -> bool,
+    ) -> Option<Arc<RegistrationSpawn>> {
         // A primary that used its launch nonce is not in registration_connections.
         // Match the connection that supplied HELLO, not just the module id, since
         // a swap can have more than one live generation of the same module.
@@ -388,15 +412,13 @@ impl SupervisorHandle {
             .unwrap_or_else(|p| p.into_inner())
             .iter()
             .filter_map(std::sync::Weak::upgrade)
-            .any(|spawn| {
+            .find(|spawn| {
                 spawn
                     .resume_witnesses
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .as_ref()
-                    .is_some_and(|witness| {
-                        witness.connection == connection && witness.drain_daemon_shutdown
-                    })
+                    .is_some_and(|witness| witness.connection == connection && opted_in(witness))
             })
     }
 
@@ -440,6 +462,8 @@ pub(crate) struct HelloToken<'a> {
     pub(crate) declarations: Option<String>,
     pub(crate) opted_in: bool,
     drain_daemon_shutdown: bool,
+    #[cfg(unix)]
+    daemon_shutdown_ready: bool,
 }
 
 impl<'a> HelloToken<'a> {
@@ -464,6 +488,7 @@ impl<'a> HelloToken<'a> {
             capabilities
                 .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(capability)))
         };
+        let daemon_shutdown_ready = has_capability(DRAIN_DAEMON_SHUTDOWN_V2_CAPABILITY);
         Ok(Some(Self {
             resume,
             spawn,
@@ -473,7 +498,10 @@ impl<'a> HelloToken<'a> {
             nonce: launch_nonce,
             declarations: canonical_declarations(hello)?,
             opted_in: has_capability(LIVE_UPGRADE_CAPABILITY),
-            drain_daemon_shutdown: has_capability(DRAIN_DAEMON_SHUTDOWN_CAPABILITY),
+            drain_daemon_shutdown: daemon_shutdown_ready
+                || has_capability(DRAIN_DAEMON_SHUTDOWN_CAPABILITY),
+            #[cfg(unix)]
+            daemon_shutdown_ready,
         }))
     }
 
@@ -521,6 +549,8 @@ impl PersistedHelloToken<'_> {
                 opted_in: hello.opted_in,
                 connection: hello.connection,
                 drain_daemon_shutdown: hello.drain_daemon_shutdown,
+                #[cfg(unix)]
+                daemon_shutdown_ready: hello.daemon_shutdown_ready,
                 resumed,
             });
         };
@@ -759,7 +789,7 @@ mod tests {
             .is_err());
     }
 
-    fn hello(module: &str, nonce: Option<&str>, token: Option<&str>) -> Value {
+    pub(super) fn hello(module: &str, nonce: Option<&str>, token: Option<&str>) -> Value {
         let manifest = subc_protocol::manifest::ModuleManifest::builder(module, "1.0.0").build();
         let mut body = json!({"protocol_ver": PROTOCOL_VERSION, "manifest": manifest,
             "module_capabilities":["live-upgrade/v1"]});
@@ -772,7 +802,7 @@ mod tests {
         body
     }
 
-    fn hello_frame(body: Value) -> Frame {
+    pub(super) fn hello_frame(body: Value) -> Frame {
         Frame::build(
             FrameType::Hello,
             Flags::new(false, Priority::Interactive, false),
@@ -784,7 +814,7 @@ mod tests {
         .unwrap()
     }
 
-    fn attach_roster(
+    pub(super) fn attach_roster(
         spawn: &RegistrationSpawn,
         roster: &ChildRoster,
         pid: u32,

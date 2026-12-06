@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.57.9
+
+- Identify tightening-only settings plans and apply them without a presence
+  prompt when requested by the trusted Alfonso desktop app. Retained history
+  records the exemption separately from the approval channel.
+
 ## 0.57.8
 
 - Relay publisher-owned event `body_schema` objects unchanged in `catalog.list`.

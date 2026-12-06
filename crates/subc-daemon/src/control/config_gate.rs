@@ -22,7 +22,8 @@ const CONFIG_REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 /// reach durable publication. Publication already started returns its real result.
 const CONFIG_APPROVAL_COMMIT_TIMEOUT: Duration = Duration::from_secs(30);
 use crate::config_gate::{
-    ApprovalChallenge, ApprovalFacts, ApprovalReply, GateError, PlanKind, PresenceDecision,
+    ApplyChallenge, ApplyReply, ApprovalChallenge, ApprovalFacts, ApprovalReply, GateError,
+    PlanKind, PresenceDecision,
 };
 
 pub(super) fn is_config_op(op: &str) -> bool {
@@ -970,29 +971,36 @@ impl ControlHandler {
                     let _ = feedback.send(pending_settings::CardFeedback::Filed);
                 }
                 let reply = match &challenge {
-                    ApprovalChallenge::Desktop { .. } | ApprovalChallenge::OsPrompt { .. } => {
+                    ApplyChallenge::DesktopTighteningOnly { .. }
+                    | ApplyChallenge::Interactive(
+                        ApprovalChallenge::Desktop { .. } | ApprovalChallenge::OsPrompt { .. },
+                    ) => {
                         let attempt = challenge.attempt();
                         tokio::select! {
                             biased;
                             _ = runtime.wait_settings_attempt_replaced(attempt) => {
                                 return Err(GateError::new("approval_surface_unavailable", "a newer settings approval took precedence"));
                             }
-                            decision = async {
+                            reply = async {
                                 let _delivery = runtime.settings_phone_delivery.lock().await;
                                 runtime.await_all_phone_withdrawals().await;
                                 if !runtime.on_blocking(move |owner| owner.settings_attempt_active(attempt)).await? {
                                     return Err(GateError::new("approval_surface_unavailable", "a newer settings approval took precedence"));
                                 }
-                                Ok(self.confirm_config_gate_presence(ctx, frame, &challenge).await)
-                            } => ApprovalReply::Presence(decision?),
+                                if let ApplyChallenge::Interactive(challenge) = &challenge {
+                                    Ok(ApprovalReply::Presence(self.confirm_config_gate_presence(ctx, frame, challenge).await).into())
+                                } else {
+                                    Ok(ApplyReply::DesktopTighteningOnly)
+                                }
+                            } => reply?,
                         }
                     }
-                    ApprovalChallenge::Phone {
+                    ApplyChallenge::Interactive(ApprovalChallenge::Phone {
                         attempt,
                         connection,
                         deadline,
                         request,
-                    } => {
+                    }) => {
                         // A withdrawn card sends its cancel before yielding this
                         // slot, so a new phone request cannot overtake the cancel.
                         let _delivery = timeout_at(*deadline, async {
@@ -1033,7 +1041,7 @@ impl ControlHandler {
                                 "the settings card expired",
                             ));
                         }
-                        exchange?
+                        exchange?.into()
                     }
                 };
                 let attempt = challenge.attempt();
@@ -1115,15 +1123,19 @@ impl ControlHandler {
         &self,
         ctx: &RouteCtx,
         runtime: Arc<crate::config_gate::runtime::RuntimeOwner>,
-        challenge: ApprovalChallenge,
+        challenge: ApplyChallenge,
         mut attempt_guard: phone::ApprovalAttemptGuard,
         request_guard: crate::config_gate::runtime::ApprovalRequestGuard,
-        reply: ApprovalReply,
+        reply: ApplyReply,
         daemon_settings: bool,
         settings: Option<super::upgrade_in_place::SettingsPermit>,
     ) -> std::result::Result<ConfigControlResponse, GateError> {
         let attempt = challenge.attempt();
-        let window = matches!(challenge, ApprovalChallenge::Phone { .. }).then(|| {
+        let window = matches!(
+            challenge,
+            ApplyChallenge::Interactive(ApprovalChallenge::Phone { .. })
+        )
+        .then(|| {
             Arc::new(crate::config_gate::runtime::ApprovalCommitWindow::new(
                 Instant::now() + CONFIG_APPROVAL_COMMIT_TIMEOUT,
             ))
@@ -1852,8 +1864,9 @@ impl ControlHandler {
         };
         let caller = self.resolve_caller(ctx.connection_id).await;
         let key = crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id);
-        // Neither privileged_operator_prompt nor operator-app shortcut policy
-        // is consulted: every desktop gate review requires OS presence.
+        // The engine selects any tightening-only exemption before this step.
+        // A presence challenge never consults legacy prompt policy or
+        // operator-app shortcuts.
         let outcome = self
             .forwarding
             .operator_confirms()

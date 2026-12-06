@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.47.6
+
+- Config plan views can report `tightening_only: true`. Config status and
+  retained history can report an optional `presence_skipped` reason.
+
 ## 0.47.5
 
 - Add the `route-open-expect-target/v1` capability and optional

@@ -23,6 +23,9 @@ mod policy_root;
 mod route_recovery;
 #[path = "status_placement_tests.rs"]
 mod status_placement;
+#[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
+#[path = "tightening_tests.rs"]
+mod tightening;
 
 struct Rig {
     path: std::path::PathBuf,

@@ -24,7 +24,7 @@ pub(super) fn origin_evidence(
         .and_then(|value| serde_json::from_value(value.clone()).ok())
 }
 
-pub(super) fn last_approved_generation(body: &StoreBody) -> u64 {
+pub(in crate::config_gate) fn last_approved_generation(body: &StoreBody) -> u64 {
     body.generations
         .iter()
         .rev()

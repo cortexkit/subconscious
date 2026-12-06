@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.22
+
+- Share bound comparison with the configuration approval gate. Generations can
+  carry an optional `presence_skipped` reason without changing the approval channel.
+
 ## 0.1.21
 
 - Attribute newly materialized object members to their schema defaults unless

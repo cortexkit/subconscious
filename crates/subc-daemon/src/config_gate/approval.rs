@@ -7,6 +7,7 @@ use super::{ConfigGate, GateError, GateSnapshot, InputKey, PendingPlan, PlanKind
 
 /// One phone card may wait for five minutes, including its outbound write.
 pub const CONFIG_PHONE_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 use crate::config_store::ConfigStore;
 
 /// Observed facts from the active registration, its approved declaration/entry,
@@ -102,6 +103,29 @@ impl ApprovalChallenge {
     }
 }
 
+/// A `config.apply` control request can select an exemption; in-process callers
+/// of `begin_approval` still receive an interactive challenge.
+pub(crate) enum ApplyChallenge {
+    Interactive(ApprovalChallenge),
+    DesktopTighteningOnly { attempt: u64 },
+}
+
+impl ApplyChallenge {
+    pub(crate) fn attempt(&self) -> u64 {
+        match self {
+            Self::Interactive(challenge) => challenge.attempt(),
+            Self::DesktopTighteningOnly { attempt } => *attempt,
+        }
+    }
+
+    pub(super) fn into_interactive(self) -> Result<ApprovalChallenge> {
+        match self {
+            Self::Interactive(challenge) => Ok(challenge),
+            Self::DesktopTighteningOnly { .. } => Err(unavailable()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresenceDecision {
     InteractiveApproval,
@@ -118,7 +142,19 @@ pub enum ApprovalReply {
     },
 }
 
+pub(crate) enum ApplyReply {
+    Interactive(ApprovalReply),
+    DesktopTighteningOnly,
+}
+
+impl From<ApprovalReply> for ApplyReply {
+    fn from(reply: ApprovalReply) -> Self {
+        Self::Interactive(reply)
+    }
+}
+
 pub(super) enum Surface {
+    DesktopTighteningOnly,
     Desktop {
         channel: subc_config::ApprovalChannel,
     },
@@ -292,6 +328,18 @@ impl ConfigGate {
         current: &GateSnapshot,
         facts: &ApprovalFacts,
     ) -> Result<ApprovalChallenge> {
+        self.begin_apply_approval(digest, store, current, facts, false)?
+            .into_interactive()
+    }
+
+    pub(super) fn begin_apply_approval(
+        &mut self,
+        digest: &Digest,
+        store: &mut ConfigStore,
+        current: &GateSnapshot,
+        facts: &ApprovalFacts,
+        wire_apply: bool,
+    ) -> Result<ApplyChallenge> {
         let plan = self
             .plans
             .get(digest)
@@ -320,26 +368,36 @@ impl ConfigGate {
         let (surface, challenge) = if let Some(channel) = facts.desktop_channel().filter(|_| {
             !(facts.caller.is_daemon_settings() || plan.recovery && plan.kind == PlanKind::Unstamp)
         }) {
-            if !facts.os_prompt_available {
-                return Err(unavailable());
-            }
-            let prompt = if let Some(change) = plan
-                .edits
-                .as_ref()
-                .and_then(|edit| edit.policy_root.as_ref())
+            if wire_apply
+                && channel == subc_config::ApprovalChannel::AttestedDesktop
+                && plan.tightening_only(store)
             {
-                change.review.clone()
+                (
+                    Surface::DesktopTighteningOnly,
+                    ApplyChallenge::DesktopTighteningOnly { attempt: id },
+                )
             } else {
-                gate_prompt_text(&format!("Approve config plan {digest}"), &[], &facts.caller)
-                    .ok_or_else(unavailable)?
-            };
-            (
-                Surface::Desktop { channel },
-                ApprovalChallenge::Desktop {
-                    attempt: id,
-                    prompt,
-                },
-            )
+                if !facts.os_prompt_available {
+                    return Err(unavailable());
+                }
+                let prompt = if let Some(change) = plan
+                    .edits
+                    .as_ref()
+                    .and_then(|edit| edit.policy_root.as_ref())
+                {
+                    change.review.clone()
+                } else {
+                    gate_prompt_text(&format!("Approve config plan {digest}"), &[], &facts.caller)
+                        .ok_or_else(unavailable)?
+                };
+                (
+                    Surface::Desktop { channel },
+                    ApplyChallenge::Interactive(ApprovalChallenge::Desktop {
+                        attempt: id,
+                        prompt,
+                    }),
+                )
+            }
         } else if plan.desktop_only() {
             return Err(unavailable());
         } else if let Some(prompt) = (!facts.caller.is_daemon_settings())
@@ -351,10 +409,10 @@ impl ConfigGate {
             }
             (
                 Surface::Os,
-                ApprovalChallenge::OsPrompt {
+                ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
                     attempt: id,
                     prompt,
-                },
+                }),
             )
         } else {
             let phone = facts
@@ -370,12 +428,12 @@ impl ConfigGate {
                     request: request.clone(),
                     correlation: None,
                 },
-                ApprovalChallenge::Phone {
+                ApplyChallenge::Interactive(ApprovalChallenge::Phone {
                     attempt: id,
                     connection: phone.connection,
                     deadline: tokio::time::Instant::now() + CONFIG_PHONE_APPROVAL_TIMEOUT,
                     request,
-                },
+                }),
             )
         };
         self.attempts.insert(
@@ -393,7 +451,7 @@ impl ConfigGate {
         &self,
         attempt: u64,
         facts: &ApprovalFacts,
-        reply: &ApprovalReply,
+        reply: &ApplyReply,
     ) -> bool {
         let Some(pending) = self.attempts.get(&attempt) else {
             return false;
@@ -411,11 +469,11 @@ impl ConfigGate {
                     request,
                     correlation: sent_id,
                 },
-                ApprovalReply::Phone {
+                ApplyReply::Interactive(ApprovalReply::Phone {
                     connection,
                     correlation,
                     response: Some(response),
-                },
+                }),
             ) => {
                 facts.phone.as_ref().filter(|phone| phone.trusted()) == Some(sent)
                     && *connection == sent.connection
@@ -441,16 +499,22 @@ impl ConfigGate {
         facts: &ApprovalFacts,
         now_ms: u64,
     ) -> Result<u64> {
-        self.finish_approval_with_precommit(attempt, reply, store, current, facts, now_ms, || {
-            Ok(None)
-        })
+        self.finish_approval_with_precommit(
+            attempt,
+            reply.into(),
+            store,
+            current,
+            facts,
+            now_ms,
+            || Ok(None),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_approval_with_precommit(
         &mut self,
         attempt: u64,
-        reply: ApprovalReply,
+        reply: ApplyReply,
         store: &mut ConfigStore,
         current: &GateSnapshot,
         facts: &ApprovalFacts,
@@ -461,17 +525,29 @@ impl ConfigGate {
         if !facts.owner_uid || facts.connection != pending.caller {
             return Err(unavailable());
         }
-        let channel = match (&pending.surface, reply) {
-            (Surface::Desktop { channel }, ApprovalReply::Presence(decision)) => {
+        let (channel, presence_skipped) = match (&pending.surface, reply) {
+            (Surface::DesktopTighteningOnly, ApplyReply::DesktopTighteningOnly) => {
+                if facts.desktop_channel() != Some(subc_config::ApprovalChannel::AttestedDesktop) {
+                    return Err(unavailable());
+                }
+                (
+                    subc_config::ApprovalChannel::AttestedDesktop,
+                    Some("tightening_only"),
+                )
+            }
+            (
+                Surface::Desktop { channel },
+                ApplyReply::Interactive(ApprovalReply::Presence(decision)),
+            ) => {
                 if facts.desktop_channel() != Some(*channel) {
                     return Err(unavailable());
                 }
                 presence(decision)?;
-                *channel
+                (*channel, None)
             }
-            (Surface::Os, ApprovalReply::Presence(decision)) => {
+            (Surface::Os, ApplyReply::Interactive(ApprovalReply::Presence(decision))) => {
                 presence(decision)?;
-                subc_config::ApprovalChannel::OsPrompt
+                (subc_config::ApprovalChannel::OsPrompt, None)
             }
             (
                 Surface::Phone {
@@ -479,11 +555,11 @@ impl ConfigGate {
                     request,
                     correlation: sent_correlation,
                 },
-                ApprovalReply::Phone {
+                ApplyReply::Interactive(ApprovalReply::Phone {
                     connection,
                     correlation,
                     response,
-                },
+                }),
             ) => {
                 let current = facts
                     .phone
@@ -500,7 +576,7 @@ impl ConfigGate {
                 if !response.approves(request) {
                     return Err(declined());
                 }
-                subc_config::ApprovalChannel::PhoneCard
+                (subc_config::ApprovalChannel::PhoneCard, None)
             }
             _ => return Err(unavailable()),
         };
@@ -509,9 +585,14 @@ impl ConfigGate {
             .get(&pending.digest)
             .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
         Self::fresh(plan, store, current)?;
+        if presence_skipped.is_some() && !plan.tightening_only(store) {
+            // The active tuple can change without altering the approved base.
+            return Err(GateError::stale());
+        }
         self.commit(
             &pending.digest,
             channel,
+            presence_skipped,
             store,
             current,
             now_ms,

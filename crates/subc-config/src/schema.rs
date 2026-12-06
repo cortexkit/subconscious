@@ -123,6 +123,14 @@ impl Schema {
     pub fn normalized(&self) -> &Value {
         &self.normalized
     }
+
+    /// Compare complete effective values validated against this declaration.
+    /// Equal values are allowed; every difference must keep the same keys and
+    /// move an existing leaf in its bound's direction.
+    pub fn permits_tightening(&self, current: &Value, candidate: &Value) -> bool {
+        permits_tightening(&self.normalized, current, candidate)
+    }
+
     pub fn digest(&self) -> Result<Digest, crate::CanonicalError> {
         digest(PURPOSE_SCHEMA, &self.normalized)
     }
@@ -1288,11 +1296,37 @@ fn same_scalar(a: &Value, b: &Value) -> bool {
         _ => false,
     }
 }
-fn bound_ok(s: &Value, lower: &Value, higher: &Value) -> bool {
-    let Some(bound) = s.get("x-ck-bound") else {
+fn permits_tightening(schema: &Value, current: &Value, candidate: &Value) -> bool {
+    if current == candidate {
         return true;
-    };
-    if bound == "subset_only" {
+    }
+    if !is_opaque(schema) && !credential(schema) {
+        if let (Some(old), Some(new)) = (current.as_object(), candidate.as_object()) {
+            let schema = if tagged_branches(schema).is_some() {
+                match (variant(schema, current), variant(schema, candidate)) {
+                    (Some(before), Some(after)) if std::ptr::eq(before, after) => before,
+                    _ => return false,
+                }
+            } else {
+                schema
+            };
+            return old.len() == new.len()
+                && old.iter().all(|(key, value)| {
+                    new.get(key).is_some_and(|next| {
+                        child_schema(schema, key)
+                            .is_some_and(|child| permits_tightening(child, value, next))
+                    })
+                });
+        }
+    }
+    schema
+        .get("x-ck-bound")
+        .and_then(|value| Bound::deserialize(value).ok())
+        .is_some_and(|bound| bound_ok(schema, bound, current, candidate))
+}
+
+fn bound_ok(s: &Value, bound: Bound, lower: &Value, higher: &Value) -> bool {
+    if bound == Bound::SubsetOnly {
         let (Some(a), Some(b)) = (lower.as_array(), higher.as_array()) else {
             return false;
         };
@@ -1315,7 +1349,7 @@ fn bound_ok(s: &Value, lower: &Value, higher: &Value) -> bool {
             .and_then(|(h, l)| h.partial_cmp(&l))
     };
     comparison.is_some_and(|cmp| {
-        if bound == "raise_only" {
+        if bound == Bound::RaiseOnly {
             !cmp.is_lt()
         } else {
             !cmp.is_gt()
@@ -1331,14 +1365,15 @@ fn merge(
     sources: &mut BTreeMap<String, Layer>,
     c: &ValidationContext,
 ) -> Result<(), Refusal> {
-    if matches!(layer, Layer::Workspace | Layer::Project) && !bound_ok(s, lower, higher) {
-        let refused = refusal(RefusalCode::BoundViolated, path, c);
-        return Err(
-            match serde_json::from_value::<Bound>(s["x-ck-bound"].clone()) {
-                Ok(bound) => refused.with_rule(RefusalRule::Bound { bound }),
-                Err(_) => refused,
-            },
-        );
+    if let Some(hint) = s
+        .get("x-ck-bound")
+        .filter(|_| matches!(layer, Layer::Workspace | Layer::Project))
+    {
+        let refused = || refusal(RefusalCode::BoundViolated, path, c);
+        let bound = Bound::deserialize(hint).map_err(|_| refused())?;
+        if !bound_ok(s, bound, lower, higher) {
+            return Err(refused().with_rule(RefusalRule::Bound { bound }));
+        }
     }
     if credential(s) || is_opaque(s) {
         *lower = higher.clone();
@@ -2919,6 +2954,35 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, RefusalCode::BoundViolated);
         assert_eq!(error.path, "/setting");
+    }
+
+    #[test]
+    fn tightening_only_comparison_uses_each_bound_and_requires_existing_keys() {
+        let mut raise = field("integer", json!(3));
+        raise["x-ck-bound"] = json!("raise_only");
+        let mut lower = field("boolean", json!(true));
+        lower["x-ck-bound"] = json!("lower_only");
+        lower["x-ck-ordering"] = json!([false, true]);
+        let mut subset = field("array", json!(["a", "b"]));
+        subset["x-ck-bound"] = json!("subset_only");
+        subset["items"] = field("string", json!("a"));
+
+        for (field, tighter) in [
+            (raise, json!(4)),
+            (lower, json!(false)),
+            (subset, json!(["b"])),
+        ] {
+            let schema = proposed_schema(field).unwrap();
+            let old = schema.defaults();
+            let tighter = json!({"setting":tighter});
+            assert!(schema.permits_tightening(&old, &old));
+            assert!(schema.permits_tightening(&old, &tighter));
+            assert!(!schema.permits_tightening(&tighter, &old));
+            assert!(!schema.permits_tightening(&old, &json!({})));
+            assert!(!schema.permits_tightening(&json!({}), &old));
+        }
+        let schema = proposed_schema(field("integer", json!(3))).unwrap();
+        assert!(!schema.permits_tightening(&schema.defaults(), &json!({"setting":4})));
     }
 
     #[test]

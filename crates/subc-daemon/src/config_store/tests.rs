@@ -271,6 +271,41 @@ fn config_store_approval_channels_survive_restart_without_becoming_verified() {
         );
     }
 }
+
+#[test]
+fn config_store_seals_optional_presence_marker() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    commit(&mut store, CommitKind::Stamp);
+    let mut approval = entry(CommitKind::Approved);
+    approval.generation.approval_channel = subc_config::ApprovalChannel::AttestedDesktop;
+    approval.generation.presence_skipped = Some("tightening_only".into());
+    store
+        .commit_generation(approval, snapshot(2, 1), snapshot(2, 1), 13)
+        .unwrap();
+    drop(store);
+
+    let mut reopened = rig.open(true);
+    let history = &reopened.body().unwrap().generations;
+    assert_eq!(history[&1].generation.presence_skipped, None);
+    let generation = &history[&2].generation;
+    assert_eq!(
+        generation.approval_channel,
+        subc_config::ApprovalChannel::AttestedDesktop
+    );
+    assert_eq!(
+        generation.presence_skipped.as_deref(),
+        Some("tightening_only")
+    );
+    drop(reopened);
+
+    let mut tampered = String::from_utf8(rig.bytes()).unwrap();
+    let member = "\"presence_skipped\":\"tightening_only\",";
+    let marker = tampered.find(member).unwrap();
+    tampered.replace_range(marker..marker + member.len(), "");
+    rig.replace(tampered.as_bytes());
+    assert_eq!(rig.open(true).status().state, StoreState::StoreUnverified);
+}
 fn error_code<T: std::fmt::Debug>(result: Result<T, StoreError>, code: StoreErrorCode) {
     assert_eq!(result.unwrap_err().code, code);
 }

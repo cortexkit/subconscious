@@ -23,6 +23,7 @@ pub mod runtime;
 mod snapshot;
 mod strict_json;
 pub(crate) mod targets;
+mod tightening;
 
 pub(crate) use apply::Transition;
 pub use approval::*;
@@ -920,6 +921,7 @@ impl ConfigGate {
         &mut self,
         digest: &Digest,
         approval_channel: subc_config::ApprovalChannel,
+        presence_skipped: Option<&str>,
         store: &mut ConfigStore,
         current: &GateSnapshot,
         now_ms: u64,
@@ -937,6 +939,7 @@ impl ConfigGate {
             plan.view.plan.input_vector.clone(),
             plan.view.plan.changeset.clone(),
         );
+        generation.presence_skipped = presence_skipped.map(str::to_owned);
         let declarations_only = plan.development_approval.is_some();
         generation.active_generations = plan.view.plan.active_generations.clone();
         let tuples = plan.targets()?;

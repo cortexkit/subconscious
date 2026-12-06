@@ -346,6 +346,9 @@ impl ApprovalChannel {
 pub struct Generation {
     pub id: u64,
     pub approval_channel: ApprovalChannel,
+    /// Reason OS presence was not required for this approval, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_skipped: Option<String>,
     pub plan_digest: Digest,
     pub input_vector: InputVector,
     pub declaration_digests: BTreeMap<String, Digest>,
@@ -366,6 +369,7 @@ impl Generation {
         Self {
             id,
             approval_channel,
+            presence_skipped: None,
             plan_digest,
             input_vector,
             changeset,

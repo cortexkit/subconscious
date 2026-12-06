@@ -356,6 +356,10 @@ pub struct ConfigPlanView {
     /// older replies deserialize with the default `false`.
     #[serde(default)]
     pub unstamped: bool,
+    /// Advisory classification, not a promise of prompt-free approval or part
+    /// of the approval digest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tightening_only: bool,
     pub base_revision: u64,
     pub plan: Plan,
     /// Every entry prevents applying the plan.
@@ -391,6 +395,7 @@ impl ConfigPlanView {
             skipped: Vec::new(),
             settings_file_change: None,
             unstamped: false,
+            tightening_only: false,
         })
     }
 }
@@ -401,6 +406,9 @@ impl ConfigPlanView {
 pub struct ConfigApprovalRecord {
     pub generation: u64,
     pub channel: ApprovalChannel,
+    /// Reason OS presence was not required, when retained with the approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_skipped: Option<String>,
 }
 
 impl ConfigApprovalRecord {
@@ -408,6 +416,7 @@ impl ConfigApprovalRecord {
         Self {
             generation,
             channel,
+            presence_skipped: None,
         }
     }
 }
@@ -1016,34 +1025,79 @@ mod tests {
     }
 
     #[test]
-    fn config_wire_status_and_history_preserve_unverified_approval_channel() {
+    fn config_wire_status_and_history_preserve_approval_details() {
         use super::*;
-        let channel = ApprovalChannel::UnverifiedDevelopmentDesktop;
-        let mut status = ConfigStatus::default();
-        status
-            .approval_channels
-            .push(ConfigApprovalRecord::new(1, channel));
-        let generation = Generation::new(
-            1,
-            channel,
-            subc_config::raw_digest(b"plan"),
-            subc_config::InputVector::default(),
+        for (channel, wire, skipped) in [
+            (
+                ApprovalChannel::UnverifiedDevelopmentDesktop,
+                "unverified_development_desktop",
+                None,
+            ),
+            (
+                ApprovalChannel::AttestedDesktop,
+                "attested_desktop",
+                Some("tightening_only"),
+            ),
+        ] {
+            let mut status = ConfigStatus::default();
+            let mut record = ConfigApprovalRecord::new(1, channel);
+            record.presence_skipped = skipped.map(str::to_owned);
+            status.approval_channels.push(record);
+            let mut generation = Generation::new(
+                1,
+                channel,
+                subc_config::raw_digest(b"plan"),
+                subc_config::InputVector::default(),
+                subc_config::Changeset::new(),
+            );
+            generation.presence_skipped = skipped.map(str::to_owned);
+            for response in [
+                ConfigControlResponse::Status { status },
+                ConfigControlResponse::History {
+                    generations: vec![generation],
+                    pruned: vec![],
+                },
+            ] {
+                let encoded = serde_json::to_string(&response).unwrap();
+                assert!(encoded.contains(wire));
+                assert_eq!(
+                    encoded.contains("\"presence_skipped\":\"tightening_only\""),
+                    skipped.is_some()
+                );
+                assert_eq!(
+                    serde_json::from_str::<ConfigControlResponse>(&encoded).unwrap(),
+                    response
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn config_wire_plan_tightening_only_is_optional_and_not_digest_bound() {
+        let plan = Plan::new(
+            0,
+            0,
+            "daemon",
+            Default::default(),
             subc_config::Changeset::new(),
         );
-        for response in [
-            ConfigControlResponse::Status { status },
-            ConfigControlResponse::History {
-                generations: vec![generation],
-                pruned: vec![],
-            },
-        ] {
-            let encoded = serde_json::to_string(&response).unwrap();
-            assert!(encoded.contains("unverified_development_desktop"));
-            assert_eq!(
-                serde_json::from_str::<ConfigControlResponse>(&encoded).unwrap(),
-                response
-            );
-        }
+        let mut view = ConfigPlanView::new(plan).unwrap();
+        let absent = serde_json::to_value(&view).unwrap();
+        assert!(absent.get("tightening_only").is_none());
+        assert!(
+            !serde_json::from_value::<ConfigPlanView>(absent)
+                .unwrap()
+                .tightening_only
+        );
+        view.tightening_only = true;
+        let mut encoded = serde_json::to_value(&view).unwrap();
+        assert_eq!(encoded["tightening_only"], true);
+        encoded["future_member"] = json!(true);
+        assert_eq!(
+            serde_json::from_value::<ConfigPlanView>(encoded).unwrap(),
+            view
+        );
+        assert_eq!(view.plan.digest().unwrap(), view.digest);
     }
     use super::*;
     use serde_json::json;

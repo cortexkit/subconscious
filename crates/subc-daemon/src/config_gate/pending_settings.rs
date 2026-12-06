@@ -1007,14 +1007,17 @@ impl RuntimeOwner {
         &self,
         state: &mut OwnerState,
         digest: &Digest,
-        challenge: &ApprovalChallenge,
+        challenge: &ApplyChallenge,
         daemon: bool,
     ) {
         self.set_settings_approval(
             state,
             digest,
             challenge.attempt(),
-            matches!(challenge, ApprovalChallenge::Phone { .. }),
+            matches!(
+                challenge,
+                ApplyChallenge::Interactive(ApprovalChallenge::Phone { .. })
+            ),
             daemon,
         );
     }
@@ -1250,7 +1253,7 @@ impl RuntimeOwner {
         &self,
         attempt: u64,
         facts: &ApprovalFacts,
-        reply: &ApprovalReply,
+        reply: &ApplyReply,
     ) -> Result<Option<Digest>> {
         let mut state = self.lock()?;
         let Some((digest, open)) = state.pending_settings_card.as_ref() else {

@@ -403,6 +403,22 @@ generation is created and the plan stays pending. Other phone error codes,
 declined approval and unanswered cards return `approval_declined`. Changed plan
 inputs return `plan_stale`, without supplying a new digest.
 
+The trusted Alfonso desktop app is the only route eligible to skip the OS
+presence prompt for a settings change that only tightens a rule. Every changed
+setting leaf must have an `x-ck-bound` schema hint and move in its direction from
+both the last approved effective value and the active effective value if they
+differ: `raise_only` allows a value at least as high, `lower_only` a value at
+most as high, and `subset_only` a subset. Adding or removing a key, changing an
+unbounded leaf, changing programs or launch settings, or being unable to read a
+current value keeps the usual approval requirements. `config.plan` and
+`config.plan_get` can report `tightening_only: true` outside the approval digest.
+The flag describes the change, not whether the caller can apply without a
+prompt. For an eligible request from the trusted desktop, the daemon checks
+eligibility again at apply and skips the presence prompt. It records
+`presence_skipped: "tightening_only"` alongside the `attested_desktop` channel
+in retained history and status. Pruned history does not keep the presence
+reason. The terminal, agents, phone, and other callers do not get this exception.
+
 If the same digest already has an open phone card, `config.apply` returns
 `config_approval_pending` with `detail.digest`; it does not start another
 approval. A later explicit apply for another digest withdraws the previous

@@ -3349,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "regex",
  "ryu",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.47.5"
+version = "0.47.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -3420,7 +3420,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.57.8"
+version = "0.57.9"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",

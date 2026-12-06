@@ -254,10 +254,14 @@ impl RuntimeOwner {
                 .generations
                 .iter()
                 .map(|(id, entry)| {
-                    subc_control::config::ConfigApprovalRecord::new(
+                    let mut record = subc_control::config::ConfigApprovalRecord::new(
                         *id,
                         entry.generation.approval_channel,
-                    )
+                    );
+                    record
+                        .presence_skipped
+                        .clone_from(&entry.generation.presence_skipped);
+                    record
                 })
                 .chain(body.pruned.iter().map(|(id, entry)| {
                     subc_control::config::ConfigApprovalRecord::new(*id, entry.approval_channel)

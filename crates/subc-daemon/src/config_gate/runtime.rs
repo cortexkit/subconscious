@@ -15,7 +15,8 @@ use subc_protocol::config::{
 use super::{
     capture::{CapturedConfiguration, ConfigCapturer},
     capture_plan::{self, CapturePlan, ModuleRoots, ProjectCapture},
-    ApprovalChallenge, ApprovalFacts, ApprovalReply, ConfigGate, GateError, PlanKind, Result,
+    ApplyChallenge, ApplyReply, ApprovalChallenge, ApprovalFacts, ApprovalReply, ConfigGate,
+    GateError, PlanKind, Result,
 };
 use crate::{
     config_store::{ConfigStore, DeliverySnapshot, StoreActivity, StoreState},
@@ -952,7 +953,7 @@ pub(crate) use daemon_readers::ApprovedDaemonView;
 #[path = "phone.rs"]
 mod phone;
 #[path = "placement.rs"]
-mod placement;
+pub(super) mod placement;
 #[path = "polled.rs"]
 mod polled;
 #[path = "published.rs"]
@@ -2407,6 +2408,10 @@ impl RuntimeOwner {
             return Err(error);
         }
         gate.bind_delivery(&view.digest, delivery)?;
+        if let Some(plan) = gate.plans.get_mut(&view.digest) {
+            view.tightening_only = plan.tightening_only(store);
+            plan.view.tightening_only = view.tightening_only;
+        }
         state.reviewed(&view.digest, Instant::now());
         state
             .retained_plan_files
@@ -2428,7 +2433,8 @@ impl RuntimeOwner {
         facts: &ApprovalFacts,
         request: Option<&ApprovalRequest>,
     ) -> Result<ApprovalChallenge> {
-        self.begin_approval_inner(digest, facts, request, None)
+        self.begin_approval_inner(digest, facts, request, None)?
+            .into_interactive()
     }
 
     pub(crate) fn next_settings_request_order(&self) -> u64 {
@@ -2442,7 +2448,7 @@ impl RuntimeOwner {
         facts: &ApprovalFacts,
         request: &ApprovalRequest,
         order: u64,
-    ) -> Result<ApprovalChallenge> {
+    ) -> Result<ApplyChallenge> {
         self.begin_approval_inner(digest, facts, Some(request), Some(order))
     }
 
@@ -2452,7 +2458,7 @@ impl RuntimeOwner {
         facts: &ApprovalFacts,
         request: Option<&ApprovalRequest>,
         settings_apply: Option<u64>,
-    ) -> Result<ApprovalChallenge> {
+    ) -> Result<ApplyChallenge> {
         #[cfg(test)]
         struct Completion<'a>(&'a std::sync::atomic::AtomicUsize);
         #[cfg(test)]
@@ -2530,7 +2536,13 @@ impl RuntimeOwner {
         if let Some(request) = request {
             request.ensure_live()?;
         }
-        let challenge = gate.begin_approval(digest, store, &current.diagnostic, &facts)?;
+        let challenge = gate.begin_apply_approval(
+            digest,
+            store,
+            &current.diagnostic,
+            &facts,
+            settings_apply.is_some(),
+        )?;
         if let Some(order) = settings_apply {
             self.reserve_settings_approval(&mut state, digest, &challenge, daemon);
             if let Some(plan) = state.gate.plans.get_mut(digest) {
@@ -2585,7 +2597,7 @@ impl RuntimeOwner {
         &self,
         attempt: u64,
         facts: &ApprovalFacts,
-        reply: ApprovalReply,
+        reply: impl Into<ApplyReply>,
         now_ms: u64,
         window: Option<std::sync::Arc<ApprovalCommitWindow>>,
         cancellation: std::sync::Arc<ApprovalRequest>,
@@ -2726,7 +2738,7 @@ impl RuntimeOwner {
         } = &mut *state;
         let result = gate.finish_approval_with_precommit(
             attempt,
-            reply,
+            reply.into(),
             store,
             &current.diagnostic,
             &facts,
@@ -3049,10 +3061,14 @@ impl RuntimeOwner {
                 .generations
                 .iter()
                 .map(|(id, entry)| {
-                    subc_control::config::ConfigApprovalRecord::new(
+                    let mut record = subc_control::config::ConfigApprovalRecord::new(
                         *id,
                         entry.generation.approval_channel,
-                    )
+                    );
+                    record
+                        .presence_skipped
+                        .clone_from(&entry.generation.presence_skipped);
+                    record
                 })
                 .chain(body.pruned.iter().map(|(id, entry)| {
                     subc_control::config::ConfigApprovalRecord::new(*id, entry.approval_channel)

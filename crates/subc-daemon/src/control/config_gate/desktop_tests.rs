@@ -80,6 +80,28 @@ fn owner_peer(handler: &ControlHandler, connection: ConnectionId) {
     );
 }
 
+#[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
+impl ControlHandler {
+    pub(crate) fn record_config_desktop_for_test(&self, connection: ConnectionId, stamped: bool) {
+        owner_peer(self, connection);
+        if stamped {
+            let pid = std::process::id();
+            let process = subc_os::Process::open(pid).unwrap().unwrap();
+            let id = self
+                .launch_table
+                .publish("desktop-fixture", pid, process, None);
+            // Exercise the runtime's real launch-incarnation check without
+            // requiring Windows to capture the peer's pipe credentials.
+            let mut stamp = crate::operator_apps::OperatorAppStamp::fixture("desktop-fixture", pid);
+            stamp.launch_incarnation = Some(id);
+            self.config_desktop_stamps
+                .lock()
+                .unwrap()
+                .insert(connection, stamp);
+        }
+    }
+}
+
 #[test]
 fn config_desktop_os_presence_requires_both_provider_and_policy() {
     assert!(!config_os_prompt_available(false, false));

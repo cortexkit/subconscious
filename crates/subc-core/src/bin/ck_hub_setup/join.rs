@@ -274,10 +274,16 @@ async fn join(flow: &mut impl Join) -> String {
         if flow.ask(sign_in_question()) != Some(0) {
             return summary(true, None, false, true);
         }
-        let code = flow.run(
-            "Opening CortexKit account sign-in…",
-            &["account", "login", "--pair"],
-        );
+        let login = ["account", "login", "--pair"];
+        let lead_in = "Opening CortexKit account sign-in…";
+        let mut code = flow.run(lead_in, &login);
+        if code == Some(4) {
+            flow.run(
+                "Starting Connected Devices…",
+                &["module", "start", "callosum"],
+            );
+            code = flow.run(lead_in, &login);
+        }
         flow.notice(login_feedback(code));
         if code != Some(0) {
             return summary(true, None, false, true);

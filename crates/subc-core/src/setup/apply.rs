@@ -68,7 +68,7 @@ struct ComponentSteps {
     nats_migration: Option<super::nats_migration::Migration>,
     failed_bootstrap_directory: Option<BootstrapDirectory>,
     module_step_failed: bool,
-    backend_skipped: bool,
+    synapse_backend: Option<super::SynapseBackendCheck>,
     added_module: bool,
     rescan_activation: Option<usize>,
 }
@@ -882,9 +882,20 @@ impl SetupBackend {
 
     #[doc(hidden)]
     pub fn synapse_backend_skipped(&self) -> bool {
+        self.observed_synapse_backend()
+            .is_some_and(|check| check.skip_reason().is_some())
+    }
+
+    fn observed_synapse_backend(&self) -> Option<super::SynapseBackendCheck> {
         self.component_steps
             .get(&Component::Synapse)
-            .is_some_and(|steps| steps.backend_skipped)
+            .and_then(|steps| steps.synapse_backend)
+    }
+
+    #[doc(hidden)]
+    pub fn synapse_backend_check(&self) -> super::SynapseBackendCheck {
+        self.observed_synapse_backend()
+            .unwrap_or_else(|| super::synapse::check_backend(&self.paths.binary_home))
     }
 
     #[doc(hidden)]

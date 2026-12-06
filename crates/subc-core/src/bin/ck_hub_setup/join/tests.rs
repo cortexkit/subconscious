@@ -82,10 +82,6 @@ async fn join_account_exit_codes_stop_or_allow_the_next_step() {
             3,
             "The approval request ended. Run `ck setup join` to start a new one.",
         ),
-        (
-            4,
-            "Connected Devices isn't available right now. Run `ck setup join` to try again.",
-        ),
     ] {
         let mut flow = Fake::new("waiting_for_approval", 0, &[0], &[code]);
         let line = join(&mut flow).await;
@@ -98,6 +94,31 @@ async fn join_account_exit_codes_stop_or_allow_the_next_step() {
             code == 0,
             "{line}"
         );
+    }
+}
+
+#[tokio::test]
+async fn join_starts_connected_devices_and_retries_login_once_after_exit_four() {
+    for (retry, expected) in [
+        (0, "Signed in. This computer was approved."),
+        (
+            4,
+            "Connected Devices isn't available right now. Run `ck setup join` to try again.",
+        ),
+    ] {
+        let mut flow = Fake::new("waiting_for_approval", 0, &[0], &[4, 0, retry]);
+        let line = join(&mut flow).await;
+        assert_eq!(
+            flow.commands,
+            [
+                ["account", "login", "--pair"],
+                ["module", "start", "callosum"],
+                ["account", "login", "--pair"],
+            ]
+        );
+        assert_eq!(flow.notices, [expected]);
+        assert_eq!(flow.questions.len(), 1);
+        assert_eq!(line.contains("sign in /"), retry != 0, "{line}");
     }
 }
 

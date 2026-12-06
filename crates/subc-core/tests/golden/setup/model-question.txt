@@ -1,0 +1,7 @@
+Search by meaning.
+Your agents can find code, memories, notes and skills by what they mean, not only by exact words. It's used by code search, memory and history search, and skill search.
+Any language: Qwen3 Embedding 0.6B + Qwen3 Reranker 0.6B, from huggingface.co, published by Qwen (Alibaba Cloud).
+These models run on this computer. Your text never leaves it.
+  1. Any language (recommended) — about 2.4 GB
+  2. Not now — search by exact words
+Choose an answer [1]:

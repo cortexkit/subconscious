@@ -1277,7 +1277,14 @@ pub(super) fn run_probe_tolerating_text_busy(
     argument: &str,
     subject: ProbeSubject,
 ) -> std::io::Result<std::process::Output> {
-    let bound = subject.bound();
+    run_probe_with_args(path, &[argument], subject.bound())
+}
+
+pub(super) fn run_probe_with_args(
+    path: &Path,
+    args: &[&str],
+    bound: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
     // Bound both execution and output collection before accepting or trusting
     // a probe's result.
     std::thread::scope(|scope| {
@@ -1287,12 +1294,12 @@ pub(super) fn run_probe_tolerating_text_busy(
                     .enable_all()
                     .build()?
                     .block_on(async {
-                        tokio::time::timeout(bound, probe_output(path, argument))
+                        tokio::time::timeout(bound, probe_output(path, args))
                             .await
                             .map_err(|_| {
                                 std::io::Error::new(
                                     std::io::ErrorKind::TimedOut,
-                                    format!("{argument} timed out"),
+                                    format!("{} timed out", args.join(" ")),
                                 )
                             })?
                     })
@@ -1302,12 +1309,12 @@ pub(super) fn run_probe_tolerating_text_busy(
     })
 }
 
-async fn probe_output(path: &Path, argument: &str) -> std::io::Result<std::process::Output> {
+async fn probe_output(path: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
     const TEXT_BUSY: i32 = 26;
     let mut attempts = 0;
     loop {
         match tokio::process::Command::new(path)
-            .arg(argument)
+            .args(args)
             .kill_on_drop(true)
             .output()
             .await
@@ -1319,7 +1326,10 @@ async fn probe_output(path: &Path, argument: &str) -> std::io::Result<std::proce
             Ok(output) => {
                 super::presentation::command_output(
                     &path.to_string_lossy(),
-                    &[argument.to_string()],
+                    &args
+                        .iter()
+                        .map(|arg| (*arg).to_string())
+                        .collect::<Vec<_>>(),
                     &output,
                 );
                 return Ok(output);

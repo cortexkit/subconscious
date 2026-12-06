@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.27
+
+- Prioritize setup's question panel over part rows when the model choices need
+  the screen space.
+
 ## 0.9.26
 
 - Show readable usage failures instead of machine codes on Usage and Home.

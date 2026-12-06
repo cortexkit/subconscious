@@ -69,17 +69,37 @@ fn only_an_interactive_terminal_gets_the_full_screen() {
 mod terminal_handoff;
 
 #[test]
-fn model_question_defaults_to_skip_and_names_a_stale_model_as_an_update() {
-    let question = model_download_question(1_203_010_848, false);
-    assert_eq!(question.choices, ["Download", "Skip"]);
-    assert_eq!(question.selected, 1);
+fn model_question_shows_both_sizes_and_defaults_to_the_recommendation() {
+    let question = model_download_question(&[
+        SearchModelChoice {
+            label: "Any language",
+            bytes: 2_406_021_959,
+            models: "Qwen3 Embedding 0.6B + Qwen3 Reranker 0.6B, from huggingface.co, published by Qwen (Alibaba Cloud).".into(),
+            has_reranker: true,
+        },
+        SearchModelChoice {
+            label: "English only, smaller",
+            bytes: 900_000_000,
+            models: "GTE ModernBERT Base + GTE Reranker ModernBERT Base, from huggingface.co, published by Alibaba's NLP group.".into(),
+            has_reranker: true,
+        },
+    ]);
+    assert_eq!(question.title, "Search by meaning");
     assert_eq!(
-        question.body,
-        ["Download the local AI model for memory search (about 1.2 GB)?"]
+        question.choices,
+        [
+            "Any language (recommended) — about 2.4 GB",
+            "English only, smaller — about 900 MB",
+            "Not now — search by exact words"
+        ]
     );
+    assert_eq!(question.selected, 0);
+    assert!(question.body[0].contains("code search, memory and history search, and skill search"));
+    assert!(question.body[1].contains("published by Qwen (Alibaba Cloud)"));
+    assert!(question.body[2].contains("published by Alibaba's NLP group"));
     assert_eq!(
-        model_download_question(1_203_010_848, true).body,
-        ["Update the local AI model for memory search (about 1.2 GB)?"]
+        question.body[3],
+        "These models run on this computer. Your text never leaves it."
     );
 }
 

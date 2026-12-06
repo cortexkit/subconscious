@@ -90,7 +90,7 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
         y += 1;
     }
     let hidden = view.rows.len() - window.len();
-    if hidden > 0 {
+    if hidden > 0 && window.len() < left {
         c.put(x, y, &format!("+{hidden} more"), St::F);
         y += 1;
     }
@@ -102,7 +102,9 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
         }
     }
     if let Some(panel) = &panel {
-        draw_panel(c, x, y + 1, w, panel);
+        // Keep the choices and border above the footer when the panel needs the full list area.
+        let gap = i32::from(panel.height() < room);
+        draw_panel(c, x, y + gap, w, panel);
     }
 
     let hints: &[(&str, &str)] = if view.question.is_some() {
@@ -175,6 +177,9 @@ fn tone_style(tone: Tone) -> St {
 /// don't fit they show a window around the part being worked on (or the
 /// next one waiting), with a "+N more" line after it.
 fn fit(rows: &[Row], messages: usize, room: usize) -> (std::ops::Range<usize>, usize) {
+    if room == 0 {
+        return (0..0, 0);
+    }
     let n = rows.len();
     if n <= room {
         // A blank row separates the messages from the list.

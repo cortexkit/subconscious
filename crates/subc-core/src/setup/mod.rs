@@ -36,6 +36,8 @@ pub(crate) mod runtime;
 mod store_snapshot;
 mod synapse;
 pub(crate) use store_snapshot::{canonical_store_file, open_store_reader};
+#[doc(hidden)]
+pub use synapse::SynapseBackendCheck;
 pub(crate) mod systemd_unit;
 #[cfg(all(test, unix))]
 mod test_exec;

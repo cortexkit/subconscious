@@ -170,13 +170,16 @@ pub fn view(name: &str) -> SetupView {
                 },
             }];
             if asking {
-                let mut question = Question::new(
-                    "Local AI Engine",
-                    &["Download the local AI model for memory search (about 1.2 GB)?"],
-                    &["Download", "Skip"],
-                );
-                question.selected = 1;
-                view.question = Some(question);
+                view.question = Some(Question::new(
+                    "Search by meaning",
+                    &[
+                        "Your agents can find code, memories, notes and skills by what they mean, not only by exact words. It's used by code search, memory and history search, and skill search.",
+                        "Any language: Qwen3 Embedding 0.6B + Qwen3 Reranker 0.6B, from huggingface.co, published by Qwen (Alibaba Cloud).",
+                        "English only, smaller: GTE ModernBERT Base + GTE Reranker ModernBERT Base, from huggingface.co, published by Alibaba's NLP group.",
+                        "These models run on this computer. Your text never leaves it.",
+                    ],
+                    &["Any language (recommended) — about 2.4 GB", "English only, smaller — about 900 MB", "Not now — search by exact words"],
+                ));
             }
         }
         other => panic!("no setup frame named {other}"),

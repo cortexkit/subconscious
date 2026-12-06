@@ -1,47 +1,157 @@
 use super::*;
+use models::{GTE_EMBEDDING, GTE_RERANKER, QWEN_EMBEDDING, QWEN_RERANKER};
 use std::collections::VecDeque;
 
 const JOB: &str = "fixture-job";
 
-fn catalog(state: &str, runnable: bool) -> Value {
-    json!({"models": [{
-        "id": "qwen3-embedding-0.6b",
-        "download_bytes": 1_203_010_848_u64,
+fn row(id: &str, bytes: u64, state: &str, runnable: bool) -> Value {
+    let (name, task) = match id {
+        QWEN_EMBEDDING => ("Qwen3 Embedding 0.6B", "embed"),
+        QWEN_RERANKER => ("Qwen3 Reranker 0.6B", "rerank"),
+        GTE_EMBEDDING => ("GTE ModernBERT Base", "embed"),
+        GTE_RERANKER => ("GTE Reranker ModernBERT Base", "rerank"),
+        _ => panic!("unknown model {id}"),
+    };
+    json!({
+        "id": id,
+        "name": name,
+        "task": task,
+        "download_bytes": bytes,
         "install_state": state,
         "backends": [{"runnable": runnable}]
-    }]})
+    })
 }
 
 #[test]
-fn model_catalog_offers_only_missing_or_stale_models_with_a_runnable_backend() {
-    assert_eq!(wire::offer(&catalog("installed", true)).unwrap(), None);
-    assert_eq!(wire::offer(&catalog("not_installed", false)).unwrap(), None);
-    for (state, update) in [("not_installed", false), ("stale", true)] {
+fn model_catalog_names_override_the_fallback_names() {
+    let mut catalog = catalog("not_installed", true, true);
+    catalog["models"][0]["name"] = json!("Catalog embedding name");
+    catalog["models"][1].as_object_mut().unwrap().remove("name");
+    let offers = available(&catalog, false);
+    let choice = offers[0].choice();
+    assert!(choice
+        .models
+        .contains("Catalog embedding name + Qwen3 Reranker 0.6B"));
+}
+
+fn catalog(qwen_state: &str, qwen_reranker: bool, gte_reranker: bool) -> Value {
+    json!({"models": [
+        row(QWEN_EMBEDDING, 1_203_010_848, qwen_state, true),
+        row(QWEN_RERANKER, 1_203_011_111, "not_installed", qwen_reranker),
+        row(GTE_EMBEDDING, 400_000_000, "not_installed", true),
+        row(GTE_RERANKER, 500_000_000, "not_installed", gte_reranker),
+    ]})
+}
+
+fn available(catalog: &Value, macos: bool) -> Vec<Offer> {
+    match models::offers(catalog, macos).unwrap() {
+        ModelOptions::Available(offers) => offers,
+        other => panic!("expected model choices, got {other:?}"),
+    }
+}
+
+fn pair(offer: &Offer) -> (&str, Option<&str>) {
+    (
+        offer.embedding.id,
+        offer.reranker.as_ref().map(|model| model.id),
+    )
+}
+
+#[test]
+fn model_catalog_recommends_a_runnable_pair_for_each_platform() {
+    let linux_windows = available(&catalog("not_installed", true, true), false);
+    assert_eq!(
+        pair(&linux_windows[0]),
+        (QWEN_EMBEDDING, Some(QWEN_RERANKER))
+    );
+    assert_eq!(pair(&linux_windows[1]), (GTE_EMBEDDING, Some(GTE_RERANKER)));
+    assert_eq!(linux_windows[0].choice().bytes, 2_406_021_959);
+    assert_eq!(linux_windows[1].choice().bytes, 900_000_000);
+
+    let mac_both = available(&catalog("not_installed", true, true), true);
+    assert_eq!(pair(&mac_both[0]), (QWEN_EMBEDDING, Some(QWEN_RERANKER)));
+
+    let mac = available(&catalog("not_installed", false, true), true);
+    assert_eq!(pair(&mac[0]), (QWEN_EMBEDDING, Some(GTE_RERANKER)));
+    assert!(mac[0].choice().label.contains("English-only reranker"));
+    assert_eq!(pair(&mac[1]), (GTE_EMBEDDING, Some(GTE_RERANKER)));
+
+    let only_embedding = available(&catalog("stale", false, false), true);
+    assert_eq!(only_embedding.len(), 1);
+    assert_eq!(pair(&only_embedding[0]), (QWEN_EMBEDDING, None));
+    let choice = only_embedding[0].choice();
+    assert_eq!(choice.bytes, 1_203_010_848);
+    let panel = presentation::model_download_question(&[choice]);
+    assert!(panel.body.ends_with(&[
+        "Results won't be reordered by a reranker on this computer.".into(),
+        "This model runs on this computer. Your text never leaves it.".into(),
+    ]));
+}
+
+#[test]
+fn model_catalog_counts_only_missing_downloads_and_skips_a_complete_offer() {
+    let mut catalog = catalog("installed", true, true);
+    let offers = available(&catalog, false);
+    assert_eq!(offers[0].choice().bytes, 1_203_011_111);
+    assert_eq!(
+        offers[0]
+            .downloads()
+            .map(|model| model.id)
+            .collect::<Vec<_>>(),
+        [QWEN_RERANKER]
+    );
+
+    catalog["models"][2]["install_state"] = json!("installed");
+    catalog["models"][3]["install_state"] = json!("installed");
+    assert!(matches!(
+        models::offers(&catalog, false).unwrap(),
+        ModelOptions::Installed
+    ));
+
+    let none = json!({"models": [row(QWEN_EMBEDDING, 1, "not_installed", false)]});
+    assert!(matches!(
+        models::offers(&none, false).unwrap(),
+        ModelOptions::Unavailable
+    ));
+}
+
+#[test]
+fn model_backend_check_distinguishes_unsupported_and_uncertain() {
+    assert!(unavailable_reason(SynapseBackendCheck::Usable).is_none());
+    for (check, exact_words, checks_again) in [
+        (
+            SynapseBackendCheck::Unsupported,
+            "no graphics hardware",
+            false,
+        ),
+        (SynapseBackendCheck::Uncertain, "couldn't decide", true),
+    ] {
+        let panel = presentation::search_unavailable_question(unavailable_reason(check).unwrap());
+        assert_eq!(panel.choices, ["Continue"]);
+        assert_eq!(panel.selected, 0);
+        assert!(panel.body[0].contains(exact_words));
+        assert!(
+            panel.body[0].contains("search works by exact words")
+                || panel.body[0].contains("Search works by exact words")
+        );
         assert_eq!(
-            wire::offer(&catalog(state, true)).unwrap(),
-            Some(ModelOffer {
-                bytes: 1_203_010_848,
-                update
-            })
+            panel.body[0].contains("check again next time"),
+            checks_again
         );
     }
 }
 
-struct FakeSynapse(VecDeque<Value>);
+type Call = (&'static str, Value, Value);
+struct FakeSynapse(VecDeque<Call>);
 
 impl ModelCalls for FakeSynapse {
     async fn model_call(&mut self, method: &str, params: Value) -> Result<Value, CkError> {
-        let body = self
+        let (expected_method, expected_params, body) = self
             .0
             .pop_front()
             .expect("unexpected extra model operation");
-        if body["kind"].is_null() {
-            assert_eq!(method, "models.download");
-            assert_eq!(params, json!({"catalog_id": "qwen3-embedding-0.6b"}));
-        } else {
-            assert_eq!(method, "model.status");
-            assert_eq!(params, json!({"job_id": JOB}));
-        }
+        assert_eq!(method, expected_method);
+        assert_eq!(params, expected_params);
         wire::operation_result(json!({"result": body}))
     }
 }
@@ -51,8 +161,56 @@ fn status(state: &str) -> Value {
 }
 
 fn fake_synapse(statuses: impl IntoIterator<Item = Value>) -> FakeSynapse {
-    let queued = json!({"job_id": JOB, "state": "queued"});
-    FakeSynapse(std::iter::once(queued).chain(statuses).collect())
+    FakeSynapse(job(QWEN_EMBEDDING, JOB, statuses).collect())
+}
+
+fn job(
+    id: &str,
+    job: &str,
+    statuses: impl IntoIterator<Item = Value>,
+) -> impl Iterator<Item = Call> {
+    let params = json!({"job_id": job});
+    std::iter::once((
+        "models.download",
+        json!({"catalog_id": id}),
+        json!({"job_id": job, "state": "queued"}),
+    ))
+    .chain(
+        statuses
+            .into_iter()
+            .map(move |body| ("model.status", params.clone(), body)),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn model_download_reads_runnable_catalog_then_downloads_each_selected_model_in_order() {
+    let mut fake = FakeSynapse(
+        std::iter::once((
+            "models.catalog",
+            json!({"runnable_here": true}),
+            catalog("not_installed", false, true),
+        ))
+        .chain(job(QWEN_EMBEDDING, "embed-job", [status("committed")]))
+        .chain(job(GTE_RERANKER, "rerank-job", [status("committed")]))
+        .collect(),
+    );
+    let ModelOptions::Available(offers) = catalog_offers(&mut fake, true).await.unwrap() else {
+        panic!("expected runnable model choices");
+    };
+    let mut reports = Vec::new();
+    assert!(
+        download_offer(
+            &mut fake,
+            &offers[0],
+            |_| {},
+            |model, result| {
+                reports.push((model.id, result.is_ok()));
+            }
+        )
+        .await
+    );
+    assert_eq!(reports, [(QWEN_EMBEDDING, true), (GTE_RERANKER, true)]);
+    assert!(fake.0.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -62,7 +220,7 @@ async fn model_download_reports_bytes_and_verification_before_commit() {
     fetching["bytes_total"] = json!(1_203_010_848);
     let mut fake = fake_synapse([fetching, status("verifying"), status("committed")]);
     let mut progress = Vec::new();
-    download(&mut fake, |line| progress.push(line))
+    download(&mut fake, QWEN_EMBEDDING, |line| progress.push(line))
         .await
         .unwrap();
     assert_eq!(
@@ -80,13 +238,18 @@ async fn model_download_reports_bytes_and_verification_before_commit() {
 async fn model_download_reports_storage_full() {
     let mut failed = status("failed");
     failed["error"] = json!({"code": "download_failed", "details": {"file": "model.bin", "reason": "storage_full"}});
-    let result = download(&mut fake_synapse([failed]), |_| {}).await;
+    let result = download(&mut fake_synapse([failed]), QWEN_EMBEDDING, |_| {}).await;
     assert!(matches!(result, Err(DownloadError::DiskFull)), "{result:?}");
 }
 
 #[tokio::test(start_paused = true)]
 async fn model_download_detects_cancellation() {
-    let result = download(&mut fake_synapse([status("cancelled")]), |_| {}).await;
+    let result = download(
+        &mut fake_synapse([status("cancelled")]),
+        QWEN_EMBEDDING,
+        |_| {},
+    )
+    .await;
     assert!(
         matches!(result, Err(DownloadError::Cancelled)),
         "{result:?}"

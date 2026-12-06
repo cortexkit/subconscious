@@ -156,9 +156,12 @@ impl SetupBackend {
                     })
                 ) {
                     self.apply(&subplan.operations[0])?;
-                    if let Some(reason) =
-                        super::super::synapse::backend_skip_reason(&self.paths.binary_home)
-                    {
+                    let check = super::super::synapse::check_backend(&self.paths.binary_home);
+                    self.component_steps
+                        .entry(component)
+                        .or_default()
+                        .synapse_backend = Some(check);
+                    if let Some(reason) = check.skip_reason() {
                         return Ok(Some(reason));
                     }
                     remaining = SetupPlan {
@@ -195,12 +198,8 @@ impl SetupBackend {
                         ));
                     })?;
                 super::super::presentation::log("Local AI Engine: rolled back staged files");
-                self.component_steps
-                    .entry(component)
-                    .or_default()
-                    .backend_skipped = true;
                 self.active_part = None;
-                super::super::presentation::skipped(component, reason);
+                super::super::presentation::skipped(component, *reason);
                 continue;
             }
             if let Err(error) = applied {

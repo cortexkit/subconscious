@@ -14,8 +14,8 @@ pub use render::model_download_progress_text;
 pub(crate) use render::{command_output, diagnostic};
 pub use render::{SetupLog, TerminalRenderer, TerminalSession};
 pub use screen::{
-    confirm_question, full_screen_wanted, model_download_question, ScreenRenderer, ScreenSession,
-    SetupSession,
+    confirm_question, full_screen_wanted, model_download_question, search_unavailable_question,
+    ScreenRenderer, ScreenSession, SearchModelChoice, SetupSession,
 };
 
 use std::{

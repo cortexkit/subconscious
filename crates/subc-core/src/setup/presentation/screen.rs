@@ -18,8 +18,8 @@ use ck_ui::setup::{Mark, Question, Row, SetupScreen, SetupView, Tone};
 use super::{
     listen,
     render::{
-        details_line, done_line, header_line, model_download_question_text, plain_part_line,
-        settings_line, unicode_supported, working_text, NOTHING_CHANGED,
+        details_line, done_line, header_line, plain_part_line, rough_size, settings_line,
+        unicode_supported, working_text, NOTHING_CHANGED,
     },
     EventScope, PartState, SetupEvent, SetupEventSink, SetupLog, SetupPart, TerminalSession,
     MODEL_DOWNLOAD_CONTINUES,
@@ -49,16 +49,53 @@ pub fn confirm_question(removing: bool) -> Question {
     }
 }
 
-pub fn model_download_question(bytes: u64, update: bool) -> Question {
+const SEARCH_BY_MEANING: &str = "Search by meaning";
+
+#[doc(hidden)]
+pub struct SearchModelChoice {
+    pub label: &'static str,
+    pub bytes: u64,
+    pub models: String,
+    pub has_reranker: bool,
+}
+
+#[doc(hidden)]
+pub fn model_download_question(choices: &[SearchModelChoice]) -> Question {
     let mut question = Question::new(
-        "Local AI Engine",
-        &[&model_download_question_text(bytes, update)],
-        &["Download", "Skip"],
+        SEARCH_BY_MEANING,
+        &["Your agents can find code, memories, notes and skills by what they mean, not only by exact words. It's used by code search, memory and history search, and skill search."],
+        &[],
     );
-    question.selected = 1;
+    for (index, choice) in choices.iter().enumerate() {
+        question
+            .body
+            .push(format!("{}: {}", choice.label, choice.models));
+        let recommended = if index == 0 { " (recommended)" } else { "" };
+        question.choices.push(format!(
+            "{}{recommended} — about {}",
+            choice.label,
+            rough_size(choice.bytes)
+        ));
+    }
+    let privacy = if matches!(choices, [choice] if !choice.has_reranker) {
+        question
+            .body
+            .push("Results won't be reordered by a reranker on this computer.".into());
+        "This model runs on this computer. Your text never leaves it."
+    } else {
+        "These models run on this computer. Your text never leaves it."
+    };
+    question.body.push(privacy.into());
+    question
+        .choices
+        .push("Not now — search by exact words".into());
     question
 }
 
+#[doc(hidden)]
+pub fn search_unavailable_question(reason: &str) -> Question {
+    Question::new(SEARCH_BY_MEANING, &[reason], &["Continue"])
+}
 /// How the run ended, once it has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Finished {

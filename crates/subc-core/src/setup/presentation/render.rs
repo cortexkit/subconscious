@@ -500,7 +500,7 @@ fn megabytes(bytes: u64) -> u64 {
 }
 
 /// A rough size for people: "1.2 GB" from a gigabyte up, whole megabytes below.
-fn rough_size(bytes: u64) -> String {
+pub(super) fn rough_size(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
         format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
     } else {
@@ -518,30 +518,36 @@ pub fn model_download_progress_text(done: u64, total: u64) -> String {
     )
 }
 
-pub(super) fn model_download_question_text(bytes: u64, update: bool) -> String {
-    let size = rough_size(bytes);
-    let action = if update { "Update" } else { "Download" };
-    format!("{action} the local AI model for memory search (about {size})?")
-}
-
 pub fn ask_model_download(
-    bytes: u64,
-    update: bool,
+    question: &ck_ui::setup::Question,
     input: &mut impl io::BufRead,
     output: &mut impl Write,
-) -> io::Result<bool> {
-    write!(
-        output,
-        "{} [y/N] ",
-        model_download_question_text(bytes, update)
-    )?;
-    output.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    Ok(matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes"
-    ))
+) -> io::Result<Option<usize>> {
+    writeln!(output, "{}.", question.title)?;
+    for line in &question.body {
+        writeln!(output, "{line}")?;
+    }
+    for (index, choice) in question.choices.iter().enumerate() {
+        writeln!(output, "  {}. {choice}", index + 1)?;
+    }
+    loop {
+        write!(output, "Choose an answer [{}]: ", question.selected + 1)?;
+        output.flush()?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 {
+            return Ok(None);
+        }
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Ok(Some(question.selected));
+        }
+        if let Ok(index) = answer.parse::<usize>() {
+            if (1..=question.choices.len()).contains(&index) {
+                return Ok(Some(index - 1));
+            }
+        }
+        writeln!(output, "Enter one of the numbers above.")?;
+    }
 }
 
 /// The last line of a dry run, and of a run the person declined.
@@ -874,15 +880,29 @@ mod tests {
     }
 
     #[test]
-    fn model_download_question_matches_plain_golden_and_requires_yes() {
-        let expected = "Download the local AI model for memory search (about 1.2 GB)? [y/N] ";
-        for (input, download) in [("\n", false), ("n\n", false), ("yes\n", true), ("", false)] {
+    fn model_download_question_matches_plain_golden_and_defaults_to_the_recommendation() {
+        use crate::setup::presentation::{model_download_question, SearchModelChoice};
+
+        let question = model_download_question(&[SearchModelChoice {
+            label: "Any language",
+            bytes: 2_406_021_959,
+            models: "Qwen3 Embedding 0.6B + Qwen3 Reranker 0.6B, from huggingface.co, published by Qwen (Alibaba Cloud).".into(),
+            has_reranker: true,
+        }]);
+        let expected =
+            include_str!("../../../tests/golden/setup/model-question.txt").trim_end_matches('\n');
+        for (input, download) in [
+            ("\n", Some(0)),
+            ("2\n", Some(1)),
+            ("1\n", Some(0)),
+            ("", None),
+        ] {
             let mut out = Vec::new();
             assert_eq!(
-                ask_model_download(1_203_010_848, false, &mut input.as_bytes(), &mut out).unwrap(),
+                ask_model_download(&question, &mut input.as_bytes(), &mut out).unwrap(),
                 download
             );
-            assert_eq!(out, expected.as_bytes());
+            assert_eq!(out.strip_suffix(b" ").unwrap(), expected.as_bytes());
         }
     }
 
@@ -917,7 +937,7 @@ mod tests {
         renderer.handle(SetupEvent::Part {
             component: Component::Synapse,
             state: PartState::Done {
-                result: "model installed".into(),
+                result: "search models ready".into(),
             },
         });
         renderer.check().unwrap();

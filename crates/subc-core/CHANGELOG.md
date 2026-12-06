@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.24.92
+
+- Explain search by meaning during setup and offer runnable local embedding
+  and reranking models with their source and download sizes.
+- Start Connected Devices and retry account pairing once if the sign-in command
+  reports that Connected Devices is unavailable.
+- Require ck-ui 0.9.27.
+
 ## 0.24.91
 
 - Let setup sign in, pair with existing computers, and join their message hub

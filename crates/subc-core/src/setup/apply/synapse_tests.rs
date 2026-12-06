@@ -30,8 +30,9 @@ fn backend(root: &ScratchDir, exit: i32) -> SetupBackend {
     fs::create_dir_all(&backend.paths.binary_home).unwrap();
     write_executable(&backend.executable, b"#!/bin/sh\nexit 0\n");
     let target = host_alpha_target();
+    let usable = exit == 0;
     let synapse = format!(
-        "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.0.0 ;;\n--manifest) echo '{{\"cli_faces\":[{{\"name\":\"local-ai-test\",\"binary\":\"ck-synapse\"}}]}}' ;;\n--check-backend) echo 'no usable GPU'; exit {exit} ;;\n*) exit 7 ;;\nesac\n"
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.0.0 ;;\n--manifest) echo '{{\"cli_faces\":[{{\"name\":\"local-ai-test\",\"binary\":\"ck-synapse\"}}]}}' ;;\n--check-backend) [ \"$2\" = --json ] || exit 7; echo '{{\"usable\":{usable},\"backends\":[{{\"backend\":\"metal\",\"reason\":\"fixture\",\"runnable\":{usable}}}]}}'; exit {exit} ;;\n*) exit 7 ;;\nesac\n"
     );
     let component = IndexComponent {
         release: "v1.0.0".into(),
@@ -99,17 +100,22 @@ fn synapse_backend_supported_keeps_the_install() {
     let mut backend = backend(&root, 0);
     apply(&mut backend, false);
     assert!(!backend.synapse_backend_skipped());
+    assert_eq!(
+        backend.synapse_backend_check(),
+        super::super::SynapseBackendCheck::Usable
+    );
     assert!(backend.paths.binary_home.join("ck-synapse").is_file());
     assert!(backend.paths.binary_home.join("ck-local-ai-test").is_file());
     let settings = fs::read_to_string(&backend.paths.config_path).unwrap();
     assert!(settings.contains("\"synapse\""), "{settings}");
 }
 
-fn assert_skipped(exit: i32, reason: &str) {
+fn assert_skipped(exit: i32, check: super::super::SynapseBackendCheck) {
     let root = ScratchDir::new("setup-synapse-skipped");
     let mut backend = backend(&root, exit);
     apply(&mut backend, true);
     assert!(backend.synapse_backend_skipped());
+    assert_eq!(backend.synapse_backend_check(), check);
     for binary in component_binaries(Component::Synapse) {
         let path = backend.paths.binary_home.join(binary);
         assert!(!path.exists(), "{} survived rollback", path.display());
@@ -124,36 +130,19 @@ fn assert_skipped(exit: i32, reason: &str) {
     let settings = fs::read_to_string(&backend.paths.config_path).unwrap();
     assert!(!settings.contains("\"synapse\""), "{settings}");
     assert!(settings.contains("\"fusiform\""), "{settings}");
-
-    let fake_home = root.join("probe");
-    fs::create_dir(&fake_home).unwrap();
-    write_executable(
-        &fake_home.join("ck-synapse"),
-        format!("#!/bin/sh\necho 'no usable GPU' >&2\nexit {exit}\n").as_bytes(),
-    );
-    assert_eq!(
-        super::super::synapse::backend_skip_reason(&fake_home).as_deref(),
-        Some(reason)
-    );
 }
 
 #[test]
 fn synapse_backend_unsupported_undoes_only_its_install() {
-    assert_skipped(2, "not supported on this computer: no usable GPU");
+    assert_skipped(2, super::super::SynapseBackendCheck::Unsupported);
 }
 
 #[test]
 fn synapse_backend_probe_failure_leaves_nothing_installed() {
-    assert_skipped(
-        1,
-        "could not check GPU support; setup will check again next time",
-    );
+    assert_skipped(1, super::super::SynapseBackendCheck::Uncertain);
 }
 
 #[test]
 fn synapse_backend_unavailable_check_leaves_nothing_installed() {
-    assert_skipped(
-        3,
-        "could not check GPU support; setup will check again next time",
-    );
+    assert_skipped(3, super::super::SynapseBackendCheck::Uncertain);
 }

@@ -474,6 +474,9 @@ final class ClientWireRevisionTests: XCTestCase {
 
     func testCatalogListReturnsDeclaredBusEvents() throws {
         let transport = ScriptedTransport()
+        let schema: [String: Any] = [
+            "type": "object", "properties": ["task_id": ["type": "string"]],
+        ]
         try transport.append(makeFrame(
             ty: .response,
             channel: 0,
@@ -490,6 +493,7 @@ final class ClientWireRevisionTests: XCTestCase {
                             "version": 2,
                             "headers": ["project_id"],
                             "summary": "A task completed",
+                            "body_schema": schema,
                         ],
                         ["name": "task_failed", "version": 1, "headers": []],
                     ],
@@ -504,8 +508,11 @@ final class ClientWireRevisionTests: XCTestCase {
         XCTAssertEqual(modules[0].events?[0].version, 2)
         XCTAssertEqual(modules[0].events?[0].headers, ["project_id"])
         XCTAssertEqual(modules[0].events?[0].summary, "A task completed")
+        let bodySchema = try XCTUnwrap(modules[0].events?[0].bodySchema)
+        XCTAssertEqual(bodySchema as NSDictionary, schema as NSDictionary)
         XCTAssertEqual(modules[0].events?[1].name, "task_failed")
         XCTAssertEqual(modules[0].events?[1].summary, nil)
+        XCTAssertNil(modules[0].events?[1].bodySchema)
         XCTAssertNil(modules[0].richUi)
         XCTAssertNil(modules[0].roleDeclarations)
         XCTAssertNil(modules[0].nonceVerified)

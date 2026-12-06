@@ -456,7 +456,9 @@ describe("SubcClient capability resolution", () => {
         version: 2,
         headers: ["project_id"],
         summary: "A task completed",
+        body_schema: { type: "object", properties: { task_id: { type: "string" } } },
       },
+      { name: "task_failed", version: 1, headers: [] },
     ];
     const daemon = await startFakeDaemon({
       stats,

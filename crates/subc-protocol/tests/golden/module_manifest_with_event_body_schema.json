@@ -1,0 +1,1 @@
+{"module_id":"publisher","module_version":"1.0.0","protocol_ver":2,"provides":[],"events":[{"name":"task.completed","version":1,"headers":[],"body_schema":{"properties":{"task_id":{"type":"string"}},"required":["task_id"],"type":"object"}}]}

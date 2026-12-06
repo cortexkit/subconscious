@@ -829,6 +829,75 @@ async fn catalog_watch_advertised_and_cancelled_on_channel_zero() {
     assert!(handler.catalog_streams.lock().unwrap().is_empty());
 }
 
+fn hello_event_body_schema(schema: Value) -> Frame {
+    let mut hello: Value =
+        serde_json::from_slice(&hello_frame("publisher", PROTOCOL_VERSION, 1).body).unwrap();
+    hello["manifest"]["events"] = json!([
+        {"name": "task.completed", "version": 2, "headers": [], "body_schema": schema},
+        {"name": "task.failed", "version": 1, "headers": []},
+    ]);
+    Frame::build(
+        FrameType::Hello,
+        control_flags(),
+        0,
+        0,
+        1,
+        serde_json::to_vec(&hello).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn event_body_schema_survives_hello_and_catalog_read() {
+    let handler = ControlHandler::new(Arc::new(Registry::default()));
+    let schema = json!({
+        "type": "object",
+        "properties": {"task_id": {"type": "string"}},
+        "x-publisher-data": [null, true, {"revision": 3}],
+    });
+    let reply = handler
+        .handle_control(
+            ConnectionId::new(1),
+            hello_event_body_schema(schema.clone()),
+        )
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::HelloAck);
+
+    for filter in [None, Some("publisher")] {
+        let (reply, _) = catalog(&handler, filter);
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        let events = &body["modules"][0]["events"];
+        assert_eq!(events[0]["body_schema"], schema);
+        assert_eq!(events[1]["name"], "task.failed");
+        assert!(events[1].get("body_schema").is_none());
+    }
+}
+
+#[test]
+fn event_body_schema_refuses_invalid_hello() {
+    let registry = Arc::new(Registry::default());
+    let handler = ControlHandler::new(registry.clone());
+    for (schema, reason) in [
+        (json!([]), "must be an object"),
+        (
+            json!({"description": "x".repeat(8175)}),
+            "8192 compact JSON bytes",
+        ),
+    ] {
+        let reply = handler
+            .handle_control(ConnectionId::new(1), hello_event_body_schema(schema))
+            .unwrap();
+        assert_eq!(reply[0].header.ty, FrameType::Error);
+        let error = parse_error(&reply[0]);
+        assert_eq!(error["code"], "invalid_event_declaration");
+        let message = error["message"].as_str().unwrap();
+        for detail in ["events[0].body_schema", "task.completed", reason] {
+            assert!(message.contains(detail), "{detail} missing from {message}");
+        }
+        assert_eq!(registry.active_registration_count().unwrap(), 0);
+    }
+}
+
 /// The bounded declaration, event, display and operation-list fields are full.
 /// Legacy role schemas, operation names/descriptions, self-signal strings/counts,
 /// capability counts, control-op lists and provenance strings have no universal
@@ -851,10 +920,12 @@ fn catalog_provider_declarations_64_module_unfiltered_size_pin() {
     let remaining = 16 * 1024 - serde_json::to_vec(&roles).unwrap().len();
     roles["management/v1"]["text"] = json!("x".repeat(remaining));
     let event_name = vec!["a".repeat(63); 4].join(".");
+    let body_schema = json!({"description": "x".repeat(8174)});
+    assert_eq!(serde_json::to_vec(&body_schema).unwrap().len(), 8192);
     let events: Vec<_> = (0..64).map(|i| json!({
         "name": event_name, "version": u32::MAX - i,
         "headers": (0..16).map(|i| format!("h{i:02}{}", "h".repeat(29))).collect::<Vec<_>>(),
-        "summary": "😀".repeat(200)
+        "summary": "😀".repeat(200), "body_schema": body_schema
     })).collect();
     let operations: Vec<_> = (0..256)
         .map(|i| format!("op{i:03}{}", "x".repeat(250)))
@@ -911,7 +982,11 @@ fn catalog_provider_declarations_64_module_unfiltered_size_pin() {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
         }
-        assert_eq!(module.events.as_ref().unwrap().len(), 64);
+        let events = module.events.as_ref().unwrap();
+        assert_eq!(events.len(), 64);
+        assert!(events
+            .iter()
+            .all(|event| event.body_schema.as_ref() == Some(&body_schema)));
         assert_eq!(module.flow_operations.as_ref().unwrap().len(), 256);
         assert_eq!(module.confirm_operations.as_ref().unwrap().len(), 256);
     }

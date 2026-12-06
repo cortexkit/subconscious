@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.57.8
+
+- Relay publisher-owned event `body_schema` objects unchanged in `catalog.list`.
+  HELLO refuses malformed or oversized schema declarations; the daemon does
+  not check event bodies against the schema.
+
 ## 0.57.7
 
 - Advertise `route-open-expect-target/v1` and refuse a mismatched target pin

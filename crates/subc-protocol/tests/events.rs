@@ -27,6 +27,26 @@ fn event_declarations_round_trip_against_golden() {
 }
 
 #[test]
+fn event_body_schema_round_trips_against_golden() {
+    let mut event = EventDeclaration::new("task.completed", 1);
+    event.body_schema = Some(json!({
+        "properties": {"task_id": {"type": "string"}},
+        "required": ["task_id"],
+        "type": "object"
+    }));
+    let manifest = ModuleManifest::builder("publisher", "1.0.0")
+        .protocol_ver(2)
+        .events(Some(vec![event]))
+        .build();
+    let golden = include_str!("golden/module_manifest_with_event_body_schema.json").trim_end();
+    assert_eq!(serde_json::to_string(&manifest).unwrap(), golden);
+    assert_eq!(
+        serde_json::from_str::<ModuleManifest>(golden).unwrap(),
+        manifest
+    );
+}
+
+#[test]
 fn event_absence_and_empty_declaration_remain_distinct_on_wire() {
     let manifest = ModuleManifest::builder("legacy", "1.0.0")
         .protocol_ver(2)
@@ -54,6 +74,44 @@ fn event_absence_and_empty_declaration_remain_distinct_on_wire() {
 
 fn hello(events: Value) -> Value {
     json!({"manifest": {"module_id": "events", "module_version": "1.0.0", "protocol_ver": 2, "provides": [], "events": events}})
+}
+
+#[test]
+fn event_body_schema_validation_counts_compact_json_bytes() {
+    let at_limit = json!({"description": "é".repeat(4087)});
+    let over_limit = json!({"description": format!("{}x", "é".repeat(4087))});
+    assert_eq!(serde_json::to_vec(&at_limit).unwrap().len(), 8192);
+    assert_eq!(serde_json::to_vec(&over_limit).unwrap().len(), 8193);
+
+    for (schema, reason) in [
+        (at_limit, None),
+        (over_limit, Some("8192 compact JSON bytes")),
+        (json!([]), Some("must be an object")),
+        (json!(false), Some("must be an object")),
+        (Value::Null, Some("must be an object")),
+    ] {
+        let body = hello(json!([
+            {"name":"task.started", "version":1, "headers":[]},
+            {"name":"task.completed", "version":1, "headers":[], "body_schema": schema},
+        ]));
+        let validated = validate_hello_event_declarations(&body);
+        let decoded = serde_json::from_value::<ModuleManifest>(body["manifest"].clone());
+        if let Some(reason) = reason {
+            let error = validated.unwrap_err();
+            assert_eq!(error.field(), "events[1].body_schema");
+            for message in [error.to_string(), decoded.unwrap_err().to_string()] {
+                for detail in ["events[1].body_schema", "task.completed", reason] {
+                    assert!(message.contains(detail), "{detail} missing from {message}");
+                }
+            }
+        } else {
+            validated.unwrap();
+            assert_eq!(
+                decoded.unwrap().events.unwrap()[1].body_schema.as_ref(),
+                Some(&schema)
+            );
+        }
+    }
 }
 
 #[test]

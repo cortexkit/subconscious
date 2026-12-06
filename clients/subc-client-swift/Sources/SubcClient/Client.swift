@@ -10,6 +10,8 @@ public struct CatalogEventDeclaration {
     public let version: UInt32
     public let headers: [String]
     public let summary: String?
+    /// Publisher-owned JSON Schema describing the body served by events_get.
+    public let bodySchema: [String: Any]?
 }
 
 public struct CatalogRichUiDescriptor {
@@ -1052,7 +1054,8 @@ private func eventsOf(_ value: Any?) -> [CatalogEventDeclaration]? {
             name: name,
             version: version,
             headers: headers,
-            summary: event["summary"] as? String
+            summary: event["summary"] as? String,
+            bodySchema: event["body_schema"] as? [String: Any]
         )
     }
 }

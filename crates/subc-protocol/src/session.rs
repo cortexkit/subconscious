@@ -420,9 +420,10 @@ pub struct OperatorConfirmRequest {
     /// prompt; [`OperatorConfirmKind::Enrollment`] always prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<OperatorConfirmKind>,
-    /// The management operation being confirmed, as the asking module's
-    /// manifest names it in `confirm_operations`. Meaningful only with
-    /// [`OperatorConfirmKind::Operation`]; absent means the person is prompted.
+    /// The management operation being confirmed, by the asking module's own
+    /// name for it. Meaningful only with [`OperatorConfirmKind::Operation`];
+    /// absent means the person is prompted. The daemon may skip the prompt only
+    /// when the manifest lists this name in `confirm_operations`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
 }
@@ -463,7 +464,8 @@ impl OperatorConfirmRequest {
 /// for every kind except an explicit `operation`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperatorConfirmKind {
-    /// A management operation the module declares in `confirm_operations`.
+    /// A named management operation. It can skip the prompt only when the
+    /// manifest lists it in `confirm_operations`.
     Operation,
     /// Pairing or enrolling a device or credential. Always prompts.
     Enrollment,

@@ -183,14 +183,17 @@ pub struct ModuleManifest {
     /// with scope-federated/v1. The daemon relays, but never enforces, this map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_deferral: Option<BTreeMap<String, bool>>,
-    /// Management operations this module guards by asking the person through
-    /// `operator.confirm` before it acts.
+    /// Routine management operations: ones the person can undo in the app with
+    /// another action, so a confirmation that arrives on a route from the
+    /// trusted Alfonso app may be answered without a prompt.
     ///
     /// `Some(list)` names them; `Some(vec![])` names none. `None` means the
-    /// module has not said, which a reader treats as unknown. A module asking
-    /// `operator.confirm` with kind `operation` names one of these in the
-    /// request's `operation`; the daemon may answer without a prompt only for an
-    /// operation listed here, and prompts for everything else.
+    /// module has not said, which a reader treats as unknown. A module asks
+    /// `operator.confirm` with kind `operation` for every guarded operation,
+    /// routine or not, and names it in the request's `operation`; the daemon
+    /// may answer without a prompt only for an operation listed here, and
+    /// prompts for everything else. Leave out anything that deletes data,
+    /// widens what an agent, device or program can reach, or hands out keys.
     ///
     /// Decoding drops the whole list, without refusing HELLO, when it is not an
     /// array of strings, holds more than [`MAX_CONFIRM_OPERATIONS`] names,
@@ -501,7 +504,8 @@ impl ModuleManifestBuilder {
         self
     }
 
-    /// Declares the management operations guarded with `operator.confirm`.
+    /// Declares the routine management operations the trusted app may confirm
+    /// without a prompt; see [`ModuleManifest::confirm_operations`].
     ///
     /// `None` (the default) leaves the answer unknown and preserves legacy wire
     /// bytes. Check the result with
@@ -1345,10 +1349,15 @@ pub struct EventDeclaration {
     /// Short human line for consent cards, at most 200 characters without controls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Publisher-owned JSON Schema describing the body served by `events_get`.
+    /// Must be an object of at most 8192 compact JSON bytes. The daemon relays it
+    /// but does not validate event bodies against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_schema: Option<Value>,
 }
 
 impl EventDeclaration {
-    /// Starts an event declaration with no filter headers or summary.
+    /// Starts an event declaration with no filter headers, summary or body schema.
     /// Validation happens when decoding a manifest or admitting its HELLO.
     pub fn new(name: impl Into<String>, version: u32) -> Self {
         Self {
@@ -1356,6 +1365,7 @@ impl EventDeclaration {
             version,
             headers: Vec::new(),
             summary: None,
+            body_schema: None,
         }
     }
 
@@ -1372,12 +1382,13 @@ impl EventDeclaration {
     }
 }
 
-/// A safe-to-report event declaration failure, without echoing untrusted values.
+/// A safe-to-report event declaration failure, without echoing malformed values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EventDeclarationError {
     field: String,
     reason: &'static str,
+    event_name: Option<String>,
 }
 
 impl EventDeclarationError {
@@ -1385,6 +1396,7 @@ impl EventDeclarationError {
         Self {
             field: field.into(),
             reason,
+            event_name: None,
         }
     }
 
@@ -1400,7 +1412,11 @@ impl fmt::Display for EventDeclarationError {
             f,
             "invalid event declaration: field {} {}",
             self.field, self.reason
-        )
+        )?;
+        if let Some(name) = &self.event_name {
+            write!(f, " (event '{name}')")?;
+        }
+        Ok(())
     }
 }
 
@@ -1528,6 +1544,21 @@ fn validate_events_value(value: Option<&Value>) -> Result<(), EventDeclarationEr
                     summary_field,
                     "must contain at most 200 characters and no control characters",
                 ));
+            }
+        }
+        if let Some(schema) = entry.get("body_schema") {
+            let error = |reason| EventDeclarationError {
+                field: format!("{field}.body_schema"),
+                reason,
+                event_name: Some(name.into()),
+            };
+            if !schema.is_object() {
+                return Err(error("must be an object"));
+            }
+            let bytes = serde_json::to_vec(schema)
+                .map_err(|_| error("could not serialize compact JSON"))?;
+            if bytes.len() > 8192 {
+                return Err(error("must contain at most 8192 compact JSON bytes"));
             }
         }
     }

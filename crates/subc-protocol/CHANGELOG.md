@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.39.8
+
+- Add optional `body_schema` to manifest event declarations. It describes the
+  body served by `events_get` and must be an object of at most 8192 compact JSON
+  bytes. Declarations without a schema keep their existing wire encoding.
+- Document `confirm_operations` as the routine-only list: operations the
+  trusted app may confirm without a prompt. Every guarded operation still
+  names itself in `operator.confirm`; unlisted names always prompt.
+
 ## 0.39.7
 
 - Add `target_changed`, a terminal `route.open` refusal when the serving

@@ -200,6 +200,8 @@ export interface CatalogEventDeclaration {
   version: number;
   headers: string[];
   summary?: string | null;
+  /** Publisher-owned JSON Schema describing the body served by events_get. */
+  body_schema?: Record<string, unknown>;
 }
 
 /** Opaque descriptor for a provider's rich-UI manifest. */

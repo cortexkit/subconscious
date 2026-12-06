@@ -3420,7 +3420,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.57.7"
+version = "0.57.8"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",
@@ -3561,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.39.7"
+version = "0.39.8"
 dependencies = [
  "base64 0.22.1",
  "serde",

@@ -230,6 +230,13 @@ the daemon predates it, never that the machine has none.
 - `events`, `self_signals`, `provenance` (build commit, lock digest, wire crate
   version, launch-nonce source) and `trust_tier`: descriptive, relayed to
   readers, and not used for routing.
+  Each event declaration may include a `body_schema`: a JSON Schema object
+  describing the body served by the publisher's `events_get`. The publisher
+  writes it and keeps it in sync with its real event bodies. If present, it
+  must be an object of at most 8192 bytes when serialized as compact JSON;
+  otherwise HELLO is refused with `invalid_event_declaration`. The daemon
+  relays the object unchanged in `catalog.list`. It does not interpret the
+  schema or validate bodies against it.
 - Optional `rich_ui`: an opaque descriptor with `schema` (1–64 bytes from
   `[a-z0-9._/-]`), `manifest_digest` (`sha256:` plus 64 lowercase hex digits),
   `bytes` (1–16,777,216), and `chunks` (1–1,024). The daemon checks these

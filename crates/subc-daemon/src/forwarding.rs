@@ -22,7 +22,7 @@ use std::{
 
 use subc_control::{
     ClientControlResponse, RouteCloseReason, RouteOpenReplyExt, RouteOpenTarget,
-    RouteOpenTargetKind,
+    RouteOpenTargetKind, RouteTargetPin,
 };
 use subc_protocol::{
     manifest::Concurrency,
@@ -182,10 +182,27 @@ pub(crate) fn assert_forwarding_unlocked(what: &str) {
 pub(crate) struct RouteAuthority {
     /// The daemon incarnation reported in the reply's `target`.
     pub(crate) incarnation: String,
+    /// An optional caller pin for the target of this bind.
+    pub(crate) expect_target: Option<RouteTargetPin>,
     /// The opener's spawn and epoch, captured once at admission.
     pub(crate) caller: Option<AuthorityPair>,
     /// The admitted capability deny check, for an attested opener.
     pub(crate) capability_fence: Option<CapabilityFence>,
+}
+
+#[derive(Debug)]
+pub(crate) enum RouteBindReservationError {
+    Forwarding(ForwardingError),
+    TargetChanged {
+        expected: RouteTargetPin,
+        current: Option<RouteTargetPin>,
+    },
+}
+
+impl From<ForwardingError> for RouteBindReservationError {
+    fn from(error: ForwardingError) -> Self {
+        Self::Forwarding(error)
+    }
 }
 
 mod accepting_drain;
@@ -1668,7 +1685,7 @@ impl ForwardingTable {
         deadline: Instant,
         busy_refusals: bool,
         accepts_close_reasons: Option<Vec<String>>,
-    ) -> Result<PendingRouteBindRelay, ForwardingError> {
+    ) -> Result<PendingRouteBindRelay, RouteBindReservationError> {
         // Reserve egress capacity before taking the forwarding lock. The permit is
         // held until the bind reaches one terminal state, so an accepted bind can
         // publish its table entry and RouteOpen response in one critical section.
@@ -1749,6 +1766,12 @@ impl ForwardingTable {
             busy_refusals,
             None,
         )
+        .map_err(|error| match error {
+            RouteBindReservationError::Forwarding(error) => error,
+            RouteBindReservationError::TargetChanged { .. } => {
+                unreachable!("no target pin supplied")
+            }
+        })
     }
 
     pub(crate) fn begin_module_control_rpc_for(
@@ -1938,7 +1961,7 @@ impl ForwardingTable {
         client_permit: crate::router::EgressPermit,
         busy_refusals: bool,
         accepts_close_reasons: Option<Vec<String>>,
-    ) -> Result<PendingRouteBindRelay, ForwardingError> {
+    ) -> Result<PendingRouteBindRelay, RouteBindReservationError> {
         let mut inner = self.write_inner()?;
         // HELLO and route.open can run on different tasks. Decide the role under
         // the same lock that installs endpoints and reserves client channels so
@@ -1949,28 +1972,47 @@ impl ForwardingTable {
         {
             return Err(ForwardingError::ConnectionRoleConflict {
                 connection_id: client_connection_id,
-            });
+            }
+            .into());
         }
         if inner.closing_connections.contains(&client_connection_id) {
             return Err(ForwardingError::ConnectionClosing {
                 connection_id: client_connection_id,
-            });
+            }
+            .into());
         }
         let module = inner
             .modules_by_id
             .get(expected_module_id)
             .cloned()
             .ok_or(ForwardingError::NoModuleConnection)?;
+        // Check the same endpoint and authority the bind will use, after the
+        // wait for egress that may have overlapped a restart or swap cutover.
+        let target_authority = target_authority_locked(&inner, &module);
+        if let Some(expected) = authority.expect_target {
+            let spawn = target_authority.pair().map(|pair| pair.key.spawn);
+            if expected.incarnation != authority.incarnation || spawn != Some(expected.spawn) {
+                return Err(RouteBindReservationError::TargetChanged {
+                    expected,
+                    current: spawn.map(|spawn| RouteTargetPin {
+                        incarnation: authority.incarnation,
+                        spawn,
+                    }),
+                });
+            }
+        }
         if inner.draining_endpoints.contains_key(&module.endpoint) {
             return Err(ForwardingError::ModuleReloading {
                 module_id: expected_module_id.to_string(),
-            });
+            }
+            .into());
         }
         if let Some(fence) = authority.capability_fence.as_ref() {
             if fence.target_connection != module.endpoint.connection_id {
                 return Err(ForwardingError::TargetRegistrationChanged(
                     fence.registration_changed().message,
-                ));
+                )
+                .into());
             }
         }
         if inner
@@ -1979,7 +2021,8 @@ impl ForwardingTable {
         {
             return Err(ForwardingError::ConnectionClosing {
                 connection_id: module.endpoint.connection_id,
-            });
+            }
+            .into());
         }
 
         let corr = match inner.allocate_control_corr(module.endpoint) {
@@ -1993,7 +2036,7 @@ impl ForwardingTable {
                         "daemon-originated channel-0 correlation space exhausted",
                     ),
                 );
-                return Err(err);
+                return Err(err.into());
             }
         };
         let (client_channel, client_epoch, module_channel, module_epoch) =
@@ -2013,9 +2056,6 @@ impl ForwardingTable {
             module_epoch,
             project_root,
         };
-        // The target is the endpoint reserved under this lock, never the
-        // by-id registration route.open read before it waited for egress.
-        let target_authority = target_authority_locked(&inner, &module);
         let response_body = route_open_reply_body(
             &ClientControlResponse::RouteOpen {
                 request_window: None,
@@ -6569,6 +6609,72 @@ mod swap_slot_tests {
                 module_id: MODULE_ID.to_string()
             })
         );
+    }
+
+    #[tokio::test]
+    async fn route_open_expect_target_refuses_the_incumbent_pin_after_cutover() {
+        let fixture = swap_fixture();
+        let forwarding = &fixture.forwarding;
+        for (connection, spawn) in [
+            (fixture.incumbent_connection, 1),
+            (fixture.candidate_connection, 2),
+        ] {
+            forwarding
+                .bind_target_authority(
+                    connection,
+                    SpawnAuthorityRecord::new("daemon", spawn, MODULE_ID),
+                    None,
+                )
+                .unwrap();
+        }
+        let pin = RouteTargetPin {
+            incarnation: "daemon".into(),
+            spawn: 1,
+        };
+        let reserve = async |raw| {
+            let (id, sink, _rx) = client(raw);
+            forwarding
+                .begin_route_bind_relay_for(
+                    id,
+                    sink,
+                    subc_protocol::PROTOCOL_VERSION,
+                    1,
+                    MODULE_ID,
+                    Principal::Direct,
+                    None,
+                    None,
+                    "test".into(),
+                    None,
+                    None,
+                    RouteAuthority {
+                        incarnation: "daemon".into(),
+                        expect_target: Some(pin.clone()),
+                        ..RouteAuthority::default()
+                    },
+                    Instant::now() + Duration::from_secs(2),
+                    false,
+                    None,
+                )
+                .await
+        };
+        let incumbent = reserve(200).await.unwrap();
+        assert_eq!(incumbent.endpoint, fixture.incumbent);
+
+        forwarding.cutover_candidate(MODULE_ID).unwrap().unwrap();
+        match reserve(201).await {
+            Err(RouteBindReservationError::TargetChanged { expected, current }) => {
+                assert_eq!(expected, pin);
+                assert_eq!(
+                    current,
+                    Some(RouteTargetPin {
+                        incarnation: "daemon".into(),
+                        spawn: 2
+                    })
+                );
+            }
+            Err(other) => panic!("expected target_changed, got {other:?}"),
+            Ok(_) => panic!("the candidate must not be reserved with an incumbent pin"),
+        }
     }
 
     /// The cutover linearization point. A relay reserved on the incumbent before

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.39.7
+
+- Add `target_changed`, a terminal `route.open` refusal when the serving
+  target does not match the caller's pin.
+
 ## 0.39.6
 
 - Define the `drain-daemon-shutdown/v2` HELLO capability. It adds a

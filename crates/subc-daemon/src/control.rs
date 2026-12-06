@@ -523,6 +523,7 @@ impl ControlHandler {
                 subc_protocol::scope::SCOPE_SERVED_BY_CAPABILITY.to_string(),
                 subc_control::ACTIVITY_LEDGER_CAPABILITY.to_string(),
                 subc_protocol::ROUTE_CLOSE_REASONS_CAPABILITY.to_string(),
+                subc_control::ROUTE_OPEN_EXPECT_TARGET_CAPABILITY.to_string(),
                 subc_protocol::session::ACCEPTING_DRAIN_CAPABILITY.to_string(),
             ]),
             route_bind_relay_timeout: DEFAULT_ROUTE_BIND_RELAY_TIMEOUT,
@@ -1950,6 +1951,7 @@ impl ControlHandler {
                         admission_facts,
                         scope,
                         accepts_close_reasons: extensions.accepts_close_reasons,
+                        expect_target: extensions.expect_target,
                     },
                     route_open_timings.get_or_insert_with(RouteOpenTimings::new),
                 )

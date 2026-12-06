@@ -688,6 +688,7 @@ bytes. HELLO_ACK `subc_capabilities` advertises `peer-build/v1`. See
 {
   "op": "route.open",
   "target": { "kind": "tool_provider", "module_id": "aft" },
+  "expect_target": { "incarnation": "daemon-1", "spawn": 7 },
   "identity": { "project_root": "/path/to/project", "harness": "opencode", "session": "s-1" },
   "consumer_identity": { "module_id": "my-module", "launch_nonce": "..." },
   "consumer_capabilities": ["elicitation"],
@@ -700,6 +701,15 @@ bytes. HELLO_ACK `subc_capabilities` advertises `peer-build/v1`. See
   `internal_service` (with a `service_id`). A target that does not provide the
   matching role is refused `target_unavailable`; pipeline stages are never
   routable.
+- `expect_target` is optional. Send it only if `server.describe` advertises
+  `route-open-expect-target/v1`. Copy both `incarnation` and `spawn` from the
+  target's `catalog.list` entry. If the endpoint that would receive the bind
+  differs, or has no supervised spawn (including prefix targets), the daemon
+  sends no `route.bind` and returns `target_changed`. Its `detail` contains
+  `expected` (the supplied pair) and `current` (the serving pair or `null` for
+  a target with no spawn). After a blue/green cutover, the serving spawn is
+  the candidate. A caller that wants to proceed must refresh the catalog and
+  decide again using the new entry; do not retry by dropping the pin.
 - `identity` is caller-supplied and unattested. The daemon canonicalises
   `project_root` and copies every field to the module, which may use them for
   scoping and attribution but never for authorization.

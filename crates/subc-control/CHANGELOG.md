@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.47.5
+
+- Add the `route-open-expect-target/v1` capability and optional
+  `RouteOpenRequestExt::expect_target` field for pinning a catalog target.
+
 ## 0.47.4
 
 - Read the module's own optional name on `CatalogEntry.module_name`.

@@ -653,6 +653,140 @@ async fn caller_attestation_reply_target_reports_the_reserved_endpoint() {
 }
 
 #[tokio::test]
+async fn route_open_expect_target_fences_a_catalog_pin_after_restart() {
+    let rig = rig().await;
+    let module_id = "pinned-target";
+    let (mut original, _, module) = supervised_target(&rig, module_id, &[]).await;
+    let entry = catalog_entry(&rig, module_id).await;
+    let pin = catalog_pin(&entry);
+    let mut opener = Net::new(rig.router.clone()).await;
+    let description = opener.call(request(json!({"op": "server.describe"}))).await;
+    assert!(body(&description)["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(subc_control::ROUTE_OPEN_EXPECT_TARGET_CAPABILITY)));
+
+    opener.send(pinned_open_frame(module_id, &pin)).await;
+    let bind = next_bind(&mut original).await;
+    ack(&mut original, &bind).await;
+    let reply = open_reply(&mut opener).await;
+    assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
+    assert_eq!(catalog_pin(&body(&reply)["target"]), pin);
+
+    let mut wrong_incarnation = pin.clone();
+    wrong_incarnation["incarnation"] = json!("old-daemon");
+    assert_target_pin_refusal(
+        &mut opener,
+        &mut original,
+        module_id,
+        &wrong_incarnation,
+        &pin,
+    )
+    .await;
+
+    let supervisor = &rig.handler.supervisor;
+    let old_spawn = pin["spawn"].as_u64().unwrap();
+    // The restart ACK precedes launch, so wait for a newer process generation.
+    let mut changes = supervisor.subscribe_process_changes(module_id);
+    module.restart(Some(0)).await.unwrap();
+    let replacement = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            if supervisor
+                .current_spawn(module_id)
+                .is_some_and(|spawn| spawn.spawn_generation > old_spawn)
+            {
+                let replacement = supervisor.registration_for_test(module_id).unwrap();
+                replacement.wait_launch().await;
+                break replacement;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("replacement did not launch: {:?}", module.status()));
+    assert!(replacement.authority.spawn_number() > old_spawn);
+    assert!(
+        replacement.launch_ready(),
+        "replacement launch failed: {:?}",
+        module.status()
+    );
+    let mut target = Net::new(rig.router.clone()).await;
+    let pong = target
+        .call(Frame::build(FrameType::Ping, control_flags(), 0, 0, 2, Vec::new()).unwrap())
+        .await;
+    assert_eq!(pong.header.ty, FrameType::Pong);
+    replacement.bind(connection_of(&rig, &target));
+    hello(&mut target, tool_manifest(module_id, &[], &[])).await;
+    let current = catalog_pin(&catalog_entry(&rig, module_id).await);
+    assert_ne!(current["spawn"], pin["spawn"]);
+    assert_target_pin_refusal(&mut opener, &mut target, module_id, &pin, &current).await;
+}
+
+#[tokio::test]
+async fn route_open_expect_target_refuses_a_spawnless_registration() {
+    let rig = rig().await;
+    let module_id = "spawnless-target";
+    let mut target = unsupervised_target(&rig, module_id, &[]).await;
+    let pin = json!({"incarnation": rig.handler.supervisor.daemon_incarnation(), "spawn": 1});
+    let mut opener = Net::new(rig.router.clone()).await;
+    assert_target_pin_refusal(&mut opener, &mut target, module_id, &pin, &Value::Null).await;
+}
+
+fn catalog_pin(entry: &Value) -> Value {
+    json!({"incarnation": entry["incarnation"], "spawn": entry["spawn"]})
+}
+
+fn pinned_open_frame(module_id: &str, pin: &Value) -> Frame {
+    let mut request = body(&open_frame(module_id, false, None));
+    request["expect_target"] = pin.clone();
+    Frame::build(
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        OPEN_CORR,
+        serde_json::to_vec(&request).unwrap(),
+    )
+    .unwrap()
+}
+
+async fn assert_target_pin_refusal(
+    opener: &mut Net,
+    target: &mut Net,
+    module_id: &str,
+    expected: &Value,
+    current: &Value,
+) {
+    opener.send(pinned_open_frame(module_id, expected)).await;
+    let reply = open_reply(opener).await;
+    assert_eq!(reply.header.ty, FrameType::Error, "{}", text(&reply));
+    assert_eq!(
+        body(&reply)["code"],
+        error_codes::TARGET_CHANGED,
+        "{}",
+        text(&reply)
+    );
+    assert_eq!(
+        body(&reply)["detail"],
+        json!({"expected": expected, "current": current})
+    );
+
+    // The refusal has completed. A Pong on the target's connection lets the
+    // test inspect frames already enqueued there without a timing window.
+    target
+        .send(Frame::build(FrameType::Ping, control_flags(), 0, 0, 91, Vec::new()).unwrap())
+        .await;
+    let pong = target.recv().await.unwrap();
+    assert_eq!(
+        pong.header.ty,
+        FrameType::Pong,
+        "unexpected frame on target: {}",
+        text(&pong)
+    );
+    assert_eq!(pong.header.corr, 91);
+}
+
+#[tokio::test]
 async fn caller_attestation_reply_target_never_reports_a_prefix_childs_owner() {
     let mut rig = rig().await;
     let mut child = super::claims::tests::prefix_connection(&mut rig, "claims:worker").await;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::forwarding::RouteBindReservationError;
 
 /// How long subc waits for a module to ack a relayed route.bind before returning
 /// `module_timeout`. The ack waits on the module's own configure, which for AFT
@@ -82,6 +83,7 @@ pub(super) struct RouteOpenRequest {
     pub(super) admission_facts: Option<serde_json::Value>,
     pub(super) scope: Option<ScopeSelector>,
     pub(super) accepts_close_reasons: Option<Vec<String>>,
+    pub(super) expect_target: Option<subc_control::RouteTargetPin>,
 }
 
 #[derive(Clone, Copy)]
@@ -1209,6 +1211,7 @@ impl ControlHandler {
             admission_facts,
             scope,
             accepts_close_reasons,
+            expect_target,
         } = request;
         let target_module_id = target_module_id(&target).to_string();
         timings.module_id.clone_from(&target_module_id);
@@ -1936,6 +1939,7 @@ impl ControlHandler {
                 None,
                 crate::forwarding::RouteAuthority {
                     incarnation: self.supervisor.daemon_incarnation(),
+                    expect_target,
                     caller: caller_capture
                         .as_ref()
                         .map(|caller| caller.authority.pair()),
@@ -1951,7 +1955,16 @@ impl ControlHandler {
             .await
         {
             Ok(pending) => pending,
-            Err(err) => {
+            Err(RouteBindReservationError::TargetChanged { expected, current }) => {
+                let code = error_codes::TARGET_CHANGED;
+                self.observe_route_open_refusal(ctx, &caller, &target_module_id, code, code);
+                return Ok(vec![control_error_body_frame(
+                    &frame,
+                    ErrorBody::new(code, "route.open target does not match expect_target")
+                        .with_detail(serde_json::json!({"expected": expected, "current": current})),
+                )?]);
+            }
+            Err(RouteBindReservationError::Forwarding(err)) => {
                 return Ok(vec![self.route_open_refusal_frame(
                     ctx,
                     &caller,

@@ -106,11 +106,7 @@ impl SubcConsumer {
         let mut attempt = 0usize;
         loop {
             attempt = attempt.saturating_add(1);
-            match self
-                .shared
-                .control_call(body.clone(), deadline, false, None)
-                .await
-            {
+            match self.shared.control_call(body.clone(), deadline).await {
                 Ok(TerminalFrame::Response { body, .. }) => {
                     return serde_json::from_slice::<ClientControlResponse>(&body).map_err(|err| {
                         CallError::invalid_response(format!(

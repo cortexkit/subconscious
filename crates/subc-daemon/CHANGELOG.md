@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.57.7
+
+- Advertise `route-open-expect-target/v1` and refuse a mismatched target pin
+  with `target_changed` before sending `route.bind`.
+
 ## 0.57.6
 
 - On graceful Unix daemon shutdown, give supervised primaries opting into

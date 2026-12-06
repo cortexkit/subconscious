@@ -71,7 +71,7 @@ fn open(
     })
 }
 
-async fn describe(
+pub(super) async fn describe(
     consumer: &SubcConsumer,
     wire: &mut mpsc::Receiver<WriteCommand>,
     capabilities: Value,
@@ -88,6 +88,49 @@ async fn describe(
         "subc_ops":[], "capabilities":capabilities, "connected_clients":1}),
     )
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reader_skew_target_pin_without_advertisement_does_not_open_a_route() {
+    let (consumer, mut wire) = fixture();
+    let task = tokio::spawn({
+        let consumer = Arc::clone(&consumer);
+        async move {
+            consumer
+                .call_with_target_pin(
+                    RouteTarget::ToolProvider {
+                        module_id: "provider".into(),
+                    },
+                    BindIdentity::new("test", "reader"),
+                    RouteTargetPin {
+                        incarnation: "daemon-1".into(),
+                        spawn: 7,
+                    },
+                    b"call".to_vec(),
+                    CallOptions::default(),
+                )
+                .await
+        }
+    });
+    describe(
+        &consumer,
+        &mut wire,
+        json!([ROUTE_CLOSE_REASONS_CAPABILITY]),
+    )
+    .await;
+    let err = task
+        .await
+        .unwrap()
+        .expect_err("daemon did not advertise pinning");
+    assert_eq!(
+        err.not_sent_cause(),
+        Some(NotSentCause::RouteTargetPinUnsupported)
+    );
+    assert_eq!(err.never_forwarded(), Some(true));
+    assert!(err
+        .to_string()
+        .contains(ROUTE_OPEN_EXPECT_TARGET_CAPABILITY));
+    assert!(wire.try_recv().is_err(), "no route.open may be sent");
 }
 
 async fn accept(consumer: &SubcConsumer, request: &Frame, channel: u16, target: Option<Value>) {
@@ -221,7 +264,7 @@ async fn reader_skew_failed_describe_is_cached_and_never_costs_a_route() {
 #[tokio::test]
 async fn reader_skew_target_is_captured_and_absent_or_incomplete_targets_are_unmarked() {
     let (consumer, mut wire) = fixture();
-    consumer.shared.lock_inner().accepts_close_reasons = Some(false);
+    consumer.shared.lock_inner().route_open_capabilities = Some(RouteOpenCapabilities::default());
     for admitted in [false, true] {
         for (id, authority) in [
             Some(target()),
@@ -266,7 +309,7 @@ async fn reader_skew_target_is_captured_and_absent_or_incomplete_targets_are_unm
 #[tokio::test]
 async fn reader_skew_target_unknown_kind_never_establishes_spawn_authority() {
     let (consumer, mut wire) = fixture();
-    consumer.shared.lock_inner().accepts_close_reasons = Some(false);
+    consumer.shared.lock_inner().route_open_capabilities = Some(RouteOpenCapabilities::default());
     let mut authority = target();
     authority["kind"] = json!("future");
     let call = open(Arc::clone(&consumer), 0, true);
@@ -284,7 +327,7 @@ async fn reader_skew_target_unknown_kind_never_establishes_spawn_authority() {
 #[tokio::test]
 async fn reader_skew_target_unsafe_integers_are_malformed() {
     let (consumer, mut wire) = fixture();
-    consumer.shared.lock_inner().accepts_close_reasons = Some(false);
+    consumer.shared.lock_inner().route_open_capabilities = Some(RouteOpenCapabilities::default());
     for (id, field) in ["spawn", "authority_epoch"].into_iter().enumerate() {
         let mut authority = target();
         authority[field] = json!(1_u64 << 53);
@@ -496,7 +539,7 @@ fn reader_skew_declared_close_reasons_cover_every_mapped_variant() {
 // New connection installs still reset the cache and exercise discovery.
 pub(super) fn legacy_shared(path: PathBuf, opts: ConsumerOptions) -> Shared {
     let shared = Shared::new(path, opts);
-    shared.lock_inner().accepts_close_reasons = Some(false);
+    shared.lock_inner().route_open_capabilities = Some(RouteOpenCapabilities::default());
     shared
 }
 

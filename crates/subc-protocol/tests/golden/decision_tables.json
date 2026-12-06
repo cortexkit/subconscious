@@ -41,6 +41,7 @@
     "session_address_unavailable": "retryable",
     "stale_authority_epoch": "retryable",
     "target_agent_run_unsupported": "terminal",
+    "target_changed": "terminal",
     "target_flow_unsupported": "terminal",
     "target_federated_unsupported": "terminal",
     "federated_stamp_required": "terminal",

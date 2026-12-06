@@ -94,7 +94,7 @@ async fn unique_spawn_cgroups_clean_up_across_restarts_and_shutdown() {
         live.finish_exit(false).await.unwrap();
     });
     supervisor
-        .end_children_for_daemon_shutdown(false, std::future::pending())
+        .end_children_for_daemon_shutdown(None, false, std::future::pending())
         .await;
     reap.await.unwrap();
     assert_eq!(group_count(), 0);

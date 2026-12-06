@@ -108,7 +108,9 @@ waiting for impossible room.
 | Limit | Value | Source |
 |---|---|---|
 | Drain wait for in-flight requests (restart, reload, stop) | 30 s default, per module config | `DEFAULT_DRAIN_TIMEOUT`, supervise.rs:79 |
-| Daemon shutdown, per module | 25 s cap | `CHILD_SHUTDOWN_CAP`, child_roster.rs:265 |
+| Graceful Unix daemon shutdown, tool-call wait for opted-in primaries | 20 s shared cap; other modules keep serving | `DAEMON_SHUTDOWN_TOOL_CALL_BUDGET`, supervise/drain.rs |
+| Graceful Unix daemon shutdown, from start of drain to signalling stragglers | 29 s total budget | `DAEMON_SHUTDOWN_SIGNAL_BUDGET`, supervise/drain.rs |
+| Daemon shutdown, child exit after forwarding drain | 25 s per module cap, shortened to fit the total budget | `CHILD_SHUTDOWN_CAP`, child_roster.rs |
 | Restart budget | 3 in 10 min | `DEFAULT_MAX_RESTARTS`, `DEFAULT_RESTART_WINDOW`, supervise.rs:62-68 |
 | Restart backoff | 100 ms to 30 s | `DEFAULT_BACKOFF`, `DEFAULT_MAX_BACKOFF`, supervise.rs:63-64 |
 | First HELLO, ordinary supervised subc spawn | 120 s default; per-module `register_timeout_s` from 10 to 3600 s | `DEFAULT_REGISTER_TIMEOUT`, supervise.rs |
@@ -123,6 +125,15 @@ within 60 s, or its fixed 1 s scheduler tick has fired more than 2 s late within
 window. Held probes still report degraded health with `host overloaded`, but do not
 accumulate restart failures. Counting starts afresh when the signal clears; a dead
 control lane, process exit, and the crash budget retain their normal behavior.
+
+The [daemon shutdown sequence](module-surface.md#daemon-shutdown) waits for
+v2 primaries before the ordinary drain. After GOODBYE and EOF, the daemon caps
+each child's wait at 25 s or the time remaining in the shared 29 s budget,
+whichever is shorter. The cap itself never drops below 1 s. Pending carried-container
+fence writes share the same cap. With no tool-call wait, the normal 25 s cap fits.
+The subsequent TERM-to-KILL grace, reaping, pipe drain and terminal journal
+flush can take up to 4.75 s, for a budgeted total of 33.75 s under the 35 s
+stop timeout installed for launchd and systemd.
 
 What a module must do:
 - **Exit on EOF of its daemon connection** within its shutdown budget, and re-raise a caught stop
@@ -185,5 +196,5 @@ at an outer layer repeats work an inner layer is still doing:
       - module `on_bind` work
 - module drain window (30 s)
   - the longest request a module admits
-- daemon shutdown, 25 s per module
+- daemon shutdown, 29 s to signal stragglers, including the per-module exit wait (up to 25 s)
   - each module's own shutdown budget (Cerebellum 20 s shared, Broca 20 s ceiling)

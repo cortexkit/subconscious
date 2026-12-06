@@ -795,7 +795,7 @@ informational: restart and reload reasons still classify as `MayReopen`.
 | `health.check` | Request | Ask the module for its health. Reply: `status` (`ok`, `degraded`, `failing`), optional `detail`, `metrics` and `summary` (one plain sentence for people; the daemon drops one that breaks the rule in [module-surface.md](module-surface.md#5-health)). Sent only to modules that declared the op in HELLO `control_ops`. |
 | `config.review` | Request | Review a candidate settings tuple against its approved view. The daemon checks the returned fields before including the tuple in a plan. |
 | `projects.enumerate` | Request | Read Entorhinal's authoritative project/workspace registry for configuration planning and membership refresh. Requires the nonce-verified reserved `entorhinal` principal, readiness and HELLO `control_ops` opt-in. |
-| `module.draining` | Command | Tell the module its routes are draining, with `reason` and an absolute wall-clock `deadline_ms`. Treat the deadline as "no later than". `accepting: true` means this restart or reload still admits routes and requests until `module.drain_ready` or the deadline; absent means admission closes now as before. |
+| `module.draining` | Command | Tell the module it is draining, with `reason` and an absolute wall-clock `deadline_ms`. Treat the deadline as "no later than". `accepting: true` means admission is still open during the accepting phase; absent means admission closes now as before. |
 
 What a module does with these is in [`module-surface.md`](module-surface.md).
 
@@ -804,6 +804,14 @@ primary opts in through HELLO `module_capabilities` with
 `drain-daemon-shutdown/v1`. It receives the reason during an announced daemon
 shutdown or when the old daemon stops it before an in-place upgrade that will
 not adopt it. The daemon never sends `daemon_shutdown` in client route pushes.
+
+`drain-daemon-shutdown/v2` includes v1 and lets that primary take part in the
+first phase of a daemon stop or restart. A `daemon_shutdown` notice that carries
+`accepting: true` asks the primary to send `module.drain_ready` on channel 0 when
+running tool calls have finished or been handed back. The daemon leaves other
+modules serving until all participating primaries are ready or gone, or until
+20 seconds elapse. An unmarked `daemon_shutdown` notice does not ask for
+`module.drain_ready`.
 
 `projects.enumerate` uses the same channel-0 request/response framing as
 `consent/v1`, not a routed capability request. The request is
@@ -872,7 +880,7 @@ to a module that lists it.
 | Op | Kind | Purpose |
 | --- | --- | --- |
 | `route.status` | Push | Report a status string for one of the module's routes, read back by `route.poll`. |
-| `module.drain_ready` | Request | On channel 0, `{"op":"module.drain_ready"}` ends the module's accepting phase. The daemon echoes the op on success, including repeats during the same drain, or replies `invalid_request` if this connection has no accepting drain. |
+| `module.drain_ready` | Request | On channel 0, `{"op":"module.drain_ready"}` ends an accepting module restart or reload, or signals that a v2 primary is ready for daemon shutdown. The daemon echoes the op on success (including repeats during an ordinary accepting drain), or replies `invalid_request` if this connection has no accepting drain. |
 | `catalog.update` | Request | Replace the module's `provides` roles, optionally its capability declaration, and optionally its readiness, without re-registering. Test: `catalog_update_refreshes_catalog_without_disrupting_bound_routes` (`crates/subc-core/tests/catalog_update.rs`). |
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |

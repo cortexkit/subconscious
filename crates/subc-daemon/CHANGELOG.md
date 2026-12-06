@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.57.6
+
+- On graceful Unix daemon shutdown, give supervised primaries opting into
+  `drain-daemon-shutdown/v2` up to 20 seconds to finish running tool calls
+  while other modules still serve requests. The existing drain follows as soon
+  as every participating primary is ready or gone, or the deadline expires.
+- Shorten the wait after closing connections when necessary so the daemon
+  signals stragglers within 29 seconds of starting its graceful drain.
+
 ## 0.57.5
 
 - Start Unix registration-channel authentication before the supervisor writes the

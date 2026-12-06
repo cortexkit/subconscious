@@ -2225,7 +2225,7 @@ mod tests {
         .expect("incumbent retirement must not block the promoted process's supervision");
         supervisor.begin_daemon_shutdown();
         supervisor
-            .end_children_for_daemon_shutdown(false, std::future::pending())
+            .end_children_for_daemon_shutdown(None, false, std::future::pending())
             .await;
         let records = std::fs::read_to_string(&journal).unwrap();
         assert!(

@@ -183,6 +183,7 @@ async fn teardown_tree(test_name: &str, shutdown: bool) {
         let mut child = child;
         crate::child_roster::end_children_for_daemon_shutdown(
             &runtime.child_roster,
+            None,
             false,
             std::future::pending(),
         )

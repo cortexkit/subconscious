@@ -2600,7 +2600,7 @@ mod anchor_tests {
 
         tokio::time::timeout(
             Duration::from_secs(3),
-            crate::child_roster::end_children_for_daemon_shutdown(&roster, false, async {
+            crate::child_roster::end_children_for_daemon_shutdown(&roster, None, false, async {
                 // Escalate only when release_roster has reached its retain
                 // branch. The old code still holds the cleanup mutex here;
                 // the fixed code has taken the reason and released it.

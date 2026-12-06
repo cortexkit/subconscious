@@ -383,6 +383,7 @@ async fn carried_shutdown_during_backoff_terminates_holder() {
     fixture.backoff().await;
     crate::child_roster::end_children_for_daemon_shutdown(
         &fixture.supervisor.child_roster,
+        None,
         false,
         std::future::pending(),
     )

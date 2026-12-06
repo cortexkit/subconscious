@@ -2526,6 +2526,7 @@ public actor SubcFedClient {
                 lastEstablishmentTimings = FedSessionEstablishmentTimings(
                     transportReadyAtMs: establishment.transportReadyAtMs,
                     peerHelloReceivedAtMs: establishment.peerHelloReceivedAtMs,
+                    appAttest: establishment.appAttest,
                     appAttestReturnedAtMs: establishment.appAttestReturnedAtMs,
                     localCatalogSentAtMs: establishment.localCatalogSentAtMs,
                     peerCatalogAppliedAtMs: establishment.peerCatalogAppliedAtMs,

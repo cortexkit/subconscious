@@ -380,6 +380,7 @@ public actor FedSessionEngine {
     struct EstablishmentFacts: Sendable {
         let transportReadyAtMs: UInt64
         let peerHelloReceivedAtMs: UInt64
+        let appAttest: FedAppAttestOutcome
         let appAttestReturnedAtMs: UInt64?
         let localCatalogSentAtMs: UInt64
         let peerCatalogAppliedAtMs: UInt64
@@ -471,7 +472,7 @@ public actor FedSessionEngine {
         try checkEstablishmentActive()
 
         phase = .exchangingCatalog
-        let appAttestReturnedAtMs = try await sendSessionAssertionIfConfigured()
+        let appAttest = try await sendSessionAssertionIfConfigured()
         try checkEstablishmentActive()
         let generation = try await deps.store.reserveCatalogGeneration()
         try checkEstablishmentActive()
@@ -515,7 +516,8 @@ public actor FedSessionEngine {
         return EstablishmentFacts(
             transportReadyAtMs: transportReadyAtMs,
             peerHelloReceivedAtMs: peerHelloReceivedAtMs,
-            appAttestReturnedAtMs: appAttestReturnedAtMs,
+            appAttest: appAttest.outcome,
+            appAttestReturnedAtMs: appAttest.returnedAtMs,
             localCatalogSentAtMs: localCatalogSentAtMs,
             peerCatalogAppliedAtMs: peerCatalogAppliedAtMs,
             localCatalogBytes: emptyCatalog.body.count,
@@ -1558,26 +1560,26 @@ public actor FedSessionEngine {
     }
 
     /// Sends the optional session assertion as the first frame after hello.
-    /// A missing provider, missing handshake hash, or provider failure sends
-    /// nothing. Measure provider completion before sending so it does not
-    /// include the assertion's transport write.
-    private func sendSessionAssertionIfConfigured() async throws -> UInt64? {
+    /// Report provider failure without interrupting establishment. Transport
+    /// errors still propagate because the session needs a working transport.
+    private func sendSessionAssertionIfConfigured() async throws -> (outcome: FedAppAttestOutcome, returnedAtMs: UInt64?) {
         guard let provider = deps.appAttestProvider,
               let handshakeHash = deps.handshakeHash
-        else { return nil }
+        else { return (.notConfigured, nil) }
         let assertion: Data
         do {
             let clientDataHash = FedAppAttestCodec.sessionClientDataHash(handshakeHash: handshakeHash)
             assertion = try await provider.sessionAssertion(clientDataHash: clientDataHash)
+        } catch let error as FedAppAttestProviderError {
+            return (.failed(.init(kind: error.kind, code: error.code)), nil)
         } catch {
-            return establishmentNowMs()
+            return (.failed(.init(kind: .unclassified)), nil)
         }
+        guard !assertion.isEmpty else { return (.failed(.init(kind: .unclassified)), nil) }
         let returnedAtMs = establishmentNowMs()
-        if !assertion.isEmpty {
-            try checkEstablishmentActive()
-            try await sendFrame(FedAppAttestCodec.sessionAssertionFrame(assertion: assertion))
-        }
-        return returnedAtMs
+        try checkEstablishmentActive()
+        try await sendFrame(FedAppAttestCodec.sessionAssertionFrame(assertion: assertion))
+        return (.sent, returnedAtMs)
     }
 
     func subscriptionAdmission(module: String, op: String, bodyBytes: Int) throws -> UInt64 {

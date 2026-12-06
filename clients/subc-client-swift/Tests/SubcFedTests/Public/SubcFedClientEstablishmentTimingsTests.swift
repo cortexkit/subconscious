@@ -5,9 +5,10 @@ import XCTest
 
 final class SubcFedClientEstablishmentTimingsTests: XCTestCase {
     func testReadySnapshotSeparatesAttestAndLateCatalog() async throws {
-        let timings = try await establish(withAppAttest: true)
+        let timings = try await establish(appAttestResult: .success(Data([1, 2, 3])))
         XCTAssertEqual(timings.transportReadyAtMs, 1_000)
         XCTAssertEqual(timings.peerHelloReceivedAtMs, 1_120)
+        XCTAssertEqual(timings.appAttest, .sent)
         XCTAssertEqual(timings.appAttestReturnedAtMs, 1_120 + 350)
         XCTAssertEqual(timings.localCatalogSentAtMs, 1_470 + 55)
         XCTAssertEqual(timings.peerCatalogAppliedAtMs, 1_525 + 900)
@@ -15,10 +16,31 @@ final class SubcFedClientEstablishmentTimingsTests: XCTestCase {
     }
 
     func testReadySnapshotWithoutAppAttestHasNoProviderTimestamp() async throws {
-        let timings = try await establish(withAppAttest: false)
+        let timings = try await establish()
+        XCTAssertEqual(timings.appAttest, .notConfigured)
         XCTAssertNil(timings.appAttestReturnedAtMs)
         XCTAssertEqual(timings.localCatalogSentAtMs, 1_120)
         XCTAssertEqual(timings.peerCatalogAppliedAtMs, 1_120 + 900)
+    }
+
+    func testReadySnapshotWithThrowingAppAttestHasNoProviderTimestamp() async throws {
+        let error = NSError(domain: "TestAppAttest", code: -42)
+        let timings = try await establish(appAttestResult: .failure(error))
+        XCTAssertEqual(timings.appAttest, .failed(.init(kind: .unclassified, code: nil)))
+        XCTAssertNil(timings.appAttestReturnedAtMs)
+    }
+
+    func testReadySnapshotWithClassifiedAppAttestFailureReportsKindAndCode() async throws {
+        let error = FedAppAttestProviderError(kind: .keychainUnavailable, code: -25308)
+        let timings = try await establish(appAttestResult: .failure(error))
+        XCTAssertEqual(timings.appAttest, .failed(.init(kind: .keychainUnavailable, code: -25308)))
+        XCTAssertNil(timings.appAttestReturnedAtMs)
+    }
+
+    func testReadySnapshotWithEmptyAppAttestReportsUnclassifiedFailure() async throws {
+        let timings = try await establish(appAttestResult: .success(Data()))
+        XCTAssertEqual(timings.appAttest, .failed(.init(kind: .unclassified, code: nil)))
+        XCTAssertNil(timings.appAttestReturnedAtMs)
     }
 
     func testNegotiationTimesOutWaitingForPeerHello() async throws {
@@ -46,7 +68,7 @@ final class SubcFedClientEstablishmentTimingsTests: XCTestCase {
         let transport = NetworkEstablishmentTransport(stream: stream)
         let clock = FedFakeClock(nowNanoseconds: 1_000_000_000)
         defer { clock.advance(byMilliseconds: 10_000) }
-        let client = try makeClient(clock: clock, withAppAttest: false) { _ in transport }
+        let client = try makeClient(clock: clock) { _ in transport }
         let connecting = Task { try await client.connect() }
         do {
             try await waitUntil("wait for hello over TCP") { await transport.receiveCount == 1 }
@@ -96,7 +118,7 @@ final class SubcFedClientEstablishmentTimingsTests: XCTestCase {
         let transport = attempts.first
         let clock = FedFakeClock(nowNanoseconds: 1_000_000_000)
         defer { clock.advance(byMilliseconds: 10_000) }
-        let client = try makeClient(clock: clock, withAppAttest: false,
+        let client = try makeClient(clock: clock,
                                     dialPolicy: FedDialPolicy(fedNegotiation: .milliseconds(20))) { candidate in
             await attempts.transport(for: candidate.candidateID)
         }
@@ -169,7 +191,8 @@ final class SubcFedClientEstablishmentTimingsTests: XCTestCase {
     }
 
     private func makeClient(
-        clock: FedFakeClock, withAppAttest: Bool, dialPolicy: FedDialPolicy = FedDialPolicy(),
+        clock: FedFakeClock, appAttestResult: Result<Data, Error>? = nil,
+        dialPolicy: FedDialPolicy = FedDialPolicy(),
         catalogApplyDelayMs: UInt64 = 0,
         transportForCandidate: @escaping @Sendable (FedPeerCandidate) async -> any FedSessionByteTransport
     ) throws -> SubcFedClient {
@@ -201,21 +224,27 @@ final class SubcFedClientEstablishmentTimingsTests: XCTestCase {
             observedNetwork: { try! FedPublicTestSupport.observedHomeLAN() },
             clock: clock,
             dialFactory: factory,
-            appAttestProvider: withAppAttest ? TimedAppAttestProvider(clock: clock) : nil
+            appAttestProvider: appAttestResult.map { TimedAppAttestProvider(clock: clock, result: $0) }
         )
     }
 
-    private func establish(withAppAttest: Bool) async throws -> FedSessionEstablishmentTimings {
+    private func establish(appAttestResult: Result<Data, Error>? = nil) async throws -> FedSessionEstablishmentTimings {
         let transport = EstablishmentTransport()
         let clock = FedFakeClock(nowNanoseconds: 1_000_000_000)
         defer { clock.advance(byMilliseconds: 10_000) }
-        let client = try makeClient(clock: clock, withAppAttest: withAppAttest, catalogApplyDelayMs: 19) { _ in transport }
+        let client = try makeClient(clock: clock, appAttestResult: appAttestResult, catalogApplyDelayMs: 19) { _ in transport }
         let initial = await client.connection
         XCTAssertNil(initial.establishmentTimings)
 
         let connecting = Task { try await client.connect() }
         do {
-            try await driveHandshake(transport: transport, clock: clock, withAppAttest: withAppAttest, client: client)
+            let holdAssertionSend: Bool
+            if case .success(let assertion) = appAttestResult {
+                holdAssertionSend = !assertion.isEmpty
+            } else {
+                holdAssertionSend = false
+            }
+            try await driveHandshake(transport: transport, clock: clock, holdAssertionSend: holdAssertionSend, client: client)
             try await waitUntil("ready snapshot") {
                 if case .ready = await client.connection.state { return true }
                 return false
@@ -224,6 +253,8 @@ final class SubcFedClientEstablishmentTimingsTests: XCTestCase {
             let timings = try XCTUnwrap(ready.establishmentTimings)
             try await connecting.value
             let sent = try await transport.loopback.sentFrames()
+            let frameTypes = holdAssertionSend ? ["hello", "session_assertion", "catalog"] : ["hello", "catalog"]
+            XCTAssertEqual(sent.map(\.typeName), frameTypes)
             let localCatalog = try XCTUnwrap(sent.first { $0.knownType == .catalog })
             XCTAssertEqual(timings.localCatalogBytes, localCatalog.body.count)
             XCTAssertEqual(timings.peerCatalogBytes, peerCatalogBody.count)
@@ -262,13 +293,13 @@ final class SubcFedClientEstablishmentTimingsTests: XCTestCase {
     }
 
     private func driveHandshake(
-        transport: EstablishmentTransport, clock: FedFakeClock, withAppAttest: Bool, client: SubcFedClient
+        transport: EstablishmentTransport, clock: FedFakeClock, holdAssertionSend: Bool, client: SubcFedClient
     ) async throws {
         try await waitUntil("receive peer hello") { await transport.receiveCount == 1 }
-        if withAppAttest { await transport.loopback.setHoldNextSend() }
+        if holdAssertionSend { await transport.loopback.setHoldNextSend() }
         clock.advance(byMilliseconds: 120)
         try await sendPeerHello(to: transport)
-        if withAppAttest {
+        if holdAssertionSend {
             try await waitUntil("send session assertion") { await transport.loopback.isSendHeld }
             clock.advance(byMilliseconds: 55)
             await transport.loopback.releaseHeldSend()
@@ -353,6 +384,7 @@ private actor EstablishmentTransport: FedSessionByteTransport {
 
 private struct TimedAppAttestProvider: FedAppAttestProvider {
     let clock: FedFakeClock
+    let result: Result<Data, Error>
 
     func attestPairing(clientDataHash: Data) async throws -> FedPairingAttestation {
         throw FakeAttestError()
@@ -360,6 +392,6 @@ private struct TimedAppAttestProvider: FedAppAttestProvider {
 
     func sessionAssertion(clientDataHash: Data) async throws -> Data {
         clock.advance(byMilliseconds: 350)
-        return Data([1, 2, 3])
+        return try result.get()
     }
 }

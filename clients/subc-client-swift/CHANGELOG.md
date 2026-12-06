@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Read the App Attest session assertion outcome on
+  `FedSessionEstablishmentTimings.appAttest`. Provider failures leave the
+  session unproven and report a kind and optional code without error text.
+  `appAttestReturnedAtMs` is present only when the assertion was sent.
+
 - Bound FED session establishment to `FedDialPolicy.fedNegotiation` (ten
   seconds by default), including App Attest. A stalled hello or catalog now
   closes the candidate and reports a negotiation timeout instead of leaving

@@ -1,5 +1,14 @@
 # Changelog
 
+
+## 0.13.40
+
+- `ckbus.hub_identity_read` answers the retryable `not_ready` (with
+  `retry_after_ms`) until ck-bus has applied its first hub view and, on the
+  hub, read its record. It used to answer `{"hub": null}` in that window,
+  which Connected Devices reads as a withdrawn pin.
+- Calls to Connected Devices, including `leaf_bridge_open`, may take 45 s
+  instead of 30 s, covering a bridge open's worst case.
 ## 0.13.39
 
 - Build against subc-protocol 0.39.5, subc-client-rs 0.47.4 and subc-daemon 0.56.23.

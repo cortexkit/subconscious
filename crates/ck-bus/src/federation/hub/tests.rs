@@ -253,15 +253,50 @@ fn certificate_verify(hash_len: usize) -> Vec<u8> {
     message
 }
 
+/// Callosum reads `{hub: null}` as a withdrawal of its pin, so ck-bus must not say it
+/// before it knows: not before the first hub view, and not on the hub before its record
+/// is read after a start.
+#[tokio::test]
+async fn the_identity_read_is_not_ready_until_the_view_and_record_are_known() {
+    let fixture = Fixture::new();
+    let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
+    let identity = json!({ "method": "ckbus.hub_identity_read", "params": {} });
+    let callosum = caller(reserved("callosum"), "callosum");
+    assert_eq!(fixture.area.identity_json(), None);
+    assert_eq!(
+        outcome_code(query(&fixture.area, &leaf, Some(&callosum), &identity).await),
+        r#"not_ready {"retry_after_ms":1000}"#
+    );
+
+    // The hub view alone is not enough: the record has not been read yet.
+    fixture.area.apply_hub(HubView::SelfHub {
+        fingerprint: HUB_FP.to_string(),
+        generation: None,
+    });
+    assert_eq!(fixture.area.identity_json(), None);
+
+    fixture.area.step(Instant::now()).await;
+    let record = fixture.record();
+    assert_eq!(
+        fixture.area.identity_json(),
+        Some(json!({ "spki_sha256": record.spki_sha256, "leaf_port": HUB_LEAF_PORT }))
+    );
+
+    // A real withdrawal still answers null.
+    fixture.area.apply_hub(HubView::None);
+    assert_eq!(fixture.area.identity_json(), Some(json!({ "hub": null })));
+}
+
 #[tokio::test]
 async fn a_computer_that_is_not_the_hub_sends_no_listener_and_answers_no_hub() {
     let fixture = Fixture::new();
+    fixture.area.apply_hub(HubView::None);
     fixture.area.step(Instant::now()).await;
     assert_eq!(fixture.area.current().listener, None);
     let state = fixture.area.current().to_json();
     assert!(state["generation"].as_u64().unwrap() > 0);
     assert_eq!(state.get("hub_listener"), None);
-    assert_eq!(fixture.area.identity_json(), json!({ "hub": null }));
+    assert_eq!(fixture.area.identity_json(), Some(json!({ "hub": null })));
     assert_eq!(fixture.metric("fed.hub_setup"), json!("not_hub"));
     assert_eq!(
         fixture
@@ -320,7 +355,7 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
     );
     assert_eq!(
         fixture.area.identity_json(),
-        json!({ "spki_sha256": record.spki_sha256, "leaf_port": 7422 })
+        Some(json!({ "spki_sha256": record.spki_sha256, "leaf_port": 7422 }))
     );
 
     // The hub account JWT, signed by the operator, lists the hub account key.
@@ -434,7 +469,7 @@ async fn leaving_the_hub_role_withdraws_the_listener_after_ten_minutes() {
     assert_eq!(state.listener, None);
     assert!(state.generation > generation);
     assert_eq!(fixture.metric("fed.hub_setup"), json!("not_hub"));
-    assert_eq!(fixture.area.identity_json(), json!({ "hub": null }));
+    assert_eq!(fixture.area.identity_json(), Some(json!({ "hub": null })));
     assert!(fixture.files.server_conf().exists());
     assert_eq!(
         fixture
@@ -768,6 +803,7 @@ fn reserved(module_id: &str) -> Option<Principal> {
 fn outcome_code(outcome: Option<HandlerOutcome>) -> String {
     match outcome {
         Some(HandlerOutcome::Error { code, .. }) => code,
+        Some(HandlerOutcome::ErrorWithDetail { code, detail, .. }) => format!("{code} {detail}"),
         Some(HandlerOutcome::Response(body)) => {
             format!("response {}", String::from_utf8_lossy(&body))
         }

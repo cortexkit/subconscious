@@ -2414,10 +2414,10 @@ mod leaf_link {
         )
         .await;
         note(8, format!("hub setup ready after {took:?}"));
-        let pin = hub.identity_json()["spki_sha256"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let identity = hub
+            .identity_json()
+            .expect("a hub that finished setup knows its identity");
+        let pin = identity["spki_sha256"].as_str().unwrap().to_string();
 
         // The joining computer: its own operator and federation account, connecting to
         // the pinned hub through the relay with a JWT from `hub_leaf_issue`.

@@ -25,9 +25,10 @@ pub fn peer_ckbus_module(hub_fingerprint: &str) -> String {
     format!("fed:{hub_fingerprint}:ckbus")
 }
 
-/// How long a call to callosum or through it may take. The bridge waits for the hub
-/// computer to answer `bridge_ready`, and an issue crosses to the hub and its vault.
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a call to callosum or through it may take. A bridge open can take about
+/// 40 s on the bridging computer (a 30 s request lifetime, then up to 10 s for the hub
+/// computer to answer `bridge_ready`), and an issue crosses to the hub and its vault.
+const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Callosum's ops and the hub's re-exported `hub_leaf_issue`, over one client connection
 /// to the daemon that connects on first use.

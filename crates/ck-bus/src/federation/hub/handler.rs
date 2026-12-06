@@ -37,6 +37,12 @@ use crate::federation::leaf::{
 /// Routes are identified by channel and epoch, as in the other areas.
 type RouteKey = (u16, u32);
 
+/// `ckbus.hub_identity_read` refuses with this retryable code while ck-bus can't yet
+/// tell whether it serves a hub certificate (see `HubArea::identity_json`).
+const HUB_IDENTITY_NOT_READY: &str = "not_ready";
+/// The view and record normally load within a second of a start.
+const HUB_IDENTITY_RETRY_AFTER_MS: u64 = 1_000;
+
 fn route_key(handle: &RouteHandle) -> RouteKey {
     (handle.channel, handle.epoch)
 }
@@ -216,7 +222,17 @@ pub async fn query(
             if !reserved(principal, CALLOSUM_MODULE) {
                 return not_admitted("reserved:callosum");
             }
-            Some(answer_json(area.identity_json()))
+            Some(match area.identity_json() {
+                Some(identity) => answer_json(identity),
+                // Retryable, so callosum keeps its pin instead of reading a withdrawal.
+                None => HandlerOutcome::ErrorWithDetail {
+                    code: HUB_IDENTITY_NOT_READY.to_string(),
+                    message: "ck-bus has not loaded its hub view and record since it started; \
+                              try again shortly"
+                        .to_string(),
+                    detail: json!({ "retry_after_ms": HUB_IDENTITY_RETRY_AFTER_MS }),
+                },
+            })
         }
         HUB_LEAF_ISSUE_OP => {
             let Some(fingerprint) = forwarded_computer(caller) else {

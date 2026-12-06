@@ -968,15 +968,29 @@ impl HubArea {
     }
 
     /// `ckbus.hub_identity_read`: `{spki_sha256, leaf_port}` while this computer is the
-    /// hub and setup has written its certificate, `{hub: null}` otherwise.
-    pub fn identity_json(&self) -> Value {
-        match self.identity() {
-            Some(identity) => json!({
-                "spki_sha256": identity.spki_sha256,
-                "leaf_port": identity.leaf_port,
+    /// hub and setup has written its certificate, `{hub: null}` once ck-bus knows it
+    /// serves no hub certificate, and `None` while it can't tell yet: before the first
+    /// hub view arrives, and on the hub before it has read its record after a start.
+    /// Callosum takes `null` as a withdrawal of its pin and rotates every computer
+    /// session, so that window must never answer `null`.
+    pub fn identity_json(&self) -> Option<Value> {
+        let inner = self.inner();
+        if !inner.view_known {
+            return None;
+        }
+        if !matches!(inner.view, HubView::SelfHub { .. }) {
+            return Some(json!({ "hub": null }));
+        }
+        if !inner.record_read {
+            return None;
+        }
+        Some(match inner.record.as_ref() {
+            Some(record) => json!({
+                "spki_sha256": record.spki_sha256,
+                "leaf_port": HUB_LEAF_PORT,
             }),
             None => json!({ "hub": null }),
-        }
+        })
     }
 
     fn identity(&self) -> Option<LocalHubIdentity> {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.10
+
+- Test `subc-daemon` 0.58.0.
+
 ## 0.0.9
 
 - Test `subc-daemon` 0.56.0 with `subc-transport` 0.19.0.

@@ -381,6 +381,26 @@ impl CapabilityRequirementEvaluator {
         change
     }
 
+    /// Settings advice counts accepted declarations from enabled configuration,
+    /// even when the provider has no live registration or a start/stop override.
+    pub(crate) fn configured_provides(&self) -> BTreeSet<String> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .cached
+            .iter()
+            .filter(|(id, _)| {
+                state
+                    .configured
+                    .get(*id)
+                    .is_some_and(|module| module.enabled)
+            })
+            .flat_map(|(_, cached)| cached.declarations.provides.iter().cloned())
+            .collect()
+    }
+
     /// Before a module's HELLO lets it into the catalog, return one conflict for
     /// each reserved capability it claims that is already bound to a different
     /// module. Each conflict names the already-bound module first, then the
@@ -989,6 +1009,42 @@ mod tests {
             state,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn configured_provides_uses_last_accepted_manifest_even_when_stopped() {
+        let evaluator = CapabilityRequirementEvaluator::new();
+        let configuration = || [("provider".into(), true), ("disabled".into(), false)];
+        evaluator.configure(configuration(), BTreeMap::new());
+        let original = registered("provider", &["archive/v1"], &[]);
+        evaluator.record_hello(&original);
+        evaluator.record_hello(&registered("disabled", &["speech/v1"], &[]));
+        evaluator.record_hello(&registered("unconfigured", &["search/v1"], &[]));
+        assert_eq!(
+            evaluator.configured_provides(),
+            BTreeSet::from(["archive/v1".into()])
+        );
+
+        let stopped = RuntimeModule {
+            enabled: false,
+            ..runtime("provider", ModuleState::Stopped)
+        };
+        evaluator.evaluate_at_ms(1, &[stopped], &[]);
+        assert_eq!(
+            evaluator.configured_provides(),
+            BTreeSet::from(["archive/v1".into()])
+        );
+
+        evaluator.record_hello(&registered("provider", &["archive/v2"], &[]));
+        assert_eq!(
+            evaluator.configured_provides(),
+            BTreeSet::from(["archive/v2".into()])
+        );
+        evaluator.configure([("provider".into(), false)], BTreeMap::new());
+        assert!(evaluator.configured_provides().is_empty());
+        evaluator.configure([], BTreeMap::new());
+        evaluator.configure(configuration(), BTreeMap::new());
+        assert!(evaluator.configured_provides().is_empty());
     }
 
     #[test]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.23
+
+- Validate and preserve the `x-ck-requires`, `x-ck-shown-when`,
+  `x-ck-platforms`, and `x-ck-hidden` hints without changing value validation.
+
 ## 0.1.22
 
 - Share bound comparison with the configuration approval gate. Generations can

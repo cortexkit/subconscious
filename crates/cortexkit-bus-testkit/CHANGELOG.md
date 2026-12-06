@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0
+
+- Build against subc-control and subc-client-rs 0.48.
+
 ## 0.11.0
 
 - Require `subc-client-rs` 0.47.0 and `subc-transport` 0.19.0 to use the

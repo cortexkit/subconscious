@@ -105,6 +105,14 @@ impl PrivilegedRequest for ConfigControlRequest {
 }
 
 impl ControlHandler {
+    fn settings_platform(&self) -> &'static str {
+        #[cfg(test)]
+        if let Some(platform) = self.settings_test_platform {
+            return platform;
+        }
+        std::env::consts::OS
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn with_config_os_prompt_policy_for_tests(self) -> Self {
         if let Some(owner) = self.config_runtime.as_ref() {
@@ -822,8 +830,10 @@ impl ControlHandler {
             }
             ConfigControlRequest::Schema { module_id } => {
                 let known = self.config_settings_known_modules()?;
+                let present = self.capability_evaluator.configured_provides();
+                let system = self.settings_platform();
                 config_work(runtime, ConfigWake::None, move |owner| {
-                    owner.settings_schema(known, module_id)
+                    owner.settings_schema(known, module_id, &present, system)
                 })
                 .await
             }
@@ -833,13 +843,15 @@ impl ControlHandler {
                 through,
             } => {
                 let known = self.config_settings_known_modules()?;
+                let present = self.capability_evaluator.configured_provides();
+                let system = self.settings_platform();
                 if let Some(project) = project_id {
                     return runtime
-                        .settings_show_project(known, module_id, project, through)
+                        .settings_show_project(known, module_id, project, through, &present, system)
                         .await;
                 }
                 config_work(runtime, ConfigWake::None, move |owner| {
-                    owner.settings_show(known, module_id, through)
+                    owner.settings_show(known, module_id, through, &present, system)
                 })
                 .await
             }

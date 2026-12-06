@@ -111,7 +111,7 @@ impl Schema {
         {
             return Err(schema_error(""));
         }
-        validate_levels(&normalized, "", false, None)?;
+        validate_setting_hints(&normalized, &normalized, "", HintLocation::Other, None)?;
         validate_table_groups(&normalized, "", &mut BTreeMap::new())?;
         let result = Self { normalized };
         // A malformed or out-of-picker default is a declaration error, not a late
@@ -642,12 +642,21 @@ fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn validate_levels(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HintLocation {
+    Setting,
+    TitledValue,
+    Other,
+}
+
+fn validate_setting_hints(
+    root: &Value,
     node: &Value,
     path: &str,
-    setting: bool,
+    location: HintLocation,
     inherited: Option<u8>,
 ) -> Result<(), Refusal> {
+    let setting = location == HintLocation::Setting;
     // Compare levels after resolving local references and applying their overrides.
     // Keep undeclared levels out of the schema; readers apply the fallback.
     let mut level = inherited;
@@ -664,11 +673,52 @@ fn validate_levels(
         level = Some(declared);
     }
 
-    let named_settings = (setting || path.is_empty())
-        && node["type"] == "object"
-        && node.get("oneOf").is_none()
-        && !credential(node)
-        && !is_opaque(node);
+    if let Some(value) = node.get("x-ck-requires") {
+        if location == HintLocation::Other
+            || value.as_array().is_none_or(|roles| {
+                roles.is_empty()
+                    || roles
+                        .iter()
+                        .any(|role| !role.as_str().is_some_and(valid_role))
+            })
+        {
+            return Err(schema_error(path));
+        }
+    }
+    if let Some(value) = node.get("x-ck-platforms") {
+        if !setting
+            || value.as_array().is_none_or(|platforms| {
+                platforms.is_empty()
+                    || platforms.iter().enumerate().any(|(i, platform)| {
+                        !matches!(platform.as_str(), Some("macos" | "linux" | "windows"))
+                            || platforms[..i].contains(platform)
+                    })
+            })
+        {
+            return Err(schema_error(path));
+        }
+    }
+    if node
+        .get("x-ck-hidden")
+        .is_some_and(|value| !setting || value != true)
+    {
+        return Err(schema_error(path));
+    }
+    if let Some(value) = node.get("x-ck-shown-when") {
+        if !setting
+            || value.as_object().is_none_or(|members| members.len() != 2)
+            || !value["equals"].is_string()
+                && !value["equals"].is_number()
+                && !value["equals"].is_boolean()
+            || !value["setting"].as_str().is_some_and(|target| {
+                target != path && valid_pointer(target) && points_to_visible_leaf(root, target)
+            })
+        {
+            return Err(schema_error(path));
+        }
+    }
+
+    let named_settings = (setting || path.is_empty()) && can_contain_named_settings(node);
     // Only descend into schema positions, not literal defaults or examples.
     for keyword in ["properties", "patternProperties", "dependentSchemas"] {
         if let Some(children) = node.get(keyword).and_then(Value::as_object) {
@@ -679,15 +729,32 @@ fn validate_levels(
                 } else {
                     pointer(&pointer(path, keyword), key)
                 };
-                validate_levels(child, &path, named, level)?;
+                let location = if named {
+                    HintLocation::Setting
+                } else {
+                    HintLocation::Other
+                };
+                validate_setting_hints(root, child, &path, location, level)?;
             }
         }
     }
     for keyword in ["oneOf", "anyOf", "allOf", "prefixItems"] {
         if let Some(children) = node.get(keyword).and_then(Value::as_array) {
+            let location =
+                if setting && keyword == "oneOf" && titled_values::constants(node).is_some() {
+                    HintLocation::TitledValue
+                } else {
+                    HintLocation::Other
+                };
             let path = pointer(path, keyword);
             for (i, child) in children.iter().enumerate() {
-                validate_levels(child, &pointer(&path, &i.to_string()), false, level)?;
+                validate_setting_hints(
+                    root,
+                    child,
+                    &pointer(&path, &i.to_string()),
+                    location,
+                    level,
+                )?;
             }
         }
     }
@@ -705,10 +772,59 @@ fn validate_levels(
         "contentSchema",
     ] {
         if let Some(child) = node.get(keyword) {
-            validate_levels(child, &pointer(path, keyword), false, level)?;
+            validate_setting_hints(
+                root,
+                child,
+                &pointer(path, keyword),
+                HintLocation::Other,
+                level,
+            )?;
         }
     }
     Ok(())
+}
+
+fn can_contain_named_settings(node: &Value) -> bool {
+    node["type"] == "object" && node.get("oneOf").is_none() && !credential(node) && !is_opaque(node)
+}
+
+fn points_to_visible_leaf(mut node: &Value, path: &str) -> bool {
+    let Some(path) = path.strip_prefix('/') else {
+        return false;
+    };
+    for key in path.split('/') {
+        if !can_contain_named_settings(node) {
+            return false;
+        }
+        let key = key.replace("~1", "/").replace("~0", "~");
+        let Some(child) = node["properties"].get(&key) else {
+            return false;
+        };
+        if child["x-ck-hidden"] == true {
+            return false;
+        }
+        node = child;
+    }
+    !can_contain_named_settings(node)
+        || (node.get("patternProperties").is_some()
+            && node["properties"]
+                .as_object()
+                .is_none_or(|named| named.is_empty()))
+}
+
+fn valid_role(role: &str) -> bool {
+    // Match subc-protocol's manifest capability grammar without depending on
+    // subc-protocol, which already uses this crate for settings types.
+    let Some((name, version)) = role.split_once("/v") else {
+        return false;
+    };
+    name.len() <= 64
+        && schema_regex(r"\A[a-z](?:[a-z0-9]|-[a-z0-9])*\z")
+            .expect("capability name pattern")
+            .is_match(name)
+        && !version.starts_with('0')
+        && version.bytes().all(|byte| byte.is_ascii_digit())
+        && version.parse::<u32>().is_ok()
 }
 
 fn validate_table_groups<'a>(
@@ -2060,6 +2176,176 @@ mod tests {
     fn with_level(mut node: Value, level: &str) -> Value {
         node["x-ck-level"] = json!(level);
         node
+    }
+
+    #[test]
+    fn display_hints_dependencies_preserve_schema_and_do_not_restrict_values() {
+        let mut declaration = display_schema(json!({
+            "controls": object(json!({"on/~": field("boolean", json!(false))})),
+            "choice": {
+                "type":"string", "description":"Playback mode", "default":"local",
+                "x-ck-apply":"live", "x-ck-layers":["user"],
+                "oneOf":[{"const":"local","title":"Local"}, {"const":"online","title":"Online"}]
+            }
+        }));
+        let baseline = Schema::new(declaration.clone()).unwrap().digest().unwrap();
+        let hints = [
+            (
+                "/properties/controls",
+                "x-ck-requires",
+                json!(["speech2-io/v4294967295"]),
+            ),
+            (
+                "/properties/choice",
+                "x-ck-shown-when",
+                json!({"setting":"/controls/on~1~0","equals":true}),
+            ),
+            (
+                "/properties/choice",
+                "x-ck-platforms",
+                json!(["macos", "windows"]),
+            ),
+            (
+                "/properties/choice/oneOf/1",
+                "x-ck-requires",
+                json!(["speech/v1"]),
+            ),
+            ("/properties/choice", "x-ck-hidden", json!(true)),
+        ];
+        for (path, key, hint) in &hints {
+            let mut only_hint = declaration.clone();
+            only_hint.pointer_mut(path).unwrap()[*key] = hint.clone();
+            let schema = Schema::new(only_hint).unwrap();
+            assert_ne!(schema.digest().unwrap(), baseline, "{path}/{key}");
+            assert_eq!(schema.normalized().pointer(path).unwrap()[*key], *hint);
+        }
+        for (path, key, hint) in hints {
+            declaration.pointer_mut(path).unwrap()[key] = hint;
+        }
+        let schema = Schema::new(declaration).unwrap();
+        let value = json!({"choice":"online","controls":{"on/~":false}});
+        let reviewed = schema
+            .review_tuple(&[LayerValue::new(Layer::User, value.clone())], &context())
+            .unwrap();
+        assert_eq!(reviewed.effective, value);
+    }
+
+    #[test]
+    fn display_hints_hidden_requires_true_on_a_named_setting() {
+        let declaration = display_schema(json!({
+            "group": object(json!({"leaf":field("integer", json!(1))})),
+            "choice": {
+                "type":"string", "description":"Choice", "default":"a",
+                "x-ck-apply":"live", "x-ck-layers":["user"],
+                "oneOf":[{"const":"a","title":"A"},{"const":"b","title":"B"}]
+            }
+        }));
+        let mut hidden_group = declaration.clone();
+        hidden_group["properties"]["group"]["x-ck-hidden"] = json!(true);
+        Schema::new(hidden_group).unwrap();
+        for value in [json!(false), json!(1), json!("true"), json!(null)] {
+            let mut bad = declaration.clone();
+            bad["properties"]["group"]["x-ck-hidden"] = value;
+            display_refused_at(bad, "/group");
+        }
+        let mut root = declaration.clone();
+        root["x-ck-hidden"] = json!(true);
+        display_refused_at(root, "");
+        let mut branch = declaration;
+        branch["properties"]["choice"]["oneOf"][0]["x-ck-hidden"] = json!(true);
+        display_refused_at(branch, "/choice");
+    }
+
+    #[test]
+    fn display_hints_dependencies_refuse_bad_requirements_and_platforms() {
+        for value in [
+            json!("speech/v1"),
+            json!([]),
+            json!([1]),
+            json!(["speech"]),
+            json!(["Speech/v1"]),
+            json!(["speech--io/v1"]),
+            json!(["speech-/v1"]),
+            json!(["speech/v0"]),
+            json!(["speech/v01"]),
+            json!(["speech/v4294967296"]),
+            json!([format!("{}/v1", "a".repeat(65))]),
+        ] {
+            let mut declaration = display_schema(json!({"leaf":field("integer", json!(1))}));
+            declaration["properties"]["leaf"]["x-ck-requires"] = value.clone();
+            display_refused_at(declaration, "/leaf");
+            let mut declaration = display_schema(json!({"choice":{
+                "type":"string", "description":"Choice", "default":"a",
+                "x-ck-apply":"live", "x-ck-layers":["user"],
+                "oneOf":[{"const":"a","title":"A"},{"const":"b","title":"B","x-ck-requires":value}]
+            }}));
+            display_refused_at(declaration.clone(), "/choice/oneOf/1");
+            declaration["properties"]["choice"]["oneOf"][1] =
+                json!({"const":"b","title":"B","x-ck-platforms":["linux"]});
+            display_refused_at(declaration, "/choice");
+        }
+        for value in [
+            json!("linux"),
+            json!([]),
+            json!(["Linux"]),
+            json!(["freebsd"]),
+            json!([true]),
+            json!(["linux", "linux"]),
+        ] {
+            let mut declaration = display_schema(json!({"leaf":field("integer", json!(1))}));
+            declaration["properties"]["leaf"]["x-ck-platforms"] = value;
+            display_refused_at(declaration, "/leaf");
+        }
+    }
+
+    #[test]
+    fn display_hints_dependencies_shown_when_requires_another_named_leaf_and_scalar() {
+        let declaration = display_schema(json!({
+            "leaf": field("integer", json!(1)),
+            "source": field("boolean", json!(false)),
+            "group": object(json!({"nested":field("integer", json!(1))})),
+            "map": display_map("^[a-z]+$")
+        }));
+        for (target, equals) in [
+            ("/source", json!(true)),
+            ("/source", json!("yes")),
+            ("/group/nested", json!(4)),
+            ("/map", json!(1)),
+        ] {
+            let mut declared = declaration.clone();
+            declared["properties"]["leaf"]["x-ck-shown-when"] =
+                json!({"setting":target,"equals":equals});
+            Schema::new(declared).unwrap();
+        }
+        for hint in [
+            json!(null),
+            json!({"setting":"/source"}),
+            json!({"equals":true}),
+            json!({"setting":"/source","equals":true,"extra":true}),
+            json!({"setting":"/source","equals":null}),
+            json!({"setting":"/source","equals":[]}),
+            json!({"setting":"/source","equals":{}}),
+            json!({"setting":1,"equals":true}),
+            json!({"setting":"source","equals":true}),
+            json!({"setting":"","equals":true}),
+            json!({"setting":"/source~2","equals":true}),
+            json!({"setting":"/leaf","equals":true}),
+            json!({"setting":"/group","equals":true}),
+            json!({"setting":"/missing","equals":true}),
+            json!({"setting":"/map/runtime","equals":true}),
+            json!({"setting":"/properties/source","equals":true}),
+        ] {
+            let mut declared = declaration.clone();
+            declared["properties"]["leaf"]["x-ck-shown-when"] = hint;
+            display_refused_at(declared, "/leaf");
+        }
+        for hidden in ["/properties/group", "/properties/group/properties/nested"] {
+            let mut declared = declaration.clone();
+            declared.pointer_mut(hidden).unwrap()["x-ck-hidden"] = json!(true);
+            declared["properties"]["leaf"]["x-ck-shown-when"] =
+                json!({"setting":"/group/nested","equals":4});
+            display_refused_at(declared, "/leaf");
+        }
     }
 
     fn level_union() -> Value {

@@ -40,6 +40,7 @@ pub struct ConfigSchemaResponse {
     pub module_id: String,
     pub schema_digest: Digest,
     pub schema: serde_json::Value,
+    pub dependencies: Vec<subc_control::config::ConfigSettingDependency>,
 }
 
 /// Effective settings and the layer documents that supplied them.
@@ -56,6 +57,7 @@ pub struct ConfigShowResponse {
     pub layers: Vec<ConfigSettingsLayer>,
     pub pending_plan: Option<Digest>,
     pub file_error: Option<ConfigFileError>,
+    pub dependencies: Vec<subc_control::config::ConfigSettingDependency>,
 }
 
 /// A completed apply; a stamped generation may still await activation.
@@ -166,10 +168,12 @@ impl SubcConsumer {
                 module_id,
                 schema_digest,
                 schema,
+                dependencies,
             } => Ok(ConfigSchemaResponse {
                 module_id,
                 schema_digest,
                 schema,
+                dependencies,
             }),
             _ => Err(unexpected("config.schema")),
         }
@@ -207,6 +211,7 @@ impl SubcConsumer {
                 pending_plan,
                 file_error,
                 declaration_pending,
+                dependencies,
             } => Ok(ConfigShowResponse {
                 module_id,
                 project_id,
@@ -219,6 +224,7 @@ impl SubcConsumer {
                 pending_plan,
                 file_error,
                 declaration_pending,
+                dependencies,
             }),
             _ => Err(unexpected("config.show")),
         }

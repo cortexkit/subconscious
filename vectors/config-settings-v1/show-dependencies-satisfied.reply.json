@@ -1,0 +1,40 @@
+{
+  "base_generation": 0,
+  "effective": {
+    "archive/sync": {
+      "enabled": true
+    },
+    "enabled": false,
+    "extension_flag": true,
+    "mode": "spoken",
+    "shortcut": "Alt+R"
+  },
+  "layers": [
+    {
+      "document": {
+        "archive/sync": {
+          "enabled": true
+        },
+        "enabled": false,
+        "extension_flag": true,
+        "mode": "spoken",
+        "shortcut": "Alt+R"
+      },
+      "layer": "default"
+    },
+    {
+      "document": {},
+      "layer": "user"
+    }
+  ],
+  "module_id": "sample-setting-dependencies",
+  "op": "config.show",
+  "sources": {
+    "/archive~1sync/enabled": "default",
+    "/enabled": "default",
+    "/extension_flag": "default",
+    "/mode": "default",
+    "/shortcut": "default"
+  },
+  "stamped": false
+}

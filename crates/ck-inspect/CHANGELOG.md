@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.22
+
+- Build against subc-control and subc-client-rs 0.48.
+
 ## 0.5.21
 
 - Declare `ck-inspect` as the module's own name alongside `Process Inspector`.

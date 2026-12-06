@@ -26,6 +26,12 @@ invented. The credential reference is a reference, never a secret.
 | `schema-setting-levels.reply.json` | A tagged leaf, group, tagged union, and array; one group child inherits the level and the other declares a more technical level |
 | `schema-titled-values.request.json` | Read a schema with human-readable labels for a closed string setting |
 | `schema-titled-values.reply.json` | The `/flow_install/self` setting with a titled `oneOf`, an optional branch description, and its default |
+| `schema-dependencies.request.json` | Read a schema with capability, visibility, platform, and hidden-setting hints |
+| `schema-dependencies.reply.json` | The declared hints and the unmet dependencies on a Linux host |
+| `show-dependencies.request.json` | Read the hinted module's effective settings |
+| `show-dependencies.reply.json` | An unmet group, unmet titled choice, and Windows-only setting on Linux; the effective values remain intact |
+| `show-dependencies-satisfied.request.json` | Read the same settings on a Windows host where a configured module provides the requested capabilities |
+| `show-dependencies-satisfied.reply.json` | No `dependencies` member, even though the configured provider isn't running |
 | `show.request.json` | Read the complete approved settings |
 | `show.reply.json` | Effective settings, sources and default/user documents |
 | `show.file-error.reply.json` | Approved settings retained alongside an invalid user-file diagnostic |

@@ -199,6 +199,23 @@ async fn config_sdk_real_daemon_project_delivery_restart_and_fallback() {
     .await;
     assert_eq!(show["project_id"], PROJECT);
     assert_eq!(show["effective"], json!({"count": 13}));
+    let dependencies = json!([{
+        "path":"/count", "unmet_requires":["sample-counter-export/v1"], "not_on_this_system":true
+    }]);
+    assert_eq!(show["dependencies"], dependencies);
+    let consumer = SubcConsumer::connect_local(&daemon.connection_file, fast_consumer_options())
+        .await
+        .unwrap();
+    let schema = consumer.config_schema(COUNTER).await.unwrap();
+    let shown = consumer
+        .config_show(COUNTER, Some(PROJECT.into()), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&schema.dependencies).unwrap(),
+        dependencies
+    );
+    assert_eq!(shown.dependencies, schema.dependencies);
 
     control_rpc_on_stream(
         &mut operator,
@@ -543,7 +560,8 @@ impl ModuleHandler for Counter {
             json!({
                 "$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object",
                 "unevaluatedProperties":false, "properties":{"count":{"type":"integer", "description":"Counter value",
-                    "default":0, "x-ck-apply":"live", "x-ck-layers":["user", "project"]}}
+                    "default":0, "x-ck-apply":"live", "x-ck-layers":["user", "project"],
+                    "x-ck-requires":["sample-counter-export/v1"], "x-ck-platforms":["windows"]}}
             }),
             user_file(&self.root, self.module).to_str().unwrap(),
             vec![],

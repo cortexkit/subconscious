@@ -42,9 +42,9 @@ pub(super) fn check_declaration(schema: &Value, path: &str) -> Result<(), Refusa
     let mut constants = BTreeSet::new();
     for branch in branches {
         let fields = branch.as_object().filter(|fields| {
-            fields.keys().all(|key| matches!(key.as_str(), "const" | "title" | "description"))
+            fields.keys().all(|key| matches!(key.as_str(), "const" | "title" | "description" | "x-ck-requires"))
         }).ok_or_else(|| {
-            invalid(path, "string oneOf branches must be objects with only const, title, and optional description")
+            invalid(path, "string oneOf branches must be objects with only const, title, and optional description and x-ck-requires")
         })?;
         let constant = fields
             .get("const")

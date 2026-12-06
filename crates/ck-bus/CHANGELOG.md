@@ -2,6 +2,10 @@
 
 
 
+## 0.13.42
+
+- Build against subc-control and subc-client-rs 0.48.
+
 ## 0.13.41
 
 - A computer that has never linked to a hub reports `not_set_up`, not

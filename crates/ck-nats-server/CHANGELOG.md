@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14
+
+- Build against subc-control and subc-client-rs 0.48.
+
 ## 0.1.13
 
 - Declare `ck-nats-server` as the module's own name for both server and hub instances.

@@ -1,0 +1,59 @@
+{
+  "base_generation": 0,
+  "dependencies": [
+    {
+      "path": "/archive~1sync",
+      "unmet_requires": [
+        "archive/v1"
+      ]
+    },
+    {
+      "path": "/mode",
+      "unmet_requires": [
+        "speech/v1"
+      ],
+      "value": "spoken"
+    },
+    {
+      "not_on_this_system": true,
+      "path": "/shortcut"
+    }
+  ],
+  "effective": {
+    "archive/sync": {
+      "enabled": true
+    },
+    "enabled": false,
+    "extension_flag": true,
+    "mode": "spoken",
+    "shortcut": "Alt+R"
+  },
+  "layers": [
+    {
+      "document": {
+        "archive/sync": {
+          "enabled": true
+        },
+        "enabled": false,
+        "extension_flag": true,
+        "mode": "spoken",
+        "shortcut": "Alt+R"
+      },
+      "layer": "default"
+    },
+    {
+      "document": {},
+      "layer": "user"
+    }
+  ],
+  "module_id": "sample-setting-dependencies",
+  "op": "config.show",
+  "sources": {
+    "/archive~1sync/enabled": "default",
+    "/enabled": "default",
+    "/extension_flag": "default",
+    "/mode": "default",
+    "/shortcut": "default"
+  },
+  "stamped": false
+}

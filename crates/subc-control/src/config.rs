@@ -572,6 +572,32 @@ impl ConfigRevertFile {
     }
 }
 
+/// Unmet requirements or a platform mismatch at one settings location.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigSettingDependency {
+    /// JSON pointer into the module's settings, not into its schema.
+    pub path: String,
+    /// A titled choice's individual value, absent for whole settings and groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmet_requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_on_this_system: Option<bool>,
+}
+
+impl ConfigSettingDependency {
+    pub fn new(path: String) -> Self {
+        Self {
+            path,
+            value: None,
+            unmet_requires: Vec::new(),
+            not_on_this_system: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op")]
 #[non_exhaustive]
@@ -588,6 +614,8 @@ pub enum ConfigControlResponse {
         module_id: String,
         schema_digest: Digest,
         schema: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dependencies: Vec<ConfigSettingDependency>,
     },
     #[serde(rename = "config.show")]
     Show {
@@ -607,6 +635,8 @@ pub enum ConfigControlResponse {
         pending_plan: Option<Digest>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         declaration_pending: Option<ConfigDeclarationPending>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dependencies: Vec<ConfigSettingDependency>,
     },
     #[serde(rename = "config.plan")]
     Plan { view: ConfigPlanView },
@@ -934,6 +964,31 @@ mod tests {
         assert!(
             matches!(serde_json::from_value::<ConfigControlResponse>(shown).unwrap(), ConfigControlResponse::Show {file_error:Some(found), ..} if found == error)
         );
+    }
+
+    #[test]
+    fn config_wire_setting_dependencies_are_optional_and_tolerate_extensions() {
+        let baseline = [
+            json!({"op":"config.schema","module_id":"sample","schema_digest":subc_config::raw_digest(b"sample"),"schema":{}}),
+            json!({"op":"config.show","module_id":"sample","stamped":false,"base_generation":0,"effective":{},"sources":{},"layers":[]}),
+        ];
+        let round_trip = |value| {
+            serde_json::to_value(serde_json::from_value::<ConfigControlResponse>(value).unwrap())
+                .unwrap()
+        };
+        for mut wire in baseline {
+            assert_eq!(round_trip(wire.clone()), wire);
+            let rows = json!([
+                {"path":"/group","unmet_requires":["archive/v1"]},
+                {"path":"/choice","value":"spoken","unmet_requires":["speech/v1"]},
+                {"path":"/shortcut","not_on_this_system":true}
+            ]);
+            wire["dependencies"] = rows;
+            assert_eq!(round_trip(wire.clone()), wire);
+            let mut extended = wire.clone();
+            extended["dependencies"][0]["future"] = json!(true);
+            assert_eq!(round_trip(extended), wire);
+        }
     }
 
     #[test]

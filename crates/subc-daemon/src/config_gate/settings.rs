@@ -7,7 +7,8 @@ use crate::config_store::{HistoryEntry, StoreBody};
 use serde_json::Value;
 use subc_config::{Layer, Schema};
 use subc_control::config::{
-    ConfigControlResponse, ConfigModule, ConfigSettingsLayer, ConfigThrough,
+    ConfigControlResponse, ConfigModule, ConfigSettingDependency, ConfigSettingsLayer,
+    ConfigThrough,
 };
 
 #[path = "settings_projects.rs"]
@@ -340,6 +341,8 @@ impl RuntimeOwner {
         &self,
         known: BTreeSet<String>,
         module: String,
+        present: &BTreeSet<String>,
+        system: &str,
     ) -> Result<ConfigControlResponse> {
         let mut state = self.lock()?;
         state.check_authority_for_read()?;
@@ -354,6 +357,7 @@ impl RuntimeOwner {
             module_id: module,
             schema_digest,
             schema: schema.normalized().clone(),
+            dependencies: setting_dependencies(&schema, present, system),
         })
     }
 
@@ -362,9 +366,11 @@ impl RuntimeOwner {
         known: BTreeSet<String>,
         module: String,
         through: Option<ConfigThrough>,
+        present: &BTreeSet<String>,
+        system: &str,
     ) -> Result<ConfigControlResponse> {
         self.user_show_view(known, &module)?
-            .response(module, None, through)
+            .response(module, None, through, present, system)
     }
 
     fn user_show_view(&self, known: BTreeSet<String>, module: &str) -> Result<ShowView> {
@@ -436,6 +442,8 @@ impl ShowView {
         module: String,
         project_id: Option<String>,
         through: Option<ConfigThrough>,
+        present: &BTreeSet<String>,
+        system: &str,
     ) -> Result<ConfigControlResponse> {
         let schema = schema(&self.declaration)?;
         let defaults =
@@ -512,8 +520,78 @@ impl ShowView {
             file_error: self.file_error,
             pending_plan: self.pending_plan,
             declaration_pending: self.declaration_pending,
+            dependencies: setting_dependencies(&schema, present, system),
         })
     }
+}
+
+fn setting_dependencies(
+    schema: &Schema,
+    present: &BTreeSet<String>,
+    system: &str,
+) -> Vec<ConfigSettingDependency> {
+    fn row(
+        node: &Value,
+        path: &str,
+        value: Option<&str>,
+        present: &BTreeSet<String>,
+        system: &str,
+    ) -> Option<ConfigSettingDependency> {
+        let unmet_requires = node["x-ck-requires"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|role| !present.contains(*role))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let wrong_system = node["x-ck-platforms"]
+            .as_array()
+            .is_some_and(|platforms| !platforms.iter().any(|platform| platform == system));
+        if unmet_requires.is_empty() && !wrong_system {
+            return None;
+        }
+        let mut row = ConfigSettingDependency::new(path.to_owned());
+        row.value = value.map(str::to_owned);
+        row.unmet_requires = unmet_requires;
+        row.not_on_this_system = wrong_system.then_some(true);
+        Some(row)
+    }
+
+    fn visit(
+        node: &Value,
+        path: &str,
+        present: &BTreeSet<String>,
+        system: &str,
+        rows: &mut Vec<ConfigSettingDependency>,
+    ) {
+        rows.extend(row(node, path, None, present, system));
+        if node["x-ck-kind"] == "json" || node["x-ck-kind"] == "credential_ref" {
+            return;
+        }
+        if let Some(branches) = node["oneOf"].as_array() {
+            if node["type"] == "string" {
+                for branch in branches {
+                    if let Some(value) = branch["const"].as_str() {
+                        rows.extend(row(branch, path, Some(value), present, system));
+                    }
+                }
+            }
+        } else if node["type"] == "object" {
+            if let Some(properties) = node["properties"].as_object() {
+                // Keep reply order independent of serde_json's preserve_order feature.
+                for (key, child) in properties.iter().collect::<BTreeMap<_, _>>() {
+                    let child_path =
+                        format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+                    visit(child, &child_path, present, system, rows);
+                }
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    visit(schema.normalized(), "", present, system, &mut rows);
+    rows
 }
 
 impl SettingsSnapshot {

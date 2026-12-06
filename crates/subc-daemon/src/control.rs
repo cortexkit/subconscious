@@ -398,6 +398,8 @@ pub struct ControlHandler {
     /// when the endpoint is served, and also on a handler that was never told.
     local_endpoint_unavailable: Option<String>,
     capability_evaluator: Arc<CapabilityRequirementEvaluator>,
+    #[cfg(test)]
+    settings_test_platform: Option<&'static str>,
     /// The supervisor's daemon-shutdown flag. Once it is set, requirement
     /// changes are logged at INFO with `cause=daemon_shutdown` instead of at
     /// their usual severity (see [`log_requirement_events`]). A handler built
@@ -606,6 +608,8 @@ impl ControlHandler {
             local_endpoint_unavailable: None,
             counters,
             capability_evaluator: Arc::new(CapabilityRequirementEvaluator::new()),
+            #[cfg(test)]
+            settings_test_platform: None,
             daemon_shutdown: DaemonShutdownFlag::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             upgrade: None,

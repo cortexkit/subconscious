@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.58.0
+
+- Breaking for library users: builds against subc-control 0.48.
+- Report unmet settings requirements and host platform exclusions in
+  `config.schema` and `config.show`, independent of module health.
+
 ## 0.57.9
 
 - Identify tightening-only settings plans and apply them without a presence

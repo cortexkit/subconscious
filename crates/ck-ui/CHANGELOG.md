@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.28
+
+- Build against subc-control and subc-client-rs 0.48.
+
 ## 0.9.27
 
 - Prioritize setup's question panel over part rows when the model choices need

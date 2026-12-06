@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.21
+
+- Build against subc-control and subc-client-rs 0.48.
+
 ## 0.8.20
 
 - Test builds use subc-daemon 0.57.

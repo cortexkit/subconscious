@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.48.0
+
+- Expose settings dependency facts returned by `config_schema` and `config_show`.
+- Breaking: `ConfigSchemaResponse` and `ConfigShowResponse` gain a public
+  `dependencies` field, so struct literals must name it. Requires subc-control 0.48.
+
 ## 0.47.5
 
 - Add `call_with_target_pin` and `close_route_with_target_pin` for managed

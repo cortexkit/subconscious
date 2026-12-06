@@ -20,10 +20,12 @@ public actor FedNetworkByteStream: FedTCPByteStream {
     private static let maximumReadLength = 65_539
 
     private let connection: NWConnection
+    private let stateGate: ConnectionStateGate
     private var closed = false
 
-    private init(connection: NWConnection) {
+    private init(connection: NWConnection, stateGate: ConnectionStateGate) {
         self.connection = connection
+        self.stateGate = stateGate
     }
 
     /// Opens a TCP connection to `host:port` and waits until it is ready.
@@ -60,20 +62,19 @@ public actor FedNetworkByteStream: FedTCPByteStream {
         _ connection: NWConnection,
         queue: DispatchQueue = DispatchQueue(label: "subcfed.network-byte-stream")
     ) async throws -> FedNetworkByteStream {
-        let gate = OneShotResultGate()
+        let gate = ConnectionStateGate()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 gate.install(continuation)
-                connection.stateUpdateHandler = { state in
+                // Keep watching after .ready: a state transition can be the
+                // only sign of failure while a receive is pending.
+                connection.stateUpdateHandler = { [weak connection] state in
                     switch state {
                     case .ready:
                         gate.finish(.success(()))
-                    case .failed(let error):
-                        connection.cancel()
+                    case .failed(let error), .waiting(let error):
                         gate.finish(.failure(error))
-                    case .waiting(let error):
-                        connection.cancel()
-                        gate.finish(.failure(error))
+                        connection?.cancel()
                     case .cancelled:
                         gate.finish(.failure(FedCarrierError.carrierClosed))
                     case .setup, .preparing:
@@ -87,17 +88,18 @@ public actor FedNetworkByteStream: FedTCPByteStream {
         } onCancel: {
             connection.cancel()
         }
-        connection.stateUpdateHandler = nil
-        return FedNetworkByteStream(connection: connection)
+        return FedNetworkByteStream(connection: connection, stateGate: gate)
     }
 
     public func write(_ bytes: Data) async throws {
         guard !closed else { throw FedCarrierError.carrierClosed }
+        let gate = stateGate
+        if let error = gate.failure { throw error }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(
                 content: bytes,
                 completion: .contentProcessed { error in
-                    if let error {
+                    if let error = gate.failure ?? error {
                         continuation.resume(throwing: error)
                     } else {
                         continuation.resume(returning: ())
@@ -109,12 +111,14 @@ public actor FedNetworkByteStream: FedTCPByteStream {
 
     public func read() async throws -> Data? {
         guard !closed else { return nil }
+        let gate = stateGate
+        if let error = gate.failure { throw error }
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
             connection.receive(
                 minimumIncompleteLength: 1,
                 maximumLength: Self.maximumReadLength
             ) { data, _, isComplete, error in
-                if let error {
+                if let error = gate.failure ?? error {
                     continuation.resume(throwing: error)
                 } else if let data, !data.isEmpty {
                     continuation.resume(returning: data)
@@ -138,11 +142,14 @@ public actor FedNetworkByteStream: FedTCPByteStream {
     }
 }
 
-/// Resumes a continuation at most once even though NWConnection may report
-/// several state transitions (for example `.waiting` then `.cancelled`).
-private final class OneShotResultGate: @unchecked Sendable {
+/// Completes the readiness wait at most once and preserves the first terminal
+/// error for I/O, even if cancelling the socket produces another state change.
+private final class ConnectionStateGate: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
+    private var terminalError: Error?
+
+    var failure: Error? { lock.withLock { terminalError } }
 
     func install(_ continuation: CheckedContinuation<Void, Error>) {
         lock.lock()
@@ -152,6 +159,7 @@ private final class OneShotResultGate: @unchecked Sendable {
 
     func finish(_ result: Result<Void, Error>) {
         lock.lock()
+        if case .failure(let error) = result, terminalError == nil { terminalError = error }
         let continuation = self.continuation
         self.continuation = nil
         lock.unlock()

@@ -391,9 +391,11 @@ public actor FedSessionEngine {
     private var reconciliationCompleted: (@Sendable (ReconciliationReport) async -> Void)?
 
     func establish(
+        transportReadyAtMs: UInt64? = nil,
         reconciliationCompleted: (@Sendable (ReconciliationReport) async -> Void)?
     ) async throws -> EstablishmentFacts {
-        let transportReadyAtMs = establishmentNowMs()
+        try checkEstablishmentActive()
+        let transportReadyAtMs = transportReadyAtMs ?? establishmentNowMs()
         self.reconciliationCompleted = reconciliationCompleted
         _ = try await deps.store.open(localPublicKey: deps.localPublicKey)
         let snapshot = try await deps.store.snapshot()
@@ -401,6 +403,7 @@ public actor FedSessionEngine {
         let hasUnresolved = try await deps.store
             .unsettledEffects(forResponderPublicKey: deps.responderStaticPublicKey)
             .isEmpty == false
+        try checkEstablishmentActive()
 
         let localHello = FedHelloCodec.buildLocalHello(
             policy: deps.helloPolicy,
@@ -433,11 +436,13 @@ public actor FedSessionEngine {
             peerLedgerEpoch: negotiated.peerLedgerEpoch,
             peerMachineID: negotiated.peerMachineID
         )
+        try checkEstablishmentActive()
 
         if let shared = deps.sharedAdmission {
             admission = shared
             ownsAdmission = false
             await shared.updatePeerMaxInFlight(Int(negotiated.peerMaxInFlight))
+            try checkEstablishmentActive()
             await shared.resetForReconnect()
         } else {
             admission = FedAdmissionController(
@@ -452,6 +457,7 @@ public actor FedSessionEngine {
             )
             ownsAdmission = true
         }
+        try checkEstablishmentActive()
 
         if let sharedLog = deps.sharedEffectLog {
             effectLog = sharedLog
@@ -462,10 +468,13 @@ public actor FedSessionEngine {
                 responderStaticPublicKey: deps.responderStaticPublicKey
             )
         }
+        try checkEstablishmentActive()
 
         phase = .exchangingCatalog
         let appAttestReturnedAtMs = try await sendSessionAssertionIfConfigured()
+        try checkEstablishmentActive()
         let generation = try await deps.store.reserveCatalogGeneration()
+        try checkEstablishmentActive()
         let emptyCatalog = FedCatalogCodec.emptySnapshotFrame(generation: generation.value)
         try await sendFrame(emptyCatalog)
         let localCatalogSentAtMs = establishmentNowMs()
@@ -491,6 +500,7 @@ public actor FedSessionEngine {
         // gated) and puts the effect_status queries on the wire; answers are
         // collected through the inbound frame path and finalize settlement.
         try await startReconciliation()
+        try checkEstablishmentActive()
 
         let now = deps.clock.nowNanoseconds()
         keepalive = FedKeepaliveController(
@@ -514,6 +524,13 @@ public actor FedSessionEngine {
     }
 
     private func establishmentNowMs() -> UInt64 { deps.clock.nowNanoseconds() / 1_000_000 }
+
+    // The deadline can retire this engine while a transport or provider operation
+    // is suspended. Do not advance establishment when that operation returns late.
+    private func checkEstablishmentActive() throws {
+        if cancelledActivities { throw FedFailure.cancelled }
+        try Task.checkCancellation()
+    }
 
     /// Looks up a management operation in the filtered remote catalog.
     public func lookupOperation(moduleID: String, method: String) throws -> FedCatalogOperation {
@@ -976,18 +993,22 @@ public actor FedSessionEngine {
     /// once, and every per-item answer is settled by the same code the
     /// single-id path uses.
     private func startReconciliation() async throws {
+        try checkEstablishmentActive()
         guard let effectLog, let negotiation else { return }
         let unsettled = try await effectLog.unsettled()
+        try checkEstablishmentActive()
         guard !unsettled.isEmpty else {
             await deliverReconciliationReport([:])
             return
         }
         let liveEpoch = negotiation.peerLedgerEpoch
         let sentinel = try await effectLog.regressionSentinel(liveEpoch: liveEpoch)
+        try checkEstablishmentActive()
 
         // Raise the barrier before any query is sent so a mutating admission that
         // races the reconnect waits for settlement rather than slipping through.
         await effectLog.beginReconciliationBarrier()
+        try checkEstablishmentActive()
 
         // A peer that answers nothing leaves the barrier up until the session is
         // torn down by staleness; record the pending state before the first
@@ -1553,6 +1574,7 @@ public actor FedSessionEngine {
         }
         let returnedAtMs = establishmentNowMs()
         if !assertion.isEmpty {
+            try checkEstablishmentActive()
             try await sendFrame(FedAppAttestCodec.sessionAssertionFrame(assertion: assertion))
         }
         return returnedAtMs
@@ -1584,11 +1606,12 @@ public actor FedSessionEngine {
 
     private func receiveOneFrame() async throws -> FedFrame {
         while true {
-            if cancelledActivities { throw FedFailure.cancelled }
+            try checkEstablishmentActive()
             if let buffered = try await appendOrdinaryFrames(Data()).first {
                 return buffered
             }
             let chunk = try await deps.transport.receive()
+            try checkEstablishmentActive()
             let frames = try await appendOrdinaryFrames(chunk)
             if frames.contains(where: { $0.knownType == .pairingResult }) {
                 await disconnect(reason: .protocolViolation(byeCode: "fed_bad_frame"))

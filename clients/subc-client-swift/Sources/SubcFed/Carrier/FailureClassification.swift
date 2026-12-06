@@ -135,14 +135,16 @@ public enum CandidateFailureReason: Codable, Sendable, Equatable {
         }
     }
 
-    /// Only ordinary transport partitions authorize automatic reconnect. A key
-    /// or proof failure needs changed profile material before it is retried, and
-    /// an eviction needs the second key holder resolved -- see
-    /// `supersededBySecondConnection`, where retrying is the failure rather than
-    /// the recovery.
+    /// Transport failures authorize automatic reconnect. A FED negotiation timeout
+    /// is treated like a lost connection because Noise already reached and
+    /// authenticated the pinned peer. Earlier timeouts do not authorize a retry.
+    /// A key or proof failure needs changed profile material, and an eviction
+    /// needs the second key holder resolved (see `supersededBySecondConnection`).
     public var permitsAutomaticReconnect: Bool {
-        if case .transport = self { return true }
-        return false
+        switch self {
+        case .transport, .timedOut(.fedNegotiation): return true
+        default: return false
+        }
     }
 }
 

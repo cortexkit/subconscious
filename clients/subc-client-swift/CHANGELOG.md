@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Bound FED session establishment to `FedDialPolicy.fedNegotiation` (ten
+  seconds by default), including App Attest. A stalled hello or catalog now
+  closes the candidate and reports a negotiation timeout instead of leaving
+  `connect()` pending. If no other candidate succeeds, the client schedules an
+  automatic reconnect. Direct TCP streams also cancel on connection failures
+  reported after readiness, unblocking reads and allowing normal reconnect.
+
 - Read and approve a computer joining with one approval: a `pair` target
   carries the vault's machine key (`DeviceApprovalTarget.machine`) beside its
   Connected Devices keys, and its 12-digit code covers all three. Views and

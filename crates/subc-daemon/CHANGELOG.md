@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.57.5
+
+- Start Unix registration-channel authentication before the supervisor writes the
+  live-child record. Modules do not time out waiting for the daemon's proof
+  when that write stalls; registration still waits for launch admission.
+
 ## 0.57.4
 
 - `operator.confirm` and every other operator confirmation now need a person to

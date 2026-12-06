@@ -1,6 +1,10 @@
 use super::*;
 use crate::live_children::ContainerEndReason;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "registration_start_tests.rs"]
+mod registration_start_tests;
+
 /// Command-line flag used by supervised modules to find subc.
 ///
 /// subc launches module-mode children as `<module> --subc <connection-file-path>`.
@@ -2339,6 +2343,20 @@ pub(super) fn prepare_child_in_slot(
     })
 }
 
+// Until the child owns the registration, an error in post-exec admission
+// must close the endpoint and wake any HELLO waiting for launch readiness.
+#[cfg(unix)]
+struct PendingRegistration(Option<Arc<RegistrationSpawn>>);
+
+#[cfg(unix)]
+impl Drop for PendingRegistration {
+    fn drop(&mut self) {
+        if let Some(spawn) = &self.0 {
+            spawn.retire();
+        }
+    }
+}
+
 pub(super) fn launch_child_in_slot(
     _spec: &ModuleSpec,
     ring: &Arc<Mutex<StderrRing>>,
@@ -2414,6 +2432,8 @@ pub(super) fn launch_child_in_slot(
     }
     #[cfg(any(unix, windows))]
     let registration_channel = prepared.registration_channel;
+    #[cfg(unix)]
+    let mut registration_channel = registration_channel;
     let registration_spawn = prepared.registration_spawn;
     let registration_handle = prepared.registration_handle;
     #[cfg(windows)]
@@ -2501,8 +2521,32 @@ pub(super) fn launch_child_in_slot(
         .unwrap_or(group_target);
     #[cfg(not(unix))]
     let mut child = spawned;
+    let pid = child.id().ok_or_else(|| SuperviseError::Spawn {
+        program: spec.program.clone(),
+        source: io::Error::other("spawned child exposed no live pid"),
+        cgroup_path: cgroup_path.clone(),
+    })?;
+    #[cfg(unix)]
+    let mut pending_registration = PendingRegistration(
+        registration_handle
+            .as_ref()
+            .zip(registration_spawn.as_ref())
+            .and_then(|(handle, spawn)| {
+                let channel = registration_channel.take()?;
+                // The Unix socketpair already identifies this transport. Answer
+                // the key handshake while image checks and roster writes run;
+                // the server still waits for launch readiness before HELLO.
+                handle.serve_registration(
+                    channel,
+                    spawn.clone(),
+                    pid,
+                    spawned_at + register_timeout,
+                );
+                Some(spawn.clone())
+            }),
+    );
     if let Some(delivery) = prepared.script_delivery {
-        delivery.start(child.id().expect("spawned child has a pid"));
+        delivery.start(pid);
     }
     #[cfg(test)]
     spawn_record_tests::after_create(&child, spec);
@@ -2540,11 +2584,6 @@ pub(super) fn launch_child_in_slot(
         inode: 0,
         windows_image: Some(Arc::clone(&windows_image)),
     });
-    let pid = child.id().ok_or_else(|| SuperviseError::Spawn {
-        program: spec.program.clone(),
-        source: io::Error::other("spawned child exposed no live pid"),
-        cgroup_path: cgroup_path.clone(),
-    })?;
     #[cfg(unix)]
     let plain_group = (!carrying
         && cgroup_path.is_none()
@@ -3001,6 +3040,12 @@ pub(super) fn launch_child_in_slot(
     if let Some(registration) = delivery_registration {
         registration.commit();
     }
+    #[cfg(unix)]
+    if pending_registration.0.is_some() && binding_ready {
+        // A child can exit while the roster write is blocked. Do not admit a
+        // HELLO already buffered by its connection before observing that exit.
+        let _ = supervised.try_wait();
+    }
     if let Some(spawn) = &supervised.registration_spawn {
         if let Some(record) = supervised
             .roster_guard
@@ -3017,13 +3062,15 @@ pub(super) fn launch_child_in_slot(
         } else if binding_ready {
             spawn.ready();
         }
-        #[cfg(any(unix, windows))]
+        #[cfg(windows)]
         if let (Some(handle), Some(channel)) =
             (registration_handle, supervised.registration_channel.take())
         {
             handle.serve_registration(channel, spawn.clone(), pid, spawned_at + register_timeout);
         }
     }
+    #[cfg(unix)]
+    pending_registration.0.take();
     Ok(supervised)
 }
 

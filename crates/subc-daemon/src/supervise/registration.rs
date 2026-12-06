@@ -39,8 +39,24 @@ pub(crate) enum NonceAttestation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LaunchState {
     Pending,
+    // The inherited channel closed before the launch was admitted. A launch
+    // whose registration is not bound to this channel may still register over
+    // the daemon's endpoint with its launch nonce (see
+    // `retire_registration_channel`), so that HELLO must still wait for the
+    // supervisor to admit or refuse the launch.
+    PendingChannelClosed,
     Ready,
     Dead,
+}
+
+impl LaunchState {
+    fn pending(self) -> bool {
+        matches!(self, Self::Pending | Self::PendingChannelClosed)
+    }
+
+    fn channel_closed(self) -> bool {
+        matches!(self, Self::PendingChannelClosed | Self::Dead)
+    }
 }
 
 #[cfg(test)]
@@ -230,12 +246,12 @@ impl RegistrationSpawn {
 
     pub(super) fn ready(&self) {
         self.launch.send_if_modified(|state| {
-            if *state == LaunchState::Pending {
-                *state = LaunchState::Ready;
-                true
-            } else {
-                false
-            }
+            *state = match *state {
+                LaunchState::Pending => LaunchState::Ready,
+                LaunchState::PendingChannelClosed => LaunchState::Dead,
+                _ => return false,
+            };
+            true
         });
     }
     pub(super) fn refuse(&self) {
@@ -294,10 +310,18 @@ impl RegistrationSpawn {
             .then(|| self.authority.begin_retirement())
             .flatten();
         {
-            if *self.launch.borrow() == LaunchState::Dead {
+            if !self.launch.send_if_modified(|state| {
+                *state = match (*state, ends_authority) {
+                    (LaunchState::Dead, _) | (LaunchState::PendingChannelClosed, false) => {
+                        return false;
+                    }
+                    (LaunchState::Pending, false) => LaunchState::PendingChannelClosed,
+                    _ => LaunchState::Dead,
+                };
+                true
+            }) {
                 return;
             }
-            self.launch.send_replace(LaunchState::Dead);
             if let Some(primary) = self
                 .primary_sink
                 .lock()
@@ -338,7 +362,7 @@ impl RegistrationSpawn {
 
     pub(crate) async fn wait_launch(&self) {
         let mut state = self.launch.subscribe();
-        while *state.borrow_and_update() == LaunchState::Pending {
+        while state.borrow_and_update().pending() {
             if state.changed().await.is_err() {
                 break;
             }
@@ -380,7 +404,7 @@ impl RegistrationSpawn {
     pub(crate) async fn wait_closed(&self) {
         let mut state = self.launch.subscribe();
         loop {
-            if matches!(*state.borrow_and_update(), LaunchState::Dead) {
+            if state.borrow_and_update().channel_closed() {
                 return;
             }
             if state.changed().await.is_err() {
@@ -438,7 +462,9 @@ impl RegistrationSpawn {
 
     fn check_state(&self) -> Result<(), &'static str> {
         match *self.launch.borrow() {
-            LaunchState::Dead => return Err(REGISTRATION_CHANNEL_CLOSED),
+            LaunchState::PendingChannelClosed | LaunchState::Dead => {
+                return Err(REGISTRATION_CHANNEL_CLOSED);
+            }
             LaunchState::Pending => return Err("config_delivery_deferred"),
             LaunchState::Ready => {}
         }
@@ -778,7 +804,7 @@ impl SupervisorHandle {
         match endpoint {
             Ok(endpoint) => {
                 let _transition = spawn.transition.lock().unwrap_or_else(|p| p.into_inner());
-                if *spawn.launch.borrow() == LaunchState::Dead {
+                if spawn.launch.borrow().channel_closed() {
                     #[cfg(unix)]
                     let _ = endpoint.shutdown(std::net::Shutdown::Both);
                     #[cfg(windows)]
@@ -1467,6 +1493,29 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn early_channel_eof_does_not_release_a_legacy_nonce_hello() {
+        use std::{future::Future, task::Poll};
+
+        let (handle, _, _) = setup();
+        let spawn = RegistrationSpawn::new(&handle, "channel-module", SpawnRole::Plain, None);
+        spawn.retire_registration_channel();
+        spawn.wait_closed().await;
+
+        let launch = spawn.wait_launch();
+        tokio::pin!(launch);
+        std::future::poll_fn(|cx| {
+            assert!(launch.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        spawn.ready();
+        launch.await;
+        assert_eq!(spawn.check(), Err(REGISTRATION_CHANNEL_CLOSED));
+        assert!(spawn.authority.alive());
     }
 
     #[cfg(unix)]

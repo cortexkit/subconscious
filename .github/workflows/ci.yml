@@ -283,6 +283,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The Ubuntu leg builds the whole workspace from scratch, plus the kernel
+      # cgroup, polkit and claustrum fixtures. On 6 Dec 2026 it ran out of disk
+      # on the hosted runner ("No space left on device" from the runner's own
+      # log, so the job lost its log too). Removing preinstalled SDKs this
+      # workspace never uses frees roughly 20 GB before the build starts. The
+      # df lines record the headroom in each run's log.
+      - name: Free runner disk
+        if: ${{ matrix.os == 'ubuntu' }}
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt

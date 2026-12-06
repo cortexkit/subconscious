@@ -198,6 +198,10 @@ struct Inner {
     hub_known: bool,
     moving: bool,
     last_linked_hub: Option<String>,
+    /// Set when the stored last-linked hub couldn't be read. This computer may then
+    /// have linked before, so a missing link is never read as "not set up yet" on
+    /// that evidence alone.
+    link_history_unreadable: bool,
     linked_hub_write: Option<Retry>,
     account: Option<String>,
     account_retry: Retry,
@@ -222,12 +226,13 @@ struct Inner {
 }
 
 impl Inner {
-    fn new(last_linked_hub: Option<String>) -> Self {
+    fn new(last_linked_hub: Option<String>, link_history_unreadable: bool) -> Self {
         Self {
             hub: HubView::None,
             hub_known: false,
             moving: false,
             last_linked_hub,
+            link_history_unreadable,
             linked_hub_write: None,
             account: None,
             account_retry: Retry::default(),
@@ -268,10 +273,19 @@ impl Inner {
                     })))
         {
             hub_unavailable_reason::NOT_SET_UP
+        } else if !self.hub_known && self.never_linked() {
+            // Callosum hasn't answered yet; during a first install it may not even be
+            // installed. A computer that has never linked to any hub has no link that
+            // could have stopped working, so this is setup, not an outage.
+            hub_unavailable_reason::NOT_SET_UP
         } else {
-            // An established link is down, or there is no usable answer from Callosum.
+            // An established link is down, or Callosum stopped answering after a link.
             hub_unavailable_reason::UNREACHABLE
         }
+    }
+
+    fn never_linked(&self) -> bool {
+        self.last_linked_hub.is_none() && !self.link_history_unreadable
     }
 
     /// Forgets everything tied to the previous hub computer.
@@ -322,18 +336,21 @@ impl LeafArea {
             remotes: Vec::new(),
             decided: false,
         });
-        let last_linked_hub = deps.store.read_last_linked_hub().unwrap_or_else(|error| {
-            log_event(
-                "ckbus.federation.linked_hub_read_failed",
-                json!({"error": error}),
-            );
-            None
-        });
+        let (last_linked_hub, link_history_unreadable) = match deps.store.read_last_linked_hub() {
+            Ok(fingerprint) => (fingerprint, false),
+            Err(error) => {
+                log_event(
+                    "ckbus.federation.linked_hub_read_failed",
+                    json!({"error": error}),
+                );
+                (None, true)
+            }
+        };
         Arc::new(Self {
             deps,
             timing,
             leaf_key_id,
-            inner: Mutex::new(Inner::new(last_linked_hub)),
+            inner: Mutex::new(Inner::new(last_linked_hub, link_history_unreadable)),
             published,
             inbox_route: watch::channel(None).0,
             inbox_drain: watch::channel(None).0,

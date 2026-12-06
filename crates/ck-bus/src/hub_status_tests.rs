@@ -9,7 +9,11 @@ use crate::{
     bootstrap::store::Store,
     credentials::Credentials,
     federation::{
-        leaf::{handler::LeafHandler, hub::parse_hub_body, tests::test_area},
+        leaf::{
+            handler::LeafHandler,
+            hub::parse_hub_body,
+            tests::{test_area, test_area_linked_before},
+        },
         test_support::KeyVault,
     },
     issuance::{
@@ -29,7 +33,15 @@ impl ModuleHandler for Healthy {
 }
 
 async fn assert_hub_unavailable(rows: &[&[u8]], reason: &str) {
-    let (leaf, _store_dir) = test_area();
+    assert_hub_unavailable_after(None, rows, reason).await;
+}
+
+/// `linked_before` names a hub this computer's store records as linked earlier.
+async fn assert_hub_unavailable_after(linked_before: Option<&str>, rows: &[&[u8]], reason: &str) {
+    let (leaf, _store_dir) = match linked_before {
+        Some(fingerprint) => test_area_linked_before(fingerprint),
+        None => test_area(),
+    };
     for row in rows {
         leaf.apply_hub(parse_hub_body(row));
     }
@@ -97,9 +109,17 @@ async fn chosen_hub_with_no_previous_link_reports_not_set_up() {
     .await;
 }
 
+/// During a first install Callosum may not answer yet; a computer that never linked
+/// to a hub is still being set up, which keeps its modules' health quiet.
 #[tokio::test]
-async fn unknown_hub_reports_unreachable() {
-    assert_hub_unavailable(&[], "unreachable").await;
+async fn unknown_hub_on_a_computer_that_never_linked_reports_not_set_up() {
+    assert_hub_unavailable(&[], "not_set_up").await;
+}
+
+#[tokio::test]
+async fn unknown_hub_after_an_earlier_link_reports_unreachable() {
+    assert_hub_unavailable_after(Some("11111111111111111111111111111111"), &[], "unreachable")
+        .await;
 }
 
 #[tokio::test(start_paused = true)]

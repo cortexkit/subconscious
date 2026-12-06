@@ -224,6 +224,16 @@ pub(crate) fn test_area() -> (Arc<LeafArea>, tempfile::TempDir) {
     (fixture.area, fixture.store_dir)
 }
 
+/// A leaf area on a computer whose store records an earlier link to `fingerprint`.
+pub(crate) fn test_area_linked_before(fingerprint: &str) -> (Arc<LeafArea>, tempfile::TempDir) {
+    let store_dir = tempfile::tempdir().unwrap();
+    Store::new(store_dir.path().to_path_buf())
+        .write_last_linked_hub(fingerprint)
+        .unwrap();
+    let fixture = Fixture::with_store(Arc::new(NoLocalHub), Arc::new(AlwaysQuiet), store_dir);
+    (fixture.area, fixture.store_dir)
+}
+
 impl Fixture {
     fn new() -> Self {
         Self::with(Arc::new(NoLocalHub), Arc::new(AlwaysQuiet))

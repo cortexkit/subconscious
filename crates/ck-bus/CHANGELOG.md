@@ -1,6 +1,15 @@
 # Changelog
 
 
+
+## 0.13.41
+
+- A computer that has never linked to a hub reports `not_set_up`, not
+  `unreachable`, while Connected Devices hasn't answered yet. During a first
+  install Connected Devices may not even be installed, so `ckbus.hub_credential`
+  refused with `unreachable` and the vault counted it as an outage for about a
+  minute. After a first link, a silent Connected Devices still reads
+  `unreachable`, and so does a computer whose link record can't be read.
 ## 0.13.40
 
 - `ckbus.hub_identity_read` answers the retryable `not_ready` (with

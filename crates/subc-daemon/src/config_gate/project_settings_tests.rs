@@ -18,7 +18,14 @@ async fn show(
 ) -> Result<serde_json::Value> {
     let response = rig
         .owner
-        .settings_show_project(BTreeSet::new(), "a".into(), project.into(), through)
+        .settings_show_project(
+            BTreeSet::new(),
+            "a".into(),
+            project.into(),
+            through,
+            &BTreeSet::new(),
+            "linux",
+        )
         .await?;
     Ok(serde_json::to_value(response).unwrap())
 }
@@ -522,7 +529,7 @@ async fn project_settings_stamped_user_file_refusal_logs_across_status_and_watch
         "{text}"
     );
     let shown = owner
-        .settings_show(BTreeSet::new(), "a".into(), None)
+        .settings_show(BTreeSet::new(), "a".into(), None, &BTreeSet::new(), "linux")
         .unwrap();
     assert_eq!(
         serde_json::to_value(shown).unwrap()["effective"]["limit"],
@@ -549,7 +556,7 @@ async fn project_settings_stamped_user_file_refusal_logs_across_status_and_watch
         1
     );
     let shown = owner
-        .settings_show(BTreeSet::new(), "a".into(), None)
+        .settings_show(BTreeSet::new(), "a".into(), None, &BTreeSet::new(), "linux")
         .unwrap();
     assert_eq!(
         serde_json::to_value(shown).unwrap()["effective"]["limit"],
@@ -757,7 +764,13 @@ async fn project_settings_stamped_proposal_and_activation_leave_legacy_reads_unc
     let legacy_show = |through| {
         serde_json::to_vec(
             &rig.owner
-                .settings_show(BTreeSet::new(), "a".into(), through)
+                .settings_show(
+                    BTreeSet::new(),
+                    "a".into(),
+                    through,
+                    &BTreeSet::new(),
+                    "linux",
+                )
                 .unwrap(),
         )
         .unwrap()

@@ -14,6 +14,27 @@
     "x-ck-path": { "enum": ["folder", "file"] },
     "x-ck-ordered": { "enum": [true] },
     "x-ck-level": { "enum": ["simple", "advanced", "expert"] },
+    "x-ck-hidden": { "enum": [true] },
+    "x-ck-requires": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[a-z](?:[a-z0-9]|-[a-z0-9])*/v[1-9][0-9]{0,9}$", "maxLength": 76 }
+    },
+    "x-ck-shown-when": {
+      "type": "object",
+      "required": ["setting", "equals"],
+      "properties": {
+        "setting": { "type": "string", "pattern": "^(?:/(?:[^~/]|~[01])*)+$" },
+        "equals": { "type": ["string", "number", "boolean"] }
+      },
+      "additionalProperties": false
+    },
+    "x-ck-platforms": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["macos", "linux", "windows"] }
+    },
     "type": {
       "oneOf": [
         { "enum": ["string", "number", "integer", "boolean", "object", "array"] },

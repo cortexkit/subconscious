@@ -102,6 +102,8 @@ impl RuntimeOwner {
         module: String,
         project: String,
         through: Option<ConfigThrough>,
+        present: &BTreeSet<String>,
+        system: &str,
     ) -> Result<ConfigControlResponse> {
         if !self.project_settings_enabled() {
             return Err(GateError::new(
@@ -190,7 +192,7 @@ impl RuntimeOwner {
                 .await?
             }
         };
-        show.response(module, Some(project), through)
+        show.response(module, Some(project), through, present, system)
     }
 
     fn project_show_basis(

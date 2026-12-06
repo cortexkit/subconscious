@@ -228,7 +228,13 @@ fn config_settings_file_error_is_per_module_and_does_not_relax_planning() {
     assert!(healthy.file_error.is_none());
     let shown = serde_json::to_value(
         rig.owner
-            .settings_show(BTreeSet::new(), "sample-extra".into(), None)
+            .settings_show(
+                BTreeSet::new(),
+                "sample-extra".into(),
+                None,
+                &BTreeSet::new(),
+                "linux",
+            )
             .unwrap(),
     )
     .unwrap();
@@ -417,7 +423,13 @@ impl SettingsRig {
     fn show(&self, through: Option<ConfigThrough>) -> Value {
         serde_json::to_value(
             self.owner
-                .settings_show(BTreeSet::new(), "sample-reader".into(), through)
+                .settings_show(
+                    BTreeSet::new(),
+                    "sample-reader".into(),
+                    through,
+                    &BTreeSet::new(),
+                    "linux",
+                )
                 .unwrap(),
         )
         .unwrap()
@@ -537,7 +549,12 @@ fn config_settings_schema_annotations_titles_ungated_and_refusals() {
     let rig = SettingsRig::new();
     let response = rig
         .owner
-        .settings_schema(BTreeSet::new(), "sample-reader".into())
+        .settings_schema(
+            BTreeSet::new(),
+            "sample-reader".into(),
+            &BTreeSet::new(),
+            "linux",
+        )
         .unwrap();
     let ConfigControlResponse::Schema {
         schema: admitted,
@@ -567,14 +584,14 @@ fn config_settings_schema_annotations_titles_ungated_and_refusals() {
         let known = BTreeSet::from(["sample-legacy".into()]);
         assert_eq!(
             rig.owner
-                .settings_schema(known.clone(), module.into())
+                .settings_schema(known.clone(), module.into(), &BTreeSet::new(), "linux")
                 .unwrap_err()
                 .code,
             code
         );
         assert_eq!(
             rig.owner
-                .settings_show(known, module.into(), None)
+                .settings_show(known, module.into(), None, &BTreeSet::new(), "linux")
                 .unwrap_err()
                 .code,
             code
@@ -667,7 +684,13 @@ fn config_settings_failed_delivery_reason_and_missing_approved_view() {
     rig.declare("sample-unapproved", 11, false);
     assert_eq!(
         rig.owner
-            .settings_show(BTreeSet::new(), "sample-unapproved".into(), None)
+            .settings_show(
+                BTreeSet::new(),
+                "sample-unapproved".into(),
+                None,
+                &BTreeSet::new(),
+                "linux"
+            )
             .unwrap_err()
             .code,
         "config_gated"

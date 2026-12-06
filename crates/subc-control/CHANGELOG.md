@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.47.7
+
+- Read optional settings dependency facts in `config.schema` and `config.show` replies.
+
 ## 0.47.6
 
 - Config plan views can report `tightening_only: true`. Config status and

@@ -1,0 +1,114 @@
+{
+  "dependencies": [
+    {
+      "path": "/archive~1sync",
+      "unmet_requires": [
+        "archive/v1"
+      ]
+    },
+    {
+      "path": "/mode",
+      "unmet_requires": [
+        "speech/v1"
+      ],
+      "value": "spoken"
+    },
+    {
+      "not_on_this_system": true,
+      "path": "/shortcut"
+    }
+  ],
+  "module_id": "sample-setting-dependencies",
+  "op": "config.schema",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "archive/sync": {
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "Sync the archive.",
+            "type": "boolean",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        },
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-requires": [
+          "archive/v1"
+        ]
+      },
+      "enabled": {
+        "default": false,
+        "description": "Enable shortcuts.",
+        "type": "boolean",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ]
+      },
+      "extension_flag": {
+        "default": true,
+        "description": "Enable the extension.",
+        "type": "boolean",
+        "x-ck-apply": "live",
+        "x-ck-hidden": true,
+        "x-ck-layers": [
+          "user"
+        ]
+      },
+      "mode": {
+        "default": "spoken",
+        "description": "How to play audio.",
+        "oneOf": [
+          {
+            "const": "silent",
+            "title": "Silent"
+          },
+          {
+            "const": "spoken",
+            "title": "Spoken",
+            "x-ck-requires": [
+              "speech/v1"
+            ]
+          }
+        ],
+        "type": "string",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ]
+      },
+      "shortcut": {
+        "default": "Alt+R",
+        "description": "Keyboard shortcut.",
+        "type": "string",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-platforms": [
+          "windows"
+        ],
+        "x-ck-shown-when": {
+          "equals": true,
+          "setting": "/enabled"
+        }
+      }
+    },
+    "type": "object",
+    "unevaluatedProperties": false,
+    "x-ck-apply": "live",
+    "x-ck-layers": [
+      "user"
+    ]
+  },
+  "schema_digest": "sha256:e9ad124636e708da82c0bd2a883680cbe0e57c90a2fe94e088f166eed700d320"
+}

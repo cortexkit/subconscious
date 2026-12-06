@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.93
+
+- Include the daemon's settings requirement and platform advice in configuration replies.
+
 ## 0.24.92
 
 - Explain search by meaning during setup and offer runnable local embedding

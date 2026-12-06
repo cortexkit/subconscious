@@ -243,6 +243,37 @@ no level of their own. `config.schema` carries explicit `x-ck-level` annotations
 through unchanged, and the canonical schema digest includes them. It does not
 fill in inherited or default levels.
 
+Settings can also tell apps when a choice or setting is useful:
+
+- `x-ck-requires` lists one or more versioned strings from a module manifest's
+  `capabilities.provides`, for example `["exec-remote/v1"]`, not the role objects
+  in the top-level `provides`. It can mark a group, a whole setting, or one value
+  in a titled `oneOf` choice. A capability counts as present when an enabled,
+  configured module declares it in its latest accepted registration manifest,
+  even if the module is stopped or busy.
+- `x-ck-shown-when`, for example `{"setting":"/enabled","equals":true}`, tells
+  apps to show a setting only when another setting in the same module has the
+  given value. The JSON pointer must name a different, existing leaf that is
+  not hidden by `x-ck-hidden`. The comparison value must be a string, number,
+  or boolean. Use this hint only on a setting the module ignores while the
+  condition is off.
+- `x-ck-platforms` lists one or more of `"macos"`, `"linux"`, and `"windows"`,
+  without repeats. It marks where a setting or group is useful.
+- `x-ck-hidden: true` tells apps never to show the setting or anything in the
+  group. The module still accepts the setting in its file, and `config.show`
+  still reports its value. Use `true` or leave the hint out.
+
+Like `x-ck-level`, these hints go on named settings or groups, not the schema
+root or the contents of an array, dynamic map, tagged union, or opaque JSON
+setting. Only `x-ck-requires` can also mark an individual titled choice value.
+The hints are included in the schema digest. They do not change which values
+are valid or erase stored values. `config.schema` and `config.show` include a
+`dependencies` list only when a marked location has an unmet requirement or is
+not for the current system. Each row gives the setting or group's JSON pointer
+in `path`, and gives `value` only for an individual choice. It lists missing
+capabilities in `unmet_requires` and reports a platform mismatch with
+`not_on_this_system: true`. Apps evaluate `x-ck-shown-when` themselves.
+
 A managed value can list scalar types (`string`, `number`, `integer`, `boolean`).
 An overlay replaces it and may use a different listed type. For arbitrary JSON
 shapes, declare `x-ck-kind: json`: the user layer sets the whole field, optionally

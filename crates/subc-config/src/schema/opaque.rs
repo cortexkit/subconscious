@@ -25,6 +25,7 @@ pub(super) fn normalize(
             "x-ck-kind" | "x-ck-bound" | "x-ck-options" | "x-ck-action" | "x-ck-layers"
             | "x-ck-apply" | "x-ck-required" | "x-ck-ordering" | "x-ck-setup" | "x-ck-section"
             | "x-ck-order" | "x-ck-level" | "default" | "const" => {}
+            "x-ck-requires" | "x-ck-platforms" | "x-ck-shown-when" | "x-ck-hidden" if leaf => {}
             "description" | "title" | "$comment" if value.is_string() => {}
             "deprecated" | "readOnly" | "writeOnly" if value.is_boolean() => {}
             "examples" if value.is_array() => {}

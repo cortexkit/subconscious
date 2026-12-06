@@ -1491,6 +1491,8 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     samples.push(("schema-titled-values.request.json".into(), body));
     samples.push(("schema-titled-values.reply.json".into(), reply));
 
+    samples.extend(settings_dependency_samples(&ctx).await);
+
     let (modules, watch) = bad_number_rows().await;
     samples.push(("modules.declaration-error.reply.json".into(), modules));
     samples.push(("watch.declaration-error.resync.json".into(), watch));
@@ -1541,6 +1543,100 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     for row in sums {
         assert!(saved.lines().any(|saved| saved == row), "{row}");
     }
+}
+
+async fn settings_dependency_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
+    let rig = SettingsRig::new();
+    let schema = json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "type":"object", "unevaluatedProperties":false,
+        "x-ck-layers":["user"], "x-ck-apply":"live",
+        "properties":{
+            "enabled":{"type":"boolean","description":"Enable shortcuts.","default":false},
+            "extension_flag":{"type":"boolean","description":"Enable the extension.","default":true,"x-ck-hidden":true},
+            "archive/sync":{
+                "type":"object", "unevaluatedProperties":false,
+                "x-ck-requires":["archive/v1"],
+                "properties":{"enabled":{"type":"boolean","description":"Sync the archive.","default":true}}
+            },
+            "mode":{
+                "type":"string","description":"How to play audio.","default":"spoken",
+                "oneOf":[{"const":"silent","title":"Silent"},
+                    {"const":"spoken","title":"Spoken","x-ck-requires":["speech/v1"]}]
+            },
+            "shortcut":{
+                "type":"string","description":"Keyboard shortcut.","default":"Alt+R",
+                "x-ck-shown-when":{"setting":"/enabled","equals":true},
+                "x-ck-platforms":["windows"]
+            }
+        }
+    });
+    let path = rig.root.join("cortexkit/sample-setting-dependencies.jsonc");
+    rig.owner
+        .declare(
+            ConnectionId::new(17),
+            "sample-setting-dependencies",
+            subc_protocol::config::ConfigDeclareRequest::new(
+                schema,
+                path.to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap();
+    let mut handler =
+        handler(&rig).with_capability_config([("sample-provider".into(), true)], BTreeMap::new());
+    handler.settings_test_platform = Some("linux");
+    let expected = json!([
+        {"path":"/archive~1sync","unmet_requires":["archive/v1"]},
+        {"path":"/mode","value":"spoken","unmet_requires":["speech/v1"]},
+        {"path":"/shortcut","not_on_this_system":true}
+    ]);
+    let mut samples = Vec::new();
+    for (name, op) in [
+        ("schema-dependencies", "config.schema"),
+        ("show-dependencies", "config.show"),
+    ] {
+        let body = json!({"op":op,"module_id":"sample-setting-dependencies"});
+        let reply = handler
+            .handle_control_frame(ctx, request(body.clone()))
+            .await
+            .unwrap();
+        assert_eq!(reply[0].header.ty, FrameType::Response);
+        let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
+        assert_eq!(reply["dependencies"], expected);
+        if op == "config.show" {
+            assert_eq!(reply["effective"]["mode"], "spoken");
+            assert_eq!(reply["effective"]["shortcut"], "Alt+R");
+            assert_eq!(reply["effective"]["extension_flag"], true);
+        }
+        samples.push((format!("{name}.request.json"), body));
+        samples.push((format!("{name}.reply.json"), reply));
+    }
+
+    handler
+        .capability_evaluator
+        .record_hello(&crate::capability_requirements::RegisteredModule {
+            module_id: "sample-provider".into(),
+            module_version: "1.0.0".into(),
+            capabilities: Some(subc_protocol::manifest::CapabilityDeclarations {
+                provides: vec!["archive/v1".into(), "speech/v1".into()],
+                requires: vec![],
+                must_never_reach: vec![],
+            }),
+        });
+    handler.settings_test_platform = Some("windows");
+    let body = json!({"op":"config.show","module_id":"sample-setting-dependencies"});
+    let reply = handler
+        .handle_control_frame(ctx, request(body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert!(reply.get("dependencies").is_none());
+    samples.push(("show-dependencies-satisfied.request.json".into(), body));
+    samples.push(("show-dependencies-satisfied.reply.json".into(), reply));
+    samples
 }
 
 #[tokio::test]

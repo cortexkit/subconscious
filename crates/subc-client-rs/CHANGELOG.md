@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.47.6
+
+- Expose settings dependency facts returned by `config_schema` and `config_show`.
+
 ## 0.47.5
 
 - Add `call_with_target_pin` and `close_route_with_target_pin` for managed

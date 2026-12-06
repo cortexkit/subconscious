@@ -121,16 +121,13 @@ fn usage_sums_readable_accounts_and_lists_failing_ones_without_a_share() {
     );
     assert_eq!(claude.accounts.len(), 2);
     assert_eq!(claude.accounts[1].who, "sam@example.org");
-    assert_eq!(
-        claude.accounts[1].error.as_deref(),
-        Some("credential_expired")
-    );
+    assert_eq!(claude.accounts[1].error.as_deref(), Some("token expired"));
     assert!(claude.accounts[1].windows.is_empty());
 
     // Every account failing: an error, never a share of 0.
     let codex = &providers[1];
     assert_eq!(codex.used, None);
-    assert_eq!(codex.error.as_deref(), Some("upstream_failed"));
+    assert_eq!(codex.error.as_deref(), Some("upstream returned 500"));
     assert_eq!(codex.accounts[0].who, "0f1e2d3c");
 }
 
@@ -1310,8 +1307,7 @@ fn a_usage_code_never_shows_as_the_value() {
     let mut s = State::empty("This computer");
     s.record_roster(roster(json!([running("insula")])), now());
     let reply = json!({ "result": [
-        { "provider": "claude", "account": "acct-1", "error": "upstream returned 500",
-          "errorClass": "upstream_failed" }
+        { "provider": "claude", "account": "acct-1", "errorClass": "upstream_failed" }
     ]});
     s.usage.set(map::usage(&reply, now()).unwrap(), now());
     let snap = assemble(&s, now());
@@ -1386,17 +1382,17 @@ fn the_sources_own_typing_decides_code_or_sentence() {
     let row = devices_row(json!({ "error": "store locked" }));
     assert!(row.contains("store locked"), "{row}");
 
-    // Usage rows: `errorClass` is the producer's code, whatever its `error`
-    // sentence says.
+    // Usage rows prefer the producer's sentence, even when it is one word.
     let reply = json!({ "result": [
         { "provider": "claude", "account": "a", "error": "token expired", "errorClass": "credential_expired" },
         { "provider": "grok", "account": "b", "error": "Unauthorized", "errorClass": "x_unauthorized" }
     ]});
     let providers = map::usage(&reply, now()).unwrap();
     use ck_ui::model::FaultKind;
-    assert_eq!(providers[0].error.as_deref(), Some("credential_expired"));
-    assert_eq!(providers[0].error_kind, FaultKind::Code);
-    assert_eq!(providers[1].error_kind, FaultKind::Code);
+    assert_eq!(providers[0].error.as_deref(), Some("token expired"));
+    assert_eq!(providers[0].error_kind, FaultKind::Sentence);
+    assert_eq!(providers[1].error.as_deref(), Some("Unauthorized"));
+    assert_eq!(providers[1].error_kind, FaultKind::Sentence);
 }
 
 // ---- the Activity list: ledger and exits, pairs, paging, actors, freshness -----------

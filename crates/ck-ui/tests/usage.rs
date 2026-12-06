@@ -226,8 +226,48 @@ fn models_read_priced_and_counted_or_unknown() {
 // ---- failing ------------------------------------------------------------------------
 
 #[test]
+fn usage_code_only_is_plain_on_usage_and_home() {
+    let reply =
+        json!({"result": [{"provider": "antigravity", "errorClass": "local_source_unavailable"}]});
+    let providers = ck_ui::live::map::usage(&reply, now()).unwrap();
+    assert_eq!(
+        providers[0].error.as_deref(),
+        Some("local_source_unavailable")
+    );
+    assert_eq!(providers[0].error_kind, FaultKind::Code);
+    let snap = live_with(providers);
+    let usage = screen(&render(&usage_app(), &snap, 120, 36));
+    assert!(usage.contains("couldn't read usage"), "{usage}");
+    assert!(usage.contains("can't read this account's usage"), "{usage}");
+    assert!(!usage.contains("local_source_unavailable"), "{usage}");
+    let home = screen(&render(&App::new(Theme::test()), &snap, 120, 36));
+    assert!(home.contains("couldn't read usage"), "{home}");
+    assert!(!home.contains("local_source_unavailable"), "{home}");
+}
+
+#[test]
+fn usage_sentence_is_shown_on_usage_and_home() {
+    let reply = json!({"result": [{"provider": "antigravity", "errorClass": "local_source_unavailable", "error": "Sign in to read usage"}]});
+    let providers = ck_ui::live::map::usage(&reply, now()).unwrap();
+    assert_eq!(providers[0].error_kind, FaultKind::Sentence);
+    let snap = live_with(providers);
+    let usage = screen(&render(&usage_app(), &snap, 120, 36));
+    assert!(
+        usage.matches("Sign in to read usage").count() >= 2,
+        "{usage}"
+    );
+    assert!(!usage.contains("local_source_unavailable"), "{usage}");
+    let home = screen(&render(&App::new(Theme::test()), &snap, 120, 36));
+    assert!(home.contains("Sign in to read usage"), "{home}");
+    assert!(!home.contains("local_source_unavailable"), "{home}");
+}
+
+#[test]
 fn a_failing_account_shows_as_failing_never_as_zero_percent() {
-    let mut codex = provider("Codex", vec![failing("kai@example.com", "upstream_failed")]);
+    let mut codex = provider(
+        "Codex",
+        vec![failing("kai@example.com", "upstream returned 500")],
+    );
     codex.used = None;
     codex.of = 0;
     codex.error = Some("upstream_failed".into());
@@ -237,7 +277,7 @@ fn a_failing_account_shows_as_failing_never_as_zero_percent() {
             "Claude",
             vec![
                 account("alex@example.com", windows("w", 2)),
-                failing("sam@example.org", "credential_expired"),
+                failing("sam@example.org", "token expired"),
             ],
         ),
         codex,
@@ -247,7 +287,7 @@ fn a_failing_account_shows_as_failing_never_as_zero_percent() {
         .find(|&y| row(&buf, y).contains("sam@example.org"))
         .expect("the failing account is listed");
     assert!(row(&buf, at).contains("▲ failing"), "{}", row(&buf, at));
-    assert!(row(&buf, at + 1).contains("credential_expired"));
+    assert!(row(&buf, at + 1).contains("token expired"));
     for y in [at, at + 1, at + 2] {
         let detail = text(&buf, 33, y, 84);
         assert!(!detail.contains('%'), "{detail}");
@@ -266,7 +306,7 @@ fn a_failing_account_shows_as_failing_never_as_zero_percent() {
     let buf = render(&app, &snap, 120, 36);
     let summary = text(&buf, 33, 5, 84);
     assert!(
-        summary.contains("couldn't read usage · upstream_failed"),
+        summary.contains("couldn't read usage") && !summary.contains("upstream_failed"),
         "{summary}"
     );
     assert!(!summary.contains('%'), "{summary}");

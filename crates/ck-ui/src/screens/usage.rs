@@ -28,7 +28,7 @@ use crate::quota::{mask_identifiers, USAGE_MODULE};
 use crate::theme::{Bg, Fg, St};
 use crate::time::{ago, thousands, to_fixed};
 
-use super::home::{error_cell, is_code, resets_text, with_expiry};
+use super::home::{error_cell, resets_text, with_expiry};
 use super::{count, pct, Meta, View, MIN_H, UNKNOWN};
 
 /// Which list `↑↓` move through.
@@ -481,17 +481,11 @@ fn provider_summary(c: &mut Canvas, v: &View, l: &Layout, q: &Provider) {
         }
         _ => {
             let room = l.dw.max(0) as usize;
-            let (mut text, st) = match share(v, q, room) {
+            let (text, st) = match share(v, q, room) {
                 Err(cell) => cell,
                 // Not reached: a share with no error takes the arm above.
                 Ok(_) => (UNKNOWN.to_string(), St::D),
             };
-            // The provider's own screen has room for the code itself.
-            if let Some(err) = &q.error {
-                if is_code(err, q.error_kind) {
-                    text = format!("{text} · {err}");
-                }
-            }
             c.put(l.x, 5, &trunc(&text, room), st);
         }
     }

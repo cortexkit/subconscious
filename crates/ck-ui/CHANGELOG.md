@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.26
+
+- Show readable usage failures instead of machine codes on Usage and Home.
+
 ## 0.9.25
 
 - Read account status before showing the Add a computer list. Hand the terminal

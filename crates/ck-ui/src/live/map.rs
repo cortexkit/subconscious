@@ -23,8 +23,9 @@ use subc_protocol::Principal;
 use crate::metrics::{all_rows, pane_rows};
 use crate::model::{
     AccessGroup, AccessGroups, Account, ActivityEntry, ActivityKey, ActivityRow, ActivityRowKind,
-    Agent, AgentSources, Agents, Backups, BuildServer, Device, Devices, Fault, LogLevel, LogLine,
-    Machine, Metric, ProcessEvent, ProcessEventKind, Provider, Status, UsageWindow, Workspace,
+    Agent, AgentSources, Agents, Backups, BuildServer, Device, Devices, Fault, FaultKind, LogLevel,
+    LogLine, Machine, Metric, ProcessEvent, ProcessEventKind, Provider, Status, UsageWindow,
+    Workspace,
 };
 use crate::quota;
 use crate::time::{ago, Timestamp, UtcOffset};
@@ -471,11 +472,14 @@ fn account_failure(entry: &Value) -> Result<Option<Fault>, ()> {
         // `errorClass` is the producer's machine code; `error` is its
         // sentence for people.
         _ => Ok(Some(
-            entry
-                .get("errorClass")
-                .and_then(Value::as_str)
-                .map(Fault::code)
-                .or_else(|| quota::entry_error_detail(entry).map(Fault::sentence))
+            quota::entry_error_detail(entry)
+                .map(Fault::sentence)
+                .or_else(|| {
+                    entry
+                        .get("errorClass")
+                        .and_then(Value::as_str)
+                        .map(Fault::code)
+                })
                 .unwrap_or_else(|| Fault::sentence("failing")),
         )),
     }
@@ -676,7 +680,10 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
                     })
                     .collect(),
                 note,
-                error: failure.map(|f| f.text),
+                error: failure.map(|f| match f.kind {
+                    FaultKind::Code => "can't read this account's usage".to_string(),
+                    _ => f.text,
+                }),
             });
             if windows.is_empty() {
                 pools.extend(own_pools);

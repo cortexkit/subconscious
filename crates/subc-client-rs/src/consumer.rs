@@ -18,12 +18,14 @@ use sha2::{Digest as _, Sha256};
 pub use subc_control::SupervisorEntry;
 use subc_control::{
     CatalogEntry, ClientControlRequest, ClientControlResponse, ConsumerIdentity, PollKind,
-    RouteOpenReplyExt, RouteOpenRequestExt, ROUTE_CLOSE_REASONS_CAPABILITY,
+    RouteOpenReplyExt,
 };
 /// The spawn snapshot types, re-exported so a caller of
 /// [`SubcConsumer::spawn_snapshot`] needs no direct `subc-control` dependency.
 pub use subc_control::{LiveSpawn, SpawnCursor, SpawnEvent, SpawnEventKind, SpawnSnapshot};
-pub use subc_control::{RouteOpenTarget, RouteOpenTargetKind};
+pub use subc_control::{RouteOpenTarget, RouteOpenTargetKind, RouteTargetPin};
+#[cfg(test)]
+use subc_control::{ROUTE_CLOSE_REASONS_CAPABILITY, ROUTE_OPEN_EXPECT_TARGET_CAPABILITY};
 /// The scope a route is opened under, re-exported so a caller of
 /// [`SubcConsumer::open_route_scoped`] can name the type from this crate.
 pub use subc_protocol::scope::ScopeSelector;
@@ -51,10 +53,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
-// Describe is a daemon-local control read. A daemon that cannot answer within
-// two seconds is overloaded or hung; leave the rest of the route's budget for
-// opening without the optional close-reason declaration.
-const CAPABILITY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 // Sized against a real module restart, not a single bind: the daemon drains the
 // module's routes (up to 30s), waits for the old process to stop (up to its stop
@@ -97,6 +95,10 @@ use identity::{activity_read_body, CONSUMER_IDENTITY_CONFLICT};
 mod reconnect;
 #[cfg(test)]
 use reconnect::is_reconnect_transient;
+mod route_open;
+use route_open::RouteOpenCapabilities;
+#[cfg(test)]
+use route_open::CAPABILITY_PROBE_TIMEOUT;
 mod slots;
 use slots::*;
 mod pinned;
@@ -1677,7 +1679,7 @@ impl SubcConsumer {
 
         let terminal = self
             .shared
-            .paced_route_open(body, deadline, reverse_requests.clone())
+            .paced_route_open(body, deadline, reverse_requests.clone(), None)
             .await?;
         let (generation, body) = match terminal {
             TerminalFrame::Response {
@@ -1746,11 +1748,7 @@ impl SubcConsumer {
                 CallError::not_sent(format!("failed to encode connection.describe: {err}"))
             })?;
         let deadline = Instant::now() + self.shared.opts.call_timeout;
-        match self
-            .shared
-            .control_call(body, deadline, false, None)
-            .await?
-        {
+        match self.shared.control_call(body, deadline).await? {
             TerminalFrame::Response { body, .. } => {
                 let reply: subc_control::ConnectionDescribeReply = serde_json::from_slice(&body)
                     .map_err(|err| {
@@ -1778,11 +1776,7 @@ impl SubcConsumer {
         let body = serde_json::to_vec(&subc_control::AppOpenRequest::new(app))
             .map_err(|err| CallError::not_sent(format!("failed to encode app.open: {err}")))?;
         let deadline = Instant::now() + self.shared.opts.call_timeout;
-        match self
-            .shared
-            .control_call(body, deadline, false, None)
-            .await?
-        {
+        match self.shared.control_call(body, deadline).await? {
             TerminalFrame::Response { body, .. } => serde_json::from_slice(&body).map_err(|err| {
                 CallError::invalid_response(format!("failed to decode app.open: {err}")).into()
             }),
@@ -1808,11 +1802,7 @@ impl SubcConsumer {
         let mut attempt = 0usize;
         loop {
             attempt = attempt.saturating_add(1);
-            match self
-                .shared
-                .control_call(body.clone(), deadline, false, None)
-                .await
-            {
+            match self.shared.control_call(body.clone(), deadline).await {
                 Ok(TerminalFrame::Response { body, .. }) => {
                     let response =
                         serde_json::from_slice::<ClientControlResponse>(&body).map_err(|err| {
@@ -1873,11 +1863,7 @@ impl SubcConsumer {
         let mut attempt = 0usize;
         loop {
             attempt = attempt.saturating_add(1);
-            match self
-                .shared
-                .control_call(body.clone(), deadline, false, None)
-                .await
-            {
+            match self.shared.control_call(body.clone(), deadline).await {
                 Ok(TerminalFrame::Response { body, .. }) => {
                     let response =
                         serde_json::from_slice::<ClientControlResponse>(&body).map_err(|err| {
@@ -1944,11 +1930,7 @@ impl SubcConsumer {
         let mut attempt = 0usize;
         loop {
             attempt = attempt.saturating_add(1);
-            match self
-                .shared
-                .control_call(body.clone(), deadline, false, None)
-                .await
-            {
+            match self.shared.control_call(body.clone(), deadline).await {
                 Ok(TerminalFrame::Response { body, .. }) => {
                     let response =
                         serde_json::from_slice::<ClientControlResponse>(&body).map_err(|err| {
@@ -2429,6 +2411,24 @@ impl SubcConsumer {
             .map(CallReply::into_body)
     }
 
+    /// Like [`Self::call`], but every route.open (including before a resend)
+    /// must bind the catalog's exact daemon incarnation and supervised spawn.
+    /// Routes are cached separately by pin. A changed target returns
+    /// [`CallError::NotSent`] with code `target_changed`; an unsupported daemon
+    /// fails locally as `NotSent`. Neither case falls back to an unpinned open.
+    pub async fn call_with_target_pin(
+        &self,
+        target: RouteTarget,
+        identity: BindIdentity,
+        pin: RouteTargetPin,
+        body: Vec<u8>,
+        opts: CallOptions,
+    ) -> Result<Vec<u8>, CallError> {
+        self.call_inner(target, identity, (body, false), opts, None, Some(pin))
+            .await
+            .map(CallReply::into_body)
+    }
+
     /// Like [`Self::call`], retaining the terminal Response's binary flag as well
     /// as its unchanged body bytes. A StreamEnd yields an empty, non-binary reply.
     pub async fn call_with_reply(
@@ -2438,7 +2438,7 @@ impl SubcConsumer {
         body: Vec<u8>,
         opts: CallOptions,
     ) -> Result<CallReply, CallError> {
-        self.call_inner(target, identity, (body, false), opts, None)
+        self.call_inner(target, identity, (body, false), opts, None, None)
             .await
     }
 
@@ -2487,6 +2487,7 @@ impl SubcConsumer {
                     (body, false),
                     opts,
                     Some(Arc::clone(&guard.state)),
+                    None,
                 )
                 .await
         };
@@ -2506,7 +2507,7 @@ impl SubcConsumer {
     ) -> Result<CallReply, CallError> {
         let body = subc_protocol::framed_body::encode(&head, &payload)
             .map_err(|error| CallError::not_sent(format!("invalid framed request: {error}")))?;
-        self.call_inner(target, identity, (body, true), opts, None)
+        self.call_inner(target, identity, (body, true), opts, None, None)
             .await
     }
 
@@ -2534,6 +2535,7 @@ impl SubcConsumer {
                 (body, true),
                 opts,
                 Some(Arc::clone(&guard.state)),
+                None,
             )
             .await
         })
@@ -2546,12 +2548,34 @@ impl SubcConsumer {
         body: (Vec<u8>, bool),
         opts: CallOptions,
         cancel: Option<Arc<UnaryCancel>>,
+        pin: Option<RouteTargetPin>,
     ) -> Result<CallReply, CallError> {
+        let consumer_capabilities = route_open_consumer_capabilities(&opts);
+        let role_versions = route_open_role_versions(opts.role_versions.as_ref());
+        let route_key = RouteKey::new(
+            &target,
+            &identity,
+            opts.consumer_identity.as_ref(),
+            consumer_capabilities.as_deref(),
+        )
+        .with_role_versions(role_versions.as_ref())
+        .with_scope(opts.scope.as_ref())
+        .with_expect_target(pin);
+
+        let route_open = RouteOpenParams {
+            target: &target,
+            identity: &identity,
+            consumer_capabilities: &consumer_capabilities,
+            role_versions: &role_versions,
+            reverse_requests: &opts.reverse_requests,
+            scope: opts.scope.as_ref(),
+        };
+
         let mut history = CallAttemptHistory {
             never_forwarded: true,
             sent: false,
         };
-        self.call_attempts(target, identity, body, opts, cancel, &mut history)
+        self.call_attempts(&route_key, &route_open, body, &opts, cancel, &mut history)
             .await
             .map_err(|err| {
                 let err = if history.sent && matches!(err, CallError::StaleRouteHandle(_)) {
@@ -2565,10 +2589,10 @@ impl SubcConsumer {
 
     async fn call_attempts(
         &self,
-        target: RouteTarget,
-        identity: BindIdentity,
+        route_key: &RouteKey,
+        route_open: &RouteOpenParams<'_>,
         body: (Vec<u8>, bool),
-        opts: CallOptions,
+        opts: &CallOptions,
         cancel: Option<Arc<UnaryCancel>>,
         history: &mut CallAttemptHistory,
     ) -> Result<CallReply, CallError> {
@@ -2577,32 +2601,12 @@ impl SubcConsumer {
         // Preserve the single resend policy even for older daemons whose
         // unmarked refusals cannot prove that the module never saw the request.
         let mut resent_after_unsent_refusal = false;
-        let consumer_capabilities = route_open_consumer_capabilities(&opts);
-        let role_versions = route_open_role_versions(opts.role_versions.as_ref());
-        let route_key = RouteKey::new(
-            &target,
-            &identity,
-            opts.consumer_identity.as_ref(),
-            consumer_capabilities.as_deref(),
-        )
-        .with_role_versions(role_versions.as_ref())
-        .with_scope(opts.scope.as_ref());
-
-        let route_open = RouteOpenParams {
-            target: &target,
-            identity: &identity,
-            consumer_capabilities: &consumer_capabilities,
-            role_versions: &role_versions,
-            reverse_requests: &opts.reverse_requests,
-            scope: opts.scope.as_ref(),
-        };
-
         let mut busy_permit: Option<Arc<RoutePermit>> = None;
         let mut busy_delay = Duration::from_millis(25);
         loop {
             let route = self
                 .shared
-                .ensure_route(&route_key, &route_open, &opts, call_deadline)
+                .ensure_route(route_key, route_open, opts, call_deadline)
                 .await
                 .map_err(request_not_sent_after_route_open_failure)?;
             if busy_permit
@@ -2625,7 +2629,7 @@ impl SubcConsumer {
                     })?,
             };
 
-            if !self.shared.route_is_current(&route_key, &route) {
+            if !self.shared.route_is_current(route_key, &route) {
                 drop(permit);
                 self.shared
                     .sleep_until_retry(call_deadline, opts.route_retry.base)
@@ -2710,7 +2714,7 @@ impl SubcConsumer {
                         && Instant::now() < call_deadline =>
                 {
                     resent_after_unsent_refusal = true;
-                    self.shared.invalidate_route(&route_key, Some(route.handle));
+                    self.shared.invalidate_route(route_key, Some(route.handle));
                     continue;
                 }
                 Ok(TerminalFrame::Error { body, flags })
@@ -2736,7 +2740,7 @@ impl SubcConsumer {
                         && Instant::now() < call_deadline
                         && !cancel.as_ref().is_some_and(|cancel| cancel.requested()) =>
                 {
-                    self.shared.invalidate_route(&route_key, Some(route.handle));
+                    self.shared.invalidate_route(route_key, Some(route.handle));
                     self.shared.ensure_connected_for_call(call_deadline).await?;
                     continue;
                 }
@@ -2744,11 +2748,8 @@ impl SubcConsumer {
                     if err.outcome_cause() == Some(OutcomeUnknownCause::Deadline)
                         && !cancel.as_ref().is_some_and(|cancel| cancel.requested()) =>
                 {
-                    self.shared.invalidate_route_with_deadline(
-                        &route_key,
-                        Some(route.handle),
-                        true,
-                    );
+                    self.shared
+                        .invalidate_route_with_deadline(route_key, Some(route.handle), true);
                     return Err(err);
                 }
                 Err(err) => return Err(err),
@@ -2886,6 +2887,30 @@ impl SubcConsumer {
         identity: BindIdentity,
         opts: CloseRouteOptions,
     ) {
+        self.close_managed_route(target, identity, opts, None).await;
+    }
+
+    /// Like [`Self::close_route`], but selects the cached route opened by
+    /// [`Self::call_with_target_pin`] with the same pin. An unpinned route or
+    /// a route with a different pin is left alone.
+    pub async fn close_route_with_target_pin(
+        &self,
+        target: RouteTarget,
+        identity: BindIdentity,
+        pin: RouteTargetPin,
+        opts: CloseRouteOptions,
+    ) {
+        self.close_managed_route(target, identity, opts, Some(pin))
+            .await;
+    }
+
+    async fn close_managed_route(
+        &self,
+        target: RouteTarget,
+        identity: BindIdentity,
+        opts: CloseRouteOptions,
+        pin: Option<RouteTargetPin>,
+    ) {
         let consumer_capabilities = close_route_consumer_capabilities(&opts);
         let key = RouteKey::new(
             &target,
@@ -2894,7 +2919,8 @@ impl SubcConsumer {
             consumer_capabilities.as_deref(),
         )
         .with_role_versions(route_open_role_versions(opts.role_versions.as_ref()).as_ref())
-        .with_scope(opts.scope.as_ref());
+        .with_scope(opts.scope.as_ref())
+        .with_expect_target(pin);
         self.shared.close_route(&key, &opts).await;
     }
 
@@ -3077,6 +3103,8 @@ impl Error for OutcomeUnknownSource {}
 pub enum NotSentCause {
     /// The daemon or module refused route.open before the data request.
     RouteOpenRefused { code: String },
+    /// The daemon did not advertise support for pinning a route's target.
+    RouteTargetPinUnsupported,
     /// Route opening ended without a usable answer, including cancellation.
     RouteOpenAbandoned,
     /// Local validation, connection state or flow control prevented queueing.
@@ -3242,6 +3270,9 @@ impl CallError {
             Self::CapabilityAmbiguous { .. } => Some("capability_ambiguous"),
             Self::InvalidCapabilityIdentifier { .. } => Some("invalid_capability_identifier"),
             Self::NotSent(source) => match &source.downcast_ref::<NotSentSource>()?.cause {
+                NotSentCause::RouteOpenRefused { code } if code == error_codes::TARGET_CHANGED => {
+                    Some(code)
+                }
                 NotSentCause::DaemonRefusedBeforeForward { code }
                     if code == error_codes::ROUTE_BUSY =>
                 {
@@ -3616,7 +3647,7 @@ struct Inner {
     claim_bound: bool,
     daemon_origin_trusted: bool,
     daemon_ver: String,
-    accepts_close_reasons: Option<bool>,
+    route_open_capabilities: Option<RouteOpenCapabilities>,
     epoch: u64,
     next_corr: Option<u64>,
     writer: Option<mpsc::Sender<WriteCommand>>,
@@ -3909,7 +3940,7 @@ impl Shared {
                 claim_bound: false,
                 daemon_origin_trusted: false,
                 daemon_ver: String::new(),
-                accepts_close_reasons: None,
+                route_open_capabilities: None,
                 epoch: 1,
                 next_corr: Some(1),
                 writer: None,
@@ -3967,27 +3998,6 @@ impl Shared {
         };
         let half = delay / 2;
         half + half.mul_f64(unit)
-    }
-
-    /// One route.open exchange, paced by [`MAX_ROUTE_OPENS_IN_FLIGHT`]. The
-    /// wait for a free slot ends at `deadline` like the exchange itself.
-    async fn paced_route_open(
-        self: &Arc<Self>,
-        body: Vec<u8>,
-        deadline: Instant,
-        reverse_requests: Option<ReverseRequestRegistry>,
-    ) -> Result<TerminalFrame, CallError> {
-        let _slot = match timeout_at(deadline, self.route_open_slots.acquire()).await {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) => return Err(CallError::not_sent("consumer closed")),
-            Err(_) => {
-                return Err(CallError::not_sent(format!(
-                    "deadline elapsed waiting for one of {MAX_ROUTE_OPENS_IN_FLIGHT} route.open slots"
-                )));
-            }
-        };
-        self.control_call(body, deadline, true, reverse_requests)
-            .await
     }
 
     fn lock_inner(&self) -> MutexGuard<'_, Inner> {
@@ -4048,7 +4058,7 @@ impl Shared {
             inner.claim_bound = opened.claim_bound;
             inner.daemon_origin_trusted = opened.daemon_origin_trusted;
             inner.daemon_ver = opened.daemon_ver;
-            inner.accepts_close_reasons = None;
+            inner.route_open_capabilities = None;
             self.last_inbound_ms.store(0, Ordering::Release);
             (
                 generation,
@@ -4441,6 +4451,7 @@ impl Shared {
                     body,
                     route_deadline,
                     Some(route_open.reverse_requests.clone()),
+                    key.expect_target.as_ref(),
                 )
                 .await
             {
@@ -4554,7 +4565,10 @@ impl Shared {
                 Err(CallError::NotSent(source))
                     if source
                         .downcast_ref::<NotSentSource>()
-                        .is_some_and(|source| source.message == CONSUMER_IDENTITY_CONFLICT) =>
+                        .is_some_and(|source| {
+                            source.message == CONSUMER_IDENTITY_CONFLICT
+                                || source.cause == NotSentCause::RouteTargetPinUnsupported
+                        }) =>
                 {
                     return Err(CallError::NotSent(source));
                 }
@@ -4590,25 +4604,10 @@ impl Shared {
         self: &Arc<Self>,
         body: Vec<u8>,
         deadline: Instant,
-        retain_late_route_open: bool,
-        route_open_reverse_requests: Option<ReverseRequestRegistry>,
     ) -> Result<TerminalFrame, CallError> {
         self.ensure_connected_for_call(deadline).await?;
-        if retain_late_route_open {
-            {
-                let inner = self.lock_inner();
-                if !daemon_version_at_least(&inner.daemon_ver, (0, 39, 0)) {
-                    return Err(CallError::DaemonTooOld {
-                        daemon_ver: inner.daemon_ver.clone(),
-                    });
-                }
-            }
-            self.describe_route_close_reasons(deadline).await?;
-        }
-        let mut request = RequestSend::control(body, deadline);
-        request.retain_late_route_open = retain_late_route_open;
-        request.route_open_reverse_requests = route_open_reverse_requests;
-        self.send_request(request).await
+        self.send_request(RequestSend::control(body, deadline))
+            .await
     }
 
     async fn activity_read_call(
@@ -4622,56 +4621,9 @@ impl Shared {
             None,
             None,
             true,
+            None,
         )
         .await
-    }
-
-    async fn describe_route_close_reasons(
-        self: &Arc<Self>,
-        deadline: Instant,
-    ) -> Result<(), CallError> {
-        let _lookup = timeout_at(deadline, self.route_description.lock())
-            .await
-            .map_err(|_| CallError::not_sent("deadline waiting for server.describe"))?;
-        loop {
-            self.ensure_connected_for_call(deadline).await?;
-            let generation = {
-                let inner = self.lock_inner();
-                if inner.accepts_close_reasons.is_some() {
-                    return Ok(());
-                }
-                inner.generation
-            };
-            // Description is advisory. A refused, malformed or unanswered lookup
-            // must not prevent opening routes to a daemon that predates the key.
-            let reply = self
-                .send_request(RequestSend {
-                    binary: false,
-                    expected_handle: None,
-                    channel: 0,
-                    epoch: 0,
-                    body: br#"{"op":"server.describe"}"#.to_vec(),
-                    priority: Priority::Interactive,
-                    admission_class: AdmissionClass::Normal,
-                    deadline: deadline.min(Instant::now() + CAPABILITY_PROBE_TIMEOUT),
-                    retain_late_route_open: false,
-                    route_open_reverse_requests: None,
-                })
-                .await;
-            let supported = match reply {
-                Ok(TerminalFrame::Response { body, .. }) => {
-                    matches!(serde_json::from_slice::<ClientControlResponse>(&body),
-                        Ok(ClientControlResponse::ServerDescribe { capabilities, .. })
-                        if capabilities.iter().any(|cap| cap == ROUTE_CLOSE_REASONS_CAPABILITY))
-                }
-                _ => false,
-            };
-            let mut inner = self.lock_inner();
-            if inner.generation == generation {
-                inner.accepts_close_reasons = Some(supported);
-                return Ok(());
-            }
-        }
     }
 
     async fn send_request(
@@ -4754,7 +4706,7 @@ impl Shared {
         cancel: Option<Arc<UnaryCancel>>,
         slot: Option<Arc<RoutePermit>>,
     ) -> Result<TerminalFrame, CallError> {
-        self.send_request_with_slot_and_identity(request, cancel, slot, false)
+        self.send_request_with_slot_and_identity(request, cancel, slot, false, None)
             .await
     }
 
@@ -4764,6 +4716,7 @@ impl Shared {
         cancel: Option<Arc<UnaryCancel>>,
         slot: Option<Arc<RoutePermit>>,
         activity_read: bool,
+        expect_target: Option<&RouteTargetPin>,
     ) -> Result<TerminalFrame, CallError> {
         let RequestSend {
             expected_handle,
@@ -4819,20 +4772,12 @@ impl Shared {
             let body = if let Some(control_body) = control_body {
                 let mut body = control_body?;
                 if retain_late_route_open {
-                    let supported = inner.accepts_close_reasons.ok_or_else(|| {
+                    let supported = inner.route_open_capabilities.ok_or_else(|| {
                         CallError::not_sent(
                             "connection changed before route.open capability discovery",
                         )
                     })?;
-                    RouteOpenRequestExt::new()
-                        .with_accepts_close_reasons(supported.then(|| {
-                            ACCEPTED_CLOSE_REASONS
-                                .iter()
-                                .map(|reason| (*reason).to_string())
-                                .collect()
-                        }))
-                        .write_to(&mut body)
-                        .map_err(|err| CallError::not_sent(format!("invalid route.open: {err}")))?;
+                    supported.write_extensions(&mut body, expect_target)?;
                     route_open_module = body["target"]["module_id"].as_str().map(str::to_string);
                 }
                 serde_json::to_vec(&body).map_err(|err| CallError::not_sent(err.to_string()))?
@@ -6299,6 +6244,7 @@ struct RouteKey {
     /// Part of the key so a route bound to one session's scope (or one epoch
     /// of it) is never reused for another, nor for an unscoped caller.
     scope: Option<ScopeKey>,
+    expect_target: Option<RouteTargetPin>,
 }
 
 impl RouteKey {
@@ -6316,6 +6262,7 @@ impl RouteKey {
             consumer_capabilities: consumer_capabilities.map(ConsumerCapabilitiesKey::from_slice),
             role_versions: None,
             scope: None,
+            expect_target: None,
         }
     }
 
@@ -6326,6 +6273,11 @@ impl RouteKey {
 
     fn with_scope(mut self, scope: Option<&ScopeSelector>) -> Self {
         self.scope = scope.map(ScopeKey::from);
+        self
+    }
+
+    fn with_expect_target(mut self, expect_target: Option<RouteTargetPin>) -> Self {
+        self.expect_target = expect_target;
         self
     }
 
@@ -9388,6 +9340,155 @@ mod tests {
                 ),
             )
             .await
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn managed_call_keeps_target_pin_when_reopening_after_drain_refusal() {
+        let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+        {
+            let mut inner = shared.lock_inner();
+            inner.route_open_capabilities = None;
+            inner.daemon_origin_trusted = true;
+        }
+        let pin = RouteTargetPin {
+            incarnation: "test-daemon".into(),
+            spawn: 1,
+        };
+        let pin_a = serde_json::to_value(&pin).unwrap();
+        let pin_b = serde_json::json!({"incarnation": "test-daemon", "spawn": 2});
+        let mut call = Box::pin(consumer.call_with_target_pin(
+            restart_target("plexus"),
+            restart_identity(),
+            pin,
+            b"call".to_vec(),
+            CallOptions::default(),
+        ));
+        assert_pending(call.as_mut()).await;
+        reader_skew_tests::describe(
+            &consumer,
+            &mut receiver,
+            serde_json::json!([ROUTE_OPEN_EXPECT_TARGET_CAPABILITY]),
+        )
+        .await;
+        assert_pending(call.as_mut()).await;
+        let (corr, first_open) = next_route_open(&mut receiver, "spawn A").await;
+        assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 41, None)).await);
+        assert_pending(call.as_mut()).await;
+        let command = receiver.recv().await.unwrap();
+        assert!(shared.mark_pending_accepted(command.pending.unwrap()));
+        assert_eq!(command.frame.header.channel, 41);
+        let header = command.frame.header;
+        let refusal = Frame::build(
+            FrameType::Error,
+            header.flags.with_daemon_origin(),
+            header.channel,
+            header.epoch,
+            header.corr,
+            serde_json::to_vec(&reloading()).unwrap(),
+        )
+        .unwrap();
+        assert!(dispatch_frame(&shared, 1, refusal).await);
+
+        assert_pending(call.as_mut()).await;
+        let (corr, reopen) = next_route_open(&mut receiver, "spawn B").await;
+        let refusal = (!reopen["expect_target"].is_null() && reopen["expect_target"] != pin_b)
+            .then(|| ErrorBody::new(error_codes::TARGET_CHANGED, "target has changed"));
+        let refused = refusal.is_some();
+        assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 42, refusal)).await);
+        if !refused {
+            assert_pending(call.as_mut()).await;
+            let resend = receiver.recv().await.unwrap().frame;
+            assert_eq!(resend.header.channel, 42);
+            reply_to_drain_call(&shared, resend).await;
+        }
+        let err = call.await.expect_err("spawn B must not receive the call");
+        assert!(err.is_not_sent(), "{err:?}");
+        assert_eq!(err.never_forwarded(), Some(true));
+        assert_eq!(err.code(), Some(error_codes::TARGET_CHANGED));
+        assert_eq!(first_open["expect_target"], pin_a);
+        assert_eq!(reopen["expect_target"], pin_a);
+        assert!(
+            receiver.try_recv().is_err(),
+            "no reopen or resend after refusal"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn managed_target_pin_uses_and_closes_a_separate_cache_entry() {
+        let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+        shared.lock_inner().route_open_capabilities = None;
+        let target = restart_target("plexus");
+        let identity = restart_identity();
+        let pin = RouteTargetPin {
+            incarnation: "test-daemon".into(),
+            spawn: 1,
+        };
+
+        let legacy = consumer.open_route(target.clone(), identity.clone(), CallOptions::default());
+        let mut legacy = Box::pin(legacy);
+        assert_pending(legacy.as_mut()).await;
+        reader_skew_tests::describe(
+            &consumer,
+            &mut receiver,
+            serde_json::json!([ROUTE_OPEN_EXPECT_TARGET_CAPABILITY]),
+        )
+        .await;
+        assert_pending(legacy.as_mut()).await;
+        let (corr, request) = next_route_open(&mut receiver, "unpinned route").await;
+        assert!(request.get("expect_target").is_none());
+        assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 41, None)).await);
+        let legacy_handle = legacy.await.unwrap();
+
+        let mut pinned = Box::pin(consumer.call_with_target_pin(
+            target.clone(),
+            identity.clone(),
+            pin.clone(),
+            b"call".to_vec(),
+            CallOptions::default(),
+        ));
+        assert_pending(pinned.as_mut()).await;
+        let (corr, request) = next_route_open(
+            &mut receiver,
+            "pinned route must not use the unpinned entry",
+        )
+        .await;
+        assert_eq!(
+            request["expect_target"],
+            serde_json::to_value(&pin).unwrap()
+        );
+        assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 42, None)).await);
+        assert_pending(pinned.as_mut()).await;
+        let command = receiver.recv().await.unwrap();
+        assert_eq!(command.frame.header.channel, 42);
+        reply_to_drain_call(&shared, command.frame).await;
+        assert_eq!(pinned.await.unwrap(), b"call");
+
+        consumer
+            .close_route_with_target_pin(
+                target.clone(),
+                identity.clone(),
+                pin,
+                CloseRouteOptions::default(),
+            )
+            .await;
+        let frame = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("closing the pinned cache entry must send GOODBYE")
+            .unwrap()
+            .frame;
+        assert_eq!(frame.header.ty, FrameType::Goodbye);
+        assert_eq!(frame.header.channel, 42);
+        assert_eq!(
+            consumer
+                .open_route(target, identity, CallOptions::default())
+                .await
+                .unwrap(),
+            legacy_handle
+        );
+        assert!(
+            receiver.try_recv().is_err(),
+            "unpinned route is still cached"
         );
     }
 

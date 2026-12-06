@@ -618,14 +618,27 @@ pub enum ClientControlResponse {
 /// Capability required before sending `accepts_close_reasons` on `route.open`.
 pub const ROUTE_CLOSE_REASONS_CAPABILITY: &str = "route-close-reasons/v1";
 
+/// Capability required before sending `expect_target` on `route.open`.
+pub const ROUTE_OPEN_EXPECT_TARGET_CAPABILITY: &str = "route-open-expect-target/v1";
+
+/// The daemon incarnation and supervised spawn reported by the catalog.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct RouteTargetPin {
+    pub incarnation: String,
+    pub spawn: u64,
+}
+
 /// Optional request keys kept outside the exhaustive `RouteOpen` variant so
 /// existing construction sites and destructures remain source-compatible.
-/// SDKs send these keys only after observing [`ROUTE_CLOSE_REASONS_CAPABILITY`].
+/// SDKs send each key only after observing its corresponding capability.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RouteOpenRequestExt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepts_close_reasons: Option<Vec<String>>,
+    /// Only bind if the resolved target has this incarnation and spawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_target: Option<RouteTargetPin>,
 }
 
 impl RouteOpenRequestExt {
@@ -639,6 +652,12 @@ impl RouteOpenRequestExt {
         self
     }
 
+    #[must_use]
+    pub fn with_expect_target(mut self, target: Option<RouteTargetPin>) -> Self {
+        self.expect_target = target;
+        self
+    }
+
     /// Read the companion keys from the same JSON body as the existing request.
     pub fn read_from(body: &serde_json::Value) -> serde_json::Result<Self> {
         require_route_open_object(body)?;
@@ -648,7 +667,7 @@ impl RouteOpenRequestExt {
     /// Write companion keys into an existing request body, replacing stale keys.
     /// Empty companions omit their keys rather than writing `null`.
     pub fn write_to(&self, body: &mut serde_json::Value) -> serde_json::Result<()> {
-        write_route_open_ext(body, self, &["accepts_close_reasons"])
+        write_route_open_ext(body, self, &["accepts_close_reasons", "expect_target"])
     }
 }
 
@@ -4839,6 +4858,40 @@ mod reader_skew_tests {
         RouteOpenRequestExt::new().write_to(&mut encoded).unwrap();
         assert_eq!(encoded, request());
         assert_eq!(ROUTE_CLOSE_REASONS_CAPABILITY, "route-close-reasons/v1");
+    }
+
+    #[test]
+    fn reader_skew_route_open_expect_target_is_optional_and_round_trips() {
+        let mut body = request();
+        let legacy_bytes = serde_json::to_vec(&body).unwrap();
+        assert_eq!(
+            RouteOpenRequestExt::read_from(&body).unwrap().expect_target,
+            None
+        );
+        RouteOpenRequestExt::new().write_to(&mut body).unwrap();
+        assert_eq!(serde_json::to_vec(&body).unwrap(), legacy_bytes);
+
+        let pin = RouteTargetPin {
+            incarnation: "daemon".into(),
+            spawn: 42,
+        };
+        RouteOpenRequestExt::new()
+            .with_expect_target(Some(pin.clone()))
+            .write_to(&mut body)
+            .unwrap();
+        assert_eq!(
+            body["expect_target"],
+            json!({"incarnation": "daemon", "spawn": 42})
+        );
+        assert_eq!(
+            RouteOpenRequestExt::read_from(&body).unwrap().expect_target,
+            Some(pin)
+        );
+        RouteOpenRequestExt::new().write_to(&mut body).unwrap();
+        assert_eq!(serde_json::to_vec(&body).unwrap(), legacy_bytes);
+
+        body["expect_target"] = json!({"incarnation": "daemon"});
+        assert!(RouteOpenRequestExt::read_from(&body).is_err());
     }
 
     #[test]

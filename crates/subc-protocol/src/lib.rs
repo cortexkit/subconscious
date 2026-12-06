@@ -201,6 +201,9 @@ pub mod error_codes {
     pub const MODULE_RELOADING: &str = "module_reloading";
     pub const MODULE_WARMING: &str = "module_warming";
     pub const TARGET_UNAVAILABLE: &str = "target_unavailable";
+    /// `route.open` resolved a target that does not match `expect_target`.
+    /// No bind was sent. The caller must refresh the catalog before choosing a new pin.
+    pub const TARGET_CHANGED: &str = "target_changed";
     /// A flow-scoped route targets a module that does not provide
     /// either `flow-scopes/v1` or `call-modes/v1`. TERMINAL: decoding `flow_id`
     /// alone does not promise flow behaviour, and removing it would silently
@@ -413,6 +416,7 @@ pub mod error_codes {
                 | SCOPE_BIND_PROOF_REQUIRED
                 | SCOPE_BIND_PROOF_MISMATCH
                 | SCOPE_EPOCH_IN_USE
+                | TARGET_CHANGED
         ) {
             return false;
         }

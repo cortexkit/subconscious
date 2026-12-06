@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.47.5
+
+- Add `call_with_target_pin` and `close_route_with_target_pin` for managed
+  routes pinned to a catalog entry's incarnation and spawn. A pinned call
+  fails as not sent rather than opening against a different spawn or a daemon
+  that does not advertise target pinning.
+
 ## 0.47.4
 
 - Add `ServeOptions::with_drain_daemon_shutdown` and a `DaemonShutdown` drain

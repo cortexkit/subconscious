@@ -525,6 +525,9 @@ Every other code is terminal for the target as named, including any code this
 crate does not know. The terminal codes the daemon emits on `route.open` are
 `unknown_module` (no module of that id is registered or supervised here),
 `module_removed` (removed from the configuration recently),
+`target_changed` (the serving endpoint does not match the `expect_target` pin;
+no bind was sent and `detail` contains `expected` and `current` target pairs,
+with `current: null` if there is no spawn),
 `module_no_protocol` (declared `protocol: "none"`), `invalid_request` (the
 `detail.field` names the malformed field), `invalid_project_root`,
 `bad_consumer_identity` (the launch-nonce claim does not match),

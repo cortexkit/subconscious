@@ -571,7 +571,7 @@ impl ControlHandler {
         let freshly_verified = recognized
             .fresh
             .is_some_and(|fresh| fresh.same_generation(&stamp));
-        if !freshly_verified && !stamp.revalidate_with_launches(&self.launch_table).await {
+        if !freshly_verified && !stamp.revalidate_for_approval(&self.launch_table).await {
             return None;
         }
         Self::cached_stamp(stamps, connection).filter(|current| stamp.same_generation(current))

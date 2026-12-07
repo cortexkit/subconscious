@@ -2,7 +2,10 @@ use super::*;
 use crate::control::tests::{hello_frame, hello_via_sink, route_bind_ack, route_ctx};
 use crate::operator_apps::{dev_builds, TestOperatorAppPolicy, COMPILED_APP, MACOS_REQUIREMENT};
 use crate::peer_identity_lane::{CheckPoint, PeerIdentityLane};
-use crate::router::test_log::{captured_logs, log_capture};
+use crate::router::{
+    test_log::{captured_logs, log_capture},
+    OutboundFrame,
+};
 use std::future::{poll_fn, Future};
 use std::pin::{pin, Pin};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,9 +52,20 @@ impl Fixture {
         compiled_requirement: bool,
         probe: impl Fn(CheckPoint) + Send + Sync + 'static,
     ) -> Self {
+        Self::with_prepared_app(identifier, trusted, compiled_requirement, probe, |_| {})
+    }
+
+    fn with_prepared_app(
+        identifier: &str,
+        trusted: bool,
+        compiled_requirement: bool,
+        probe: impl Fn(CheckPoint) + Send + Sync + 'static,
+        prepare: impl FnOnce(&SignedAppFixture),
+    ) -> Self {
         let root = cortexkit_test_support::ScratchDir::new("route-stamp-lane");
         let bundle =
             SignedAppFixture::new(&root.join("app"), identifier, Some("1.2.10"), true, None);
+        prepare(&bundle);
         let mut process = bundle.launch();
         let (socket, peer) = process.connect();
         let checks = Arc::new(AtomicUsize::new(0));
@@ -168,6 +182,17 @@ impl Fixture {
         hello_via_sink(&self.handler, &target, &mut target_rx, hello).await;
 
         let (client, _client_rx) = route_ctx(CONNECTION);
+        self.open_route(module, &client, &target, &mut target_rx)
+            .await
+    }
+
+    async fn open_route(
+        &self,
+        module: &str,
+        client: &RouteCtx,
+        target: &RouteCtx,
+        target_rx: &mut tokio::sync::mpsc::Receiver<OutboundFrame>,
+    ) -> (Vec<Frame>, Option<Frame>) {
         let request = ClientControlRequest::RouteOpen {
             target: RouteTarget::ToolProvider {
                 module_id: module.into(),
@@ -189,12 +214,12 @@ impl Fixture {
             serde_json::to_vec(&request).unwrap(),
         )
         .unwrap();
-        let mut opened = pin!(self.handler.handle_control_frame(&client, open));
+        let mut opened = pin!(self.handler.handle_control_frame(client, open));
         tokio::select! {
             result = &mut opened => (result.unwrap(), None),
             outbound = target_rx.recv() => {
                 let bind = outbound.expect("module receives route.bind").frame;
-                self.handler.handle_control_frame(&target, route_bind_ack(bind.header.corr)).await.unwrap();
+                self.handler.handle_control_frame(target, route_bind_ack(bind.header.corr)).await.unwrap();
                 (opened.await.unwrap(), Some(bind))
             }
         }
@@ -234,6 +259,109 @@ fn assert_route_admitted(opened: (Vec<Frame>, Option<Frame>)) -> serde_json::Val
         "the accepted route replies on its sink: {reply:?}"
     );
     serde_json::from_slice(&bind.expect("admitted route reaches the module").body).unwrap()
+}
+
+#[tokio::test]
+async fn trusted_dev_desktop_confirms_declared_operation_without_bind_opt_in() {
+    use crate::operator_confirm::{
+        OperatorLimits, OperatorProvider, OperatorWithdraw, ProviderResult,
+    };
+    use serde_json::{json, Value};
+
+    struct Decline;
+    impl OperatorProvider for Decline {
+        fn prompt(
+            &self,
+            _: &str,
+            _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+        ) -> ProviderResult {
+            ProviderResult::Declined
+        }
+    }
+
+    let mut fixture = Fixture::with_prepared_app(
+        dev_builds::IDENTIFIER,
+        true,
+        true,
+        |_| {},
+        |app| crate::operator_apps::add_large_sealed_resource_for_test(app, dev_builds::IDENTIFIER),
+    );
+    fixture.handler = fixture
+        .handler
+        .with_activity_ledger(fixture._root.path(), "shortcut-test".into());
+    fixture
+        .handler
+        .forwarding
+        .operator_confirms()
+        .configure(Arc::new(Decline), OperatorLimits::default());
+
+    let (target, mut target_rx) = route_ctx(ConnectionId::new(2));
+    let (client, _client_rx) = route_ctx(CONNECTION);
+    let module = "declared-operation-module";
+    fixture
+        .handler
+        .supervisor
+        .set_spawn_nonce(module, "nonce".into());
+    let frame = hello_frame(module, subc_protocol::PROTOCOL_VERSION, 1);
+    let mut hello: Value = serde_json::from_slice(&frame.body).unwrap();
+    hello["launch_nonce"] = json!("nonce");
+    hello["manifest"]["provides"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "role":"management_surface", "operations":[{"name":"reset","kind":"mutate"}],
+            "config_schema":{}, "observability":[], "identity_scope":[]
+        }));
+    hello["manifest"]["confirm_operations"] = json!(["reset"]);
+    let hello = Frame::build(
+        FrameType::Hello,
+        control_flags(),
+        0,
+        0,
+        1,
+        hello.to_string().into_bytes(),
+    )
+    .unwrap();
+    hello_via_sink(&fixture.handler, &target, &mut target_rx, hello).await;
+    fixture
+        .handler
+        .forwarding
+        .cutover_candidate(module)
+        .unwrap();
+
+    let bind = assert_route_admitted(
+        fixture
+            .open_route(module, &client, &target, &mut target_rx)
+            .await,
+    );
+    assert!(bind.get("operator_app").is_none());
+    let confirm = Frame::build(FrameType::Request, control_flags(), 0, 0, 3, serde_json::to_vec(&json!({
+        "op": "operator.confirm", "summary": "Reset the settings", "kind": "operation", "operation": "reset",
+        "route_channel": bind["route_channel"], "route_epoch": bind["epoch"]
+    })).unwrap()).unwrap();
+    assert!(fixture
+        .handler
+        .handle_control_frame(&target, confirm)
+        .await
+        .unwrap()
+        .is_empty());
+    let reply = tokio::time::timeout(Duration::from_secs(5), target_rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .frame;
+    let body: Value = serde_json::from_slice(&reply.body).unwrap();
+    let ledger =
+        std::fs::read_to_string(fixture._root.path().join("activity.jsonl")).unwrap_or_default();
+    let audited = ledger.lines().any(|line| {
+        let record: Value = serde_json::from_str(line).unwrap();
+        record["kind"] == "operator_shortcut" && record["details"]["via"] == "operator_app"
+    });
+    assert_eq!(
+        body["outcome"], "confirmed",
+        "reply: {body}, shortcut attempt recorded: {audited}"
+    );
+    assert!(audited, "grant must be backed by an activity record");
 }
 
 #[tokio::test]

@@ -113,6 +113,19 @@ fn set(path: &str, value: u64) -> serde_json::Value {
     json!({"module_id":"a", "layer":"user", "path":path, "set":value})
 }
 
+fn apply_handler(rig: &Rig, owner: Arc<RuntimeOwner>) -> ControlHandler {
+    let registry = Arc::new(Registry::default());
+    let handle = SupervisorHandle::new();
+    let supervisor =
+        crate::supervise::Supervisor::new_for_test(registry.clone(), Default::default())
+            .with_handle(handle.clone());
+    ControlHandler::new(registry)
+        .with_supervisor(handle)
+        .with_supervisor_rescan(supervisor, rig.path.join("subc.jsonc"), None)
+        .with_config_runtime(owner)
+}
+
+#[cfg(target_os = "linux")]
 async fn apply(
     rig: &Rig,
     owner: Arc<RuntimeOwner>,
@@ -120,16 +133,16 @@ async fn apply(
     stamped: bool,
     ready: bool,
 ) -> (serde_json::Value, usize) {
-    let registry = Arc::new(Registry::default());
-    let handle = SupervisorHandle::new();
-    let supervisor =
-        crate::supervise::Supervisor::new_for_test(registry.clone(), Default::default())
-            .with_handle(handle.clone());
-    let handler = ControlHandler::new(registry)
-        .with_supervisor(handle)
-        .with_supervisor_rescan(supervisor, rig.path.join("subc.jsonc"), None)
-        .with_config_runtime(owner);
+    let handler = apply_handler(rig, owner);
     handler.record_config_desktop_for_test(CLIENT, stamped);
+    apply_from(&handler, view, ready).await
+}
+
+async fn apply_from(
+    handler: &ControlHandler,
+    view: &ConfigPlanView,
+    ready: bool,
+) -> (serde_json::Value, usize) {
     let presence = Arc::new(CountPresence {
         ready,
         calls: AtomicUsize::new(0),
@@ -163,6 +176,63 @@ async fn apply(
     )
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn large_attested_desktop_applies_tightening_without_prompt() {
+    use crate::operator_apps::{
+        add_large_sealed_resource_for_test, TestOperatorAppPolicy, COMPILED_APP,
+    };
+    use subc_os::local_peer::fixture::SignedAppFixture;
+
+    let (rig, owner) = fixture();
+    let view = plan(&owner, 1, &[set("/limit", 12)]);
+    assert!(view.tightening_only);
+
+    let identifier = COMPILED_APP.macos_bundle_id;
+    let bundle = SignedAppFixture::new(
+        &rig.path.join("desktop"),
+        identifier,
+        Some("1.2.10"),
+        true,
+        None,
+    );
+    add_large_sealed_resource_for_test(&bundle, identifier);
+    let mut process = bundle.launch();
+    let (_socket, peer) = process.connect();
+    let handler =
+        apply_handler(&rig, owner.clone()).with_test_operator_app_policy(TestOperatorAppPolicy {
+            macos_enabled: true,
+            windows_enabled: false,
+            linux_enabled: false,
+            app: "desktop-fixture",
+            // Only the test signing requirement and release floor are substituted.
+            requirement: "identifier \"io.cortexkit.alfonso.desktop\"",
+            floor: semver::Version::new(1, 2, 10),
+            windows_publisher: None,
+            windows_path: None,
+            linux_path: None,
+            windows_breakaway: true,
+            linux_force_direct: false,
+        });
+    handler
+        .record_signed_config_desktop_for_test(CLIENT, peer)
+        .await;
+
+    let (reply, calls) = apply_from(&handler, &view, true).await;
+    assert_eq!(calls, 0, "{reply}");
+    assert_eq!(reply["generation"], 2, "{reply}");
+    let history = owner.history().unwrap().0;
+    assert_eq!(
+        history[1].approval_channel,
+        subc_config::ApprovalChannel::AttestedDesktop
+    );
+    assert_eq!(
+        history[1].presence_skipped.as_deref(),
+        Some("tightening_only")
+    );
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn stamped_desktop_tightening_applies_without_presence_even_when_provider_unavailable() {
     for ready in [true, false] {
@@ -199,6 +269,7 @@ async fn stamped_desktop_tightening_applies_without_presence_even_when_provider_
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn unstamped_route_prompts_for_the_same_tightening_plan() {
     let (rig, owner) = fixture();
@@ -209,6 +280,7 @@ async fn unstamped_route_prompts_for_the_same_tightening_plan() {
     assert_eq!(owner.history().unwrap().0.len(), 1);
 }
 
+#[cfg(target_os = "linux")]
 async fn assert_desktop_prompts(
     rig: &Rig,
     owner: Arc<RuntimeOwner>,
@@ -221,6 +293,7 @@ async fn assert_desktop_prompts(
     assert_eq!(owner.history().unwrap().0.len(), generations);
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn mixed_bounded_and_unbounded_changes_prompt() {
     let (rig, owner) = fixture();
@@ -228,6 +301,7 @@ async fn mixed_bounded_and_unbounded_changes_prompt() {
     assert_desktop_prompts(&rig, owner, view, 1).await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn change_against_bound_prompts() {
     let (rig, owner) = fixture();
@@ -235,6 +309,7 @@ async fn change_against_bound_prompts() {
     assert_desktop_prompts(&rig, owner, view, 1).await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn removing_key_prompts_even_when_default_tightens() {
     let (rig, owner) = fixture();
@@ -246,6 +321,7 @@ async fn removing_key_prompts_even_when_default_tightens() {
     assert_desktop_prompts(&rig, owner, view, 1).await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn changing_program_bytes_prompts() {
     let (rig, owner) = fixture();
@@ -255,6 +331,7 @@ async fn changing_program_bytes_prompts() {
     assert_desktop_prompts(&rig, owner, view, 1).await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn approved_tightening_that_loosens_active_settings_prompts() {
     let (rig, owner) = fixture();

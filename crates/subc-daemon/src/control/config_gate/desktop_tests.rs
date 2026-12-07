@@ -102,6 +102,26 @@ impl ControlHandler {
     }
 }
 
+#[cfg(all(target_os = "macos", not(feature = "dev-desktop-approval")))]
+impl ControlHandler {
+    pub(crate) async fn record_signed_config_desktop_for_test(
+        &self,
+        connection: ConnectionId,
+        peer: subc_os::local_peer::CapturedPeer,
+    ) {
+        self.record_local_connection(connection);
+        self.record_captured_peer(connection, peer);
+        // A Desktop that has opened a route has already been recognized. Cache
+        // that recognition through the same gate before testing a later apply.
+        assert!(self.desktop_route_refusal(connection).await.is_none());
+        assert!(self
+            .config_desktop_stamps
+            .lock()
+            .unwrap()
+            .contains_key(&connection));
+    }
+}
+
 #[test]
 fn config_desktop_os_presence_requires_both_provider_and_policy() {
     assert!(!config_os_prompt_available(false, false));

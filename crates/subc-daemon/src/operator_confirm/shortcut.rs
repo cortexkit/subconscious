@@ -35,7 +35,7 @@ impl ShortcutContext {
 
     async fn revalidate(&self) -> bool {
         match &self.stamp {
-            Some(stamp) => stamp.revalidate_with_launches(&self.launches).await,
+            Some(stamp) => stamp.revalidate_for_approval(&self.launches).await,
             None => true,
         }
     }

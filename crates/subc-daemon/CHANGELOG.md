@@ -1,6 +1,19 @@
 # Changelog
 
+## 0.58.5
+
+- On macOS, declared operations requested through the trusted Alfonso Desktop
+  no longer show an unnecessary Touch ID prompt when the app's signature takes
+  longer to verify. This also applies to modules that do not request desktop
+  identity in their route metadata, and to tightening-only settings changes
+  from a verified Alfonso Desktop release.
+
 ## 0.58.4
+
+- A module's operator confirmation on a route a production phone opened asks that phone,
+  through Connected Devices (`presence.request`), instead of the computer. An
+  unavailable phone path fails closed without prompting on the computer.
+
 
 - A module's operator confirmation on a route a production phone opened asks that phone,
   through Connected Devices (`presence.request`), instead of the computer. An

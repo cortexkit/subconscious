@@ -301,14 +301,46 @@ impl OperatorAppStamp {
 
     /// A bind-time stamp is not authority: Windows must still name its own live
     /// launch entry, while macOS checks the captured process token again.
+    #[cfg(any(test, target_os = "macos"))]
     pub(crate) async fn revalidate_with_launches(
         &self,
         launches: &crate::app_open::LaunchTable,
     ) -> bool {
+        self.revalidate_with_budget(launches, EVIDENCE_BUDGET).await
+    }
+
+    /// Validating a macOS app's code signature scans its resources and nested code.
+    /// Give desktop settings approvals and operator shortcuts the same time
+    /// for that check as route admission.
+    pub(crate) async fn revalidate_for_approval(
+        &self,
+        launches: &crate::app_open::LaunchTable,
+    ) -> bool {
+        self.revalidate_with_budget(launches, BIND_EVIDENCE_BUDGET)
+            .await
+    }
+
+    async fn revalidate_with_budget(
+        &self,
+        launches: &crate::app_open::LaunchTable,
+        budget: std::time::Duration,
+    ) -> bool {
         if let Some(incarnation) = self.launch_incarnation {
             return launches.is_live_incarnation(&self.app.app, incarnation);
         }
-        self.revalidate_native().await
+        #[cfg(not(target_os = "macos"))]
+        let _ = budget;
+        #[cfg(target_os = "macos")]
+        if self.peer.has_audit_token() {
+            let stamp = self.clone();
+            return PeerIdentityLane::native()
+                .run_until(Instant::now() + budget, move || {
+                    matches!(stamp.check_requirement(), Ok(true))
+                })
+                .await
+                .unwrap_or(false);
+        }
+        false
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -361,18 +393,6 @@ impl OperatorAppStamp {
             Ok(false) => Some(subc_control::ConnectionDevBuild::Untrusted { cdhash }),
             Ok(true) => None,
         }
-    }
-
-    async fn revalidate_native(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        if self.peer.has_audit_token() {
-            let stamp = self.clone();
-            return PeerIdentityLane::native()
-                .run(move || matches!(stamp.check_requirement(), Ok(true)))
-                .await
-                .unwrap_or(false);
-        }
-        false
     }
 
     #[cfg(target_os = "macos")]
@@ -925,3 +945,35 @@ impl From<TestOperatorAppPolicy> for OperatorAppPolicy {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn add_large_sealed_resource_for_test(
+    app: &subc_os::local_peer::fixture::SignedAppFixture,
+    identifier: &str,
+) {
+    // A sparse file needs little disk space, but validating the seal must hash
+    // all its bytes, as with a large desktop build.
+    std::fs::File::create(app.bundle().join("Contents/Resources/payload"))
+        .unwrap()
+        .set_len(768 * 1024 * 1024)
+        .unwrap();
+    let output = subc_os::child_spawn::output(
+        std::process::Command::new("/usr/bin/codesign")
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--options",
+                "runtime",
+                "--identifier",
+                identifier,
+            ])
+            .arg(app.bundle()),
+    )
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

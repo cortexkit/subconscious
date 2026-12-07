@@ -67,8 +67,10 @@ jobs:
   # on the PR head by the gate script itself, which owns the name outright.
   design-gate:
     # The event arm is decided here rather than in the caller so that a caller
-    # cannot skip the gate by leaving an `if:` out.
-    if: github.event_name == 'pull_request_target'
+    # cannot skip the gate by leaving an `if:` out. A closed or merged pull
+    # request is past the gate: an `edited` event on one must not comment on
+    # it, convert it to a draft or publish a check.
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -390,7 +390,11 @@ jobs:
           for test_name in "${tests[@]}"; do
             "$test_binary" "$test_name" --exact --list | grep -Fx "$test_name: test" > /dev/null
           done
-          sudo env SUBC_REQUIRE_CGROUP_TEST=1 "$test_binary" "${tests[@]}" --exact --nocapture --test-threads=1
+          # Keep root from creating /tmp/cortexkit-tests before the runner-owned checks.
+          root_tmp=$(sudo mktemp -d /tmp/subc-root-cgroup.XXXXXX)
+          trap 'sudo rm -rf -- "$root_tmp"' EXIT
+          sudo env TMPDIR="$root_tmp" SUBC_REQUIRE_CGROUP_TEST=1 \
+            "$test_binary" "${tests[@]}" --exact --nocapture --test-threads=1
 
       # Run as the runner user inside its own delegated unit, not as root. The
       # required flag makes a missing or unusable delegation fail rather than skip.

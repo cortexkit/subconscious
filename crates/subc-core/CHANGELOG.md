@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.95
+
+- Stop installing `ck-synapse-opctl`, remove its managed copy when Synapse is
+  upgraded, and show `ck synapse models download` for later model downloads.
+
 ## 0.24.94
 
 - Share the merged log reader with the daemon without changing `ck module logs` output.

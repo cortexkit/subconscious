@@ -898,11 +898,6 @@ impl SetupBackend {
             .unwrap_or_else(|| super::synapse::check_backend(&self.paths.binary_home))
     }
 
-    #[doc(hidden)]
-    pub fn synapse_opctl_path(&self) -> PathBuf {
-        components::desired_binary_path(&self.paths.binary_home, "ck-synapse-opctl")
-    }
-
     fn run_ck(&self, args: &[&str]) -> Result<(), String> {
         #[cfg(feature = "test-support")]
         if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {

@@ -1,4 +1,4 @@
-use std::{io, path::Path, time::Duration};
+use std::{io, time::Duration};
 
 use ck_ui::setup::Question;
 use serde_json::{json, Value};
@@ -27,7 +27,6 @@ const CATALOG_UNAVAILABLE: &str = "Setup couldn't find local models it can use. 
 pub(super) async fn offer(
     session: &SetupSession,
     may_ask: bool,
-    opctl: &Path,
     check: SynapseBackendCheck,
 ) -> Result<(), CkError> {
     if let Some(reason) = unavailable_reason(check) {
@@ -62,20 +61,13 @@ pub(super) async fn offer(
         None
     };
     let Some(picked) = picked else {
-        let commands = offers[0]
-            .downloads()
-            .map(|model| format!("`{}`", later_command(opctl, model.id)))
-            .collect::<Vec<_>>()
-            .join(" and ");
-        presentation::emit(SetupEvent::SummaryNote {
-            line: format!("To download local search models later, run Local AI Engine's control tool: {commands}."),
-        });
+        for line in deferred_download_lines(&offers[0]) {
+            presentation::emit(SetupEvent::SummaryNote { line });
+        }
         return Ok(());
     };
 
-    let watch = download_offer(&mut client, picked, progress, |model, result| {
-        report_download(model, result, opctl);
-    });
+    let watch = download_offer(&mut client, picked, progress, report_download);
     let installed = if session.screen().is_some() {
         watch.await
     } else {
@@ -136,26 +128,13 @@ fn ask(session: &SetupSession, question: Question) -> Option<usize> {
     })
 }
 
-fn later_command(opctl: &Path, id: &str) -> String {
-    let program = if cfg!(windows) {
-        format!("& '{}'", opctl.display().to_string().replace('\'', "''"))
-    } else {
-        let home = std::env::var_os("HOME");
-        let (prefix, path) = match home.as_ref().and_then(|home| opctl.strip_prefix(home).ok()) {
-            Some(relative) => ("~/", relative),
-            None => ("", opctl),
-        };
-        let path = path.to_string_lossy();
-        if path
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
-        {
-            format!("{prefix}{path}")
-        } else {
-            format!("{prefix}'{}'", path.replace('\'', "'\\''"))
-        }
-    };
-    format!("{program} models download {id}")
+fn deferred_download_lines(offer: &Offer) -> impl Iterator<Item = String> + '_ {
+    std::iter::once("To download local search models later, run:".into())
+        .chain(offer.downloads().map(|model| later_command(model.id)))
+}
+
+fn later_command(id: &str) -> String {
+    format!("ck synapse models download {id}")
 }
 
 async fn available_models() -> Result<(CkClient, ModelOptions), CkError> {
@@ -283,7 +262,7 @@ impl From<CkError> for DownloadError {
     }
 }
 
-fn report_download(model: &Model, result: Result<(), DownloadError>, opctl: &Path) {
+fn report_download(model: &Model, result: Result<(), DownloadError>) {
     let reason = match result {
         Ok(()) => "installed".into(),
         Err(error) => {
@@ -300,8 +279,8 @@ fn report_download(model: &Model, result: Result<(), DownloadError>, opctl: &Pat
                     "download failed"
                 }
             };
-            let command = later_command(opctl, model.id);
-            format!("{reason}. To check or retry, run Local AI Engine's control tool: `{command}`")
+            let command = later_command(model.id);
+            format!("{reason}. To retry, run `{command}`")
         }
     };
     presentation::emit(SetupEvent::SummaryNote {

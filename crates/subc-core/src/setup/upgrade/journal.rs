@@ -440,19 +440,23 @@ impl SystemUpgradeBackend {
         if self.platform != AlphaTarget::DarwinArm64 {
             return Ok(());
         }
+        self.retire_owned_bin_file("ck-subc")
+    }
+
+    pub(super) fn retire_owned_bin_file(&mut self, binary: &str) -> Result<(), String> {
         let root = self
             .inventory
             .manifest()
             .parent()
             .ok_or("installer manifest has no parent")?;
-        let path = root.join("bin/ck-subc");
-        for kind in super::super::components::OWNED_BINARY_KINDS {
+        let path = root.join("bin").join(components::platform_binary(binary));
+        for kind in components::OWNED_BINARY_KINDS {
             if let Some(row) = self.inventory.entry_for_path(kind, &path) {
                 let expected = row.get("sha256").and_then(Value::as_str);
                 if let Some(digest) = files::digest(&path)? {
                     if expected != Some(&digest) {
                         return Err(format!(
-                            "refusal: legacy daemon {} differs from the inventory",
+                            "refusal: legacy binary {} differs from the inventory",
                             path.display()
                         ));
                     }
@@ -465,6 +469,65 @@ impl SystemUpgradeBackend {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+    use crate::setup::install_journal::bootstrap::FileRecovery;
+    use cortexkit_test_support::ScratchDir;
+
+    #[test]
+    fn verified_synapse_upgrade_retires_only_the_managed_opctl() {
+        let root = ScratchDir::new("synapse-retirement");
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let target = super::super::tests::upgrade_target("ck-synapse");
+        let mut backend = super::super::tests::managed_backend(
+            &root,
+            target,
+            &bin.join(components::platform_binary(target.binary)),
+        );
+        let binary = components::platform_binary("ck-synapse-opctl");
+        let managed = bin.join(&binary);
+        let outside = root.join(&binary);
+        for path in [&managed, &outside] {
+            fs::write(path, b"old synapse control tool").unwrap();
+            backend.inventory.record(
+                "managed-binary",
+                path,
+                serde_json::Map::from_iter([(
+                    "sha256".into(),
+                    files::digest(path).unwrap().unwrap().into(),
+                )]),
+            );
+        }
+        backend.inventory.save().unwrap();
+
+        backend.inventory.start_transaction().unwrap();
+        backend.retire_owned_bin_file("ck-synapse-opctl").unwrap();
+        assert!(!managed.exists());
+        backend
+            .inventory
+            .undo_transaction(&mut FileRecovery)
+            .unwrap();
+        assert_eq!(fs::read(&managed).unwrap(), b"old synapse control tool");
+        assert!(backend.inventory.owns_path("managed-binary", &managed));
+
+        backend.inventory.start_transaction().unwrap();
+        backend.finish_verified(target).unwrap();
+        assert!(!managed.exists());
+        assert!(outside.is_file());
+        assert!(backend.inventory.owns_path("managed-binary", &outside));
+        let committed =
+            Inventory::read(backend.inventory.manifest().to_owned(), "linux-x64").unwrap();
+        assert!(!committed.owns_path("managed-binary", &managed));
+
+        fs::write(&managed, b"operator's program").unwrap();
+        backend.inventory.start_transaction().unwrap();
+        backend.finish_verified(target).unwrap();
+        assert_eq!(fs::read(&managed).unwrap(), b"operator's program");
     }
 }
 

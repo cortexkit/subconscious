@@ -1569,6 +1569,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 nats.complete(&mut self.inventory)?;
             }
             self.core_cut.nats = None;
+        } else if target.component == Component::Synapse {
+            self.retire_owned_bin_file("ck-synapse-opctl")?;
         }
         self.close_upgrade_journal(true)
     }

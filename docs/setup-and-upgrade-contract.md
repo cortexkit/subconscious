@@ -238,9 +238,12 @@ The binaries each component needs on each target are listed in
 CortexKit includes `ck-subc`, `ck-subc-mcp`, `ck-script-runner-bun`,
 `ck-script-runner-python`, `ck-nats-engine`, `ck-nats-server`, and `ck-bus`
 from this repository's release lane; `ck` itself is placed by the bootstrap
-installer. On macOS Synapse requires `ck-synapse`, `ck-synapse-opctl`,
-`ck-synapse-worker-ane-direct`, and `ck-synapse-worker-llama`. Linux and Windows
-use the same set without the Apple Neural Engine worker. Setup checks `ck health synapse`, not
+installer. On macOS Synapse requires `ck-synapse`,
+`ck-synapse-worker-ane-direct`, and `ck-synapse-worker-llama`. Linux x64 and
+Windows x64 use the same set without the Apple Neural Engine worker; Arm Linux
+and Arm Windows take only `ck-synapse`. Releases that still carry the retired
+`ck-synapse-opctl` install as before, and the file is not placed; a Synapse
+upgrade removes a copy an earlier setup placed. Its commands are `ck synapse`. Setup checks `ck health synapse`, not
 whether the VM or host has a usable inference backend. Setup never downloads
 Magic Context on Windows. Cerebellum is not offered on Windows and provides only
 the agent browser on Linux. On macOS its

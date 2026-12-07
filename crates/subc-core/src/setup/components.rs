@@ -673,19 +673,17 @@ pub fn component_binaries_for_target(
         // retired CoreML launcher and its Swift executable are not release assets.
         (Component::Synapse, AlphaTarget::DarwinArm64) => &[
             "ck-synapse",
-            "ck-synapse-opctl",
             "ck-synapse-worker-ane-direct",
             "ck-synapse-worker-llama",
         ],
         (Component::Synapse, AlphaTarget::LinuxX64 | AlphaTarget::WindowsX64) => {
-            &["ck-synapse", "ck-synapse-opctl", "ck-synapse-worker-llama"]
+            &["ck-synapse", "ck-synapse-worker-llama"]
         }
         // Synapse has no GPU worker lane on Arm Linux or Arm Windows (no CUDA or
-        // Vulkan build there), so those releases carry only the server and its
-        // control tool; `ck-synapse --check-backend` then reports the platform and
-        // setup skips the module.
+        // Vulkan build there), so setup only fetches the server. Its backend
+        // check reports the platform as unsupported and setup skips the module.
         (Component::Synapse, AlphaTarget::LinuxArm64 | AlphaTarget::WindowsArm64) => {
-            &["ck-synapse", "ck-synapse-opctl"]
+            &["ck-synapse"]
         }
         (Component::Fusiform, _) => &["ck-fusiform", "ck-models"],
         (Component::Cingulate, _) => &["ck-cingulate"],
@@ -2188,7 +2186,6 @@ mod tests {
             component_binaries_for_target(Component::Synapse, AlphaTarget::DarwinArm64),
             [
                 "ck-synapse",
-                "ck-synapse-opctl",
                 "ck-synapse-worker-ane-direct",
                 "ck-synapse-worker-llama",
             ]
@@ -2196,13 +2193,40 @@ mod tests {
         for target in [AlphaTarget::LinuxX64, AlphaTarget::WindowsX64] {
             assert_eq!(
                 component_binaries_for_target(Component::Synapse, target),
-                ["ck-synapse", "ck-synapse-opctl", "ck-synapse-worker-llama"]
+                ["ck-synapse", "ck-synapse-worker-llama"]
             );
         }
         for target in [AlphaTarget::LinuxArm64, AlphaTarget::WindowsArm64] {
             assert_eq!(
                 component_binaries_for_target(Component::Synapse, target),
-                ["ck-synapse", "ck-synapse-opctl"]
+                ["ck-synapse"]
+            );
+        }
+    }
+
+    #[test]
+    fn synapse_release_is_available_with_or_without_the_retired_opctl() {
+        for ships_opctl in [true, false] {
+            let mut index = index_with_core_linux();
+            let mut synapse = index.components["core"].clone();
+            let mut assets = std::collections::BTreeMap::from([
+                ("ck-synapse".into(), asset(Some("0.16.0"))),
+                ("ck-synapse-worker-llama".into(), asset(None)),
+            ]);
+            if ships_opctl {
+                assets.insert("ck-synapse-opctl".into(), asset(None));
+            }
+            synapse.assets.insert("linux-x64".into(), assets);
+            index.components.insert("synapse".into(), synapse);
+            let mut source = ReleaseArtifactSource::from_index(index, AlphaTarget::LinuxX64);
+            assert_eq!(
+                source.release_availability(Component::Synapse).unwrap(),
+                ReleaseAvailability::Available
+            );
+            let summary = source.release_summary(Component::Synapse).unwrap();
+            assert_eq!(
+                summary.assets,
+                [("ck-synapse", 12_345), ("ck-synapse-worker-llama", 12_345)]
             );
         }
     }

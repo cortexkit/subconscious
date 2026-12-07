@@ -178,18 +178,13 @@ async fn run_setup(
                 presentation::done(part.component, "already current");
             }
         }
-        let synapse = has_synapse.then(|| {
-            (
-                backend.synapse_opctl_path(),
-                backend.synapse_backend_check(),
-            )
-        });
+        let synapse = has_synapse.then(|| backend.synapse_backend_check());
         drop(backend);
         if !request.dry_run && request.computer == Some(setup::SetupComputer::Additional) {
             join_summary(session, program, may_join).await;
         }
-        if let Some((opctl, check)) = synapse {
-            synapse::offer(session, may_offer_model, &opctl, check).await?;
+        if let Some(check) = synapse {
+            synapse::offer(session, may_offer_model, check).await?;
         }
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
@@ -246,12 +241,7 @@ async fn run_setup(
         session.check().map_err(CkError::Message)?;
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
-    let synapse = has_synapse.then(|| {
-        (
-            backend.synapse_opctl_path(),
-            backend.synapse_backend_check(),
-        )
-    });
+    let synapse = has_synapse.then(|| backend.synapse_backend_check());
     // The install has committed. Do not hold its lock while asking about the model or the hub.
     drop(backend);
     if plan.configures_message_bus() {
@@ -279,8 +269,8 @@ async fn run_setup(
     } else if !request.uninstall && request.computer == Some(setup::SetupComputer::Additional) {
         join_summary(session, program, may_join).await;
     }
-    if let Some((opctl, check)) = synapse {
-        synapse::offer(session, may_offer_model, &opctl, check).await?;
+    if let Some(check) = synapse {
+        synapse::offer(session, may_offer_model, check).await?;
     }
     presentation::emit(SetupEvent::Summary { settings_path });
     session

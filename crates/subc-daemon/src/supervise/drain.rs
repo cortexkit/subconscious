@@ -74,6 +74,15 @@ impl SupervisedChild {
 }
 
 impl Supervisor {
+    pub(crate) fn cancel_catalog_probes(&self) {
+        self.child_roster.cancel_catalog_probes();
+    }
+
+    pub(crate) async fn finish_catalog_probes(&self) {
+        self.cancel_catalog_probes();
+        self.child_roster.join_catalog_probes().await;
+    }
+
     /// The flag [`Self::begin_daemon_shutdown`] sets, for the control handler's
     /// capability-requirement log to read.
     pub(crate) fn daemon_shutdown_flag(&self) -> crate::child_roster::DaemonShutdownFlag {

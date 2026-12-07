@@ -3355,7 +3355,10 @@ async fn wait_for_catalog_module(path: &Path, module_id: &str, wait: Duration) {
         // Windows runner), so a failed connect means "not yet", like an empty
         // catalog, until the deadline.
         match try_catalog_modules(path, Some(module_id), corr).await {
-            Ok(modules) if modules.len() == 1 => return,
+            // Installed entries can be visible before the module's HELLO.
+            Ok(modules) if matches!(modules.as_slice(), [entry] if entry["state"] == "running") => {
+                return
+            }
             Ok(_) => {}
             Err(error) => last_error = Some(error),
         }

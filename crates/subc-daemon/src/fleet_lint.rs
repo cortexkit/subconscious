@@ -21,7 +21,11 @@ use subc_protocol::{
     manifest::{validate_manifest_capability_grammar, CapabilityNeed, ModuleManifest},
     PROTOCOL_VERSION,
 };
-use tokio::{process::Command, time};
+use tokio::{
+    io::AsyncReadExt,
+    process::{Child, Command},
+    time,
+};
 
 use crate::daemon_config::{self, ConfiguredModule};
 
@@ -414,36 +418,118 @@ async fn read_manifest(
         return Err(OperationalClass::ProgramNotExecutable);
     }
 
-    let mut command = Command::new(&module.program);
+    let command = Command::new(&module.program);
     // Test fixtures must not inherit the operator's fleet paths. Keep the
     // environment on the child command, not the parallel test process.
     #[cfg(test)]
     let isolated = cortexkit_test_support::ScratchDir::new("fleet-lint-manifest");
     #[cfg(test)]
-    command
-        .env("XDG_DATA_HOME", isolated.path().join("data"))
-        .env("XDG_RUNTIME_DIR", isolated.path().join("runtime"))
-        .env("XDG_CONFIG_HOME", isolated.path().join("config"));
+    let command = {
+        let mut command = command;
+        command
+            .env("XDG_DATA_HOME", isolated.path().join("data"))
+            .env("XDG_RUNTIME_DIR", isolated.path().join("runtime"))
+            .env("XDG_CONFIG_HOME", isolated.path().join("config"));
+        command
+    };
+    probe_manifest(
+        command,
+        manifest_timeout,
+        None,
+        subc_os::child_spawn::tokio_spawn,
+        async |_| Ok(()),
+        None,
+    )
+    .await
+}
+
+/// Share the manifest invocation, time bound and parser without imposing the
+/// daemon's program admission and process containment on offline lint.
+pub(crate) struct ManifestContainment<'a> {
+    pub(crate) roster: &'a crate::child_roster::ChildRoster,
+    pub(crate) kill_tree: &'a dyn Fn(&Child),
+    pub(crate) has_container_barrier: &'a std::cell::Cell<bool>,
+}
+
+pub(crate) async fn probe_manifest(
+    mut command: Command,
+    manifest_timeout: Duration,
+    stdout_limit: Option<u64>,
+    launch: impl FnOnce(&mut Command) -> std::io::Result<Child>,
+    check_child: impl std::ops::AsyncFnOnce(&Child) -> std::io::Result<()>,
+    containment: Option<ManifestContainment<'_>>,
+) -> Result<ModuleManifest, OperationalClass> {
     command
         .arg("--manifest")
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
-    let output = match time::timeout(
-        manifest_timeout,
-        subc_os::child_spawn::tokio_output(&mut command),
-    )
-    .await
-    {
-        Ok(Ok(output)) => output,
-        Ok(Err(_)) => return Err(OperationalClass::ProgramNotExecutable),
-        Err(_) => return Err(OperationalClass::ManifestTimeout),
+    let mut child = launch(&mut command).map_err(|_| OperationalClass::ProgramNotExecutable)?;
+    drop(command);
+    let deadline = time::Instant::now() + manifest_timeout;
+    let confirmed = if let Some(tree) = containment.as_ref() {
+        tokio::select! {
+            biased;
+            _ = tree.roster.catalog_probe_cancelled() => false,
+            result = time::timeout_at(deadline, check_child(&child)) => matches!(result, Ok(Ok(()))),
+        }
+    } else {
+        check_child(&child).await.is_ok()
     };
-    if !output.status.success() {
-        return Err(OperationalClass::ManifestExitNonzero);
+    if !confirmed {
+        kill_manifest_child(&mut child, containment.as_ref()).await;
+        return Err(OperationalClass::ProgramNotExecutable);
     }
-
+    let mut stdout = child
+        .stdout
+        .take()
+        .expect("manifest stdout is piped")
+        .take(stdout_limit.map_or(u64::MAX, |limit| limit + 1));
+    let mut bytes = Vec::new();
+    let read = async {
+        stdout
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| OperationalClass::ProgramNotExecutable)?;
+        if stdout_limit.is_some_and(|limit| bytes.len() as u64 > limit) {
+            return Err(OperationalClass::ManifestInvalid);
+        }
+        Ok(())
+    };
+    let collect = async {
+        let status = if let Some(tree) = containment.as_ref() {
+            tokio::select! {
+                biased;
+                _ = tree.roster.catalog_probe_cancelled() => return Err(OperationalClass::ProgramNotExecutable),
+                joined = async {
+                    tokio::try_join!(read, async {
+                        wait_manifest_child(&mut child, tree).await
+                            .map_err(|_| OperationalClass::ProgramNotExecutable)
+                    })
+                } => joined?.1,
+            }
+        } else {
+            read.await?;
+            child
+                .wait()
+                .await
+                .map_err(|_| OperationalClass::ProgramNotExecutable)?
+        };
+        if !status.success() {
+            return Err(OperationalClass::ManifestExitNonzero);
+        }
+        Ok(())
+    };
+    let result = time::timeout_at(deadline, collect)
+        .await
+        .unwrap_or(Err(OperationalClass::ManifestTimeout));
+    if let Err(class) = result {
+        kill_manifest_child(&mut child, containment.as_ref()).await;
+        return Err(class);
+    }
     let value: Value =
-        serde_json::from_slice(&output.stdout).map_err(|_| OperationalClass::ManifestUnparsable)?;
+        serde_json::from_slice(&bytes).map_err(|_| OperationalClass::ManifestUnparsable)?;
     validate_manifest_capability_grammar(&value).map_err(|_| OperationalClass::ManifestInvalid)?;
     let manifest: ModuleManifest =
         serde_json::from_value(value).map_err(|_| OperationalClass::ManifestUnparsable)?;
@@ -451,6 +537,45 @@ async fn read_manifest(
         return Err(OperationalClass::ManifestVersionUnsupported);
     }
     Ok(manifest)
+}
+
+async fn kill_manifest_child(child: &mut Child, containment: Option<&ManifestContainment<'_>>) {
+    if let Some(tree) = containment {
+        (tree.kill_tree)(child);
+        if tree.has_container_barrier.get() {
+            // A stuck leader cannot hold up the check for an empty container.
+            // Tokio can reap the direct child later; the container blocks a
+            // fresh launch as long as any of its processes are still active.
+            let _ = time::timeout(Duration::from_millis(250), child.kill()).await;
+            return;
+        }
+    }
+    let _ = child.kill().await;
+}
+
+async fn wait_manifest_child(
+    child: &mut Child,
+    tree: &ManifestContainment<'_>,
+) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    {
+        let pid = child
+            .id()
+            .ok_or_else(|| std::io::Error::other("probe leader is not owned"))?;
+        while subc_os::child_exit::observe(pid)?.is_none() {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        // The unreaped leader still reserves its group id. Once wait releases
+        // it, a group signal could hit a reused id, so kill before reaping.
+        (tree.kill_tree)(child);
+        child.wait().await
+    }
+    #[cfg(not(unix))]
+    {
+        let status = child.wait().await?;
+        (tree.kill_tree)(child);
+        Ok(status)
+    }
 }
 
 #[cfg(unix)]

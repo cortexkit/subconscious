@@ -307,6 +307,7 @@ impl RegistrationView<'_> {
 
 #[derive(Debug, Default)]
 struct RegistryInner {
+    installed_catalog: installed_catalog::InstalledCatalog,
     admission_cache: Option<Arc<RouteAdmissionSnapshot>>,
     /// Only subscribed module ids have a sender. Changes coalesce, and writers
     /// never wait for a supervisor to receive them.
@@ -341,6 +342,7 @@ struct RegistryInner {
     /// the new generation together.
     unpublished: HashSet<ConnectionId>,
     generation: u64,
+    catalog_generation: u64,
     catalog_changes: Option<watch::Sender<u64>>,
 }
 
@@ -349,7 +351,7 @@ impl Registry {
     /// replace one value; they never wait for discovery clients to receive it.
     pub(crate) fn subscribe_catalog_changes(&self) -> Result<watch::Receiver<u64>, RegistryError> {
         let mut inner = self.lock_inner()?;
-        let generation = inner.generation;
+        let generation = inner.catalog_generation;
         Ok(inner
             .catalog_changes
             .get_or_insert_with(|| watch::channel(generation).0)
@@ -488,6 +490,7 @@ impl Registry {
             inner.nonce_verified.remove(&connection_id);
         }
         if publish {
+            inner.record_catalog_registration(&registration, true);
             inner.bump_generation();
         } else {
             inner.unpublished.insert(connection_id);
@@ -712,6 +715,7 @@ impl Registry {
                 "module registration promoted"
             );
         }
+        inner.record_catalog_registration(&promoted_registration, true);
         inner.bump_generation();
         inner.notify_module_changed(module_id);
         Ok(Some(RegistryCutover {
@@ -985,6 +989,7 @@ impl Registry {
         registration.registration.manifest.role_declarations = role_declarations;
         let updated = registration.registration.clone();
         if matches!(slot, SlotKind::Active) && !inner.unpublished.contains(&connection_id) {
+            inner.record_catalog_registration(&updated, false);
             inner.bump_generation();
         }
         inner.notify_module_changed(&updated.manifest.module_id);
@@ -1055,6 +1060,7 @@ impl Registry {
         }
         let updated = registration.clone();
         if matches!(slot, SlotKind::Active) && !inner.unpublished.contains(&connection_id) {
+            inner.record_catalog_registration(&updated, false);
             inner.bump_generation();
         }
         inner.notify_module_changed(&updated.manifest.module_id);
@@ -1201,6 +1207,8 @@ impl RegistryInner {
         };
         let module_id = registration.manifest.module_id.clone();
         if matches!(slot, SlotKind::Active) {
+            let registration = registration.registration.clone();
+            self.record_catalog_registration(&registration, true);
             self.bump_generation();
         }
         self.notify_module_changed(&module_id);
@@ -1266,11 +1274,19 @@ impl RegistryInner {
     fn bump_generation(&mut self) {
         self.admission_cache = None;
         self.generation = self.generation.wrapping_add(1);
+        self.bump_catalog_generation();
+    }
+
+    fn bump_catalog_generation(&mut self) {
+        self.catalog_generation = self.catalog_generation.wrapping_add(1);
         if let Some(sender) = &self.catalog_changes {
-            sender.send_replace(self.generation);
+            sender.send_replace(self.catalog_generation);
         }
     }
 }
+
+mod installed_catalog;
+pub(crate) use installed_catalog::{CatalogLifecycle, CatalogModule};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

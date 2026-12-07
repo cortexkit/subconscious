@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.60.6"
+version = "0.61.0"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -17,6 +17,11 @@ dev-placement = []
 [[bin]]
 name = "privacy-trampoline-fixture"
 path = "tests/fixtures/privacy-trampoline.rs"
+required-features = ["test-support"]
+
+[[bin]]
+name = "catalog-probe-fixture"
+path = "tests/fixtures/catalog-probe.rs"
 required-features = ["test-support"]
 
 [[bin]]

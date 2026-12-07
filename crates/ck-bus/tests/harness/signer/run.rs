@@ -195,7 +195,10 @@ impl SignerRun {
             let ClientControlResponse::CatalogList { modules, .. } = response else {
                 panic!("catalog.list must return its matching response variant");
             };
-            if modules.iter().any(|module| module.module_id == module_id) {
+            if modules
+                .iter()
+                .any(|module| module.module_id == module_id && module.is_running())
+            {
                 return;
             }
             assert!(

@@ -489,6 +489,12 @@ struct LiveFiles {
 
 impl LiveFiles {
     async fn new() -> Self {
+        Self::new_with_coordinator_idle(None).await
+    }
+
+    async fn new_with_coordinator_idle(
+        coordinator_idle: Option<mpsc::UnboundedSender<oneshot::Sender<()>>>,
+    ) -> Self {
         let clock = hold_test_clock();
         let mut rig = Rig::new();
         // An absent user file is valid, so appearance and removal can be observed.
@@ -501,10 +507,12 @@ impl LiveFiles {
         rig.declare(&owner, INCUMBENT.get());
         let registry = Arc::new(crate::Registry::default());
         let forwarding = Arc::new(crate::ForwardingTable::default());
-        let handler = Arc::new(
-            crate::ControlHandler::with_forwarding(registry.clone(), forwarding.clone())
-                .with_config_runtime(owner.clone()),
-        );
+        let handler = crate::ControlHandler::with_forwarding(registry.clone(), forwarding.clone())
+            .with_config_runtime(owner.clone());
+        let handler = Arc::new(match coordinator_idle {
+            Some(idle) => handler.with_delivery_idle_for_test(idle),
+            None => handler,
+        });
         let (sender, idle) = mpsc::unbounded_channel();
         *owner.user_file_test_idle.lock().unwrap() = Some(sender);
         let worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
@@ -885,9 +893,24 @@ async fn config_gate_unstamped_user_file_over_bound_is_never_unchanged() {
 #[tokio::test(start_paused = true)]
 async fn config_gate_unstamped_user_file_unchanged_tick_takes_no_owner_guard() {
     use std::sync::atomic::Ordering::SeqCst;
-    let mut live = LiveFiles::new().await;
+    let (idle, mut coordinator) = mpsc::unbounded_channel();
+    let mut live = LiveFiles::new_with_coordinator_idle(Some(idle)).await;
     live.real_edit().await;
-    // Let the edit's notifications settle before counting.
+    // The edit and the subsequent get can both notify the coordinator. Let
+    // it forward the setup wake before counting timer-only passes. Advancing
+    // the module's timer alone does not wait for the coordinator's owner I/O.
+    let mut parked = None;
+    wait_for_blocking_delivery(|| {
+        parked = coordinator.try_recv().ok();
+        parked.is_some()
+    })
+    .await;
+    parked.take().unwrap().send(()).unwrap();
+    wait_for_blocking_delivery(|| {
+        parked = coordinator.try_recv().ok();
+        parked.is_some()
+    })
+    .await;
     live.tick().await;
     live.tick().await;
     let guards = live.owner.owner_guards.load(SeqCst);

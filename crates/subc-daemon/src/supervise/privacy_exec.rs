@@ -172,6 +172,108 @@ pub(super) fn privacy_command(
     ))
 }
 
+#[cfg(target_os = "macos")]
+impl PrivacyExec {
+    async fn read_acknowledgement(&self) -> io::Result<Vec<u8>> {
+        let mut record = Vec::new();
+        loop {
+            let mut ready = self.reader.readable().await?;
+            let read = ready.try_io(|reader| {
+                use std::io::Read;
+                let mut reader = reader.get_ref();
+                let mut buffer = [0u8; 256];
+                reader.read(&mut buffer).map(|count| (count, buffer))
+            });
+            match read {
+                Ok(Ok((0, _))) => return Ok(record),
+                Ok(Ok((count, buffer))) => {
+                    if record.len() + count > 1024 {
+                        return Err(io::Error::other("privacy exec refusal record is too long"));
+                    }
+                    record.extend_from_slice(&buffer[..count]);
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(_) => continue,
+            }
+        }
+    }
+
+    /// Check the trampoline acknowledgement and post-exec image without
+    /// publishing a registration or consuming the group leader's exit status.
+    pub(super) async fn confirm_manifest_child(
+        &self,
+        pid: u32,
+        roster: &ChildRoster,
+        check_files: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        use subc_os::privacy_identity::SuspendedSignature;
+        let record = tokio::time::timeout_at(self.deadline, self.read_acknowledgement()).await??;
+        if !record.is_empty() {
+            return Err(io::Error::other(exec_refusal(&record).to_owned()));
+        }
+        if !self.gated {
+            loop {
+                if subc_os::child_exit::observe(pid)?.is_some() {
+                    return Ok(());
+                }
+                if let Some(image) = observe_spawned_image(pid).and_then(|image| image.executable) {
+                    // Shell scripts and programs that re-exec may not have
+                    // the identity of the original path, just as on launch.
+                    return if Some(image) == self.trampoline {
+                        Err(io::Error::other(
+                            "privacy identity trampoline did not exec the probe",
+                        ))
+                    } else {
+                        Ok(())
+                    };
+                }
+                if tokio::time::Instant::now() >= self.deadline {
+                    return Err(io::Error::other("manifest executable remained unreadable"));
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        while !SuspendedSignature::is_suspended(pid)? {
+            if roster.catalog_probes_cancelled()
+                || tokio::time::Instant::now() >= self.deadline
+                || subc_os::child_exit::observe(pid)?.is_some()
+            {
+                return Err(io::Error::other("probe did not reach its suspended image"));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let image = observe_spawned_image(pid).and_then(|image| image.executable);
+        if image.is_none() || image == self.trampoline || image != self.expected {
+            return Err(io::Error::other(
+                "suspended manifest executable differs from the approved image",
+            ));
+        }
+        let signature = self
+            .signature
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing manifest signature witness"))?;
+        signature.verify(pid)?;
+        check_files()?;
+        if roster.catalog_probes_cancelled() {
+            return Err(io::Error::other("manifest probe cancelled"));
+        }
+        signature.resume(pid)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn exec_refusal(record: &[u8]) -> &str {
+    std::str::from_utf8(record)
+        .ok()
+        .and_then(|record| {
+            record
+                .trim()
+                .strip_prefix(subc_os::privacy_identity::EXEC_REFUSAL_TAG)
+        })
+        .filter(|cause| !cause.is_empty())
+        .unwrap_or("invalid privacy exec refusal record")
+}
+
 impl SupervisedChild {
     #[cfg(target_os = "macos")]
     pub(super) async fn confirm_privacy_exec(&mut self) {
@@ -186,32 +288,8 @@ impl SupervisedChild {
         let Some(pending) = &mut self.privacy_exec else {
             return;
         };
-        let result = tokio::time::timeout_at(pending.deadline, async {
-            let mut record = Vec::new();
-            loop {
-                let mut ready = pending.reader.readable().await?;
-                let read = ready.try_io(|reader| {
-                    use std::io::Read;
-                    let mut reader = reader.get_ref();
-                    let mut buffer = [0u8; 256];
-                    reader.read(&mut buffer).map(|count| (count, buffer))
-                });
-                match read {
-                    Ok(Ok((0, _))) => return Ok::<_, io::Error>(record),
-                    Ok(Ok((count, buffer))) => {
-                        if record.len() + count > 1024 {
-                            return Err(io::Error::other(
-                                "privacy exec refusal record is too long",
-                            ));
-                        }
-                        record.extend_from_slice(&buffer[..count]);
-                    }
-                    Ok(Err(error)) => return Err(error),
-                    Err(_) => continue,
-                }
-            }
-        })
-        .await;
+        let result =
+            tokio::time::timeout_at(pending.deadline, pending.read_acknowledgement()).await;
         #[cfg(test)]
         let result = if let Some((address, stream)) = &mut pending.confirmation_pause {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -261,18 +339,7 @@ impl SupervisedChild {
             Ok(Err(error)) => Some(format!(
                 "privacy identity exec acknowledgement failed: {error}"
             )),
-            Ok(Ok(record)) if !record.is_empty() => Some(
-                std::str::from_utf8(&record)
-                    .ok()
-                    .and_then(|record| {
-                        record
-                            .trim()
-                            .strip_prefix(subc_os::privacy_identity::EXEC_REFUSAL_TAG)
-                    })
-                    .filter(|cause| !cause.is_empty())
-                    .unwrap_or("invalid privacy exec refusal record")
-                    .to_string(),
-            ),
+            Ok(Ok(record)) if !record.is_empty() => Some(exec_refusal(&record).to_owned()),
             Ok(Ok(_)) if !pending.gated => match waited.expect("exec EOF checked child") {
                 Ok(Some(_)) => None,
                 Err(error) => Some(format!("privacy identity trampoline wait failed: {error}")),

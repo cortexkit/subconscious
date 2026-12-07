@@ -1,15 +1,23 @@
 //! Provider-owned discovery data and coalesced catalog notifications.
 //!
-//! Catalog reads use registration snapshots and in-memory spawn facts, never
-//! the configuration owner's lock or keychain. Watchers await egress only in
-//! their own tasks: neither registry nor forwarding locks span those awaits.
+//! Catalog reads join published registrations and installed modules from memory,
+//! without taking the configuration owner's lock or doing disk I/O. Watchers
+//! wait for outbound messages only in their own tasks.
 
 use super::*;
+use crate::registry::CatalogModule;
 pub(crate) use crate::spawn_authority::declarations_digest;
 use crate::spawn_authority::{
     requested_declarations_are_effective, ApprovedDeclarations, AuthorityCapture,
 };
-use subc_control::{CatalogOrigin, CatalogWatchRequest, CatalogWatchResponse};
+use std::io::{self, Write};
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::*;
+    include!("catalog_encoding_tests.rs");
+}
+use subc_control::{CatalogOrigin, CatalogState, CatalogWatchRequest, CatalogWatchResponse};
 use subc_protocol::provider_declarations::validate_hello_provider_declarations;
 
 #[derive(Default)]
@@ -17,25 +25,41 @@ pub(super) struct CatalogCache {
     #[cfg(test)]
     pub(super) builds: u64,
     key: Option<(u64, u64)>,
-    full: Vec<u8>,
-    filtered: BTreeMap<String, Vec<u8>>,
-    empty: Vec<u8>,
-}
-
-#[derive(Serialize)]
-struct CatalogBody<'a> {
-    op: &'static str,
-    generation: u64,
-    modules: &'a [CatalogEntry],
-    subc_ops: &'a [String],
+    full: Option<Vec<u8>>,
+    filtered: Option<(String, Vec<u8>)>,
 }
 
 impl CatalogCache {
-    fn body(&self, module_id: Option<&str>) -> Vec<u8> {
+    fn body(&self, module_id: Option<&str>) -> Option<Vec<u8>> {
         match module_id {
             None => self.full.clone(),
-            Some(module_id) => self.filtered.get(module_id).unwrap_or(&self.empty).clone(),
+            Some(module_id) => self
+                .filtered
+                .as_ref()
+                .filter(|(id, _)| id == module_id)
+                .map(|(_, body)| body.clone()),
         }
+    }
+}
+
+struct CatalogBytes {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for CatalogBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.limit - self.bytes.len() {
+            return Err(io::Error::other(
+                "catalog reply exceeds the control frame size bound",
+            ));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -59,62 +83,122 @@ impl ControlHandler {
         corr: u64,
         module_id: Option<&str>,
     ) -> Result<Vec<u8>, RouterError> {
+        self.cached_catalog_body_observed(corr, module_id, || {})
+    }
+
+    fn cached_catalog_body_observed(
+        &self,
+        corr: u64,
+        module_id: Option<&str>,
+        mut after_build: impl FnMut(),
+    ) -> Result<Vec<u8>, RouterError> {
         let mut cache = self.catalog_cache.lock().unwrap_or_else(|p| p.into_inner());
-        let key = (
-            self.registry
-                .generation()
-                .map_err(|err| RouterError::backend(0, corr, format!("registry error: {err}")))?,
-            self.catalog_readiness_revision
-                .load(std::sync::atomic::Ordering::Acquire),
-        );
-        if cache.key == Some(key) {
-            return Ok(cache.body(module_id));
-        }
-        let ClientControlResponse::CatalogList {
-            generation,
-            mut modules,
-            subc_ops,
-        } = self.catalog_list_snapshot(corr, None, true)?
-        else {
-            unreachable!("catalog snapshot returns a catalog response")
+        let revision = || -> Result<_, RouterError> {
+            Ok((
+                self.registry.catalog_generation().map_err(|err| {
+                    RouterError::backend(0, corr, format!("registry error: {err}"))
+                })?,
+                self.catalog_readiness_revision
+                    .load(std::sync::atomic::Ordering::Acquire),
+            ))
         };
-        let encode = |modules: &[CatalogEntry]| {
-            serde_json::to_vec(&CatalogBody {
-                op: "catalog.list",
-                generation,
-                modules,
-                subc_ops: &subc_ops,
-            })
-            .map_err(|err| {
-                RouterError::backend(0, corr, format!("failed to encode catalog: {err}"))
-            })
-        };
-        let mut filtered = BTreeMap::new();
-        for entry in &mut modules {
-            filtered.insert(
-                entry.module_id.clone(),
-                encode(std::slice::from_ref(entry))?,
+        // Full replies may span several reads; retry raced builds. A filtered
+        // reply captures its entry and generation together and can still be
+        // returned uncached if an unrelated update races with serialization.
+        for _ in 0..3 {
+            let key = revision()?;
+            if cache.key != Some(key) {
+                *cache = CatalogCache {
+                    #[cfg(test)]
+                    builds: cache.builds + 1,
+                    key: Some(key),
+                    ..CatalogCache::default()
+                };
+            }
+            if let Some(body) = cache.body(module_id) {
+                return Ok(body);
+            }
+            let built = self.build_catalog_body(
+                corr,
+                key.0,
+                module_id,
+                subc_protocol::MAX_FRAME_BODY_LEN as usize,
             );
-            entry.requested_declarations = None;
-            entry.approved_declarations = None;
-            entry.effective_declarations = None;
+            after_build();
+            if revision()? != key {
+                if module_id.is_some() {
+                    return built.map(|(body, _)| body);
+                }
+                continue;
+            }
+            let (body, has_entry) = built?;
+            match module_id {
+                None => cache.full = Some(body.clone()),
+                Some(id) if has_entry => cache.filtered = Some((id.to_owned(), body.clone())),
+                _ => {}
+            }
+            return Ok(body);
         }
-        // Only registered IDs occupy the filtered cache; arbitrary absent filters
-        // share the empty reply. No caller-provided value can add cache entries.
-        *cache = CatalogCache {
-            #[cfg(test)]
-            builds: cache.builds + 1,
-            key: Some(key),
-            full: encode(&modules)?,
-            filtered,
-            empty: encode(&[])?,
+        Err(RouterError::backend(
+            0,
+            corr,
+            "catalog changed during serialization",
+        ))
+    }
+
+    fn build_catalog_body(
+        &self,
+        corr: u64,
+        generation: u64,
+        module_id: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<u8>, bool), RouterError> {
+        let (generation, filtered) = if let Some(id) = module_id {
+            self.registry
+                .catalog_module_snapshot(id)
+                .map_err(|err| RouterError::backend(0, corr, format!("registry error: {err}")))?
+        } else {
+            (generation, None)
         };
-        // A concurrent registry or verdict update invalidates this snapshot on
-        // the next request, including an update during the first serialization.
-        if generation != key.0 {
-            cache.key = None;
+        let mut body = CatalogBytes {
+            bytes: Vec::new(),
+            limit,
+        };
+        let encode_error = |err: &dyn std::fmt::Display| {
+            RouterError::backend(0, corr, format!("failed to encode catalog: {err}"))
+        };
+        write!(
+            &mut body,
+            "{{\"op\":\"catalog.list\",\"generation\":{generation},\"modules\":["
+        )
+        .map_err(|err| encode_error(&err))?;
+        let mut has_entry = false;
+        let mut add = |entry: Option<CatalogEntry>| -> Result<(), RouterError> {
+            if let Some(entry) = entry {
+                if has_entry {
+                    body.write_all(b",").map_err(|err| encode_error(&err))?;
+                }
+                serde_json::to_writer(&mut body, &entry).map_err(|err| encode_error(&err))?;
+                has_entry = true;
+            }
+            Ok(())
+        };
+        if module_id.is_some() {
+            add(self.project_catalog_entry(corr, filtered, true)?)?;
+        } else {
+            for id in self
+                .registry
+                .catalog_ids()
+                .map_err(|err| RouterError::backend(0, corr, format!("registry error: {err}")))?
+            {
+                add(self.catalog_entry(corr, &id, false)?)?;
+            }
         }
-        Ok(cache.body(module_id))
+        body.write_all(b"],\"subc_ops\":")
+            .map_err(|err| encode_error(&err))?;
+        serde_json::to_writer(&mut body, &subc_ops()).map_err(|err| encode_error(&err))?;
+        body.write_all(b"}").map_err(|err| encode_error(&err))?;
+        Ok((body.bytes, has_entry))
     }
 
     /// The spawn authority record is the only source of approvals;
@@ -490,64 +574,113 @@ impl ControlHandler {
         corr: u64,
         module_id: Option<&str>,
     ) -> Result<ClientControlResponse, RouterError> {
-        self.catalog_list_snapshot(corr, module_id, module_id.is_some())
-    }
-
-    fn catalog_list_snapshot(
-        &self,
-        corr: u64,
-        module_id: Option<&str>,
-        include_declarations: bool,
-    ) -> Result<ClientControlResponse, RouterError> {
-        let (generation, modules) = self
-            .registry
-            .list_modules_with_nonce_verification()
-            .map_err(|err| RouterError::backend(0, corr, format!("registry error: {err}")))?;
-        let entries = modules
-            .into_iter()
-            .filter(|(registration, _)| {
-                module_id
-                    .map(|wanted| registration.manifest.module_id == wanted)
-                    .unwrap_or(true)
-            })
-            .map(|(registration, nonce_verified)| {
-                let entry = self
-                    .catalog_discovery_entry(&registration, nonce_verified, include_declarations)
-                    .map_err(|err| RouterError::backend(0, corr, err))?;
-                let not_ready = self.not_ready_reason(&registration);
-                let mut entry = entry;
-                entry.roles = registration.manifest.provides;
-                entry.control_ops = registration.control_ops;
-                Ok(entry
-                    .with_ready(not_ready.is_none())
-                    .with_display_name(registration.manifest.display_name)
-                    .with_module_name(registration.manifest.module_name)
-                    .with_icon(registration.manifest.icon)
-                    .with_not_ready(not_ready)
-                    .with_module_version(Some(registration.manifest.module_version))
-                    .with_provenance(registration.manifest.provenance)
-                    .with_capabilities(registration.manifest.capabilities)
-                    .with_self_signals(registration.manifest.self_signals)
-                    .with_events(registration.manifest.events)
-                    .with_operation_delivery(registration.manifest.operation_delivery)
-                    .with_operation_titles(registration.manifest.operation_titles)
-                    .with_operation_groups(registration.manifest.operation_groups)
-                    .with_operation_requires(registration.manifest.operation_requires)
-                    .with_operation_payload(registration.manifest.operation_payload)
-                    .with_flow_operations(registration.manifest.flow_operations)
-                    .with_operation_deferral(registration.manifest.operation_deferral)
-                    .with_confirm_operations(registration.manifest.confirm_operations)
-                    .with_routine_operations(registration.manifest.routine_operations)
-                    .with_rich_ui(registration.manifest.rich_ui)
-                    .with_role_declarations(registration.manifest.role_declarations))
-            })
-            .collect::<Result<Vec<_>, RouterError>>()?;
+        let generation = self.registry.catalog_generation().unwrap();
+        let ids = match module_id {
+            Some(id) => vec![id.to_owned()],
+            None => self.registry.catalog_ids().unwrap(),
+        };
+        let mut modules = Vec::new();
+        for id in ids {
+            modules.extend(self.catalog_entry(corr, &id, module_id.is_some())?);
+        }
         Ok(ClientControlResponse::CatalogList {
             generation,
-            modules: entries,
+            modules,
             subc_ops: subc_ops(),
         })
     }
+
+    fn catalog_entry(
+        &self,
+        corr: u64,
+        module_id: &str,
+        include_declarations: bool,
+    ) -> Result<Option<CatalogEntry>, RouterError> {
+        let module = self
+            .registry
+            .catalog_module(module_id)
+            .map_err(|err| RouterError::backend(0, corr, format!("registry error: {err}")))?;
+        self.project_catalog_entry(corr, module, include_declarations)
+    }
+
+    fn project_catalog_entry(
+        &self,
+        corr: u64,
+        module: Option<CatalogModule>,
+        include_declarations: bool,
+    ) -> Result<Option<CatalogEntry>, RouterError> {
+        let Some(module) = module else {
+            return Ok(None);
+        };
+        Ok(Some(match module {
+            CatalogModule::Live {
+                registration,
+                nonce_verified,
+                ready_for_binds,
+            } => {
+                let mut entry = self
+                    .catalog_discovery_entry(&registration, nonce_verified, include_declarations)
+                    .map_err(|err| RouterError::backend(0, corr, err))?;
+                let not_ready = self.not_ready_reason(&registration);
+                entry.state = Some(CatalogState::Running);
+                catalog_manifest_fields(
+                    entry
+                        .with_ready(ready_for_binds && not_ready.is_none())
+                        .with_not_ready(not_ready),
+                    registration.manifest,
+                    registration.control_ops,
+                )
+            }
+            CatalogModule::Installed(id, state, declaration) => {
+                let mut entry = CatalogEntry::new(id, vec![], vec![]).with_ready(false);
+                entry.state = Some(state);
+                if let Some(declaration) = declaration {
+                    if let Some(requested) = &declaration.manifest.provider_declarations {
+                        entry.requested_declarations_digest = declarations_digest(requested).ok();
+                        if include_declarations {
+                            entry.requested_declarations = Some(requested.clone());
+                        }
+                    }
+                    entry = catalog_manifest_fields(
+                        entry,
+                        declaration.manifest,
+                        declaration.control_ops,
+                    );
+                }
+                entry
+            }
+        }))
+    }
+}
+
+fn catalog_manifest_fields(
+    mut entry: CatalogEntry,
+    manifest: subc_protocol::manifest::ModuleManifest,
+    control_ops: Vec<String>,
+) -> CatalogEntry {
+    entry.roles = manifest.provides;
+    entry.control_ops = control_ops;
+    entry.hosts_third_party_code = manifest.hosts_third_party_code;
+    entry
+        .with_display_name(manifest.display_name)
+        .with_module_name(manifest.module_name)
+        .with_icon(manifest.icon)
+        .with_module_version(Some(manifest.module_version))
+        .with_provenance(manifest.provenance)
+        .with_capabilities(manifest.capabilities)
+        .with_self_signals(manifest.self_signals)
+        .with_events(manifest.events)
+        .with_operation_delivery(manifest.operation_delivery)
+        .with_operation_titles(manifest.operation_titles)
+        .with_operation_groups(manifest.operation_groups)
+        .with_operation_requires(manifest.operation_requires)
+        .with_operation_payload(manifest.operation_payload)
+        .with_flow_operations(manifest.flow_operations)
+        .with_operation_deferral(manifest.operation_deferral)
+        .with_confirm_operations(manifest.confirm_operations)
+        .with_routine_operations(manifest.routine_operations)
+        .with_rich_ui(manifest.rich_ui)
+        .with_role_declarations(manifest.role_declarations)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

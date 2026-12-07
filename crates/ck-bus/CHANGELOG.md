@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.53
+
+- Test against subc-daemon 0.61.0 and subc-core 0.24.125.
+
 ## 0.13.52
 
 - Report whether the computer has never linked to a message hub in the live health probe, so unattended setup will not overwrite a previous hub choice.

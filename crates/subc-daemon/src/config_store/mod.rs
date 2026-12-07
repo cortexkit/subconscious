@@ -736,6 +736,36 @@ impl ConfigStore {
             }
             return Ok(());
         }
+        if let Err(error) = self.check_loaded_anchor() {
+            self.state = StoreState::StoreUnverified;
+            self.tamper_activity(
+                "Sealed anchor changed or key access was lost while daemon was running",
+            );
+            return Err(error);
+        }
+        if let Err(error) = self.check_loaded_bytes() {
+            self.state = StoreState::StoreUnverified;
+            self.tamper_activity("Approved store changed while daemon was running");
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Discovery may verify authority but must not reconcile, publish or write
+    /// a refusal back to the configuration store.
+    pub(crate) fn check_for_manifest_probe(&self) -> Result<(), StoreError> {
+        self.usable()?;
+        if self.degraded_key.is_some() || self.pending_anchor.is_some() {
+            return Err(StoreError::new(
+                StoreErrorCode::StoreUnverified,
+                "authority is not fully verified",
+            ));
+        }
+        self.check_loaded_anchor()?;
+        self.check_loaded_bytes()
+    }
+
+    fn check_loaded_anchor(&self) -> Result<(), StoreError> {
         if self.envelope.integrity == IntegrityMode::Sealed {
             #[cfg(test)]
             self.observe_io_thread("keychain_load");
@@ -757,16 +787,16 @@ impl ConfigStore {
                 covered || waiting
             });
             if !valid {
-                self.state = StoreState::StoreUnverified;
-                self.tamper_activity(
-                    "Sealed anchor changed or key access was lost while daemon was running",
-                );
                 return Err(StoreError::new(
                     StoreErrorCode::StoreUnverified,
                     "restore sealed key/anchor access",
                 ));
             }
         }
+        Ok(())
+    }
+
+    fn check_loaded_bytes(&self) -> Result<(), StoreError> {
         if self.state == StoreState::Unstamped && self.pending_anchor.is_none() {
             return Ok(());
         }
@@ -774,8 +804,6 @@ impl ConfigStore {
         self.observe_io_thread("store_hash");
         let actual = disk::read(&self.path()).map(|bytes| bytes.as_deref().map(hash));
         if !matches!(actual, Ok(digest) if digest == self.expected_digest) {
-            self.state = StoreState::StoreUnverified;
-            self.tamper_activity("Approved store changed while daemon was running");
             return Err(StoreError::new(
                 StoreErrorCode::StoreTampered,
                 "approved store changed",

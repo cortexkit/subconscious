@@ -18,6 +18,7 @@ mod bind_compat;
 pub mod bootstrap;
 pub mod caller_identity;
 pub(crate) mod capability_requirements;
+mod catalog_manifest_store;
 #[cfg(target_os = "linux")]
 mod cgroup_recovery;
 mod child_output;

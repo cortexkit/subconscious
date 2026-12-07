@@ -1611,6 +1611,19 @@ async fn serve_bound_daemon(
         .as_ref()
         .and_then(|path| path.parent())
         .map(Path::to_path_buf);
+    if let Some(run_dir) = &activity_run_dir {
+        let (records, writer) =
+            crate::catalog_manifest_store::open(run_dir.join("catalog-manifests.json")).await;
+        if let Err(error) = registry.set_catalog_store(
+            records,
+            writer,
+            configured_modules
+                .iter()
+                .map(|module| (module.module_id.clone(), module.protocol)),
+        ) {
+            warn!(%error, "could not initialize catalog manifests");
+        }
+    }
     let supervisor = match terminal_journal_path {
         Some(path) => supervisor.with_terminal_journal(path, daemon_incarnation.clone()),
         None => supervisor,
@@ -1625,6 +1638,13 @@ async fn serve_bound_daemon(
     };
     #[cfg(target_os = "linux")]
     let supervisor = supervisor.with_cgroup_placement(cgroup_placement);
+    #[cfg(target_os = "linux")]
+    // Discover probe fences under the trusted placement before publishing
+    // a listener or registering any configured module with the supervisor.
+    supervisor
+        .recover_catalog_probes()
+        .await
+        .map_err(BootstrapError::ManifestProbeRecovery)?;
     // Collect per-module route.bind relay overrides BEFORE handing the
     // `configured_modules` vector to the supervisor (which only needs each
     // module's `drain_timeout_ms`). Each entry was filled in by parse-time
@@ -1956,13 +1976,27 @@ async fn serve_bound_daemon(
     {
         tokio::select! {
             result = serve_task.join() => {
+                supervisor.finish_catalog_probes().await;
                 return result.map_err(BootstrapError::ServeJoin)?.map_err(BootstrapError::Serve);
             }
             _ = terminate.recv() => {}
         }
+        // Cancel probes before waiting on any in-place upgrade to unwind: a
+        // probing actor holds a background-work lease until its child is gone.
+        supervisor.cancel_catalog_probes();
+        let second_sigterm = async {
+            terminate.recv().await;
+            std::time::Instant::now()
+        };
+        tokio::pin!(second_sigterm);
+        let mut escalation_started = None;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(runtime) = &upgrade_runtime {
-            runtime.shutdown().await;
+            tokio::select! {
+                biased;
+                _ = runtime.shutdown() => {},
+                at = second_sigterm.as_mut() => escalation_started = Some(at),
+            }
         }
         // First, before the notice, the drain, or any connection close: from
         // here on a module exit is recorded as `daemon_shutdown` and never
@@ -1977,14 +2011,12 @@ async fn serve_bound_daemon(
             drop(serve_task);
             drop(local_serve_task);
         };
-        let second_sigterm = async {
-            terminate.recv().await;
-            std::time::Instant::now()
-        };
-        tokio::pin!(second_sigterm);
         // Keep the drain's start even if a second SIGTERM cancels the future.
         let drain_started = tokio::time::Instant::now();
-        let mut escalation_started = tokio::select! {
+        if escalation_started.is_some() {
+            stop_accepting_connections();
+        } else {
+            escalation_started = tokio::select! {
             biased;
             at = second_sigterm.as_mut() => {
                 info!("second SIGTERM: abandoning daemon shutdown wait");
@@ -1996,7 +2028,8 @@ async fn serve_bound_daemon(
                 }
                 None
             }
-        };
+            };
+        }
         // Supervised modules lead their own process groups, so a service
         // manager's kill of this process's group does not reach them. (A
         // systemd unit with KillMode=control-group kills by cgroup instead and
@@ -2019,15 +2052,19 @@ async fn serve_bound_daemon(
                 "daemon shutdown wait ended after second SIGTERM"
             );
         }
+        let _ = timeout(Duration::from_secs(1), registry.catalog_flush()).await;
         info!("daemon exiting: SIGTERM shutdown complete");
         Ok(())
     }
     #[cfg(not(unix))]
-    serve_task
-        .join()
-        .await
-        .map_err(BootstrapError::ServeJoin)?
-        .map_err(BootstrapError::Serve)
+    {
+        let result = serve_task.join().await;
+        supervisor.finish_catalog_probes().await;
+        let _ = timeout(Duration::from_secs(1), registry.catalog_flush()).await;
+        result
+            .map_err(BootstrapError::ServeJoin)?
+            .map_err(BootstrapError::Serve)
+    }
 }
 
 fn normalized_build_provenance(value: &str) -> Option<String> {
@@ -2814,6 +2851,8 @@ fn start_lock_path(connection_file_path: &Path) -> PathBuf {
 #[non_exhaustive]
 pub enum BootstrapError {
     ConfigStore(String),
+    #[cfg(target_os = "linux")]
+    ManifestProbeRecovery(io::Error),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Resume(io::Error),
     /// The bound server could not authenticate its own readiness probe.
@@ -2888,6 +2927,8 @@ impl fmt::Display for BootstrapError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ConfigStore(error) => write!(f, "configuration store startup refused: {error}"),
+            #[cfg(target_os = "linux")]
+            Self::ManifestProbeRecovery(error) => write!(f, "manifest probe cgroup recovery failed: {error}"),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Resume(error) => write!(f, "daemon handover refused: {error}"),
             Self::StartupNotServing => write!(f, "bound daemon did not authenticate its readiness probe; connection file was not published"),
@@ -2970,6 +3011,8 @@ impl Error for BootstrapError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::ConfigStore(_) => None,
+            #[cfg(target_os = "linux")]
+            Self::ManifestProbeRecovery(error) => Some(error),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Resume(source) => Some(source),
             Self::StartupNotServing => None,

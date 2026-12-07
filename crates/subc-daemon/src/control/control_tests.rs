@@ -57,6 +57,11 @@ mod route_opener {
 }
 mod catalog_declarations {
     include!("catalog_tests.rs");
+    #[cfg(unix)]
+    mod installed {
+        use super::*;
+        include!("catalog_installed_tests.rs");
+    }
 }
 mod activity_read {
     include!("../activity_read_tests.rs");
@@ -2637,6 +2642,10 @@ fn catalog_list_without_rich_ui_or_nonce_keeps_legacy_entry_bytes() {
 // Preserve the legacy-field byte pins while discovery adds optional facts.
 fn catalog_legacy_projection(mut entry: CatalogEntry) -> CatalogEntry {
     assert_eq!(entry.first_party, Some(false));
+    assert_eq!(
+        entry.state.take(),
+        Some(subc_control::CatalogState::Running)
+    );
     entry.incarnation = None;
     entry.spawn = None;
     entry.first_party = None;

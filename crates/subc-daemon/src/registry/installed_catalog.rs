@@ -1,0 +1,539 @@
+//! Catalog-only state joined with published registrations under the registry lock.
+
+use super::*;
+use crate::catalog_manifest_store::{Declaration, Record, Records, Writer};
+use crate::supervise::ModuleState;
+use subc_control::{CatalogState, ModuleProtocol};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CatalogLifecycle {
+    pub(crate) state: ModuleState,
+    pub(crate) enabled: bool,
+    pub(crate) draining_to_replace: bool,
+}
+
+impl CatalogLifecycle {
+    fn replacing(self) -> bool {
+        self.state == ModuleState::Restarting
+            || (self.state == ModuleState::Draining && self.draining_to_replace)
+    }
+
+    fn state(self, registered: bool, replacing: bool) -> CatalogState {
+        // Supervisor state              Catalog state
+        // Starting / Running            Running once published; else Starting or Restarting
+        // Unresponsive                  Running while published (health is separate)
+        // Restarting / replacement drain Restarting until the replacement publishes
+        // Stop / disable / shutdown drain Running while published; else Stopped or Disabled
+        // Stopped / Disabled / Failed   Running if published; else Stopped / Disabled / Failed
+        use ModuleState as S;
+        match self.state {
+            S::Restarting => CatalogState::Restarting,
+            S::Draining if self.draining_to_replace => CatalogState::Restarting,
+            _ if registered => CatalogState::Running,
+            S::Stopped => CatalogState::Stopped,
+            S::Disabled => CatalogState::Disabled,
+            S::Failed => CatalogState::Failed,
+            S::Draining if !self.enabled => CatalogState::Disabled,
+            S::Draining => CatalogState::Stopped,
+            S::Starting | S::Running | S::Unresponsive if replacing => CatalogState::Restarting,
+            S::Starting | S::Running | S::Unresponsive => CatalogState::Starting,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Installed {
+    token: u64,
+    protocol: ModuleProtocol,
+    lifecycle: CatalogLifecycle,
+    replacing: bool,
+    /// A fast child can publish before the supervisor marks its process running.
+    published_replacement: bool,
+    swapping: bool,
+    probe_current: bool,
+}
+
+impl Installed {
+    fn ready_for_binds(&self) -> bool {
+        !matches!(
+            self.lifecycle.state,
+            ModuleState::Draining | ModuleState::Unresponsive
+        )
+    }
+
+    fn state(&self, registered: bool) -> CatalogState {
+        if self.published_replacement && registered {
+            CatalogState::Running
+        } else if self.swapping {
+            CatalogState::Restarting
+        } else {
+            self.lifecycle.state(registered, self.replacing)
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct InstalledCatalog {
+    next_token: u64,
+    installed: BTreeMap<String, Installed>,
+    records: Records,
+    record_sequence: u64,
+    writer: Option<Writer>,
+}
+
+pub(crate) enum CatalogModule {
+    Live {
+        registration: Box<ModuleRegistration>,
+        nonce_verified: bool,
+        ready_for_binds: bool,
+    },
+    Installed(String, CatalogState, Option<Box<Declaration>>),
+}
+
+impl RegistryInner {
+    fn published(&self, id: &str) -> Option<&RegisteredModule> {
+        self.modules
+            .get(id)
+            .filter(|entry| !self.unpublished.contains(&entry.connection_id))
+    }
+
+    pub(super) fn record_catalog_registration(
+        &mut self,
+        registration: &ModuleRegistration,
+        published: bool,
+    ) {
+        let id = &registration.manifest.module_id;
+        let Some(installed) = self.installed_catalog.installed.get_mut(id) else {
+            return;
+        };
+        if installed.protocol == ModuleProtocol::None {
+            return;
+        }
+        if published {
+            installed.swapping = false;
+            installed.published_replacement |= installed.lifecycle.replacing();
+            installed.replacing = false;
+        }
+        let sequence = self.installed_catalog.next_record_sequence();
+        self.installed_catalog.records.insert(
+            id.clone(),
+            Arc::new(Record::Registration {
+                sequence,
+                declaration: Box::new(Declaration {
+                    manifest: registration.manifest.clone(),
+                    control_ops: registration.control_ops.clone(),
+                }),
+            }),
+        );
+        self.installed_catalog.persist();
+    }
+}
+
+impl InstalledCatalog {
+    fn next_record_sequence(&mut self) -> u64 {
+        self.record_sequence = self.record_sequence.saturating_add(1);
+        self.record_sequence
+    }
+
+    fn persist(&self) {
+        if let Some(writer) = &self.writer {
+            writer.publish(&self.records);
+        }
+    }
+}
+
+impl Registry {
+    pub(crate) fn set_catalog_store(
+        &self,
+        mut records: Records,
+        writer: Writer,
+        configured: impl Iterator<Item = (String, ModuleProtocol)>,
+    ) -> Result<(), RegistryError> {
+        let module_ids: HashSet<_> = configured
+            .filter_map(|(id, protocol)| (protocol == ModuleProtocol::Subc).then_some(id))
+            .collect();
+        let old_len = records.len();
+        records.retain(|id, _| module_ids.contains(id));
+        let mut inner = self.lock_inner()?;
+        let catalog = &mut inner.installed_catalog;
+        catalog.record_sequence = records
+            .values()
+            .map(|record| record.sequence())
+            .max()
+            .unwrap_or_default();
+        catalog.records = records;
+        catalog.writer = Some(writer);
+        if old_len != catalog.records.len() {
+            catalog.persist();
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn catalog_flush(&self) {
+        let writer = self
+            .lock_inner()
+            .ok()
+            .and_then(|inner| inner.installed_catalog.writer.clone());
+        if let Some(writer) = writer {
+            writer.flush().await;
+        }
+    }
+
+    pub(crate) fn catalog_install(
+        &self,
+        id: &str,
+        protocol: ModuleProtocol,
+        lifecycle: CatalogLifecycle,
+    ) -> Result<u64, RegistryError> {
+        let mut inner = self.lock_inner()?;
+        let catalog = &mut inner.installed_catalog;
+        catalog.next_token = catalog.next_token.wrapping_add(1);
+        let token = catalog.next_token;
+        catalog.installed.insert(
+            id.to_string(),
+            Installed {
+                token,
+                protocol,
+                lifecycle,
+                replacing: false,
+                published_replacement: false,
+                swapping: false,
+                probe_current: false,
+            },
+        );
+        if protocol == ModuleProtocol::Subc || inner.published(id).is_some() {
+            inner.bump_catalog_generation();
+        }
+        Ok(token)
+    }
+
+    pub(crate) fn catalog_reconfigure(
+        &self,
+        id: &str,
+        protocol: ModuleProtocol,
+        program_changed: bool,
+    ) {
+        let Ok(mut inner) = self.lock_inner() else {
+            return;
+        };
+        let catalog = &mut inner.installed_catalog;
+        let Some(installed) = catalog.installed.get_mut(id) else {
+            return;
+        };
+        let protocol_changed = installed.protocol != protocol;
+        installed.protocol = protocol;
+        if protocol == ModuleProtocol::None {
+            if catalog.records.remove(id).is_some() {
+                catalog.persist();
+            }
+        } else if program_changed {
+            installed.probe_current = false;
+        }
+        if protocol_changed || program_changed {
+            inner.bump_catalog_generation();
+        }
+    }
+
+    pub(crate) fn catalog_remove(&self, id: &str) {
+        let Ok(mut inner) = self.lock_inner() else {
+            return;
+        };
+        let catalog = &mut inner.installed_catalog;
+        let removed = catalog.installed.remove(id);
+        if catalog.records.remove(id).is_some() {
+            catalog.persist();
+        }
+        if removed.is_some_and(|module| module.protocol == ModuleProtocol::Subc)
+            || inner.published(id).is_some()
+        {
+            inner.bump_catalog_generation();
+        }
+    }
+
+    pub(crate) fn catalog_lifecycle_changed(
+        &self,
+        id: &str,
+        token: u64,
+        lifecycle: CatalogLifecycle,
+    ) {
+        let Ok(mut inner) = self.lock_inner() else {
+            return;
+        };
+        let registered = inner.published(id).is_some();
+        let Some(installed) = inner.installed_catalog.installed.get_mut(id) else {
+            return;
+        };
+        if installed.token != token {
+            return;
+        }
+        let before = (
+            installed.state(registered),
+            registered && installed.ready_for_binds(),
+        );
+        if lifecycle.replacing() && !installed.lifecycle.replacing() {
+            installed.replacing = true;
+            installed.published_replacement = false;
+        } else if !lifecycle.replacing() {
+            installed.published_replacement = false;
+            if registered
+                || matches!(
+                    lifecycle.state,
+                    ModuleState::Stopped | ModuleState::Disabled | ModuleState::Failed
+                )
+            {
+                installed.replacing = false;
+            }
+        }
+        installed.lifecycle = lifecycle;
+        if installed.protocol == ModuleProtocol::Subc
+            && (
+                installed.state(registered),
+                registered && installed.ready_for_binds(),
+            ) != before
+        {
+            inner.bump_catalog_generation();
+        }
+    }
+
+    pub(crate) fn catalog_generation(&self) -> Result<u64, RegistryError> {
+        Ok(self.lock_inner()?.catalog_generation)
+    }
+
+    pub(crate) fn catalog_swapping(&self, id: &str, swapping: bool) {
+        let Ok(mut inner) = self.lock_inner() else {
+            return;
+        };
+        if let Some(installed) = inner.installed_catalog.installed.get_mut(id) {
+            if installed.protocol == ModuleProtocol::Subc && installed.swapping != swapping {
+                installed.swapping = swapping;
+                inner.bump_catalog_generation();
+            }
+        }
+    }
+
+    pub(crate) fn catalog_needs_probe(&self, id: &str) -> bool {
+        self.lock_inner().is_ok_and(|inner| {
+            let catalog = &inner.installed_catalog;
+            catalog
+                .installed
+                .get(id)
+                .is_some_and(|module| module.protocol == ModuleProtocol::Subc)
+                && !catalog
+                    .records
+                    .get(id)
+                    .is_some_and(|record| matches!(record.as_ref(), Record::Registration { .. }))
+        })
+    }
+
+    pub(crate) fn catalog_reuse_probe(&self, id: &str, token: u64, identity: &str) -> bool {
+        let Ok(mut inner) = self.lock_inner() else {
+            return true;
+        };
+        let catalog = &mut inner.installed_catalog;
+        let Some(installed) = catalog.installed.get_mut(id) else {
+            return true;
+        };
+        if installed.token != token || installed.protocol != ModuleProtocol::Subc {
+            return true;
+        }
+        match catalog.records.get(id).map(Arc::as_ref) {
+            Some(Record::Registration { .. }) => true,
+            Some(Record::Probe {
+                identity: saved,
+                declaration,
+                ..
+            }) if saved == identity => {
+                let changed = !installed.probe_current && declaration.is_some();
+                installed.probe_current = true;
+                if changed {
+                    inner.bump_catalog_generation();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn catalog_record_probe(
+        &self,
+        id: &str,
+        token: u64,
+        identity: String,
+        declaration: Option<Declaration>,
+    ) {
+        let Ok(mut inner) = self.lock_inner() else {
+            return;
+        };
+        let catalog = &mut inner.installed_catalog;
+        let Some(installed) = catalog.installed.get_mut(id) else {
+            return;
+        };
+        if installed.token != token
+            || installed.protocol != ModuleProtocol::Subc
+            || matches!(
+                catalog.records.get(id).map(Arc::as_ref),
+                Some(Record::Registration { .. })
+            )
+        {
+            return;
+        }
+        let changed = declaration.is_some() || installed.probe_current;
+        installed.probe_current = true;
+        let sequence = catalog.next_record_sequence();
+        catalog.records.insert(
+            id.to_owned(),
+            Arc::new(Record::Probe {
+                sequence,
+                identity,
+                declaration: declaration.map(Box::new),
+            }),
+        );
+        catalog.persist();
+        if changed {
+            inner.bump_catalog_generation();
+        }
+    }
+
+    pub(crate) fn catalog_ids(&self) -> Result<Vec<String>, RegistryError> {
+        let inner = self.lock_inner()?;
+        Ok(inner
+            .modules
+            .keys()
+            .chain(inner.installed_catalog.installed.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect())
+    }
+
+    pub(crate) fn catalog_module(&self, id: &str) -> Result<Option<CatalogModule>, RegistryError> {
+        self.catalog_module_snapshot(id).map(|(_, module)| module)
+    }
+
+    pub(crate) fn catalog_module_snapshot(
+        &self,
+        id: &str,
+    ) -> Result<(u64, Option<CatalogModule>), RegistryError> {
+        let inner = self.lock_inner()?;
+        let generation = inner.catalog_generation;
+        let catalog = &inner.installed_catalog;
+        let registration = inner.published(id);
+        let installed = catalog.installed.get(id);
+        if installed.is_some_and(|module| module.protocol == ModuleProtocol::None) {
+            return Ok((generation, None));
+        }
+        let state = installed.map_or(CatalogState::Running, |module| {
+            module.state(registration.is_some())
+        });
+        if let Some(registration) = registration.filter(|_| state == CatalogState::Running) {
+            return Ok((
+                generation,
+                Some(CatalogModule::Live {
+                    registration: Box::new(registration.registration.clone()),
+                    nonce_verified: inner.nonce_verified.contains(&registration.connection_id),
+                    ready_for_binds: installed.is_none_or(Installed::ready_for_binds),
+                }),
+            ));
+        }
+        Ok((
+            generation,
+            installed.map(|installed| {
+                let declaration = match catalog.records.get(id).map(Arc::as_ref) {
+                    Some(Record::Registration { declaration, .. }) => Some(declaration),
+                    Some(Record::Probe { declaration, .. }) if installed.probe_current => {
+                        declaration.as_ref()
+                    }
+                    _ => None,
+                };
+                CatalogModule::Installed(id.to_owned(), state, declaration.cloned())
+            }),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_probe_cache_keeps_only_the_latest_identity_until_registration() {
+        let registry = Registry::default();
+        let id = "sample-probe";
+        let token = registry
+            .catalog_install(
+                id,
+                ModuleProtocol::Subc,
+                CatalogLifecycle {
+                    state: ModuleState::Disabled,
+                    enabled: false,
+                    draining_to_replace: false,
+                },
+            )
+            .unwrap();
+        let declaration = Declaration {
+            manifest: ModuleManifest::builder(id, "0.1.0").build(),
+            control_ops: vec![],
+        };
+        registry.catalog_record_probe(id, token, "old-content".into(), Some(declaration));
+        registry.catalog_record_probe(id, token, "new-content".into(), None);
+        assert!(!registry.catalog_reuse_probe(id, token, "old-content"));
+        assert!(registry.catalog_reuse_probe(id, token, "new-content"));
+        assert!(matches!(
+            registry.catalog_module(id).unwrap(),
+            Some(CatalogModule::Installed(_, CatalogState::Disabled, None))
+        ));
+
+        registry
+            .register_with_control_ops(
+                ModuleManifest::builder(id, "0.2.0").build(),
+                subc_protocol::PROTOCOL_VERSION,
+                ConnectionId::new(1),
+                vec![],
+            )
+            .unwrap();
+        assert!(!registry.catalog_needs_probe(id));
+        assert!(registry.catalog_reuse_probe(id, token, "old-content"));
+        assert!(matches!(registry.catalog_module(id).unwrap(),
+            Some(CatalogModule::Live { registration, .. })
+                if registration.manifest.module_version == "0.2.0"));
+    }
+
+    #[test]
+    fn catalog_state_maps_supervisor_state_and_publication() {
+        use CatalogState as C;
+        use ModuleState as S;
+        for (state, enabled, draining_to_replace, registered, replacing, expected) in [
+            (S::Starting, true, false, false, false, C::Starting),
+            (S::Starting, true, false, false, true, C::Restarting),
+            (S::Starting, true, false, true, false, C::Running),
+            (S::Running, true, false, false, false, C::Starting),
+            (S::Running, true, false, false, true, C::Restarting),
+            (S::Running, true, false, true, false, C::Running),
+            (S::Unresponsive, true, false, true, false, C::Running),
+            (S::Unresponsive, true, false, false, false, C::Starting),
+            (S::Restarting, true, false, false, true, C::Restarting),
+            (S::Draining, true, true, true, true, C::Restarting),
+            (S::Draining, true, false, true, false, C::Running),
+            (S::Draining, false, false, true, false, C::Running),
+            (S::Draining, true, false, false, false, C::Stopped),
+            (S::Draining, false, false, false, false, C::Disabled),
+            (S::Stopped, true, false, false, false, C::Stopped),
+            (S::Stopped, true, false, true, false, C::Running),
+            (S::Disabled, false, false, false, false, C::Disabled),
+            (S::Disabled, false, false, true, false, C::Running),
+            (S::Failed, true, false, false, false, C::Failed),
+            (S::Failed, true, false, true, false, C::Running),
+        ] {
+            let lifecycle = CatalogLifecycle {
+                state,
+                enabled,
+                draining_to_replace,
+            };
+            assert_eq!(
+                lifecycle.state(registered, replacing),
+                expected,
+                "{lifecycle:?}"
+            );
+        }
+    }
+}

@@ -222,6 +222,7 @@ impl SupervisorHandle {
                 .inner
                 .removed
                 .store(true, std::sync::atomic::Ordering::Release);
+            module.inner.registry.catalog_remove(module_id);
         }
         self.update_configured_ids(|ids| {
             ids.remove(module_id);

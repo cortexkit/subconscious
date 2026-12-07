@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.61.0
+
+- Keep installed modules in `catalog.list` and `catalog.watch` and report their
+  lifecycle state. Retain the last accepted declarations for modules that are
+  not running, with bounded storage that favors recent registrations. A
+  filtered lookup stays available during changes to other modules. Manifest
+  probes use the launcher's containment and cannot overlap a new launch while
+  their container is still populated, including across a Linux daemon restart.
+  Route admission is unchanged.
+
 ## 0.60.6
 
 - Return Balanced and the seven rules that never change at any safety level in

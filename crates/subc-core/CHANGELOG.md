@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.125
+
+- Build against subc-daemon 0.61.0, which lists installed modules in the catalog.
+
 ## 0.24.124
 
 - Unattended `ck setup` and `ck upgrade` make the computer its own message hub if no hub is selected and the message bus confirms it has never linked to one. Existing links and `ck setup --add-computer` keep their behavior. Upgrade reports the hub step separately without rolling back a successful install if the step fails.

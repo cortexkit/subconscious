@@ -167,6 +167,11 @@ async fn run_swap_inner(
             }
         };
 
+    registry.catalog_swapping(module_id, true);
+    let _catalog_swap = CatalogSwap {
+        registry,
+        module_id,
+    };
     // The candidate takes whichever cgroup the incumbent is not using.
     let candidate_alternate = !lock_snapshot(snapshot)
         .map(|state| state.in_alternate_slot)
@@ -526,6 +531,17 @@ async fn run_swap_inner(
         incumbent_generation,
     )
     .await;
+}
+
+struct CatalogSwap<'a> {
+    registry: &'a Registry,
+    module_id: &'a str,
+}
+
+impl Drop for CatalogSwap<'_> {
+    fn drop(&mut self) {
+        self.registry.catalog_swapping(self.module_id, false);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

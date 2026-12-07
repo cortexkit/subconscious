@@ -6,7 +6,12 @@
 #[path = "supervise/audit_identity_tests.rs"]
 mod audit_identity_tests;
 
+mod catalog;
+mod catalog_probe;
+#[cfg(target_os = "linux")]
+pub(crate) mod catalog_probe_cgroup;
 mod spawn;
+use catalog::SnapshotGuard;
 #[cfg(target_os = "linux")]
 #[cfg(test)]
 use spawn::apply_cgroup_placement;
@@ -633,6 +638,7 @@ pub struct ModuleStatus {
 
 #[derive(Debug, Clone, PartialEq)]
 struct SupervisorSnapshot {
+    catalog: Option<catalog::LifecycleObserver>,
     admission_refused: Option<String>,
     #[cfg(windows)]
     nonce_pipe_refusal: Option<&'static str>,
@@ -760,6 +766,7 @@ impl SupervisorSnapshot {
 
     fn new(state: ModuleState, enabled: bool) -> Self {
         Self {
+            catalog: None,
             admission_refused: None,
             #[cfg(windows)]
             nonce_pipe_refusal: None,
@@ -2170,7 +2177,7 @@ fn lock_snapshot_for_control<'a>(
     snapshot: &'a SharedSnapshot,
     module_id: &str,
     caller: &'static str,
-) -> Result<std::sync::MutexGuard<'a, SupervisorSnapshot>, SuperviseError> {
+) -> Result<SnapshotGuard<'a>, SuperviseError> {
     let started_at = Instant::now();
     let guard = lock_snapshot(snapshot)?;
     let waited = started_at.elapsed();
@@ -2185,11 +2192,9 @@ fn lock_snapshot_for_control<'a>(
     Ok(guard)
 }
 
-fn lock_snapshot(
-    snapshot: &SharedSnapshot,
-) -> Result<std::sync::MutexGuard<'_, SupervisorSnapshot>, SuperviseError> {
+fn lock_snapshot(snapshot: &SharedSnapshot) -> Result<SnapshotGuard<'_>, SuperviseError> {
     let guard = match snapshot.try_lock() {
-        Ok(guard) => return Ok(guard),
+        Ok(guard) => return Ok(SnapshotGuard::new(guard)),
         Err(TryLockError::Poisoned(guard)) => Err(guard),
         Err(TryLockError::WouldBlock) => {
             // A held launch record must not pin a daemon worker: that worker
@@ -2203,7 +2208,9 @@ fn lock_snapshot(
             }
         }
     };
-    guard.map_err(|_| SuperviseError::StatePoisoned { module_id: None })
+    guard
+        .map(SnapshotGuard::new)
+        .map_err(|_| SuperviseError::StatePoisoned { module_id: None })
 }
 
 #[cfg(all(test, unix))]
@@ -2215,7 +2222,7 @@ mod suspended_spawn_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "supervise/cgroup_reap_tests.rs"]
-mod cgroup_reap_tests;
+pub(crate) mod cgroup_reap_tests;
 
 #[cfg(test)]
 #[path = "supervise/supervise_tests.rs"]

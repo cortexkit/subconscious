@@ -105,6 +105,7 @@ pub(super) async fn supervise_loop(
     mut commands: mpsc::Receiver<SupervisorCommand>,
 ) {
     let mut health_probe = HealthProbeRuntime::default();
+    let mut catalog_probe = catalog_probe::ProbeAttempt::default();
     // Registry writes (including embedded callers) notify this module only.
     // Subscribe before the first refresh; watch retains changes that arrive
     // while commands or probes are running. No polling fallback is needed.
@@ -768,6 +769,12 @@ pub(super) async fn supervise_loop(
                 }
             }
         } else {
+            let probe_retry = if let Some(_work) = upgrades.background_work() {
+                catalog_probe.probe_idle(&spec, &runtime, &snapshot).await;
+                catalog_probe.retry_at()
+            } else {
+                None
+            };
             let slow_retry = lock_snapshot(&snapshot).ok().and_then(|state| {
                 (state.enabled && state.state == ModuleState::Failed)
                     .then_some(state.failed_retry.pending)
@@ -781,7 +788,7 @@ pub(super) async fn supervise_loop(
                     command = commands.recv() => command,
                     _ = previous_instance_recheck.tick() => {
                         let Some(_work) = upgrades.background_work() else { continue; };
-                        if runtime.child_roster.previous_instance_pid(&spec.module_id).is_none() {
+                        if runtime.child_roster.previous_instance(&spec.module_id).is_none() {
                             let enabled = lock_snapshot(&snapshot).is_ok_and(|state| state.enabled);
                             if enabled && !runtime.child_roster.is_closed() {
                                 process_liveness.track(spec.module_id.clone(), Arc::clone(&snapshot));
@@ -813,6 +820,12 @@ pub(super) async fn supervise_loop(
                     biased;
                     _ = upgrade_events.changed() => continue,
                     command = commands.recv() => command,
+                    _ = async {
+                        match probe_retry {
+                            Some(retry) => sleep_until(retry).await,
+                            None => std::future::pending().await,
+                        }
+                    } => continue,
                     _ = async {
                         match slow_retry {
                             Some(retry) => sleep_until(retry.deadline).await,
@@ -1839,6 +1852,13 @@ fn stage_supervisor_configuration(
     if let Some(handle) = &runtime.supervisor_handle {
         handle.apply_identity_configuration(&next_spec);
     }
+    runtime.registry.catalog_reconfigure(
+        &next_spec.module_id,
+        next_spec.protocol,
+        next_spec.program != spec.program
+            || catalog_probe::environment_changed(&spec.env, &next_spec.env)
+            || next_spec.script != spec.script,
+    );
     let launch_changed = *spec != next_spec;
     *spec = next_spec;
     if launch_changed {

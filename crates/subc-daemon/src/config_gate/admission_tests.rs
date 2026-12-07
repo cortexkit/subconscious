@@ -4,6 +4,11 @@ use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 #[path = "audit_registration_tests.rs"]
 mod audit_registration;
+#[cfg(target_os = "linux")]
+mod catalog_manifest_probe {
+    use super::*;
+    include!("catalog_manifest_probe_tests.rs");
+}
 
 fn channel_handle() -> SupervisorHandle {
     let handle = SupervisorHandle::new();

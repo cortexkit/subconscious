@@ -641,6 +641,31 @@ impl RuntimeOwner {
                 .decision(&spec.module_id)?
                 .cloned()
         };
+        self.capture_spawn_program(spec, authority, true)
+    }
+
+    pub(crate) fn prepare_manifest_probe(&self, spec: &ModuleSpec) -> Result<SpawnAdmission> {
+        let authority = {
+            let state = self.inner.try_lock().map_err(|_| {
+                GateError::new(
+                    "config_delivery_deferred",
+                    "configuration publication is busy",
+                )
+            })?;
+            state.store.check_for_manifest_probe()?;
+            AdmissionCache::from_state(&state)
+                .decision(&spec.module_id)?
+                .cloned()
+        };
+        self.capture_spawn_program(spec, authority, false)
+    }
+
+    fn capture_spawn_program(
+        &self,
+        spec: &ModuleSpec,
+        authority: Option<ModuleAdmission>,
+        record_refusals: bool,
+    ) -> Result<SpawnAdmission> {
         let launch = if let Some(authority) = &authority {
             let entry = authority
                 .snapshot
@@ -664,11 +689,13 @@ impl RuntimeOwner {
                 Ok(launch) => launch,
                 Err(error) => {
                     if program::definite_program_change(&approved) {
-                        if !self.record_program_refusal(
-                            &spec.module_id,
-                            &authority.program_base,
-                            subc_config::raw_digest(error.detail.as_bytes()),
-                        )? {
+                        if record_refusals
+                            && !self.record_program_refusal(
+                                &spec.module_id,
+                                &authority.program_base,
+                                subc_config::raw_digest(error.detail.as_bytes()),
+                            )?
+                        {
                             return Err(GateError::new(
                                 "config_delivery_deferred",
                                 "program approval changed during capture",
@@ -680,7 +707,13 @@ impl RuntimeOwner {
                 }
             };
             if launch.inputs != approved {
-                if !self.refuse_program(&spec.module_id, &authority.program_base, &launch.inputs)? {
+                if record_refusals
+                    && !self.refuse_program(
+                        &spec.module_id,
+                        &authority.program_base,
+                        &launch.inputs,
+                    )?
+                {
                     return Err(GateError::new(
                         "config_delivery_deferred",
                         "program approval changed during capture",

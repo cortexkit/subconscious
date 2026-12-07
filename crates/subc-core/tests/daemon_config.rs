@@ -14,8 +14,8 @@ use std::{
 use cortexkit_test_support::ScratchDir;
 use serde_json::{json, Value};
 use subc_control::{
-    ClientControlRequest, ClientControlResponse, ConsumerIdentity, ReloadPathAgreement,
-    SupervisorEntry, SupervisorRescanResult,
+    CatalogState, ClientControlRequest, ClientControlResponse, ConsumerIdentity,
+    ReloadPathAgreement, SupervisorEntry, SupervisorRescanResult,
 };
 use subc_daemon::{
     bootstrap::{run_with_config, run_with_daemon_config_path, BootstrapConfig},
@@ -324,7 +324,12 @@ async fn disabled_configured_module_is_listed_then_enable_spawns_and_registers()
     )
     .await;
     assert_eq!(entry.module_id, module_id);
-    assert_catalog_modules(&daemon.connection_file_path, Some(module_id), 10, 0).await;
+    let modules = catalog_modules(&daemon.connection_file_path, Some(module_id), 10).await;
+    let [entry] = modules.as_slice() else {
+        panic!("expected one installed module: {modules:?}")
+    };
+    assert_eq!(entry.state, Some(CatalogState::Disabled));
+    assert!(!entry.ready);
 
     let mut client = wait_for_client(&daemon.connection_file_path, START_TIMEOUT).await;
     match control_rpc_on_stream(
@@ -1528,7 +1533,14 @@ async fn rescan_applies_enabled_flips_without_daemon_restart() {
         STATE_TIMEOUT,
     )
     .await;
-    wait_for_catalog_absent(&daemon.connection_file_path, module_id, STATE_TIMEOUT).await;
+    let disabled = wait_for_catalog_state(
+        &daemon.connection_file_path,
+        module_id,
+        CatalogState::Disabled,
+        STATE_TIMEOUT,
+    )
+    .await;
+    assert!(!disabled.ready);
 
     fs::write(
         &daemon.config_path,
@@ -2064,17 +2076,31 @@ fn wait_for_catalog_module<'a>(
     module_id: &'a str,
     wait: Duration,
 ) -> impl Future<Output = ()> + 'a {
+    let running = wait_for_catalog_state(path, module_id, CatalogState::Running, wait);
+    async {
+        let _ = running.await;
+    }
+}
+
+#[track_caller]
+fn wait_for_catalog_state<'a>(
+    path: &'a Path,
+    module_id: &'a str,
+    state: CatalogState,
+    wait: Duration,
+) -> impl Future<Output = subc_control::CatalogEntry> + 'a {
     let caller = Location::caller();
     async move {
         let deadline = Instant::now() + wait;
         let mut corr = 2_000;
         loop {
-            if catalog_modules(path, Some(module_id), corr).await.len() == 1 {
-                return;
+            let modules = catalog_modules(path, Some(module_id), corr).await;
+            if matches!(modules.as_slice(), [entry] if entry.state.as_ref() == Some(&state)) {
+                return modules.into_iter().next().unwrap();
             }
             if Instant::now() >= deadline {
                 panic!(
-                    "module {module_id} did not register in catalog within {wait:?} at {caller}"
+                    "module {module_id} did not reach catalog state {state:?} within {wait:?} at {caller}; modules: {modules:?}"
                 );
             }
             corr += 1;
@@ -2583,7 +2609,7 @@ async fn frame_timeout_reports_call_site() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "module never-registers did not register in catalog")]
+#[should_panic(expected = "module never-registers did not reach catalog state Running")]
 async fn catalog_wait_is_bounded_for_unregistered_module() {
     let daemon = RunningDaemon::start("daemon-catalog-wait-bounded", None).await;
     wait_for_catalog_module(

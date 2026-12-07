@@ -7312,8 +7312,8 @@ async fn wait_for_catalog_publication(server: &TestServer, module_id: &str) {
         .await
         .unwrap();
     let corr = 1;
-    // A registry entry can exist before HELLO has installed its forwarding
-    // endpoint. Catalog visibility is the fence that makes route.open ready.
+    // Installed rows and reserved registrations can predate a forwarding
+    // endpoint. Wait for the published registration, not just the module ID.
     timeout(SETUP_TIMEOUT, async {
         loop {
             write_frame(
@@ -7333,7 +7333,10 @@ async fn wait_for_catalog_publication(server: &TestServer, module_id: &str) {
             assert_eq!(frame.header.corr, corr);
             match serde_json::from_slice(&frame.body).unwrap() {
                 ClientControlResponse::CatalogList { modules, .. } => {
-                    if modules.iter().any(|entry| entry.module_id == module_id) {
+                    if modules
+                        .iter()
+                        .any(|entry| entry.module_id == module_id && entry.is_running())
+                    {
                         break;
                     }
                 }
@@ -7342,7 +7345,7 @@ async fn wait_for_catalog_publication(server: &TestServer, module_id: &str) {
         }
     })
     .await
-    .expect("module did not become visible in catalog.list");
+    .expect("module did not become running in catalog.list");
 }
 
 async fn attach_on_stream<S>(

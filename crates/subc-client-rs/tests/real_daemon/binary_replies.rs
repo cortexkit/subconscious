@@ -32,6 +32,7 @@ async fn payload_catalog_bridge_preserves_declarations_and_legacy_wire_bytes() {
         .unwrap();
     assert_eq!(declared.operation_payload.len(), 1);
     assert_eq!(declared.operation_payload["chunk"].max_bytes(), 1_048_576);
+    assert_eq!(declared.state, Some(subc_control::CatalogState::Running));
 
     let mut client = connect_authed_client(&harness.daemon.connection_file)
         .await
@@ -51,10 +52,10 @@ async fn payload_catalog_bridge_preserves_declarations_and_legacy_wire_bytes() {
     write_frame(&mut client, &request).await.unwrap();
     let reply = read_frame_timeout(&mut client).await;
     assert_eq!(reply.header.ty, FrameType::Response);
-    // Pin the legacy fields in the daemon's actual bytes, not a serialization
-    // of the new type. Catalog authority metadata is appended to the entry;
-    // older readers ignore those additions but still receive these bytes.
-    let legacy_entry = br#"{"module_id":"subc-client-rs-legacy-payload","ready":true,"module_version":"1.0.0","roles":[],"control_ops":["route.bind","route.status","health.check"],"incarnation":""#;
+    // Pin the daemon's actual bytes. The additive lifecycle state is present
+    // even for modules that declare no operation payload, and the legacy fields
+    // retain their spelling, values and order.
+    let legacy_entry = br#"{"module_id":"subc-client-rs-legacy-payload","state":"running","ready":true,"module_version":"1.0.0","roles":[],"control_ops":["route.bind","route.status","health.check"],"incarnation":""#;
     assert!(
         reply
             .body

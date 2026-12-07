@@ -600,6 +600,8 @@ impl Supervisor {
                     snapshot.waiting_for_previous_detail = Some(reason.waiting_message(pid));
                 }
             }
+            snapshot.catalog =
+                catalog::LifecycleObserver::install(&self.registry, &spec, &snapshot);
             snapshot
         };
         let (module, commands) =
@@ -3400,9 +3402,13 @@ pub(super) fn set_running(
     module_id: &str,
     spawn_events: &SpawnEventFeed,
 ) -> Result<(), SuperviseError> {
-    let mut state = snapshot.lock().map_err(|_| SuperviseError::StatePoisoned {
-        module_id: Some(module_id.to_string()),
-    })?;
+    let mut state =
+        snapshot
+            .lock()
+            .map(SnapshotGuard::new)
+            .map_err(|_| SuperviseError::StatePoisoned {
+                module_id: Some(module_id.to_string()),
+            })?;
     state.spawn_generation = spawn_events.emit_spawned(
         module_id,
         child

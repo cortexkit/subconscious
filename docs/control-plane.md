@@ -66,8 +66,8 @@ so over a second, client connection. Test:
 | `app.open` | Ask the daemon to start a verified release or explicitly trusted development build. | Unprivileged; starting an app grants nothing. Standalone request/reply bodies, not variants of the exhaustive control enums. |
 | `app.confirm` | Ask the person at this computer to confirm a desktop action. | Only a trusted `alfonso-desktop` client connection may call it. Always requires interactive presence. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
-| `catalog.list` | Registered modules with their manifests' roles, capabilities, readiness, optional `display_name`, `operation_titles`, `operation_groups`, `operation_requires`, `rich_ui` and `hosts_third_party_code`. Optional `module_id` narrows the list. | An unregistered id gives an empty list, not an error. This is the wire registry, not the supervised roster. `display_name` is copied from the manifest and omitted when undeclared; apps fall back to the bare `module_id`. The `operation_titles`, `operation_groups`, and `operation_requires` maps are copied from the manifest and omitted when empty; apps fall back to an operation's name when it has no title. For the HELLO rules, see [The manifest](module-surface.md#31-the-manifest). `rich_ui` is opaque and fixed for the registration's lifetime. `nonce_verified: true` marks a HELLO bound to supervised code by a private registration channel, prefix claim, or launch nonce. Spawn-bound modules declaring `hosts_third_party_code: false` publish their requested declarations as effective; otherwise the approved set is effective. See [Provider declarations for paired devices](#provider-declarations-for-paired-devices). |
-| `catalog.watch` | Follow catalog generations on channel 0. | The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
+| `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
+| `catalog.watch` | Follow catalog generations on channel 0. | Registrations and lifecycle state changes advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
 | `supervisor.list` | Supervised modules with state, health, restart counts and policy. | Each entry's optional `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
@@ -112,10 +112,6 @@ configured entry (for example, a daemon without a config file), and on older
 daemons. Absent values are omitted rather than serialized as `null`, preserving
 older list-entry bytes.
 
-`catalog.list` also carries the optional `confirm_operations` and
-`routine_operations` lists from the decoded manifest. Absent or dropped lists
-are omitted; see [The manifest](module-surface.md#31-the-manifest).
-
 ### Module-control approval
 
 When `confirm_module_control` is `true`, `supervisor.restart`,
@@ -136,6 +132,65 @@ records `operator_confirm_audit` with reason `module_control_approval` and the
 approval id. `operator_declined` and `operator_presence_unavailable` clear any
 grant for the connection. The app shortcut and phone cards cannot answer this
 check.
+
+### Catalog state
+
+Each entry carries a `state`: `running`, `starting`, `restarting`, `stopped`,
+`disabled`, or `failed` (the module used up its crash budget). Treat an unknown
+state as not running. Older daemons omit `state` and list only registered
+modules. A module running without a configuration entry remains visible while
+registered.
+
+| Supervisor state | Catalog state |
+| --- | --- |
+| Starting or Running | `running` once the registration is published. Before publication, `starting`, or `restarting` for a replacement. |
+| Unresponsive | `running` while registered; without a registration, the same startup rule as Starting or Running. Health is reported separately. |
+| Restarting or draining to replace | `restarting` until the replacement publishes its registration. |
+| Draining for stop, disable, or shutdown | `running` while registered, then `stopped` or `disabled`. |
+| Stopped, Disabled, Failed | `running` if a registration is still published (for example, from a manually launched module); otherwise `stopped`, `disabled`, or `failed`, respectively. |
+
+During a restart the installed entry stays in the catalog; it is not removed
+and re-added. An overlapping swap reads `restarting` while the replacement is
+warming and `running` after promotion, even though routes may still go to the
+incumbent during the swap.
+
+`ready` reflects the module's lifecycle and whether it has finished warming.
+It is always `false` for a module that is not running. `not_ready` explains why
+a running module is warming; it is absent otherwise. A draining or
+unresponsive module is not ready even while registered. A daemon-wide drain or
+shutdown can still refuse new binds to a ready module. Being listed does not
+change `route.open` admission.
+
+A module that is not running shows its last accepted manifest, retained across
+daemon restarts. The private `catalog-manifests.json` file in the daemon's data
+directory has a 4 MiB limit per record and a 16 MiB limit for the file. At the
+file limit, the daemon discards older probe records first and then older
+registrations, keeping the newest record. For an installed module that has
+never registered, the daemon uses the program's `--manifest` probe. While no
+declaration is available, or if
+the probe fails, the entry contains the configured `module_id`, `state`,
+`ready: false`, and empty `roles` and `control_ops` arrays. Removing the module
+from configuration removes its installed entry and deletes the stored manifest.
+The probe runs with a time and output limit, and with an environment deliberately
+narrower than a real launch's. It receives only basic home, path and temporary
+directory variables (including `XDG_DATA_HOME`, `XDG_RUNTIME_DIR` and
+`XDG_CONFIG_HOME`), not the daemon's secrets or the module's registration
+channel. It does not grant route or launch authority.
+
+An entry that is not running omits `incarnation`, `spawn`, `first_party`,
+`origin`, `effective_declarations_digest`, and `effective_declarations`.
+`nonce_verified` is false and omitted on the wire. For running entries,
+`nonce_verified: true` marks a HELLO bound to supervised code by a private
+registration channel, a claim for a reserved module ID prefix, or a launch
+nonce.
+
+For the declared fields, see [The manifest](module-surface.md#31-the-manifest).
+If the manifest omits `display_name`, apps fall back to `module_id`. The
+`operation_titles`, `operation_groups`, and `operation_requires` maps are
+omitted when empty; apps fall back to an operation's name when it has no title.
+The optional `confirm_operations` and `routine_operations` lists are omitted
+when absent or dropped from the decoded manifest.
+`rich_ui` is opaque and fixed for the registration's lifetime.
 
 ### Provider declarations for paired devices
 

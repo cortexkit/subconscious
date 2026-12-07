@@ -127,6 +127,8 @@ struct RosterInner {
     next_key: AtomicU64,
     closed: DaemonShutdownFlag,
     closed_notify: tokio::sync::Notify,
+    catalog_probes: Mutex<ProbeActivity>,
+    catalog_probes_changed: tokio::sync::Notify,
     live: Mutex<HashMap<u64, RosterEntry>>,
     record_write: Mutex<()>,
     /// Where the live-children record is written; unset means no record, the
@@ -950,6 +952,109 @@ impl ChildRoster {
         }
     }
 
+    /// Reserve shutdown ownership before creating a probe. The actor keeps
+    /// the lease until its group or job and direct child have been cleaned up.
+    pub(crate) fn admit_catalog_probe(&self) -> Option<CatalogProbeLease> {
+        let mut probes = lock(&self.inner.catalog_probes);
+        if self.is_closed() || probes.cancelled {
+            return None;
+        }
+        probes.active += 1;
+        Some(CatalogProbeLease(Arc::clone(&self.inner)))
+    }
+
+    pub(crate) fn cancel_catalog_probes(&self) {
+        lock(&self.inner.catalog_probes).cancelled = true;
+        self.inner.catalog_probes_changed.notify_waiters();
+    }
+
+    pub(crate) fn catalog_probes_cancelled(&self) -> bool {
+        lock(&self.inner.catalog_probes).cancelled
+    }
+
+    pub(crate) async fn catalog_probe_cancelled(&self) {
+        self.wait_for_probes(|probes| probes.cancelled).await;
+    }
+
+    pub(crate) async fn join_catalog_probes(&self) {
+        // A killed process may still be stuck in uninterruptible I/O. Use
+        // the same hard deadline on listener failure and ordinary shutdown.
+        if tokio::time::timeout(
+            Duration::from_secs(10),
+            self.wait_for_probes(|probes| probes.active == 0),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("catalog probe cleanup exceeded its shutdown bound");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn retain_catalog_probe_container(
+        &self,
+        module_id: &str,
+        pid: u32,
+        empty: impl Fn() -> bool + Send + 'static,
+    ) {
+        tracing::warn!(%module_id, pid, "catalog probe container still populated; waiting before next launch");
+        self.retain_catalog_probe_key(probe_key(module_id), pid, empty);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn retain_recovered_catalog_probe(
+        &self,
+        key: String,
+        empty: impl Fn() -> bool + Send + 'static,
+    ) {
+        tracing::warn!(module_key = %key, "previous daemon's manifest probe cgroup is still populated; waiting before next launch");
+        // Recovery uses cgroup.events, not a PID list. Zero records that the
+        // old leader is unknown, not that the module is safe to launch.
+        self.retain_catalog_probe_key(key, 0, empty);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn retain_catalog_probe_key(
+        &self,
+        key: String,
+        pid: u32,
+        empty: impl Fn() -> bool + Send + 'static,
+    ) {
+        lock(&self.inner.catalog_probes).unresolved.insert(
+            key.clone(),
+            ProbeBlocker {
+                pid,
+                empty: Box::new(empty),
+            },
+        );
+        // The usual previous-instance checks consult this blocker on launch.
+        // Also release the container once empty if nobody asks to launch again.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let inner = Arc::downgrade(&self.inner);
+            runtime.spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let Some(inner) = inner.upgrade() else { break };
+                    if probe_blocking_pid(&inner, &key).is_none() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+
+    async fn wait_for_probes(&self, condition: impl Fn(&ProbeActivity) -> bool) {
+        loop {
+            let done = self.inner.catalog_probes_changed.notified();
+            tokio::pin!(done);
+            done.as_mut().enable();
+            if condition(&lock(&self.inner.catalog_probes)) {
+                return;
+            }
+            done.await;
+        }
+    }
+
     /// The flag [`Self::close`] sets, for the terminal rings to read.
     pub(crate) fn shutdown_flag(&self) -> DaemonShutdownFlag {
         self.inner.closed.clone()
@@ -1045,6 +1150,7 @@ impl ChildRoster {
         self.inner.recovery_block.get().map(String::as_str)
     }
 
+    #[cfg(all(test, unix))]
     pub(crate) fn previous_instance_pid(&self, module_id: &str) -> Option<u32> {
         self.previous_instance(module_id)
             .map(|(pid, _)| pid)
@@ -1055,6 +1161,15 @@ impl ChildRoster {
         &self,
         module_id: &str,
     ) -> Option<(u32, crate::live_children::RetainedReason)> {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(pid) = probe_blocking_pid(&self.inner, &probe_key(module_id)) {
+            return Some((
+                pid,
+                crate::live_children::RetainedReason::ContainerUnverifiable(
+                    "catalog probe container has not emptied".into(),
+                ),
+            ));
+        }
         if let Some((pid, reason)) = lock(&self.inner.pending_admissions).get(module_id) {
             return Some((
                 *pid,
@@ -1499,8 +1614,65 @@ impl ChildRoster {
     /// respawned, and every exit is recorded as `daemon_shutdown`.
     #[cfg(unix)]
     pub(crate) fn close(&self) {
+        self.cancel_catalog_probes();
         self.inner.closed.set();
         self.inner.closed_notify.notify_waiters();
+    }
+}
+
+pub(crate) struct CatalogProbeLease(Arc<RosterInner>);
+
+#[derive(Debug, Default)]
+struct ProbeActivity {
+    active: usize,
+    cancelled: bool,
+    #[cfg(any(target_os = "linux", windows))]
+    unresolved: HashMap<String, ProbeBlocker>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+struct ProbeBlocker {
+    pid: u32,
+    empty: Box<dyn Fn() -> bool + Send>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn probe_blocking_pid(inner: &RosterInner, key: &str) -> Option<u32> {
+    let mut probes = lock(&inner.catalog_probes);
+    let blocker = probes.unresolved.get(key)?;
+    if !(blocker.empty)() {
+        return Some(blocker.pid);
+    }
+    let cleared = probes.unresolved.remove(key);
+    drop(probes);
+    drop(cleared);
+    None
+}
+
+#[cfg(target_os = "linux")]
+use crate::supervise::catalog_probe_cgroup::module_key as probe_key;
+
+#[cfg(windows)]
+fn probe_key(module_id: &str) -> String {
+    module_id.to_owned()
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl std::fmt::Debug for ProbeBlocker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeBlocker")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for CatalogProbeLease {
+    fn drop(&mut self) {
+        let mut probes = lock(&self.0.catalog_probes);
+        probes.active -= 1;
+        if probes.active == 0 {
+            self.0.catalog_probes_changed.notify_waiters();
+        }
     }
 }
 
@@ -1800,13 +1972,39 @@ mod unix_shutdown {
                 .saturating_duration_since(started)
                 .clamp(Duration::from_secs(1), CHILD_SHUTDOWN_CAP)
         });
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        tokio::join!(
-            end_live_children(roster, started, cap, already_escalated, escalate),
-            flush_pending_fences(roster, started, cap),
-        );
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        end_live_children(roster, started, cap, already_escalated, escalate).await;
+        let (signal, mut children_signal) = tokio::sync::watch::channel(already_escalated);
+        let mut probes_signal = signal.subscribe();
+        let wait_children = end_live_children(roster, started, cap, already_escalated, async {
+            let _ = children_signal.wait_for(|escalated| *escalated).await;
+        });
+        let wait_probes = async {
+            tokio::select! {
+                biased;
+                _ = probes_signal.wait_for(|escalated| *escalated) => {},
+                _ = roster.join_catalog_probes() => {},
+            }
+        };
+        let wait = async {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            tokio::join!(
+                wait_children,
+                wait_probes,
+                flush_pending_fences(roster, started, cap)
+            );
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            tokio::join!(wait_children, wait_probes);
+        };
+        tokio::pin!(wait);
+        // Keep listening even after the roster's normal children are gone:
+        // a still-reaping probe must not defeat the second SIGTERM.
+        tokio::select! {
+            biased;
+            _ = escalate, if !already_escalated => {
+                signal.send_replace(true);
+                wait.await;
+            }
+            _ = &mut wait => {},
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

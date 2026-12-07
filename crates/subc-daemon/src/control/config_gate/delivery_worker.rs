@@ -45,9 +45,9 @@ impl ControlHandler {
         self.config_delivery_test_wakes = Some(wakes);
         self
     }
-    /// Pause after the owner checks and all coordinator tasks finish. Use only
-    /// without registered config-review workers, whose tasks intentionally stay live.
-    #[cfg(all(test, unix))]
+    /// Pause after the coordinator sends registration wakes. If no modules
+    /// are registered, also wait for outstanding recovery tasks to finish.
+    #[cfg(test)]
     pub(crate) fn with_delivery_idle_for_test(
         mut self,
         idle: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
@@ -310,16 +310,18 @@ impl ControlHandler {
                     let next = next.into_iter().chain(exit_retry.next).min();
                     (next, listen_for_changes)
                 };
-                #[cfg(all(test, unix))]
+                #[cfg(test)]
                 if let Some(idle) = handler
                     .upgrade()
                     .and_then(|control| control.config_delivery_test_idle.clone())
                 {
-                    // Unlike a wake notification, this acknowledges completion
-                    // of owner I/O and the supervisor's recovery-hold replies.
-                    while let Some(result) = tasks.join_next().await {
-                        if let Err(error) = result {
-                            warn!(%error, "configuration delivery task stopped");
+                    // The configuration workers themselves stay live until
+                    // disconnect; they cannot be joined at a test boundary.
+                    if wakes.is_empty() {
+                        while let Some(result) = tasks.join_next().await {
+                            if let Err(error) = result {
+                                warn!(%error, "configuration delivery task stopped");
+                            }
                         }
                     }
                     let (resume, released) = tokio::sync::oneshot::channel();

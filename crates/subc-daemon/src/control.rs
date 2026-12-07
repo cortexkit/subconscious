@@ -367,7 +367,7 @@ pub struct ControlHandler {
     #[cfg(test)]
     config_delivery_test_wakes:
         Option<tokio::sync::mpsc::UnboundedSender<(&'static str, tokio::time::Instant)>>,
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     config_delivery_test_idle:
         Option<tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>>,
     #[cfg(all(test, unix))]
@@ -596,7 +596,7 @@ impl ControlHandler {
             recovery_exit_test_retry_pause: None,
             #[cfg(test)]
             config_delivery_test_wakes: None,
-            #[cfg(all(test, unix))]
+            #[cfg(test)]
             config_delivery_test_idle: None,
             #[cfg(all(test, unix))]
             settings_poll_test_idle: None,

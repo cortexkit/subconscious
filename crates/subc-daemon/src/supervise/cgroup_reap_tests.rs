@@ -9,14 +9,14 @@ async fn cleanup_reaped_cgroup(
     ordinary_cgroup::cleanup(placement, &placement.module_path(name).unwrap()).await
 }
 
-struct KernelCgroup {
+pub(crate) struct KernelCgroup {
     root: PathBuf,
-    placement: subc_cgroup::Placement,
+    pub(crate) placement: subc_cgroup::Placement,
     modules: PathBuf,
 }
 
 impl KernelCgroup {
-    fn new(test_name: &str) -> Option<Self> {
+    pub(crate) fn new(test_name: &str) -> Option<Self> {
         let required = std::env::var_os("SUBC_REQUIRE_CGROUP_TEST").is_some()
             || std::env::var_os("SUBC_TEST_CGROUP_REQUIRED").is_some();
         let base = std::env::var_os("SUBC_TEST_CGROUP_ROOT")

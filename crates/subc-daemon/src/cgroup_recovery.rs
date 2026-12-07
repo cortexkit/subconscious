@@ -93,7 +93,7 @@ fn survivors(path: &Path) -> io::Result<Vec<u32>> {
     Ok(pids)
 }
 
-fn remove_empty(placement: &Placement, path: &Path) -> io::Result<()> {
+pub(crate) fn remove_empty(placement: &Placement, path: &Path) -> io::Result<()> {
     // Remove child directories before their parent, never interface files or
     // symlinks. Every removal repeats the trusted-root path check.
     for path in directories(path)?.into_iter().rev() {

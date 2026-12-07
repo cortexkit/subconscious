@@ -31,7 +31,7 @@ wrangler secret put GITHUB_APP_PRIVATE_KEY
 | `RELEASE_INDEX_SIGNING_KEY` | PKCS#8 Ed25519 PEM from claustrum vault record `cortexkit:release-index-signing:1:ed25519-pem`. |
 | `GITHUB_APP_ID` | GitHub App `cortexkit-ci` (4124360). |
 | `GITHUB_APP_INSTALLATION_ID` | Org installation 142118098. |
-| `GITHUB_APP_PRIVATE_KEY` | PKCS#8 or PKCS#1 RSA PEM from claustrum vault record `github_app:cortexkit-ci`. |
+| `GITHUB_APP_PRIVATE_KEY` | PKCS#8 or PKCS#1 RSA PEM of the `cortexkit-ci` App's private key. The key is kept only as this Worker secret; no vault record holds a copy, so rotating it means generating a new key on the App and putting it here. |
 
 A PAT is a long-lived user credential in a Worker secret. The App installation
 token is org-owned, short-lived, and scoped by the installation.

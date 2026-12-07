@@ -538,15 +538,61 @@ fn authenticated_image_is_used_only_when_the_release_has_no_expected_declaration
         git_sha: "c".repeat(40),
         lock_digest: "b".repeat(64),
     };
-    let error = module_build(Some(&expected), &response, Some("digest".into())).unwrap_err();
+    let error = module_build(
+        Some(&expected),
+        &response,
+        Some("digest".into()),
+        Path::new("/placed"),
+    )
+    .unwrap_err();
     assert!(error.contains("differs"), "{error}");
     assert_eq!(
-        module_build(None, &response, Some("digest".into())).unwrap(),
+        module_build(None, &response, Some("digest".into()), Path::new("/placed")).unwrap(),
         build("digest")
     );
     let declared = daemon_build(&response["module_declared"]["build"]).unwrap();
     assert_eq!(
-        module_build(Some(&declared), &response, None).unwrap(),
+        module_build(Some(&declared), &response, None, Path::new("/placed")).unwrap(),
         declared
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn hidden_running_image_counts_only_for_a_process_spawned_from_the_placed_file_after_placement() {
+    let scratch = cortexkit_test_support::ScratchDir::new("activation-hidden-image");
+    let placed = scratch.path().join("ck-module");
+    std::fs::write(&placed, b"new bytes").unwrap();
+    let changed = changed_at_ms(&placed).unwrap();
+    let observed = |spawned_from: &Path, spawned_at_ms: u64, reason: &str| {
+        serde_json::json!({
+            "module_declared": { "status": "reported" },
+            "daemon_observed": {
+                "pid": 41,
+                "spawned_at_ms": spawned_at_ms,
+                "spawned_from": spawned_from,
+                "running_image": { "status": "unavailable", "reason": reason }
+            }
+        })
+    };
+    let hidden = "running_executable_permission_denied";
+    let accepted = observed(&placed, changed + 1, hidden);
+    assert_eq!(
+        module_build(None, &accepted, Some("digest".into()), &placed).unwrap(),
+        build("digest")
+    );
+    let refusals = [
+        // Spawned before the new bytes reached the placed name: the old file.
+        observed(&placed, changed - 1000, hidden),
+        observed(&scratch.path().join("other"), changed + 1, hidden),
+        // Any other reason leaves the process identity unconfirmed.
+        observed(&placed, changed + 1, "process_identity_unconfirmed"),
+    ];
+    for response in refusals {
+        let error = module_build(None, &response, Some("digest".into()), &placed).unwrap_err();
+        assert!(
+            error.contains("does not match the placed executable"),
+            "{error}"
+        );
+    }
 }

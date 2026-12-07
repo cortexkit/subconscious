@@ -237,6 +237,7 @@ pub(in crate::setup) fn module_build(
     expected_declaration: Option<&Build>,
     value: &serde_json::Value,
     placed_image_digest: Option<String>,
+    placed_image: &Path,
 ) -> Result<Build, String> {
     if let Some(expected) = expected_declaration {
         let actual = daemon_build(&value["module_declared"]["build"])?;
@@ -251,11 +252,49 @@ pub(in crate::setup) fn module_build(
     // The release does not say what the module would declare. Compare the
     // authenticated process's image to the file whose bytes we verified.
     let observed = &value["daemon_observed"];
-    if observed["running_image"]["status"] != "match" {
+    if observed["running_image"]["status"] != "match"
+        && !spawned_after_placement(observed, placed_image)
+    {
         return Err("authenticated module provenance does not match the placed executable".into());
     }
     let sha256 = placed_image_digest.ok_or("managed module executable disappeared")?;
     Ok(Build::Image { sha256 })
+}
+
+/// On Linux a module that turns off its own dumpable flag (the vault does, so
+/// other processes of the same user can't read its memory) also hides
+/// `/proc/<pid>/exe`, so the daemon can't hash the running image. The daemon
+/// still confirms the process's pid and start time before it reports that
+/// reason. The process then runs the placed bytes when the daemon spawned it
+/// from the placed path after the file got there: placement renames the file
+/// into place, which sets its change time, so a process spawned earlier, from
+/// the old file, started before that time.
+fn spawned_after_placement(observed: &serde_json::Value, placed_image: &Path) -> bool {
+    if observed["running_image"]["status"] != "unavailable"
+        || observed["running_image"]["reason"] != "running_executable_permission_denied"
+        || observed["spawned_from"].as_str().map(Path::new) != Some(placed_image)
+    {
+        return false;
+    }
+    let Some(spawned_at_ms) = observed["spawned_at_ms"].as_u64() else {
+        return false;
+    };
+    changed_at_ms(placed_image).is_some_and(|changed_at_ms| spawned_at_ms >= changed_at_ms)
+}
+
+#[cfg(unix)]
+fn changed_at_ms(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = std::fs::metadata(path).ok()?;
+    let seconds = u64::try_from(metadata.ctime()).ok()?;
+    let millis = u64::try_from(metadata.ctime_nsec()).ok()? / 1_000_000;
+    seconds.checked_mul(1000)?.checked_add(millis)
+}
+
+#[cfg(not(unix))]
+fn changed_at_ms(_path: &Path) -> Option<u64> {
+    None
 }
 
 pub(in crate::setup) fn undo(

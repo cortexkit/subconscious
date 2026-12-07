@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.99
+
+- `ck setup` on Linux accepts a module that hides its running image (the vault turns off
+  its dumpable flag) when the daemon spawned it from the placed file after placement,
+  instead of rolling the install back.
+
 ## 0.24.98
 
 - `ck setup` installs AI Model Routing with Model Runner: Model Runner asks routing

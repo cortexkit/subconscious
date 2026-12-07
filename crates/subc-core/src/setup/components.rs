@@ -605,7 +605,9 @@ pub(super) fn component_needs(component: Component) -> &'static [Component] {
         Core => &[],
         Aft | Mc | Insula | Claustrum | Synapse | Fusiform | Cingulate => &[Core],
         Entorhinal => &[Core, Claustrum],
-        Astrocyte | Striatum | Broca => &[Core, Claustrum, Fusiform],
+        Astrocyte | Striatum => &[Core, Claustrum, Fusiform],
+        // Model Runner asks routing for an account before every run.
+        Broca => &[Core, Claustrum, Fusiform, Striatum],
         Cerebellum => &[Core, Claustrum, Cingulate, Entorhinal],
         Plexus => &[Claustrum, Entorhinal],
         Basal => &[Core, Cingulate, Entorhinal],

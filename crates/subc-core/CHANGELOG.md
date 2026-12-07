@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.98
+
+- `ck setup` installs AI Model Routing with Model Runner: Model Runner asks routing
+  for an account before every run, so without it no run can start.
+
 ## 0.24.97
 
 - Use the daemon's built-in list for setup's CortexKit module names, without

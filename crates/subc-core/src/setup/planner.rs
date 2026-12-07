@@ -1858,7 +1858,7 @@ mod tests {
             .insert(Claustrum, ComponentState::Correct);
         let plan = plan_setup(&observed, &SetupRequest::install(vec![Broca]));
         assert!(plan.outcomes.contains(&PlanOutcome::SetupNote {
-            message: "broca needs fusiform; it will be installed too".into()
+            message: "broca needs fusiform and striatum; they will be installed too".into()
         }));
         observed.platform = PlatformObservation::Supported(AlphaTarget::WindowsX64);
         observed.releases.insert(

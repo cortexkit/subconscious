@@ -6,6 +6,11 @@ usage='usage: scripts/ci-nextest.sh archive|run workspace|workspace-without-daem
 mode=${1:?$usage}
 suite=${2:?$usage}
 archives=${3:?$usage}
+target_dir=${CARGO_TARGET_DIR:-$PWD/target}
+if [ "$(basename "$target_dir")" != target ]; then
+  echo 'The archive launcher requires a Cargo output directory named target.' >&2
+  exit 64
+fi
 partition=()
 case "$mode:$#" in
   archive:3|run:3) ;;
@@ -22,7 +27,6 @@ archive() {
 }
 
 build_workspace_fixtures() {
-  local target_dir=${CARGO_TARGET_DIR:-target}
   local suffix='' example
   case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) suffix=.exe ;; esac
   local fixtures="$target_dir/ci-test-fixtures"
@@ -52,9 +56,11 @@ build_workspace_fixtures() {
 
 run_archive() {
   # Some integration tests use compile-time CARGO_BIN_EXE paths. The checkout
-  # and extracted target tree must be at the same path as on the archive runner.
+  # and extracted target tree must be at the same paths as on the archive runner.
+  # Nextest appends "target" to --extract-to, even when Cargo's target is not
+  # under the checkout (for example on a remote build host).
   cargo nextest run --profile ci --archive-file "$archives/$1.tar.zst" \
-    --workspace-remap "$PWD" --extract-to "$PWD" --extract-overwrite \
+    --workspace-remap "$PWD" --extract-to "$(dirname "$target_dir")" --extract-overwrite \
     --no-fail-fast --status-level fail --final-status-level fail ${partition[@]+"${partition[@]}"}
 }
 
@@ -69,7 +75,7 @@ case "$mode" in
     cargo build --locked -p subc-core --bin ck-subc-under-test --features test-support
     if [ "$suite" != daemon ]; then
       archive workspace --workspace --exclude subc-daemon --all-targets --features ck-bus/test-support
-      rm -rf "${CARGO_TARGET_DIR:-target}/ci-test-fixtures"
+      rm -rf "$target_dir/ci-test-fixtures"
     fi
     if [ "$suite" != workspace-without-daemon ]; then
       archive daemon -p subc-daemon --all-targets --features test-support,dev-desktop-approval
@@ -86,7 +92,7 @@ case "$mode" in
     fi
     failed=0
     if [ "$suite" != daemon ]; then
-      fixture_root="$PWD/target/ci-test-fixtures"
+      fixture_root="$target_dir/ci-test-fixtures"
       case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) fixture_root="$(cygpath -aw "$fixture_root")" ;; esac
       SUBC_TEST_FIXTURE_ROOT="$fixture_root" run_archive workspace || failed=1
     fi

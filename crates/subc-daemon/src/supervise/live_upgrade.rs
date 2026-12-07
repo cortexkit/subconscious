@@ -4731,7 +4731,7 @@ mod unix {
 
         #[tokio::test]
         async fn gone_group_leader_stays_held_without_container_proof() {
-            let (_scratch, mut child) = running_child().await;
+            let (scratch, mut child) = running_child().await;
             let record = recorded(child.pid, "sample");
             child.start_kill().unwrap();
             child.wait().await.unwrap();
@@ -4740,7 +4740,15 @@ mod unix {
                 reconcile_child(witness(&record), Some(&record)).unwrap(),
                 ReconciledChild::Held(_)
             ));
-            let mut reused = recorded(std::process::id(), "sample");
+            // The test runner can be a group leader; its child inherits the group.
+            let nonleader = AdoptionTestChild(
+                std::process::Command::new("/bin/sleep")
+                    .arg("60")
+                    .envs(spec("sample", &scratch).env)
+                    .spawn()
+                    .unwrap(),
+            );
+            let mut reused = recorded(nonleader.0.id(), "sample");
             reused.child.start_time = reused.child.start_time.map(|start| start + 1);
             assert!(matches!(
                 reconcile_child(witness(&reused), Some(&reused)).unwrap(),

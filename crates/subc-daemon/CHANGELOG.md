@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.58.4
+
+- Test only: use a fixture process that is not a group leader for the stale-PID adoption assertion.
+
 ## 0.58.3
 
 - Report known CortexKit providers of unmet capabilities in `config.schema`

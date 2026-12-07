@@ -26,7 +26,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          for lane in Linux-workspace Windows-workspace-without-daemon Windows-daemon; do
+          for lane in Linux-workspace-without-daemon Linux-daemon Windows-workspace-without-daemon Windows-daemon; do
             ids=$(gh cache list --ref refs/heads/master --key "nextest-target-v1-$lane-" \
               --limit 100 --sort created_at --order desc --json id --jq '.[1:] | .[].id')
             for id in $ids; do gh cache delete "$id"; done

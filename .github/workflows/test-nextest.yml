@@ -132,8 +132,8 @@ jobs:
           name: nextest-${{ runner.os }}-${{ inputs.suite }}
           path: ${{ runner.temp }}/nextest
 
-      # The acceptance tests marked A1 supervise a real nats-server on Unix;
-      # Windows records this arm as Unix-only. Check the release checksum.
+      # Some acceptance tests supervise a real nats-server on Unix; Windows
+      # records that arm as Unix-only. Check the release checksum.
       - name: Cache pinned nats-server archive
         if: ${{ runner.os == 'Linux' && inputs.suite != 'daemon' }}
         uses: actions/cache@v4

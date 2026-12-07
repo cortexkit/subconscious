@@ -666,8 +666,17 @@ jobs:
     uses: ./.github/workflows/test-nextest.yml
     with:
       runner: ubuntu-latest
-      suite: workspace
+      suite: workspace-without-daemon
       partitions: '["slice:1/4", "slice:2/4", "slice:3/4", "slice:4/4"]'
+
+  # The daemon's feature-specific links can overlap the workspace build.
+  test-ubuntu-daemon:
+    name: Test (ubuntu daemon)
+    uses: ./.github/workflows/test-nextest.yml
+    with:
+      runner: ubuntu-latest
+      suite: daemon
+      partitions: '["slice:1/2", "slice:2/2"]'
 
   test-windows:
     name: Test (windows)
@@ -684,12 +693,12 @@ jobs:
     with:
       runner: windows-latest
       suite: daemon
-      partitions: '["slice:1/4", "slice:2/4", "slice:3/4", "slice:4/4"]'
+      partitions: '["slice:1/2", "slice:2/2"]'
 
   test-verdict:
     name: Test verdict
     if: ${{ always() }}
-    needs: [test-checks, test-ubuntu, test-windows, test-windows-daemon]
+    needs: [test-checks, test-ubuntu, test-ubuntu-daemon, test-windows, test-windows-daemon]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

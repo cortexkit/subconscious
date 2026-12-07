@@ -1254,6 +1254,8 @@ struct SupervisedModuleInner {
     registry: Arc<Registry>,
     snapshot: SharedSnapshot,
     configuration: Arc<Mutex<SupervisedConfiguration>>,
+    capture_logs_dir: Option<PathBuf>,
+    removed: std::sync::atomic::AtomicBool,
     stderr_ring: Arc<Mutex<StderrRing>>,
     terminal_ring: Arc<Mutex<TerminalRing>>,
     commands: mpsc::Sender<SupervisorCommand>,
@@ -1274,6 +1276,24 @@ impl fmt::Debug for SupervisedModule {
 impl SupervisedModule {
     pub fn module_id(&self) -> &str {
         &self.inner.module_id
+    }
+
+    pub(crate) fn log_dirs(&self) -> crate::log_reader::LogDirs {
+        crate::log_reader::LogDirs::with_capture(
+            self.module_id(),
+            self.inner.capture_logs_dir.clone(),
+        )
+    }
+
+    pub(crate) fn is_removed(&self) -> bool {
+        self.inner
+            .removed
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn seed_terminal_ring_for_test(&self, ring: TerminalRing) {
+        *self.inner.terminal_ring.lock().unwrap() = ring;
     }
 
     pub fn state(&self) -> Result<ModuleState, SuperviseError> {

@@ -1,0 +1,233 @@
+use super::*;
+use crate::{
+    log_reader::{supervisor as logs, LogError},
+    supervise::{SupervisedModule, SupervisorHandle},
+    FrameSink,
+};
+use subc_control::{SupervisorLogOptions, SupervisorLogPush};
+
+const MAX_LOG_WATCHES: usize = 24;
+const LOG_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+// Keep a slow filesystem or a large history from consuming the daemon's
+// blocking pool. A scan that outlives cancellation still holds its permit.
+static LOG_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn log_io<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, LogError> + Send + 'static,
+) -> Result<T, LogError> {
+    let permit = LOG_IO
+        .acquire()
+        .await
+        .expect("log I/O budget is never closed");
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|error| LogError(error.to_string()))?
+}
+
+impl ControlHandler {
+    pub(super) async fn handle_supervisor_logs(
+        &self,
+        frame: Frame,
+        module_id: String,
+        options: SupervisorLogOptions,
+        before: Option<String>,
+    ) -> Result<Vec<Frame>, RouterError> {
+        let Some(module) = self.supervisor.get(&module_id) else {
+            return Ok(vec![unknown_log_module(&frame, &module_id)?]);
+        };
+        let query = match logs::LogQuery::new(&module_id, options, before.as_deref()) {
+            Ok(query) => query,
+            Err(message) => {
+                return Ok(vec![control_error_frame(
+                    &frame,
+                    "invalid_request",
+                    message,
+                )?])
+            }
+        };
+        let id = module_id.clone();
+        match log_io(move || logs::read(&id, module.log_dirs(), &query, false)).await {
+            Ok((page, _)) => Ok(vec![control_response_body_frame(
+                &frame,
+                &ClientControlResponse::SupervisorLogs { module_id, page },
+                "ClientControlResponse::SupervisorLogs",
+            )?]),
+            Err(error) => Ok(vec![log_read_error(&frame, &module_id, &error)?]),
+        }
+    }
+
+    pub(super) fn handle_supervisor_logs_subscribe(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+        module_id: String,
+        options: SupervisorLogOptions,
+    ) -> Result<Vec<Frame>, RouterError> {
+        let Some(module) = self.supervisor.get(&module_id) else {
+            return Ok(vec![unknown_log_module(&frame, &module_id)?]);
+        };
+        let query = match logs::LogQuery::new(&module_id, options, None) {
+            Ok(query) => query,
+            Err(message) => {
+                return Ok(vec![control_error_frame(
+                    &frame,
+                    "invalid_request",
+                    message,
+                )?])
+            }
+        };
+        let key = (ctx.connection_id, frame.header.corr);
+        let mut streams = self.log_streams.lock().unwrap_or_else(|p| p.into_inner());
+        streams.retain(|_, task| !task.is_finished());
+        if streams.contains_key(&key) {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "duplicate_subscription",
+                "log subscription correlation id already in use",
+            )?]);
+        }
+        if streams.keys().filter(|(owner, _)| *owner == key.0).count() >= MAX_LOG_WATCHES {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "log_watch_limit",
+                "a connection may open at most 24 log subscriptions",
+            )?]);
+        }
+        let stream = LogStream {
+            supervisor: self.supervisor.clone(),
+            module,
+            frame,
+            query,
+            sink: ctx.egress.clone(),
+        };
+        let task = tokio::spawn(stream.run().with_current_subscriber());
+        streams.insert(key, task.abort_handle());
+        Ok(Vec::new())
+    }
+
+    pub(super) fn cancel_log_subscription(&self, connection: ConnectionId, corr: u64) -> bool {
+        let task = self
+            .log_streams
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&(connection, corr));
+        if let Some(task) = task.filter(|task| !task.is_finished()) {
+            task.abort();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn remove_log_subscribers(&self, connection: ConnectionId) {
+        self.log_streams
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(owner, _), task| {
+                if *owner == connection {
+                    task.abort();
+                    false
+                } else {
+                    true
+                }
+            });
+    }
+}
+
+fn unknown_log_module(frame: &Frame, module_id: &str) -> Result<Frame, RouterError> {
+    control_error_frame(
+        frame,
+        "unknown_module",
+        format!("module_id '{module_id}' is not supervised"),
+    )
+}
+
+fn log_read_error(frame: &Frame, module_id: &str, error: &LogError) -> Result<Frame, RouterError> {
+    warn!(module_id, %error, "failed to read module logs");
+    control_error_frame(frame, "log_read_failed", "failed to read module logs")
+}
+
+struct LogStream {
+    supervisor: SupervisorHandle,
+    module: SupervisedModule,
+    frame: Frame,
+    query: logs::LogQuery,
+    sink: FrameSink,
+}
+
+impl LogStream {
+    fn removed(&self) -> bool {
+        self.module.is_removed() || !self.supervisor.is_configured(self.module.module_id())
+    }
+
+    async fn run(self) {
+        let module_id = self.module.module_id();
+        let result = tokio::select! {
+            biased;
+            () = async {
+                while !self.removed() {
+                    tokio::time::sleep(LOG_POLL_INTERVAL).await;
+                }
+            } => control_error_frame(&self.frame, "module_removed", format!("module_id '{module_id}' was removed")),
+            result = self.stream() => match result {
+                Ok(()) => return,
+                Err(error) => log_read_error(&self.frame, module_id, &error),
+            },
+        };
+        if let Ok(end) = result {
+            let _ = self.sink.send(end).await;
+        }
+    }
+
+    async fn stream(&self) -> Result<(), LogError> {
+        let module_id = self.module.module_id().to_owned();
+        let module = self.module.clone();
+        let query = self.query.clone();
+        let (page, mut follower) =
+            log_io(move || logs::read(module.module_id(), module.log_dirs(), &query, true)).await?;
+        if !self
+            .push(SupervisorLogPush::snapshot(module_id.clone(), page))
+            .await?
+        {
+            return Ok(());
+        }
+
+        loop {
+            tokio::time::sleep(LOG_POLL_INTERVAL).await;
+            let query = self.query.clone();
+            let (next_follower, lines) = log_io(move || {
+                let lines = logs::poll(&mut follower, &query)?;
+                Ok((follower, lines))
+            })
+            .await?;
+            follower = next_follower;
+            for line in lines {
+                if !self
+                    .push(SupervisorLogPush::line(module_id.clone(), line))
+                    .await?
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    async fn push(&self, push: SupervisorLogPush) -> Result<bool, LogError> {
+        let body = serde_json::to_vec(&push).map_err(|error| LogError(error.to_string()))?;
+        let frame = Frame::build_with_version(
+            response_version(&self.frame),
+            FrameType::StreamData,
+            control_flags(),
+            0,
+            0,
+            self.frame.header.corr,
+            body,
+        )
+        .map_err(|error| LogError(error.to_string()))?;
+        Ok(self.sink.send(frame).await.is_ok())
+    }
+}

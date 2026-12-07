@@ -119,6 +119,7 @@ use server_describe::CAP_MANIFEST_REGISTRATION;
 use server_describe::CAP_PING_PONG;
 use server_describe::CAP_SESSION_ATTACH;
 
+mod supervisor_logs;
 mod supervisor_operations;
 use supervisor_operations::launch_spec_agreement;
 #[cfg(test)]
@@ -246,6 +247,7 @@ pub struct ControlHandler {
     config_review_admission_is_default: bool,
     activity: Option<crate::activity::ActivityLedger>,
     activity_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
+    log_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     activity_reservations: activity_reservations::ActivityReservations,
     catalog_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     config_settings_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
@@ -490,6 +492,7 @@ impl ControlHandler {
             config_review_admission_is_default: true,
             activity: None,
             activity_streams: Arc::new(Mutex::new(HashMap::new())),
+            log_streams: Arc::new(Mutex::new(HashMap::new())),
             activity_reservations: Default::default(),
             catalog_streams: Arc::new(Mutex::new(HashMap::new())),
             config_settings_streams: Arc::new(Mutex::new(HashMap::new())),
@@ -1209,6 +1212,7 @@ impl ControlHandler {
                     || self
                         .supervisor
                         .cancel_spawn_subscription(ctx.connection_id, frame.header.corr)
+                    || self.cancel_log_subscription(ctx.connection_id, frame.header.corr)
                     || self.cancel_activity_subscription(ctx, &frame)?
                     || self.cancel_catalog_subscription(ctx.connection_id, frame.header.corr)
                     || self
@@ -1753,6 +1757,7 @@ impl ControlHandler {
             self.refresh_capability_requirements();
         }
         self.supervisor.remove_spawn_subscribers(connection_id);
+        self.remove_log_subscribers(connection_id);
         self.activity_streams
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2132,6 +2137,20 @@ impl ControlHandler {
                 max_lines,
                 max_bytes,
             } => self.handle_supervisor_stderr_tail(frame, module_id, max_lines, max_bytes),
+            ClientControlRequest::SupervisorProcesses { module_id } => {
+                self.handle_supervisor_processes(frame, module_id).await
+            }
+            ClientControlRequest::SupervisorLogs {
+                module_id,
+                options,
+                before,
+            } => {
+                self.handle_supervisor_logs(frame, module_id, options, before)
+                    .await
+            }
+            ClientControlRequest::SupervisorLogsSubscribe { module_id, options } => {
+                self.handle_supervisor_logs_subscribe(ctx, frame, module_id, options)
+            }
             ClientControlRequest::SupervisorTerminals { module_id } => {
                 self.handle_supervisor_terminals(ctx, frame, module_id)
                     .await
@@ -2298,6 +2317,9 @@ impl PrivilegedRequest for ClientControlRequest {
         | ClientControlRequest::SupervisorRoutes { .. }
         | ClientControlRequest::SupervisorProvenance { .. }
         | ClientControlRequest::SupervisorStderrTail { .. }
+        | ClientControlRequest::SupervisorProcesses { .. }
+        | ClientControlRequest::SupervisorLogs { .. }
+        | ClientControlRequest::SupervisorLogsSubscribe { .. }
         | ClientControlRequest::SupervisorTerminals { .. }
         | ClientControlRequest::SupervisorSpawnSnapshot {}
         | ClientControlRequest::SupervisorSpawnSubscribe { .. } => None,
@@ -2331,6 +2353,9 @@ fn client_control_request_op(request: &ClientControlRequest) -> &'static str {
         ClientControlRequest::SupervisorHealth {} => ops::SUPERVISOR_HEALTH,
         ClientControlRequest::SupervisorRoutes { .. } => ops::SUPERVISOR_ROUTES,
         ClientControlRequest::SupervisorStderrTail { .. } => ops::SUPERVISOR_STDERR_TAIL,
+        ClientControlRequest::SupervisorProcesses { .. } => ops::SUPERVISOR_PROCESSES,
+        ClientControlRequest::SupervisorLogs { .. } => ops::SUPERVISOR_LOGS,
+        ClientControlRequest::SupervisorLogsSubscribe { .. } => ops::SUPERVISOR_LOGS_SUBSCRIBE,
         ClientControlRequest::SupervisorTerminals { .. } => ops::SUPERVISOR_TERMINALS,
     }
 }

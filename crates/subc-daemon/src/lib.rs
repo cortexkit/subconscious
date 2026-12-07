@@ -36,6 +36,8 @@ mod health_summary;
 pub mod identity;
 mod live_children;
 pub mod local_listener;
+#[doc(hidden)]
+pub mod log_reader;
 pub mod machine_id;
 pub mod observability;
 pub mod operator_apps;

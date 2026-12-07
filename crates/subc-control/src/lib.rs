@@ -105,6 +105,8 @@ pub use scope_watch::*;
 
 mod subtree;
 pub use subtree::*;
+mod supervisor_reads;
+pub use supervisor_reads::*;
 mod tree;
 pub use tree::*;
 
@@ -171,6 +173,9 @@ pub mod ops {
     pub const SUPERVISOR_HEALTH_PROBE: &str = "supervisor.health_probe";
     pub const SUPERVISOR_HEALTH: &str = "supervisor.health";
     pub const SUPERVISOR_STDERR_TAIL: &str = "supervisor.stderr_tail";
+    pub const SUPERVISOR_PROCESSES: &str = "supervisor.processes";
+    pub const SUPERVISOR_LOGS: &str = "supervisor.logs";
+    pub const SUPERVISOR_LOGS_SUBSCRIBE: &str = "supervisor.logs_subscribe";
     pub const SUPERVISOR_TERMINALS: &str = "supervisor.terminals";
     pub const SUPERVISOR_ROUTES: &str = "supervisor.routes";
     pub const SUPERVISOR_PROVENANCE: &str = "supervisor.provenance";
@@ -279,6 +284,22 @@ pub enum ClientControlRequest {
     },
     #[serde(rename = "supervisor.list")]
     SupervisorList {},
+    #[serde(rename = "supervisor.processes")]
+    SupervisorProcesses { module_id: String },
+    #[serde(rename = "supervisor.logs")]
+    SupervisorLogs {
+        module_id: String,
+        #[serde(flatten)]
+        options: SupervisorLogOptions,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
+    #[serde(rename = "supervisor.logs_subscribe")]
+    SupervisorLogsSubscribe {
+        module_id: String,
+        #[serde(flatten)]
+        options: SupervisorLogOptions,
+    },
     /// Read the live supervised processes and the event cursor atomically.
     #[serde(rename = "supervisor.spawn_snapshot")]
     SupervisorSpawnSnapshot {},
@@ -563,6 +584,23 @@ pub enum ClientControlResponse {
         daemon: Option<DaemonResources>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_commands: Option<Vec<AgentCommandResources>>,
+    },
+    #[serde(rename = "supervisor.processes")]
+    SupervisorProcesses {
+        module_id: String,
+        measured_at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory_kind: Option<ChildMemoryKind>,
+        processes: Vec<SupervisorProcess>,
+        truncated: bool,
+    },
+    #[serde(rename = "supervisor.logs")]
+    SupervisorLogs {
+        module_id: String,
+        #[serde(flatten)]
+        page: SupervisorLogPage,
     },
     #[serde(rename = "supervisor.spawn_snapshot")]
     SupervisorSpawnSnapshot {

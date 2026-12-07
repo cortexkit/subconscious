@@ -545,6 +545,68 @@ impl ControlHandler {
         )?])
     }
 
+    pub(super) async fn handle_supervisor_processes(
+        &self,
+        frame: Frame,
+        module_id: String,
+    ) -> Result<Vec<Frame>, RouterError> {
+        let Some(module) = self.supervisor.get(&module_id) else {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "unknown_module",
+                format!("module_id '{module_id}' is not supervised"),
+            )?]);
+        };
+        let corr = frame.header.corr;
+        let handler = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let status = module.status_for_control("processes").map_err(|error| {
+                RouterError::backend(
+                    0,
+                    corr,
+                    format!("failed to read supervisor status: {error}"),
+                )
+            })?;
+            let response = if !status.enabled || !status.process_alive {
+                ClientControlResponse::SupervisorProcesses {
+                    module_id,
+                    measured_at_ms: crate::stderr_tail::unix_ms(std::time::SystemTime::now()),
+                    state: Some(status.state.to_string()),
+                    memory_kind: None,
+                    processes: Vec::new(),
+                    truncated: false,
+                }
+            } else {
+                let readings = handler.resource_tracker.list(handler.supervisor.list());
+                let Some(census) = readings.processes.get(&module_id) else {
+                    return Ok(vec![control_error_body_frame(
+                        &frame,
+                        ErrorBody {
+                            code: "resources_unavailable".into(),
+                            message: "no process measurements for the current launch".into(),
+                            detail: Some(serde_json::json!({"retry_after_ms": 2000})),
+                        },
+                    )?]);
+                };
+                ClientControlResponse::SupervisorProcesses {
+                    module_id,
+                    measured_at_ms: census.measured_at_ms,
+                    state: None,
+                    memory_kind: Some(census.memory_kind.clone()),
+                    processes: census.processes.clone(),
+                    truncated: census.truncated,
+                }
+            };
+            Ok(vec![control_response_body_frame(
+                &frame,
+                &response,
+                "ClientControlResponse::SupervisorProcesses",
+            )?])
+        })
+        .await
+        .map_err(|error| RouterError::backend(0, corr, error.to_string()))?
+    }
+
     pub(super) fn handle_supervisor_stderr_tail(
         &self,
         frame: Frame,

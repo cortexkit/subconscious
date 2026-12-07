@@ -2,6 +2,9 @@
 
 ## 0.48.0
 
+- Add wire types for `supervisor.processes`, `supervisor.logs`, and `supervisor.logs_subscribe`.
+- Breaking: `ClientControlRequest` and `ClientControlResponse` gain variants for
+  those reads, so exhaustive matches must handle them.
 - Read optional settings dependency facts in `config.schema` and `config.show` replies.
 - Breaking: `ConfigControlResponse::Schema` and `::Show` gain a `dependencies`
   field, so code that builds or fully matches those variants must name it.

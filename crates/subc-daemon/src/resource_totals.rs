@@ -18,6 +18,7 @@ mod committed_tests;
 mod cpu_ledger;
 #[cfg(test)]
 mod latency_bench;
+mod processes;
 mod prospective;
 mod time;
 use self::time::{Clock, RecentLoss};
@@ -138,6 +139,7 @@ struct Module {
     table_revision: u64,
     observation_before: u64,
     last_readings: Option<(Option<TreeReading>, AgentCommandResources)>,
+    last_processes: Option<Arc<ProcessCensus>>,
     observation_completed: Option<Instant>,
     generation: u128,
     counter: Option<u128>,
@@ -231,10 +233,13 @@ struct Command {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Readings {
     pub modules: BTreeMap<String, (Option<TreeReading>, Option<CpuLastHour>)>,
+    pub processes: BTreeMap<String, Arc<ProcessCensus>>,
     pub daemon: Option<DaemonResources>,
     pub agent_commands: Option<Vec<AgentCommandResources>>,
     pub reasons: BTreeMap<String, &'static str>,
 }
+
+pub(crate) use processes::ProcessCensus;
 
 /// A complete candidate computed without supervisor locks. Commit only swaps
 /// it in if no accounting observation changed the state it was based on.
@@ -1508,6 +1513,13 @@ impl Tracker {
             readings
                 .modules
                 .insert(id.clone(), (tree, module.last_hour(now)));
+            if let Some(census) = module
+                .last_processes
+                .as_ref()
+                .filter(|_| !readings.reasons.contains_key(&id) && module.generation == generation)
+            {
+                readings.processes.insert(id.clone(), Arc::clone(census));
+            }
             let Some(mut agents) = agents else {
                 continue;
             };

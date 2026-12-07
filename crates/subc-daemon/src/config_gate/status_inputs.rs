@@ -161,6 +161,9 @@ mod tests {
             ("config_gate/program.rs", 1),
             ("config_gate/runtime.rs", 1),
             ("config_store/writer_lock.rs", 1),
+            // `SUPERVISOR_READS_VECTOR_OUTPUT` and `UPDATE_GOLDEN` regenerate the
+            // supervisor-reads samples; test-only.
+            ("control/supervisor_reads_vectors.rs", 2),
             ("daemon_config.rs", 4),
             ("live_children.rs", 1),
             // The trust prompt shows the home folder as `~`; display only.

@@ -2,6 +2,7 @@
 
 ## 0.58.0
 
+- Serve per-process measurements and merged module logs over client channel 0, including a live log subscription.
 - Breaking for library users: builds against subc-control 0.48.
 - Report unmet settings requirements and host platform exclusions in
   `config.schema` and `config.show`, independent of module health.

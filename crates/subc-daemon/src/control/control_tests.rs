@@ -11744,3 +11744,5 @@ mod scopes {
         assert_eq!(goodbye.header.ty, FrameType::Goodbye);
     }
 }
+#[path = "supervisor_reads_tests.rs"]
+mod supervisor_reads_tests;

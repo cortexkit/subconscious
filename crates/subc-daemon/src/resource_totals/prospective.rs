@@ -168,6 +168,7 @@ impl Module {
             candidate.prospective_complete(generation, tree, table, now, native_before)
         else {
             self.last_readings = None;
+            self.last_processes = None;
             return None;
         };
         candidate.last_readings = Some(result.clone());
@@ -561,6 +562,12 @@ impl Module {
         let agent_groups = self
             .group_credit
             .groups(&live_agents, true, agent_bound.clone())?;
+        // Use the attributed members, not the group rows: several identities
+        // can share a name and commands may live outside the module container.
+        let root = self.pid.map(|pid| (pid, generation as u64));
+        let census = tree.as_ref().and_then(|_| {
+            ProcessCensus::from_members(table.observed_at_ms(), root, &own, &live_agents)
+        });
         let agent_usage = if live_agents.is_empty() {
             None
         } else {
@@ -596,9 +603,9 @@ impl Module {
             }
             // ResourceLaunch generations retain the native root start time in
             // their low 64 bits. Match both parts so a reused PID is not "own".
-            let root = self.pid.map(|pid| (pid, generation as u64));
             self.group_credit.module_parts(&own, root, reading)?;
         }
+        self.last_processes = census.map(Arc::new);
         self.table_revision = table.revision();
         if generation != 0 {
             self.generation = generation;

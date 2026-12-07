@@ -90,12 +90,16 @@ use ck_ui::quota::{
 // Helpers only the tests below use.
 #[cfg(test)]
 use ck_ui::{metrics::format_minor_amount, quota::shorten_uuid_label};
-use cortexkit_log::{
-    parse_line as parse_log_line, segment_day, Config as FleetLogConfig, ParsedLevel,
-};
+use cortexkit_log::ParsedLevel;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_control::{CatalogEntry, ClientControlRequest, ClientControlResponse, NotReadyReason};
+#[cfg(test)]
+use subc_daemon::log_reader::parse_r1_line;
+use subc_daemon::log_reader::{
+    app_log_options, collect_log_text, discover_log_sources_in, line_facts, LogDirs, LogEntry,
+    LogError, LogFilterCounts, LogSource, ModuleLogsOptions,
+};
 use subc_daemon::stderr_tail::{format_capture_stamp, split_capture_stamp, CAPTURE_STAMP_LEN};
 use subc_daemon::{fleet_lint, machine_id, read_frame, write_frame, Frame, DEFAULT_DRAIN_TIMEOUT};
 use subc_protocol::{BindIdentity, Flags, FrameType, Priority, RouteTarget};
@@ -1468,16 +1472,6 @@ enum Command {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ModuleLogsOptions {
-    lines: usize,
-    follow: bool,
-    since: Option<Duration>,
-    tag: Option<String>,
-    level: Option<ParsedLevel>,
-    lane: Option<String>,
-}
-
 enum ModuleCommand {
     CheckScript {
         file: PathBuf,
@@ -1876,39 +1870,6 @@ async fn module_list(
     Ok(())
 }
 
-#[derive(Clone, Debug)]
-struct LogSource {
-    lane: String,
-    path: PathBuf,
-    daemon: bool,
-    /// The daemon's capture of the module's stdout/stderr, whose lines begin
-    /// with the daemon's capture stamp (or, if written before the daemon
-    /// stamped them, with nothing the daemon put there).
-    capture: bool,
-}
-
-#[derive(Clone, Debug)]
-struct LogEntry {
-    lane: String,
-    line: String,
-    timestamp: Option<SystemTime>,
-    time_inherited: bool,
-    level: Option<ParsedLevel>,
-    tag: Option<String>,
-    source_order: usize,
-}
-
-#[derive(Default)]
-struct LogFilterCounts {
-    total: usize,
-    below_level: usize,
-    wrong_tag: usize,
-    wrong_lane: usize,
-    before_since: usize,
-    daemon_hidden: usize,
-    unparsed: usize,
-}
-
 async fn module_logs(
     client: &mut CkClient,
     module_id: Option<&str>,
@@ -2012,357 +1973,17 @@ fn last_log_timestamp(source: &LogSource) -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
-/// Where a module's log files are: its own logs directory, and the daemon's
-/// run-directory logs (its capture of the module's output and its own
-/// lines), when that directory can be resolved.
-#[derive(Clone, Debug)]
-struct LogDirs {
-    module_logs: PathBuf,
-    run_logs: Option<PathBuf>,
-}
-
-impl LogDirs {
-    /// The directories for `module_id` on this machine, and why the daemon's
-    /// run directory is left out when it can't be resolved.
-    fn for_module(module_id: &str) -> (LogDirs, Option<String>) {
-        let module_logs = FleetLogConfig::for_module(module_id).logs_dir;
-        // The daemon's capture lane lives in the run directory. When that
-        // cannot be resolved (a relative data home), the module's own logs
-        // are still read rather than capture files relative to the working
-        // directory.
-        match subc_daemon::daemon_config::daemon_run_dir() {
-            Ok(run_dir) => (
-                LogDirs {
-                    module_logs,
-                    run_logs: Some(run_dir.join("logs")),
-                },
-                None,
-            ),
-            Err(error) => (
-                LogDirs {
-                    module_logs,
-                    run_logs: None,
-                },
-                Some(format!("skipping daemon capture logs: {error}")),
-            ),
-        }
-    }
-}
-
 fn discover_log_sources(module_id: &str, include_rotated: bool) -> Result<Vec<LogSource>, CkError> {
     let (dirs, warning) = LogDirs::for_module(module_id);
     if let Some(warning) = warning {
         eprintln!("warning: {warning}");
     }
-    discover_log_sources_in(&dirs, module_id, include_rotated)
+    Ok(discover_log_sources_in(&dirs, module_id, include_rotated)?)
 }
 
-fn discover_log_sources_in(
-    dirs: &LogDirs,
-    module_id: &str,
-    include_rotated: bool,
-) -> Result<Vec<LogSource>, CkError> {
-    let mut sources = Vec::new();
-    collect_sources_in_dir(
-        &dirs.module_logs,
-        module_id,
-        include_rotated,
-        false,
-        &mut sources,
-    )?;
-    if let Some(run_logs) = &dirs.run_logs {
-        collect_sources_in_dir(run_logs, module_id, include_rotated, true, &mut sources)?;
-    }
-    sources.sort_by(|left, right| {
-        left.lane
-            .cmp(&right.lane)
-            .then_with(|| rotation_generation(&right.path).cmp(&rotation_generation(&left.path)))
-    });
-    Ok(sources)
-}
-
-fn collect_sources_in_dir(
-    directory: &Path,
-    module_id: &str,
-    include_rotated: bool,
-    daemon_directory: bool,
-    output: &mut Vec<LogSource>,
-) -> Result<(), CkError> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(CkError::Message(format!(
-                "{}: {error}",
-                directory.display()
-            )))
-        }
-    };
-    for entry in entries {
-        let entry = entry.map_err(|error| CkError::Message(error.to_string()))?;
-        let path = entry.path();
-        if !entry
-            .file_type()
-            .map_err(|error| CkError::Message(error.to_string()))?
-            .is_file()
-        {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
-            continue;
-        };
-        let generation = rotation_generation(&path);
-        if !include_rotated && generation != 0 {
-            continue;
-        }
-        let base = if generation == 0 {
-            name
-        } else {
-            name.rsplit_once('.').map_or(name, |(base, _)| base)
-        };
-        // Under fleet-logging r2 a module's log is `<id>.<YYYY-MM-DD>.log` and
-        // every lane (module process, each harness plugin) writes the same
-        // segment, distinguished by the `harness=` bound field on the line, so
-        // a segment is lane "mod" regardless of who wrote it. The daemon's own
-        // log is `subc.<date>.log` in the run directory. The r1 shapes
-        // (`<id>.log`, `<id>.<harness>.log`, `subc.log`) stay readable so a
-        // host mid-migration does not lose its history from this verb.
-        let mut capture = false;
-        let (lane, daemon) =
-            if daemon_directory && (base == "subc.log" || segment_day("subc", base).is_some()) {
-                ("daemon".to_string(), true)
-            } else if daemon_directory && base == format!("{module_id}.stderr.log") {
-                capture = true;
-                ("stderr".to_string(), false)
-            } else if !daemon_directory
-                && (base == format!("{module_id}.log") || segment_day(module_id, base).is_some())
-            {
-                ("mod".to_string(), false)
-            } else if !daemon_directory {
-                let prefix = format!("{module_id}.");
-                let Some(harness) = base
-                    .strip_prefix(&prefix)
-                    .and_then(|value| value.strip_suffix(".log"))
-                else {
-                    continue;
-                };
-                if harness.is_empty() {
-                    continue;
-                }
-                (harness.to_string(), false)
-            } else {
-                continue;
-            };
-        output.push(LogSource {
-            lane,
-            path,
-            daemon,
-            capture,
-        });
-    }
-    Ok(())
-}
-
-fn rotation_generation(path: &Path) -> u32 {
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .and_then(|name| name.rsplit_once('.'))
-        .and_then(|(_, suffix)| suffix.parse().ok())
-        .unwrap_or(0)
-}
-
-/// Reads one source's text into `output`, line by line, as
-/// [`log_tail::SourceLines`] filters and dates it.
-fn collect_log_text(
-    module_id: &str,
-    source: &LogSource,
-    contents: &str,
-    options: &ModuleLogsOptions,
-    counts: &mut LogFilterCounts,
-    output: &mut impl log_tail::LogSink,
-    source_order: &mut usize,
-) {
-    let first_capture_stamp = if source.capture {
-        contents.lines().find_map(capture_stamp_time)
-    } else {
-        None
-    };
-    let mut lines = log_tail::SourceLines::new(module_id, source, options, first_capture_stamp);
-    for line in contents.lines() {
-        lines.push(line, counts, output, source_order);
-    }
-}
-
-/// What merging and filtering need from one log line, read from either grammar.
-///
-/// r1 and r2 lines sit side by side on disk for the whole adoption window: a
-/// module that adopted r2 keeps its pre-adoption `<id>.log` files, and the
-/// daemon's own history spans both. A reader that knows only r2 leaves every r1
-/// line undated, and undated lines sort after all dated ones, so the tail of
-/// the merged view shows the oldest history instead of the newest lines.
-struct LineFacts<'a> {
-    timestamp: SystemTime,
-    level: ParsedLevel,
-    /// The r2 logger component (`synapse.perf` -> `perf`) or the r1 `tag=` value:
-    /// the same intent under each grammar, so `--tag perf` matches both.
-    component: Option<&'a str>,
-    body: &'a str,
-}
-
-fn capture_stamp_time(line: &str) -> Option<SystemTime> {
-    split_capture_stamp(line).map(|(at_ms, _)| UNIX_EPOCH + Duration::from_millis(at_ms))
-}
-
-/// A line's own leading timestamp for `--since`, read without requiring the
-/// rest of the fleet grammar: the strict reader rejects a stamped line for
-/// its level padding, logger spelling, or bracket placement, and none of
-/// those changes when the line was written. Only a leading UTC stamp counts,
-/// using the same shapes the r1 stamp reader accepts; anything else leaves
-/// the line undated, exactly as the strict reader left it.
-fn since_stamp(line: &str) -> Option<SystemTime> {
-    parse_r1_timestamp(line.split_once(' ')?.0)
-}
-
-/// The time and facts of one line of the daemon's capture file.
-///
-/// The daemon stamps each capture line with the moment it read it, so a
-/// stamped line's time is that stamp whatever the module wrote after it. When
-/// the module's own bytes are a fleet log line, its level and component still
-/// drive `--level` and `--tag`. A line written before the daemon stamped
-/// capture lines is read exactly as it was then: dated only if the module's
-/// bytes carry a time of their own, and otherwise returned without a time for
-/// `collect_log_text` to inherit from neighboring capture stamps when available.
-fn capture_line_facts(
-    line: &str,
-) -> (
-    Option<SystemTime>,
-    Option<LineFacts<'_>>,
-    Option<SystemTime>,
-) {
-    let Some((at_ms, module_bytes)) = split_capture_stamp(line) else {
-        let parsed = line_facts(line);
-        return (parsed.as_ref().map(|parsed| parsed.timestamp), parsed, None);
-    };
-    let at = UNIX_EPOCH + Duration::from_millis(at_ms);
-    // The whole line is tried second: an old unstamped fleet line starts with
-    // a stamp of the same shape, and so does a new line whose module bytes
-    // are a log line without its own time. Either way the leading stamp is
-    // the time.
-    let parsed = line_facts(module_bytes)
-        .or_else(|| line_facts(line))
-        .map(|parsed| LineFacts {
-            timestamp: at,
-            ..parsed
-        });
-    (Some(at), parsed, Some(at))
-}
-
-fn line_facts(line: &str) -> Option<LineFacts<'_>> {
-    if let Ok(parsed) = parse_log_line(line) {
-        return Some(LineFacts {
-            timestamp: parsed.timestamp,
-            level: parsed.level,
-            component: logger_component(parsed.logger),
-            body: parsed.body,
-        });
-    }
-    parse_r1_line(line)
-}
-
-/// The r1 grammar: `<UTC timestamp> <LEVEL> <module> [tag=<tag>] <message and fields>`.
-///
-/// The module token is what separates the grammars: r2 ends its logger name with
-/// a colon (`synapse.perf:`), r1 does not (`synapse`). A token ending in a colon
-/// is refused here, so an r2 line the r2 parser rejected is never re-read as r1.
-fn parse_r1_line(line: &str) -> Option<LineFacts<'_>> {
-    let (stamp, rest) = line.split_once(' ')?;
-    let timestamp = parse_r1_timestamp(stamp)?;
-    let (level, rest) = rest.trim_start().split_once(' ')?;
-    let level = match level {
-        "TRACE" => ParsedLevel::Trace,
-        "DEBUG" => ParsedLevel::Debug,
-        "INFO" => ParsedLevel::Info,
-        "WARN" => ParsedLevel::Warn,
-        "ERROR" => ParsedLevel::Error,
-        _ => return None,
-    };
-    let rest = rest.trim_start();
-    let (module, rest) = rest.split_once(' ').unwrap_or((rest, ""));
-    if module.is_empty() || module.ends_with(':') {
-        return None;
-    }
-    let (component, body) = match rest.strip_prefix("tag=") {
-        Some(tagged) => {
-            let (tag, body) = tagged.split_once(' ').unwrap_or((tagged, ""));
-            (Some(tag).filter(|tag| !tag.is_empty()), body)
-        }
-        None => (None, rest),
-    };
-    Some(LineFacts {
-        timestamp,
-        level,
-        component,
-        body,
-    })
-}
-
-/// `2026-09-18T19:00:01.008Z`: UTC only, as r1 always wrote it, with optional
-/// fractional seconds kept so lines inside one second still merge in order.
-fn parse_r1_timestamp(stamp: &str) -> Option<SystemTime> {
-    if !stamp.ends_with('Z') {
-        return None;
-    }
-    let seconds = parse_rfc3339_to_utc_secs(stamp)?;
-    let fraction = stamp
-        .get(19..stamp.len() - 1)
-        .and_then(|rest| rest.strip_prefix('.'))
-        .unwrap_or("");
-    if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let nanos = fraction
-        .bytes()
-        .chain(std::iter::repeat(b'0'))
-        .take(9)
-        .fold(0u32, |total, digit| total * 10 + u32::from(digit - b'0'));
-    UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))
-}
-
-/// The logger name with its module root removed: `synapse.perf` -> `Some("perf")`,
-/// `synapse` -> `None`. This is what the JSON `tag` field carries under r2 so a
-/// reader that keyed on r1's `tag=perf` sees the same value for the same intent.
-fn logger_component(logger: &str) -> Option<&str> {
-    logger.split_once('.').map(|(_, component)| component)
-}
-
-fn component_matches(component: Option<&str>, requested: &str) -> bool {
-    match component {
-        Some(component) => {
-            component == requested
-                || component
-                    .strip_prefix(requested)
-                    .is_some_and(|rest| rest.starts_with('.'))
-        }
-        None => false,
-    }
-}
-
-fn body_has_module_id(body: &str, module_id: &str) -> bool {
-    let needle = format!("module_id={module_id}");
-    body.split_ascii_whitespace().any(|field| field == needle)
-}
-
-fn lane_matches(requested: &str, actual: &str) -> bool {
-    (requested == "module" && actual == "mod") || requested == actual
-}
-
-fn log_level_rank(level: ParsedLevel) -> u8 {
-    match level {
-        ParsedLevel::Trace => 0,
-        ParsedLevel::Debug => 1,
-        ParsedLevel::Info => 2,
-        ParsedLevel::Warn => 3,
-        ParsedLevel::Error => 4,
+impl From<LogError> for CkError {
+    fn from(error: LogError) -> Self {
+        Self::Message(error.0)
     }
 }
 
@@ -2452,17 +2073,6 @@ fn print_log_filter_summary(shown: usize, counts: &LogFilterCounts) {
     }
 }
 
-/// The options the app's log view reads with: every lane, level and tag.
-fn app_log_options(max: usize) -> ModuleLogsOptions {
-    ModuleLogsOptions {
-        lines: max,
-        follow: true,
-        since: None,
-        tag: None,
-        level: None,
-        lane: None,
-    }
-}
 async fn module_status(
     client: &mut CkClient,
     module_id: &str,

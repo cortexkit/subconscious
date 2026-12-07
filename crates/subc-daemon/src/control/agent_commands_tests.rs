@@ -432,6 +432,10 @@ async fn exercise_agent_commands_with_validation(
         // existing setup deadline instead of treating a cached zero as fresh.
         let readings = measured(&handler, &handle, deadline, 100).await;
         let agents = &readings.agent_commands.as_ref().unwrap()[0];
+        let census = &readings.processes["resource-module"];
+        let reported_command = census.processes.iter().find(|row| row.pid == root.pid).unwrap();
+        assert_eq!(reported_command.start_time_ms, root.start_time_ms);
+        assert_eq!(reported_command.role, subc_control::SupervisorProcessRole::AgentCommand);
         assert_eq!(
             readings.daemon.as_ref().unwrap().version,
             configured_version

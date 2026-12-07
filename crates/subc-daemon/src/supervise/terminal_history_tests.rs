@@ -292,6 +292,8 @@ fn module_with_recovery_snapshot(
                 register_timeout: runtime.register_timeout,
                 restart_policy: runtime.restart_policy,
             })),
+            capture_logs_dir: runtime.capture_logs_dir,
+            removed: Default::default(),
             stderr_ring: runtime.stderr_ring,
             terminal_ring: runtime.terminal_ring,
             commands,

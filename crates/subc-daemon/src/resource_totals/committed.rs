@@ -18,6 +18,9 @@ impl View {
             .modules
             .retain(|id, _| generations.contains_key(id));
         self.readings
+            .processes
+            .retain(|id, _| generations.contains_key(id));
+        self.readings
             .reasons
             .retain(|id, _| generations.contains_key(id));
         let mut agents: BTreeMap<_, _> = self
@@ -46,6 +49,7 @@ impl View {
             }
             if self.generations.get(id) != Some(&generation) {
                 self.readings.modules.remove(id);
+                self.readings.processes.remove(id);
                 agents.remove(id);
             }
             self.generations.insert(id.clone(), generation);
@@ -62,6 +66,13 @@ impl View {
                 );
             } else {
                 previous.0 = tree.clone();
+                if let Some(census) = incoming.processes.get(id) {
+                    self.readings
+                        .processes
+                        .insert(id.clone(), Arc::clone(census));
+                } else {
+                    self.readings.processes.remove(id);
+                }
                 self.readings.reasons.remove(id);
                 agents.remove(id);
             }
@@ -195,6 +206,16 @@ impl Tracker {
             let view = self.committed.lock().unwrap_or_else(|p| p.into_inner());
             let mut readings = view.readings.clone();
             readings.modules.retain(|id, _| launches.contains_key(id));
+            readings.processes.retain(|id, _| {
+                launches
+                    .get(id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|launch| {
+                        launch.enabled
+                            && launch.alive
+                            && view.generations.get(id) == Some(&launch.generation())
+                    })
+            });
             readings.reasons.retain(|id, _| launches.contains_key(id));
             if let Some(agents) = &mut readings.agent_commands {
                 agents.retain(|row| {

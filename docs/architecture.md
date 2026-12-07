@@ -79,6 +79,10 @@ connection and presents its launch nonce there.
    `route.closed` with the reason.
 
 The control-plane operations are in [`control-plane.md`](control-plane.md).
+The supervisor's process census uses the same measured identities as its
+grouped resource accounting. Its log reads and the `ck module logs` command
+share the file reader. These are client channel-0 operations, like retained
+stderr, not calls forwarded to modules.
 What the module sees at each step is in [`module-surface.md`](module-surface.md).
 
 ## 4. Supervision

@@ -919,6 +919,8 @@ impl Supervisor {
                 registry: Arc::clone(&self.registry),
                 snapshot,
                 configuration,
+                capture_logs_dir: runtime.capture_logs_dir.clone(),
+                removed: Default::default(),
                 stderr_ring,
                 terminal_ring,
                 commands: tx,

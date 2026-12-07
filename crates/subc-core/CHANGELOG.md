@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.94
+
+- Share the merged log reader with the daemon without changing `ck module logs` output.
+
 ## 0.24.93
 
 - Include the daemon's settings requirement and platform advice in configuration replies.

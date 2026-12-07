@@ -217,6 +217,12 @@ impl SupervisorHandle {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(module_id);
+        if let Some(module) = &removed {
+            module
+                .inner
+                .removed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         self.update_configured_ids(|ids| {
             ids.remove(module_id);
         });

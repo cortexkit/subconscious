@@ -27,9 +27,9 @@ invented. The credential reference is a reference, never a secret.
 | `schema-titled-values.request.json` | Read a schema with human-readable labels for a closed string setting |
 | `schema-titled-values.reply.json` | The `/flow_install/self` setting with a titled `oneOf`, an optional branch description, and its default |
 | `schema-dependencies.request.json` | Read a schema with capability, visibility, platform, hidden-setting, and fleet hints |
-| `schema-dependencies.reply.json` | The declared hints, including `x-ck-needs-fleet` on `/archive~1sync`, and the unmet capability and platform dependencies on a Linux host |
+| `schema-dependencies.reply.json` | The declared hints, including `x-ck-needs-fleet` on `/archive~1sync`, and the unmet dependencies on a Linux host, including a known provider |
 | `show-dependencies.request.json` | Read the hinted module's effective settings |
-| `show-dependencies.reply.json` | An unmet group, unmet titled choice, and Windows-only setting on Linux; the effective values remain intact |
+| `show-dependencies.reply.json` | Unmet group and choice requirements with no known provider, a setting that names Message Bus as its provider, and a Windows-only setting on Linux; effective values remain intact |
 | `show-dependencies-satisfied.request.json` | Read the same settings on a Windows host where a configured module provides the requested capabilities |
 | `show-dependencies-satisfied.reply.json` | No `dependencies` member: the configured provider need not be running, and the fleet hint is for apps to evaluate |
 | `show.request.json` | Read the complete approved settings |

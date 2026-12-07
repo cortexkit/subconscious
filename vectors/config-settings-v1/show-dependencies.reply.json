@@ -15,6 +15,18 @@
       "value": "spoken"
     },
     {
+      "path": "/publish",
+      "provided_by": [
+        {
+          "module_id": "ckbus",
+          "name": "Message Bus"
+        }
+      ],
+      "unmet_requires": [
+        "message-bus/v1"
+      ]
+    },
+    {
       "not_on_this_system": true,
       "path": "/shortcut"
     }
@@ -26,6 +38,7 @@
     "enabled": false,
     "extension_flag": true,
     "mode": "spoken",
+    "publish": false,
     "shortcut": "Alt+R"
   },
   "layers": [
@@ -37,6 +50,7 @@
         "enabled": false,
         "extension_flag": true,
         "mode": "spoken",
+        "publish": false,
         "shortcut": "Alt+R"
       },
       "layer": "default"
@@ -53,6 +67,7 @@
     "/enabled": "default",
     "/extension_flag": "default",
     "/mode": "default",
+    "/publish": "default",
     "/shortcut": "default"
   },
   "stamped": false

@@ -7,8 +7,8 @@ use crate::config_store::{HistoryEntry, StoreBody};
 use serde_json::Value;
 use subc_config::{Layer, Schema};
 use subc_control::config::{
-    ConfigControlResponse, ConfigModule, ConfigSettingDependency, ConfigSettingsLayer,
-    ConfigThrough,
+    ConfigControlResponse, ConfigModule, ConfigSettingDependency, ConfigSettingProvider,
+    ConfigSettingsLayer, ConfigThrough,
 };
 
 #[path = "settings_projects.rs"]
@@ -553,6 +553,9 @@ fn setting_dependencies(
         }
         let mut row = ConfigSettingDependency::new(path.to_owned());
         row.value = value.map(str::to_owned);
+        row.provided_by = crate::cortexkit_modules::providers_for(&unmet_requires)
+            .map(|(id, name)| ConfigSettingProvider::new(id.to_owned(), name.to_owned()))
+            .collect();
         row.unmet_requires = unmet_requires;
         row.not_on_this_system = wrong_system.then_some(true);
         Some(row)

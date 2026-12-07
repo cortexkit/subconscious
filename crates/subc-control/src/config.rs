@@ -583,6 +583,9 @@ pub struct ConfigSettingDependency {
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmet_requires: Vec<String>,
+    /// Built-in CortexKit modules that can provide at least one unmet capability.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provided_by: Vec<ConfigSettingProvider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_on_this_system: Option<bool>,
 }
@@ -593,8 +596,23 @@ impl ConfigSettingDependency {
             path,
             value: None,
             unmet_requires: Vec::new(),
+            provided_by: Vec::new(),
             not_on_this_system: None,
         }
+    }
+}
+
+/// A CortexKit module that can satisfy a settings requirement, whether or not it is enabled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigSettingProvider {
+    pub module_id: String,
+    pub name: String,
+}
+
+impl ConfigSettingProvider {
+    pub fn new(module_id: String, name: String) -> Self {
+        Self { module_id, name }
     }
 }
 
@@ -981,12 +999,15 @@ mod tests {
             let rows = json!([
                 {"path":"/group","unmet_requires":["archive/v1"]},
                 {"path":"/choice","value":"spoken","unmet_requires":["speech/v1"]},
+                {"path":"/publish","unmet_requires":["message-bus/v1"],
+                    "provided_by":[{"module_id":"ckbus","name":"Message Bus"}]},
                 {"path":"/shortcut","not_on_this_system":true}
             ]);
             wire["dependencies"] = rows;
             assert_eq!(round_trip(wire.clone()), wire);
             let mut extended = wire.clone();
             extended["dependencies"][0]["future"] = json!(true);
+            extended["dependencies"][2]["provided_by"][0]["future"] = json!(true);
             assert_eq!(round_trip(extended), wire);
         }
     }

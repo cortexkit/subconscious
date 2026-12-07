@@ -14,6 +14,18 @@
       "value": "spoken"
     },
     {
+      "path": "/publish",
+      "provided_by": [
+        {
+          "module_id": "ckbus",
+          "name": "Message Bus"
+        }
+      ],
+      "unmet_requires": [
+        "message-bus/v1"
+      ]
+    },
+    {
       "not_on_this_system": true,
       "path": "/shortcut"
     }
@@ -87,6 +99,18 @@
           "user"
         ]
       },
+      "publish": {
+        "default": false,
+        "description": "Publish reports to the message bus.",
+        "type": "boolean",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-requires": [
+          "message-bus/v1"
+        ]
+      },
       "shortcut": {
         "default": "Alt+R",
         "description": "Keyboard shortcut.",
@@ -111,5 +135,5 @@
       "user"
     ]
   },
-  "schema_digest": "sha256:096d95bd3a72b3c0afdb484fb796828c7cd9390d3b28fb1c5b213ef2ab8408d3"
+  "schema_digest": "sha256:5a01fd890f4b4fff729ed4a2d1d9747b0bf4e29be5ba8407728f8b752ebb63f9"
 }

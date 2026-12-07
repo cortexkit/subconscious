@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.48.1
+
+- Settings dependency rows can list known CortexKit providers in the optional
+  `provided_by` field.
+
 ## 0.48.0
 
 - Add wire types for `supervisor.processes`, `supervisor.logs`, and `supervisor.logs_subscribe`.

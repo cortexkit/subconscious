@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.97
+
+- Use the daemon's built-in list for setup's CortexKit module names, without
+  changing the displayed names or upgrade behavior.
+
 ## 0.24.96
 
 - On a Mac, setup recommends the Qwen3 embedding model with the GTE reranker.

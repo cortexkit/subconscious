@@ -280,7 +280,11 @@ are valid or erase stored values. `config.schema` and `config.show` include a
 not for the current system. Each row gives the setting or group's JSON pointer
 in `path`, and gives `value` only for an individual choice. It lists missing
 capabilities in `unmet_requires` and reports a platform mismatch with
-`not_on_this_system: true`. Apps evaluate `x-ck-shown-when` and
+`not_on_this_system: true`. When core's list of CortexKit modules has providers
+for any of the row's unmet capabilities, `provided_by` lists those modules once
+each as `{module_id, name}` in list order. A listed module may already be
+installed but turned off, so apps can compare with the module catalog to choose
+between “Install” and “Turn on”. Apps evaluate `x-ck-shown-when` and
 `x-ck-needs-fleet` themselves.
 
 A managed value can list scalar types (`string`, `number`, `integer`, `boolean`).

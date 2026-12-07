@@ -7,6 +7,7 @@
     "enabled": false,
     "extension_flag": true,
     "mode": "spoken",
+    "publish": false,
     "shortcut": "Alt+R"
   },
   "layers": [
@@ -18,6 +19,7 @@
         "enabled": false,
         "extension_flag": true,
         "mode": "spoken",
+        "publish": false,
         "shortcut": "Alt+R"
       },
       "layer": "default"
@@ -34,6 +36,7 @@
     "/enabled": "default",
     "/extension_flag": "default",
     "/mode": "default",
+    "/publish": "default",
     "/shortcut": "default"
   },
   "stamped": false

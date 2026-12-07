@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.58.3
+
+- Report known CortexKit providers of unmet capabilities in `config.schema`
+  and `config.show` from a built-in module list shared with setup.
+
 ## 0.58.2
 
 - Pass through the `x-ck-needs-fleet` settings hint in `config.schema` without

@@ -1565,6 +1565,10 @@ async fn settings_dependency_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
                 "oneOf":[{"const":"silent","title":"Silent"},
                     {"const":"spoken","title":"Spoken","x-ck-requires":["speech/v1"]}]
             },
+            "publish":{
+                "type":"boolean","description":"Publish reports to the message bus.","default":false,
+                "x-ck-requires":["message-bus/v1"]
+            },
             "shortcut":{
                 "type":"string","description":"Keyboard shortcut.","default":"Alt+R",
                 "x-ck-shown-when":{"setting":"/enabled","equals":true},
@@ -1591,6 +1595,8 @@ async fn settings_dependency_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     let expected = json!([
         {"path":"/archive~1sync","unmet_requires":["archive/v1"]},
         {"path":"/mode","value":"spoken","unmet_requires":["speech/v1"]},
+        {"path":"/publish","unmet_requires":["message-bus/v1"],
+            "provided_by":[{"module_id":"ckbus","name":"Message Bus"}]},
         {"path":"/shortcut","not_on_this_system":true}
     ]);
     let mut samples = Vec::new();
@@ -1626,7 +1632,11 @@ async fn settings_dependency_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
             module_id: "sample-provider".into(),
             module_version: "1.0.0".into(),
             capabilities: Some(subc_protocol::manifest::CapabilityDeclarations {
-                provides: vec!["archive/v1".into(), "speech/v1".into()],
+                provides: vec![
+                    "archive/v1".into(),
+                    "speech/v1".into(),
+                    "message-bus/v1".into(),
+                ],
                 requires: vec![],
                 must_never_reach: vec![],
             }),

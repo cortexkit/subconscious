@@ -124,32 +124,28 @@ impl Component {
             && matches!(self, Self::Fusiform | Self::Striatum | Self::Broca)
     }
 
+    /// A named module whose owned executable is enough for setup to upgrade it.
     pub const fn plain_name(self) -> Option<&'static str> {
         match self {
-            Self::Fusiform => Some("Model Catalog"),
-            Self::Cingulate => Some("Approvals"),
-            Self::Entorhinal => Some("Agents and Projects"),
-            Self::Astrocyte => Some("Spending Tracker"),
-            Self::Striatum => Some("AI Model Routing"),
-            Self::Broca => Some("Model Runner"),
-            Self::Cerebellum => Some("Browser and Computer Use"),
-            Self::Plexus => Some("Service Connections"),
-            Self::Basal => Some("Automations"),
-            Self::Callosum => Some("Connected Devices"),
-            Self::Thalamus => Some("Third-Party Harnesses"),
-            Self::Prefrontal => Some("Agent Coordination"),
-            Self::Occipital => Some("Chat Views"),
-            Self::Colliculus => Some("Voice and Media"),
-            Self::Engram => Some("Backup and Restore"),
-            _ => None,
+            Self::Core | Self::Aft | Self::Mc | Self::Insula | Self::Claustrum | Self::Synapse => {
+                None
+            }
+            _ => self.built_in_name(),
         }
     }
 
     /// Name for display to people. `plain_name` remains the upgrade predicate.
     pub const fn display_name(self) -> Option<&'static str> {
         match self {
-            Self::Claustrum => Some("Credential Vault"),
+            Self::Claustrum => self.built_in_name(),
             _ => self.plain_name(),
+        }
+    }
+
+    const fn built_in_name(self) -> Option<&'static str> {
+        match self.module_id() {
+            Some(id) => subc_daemon::cortexkit_modules::display_name(id),
+            None => None,
         }
     }
 
@@ -159,23 +155,7 @@ impl Component {
     /// manifest yet; see [`Self::module_name`]. Each name here is the one that
     /// module id is expected to declare, so `ck` and the apps agree.
     pub fn module_display_name(id: &str) -> Option<&'static str> {
-        match id {
-            "aft" => Some("Agent Foundational Toolkit"),
-            "ckbus" => Some("Message Bus"),
-            "inspect" => Some("Process Inspector"),
-            "insula" => Some("Usage Limits"),
-            "magic-context" => Some("Context and Memory Manager"),
-            "motor" => Some("Remote Builds"),
-            "nats-hub" => Some("Message Bus Hub"),
-            "nats-server" => Some("Message Bus Server"),
-            "subc-mcp" => Some("MCP Gateway"),
-            "synapse" => Some("Local AI Engine"),
-            "wernicke" => Some("Chat Bots"),
-            _ => Self::ALL
-                .into_iter()
-                .find(|component| component.module_id() == Some(id))
-                .and_then(Self::display_name),
-        }
+        subc_daemon::cortexkit_modules::display_name(id)
     }
 
     /// The name to show people for module `id`: the `display_name` it

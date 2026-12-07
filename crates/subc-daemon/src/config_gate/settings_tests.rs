@@ -9,6 +9,33 @@ pub(crate) struct SettingsRig {
 }
 
 #[test]
+fn setting_dependencies_list_each_provider_once_in_table_order() {
+    let schema = Schema::new(json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "type":"object", "unevaluatedProperties":false,
+        "x-ck-layers":["user"], "x-ck-apply":"live",
+        "properties":{
+            "publish":{
+                "type":"boolean", "description":"Publish reports.", "default":false,
+                "x-ck-requires":["backup/v1","message-bus/v1","connected-devices/v1","message-bus/v1"]
+            }
+        }
+    }))
+    .unwrap();
+    let present = BTreeSet::from(["connected-devices/v1".to_owned()]);
+    let rows = setting_dependencies(&schema, &present, "linux");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "/publish");
+    assert_eq!(
+        rows[0].provided_by,
+        [
+            ConfigSettingProvider::new("ckbus".into(), "Message Bus".into()),
+            ConfigSettingProvider::new("engram".into(), "Backup and Restore".into()),
+        ]
+    );
+}
+
+#[test]
 fn config_declaration_names_the_required_schema_draft() {
     let rig = SettingsRig::new();
     let mut missing = json!({"type":"object","unevaluatedProperties":false});

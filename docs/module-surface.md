@@ -233,6 +233,8 @@ the daemon predates it, never that the machine has none.
   | `connected-devices/v1` | Connected Devices is installed on this computer. | Connected Devices (`callosum`) |
   | `message-bus/v1` | Runs the local message bus and issues bus credentials. | Message Bus (`ckbus`) |
   | `web-search/v1` | Serves the `web_search` agent tool: web search through the person's search provider keys. | Service Connections (`plexus`) |
+
+  When adding a capability name here, also add it to the daemon's [built-in module list](../crates/subc-daemon/src/cortexkit_modules.rs).
 - `ready`: absent or `true` means routable now. `false` means registered but
   warming: `route.open` is refused with a retryable code until the module sends
   `catalog.update` with `ready: true`. Test:

@@ -24,6 +24,7 @@ mod clock;
 pub mod config_gate;
 pub mod config_store;
 pub mod control;
+pub mod cortexkit_modules;
 pub mod daemon_config;
 mod disk_monitor;
 #[cfg(test)]

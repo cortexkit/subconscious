@@ -262,15 +262,10 @@ jobs:
   # development platform (continuously exercised by local cargo test + clippy)
   # and macOS-vs-Linux divergence risk is low (both POSIX).
   #
-  # Runners are Blacksmith, not GitHub-hosted: these repos are owned by a
-  # free-plan organization, where GitHub bills private-repo Actions minutes and
-  # blocks jobs once the (zero) spending limit is hit. Blacksmith third-party
-  # runners do not consume GitHub's included minutes, so CI runs without an org
-  # billing change. Revert `runner` to the GitHub-hosted `ubuntu-latest` /
-  # `windows-latest` labels if the repo becomes public (public-repo Actions
-  # minutes are free), at which point macOS can be re-added.
-  test:
-    name: Test (${{ matrix.os }})
+  # GitHub-hosted test runners. Start the unpartitioned checks independently:
+  # none consumes output from a nextest partition.
+  test-checks:
+    name: Test checks (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -309,35 +304,6 @@ jobs:
       - name: Snapshot tree state
         run: git status --porcelain | sort > "$RUNNER_TEMP/tree-before.txt"
         shell: bash
-
-      # ck-bus's A1 acceptance rows supervise the REAL nats-server binary under
-      # protocol:none; the spec forbids a stand-in for that arm, so the binary
-      # must exist on every unix leg or the rows fail at their precondition.
-      # Pinned by version and by the sha256 of the release tarball, checked
-      # before extraction, so a replaced upstream asset fails here loudly
-      # instead of changing what the test measures. Windows skips A1 by design
-      # (the row records a1-signal-unix-only), so it needs no install.
-      - name: Cache pinned nats-server archive
-        if: ${{ matrix.os == 'ubuntu' }}
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/nats-server.tar.gz
-          key: nats-server-linux-amd64-5d2c51caca950333aba84911df7d377f826f3a59ec36061c6539105084f65c92
-      - name: Install nats-server (ck-bus A1 rows)
-        if: ${{ matrix.os == 'ubuntu' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          v=v2.15.0
-          sum=5d2c51caca950333aba84911df7d377f826f3a59ec36061c6539105084f65c92
-          tgz="$RUNNER_TEMP/nats-server.tar.gz"
-          if ! echo "$sum  $tgz" | sha256sum --check --status; then
-            rm -f "$tgz"
-            curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors -o "$tgz" "https://github.com/nats-io/nats-server/releases/download/$v/nats-server-$v-linux-amd64.tar.gz"
-          fi
-          echo "$sum  $tgz" | sha256sum -c -
-          tar -xzf "$tgz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/nats-server-$v-linux-amd64" >> "$GITHUB_PATH"
 
       - name: Check CortexKit layout
         if: ${{ matrix.os == 'ubuntu' }}
@@ -387,20 +353,6 @@ jobs:
         run: |
           rustup target add x86_64-unknown-linux-musl
           bash scripts/gate.sh lint musl
-
-      # Runs even when a lint step above failed, because a lint failure must not
-      # silently suppress the test signal. A sibling repo lost twenty commits of
-      # test coverage to exactly that: a tolerated clippy failure kept the job
-      # red for weeks, the test step never ran, and every fix shipped in that
-      # window reached production ungated. A red job that means "lint failed and
-      # tests passed" is honest; one that means "lint failed and tests are
-      # unknown" is not, and the two are indistinguishable from the outside.
-      # Keep the bound on build and execution together. A timeout preserves
-      # libtest's long-running warnings even if a hung runner would lose them.
-      - name: Test
-        if: ${{ !cancelled() }}
-        timeout-minutes: 90
-        run: bash scripts/gate.sh test ${{ matrix.os == 'windows' && 'workspace-without-daemon' || 'workspace' }}
 
       - name: Published wire decoder compatibility
         if: ${{ !cancelled() }}
@@ -631,6 +583,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/gate.sh test docs
 
+      # The daemon gate ran this wrapper in addition to the workspace test
+      # binary. Preserve it once per OS, rather than once per nextest shard.
+      - name: Workspace scratch fence wrapper
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        run: bash scripts/checks/test-scratch-fence.sh
+
       # A generated file edited by hand is invisible to every test: the suite
       # passes, and the only symptom is that the generator rewrites the file on
       # the next build. A sibling repo hit this with a Cargo.lock entry written
@@ -702,20 +661,44 @@ jobs:
           GATE_BASE="$BASE" bash scripts/gate.sh fast versions
         shell: bash
 
-  # Keep Test (windows) on the main job above. Run the daemon phases on a
-  # separate runner so their feature-specific builds and tests can overlap it.
+  test-ubuntu:
+    name: Test (ubuntu)
+    uses: ./.github/workflows/test-nextest.yml
+    with:
+      runner: ubuntu-latest
+      suite: workspace
+      partitions: '["slice:1/4", "slice:2/4", "slice:3/4", "slice:4/4"]'
+
+  test-windows:
+    name: Test (windows)
+    uses: ./.github/workflows/test-nextest.yml
+    with:
+      runner: windows-latest
+      suite: workspace-without-daemon
+      partitions: '["slice:1/4", "slice:2/4", "slice:3/4", "slice:4/4"]'
+
+  # Windows daemon builds use different features and can overlap the workspace.
   test-windows-daemon:
     name: Test (windows daemon)
-    runs-on: windows-latest
+    uses: ./.github/workflows/test-nextest.yml
+    with:
+      runner: windows-latest
+      suite: daemon
+      partitions: '["slice:1/4", "slice:2/4", "slice:3/4", "slice:4/4"]'
+
+  test-verdict:
+    name: Test verdict
+    if: ${{ always() }}
+    needs: [test-checks, test-ubuntu, test-windows, test-windows-daemon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
-      - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      # The gate builds the helpers and checks the tracked tree on this runner.
-      - name: Test
-        timeout-minutes: 90
-        run: bash scripts/gate.sh test daemon
+      - name: Require every test lane to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s\n' "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
 
   # The TypeScript packages ship from this repo and are wire-compatible with the
   # Rust crates, so their typecheck + tests gate here too — otherwise a TS-only

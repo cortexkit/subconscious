@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.29.0
+
+- Add `SubcClient.callTool(moduleId, name, args, opts)` for tool-provider
+  routes. It sends the `ToolCallRequest` body (`{ name, arguments }` plus only
+  the optional members the caller supplies: `tool_call_id`, `progress_token`,
+  `call_key`, `schema_pin`, `preset`, `origin`, `output_refs`) on a managed
+  `tool_provider` route, returns the provider's reply like `call()` does, and
+  shares its retry and eviction behaviour. `call()` with
+  `targetKind: "tool_provider"` (per call or as the client default) now
+  refuses locally with code `tool_provider_requires_call_tool` instead of
+  sending a method envelope the provider cannot decode (issue #162).
 
 - Recognize the module-only `daemon_shutdown` reason as terminal without
   advertising it to the daemon as a client route close reason.

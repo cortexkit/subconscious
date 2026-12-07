@@ -736,6 +736,135 @@ describe("SubcClient managed call", () => {
     }
   });
 
+describe("tool provider calls", () => {
+    test("callTool sends a tool-call body on a tool_provider route", async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+      try {
+        expect(await client.callTool<unknown>("tool-provider", "grep", { q: "x" })).toEqual({
+          name: "grep",
+          arguments: { q: "x" },
+        });
+        expect(stats.routeOpens).toBe(1);
+        expect(stats.dataRequests).toBe(1);
+        // The encoded frame body is the ToolCallRequest shape, not a method envelope.
+        expect(stats.dataBodies).toEqual([{ name: "grep", arguments: { q: "x" } }]);
+        const open = JSON.parse(stats.routeOpenBodies[0]!.toString("utf8"));
+        expect(open.target).toEqual({ kind: "tool_provider", module_id: "tool-provider" });
+      } finally {
+        client.close();
+      }
+    });
+
+    test("callTool passes through only the optional members the caller supplies", async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+      try {
+        expect(await client.callTool<unknown>("tool-provider", "grep", { q: "x" }, {
+          tool_call_id: "wal-intent-42",
+          progress_token: "token-1",
+          call_key: "run-7:call-3",
+          schema_pin: "sha256:0f1e2d",
+          preset: "read_only",
+          origin: { carrier: { kind: "direct" }, call_key: "relay-1" },
+          output_refs: { snapshots: "set-1" },
+        })).toEqual({
+          name: "grep",
+          arguments: { q: "x" },
+          tool_call_id: "wal-intent-42",
+          progress_token: "token-1",
+          call_key: "run-7:call-3",
+          schema_pin: "sha256:0f1e2d",
+          preset: "read_only",
+          origin: { carrier: { kind: "direct" }, call_key: "relay-1" },
+          output_refs: { snapshots: "set-1" },
+        });
+        expect(stats.routeOpens).toBe(1);
+        expect(stats.dataRequests).toBe(1);
+        expect(stats.dataBodies).toEqual([{
+          name: "grep",
+          arguments: { q: "x" },
+          tool_call_id: "wal-intent-42",
+          progress_token: "token-1",
+          call_key: "run-7:call-3",
+          schema_pin: "sha256:0f1e2d",
+          preset: "read_only",
+          origin: { carrier: { kind: "direct" }, call_key: "relay-1" },
+          output_refs: { snapshots: "set-1" },
+        }]);
+      } finally {
+        client.close();
+      }
+    });
+
+    test("call() with a tool_provider target refuses before opening a route", async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+      try {
+        expect(await rejectionOf(client.call("tool-provider", "grep", { q: "x" }, { targetKind: "tool_provider" })))
+          .toMatchObject({ code: "tool_provider_requires_call_tool" });
+        expect(stats.routeOpens).toBe(0);
+        expect(stats.dataRequests).toBe(0);
+      } finally {
+        client.close();
+      }
+    });
+
+    test("call() refuses the client-level tool_provider default while callTool still serves it", async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({
+        connectionFile: connFile,
+        identity: IDENTITY,
+        targetKind: "tool_provider",
+      });
+      try {
+        expect(await rejectionOf(client.call("tool-provider", "grep", { q: "x" })))
+          .toMatchObject({ code: "tool_provider_requires_call_tool" });
+        expect(stats.routeOpens).toBe(0);
+        // callTool forces the tool_provider route whatever the client default is.
+        expect(await client.callTool<unknown>("tool-provider", "grep", { q: "x" })).toEqual({
+          name: "grep",
+          arguments: { q: "x" },
+        });
+        expect(stats.routeOpens).toBe(1);
+        expect(stats.dataBodies).toEqual([{ name: "grep", arguments: { q: "x" } }]);
+      } finally {
+        client.close();
+      }
+    });
+
+    test("callTool inherits the managed evict-and-retry once on unknown_channel", async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats, dataMode: "unknown-channel-once" });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+      try {
+        expect(await client.callTool<unknown>("tool-provider", "grep", { q: "x" })).toEqual({
+          name: "grep",
+          arguments: { q: "x" },
+        });
+        expect(stats.routeOpens).toBe(2);
+        expect(stats.dataRequests).toBe(2);
+        expect(stats.connections).toBe(1);
+      } finally {
+        client.close();
+      }
+    });
+  });
+
   test("opens a fresh route for a managed call after reconnect", async () => {
     const { connFile } = tempConnectionFile();
     const sleeps: number[] = [];

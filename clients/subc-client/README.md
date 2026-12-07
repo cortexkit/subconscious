@@ -151,6 +151,26 @@ within the caller's deadline. A scope-revocation close (such as `scope_ended` or
 reconnect automatically reopens that cache entry. Use a new selector for a new
 session; reload and restart close reasons still permit reopens.
 
+### Tool provider calls
+
+Managed `call()` always sends a management envelope (`{ method, params }`).
+To invoke a tool on a `tool_provider` route, use `callTool()` instead — it
+sends the `ToolCallRequest` body the provider decodes (`{ name, arguments }`,
+plus only the optional members you supply):
+
+```ts
+const reply = await client.callTool("grep-provider", "grep", { q: "x" }, {
+  tool_call_id: "wal-intent-42",
+});
+```
+
+`callTool()` opens and caches a `tool_provider` route on the same managed
+route path `call()` uses, returns the provider's reply the same way, and
+inherits `call()`'s retry and eviction behaviour. `call()` with
+`targetKind: "tool_provider"` — per call or as the client's default —
+refuses locally with code `tool_provider_requires_call_tool` before opening a
+route.
+
 ### Owning scopes
 
 A supervised, registered provider can publish scopes for its current launch.

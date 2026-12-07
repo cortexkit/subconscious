@@ -307,6 +307,53 @@ export interface ManagedCallOptions extends RequestOptions {
   reverseRequests?: ReverseRequestRegistry;
 }
 
+/** A relayed call's place among one model message's tool calls, in the model's order. */
+export interface ToolCallMessagePosition {
+  /** The model message's id, an opaque caller-chosen token. */
+  message_id: string;
+  /** The call's 0-based position among that message's tool calls. */
+  index: number;
+}
+
+/**
+ * Who really asked for a tool call that another module relays. A claim by the
+ * forwarding module, never authority: a provider may record it but must never
+ * grant or refuse anything because of it.
+ */
+export interface ToolCallOrigin {
+  /** The original caller, in the same form the daemon stamps on a route. */
+  carrier: Principal;
+  /** The original caller's key for the call. */
+  call_key: string;
+  /** Where the call sits in the model message that asked for it, when known. */
+  message_position?: ToolCallMessagePosition;
+  /** The schema pin the original caller recorded for this call, when known. */
+  schema_pin?: string;
+}
+
+/**
+ * Options for `callTool()`: every managed-call option except `targetKind`
+ * (always `tool_provider`) and `binary` (a tool call is a JSON body), plus
+ * the optional `ToolCallRequest` members in their wire spellings. Only the
+ * members the caller supplies are sent; the rest are omitted from the body.
+ */
+export interface ManagedToolCallOptions extends Omit<ManagedCallOptions, "targetKind" | "binary"> {
+  /** The consumer's own identifier for this call, for a provider's at-most-once fence. */
+  tool_call_id?: string;
+  /** An MCP progress token the consumer wants progress notifications correlated to. */
+  progress_token?: unknown;
+  /** A caller-chosen key the provider may use to recognise the same call arriving twice. */
+  call_key?: string;
+  /** Which version of the tool's schema the caller built its arguments against. */
+  schema_pin?: string;
+  /** The session's tool preset, assigned outside the model's arguments. */
+  preset?: string;
+  /** The caller behind this call when relaying it for someone else. */
+  origin?: ToolCallOrigin;
+  /** The llm-runner's output-refs descriptor: a JSON object carried beside the arguments, never inside them. */
+  output_refs?: Record<string, unknown>;
+}
+
 export interface SubscribeOptions {
   priority?: Priority;
   admissionClass?: AdmissionClass;
@@ -1070,6 +1117,12 @@ export class SubcClient {
     params?: unknown,
     opts: ManagedCallOptions = {},
   ): Promise<Response> {
+    if ((opts.targetKind ?? this.opts.targetKind) === "tool_provider") {
+      throw new SubcError(
+        "call() sends a method envelope; use callTool(moduleId, name, args, opts) for a tool provider",
+        "tool_provider_requires_call_tool",
+      );
+    }
     if (opts.binary) {
       throw new SubcError(
         "call() builds a JSON body and cannot send a binary request; use callBinary(moduleId, body, opts) with a Uint8Array",
@@ -1078,6 +1131,34 @@ export class SubcClient {
     }
     const body = params === undefined ? { method } : { method, params };
     return (await this.managedCall(moduleId, body, opts)) as Response;
+  }
+
+  /**
+   * Managed tool-provider call. Opens and caches a `tool_provider` route for
+   * the module — the same managed route path `call()` uses — and sends the
+   * `ToolCallRequest` body the provider decodes: `{ name, arguments }` plus
+   * only the optional members the caller supplies. It returns the provider's
+   * reply exactly as `call()` returns replies. It inherits `call()`'s
+   * retry and eviction behaviour (one in-place resend after
+   * `unknown_channel`, `stale_route_epoch` or `module_reloading`; reconnect
+   * recovery after a transport drop) because it runs through the same
+   * managed-call path.
+   */
+  async callTool<Response = unknown>(
+    moduleId: string,
+    name: string,
+    args: Record<string, unknown> = {},
+    opts: ManagedToolCallOptions = {},
+  ): Promise<Response> {
+    const body: Record<string, unknown> = { name, arguments: args };
+    if (opts.tool_call_id !== undefined) body.tool_call_id = opts.tool_call_id;
+    if (opts.progress_token !== undefined) body.progress_token = opts.progress_token;
+    if (opts.call_key !== undefined) body.call_key = opts.call_key;
+    if (opts.schema_pin !== undefined) body.schema_pin = opts.schema_pin;
+    if (opts.preset !== undefined) body.preset = opts.preset;
+    if (opts.origin !== undefined) body.origin = opts.origin;
+    if (opts.output_refs !== undefined) body.output_refs = opts.output_refs;
+    return (await this.managedCall(moduleId, body, { ...opts, targetKind: "tool_provider" })) as Response;
   }
 
   /**

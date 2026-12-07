@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.58.1
+
+- Test only: config-settings-v1 samples for a tightening-only `config.plan` and `config.plan_get`.
+
 ## 0.58.0
 
 - Serve per-process measurements and merged module logs over client channel 0, including a live log subscription.

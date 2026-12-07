@@ -90,6 +90,12 @@ and immutable baseline. No module process is started.
   `live` module transition that waits for neither a next start nor a daemon restart.
 - `plan-edit-titled-values.json`: set `/flow_install/self` to `"allow"`, recording
   a single scalar field change from `"ask"`.
+- `plan-edit-tightening-only.json`: a stamped user edit that only tightens a
+  `raise_only` bound (`/limit` from `1` to `4`), reporting `tightening_only: true`
+  outside the approval digest. `plan-edit.json` shows the non-tightening case:
+  the same unstamped shape omits the flag.
+- `plan-get-tightening-only.json`: the same tightening view retrieved by digest,
+  still carrying `tightening_only: true`.
 - `plan-refused.json`: an edit refused by the schema, retained in the view. Such
   a plan cannot be applied. Clients read the keyed rows at `view.refusals`, which
   is absent when empty; the digest-bound plan also retains `edit_refusals` so the

@@ -60,6 +60,7 @@ fn normalized_view(view: ConfigPlanView, root: &str) -> ConfigPlanView {
     plan.daemon_incarnation = "example-daemon".into();
     let mut normalized = ConfigPlanView::new(plan).unwrap();
     normalized.unstamped = view.unstamped;
+    normalized.tightening_only = view.tightening_only;
     normalized.refusals = view.refusals;
     normalized.settings_file_change = view.settings_file_change.map(|change| {
         serde_json::from_value(normalize_capture(
@@ -455,6 +456,7 @@ async fn config_plan_vectors_match_real_handler_bytes() {
     }
     cases.insert("plan-edit-new-sessions.json", new_sessions_edit().await);
     cases.extend(titled_value_edits().await);
+    cases.extend(tightening_edits().await);
     let directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
@@ -613,6 +615,130 @@ async fn titled_value_edits() -> [(&'static str, Value); 2] {
         (
             "plan-refused-titled-values.json",
             sample(invalid_request, &invalid["view"]),
+        ),
+    ]
+}
+
+async fn tightening_edits() -> [(&'static str, Value); 2] {
+    // A stamped user edit that only tightens a `raise_only` bound. The
+    // unstamped `plan-edit.json` sample omits `tightening_only`, so it is
+    // the non-tightening case for readers comparing the two shapes.
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-tightening");
+    let (mut handler, ctx, _rx) = edit_plan_handler(
+        &root,
+        b"{ // Keep this comment.\n \"limit\":1}\n",
+        json!({"limit":{"type":"integer","description":"Limit","default":1,"x-ck-bound":"raise_only"}}),
+    );
+    let runtime = handler.config_runtime.clone().expect("config runtime");
+    let stamp = runtime
+        .finish_plan(
+            runtime.prepare(PlanKind::Stamp).unwrap(),
+            crate::config_gate::runtime::daemon_review,
+        )
+        .unwrap();
+    let facts = ApprovalFacts {
+        connection: ctx.connection_id.get(),
+        owner_uid: true,
+        desktop_app: true,
+        attested_operator_app: true,
+        os_prompt_available: true,
+        phone: None,
+        caller: Default::default(),
+    };
+    runtime
+        .desktop_view_delivered(ctx.connection_id, &stamp)
+        .unwrap();
+    let attempt = runtime
+        .begin_approval(&stamp.digest, &facts)
+        .unwrap()
+        .attempt();
+    let generation = runtime
+        .finish_approval(
+            attempt,
+            &facts,
+            ApprovalReply::Presence(PresenceDecision::InteractiveApproval),
+            1,
+        )
+        .unwrap();
+    // Activate the stamped delivery the way a live module would: the
+    // module fetches its pending generation and acknowledges it, which
+    // moves the store's active pointer without touching private internals.
+    let delivery = runtime
+        .module_get(
+            ConnectionId::new(10),
+            "demo",
+            subc_protocol::config::ConfigGetRequest::new(),
+        )
+        .unwrap();
+    runtime
+        .module_view_delivered(
+            ConnectionId::new(10),
+            "demo",
+            &delivery,
+            tokio::time::Instant::now(),
+            true,
+        )
+        .unwrap();
+    let pending = delivery.pending.expect("stamp delivery pending");
+    assert_eq!(pending.generation, generation);
+    runtime
+        .module_applied(
+            ConnectionId::new(10),
+            "demo",
+            subc_protocol::config::ConfigAppliedRequest::new(
+                pending.generation,
+                pending.attempt.expect("delivery attempt"),
+                subc_protocol::config::ConfigApplyResult::Ack,
+                vec![],
+            ),
+        )
+        .unwrap();
+    let mut field = subc_config::FieldChange::new(
+        "demo",
+        "/limit",
+        subc_config::RecordedValue::new(json!(1)),
+        subc_config::RecordedValue::new(json!(4)),
+        subc_config::ApplyKind::Live,
+    );
+    field.old_source = subc_config::Layer::User;
+    field.new_source = subc_config::Layer::User;
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![field.clone()], vec![]));
+    let request = json!({
+        "op": "config.plan",
+        "base_generations": {"demo": generation},
+        "edits": [{"module_id": "demo", "layer": "user", "path": "/limit", "set": 4}],
+    });
+    let reply = call(&handler, &ctx, request.clone()).await;
+    assert!(reply["view"].get("refusals").is_none(), "{reply}");
+    assert_eq!(reply["view"]["tightening_only"], true, "{reply}");
+    assert_eq!(reply["view"]["unstamped"], false, "{reply}");
+    assert_eq!(reply["view"]["plan"]["changeset"]["fields"], json!([field]));
+    let normalized = normalized_view(
+        serde_json::from_value(reply["view"].clone()).unwrap(),
+        root.to_str().unwrap(),
+    );
+    assert!(normalized.tightening_only);
+    assert!(!normalized.unstamped);
+    assert_eq!(normalized.digest, normalized.plan.digest().unwrap());
+    let get = call(
+        &handler,
+        &ctx,
+        json!({"op":"config.plan_get","digest":reply["view"]["digest"]}),
+    )
+    .await;
+    assert_eq!(get["view"]["tightening_only"], true, "{get}");
+    assert_eq!(get["view"], reply["view"]);
+    let fetched: ConfigPlanView = serde_json::from_value(get["view"].clone()).unwrap();
+    let normalized_get = normalized_view(fetched, root.to_str().unwrap());
+    assert_eq!(normalized, normalized_get);
+    [
+        (
+            "plan-edit-tightening-only.json",
+            json!({"request":request,"reply":{"op":"config.plan","view":normalized}}),
+        ),
+        (
+            "plan-get-tightening-only.json",
+            json!({"request":{"op":"config.plan_get","digest":normalized.digest},"reply":{"op":"config.plan_get","view":normalized_get}}),
         ),
     ]
 }

@@ -1406,7 +1406,7 @@ impl ModuleHandle {
                 .with_kind(kind)
                 .with_operation(operation),
         )
-        .map_err(|_| OperatorConfirmError::PresenceUnavailable)?;
+        .map_err(|_| OperatorConfirmError::ConnectionLost)?;
         let (corr, writer, rx) = shared.begin_operator_confirm()?;
         let mut guard = OperatorConfirmGuard {
             shared: Arc::clone(&shared),
@@ -1425,27 +1425,27 @@ impl ModuleHandle {
             corr,
             body,
         )
-        .map_err(|_| OperatorConfirmError::PresenceUnavailable)?;
+        .map_err(|_| OperatorConfirmError::ConnectionLost)?;
         tokio::select! {
             result = timeout_at(deadline, shared.queue_request(&writer, frame)) => {
-                result.map_err(|_| OperatorConfirmError::PresenceUnavailable)?
-                    .map_err(|_| OperatorConfirmError::PresenceUnavailable)?;
+                result.map_err(|_| OperatorConfirmError::ConnectionLost)?
+                    .map_err(|_| OperatorConfirmError::ConnectionLost)?;
             }
             _ = shared.close_token.cancelled() => {
-                return Err(OperatorConfirmError::PresenceUnavailable);
+                return Err(OperatorConfirmError::ConnectionLost);
             }
         }
         guard.accepted = true;
         let reply = timeout_at(deadline, rx)
             .await
-            .map_err(|_| OperatorConfirmError::PresenceUnavailable)?
-            .map_err(|_| OperatorConfirmError::PresenceUnavailable)?;
+            .map_err(|_| OperatorConfirmError::ConnectionLost)?
+            .map_err(|_| OperatorConfirmError::ConnectionLost)?;
         guard.armed = false;
         match reply.header.ty {
             FrameType::Response => {
                 match serde_json::from_slice::<OperatorConfirmReply>(&reply.body) {
                     Ok(body) if body.outcome == "confirmed" => Ok(()),
-                    _ => Err(OperatorConfirmError::PresenceUnavailable),
+                    _ => Err(OperatorConfirmError::ConnectionLost),
                 }
             }
             FrameType::Error => match serde_json::from_slice::<ErrorBody>(&reply.body) {
@@ -1466,26 +1466,24 @@ impl ModuleHandle {
                             OperatorConfirmError::Declined
                         }
                     }
-                    error_codes::OPERATOR_PRESENCE_UNAVAILABLE
-                        if body
-                            .detail
-                            .as_ref()
-                            .and_then(|detail| detail.get("reason"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some("unsupported_platform") =>
+                    error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match body
+                        .detail
+                        .as_ref()
+                        .and_then(|detail| detail.get("reason"))
+                        .and_then(serde_json::Value::as_str)
                     {
-                        OperatorConfirmError::PresenceUnsupportedPlatform
-                    }
-                    error_codes::OPERATOR_PRESENCE_UNAVAILABLE
-                        if body
-                            .detail
-                            .as_ref()
-                            .and_then(|detail| detail.get("reason"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some("timeout") =>
-                    {
-                        OperatorConfirmError::PresenceTimedOut
-                    }
+                        Some("unsupported_platform") => {
+                            OperatorConfirmError::PresenceUnsupportedPlatform
+                        }
+                        Some("timeout") => OperatorConfirmError::PresenceTimedOut,
+                        Some("operator_prompt_setup_required") => {
+                            OperatorConfirmError::PresenceSetupRequired
+                        }
+                        Some("module_limit" | "queue_full" | "provider_stuck") => {
+                            OperatorConfirmError::PresenceBusy
+                        }
+                        _ => OperatorConfirmError::PresenceUnavailable,
+                    },
                     error_codes::OPERATOR_SUMMARY_INVALID => OperatorConfirmError::SummaryInvalid,
                     error_codes::OPERATOR_REQUEST_NOT_PERMITTED | "not_registered" => {
                         OperatorConfirmError::NotPermitted
@@ -1493,9 +1491,9 @@ impl ModuleHandle {
                     "unsupported_control_frame" => OperatorConfirmError::Unsupported,
                     _ => OperatorConfirmError::PresenceUnavailable,
                 }),
-                Err(_) => Err(OperatorConfirmError::PresenceUnavailable),
+                Err(_) => Err(OperatorConfirmError::ConnectionLost),
             },
-            _ => Err(OperatorConfirmError::PresenceUnavailable),
+            _ => Err(OperatorConfirmError::ConnectionLost),
         }
     }
 
@@ -1751,17 +1749,17 @@ impl ModuleHandleShared {
     fn begin_operator_confirm(&self) -> Result<OperatorConfirmRequestWaiter, OperatorConfirmError> {
         let mut inner = self.lock_inner();
         if inner.closed || inner.upgrade.fenced() {
-            return Err(OperatorConfirmError::PresenceUnavailable);
+            return Err(OperatorConfirmError::ConnectionLost);
         }
         let Some(writer) = inner.writer.clone() else {
             drop(inner);
             self.close_connection();
-            return Err(OperatorConfirmError::PresenceUnavailable);
+            return Err(OperatorConfirmError::ConnectionLost);
         };
         let Some(corr) = next_module_control_corr(&mut inner) else {
             drop(inner);
             self.close_connection();
-            return Err(OperatorConfirmError::PresenceUnavailable);
+            return Err(OperatorConfirmError::ConnectionLost);
         };
         let (tx, rx) = oneshot::channel();
         inner.pending_operator_confirms.insert(corr, tx);
@@ -1947,23 +1945,20 @@ pub enum OperatorConfirmError {
     Backoff {
         retry_after_ms: Option<u64>,
     },
-    /// The daemon could not get an answer from the operator: the prompt
-    /// failed, the connection dropped, or the reply was unknown or malformed.
-    /// A prompt nobody answered in time is
-    /// [`OperatorConfirmError::PresenceTimedOut`] instead, and a withdrawn
-    /// prompt can come back as [`OperatorConfirmError::Declined`].
+    /// The daemon answered `operator_presence_unavailable` with no reason or
+    /// a reason without its own variant, such as `provider_error`, `no_presence`,
+    /// `root_user`, or `queue_wait`. This also covers unrecognized daemon
+    /// error codes.
     PresenceUnavailable,
-    /// The daemon has no operator prompt on this platform (today Linux), so
-    /// it showed none. It answered `operator_presence_unavailable` with
-    /// `detail.reason` `unsupported_platform`. Every other
-    /// `operator_presence_unavailable` reply stays
-    /// [`OperatorConfirmError::PresenceUnavailable`].
+    /// The daemon showed no prompt because the operating system is not
+    /// supported. It answered `operator_presence_unavailable` with
+    /// `detail.reason` `unsupported_platform`. Linux uses polkit, macOS
+    /// uses Touch ID, and Windows uses Windows Hello.
     ///
     /// Like every variant, this refuses the write by default. A module may
     /// treat it differently only where its owner has ruled that, on a platform
     /// without a prompt, a confirmation typed by a person in a local app
-    /// counts, and the product says so. It must never treat a
-    /// `PresenceUnavailable` that way.
+    /// counts, and the product says so. No other error permits that fallback.
     PresenceUnsupportedPlatform,
     SummaryInvalid,
     /// The operation name for [`ModuleHandle::confirm_operation`] was empty.
@@ -1974,13 +1969,22 @@ pub enum OperatorConfirmError {
     OperationInvalid,
     NotPermitted,
     Unsupported,
-    // Last, so adding it keeps the earlier variants' discriminants.
     /// The prompt was shown but nobody answered it before the daemon's
     /// deadline: `operator_presence_unavailable` with `detail.reason`
     /// `timeout`. The write is refused like every other variant; the separate
     /// variant only lets a module tell the person that the prompt went
     /// unanswered rather than that it couldn't be shown.
     PresenceTimedOut,
+    /// The daemon answered `operator_presence_unavailable` with `detail.reason`
+    /// `operator_prompt_setup_required`: the per-user polkit action is missing.
+    PresenceSetupRequired,
+    /// The daemon answered `operator_presence_unavailable` with `detail.reason`
+    /// `module_limit`, `queue_full`, or `provider_stuck`.
+    PresenceBusy,
+    /// The client did not get a usable daemon reply: its deadline elapsed,
+    /// the request could not be sent, the transport closed, or the reply
+    /// could not be read or decoded.
+    ConnectionLost,
 }
 
 impl fmt::Display for OperatorConfirmError {
@@ -1995,6 +1999,11 @@ impl fmt::Display for OperatorConfirmError {
             Self::PresenceUnsupportedPlatform => {
                 "operator confirmation has no prompt on this platform"
             }
+            Self::PresenceSetupRequired => {
+                "the computer's check isn't set up on this computer; run `ck setup operator-prompt`"
+            }
+            Self::PresenceBusy => "another confirmation is waiting; try again after it is answered",
+            Self::ConnectionLost => "lost the connection to the daemon before it answered",
             Self::SummaryInvalid => "operator confirmation summary is invalid",
             Self::OperationInvalid => "operator confirmation operation is invalid",
             Self::NotPermitted => "operator confirmation is not permitted for this route",

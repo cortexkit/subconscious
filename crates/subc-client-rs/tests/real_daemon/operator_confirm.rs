@@ -280,7 +280,7 @@ impl Harness {
         let summary = format!("admission probe for {module}");
         assert_eq!(
             self.call(module, json!({"summary":summary})).await["result"],
-            "unavailable"
+            "busy"
         );
         self.audit(
             "operator_presence_unavailable",
@@ -607,7 +607,7 @@ async fn module_limit() {
     let h = Harness::start("hang").await;
     let _pending = h.request(FIRST, json!({"summary":"first"})).await;
     h.shown(1).await;
-    assert_eq!(h.confirm("second").await["result"], "unavailable");
+    assert_eq!(h.confirm("second").await["result"], "busy");
     h.audit(
         "operator_presence_unavailable",
         "module_limit",
@@ -667,7 +667,7 @@ async fn queue_full() {
     assert_eq!(
         h.call("operator-confirm-module-6", json!({"summary":"overflow"}))
             .await["result"],
-        "unavailable"
+        "busy"
     );
     h.audit(
         "operator_presence_unavailable",
@@ -680,7 +680,7 @@ async fn queue_full() {
 async fn module_limit_before_queue_full() {
     let h = Harness::start("hang").await;
     let _requests = fill(&h).await;
-    assert_eq!(h.confirm("duplicate").await["result"], "unavailable");
+    assert_eq!(h.confirm("duplicate").await["result"], "busy");
     h.audit(
         "operator_presence_unavailable",
         "module_limit",
@@ -883,7 +883,7 @@ async fn stuck_provider_refuses_until_provider_returns() {
             .count(),
         1
     );
-    assert_eq!(queued.reply().await["result"], "unavailable");
+    assert_eq!(queued.reply().await["result"], "busy");
     h.audit(
         "operator_presence_unavailable",
         "provider_stuck",
@@ -893,7 +893,7 @@ async fn stuck_provider_refuses_until_provider_returns() {
     assert_eq!(
         h.call("operator-confirm-module-3", json!({"summary":"new"}))
             .await["result"],
-        "unavailable"
+        "busy"
     );
     h.audit(
         "operator_presence_unavailable",
@@ -1063,7 +1063,7 @@ async fn linux_without_the_polkit_action_reports_setup_required() {
     }
     let h = Harness::clocks("approve", 5000, 5000, 1000, false).await;
     assert!(h.logs().contains("operator confirm test provider refused"));
-    assert_eq!(h.confirm("linux write").await["result"], "unavailable");
+    assert_eq!(h.confirm("linux write").await["result"], "setup_required");
     assert_eq!(
         h.audit(
             "operator_presence_unavailable",

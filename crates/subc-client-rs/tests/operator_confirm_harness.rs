@@ -238,7 +238,7 @@ async fn silent_daemon_reaches_real_deadline_without_writing() {
     assert_eq!(state.writes.load(Ordering::SeqCst), 0);
     assert_eq!(
         *state.answers.lock().unwrap(),
-        [Err(OperatorConfirmError::PresenceUnavailable)]
+        [Err(OperatorConfirmError::ConnectionLost)]
     );
     module.shutdown().await;
     let cancels = cancels(&module);

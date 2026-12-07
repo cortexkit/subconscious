@@ -117,7 +117,7 @@ async fn operator_confirm_helpers_share_capacity_deadline_and_drop_withdrawal() 
         tokio::time::advance(Duration::from_secs(89)).await;
         still_pending(call.as_mut()).await;
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(call.await, Err(OperatorConfirmError::PresenceUnavailable));
+        assert_eq!(call.await, Err(OperatorConfirmError::ConnectionLost));
         assert_eq!(pending_count(&handle), 0);
         assert_one_cancel(&mut rx, request.header.corr).await;
 
@@ -183,7 +183,7 @@ async fn operator_confirm_fake_daemon_close_wakes_before_deadline() {
     served.daemon.shutdown().await.unwrap();
     assert_eq!(
         timeout(Duration::from_secs(2), &mut call).await.unwrap(),
-        Err(OperatorConfirmError::PresenceUnavailable)
+        Err(OperatorConfirmError::ConnectionLost)
     );
     assert_eq!(pending_count(&served.handle), 0);
     drop(call);
@@ -260,57 +260,75 @@ async fn operator_confirm_daemon_errors_map_to_unit_variants() {
     }
 }
 
-/// Only the exact code plus `detail.reason` `unsupported_platform` names the
-/// missing prompt, and only the exact code plus `timeout` names an unanswered
-/// prompt; every other presence failure, including those reasons under
-/// another code or a missing detail, stays `PresenceUnavailable`.
 #[tokio::test]
-async fn operator_confirm_unsupported_platform_is_distinct_from_other_presence_failures() {
+async fn operator_confirm_daemon_presence_reasons_map_to_variants() {
+    use OperatorConfirmError::*;
+
+    let presence = "operator_presence_unavailable";
     let cases = [
         (
-            serde_json::json!({"code": "operator_presence_unavailable", "message": "refused",
-                "detail": {"reason": "unsupported_platform"}}),
-            OperatorConfirmError::PresenceUnsupportedPlatform,
+            presence,
+            Some("unsupported_platform"),
+            PresenceUnsupportedPlatform,
+        ),
+        (presence, Some("timeout"), PresenceTimedOut),
+        (
+            presence,
+            Some("operator_prompt_setup_required"),
+            PresenceSetupRequired,
+        ),
+        (presence, Some("module_limit"), PresenceBusy),
+        (presence, Some("queue_full"), PresenceBusy),
+        (presence, Some("provider_stuck"), PresenceBusy),
+        (presence, Some("provider_error"), PresenceUnavailable),
+        (presence, Some("no_presence"), PresenceUnavailable),
+        (presence, Some("root_user"), PresenceUnavailable),
+        (presence, Some("queue_wait"), PresenceUnavailable),
+        (presence, Some("new_reason"), PresenceUnavailable),
+        (presence, None, PresenceUnavailable),
+        ("some_new_code", Some("timeout"), PresenceUnavailable),
+        (
+            "some_new_code",
+            Some("unsupported_platform"),
+            PresenceUnavailable,
         ),
         (
-            serde_json::json!({"code": "operator_presence_unavailable", "message": "refused",
-                "detail": {"reason": "timeout"}}),
-            OperatorConfirmError::PresenceTimedOut,
+            "some_new_code",
+            Some("operator_prompt_setup_required"),
+            PresenceUnavailable,
         ),
-        (
-            serde_json::json!({"code": "some_new_code", "message": "refused",
-                "detail": {"reason": "timeout"}}),
-            OperatorConfirmError::PresenceUnavailable,
-        ),
-        (
-            serde_json::json!({"code": "operator_presence_unavailable", "message": "refused",
-                "detail": {"reason": "provider_error"}}),
-            OperatorConfirmError::PresenceUnavailable,
-        ),
-        (
-            serde_json::json!({"code": "operator_presence_unavailable", "message": "refused"}),
-            OperatorConfirmError::PresenceUnavailable,
-        ),
-        (
-            serde_json::json!({"code": "some_new_code", "message": "refused",
-                "detail": {"reason": "unsupported_platform"}}),
-            OperatorConfirmError::PresenceUnavailable,
-        ),
+        ("some_new_code", Some("module_limit"), PresenceUnavailable),
     ];
-    for (body, expected) in cases {
+    for (code, reason, expected) in cases {
+        let mut body = serde_json::json!({"code": code, "message": "refused"});
+        if let Some(reason) = reason {
+            body["detail"] = serde_json::json!({"reason": reason});
+        }
         let (handle, mut rx) = handle();
         let route = handle.route_handle(7, 3);
         let mut call = Box::pin(handle.confirm_enrollment("Pair with Office PC", &route));
         still_pending(call.as_mut()).await;
         let request = rx.recv().await.unwrap();
-        assert!(handle.handle_control_reply(reply(
-            FrameType::Error,
-            request.header.corr,
-            body.clone()
-        )));
-        assert_eq!(call.await, Err(expected), "{body}");
+        assert!(handle.handle_control_reply(reply(FrameType::Error, request.header.corr, body)));
+        assert_eq!(call.await, Err(expected), "{code} with reason {reason:?}");
         assert_eq!(pending_count(&handle), 0);
     }
+}
+
+#[test]
+fn operator_confirm_error_displays_distinct_next_steps() {
+    assert_eq!(
+        OperatorConfirmError::PresenceSetupRequired.to_string(),
+        "the computer's check isn't set up on this computer; run `ck setup operator-prompt`"
+    );
+    assert_eq!(
+        OperatorConfirmError::PresenceBusy.to_string(),
+        "another confirmation is waiting; try again after it is answered"
+    );
+    assert_eq!(
+        OperatorConfirmError::ConnectionLost.to_string(),
+        "lost the connection to the daemon before it answered"
+    );
 }
 
 #[tokio::test]
@@ -405,7 +423,7 @@ async fn operator_confirm_only_well_formed_confirmed_reply_succeeds() {
         still_pending(call.as_mut()).await;
         let request = rx.recv().await.unwrap();
         assert!(handle.handle_control_reply(reply(ty, request.header.corr, body)));
-        assert_eq!(call.await, Err(OperatorConfirmError::PresenceUnavailable));
+        assert_eq!(call.await, Err(OperatorConfirmError::ConnectionLost));
         assert!(rx.try_recv().is_err());
     }
 }
@@ -470,7 +488,7 @@ async fn operator_confirm_deadline_includes_wait_for_egress_capacity() {
         timeout(Duration::from_secs(1), &mut call)
             .await
             .expect("deadline did not cover send"),
-        Err(OperatorConfirmError::PresenceUnavailable)
+        Err(OperatorConfirmError::ConnectionLost)
     );
     assert_eq!(pending_count(&handle), 0);
     assert_eq!(rx.recv().await.unwrap().header.corr, 999);
@@ -502,7 +520,7 @@ async fn operator_confirm_capacity_wait_reduces_reply_budget() {
         timeout(Duration::from_secs(1), &mut call)
             .await
             .expect("send reset the reply budget"),
-        Err(OperatorConfirmError::PresenceUnavailable)
+        Err(OperatorConfirmError::ConnectionLost)
     );
     assert_eq!(pending_count(&handle), 0);
     assert_one_cancel(&mut rx, request.header.corr).await;
@@ -624,7 +642,7 @@ async fn operator_confirm_close_drains_pending_table_and_wakes_waiter() {
     assert_eq!(pending_count(&handle), 0);
     assert_eq!(
         timeout(Duration::from_secs(2), &mut call).await.unwrap(),
-        Err(OperatorConfirmError::PresenceUnavailable)
+        Err(OperatorConfirmError::ConnectionLost)
     );
 }
 
@@ -646,7 +664,7 @@ async fn operator_confirm_corr_exhaustion_drains_both_tables_from_either_allocat
         } else {
             assert!(matches!(
                 handle.shared().begin_operator_confirm(),
-                Err(OperatorConfirmError::PresenceUnavailable)
+                Err(OperatorConfirmError::ConnectionLost)
             ));
         }
         assert!(handle.is_closed());
@@ -658,7 +676,7 @@ async fn operator_confirm_corr_exhaustion_drains_both_tables_from_either_allocat
             .is_empty());
         assert_eq!(
             timeout(Duration::from_secs(2), &mut call).await.unwrap(),
-            Err(OperatorConfirmError::PresenceUnavailable)
+            Err(OperatorConfirmError::ConnectionLost)
         );
         assert!(matches!(
             catalog_rx.await.unwrap(),
@@ -675,7 +693,7 @@ async fn operator_confirm_closed_writer_fails_without_leaking_pending_entry() {
         handle
             .confirm_operator("Replace identity", &handle.route_handle(7, 3))
             .await,
-        Err(OperatorConfirmError::PresenceUnavailable)
+        Err(OperatorConfirmError::ConnectionLost)
     );
     assert_eq!(pending_count(&handle), 0);
 }

@@ -634,8 +634,9 @@ impl ModuleHandleShared {
     /// RPCs with a refused result (including catalog, scope and claims) use
     /// `module_reloading` to report that nothing was sent. Route pushes keep
     /// `WriterClosed` because the old destination is going away.
-    /// [`ModuleHandle::confirm_operator`] keeps `PresenceUnavailable` so callers
-    /// refuse the write when no confirmation can be sent.
+    /// [`ModuleHandle::confirm_operator`] returns
+    /// [`crate::OperatorConfirmError::ConnectionLost`] when the old connection
+    /// can no longer send a confirmation, so callers still refuse the write.
     pub(super) fn check_upgrade_fence(&self) -> Result<(), CatalogUpdateError> {
         if self.lock_inner().upgrade.fenced() {
             Err(CatalogUpdateError::Rejected(upgrade_refusal()))

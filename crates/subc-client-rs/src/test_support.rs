@@ -101,6 +101,8 @@ pub enum OperatorAnswer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorRefusal {
     Declined,
+    /// The `operator_presence_unavailable` wire code. The supplied reason
+    /// determines which presence error the client returns.
     PresenceUnavailable,
     SummaryInvalid,
     NotPermitted,

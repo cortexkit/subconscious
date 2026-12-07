@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.48.2
+
+- Return `OperatorConfirmError::PresenceSetupRequired` when the computer's
+  check needs setup, and `PresenceBusy` when it is busy.
+- Client-side confirmation failures that used to be `PresenceUnavailable`
+  are now `ConnectionLost`.
+
 ## 0.48.1
 
 - Add typed `SubcConsumer` methods to list supervised processes, read retained

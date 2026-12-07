@@ -161,7 +161,9 @@ if [[ -e "$FIXTURE_DIR/notarytool-invoked" ]]; then
   exit 1
 fi
 grep -Fxq -- "--force --options runtime --timestamp --sign Developer ID Application: CortexKit (ABCDE12345) $FIXTURE_DIR/source/ck" "$FIXTURE_DIR/sign-only-codesign.log"
-unzip -Z1 "$FIXTURE_DIR/sign-only-dist/ck-subc-darwin-arm64.zip" | grep -Fxq 'Subconscious.app/Contents/embedded.provisionprofile'
+# grep reads the whole listing (no -q): exiting at the first match leaves unzip
+# writing into a closed pipe, and under pipefail that SIGPIPE (141) fails the check.
+unzip -Z1 "$FIXTURE_DIR/sign-only-dist/ck-subc-darwin-arm64.zip" | grep -Fx 'Subconscious.app/Contents/embedded.provisionprofile' >/dev/null
 (
   cd "$FIXTURE_DIR/sign-only-dist"
   sidecars=(./*.sha256)
@@ -180,7 +182,7 @@ grep -Fq "stapler validate $FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/n
 if grep -Fq 'stapler staple '"$FIXTURE_DIR/dist/ck-subc-darwin-arm64.zip" "$FIXTURE_DIR/notary.log"; then
   echo 'daemon transport zip was stapled instead of the bundle' >&2; exit 1
 fi
-unzip -Z1 "$FIXTURE_DIR/dist/ck-subc-darwin-arm64.zip" | grep -Fxq 'Subconscious.app/Contents/embedded.provisionprofile'
+unzip -Z1 "$FIXTURE_DIR/dist/ck-subc-darwin-arm64.zip" | grep -Fx 'Subconscious.app/Contents/embedded.provisionprofile' >/dev/null
 (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c ck-subc-darwin-arm64.zip.sha256)
 for binary in ck-nats-server ck-nats-engine ck-bus; do
   grep -Fq -- "--force --options runtime --timestamp --sign Developer ID Application: CortexKit (ABCDE12345) $FIXTURE_DIR/source/$binary" "$FIXTURE_DIR/codesign.log"

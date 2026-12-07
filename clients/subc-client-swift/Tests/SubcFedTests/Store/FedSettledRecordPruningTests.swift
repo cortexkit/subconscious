@@ -5,8 +5,9 @@ import XCTest
 /// Settled send-log records are deleted in the write that settles them or
 /// advances the watermark: a record whose outcome the phone holds (recorded or
 /// not_sent) at once, an ambiguous one once the watermark covers it. Regression
-/// sentinels are always kept, and nothing is deleted while a ledger epoch is
-/// poisoned. Every store must apply the same rule.
+/// sentinels are kept for the last observed epoch (or for every epoch before
+/// any hello), and nothing is deleted while an epoch is poisoned. Every store
+/// must apply the same rule.
 ///
 /// Uses SQLite for persistence and memory for scratch state; the SQLite
 /// subclass also runs scratch-state tests on disk. Memory remains the oracle.
@@ -47,7 +48,7 @@ class FedSettledRecordPruningTests: XCTestCase {
         XCTAssertEqual(destination.unresolvedEffects.map(\.effect.seq), [2, 3])
     }
 
-    func testPruneKeepsTheRegressionSentinelOfEveryEpoch() throws {
+    func testPruneKeepsEveryRegressionSentinelWithoutAnObservedEpoch() {
         let records = [
             record(seq: 1, disposition: .recorded, epoch: epochA),
             record(seq: 2, disposition: .recorded, epoch: epochB),
@@ -76,9 +77,14 @@ class FedSettledRecordPruningTests: XCTestCase {
     }
 
     func testPruneDoesNothingWhileAnEpochIsPoisoned() {
-        let records = (1...3).map { record(seq: $0, disposition: .notSent) }
+        let records = [
+            record(seq: 1, disposition: .recorded, epoch: epochA),
+            record(seq: 2, disposition: .recorded, epoch: epochB),
+            record(seq: 3, disposition: .notSent, epoch: epochB),
+        ]
         var destination = FedDestinationState(
             responderStaticPublicKey: responder,
+            observedPeerLedgerEpoch: epochB,
             confirmedWatermark: FedConfirmedWatermark(incarnation: "inc", seq: 3),
             unresolvedEffects: records,
             poisonedLedgerEpochs: [epochA]
@@ -122,6 +128,36 @@ class FedSettledRecordPruningTests: XCTestCase {
         let durableTrace = try await runPruningScenario(on: durable)
         let memoryTrace = try await runPruningScenario(on: memory)
         XCTAssertEqual(durableTrace, memoryTrace)
+    }
+
+    func testWatermarkPrunesOnlyThePreviousEpochSentinelAfterPeerHello() async throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let durable = Self.storeUnderTest.durableStore(in: dir)
+        let memory = FedMemoryStateStore()
+
+        for store in [durable, memory] as [any FedStateStore] {
+            _ = try await store.open(localPublicKey: localKey)
+            let first = try await intent(in: store, epoch: epochA)
+            try await settle(first, in: store, disposition: .recorded)
+            let second = try await intent(in: store, epoch: epochB)
+            try await settle(second, in: store, disposition: .recorded)
+            let beforeHello = try await store.destination(forResponderPublicKey: responder)
+            XCTAssertEqual(beforeHello?.unresolvedEffects.map(\.effect), [first, second])
+
+            try await store.observePeerHello(
+                responderStaticPublicKey: responder,
+                peerIncarnation: "peer-b",
+                peerLedgerEpoch: epochB
+            )
+            try await store.commitConfirmedWatermark(
+                responderStaticPublicKey: responder,
+                watermark: FedConfirmedWatermark(incarnation: second.incarnation, seq: second.seq)
+            )
+
+            let afterWatermark = try await store.destination(forResponderPublicKey: responder)
+            XCTAssertEqual(afterWatermark?.unresolvedEffects.map(\.effect), [second], "\(type(of: store))")
+        }
     }
 
     func testStoresDoNotPruneWhileAnEpochIsPoisoned() async throws {
@@ -194,8 +230,7 @@ class FedSettledRecordPruningTests: XCTestCase {
     private func assertScenarioTrace(_ trace: [Step], file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(trace, [
             // 1 settles recorded: the watermark reaches 1, but 1 is the regression
-            // sentinel (the highest recorded record at the epoch, which pruning
-            // always keeps), so it stays.
+            // sentinel (the highest recorded record at the epoch), so it stays.
             Step(watermark: 1, seqs: [1, 2, 3, 4, 5, 6]),
             // 2 settles not_sent: watermark 2, 2 is pruned, sentinel 1 stays.
             Step(watermark: 2, seqs: [1, 3, 4, 5, 6]),

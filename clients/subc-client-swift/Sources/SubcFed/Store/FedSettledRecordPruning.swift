@@ -16,14 +16,15 @@
 ///
 /// with two exceptions:
 ///
-/// - Records of the regression sentinel are kept. On reconnect the origin asks
+/// - The live epoch's regression sentinel is kept. On reconnect the origin asks
 ///   the peer about the highest recorded effect at the live ledger epoch; a
 ///   same-epoch "not found" for it proves the serving ledger lost rows and
 ///   poisons that epoch, which stops a later miss being settled as not sent
 ///   (not sent tells the caller it may re-invoke, so a wrong one can execute a
-///   mutation twice). Pruning that record would switch the check off, so for
-///   every ledger epoch the record `regressionSentinel(in:liveEpoch:)` would
-///   pick is kept, whatever the watermark says.
+///   mutation twice). The peer never returns to an old epoch, so a sentinel
+///   from a previous epoch will never be checked again. Keep the sentinel for
+///   the last observed epoch regardless of the watermark; until the first
+///   peer hello is observed, keep every epoch's sentinel.
 /// - Nothing is deleted while any ledger epoch of the destination is poisoned.
 ///   The watermark is frozen then, and the records are the evidence.
 ///
@@ -43,16 +44,16 @@ enum FedSettledRecordPruning {
             .max(by: { $0.effect.seq < $1.effect.seq })
     }
 
-    /// Deletes the settled records the rule above drops, keeping every
-    /// regression sentinel. Call it in the same write that settles an effect or
-    /// sets the watermark.
+    /// Deletes settled records under the rule above. Call it in the same write
+    /// that settles an effect or sets the watermark.
     static func prune(_ destination: inout FedDestinationState, localIncarnation: String) {
         guard destination.poisonedLedgerEpochs.isEmpty else { return }
         let watermarkSeq: UInt64? = destination.confirmedWatermark.flatMap {
             $0.incarnation == localIncarnation ? $0.seq : nil
         }
         let records = destination.unresolvedEffects
-        let epochs = Set(records.compactMap(\.peerLedgerEpoch))
+        let epochs = destination.observedPeerLedgerEpoch.map { Set([$0]) }
+            ?? Set(records.compactMap(\.peerLedgerEpoch))
         let sentinels = Set(epochs.compactMap { regressionSentinel(in: records, liveEpoch: $0)?.effect })
         destination.unresolvedEffects = records.filter { record in
             guard record.effect.incarnation == localIncarnation, record.isSettled else { return true }

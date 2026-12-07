@@ -15,6 +15,8 @@ import XCTest
 final class SubcFedClientSettledOutcomeTests: XCTestCase {
     private let peerIncarnation = "00000000-0000-4000-8000-0000000000aa"
     private let liveEpoch = "00000000-0000-4000-8000-0000000000bb"
+    private let restartedIncarnation = "00000000-0000-4000-8000-0000000000cc"
+    private let restartedEpoch = "00000000-0000-4000-8000-0000000000ee"
     private let catalogJSON = """
     {"modules":[{"module_id":"example-module","management":{"operations":[
       {"name":"item.update","kind":"mutate"},
@@ -1027,6 +1029,51 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testPeerRestartWithCompleteLedgerMissSettlesAmbiguousWithoutReplay() async throws {
+        try await assertRecoveryAfterPeerRestart(reply: .notFound, disposition: .ambiguous)
+    }
+
+    func testPeerRestartWithRecordedStatusRecoversTheOriginalOutcome() async throws {
+        let body = Data(#"{"approved":true}"#.utf8)
+        try await assertRecoveryAfterPeerRestart(
+            reply: .recorded(kind: "response", body: body), disposition: .recorded, body: body
+        )
+    }
+
+    func testReconnectWithOnlyNewPeerIncarnationPreservesLedgerAndFetchesCatalog() async throws {
+        let store = FedMemoryStateStore()
+        let body = Data(#"{"approved":true}"#.utf8)
+        let peer = PeerScript(liveEpoch: liveEpoch, reconnectIncarnation: restartedIncarnation) { _ in
+            .answerCalls(.response(body))
+        }
+        let clock = FedFakeClock()
+        let client = try await makeConnectedClient(store: store, peer: peer, clock: clock)
+        addTeardownBlock { await client.disconnect() }
+        let target = try FedManagementTarget(moduleID: "example-module")
+        let result = try await withTimeout {
+            try await client.callManagementTracked(target: target, method: "item.update", params: [:])
+        }
+        let effect = try XCTUnwrap(result.effect)
+        let responder = try FedPublicTestSupport.responderPublicKey()
+        let before = try await store.destination(forResponderPublicKey: responder)
+        var expected = try XCTUnwrap(before)
+        XCTAssertEqual(expected.observedPeerIncarnation, peerIncarnation)
+        XCTAssertEqual(expected.observedPeerLedgerEpoch, liveEpoch)
+        XCTAssertEqual(expected.confirmedWatermark?.seq, effect.seq)
+        XCTAssertEqual(expected.unresolvedEffects.map(\.effect), [effect], "the live sentinel is retained")
+        expected.observedPeerIncarnation = restartedIncarnation
+
+        try await reconnectAfterClosing(try await peer.transport(at: 0), client: client, clock: clock)
+        let second = try await waitForRecovery(on: peer, client: client, statusCount: 0)
+        let frames = await second.sentFrames
+        XCTAssertEqual(frames.filter { $0.knownType == .catalog }.count, 1)
+        XCTAssertFalse(frames.contains { $0.knownType == .call })
+        let after = try await store.destination(forResponderPublicKey: responder)
+        XCTAssertEqual(after, expected, "only the observed incarnation changes")
+        let retained = try await client.settledOutcome(of: effect)
+        XCTAssertEqual(retained, body)
+    }
+
     /// A refusal the module recorded for the lost mutation is thrown as the
     /// module's refusal, code, message and detail included, read from the
     /// recorded error body (reconciliation stores no separate code).
@@ -1569,6 +1616,81 @@ final class SubcFedClientSettledOutcomeTests: XCTestCase {
 
     // MARK: - Helpers
 
+    private func assertRecoveryAfterPeerRestart(
+        reply: PeerBehaviour.StatusReply, disposition: FedEffectDisposition, body: Data? = nil
+    ) async throws {
+        let store = FedMemoryStateStore()
+        let freshBody = Data(#"{"updated":true}"#.utf8)
+        let peer = PeerScript(
+            liveEpoch: liveEpoch, reconnectEpoch: restartedEpoch, reconnectIncarnation: restartedIncarnation
+        ) { dial in
+            dial == 0 ? .dropCalls : .answerStatus(reply, hold: true, calls: .response(freshBody))
+        }
+        let clock = FedFakeClock()
+        let client = try await makeConnectedClient(store: store, peer: peer, clock: clock)
+        addTeardownBlock { await client.disconnect() }
+        let first = try await peer.transport(at: 0)
+        let target = try FedManagementTarget(moduleID: "example-module")
+        let (call, finished) = startTrackedMutation(client: client, target: target)
+        let effect = try await waitForCall(on: first, mutating: true)
+        let pinnedPeer = try FedPublicTestSupport.humanProfile().responderStaticPublicKey
+        let unsettled = try await store.unsettledEffects(forResponderPublicKey: pinnedPeer)
+        let pending = unsettled.first { $0.effect == effect }
+        XCTAssertEqual(pending?.peerLedgerEpoch, liveEpoch)
+        XCTAssertEqual(pending?.peerIncarnation, peerIncarnation)
+        XCTAssertEqual(pending?.isSettled, false)
+        let before = try await store.snapshot()
+
+        try await reconnectAfterClosing(first, client: client, clock: clock)
+        let second = try await waitForRecovery(on: peer, client: client)
+        let reconciling = await second.sentFrames
+        let query = reconciling.first { $0.knownType == .effectStatus }
+        XCTAssertEqual(query?.header["effect"].flatMap(FedEffectID.fromJSON), effect)
+        XCTAssertFalse(reconciling.contains { $0.knownType == .call })
+
+        let after = try await store.snapshot()
+        XCTAssertEqual(Set(after.destinations.keys), Set(before.destinations.keys))
+        let destination = try await store.destination(forResponderPublicKey: pinnedPeer)
+        XCTAssertEqual(destination?.responderStaticPublicKey, pinnedPeer)
+        XCTAssertEqual(destination?.observedPeerIncarnation, restartedIncarnation)
+        XCTAssertEqual(destination?.observedPeerLedgerEpoch, restartedEpoch)
+
+        await second.releaseHeld()
+        try await waitUntil { await finished.isSet }
+        let settled = try await store.retainedOutcome(of: effect)
+        XCTAssertEqual(settled?.disposition, disposition)
+        if let body {
+            let result = try await call.value.get()
+            XCTAssertEqual(result, FedTrackedCallResult(body: body, effect: effect))
+        } else {
+            let error = try await trackedFailure(from: call)
+            XCTAssertEqual(error.effect, effect)
+            XCTAssertEqual(error.failure, .indeterminateMutation, "a miss in a fresh epoch is not retry-safe")
+        }
+
+        let next = try await withTimeout {
+            try await client.callManagementTracked(target: target, method: "item.update", params: [:])
+        }
+        let nextEffect = try XCTUnwrap(next.effect)
+        XCTAssertEqual(next.body, freshBody)
+        XCTAssertNotEqual(nextEffect, effect)
+        let firstCalls = await first.sentFrames.filter { $0.knownType == .call }
+        let secondCalls = await second.sentFrames.filter { $0.knownType == .call }
+        XCTAssertEqual(firstCalls.map { $0.header["effect"].flatMap(FedEffectID.fromJSON) }, [effect])
+        XCTAssertEqual(secondCalls.map { $0.header["effect"].flatMap(FedEffectID.fromJSON) }, [nextEffect])
+    }
+
+    private func reconnectAfterClosing(
+        _ transport: ScriptedPeerTransport, client: SubcFedClient, clock: FedFakeClock
+    ) async throws {
+        await transport.close()
+        try await waitUntil {
+            if case .reconnectWaiting = await client.state { return true }
+            return false
+        }
+        clock.advance(byMilliseconds: 1_000)
+    }
+
     private func startTrackedMutation(client: SubcFedClient, target: FedManagementTarget)
         -> (Task<Result<FedTrackedCallResult, Error>, Never>, FinishFlag)
     {
@@ -1942,12 +2064,19 @@ private enum PeerBehaviour: Sendable {
 /// computer acts on the session of each dial, counted from zero.
 private actor PeerScript {
     private let liveEpoch: String
+    private let reconnectEpoch: String?
+    private let reconnectIncarnation: String?
     private let behaviour: @Sendable (Int) -> PeerBehaviour
     private var transports: [ScriptedPeerTransport] = []
     private(set) var latestEngine: FedSessionEngine?
 
-    init(liveEpoch: String, behaviour: @escaping @Sendable (Int) -> PeerBehaviour) {
+    init(
+        liveEpoch: String, reconnectEpoch: String? = nil, reconnectIncarnation: String? = nil,
+        behaviour: @escaping @Sendable (Int) -> PeerBehaviour
+    ) {
         self.liveEpoch = liveEpoch
+        self.reconnectEpoch = reconnectEpoch
+        self.reconnectIncarnation = reconnectIncarnation
         self.behaviour = behaviour
     }
 
@@ -1956,10 +2085,12 @@ private actor PeerScript {
     func recordEngine(_ engine: FedSessionEngine) { latestEngine = engine }
 
     func nextTransport(catalogJSON: String) -> ScriptedPeerTransport {
+        let isReconnect = !transports.isEmpty
         let transport = ScriptedPeerTransport(
             behaviour: behaviour(transports.count),
-            liveEpoch: liveEpoch,
-            catalogJSON: catalogJSON
+            liveEpoch: isReconnect ? (reconnectEpoch ?? liveEpoch) : liveEpoch,
+            catalogJSON: catalogJSON,
+            peerIncarnation: isReconnect ? reconnectIncarnation : nil
         )
         transports.append(transport)
         return transport
@@ -1975,7 +2106,7 @@ private actor PeerScript {
 /// decoded on `send`, and the computer's answers are queued for `receive`.
 private actor ScriptedPeerTransport: FedSessionByteTransport {
     private let features: Set<String>
-    private static let peerIncarnation = "00000000-0000-4000-8000-0000000000aa"
+    private let peerIncarnation: String
 
     private let behaviour: PeerBehaviour
     private let liveEpoch: String
@@ -1987,11 +2118,12 @@ private actor ScriptedPeerTransport: FedSessionByteTransport {
     private var held: [Data] = []
     private(set) var sentFrames: [FedFrame] = []
 
-    init(behaviour: PeerBehaviour, liveEpoch: String, catalogJSON: String,
+    init(behaviour: PeerBehaviour, liveEpoch: String, catalogJSON: String, peerIncarnation: String? = nil,
          features: Set<String> = ["mgmt-v1", "effects-v1"]) {
         self.behaviour = behaviour
         self.liveEpoch = liveEpoch
         self.catalogJSON = catalogJSON
+        self.peerIncarnation = peerIncarnation ?? "00000000-0000-4000-8000-0000000000aa"
         self.features = features
     }
 
@@ -2042,7 +2174,7 @@ private actor ScriptedPeerTransport: FedSessionByteTransport {
             helloSent = true
             try enqueue(FedHelloCodec.buildLocalHello(
                 policy: try FedHelloPolicy(features: Array(features)),
-                incarnation: Self.peerIncarnation,
+                incarnation: peerIncarnation,
                 ledgerEpoch: liveEpoch,
                 connectionAttemptID: String(repeating: "f", count: 32)
             ), negotiationComplete: false)

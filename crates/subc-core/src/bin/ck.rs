@@ -3186,7 +3186,7 @@ async fn health_detail(
         }
     }
 
-    let value = client
+    let mut value = client
         .rpc_value(ClientControlRequest::SupervisorHealthProbe {
             module_id: module_id.to_string(),
         })
@@ -3205,11 +3205,7 @@ async fn health_detail(
     if verbose {
         print_health_detail(&value, 1);
     }
-    match value.get("metrics") {
-        Some(metrics) if !metrics.is_null() && verbose => print_metrics_tree(metrics, 1),
-        Some(metrics) if !metrics.is_null() => print_headline_metrics(metrics, 1),
-        _ => println!("  metrics: none"),
-    }
+    inline_views::print_probe_metrics(value.get_mut("metrics"), verbose);
     Ok(())
 }
 

@@ -21,8 +21,8 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: '1'
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Keep checkout line endings on Windows
         if: ${{ runner.os == 'Windows' }}
@@ -31,7 +31,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      # The build cache, archives and fresh compilation can coexist on the disk.
+      # The runner holds cached outputs, new compilation and archives at once.
       # This repository has already exhausted a stock Ubuntu runner's free space.
       - name: Free runner disk
         if: ${{ runner.os == 'Linux' }}
@@ -51,25 +51,28 @@ jobs:
         shell: bash
         run: git status --porcelain | sort > "$RUNNER_TEMP/tree-before.txt"
 
-      # Cache linked workspace binaries, not just dependencies. The compiler
-      # hash, unlike a hosted image label, is stable across equivalent runners.
+      # Cache linked workspace binaries when they fit the lane's budget. The
+      # compiler hash is stable across equivalent runner images.
       - name: Restore target cache
         id: cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: |
-            target
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: nextest-target-v1-${{ runner.os }}-${{ inputs.suite }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          path: ${{ runner.temp }}/nextest-build-cache.tar.gz
+          key: nextest-target-v2-${{ runner.os }}-${{ inputs.suite }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            nextest-target-v1-${{ runner.os }}-${{ inputs.suite }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-
-            nextest-target-v1-${{ runner.os }}-${{ inputs.suite }}-${{ steps.rust.outputs.cachekey }}-
+            nextest-target-v2-${{ runner.os }}-${{ inputs.suite }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}-
+            nextest-target-v2-${{ runner.os }}-${{ inputs.suite }}-${{ steps.rust.outputs.cachekey }}-
 
       - uses: actions/setup-python@v6
-        if: ${{ steps.cache.outputs.cache-matched-key != '' }}
+        if: ${{ steps.cache.outputs.cache-matched-key != '' || (github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cache.outputs.cache-hit != 'true') }}
         with:
           python-version: '3.12'
+      - name: Restore cached build outputs
+        if: ${{ steps.cache.outputs.cache-matched-key != '' }}
+        shell: bash
+        run: |
+          bash scripts/ci-cache-target.sh restore "$RUNNER_TEMP/nextest-build-cache.tar.gz"
+          rm "$RUNNER_TEMP/nextest-build-cache.tar.gz"
       - name: Restore unchanged source mtimes
         if: ${{ steps.cache.outputs.cache-matched-key != '' }}
         shell: bash
@@ -82,6 +85,14 @@ jobs:
         env:
           SUITE: ${{ inputs.suite }}
         run: bash scripts/ci-nextest.sh archive "$SUITE" "$RUNNER_TEMP/nextest"
+
+      - name: Report build footprint
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          df -h .
+          if [ -d target ]; then du -sh target; fi
+          if [ -d "$RUNNER_TEMP/nextest" ]; then du -sh "$RUNNER_TEMP/nextest"; fi
 
       - name: Build did not modify tracked files
         if: ${{ !cancelled() }}
@@ -98,14 +109,17 @@ jobs:
           compression-level: 0
           retention-days: 3
 
-      - name: Save target cache from master pushes only
+      - name: Pack a bounded target cache from master pushes only
+        id: pack
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: bash scripts/ci-cache-target.sh pack "$RUNNER_TEMP/nextest-build-cache.tar.gz"
+
+      - name: Save target cache
+        if: ${{ steps.pack.outputs.ready == 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: |
-            target
-            ~/.cargo/registry
-            ~/.cargo/git
+          path: ${{ runner.temp }}/nextest-build-cache.tar.gz
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   partition:

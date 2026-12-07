@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.101
+
+- Keep `ck health` text metric ordering stable across builds with different JSON map features.
+
 ## 0.24.100
 
 - Raise the minimum `subc-control` and `subc-client-rs` versions to the

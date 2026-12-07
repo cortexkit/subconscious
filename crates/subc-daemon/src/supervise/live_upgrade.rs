@@ -4731,6 +4731,16 @@ mod unix {
 
         #[tokio::test]
         async fn gone_group_leader_stays_held_without_container_proof() {
+            const REUSED_PID: &str = "SUBC_TEST_STALE_REUSED_PID";
+            if let Ok(pid) = std::env::var(REUSED_PID) {
+                let mut reused = recorded(pid.parse().unwrap(), "sample");
+                reused.child.start_time = reused.child.start_time.map(|start| start + 1);
+                assert!(matches!(
+                    reconcile_child(witness(&reused), Some(&reused)).unwrap(),
+                    ReconciledChild::Exited
+                ));
+                return;
+            }
             let (scratch, mut child) = running_child().await;
             let record = recorded(child.pid, "sample");
             child.start_kill().unwrap();
@@ -4740,7 +4750,7 @@ mod unix {
                 reconcile_child(witness(&record), Some(&record)).unwrap(),
                 ReconciledChild::Held(_)
             ));
-            // The test runner can be a group leader; its child inherits the group.
+            // A sibling can inspect this nonleader PID without owning it or using the test runner's PID.
             let nonleader = AdoptionTestChild(
                 std::process::Command::new("/bin/sleep")
                     .arg("60")
@@ -4748,12 +4758,21 @@ mod unix {
                     .spawn()
                     .unwrap(),
             );
-            let mut reused = recorded(nonleader.0.id(), "sample");
-            reused.child.start_time = reused.child.start_time.map(|start| start + 1);
-            assert!(matches!(
-                reconcile_child(witness(&reused), Some(&reused)).unwrap(),
-                ReconciledChild::Exited
-            ));
+            let checked = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "supervise::live_upgrade::unix::tests::gone_group_leader_stays_held_without_container_proof",
+                ])
+                .envs(spec("sample", &scratch).env)
+                .env(REUSED_PID, nonleader.0.id().to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&checked.stdout);
+            assert!(
+                checked.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&checked.stderr)
+            );
         }
 
         async fn wait_until(mut condition: impl FnMut() -> bool) {

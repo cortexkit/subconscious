@@ -1474,117 +1474,6 @@ impl SubcConsumer {
         Ok(Self { shared })
     }
 
-    /// Open or reuse an unscoped managed route and return a handle tied to its
-    /// current connection (stale after a reconnect).
-    /// A scope in `opts` is an argument error; use [`Self::open_route_scoped`].
-    pub async fn open_route(
-        &self,
-        target: RouteTarget,
-        identity: BindIdentity,
-        opts: CallOptions,
-    ) -> Result<RouteHandle, CallError> {
-        opts.reject_scope()?;
-        let deadline = Instant::now() + opts.timeout;
-        let consumer_capabilities = route_open_consumer_capabilities(&opts);
-        let role_versions = route_open_role_versions(opts.role_versions.as_ref());
-        let key = RouteKey::new(
-            &target,
-            &identity,
-            opts.consumer_identity.as_ref(),
-            consumer_capabilities.as_deref(),
-        )
-        .with_role_versions(role_versions.as_ref());
-        let params = RouteOpenParams {
-            target: &target,
-            identity: &identity,
-            consumer_capabilities: &consumer_capabilities,
-            role_versions: &role_versions,
-            reverse_requests: &opts.reverse_requests,
-            scope: None,
-        };
-        self.shared
-            .ensure_route(&key, &params, &opts, deadline)
-            .await
-            .map(|route| route.handle)
-    }
-
-    /// Open or reuse a managed route admitted under `scope`, and return a handle
-    /// tied to its current connection (stale after a reconnect).
-    ///
-    /// This is how a carrier opens its onward route for a session. The daemon
-    /// admits the open only when the opener (the consumer identity in `opts`,
-    /// or the supervised module's own identity from the environment) is the
-    /// scope's owner or one of its listed carriers, and it stamps the
-    /// provider's bind with the scope. `scope.scope_epoch` must be set: the
-    /// daemon refuses an open without it (`scope_epoch_required`).
-    ///
-    /// The route is cached under the whole selector (owner, ref and epoch) as
-    /// well as the target and identities, so a route opened under one scope or
-    /// epoch is never returned to a caller asking for another, and a scoped
-    /// route is never returned by [`Self::open_route`] (nor an unscoped one
-    /// here). Once the route closes, the next call with the same selector opens
-    /// a fresh route under that selector. Close it early with
-    /// [`Self::close_handle`].
-    ///
-    /// Refusals: `scope_not_synced` (the owner has not synced since the daemon
-    /// started) and `scope_changed` (the scope changed while the bind was in
-    /// flight) are retried within the call's deadline, like a module reload.
-    /// `scope_ended`, `scope_not_live`, `scope_epoch_required` and
-    /// `scope_not_carrier` end the call at once as [`CallError::NotSent`], with
-    /// the daemon's code in [`CallError::route_open_refusal`].
-    ///
-    /// When the daemon later closes the route because its scope ended or the
-    /// opener's authority under it was revoked, [`Self::control_pushes`]
-    /// delivers `route.closed` with a `scope_*` reason. Its
-    /// [`RouteCloseReason::disposition`] is
-    /// [`RouteCloseDisposition::MustNotReopen`]: the session the route served is
-    /// over, so callers should stop work for that session. The SDK does not
-    /// cache a tombstone: a later explicit open or managed call with the same
-    /// selector attempts a fresh open. The daemon refuses it as `scope_ended`
-    /// if the ref is live at another epoch, or `scope_not_live` if the ref is gone.
-    /// A selector in `opts.scope` must equal `scope`, or the call fails locally
-    /// as an argument error before opening a route.
-    pub async fn open_route_scoped(
-        &self,
-        target: RouteTarget,
-        identity: BindIdentity,
-        scope: ScopeSelector,
-        opts: CallOptions,
-    ) -> Result<RouteHandle, CallError> {
-        if opts
-            .scope
-            .as_ref()
-            .is_some_and(|selected| selected != &scope)
-        {
-            return Err(CallError::not_sent(
-                "CallOptions.scope differs from open_route_scoped's explicit scope",
-            ));
-        }
-        let deadline = Instant::now() + opts.timeout;
-        let consumer_capabilities = route_open_consumer_capabilities(&opts);
-        let role_versions = route_open_role_versions(opts.role_versions.as_ref());
-        let key = RouteKey::new(
-            &target,
-            &identity,
-            opts.consumer_identity.as_ref(),
-            consumer_capabilities.as_deref(),
-        )
-        .with_role_versions(role_versions.as_ref())
-        .with_scope(Some(&scope));
-        let params = RouteOpenParams {
-            target: &target,
-            identity: &identity,
-            consumer_capabilities: &consumer_capabilities,
-            role_versions: &role_versions,
-            reverse_requests: &opts.reverse_requests,
-            scope: Some(&scope),
-        };
-        self.shared
-            .ensure_route(&key, &params, &opts, deadline)
-            .await
-            .map(|route| route.handle)
-    }
-
     /// Open one admitted route without entering the managed route cache.
     ///
     /// Admitted routes are never cached or reopened after a connection drop. If
@@ -2414,8 +2303,11 @@ impl SubcConsumer {
     /// Like [`Self::call`], but every route.open (including before a resend)
     /// must bind the catalog's exact daemon incarnation and supervised spawn.
     /// Routes are cached separately by pin. A changed target returns
-    /// [`CallError::NotSent`] with code `target_changed`; an unsupported daemon
-    /// fails locally as `NotSent`. Neither case falls back to an unpinned open.
+    /// [`CallError::NotSent`] with code `target_changed`. A daemon too old for
+    /// route opens returns [`CallError::DaemonTooOld`]; one that can open routes
+    /// but lacks `route-open-expect-target/v1` returns `NotSent` with
+    /// [`NotSentCause::RouteTargetPinUnsupported`]. Both compatibility refusals
+    /// are local. No refusal falls back to an unpinned open.
     pub async fn call_with_target_pin(
         &self,
         target: RouteTarget,
@@ -2476,22 +2368,26 @@ impl SubcConsumer {
         CancelHandle,
         impl Future<Output = Result<CallReply, CallError>> + Send + '_,
     ) {
-        let consumer = self;
-        let (cancel, registration) = CancelRegistration::new(Arc::clone(&self.shared));
-        let future = async move {
-            let guard = registration;
-            consumer
-                .call_inner(
-                    target,
-                    identity,
-                    (body, false),
-                    opts,
-                    Some(Arc::clone(&guard.state)),
-                    None,
-                )
-                .await
-        };
-        (cancel, future)
+        self.call_cancellable_inner(target, identity, move || Ok((body, false)), opts, None)
+    }
+
+    /// Like [`Self::call_cancellable_with_reply`], but pins every open, including
+    /// a reopen before a resend, as in [`Self::call_with_target_pin`].
+    /// The same local refusals apply: [`CallError::DaemonTooOld`] for a daemon
+    /// too old to open routes, or [`NotSentCause::RouteTargetPinUnsupported`]
+    /// as [`CallError::NotSent`] if only the pin capability is missing.
+    pub fn call_cancellable_with_reply_with_target_pin(
+        &self,
+        target: RouteTarget,
+        identity: BindIdentity,
+        pin: RouteTargetPin,
+        body: Vec<u8>,
+        opts: CallOptions,
+    ) -> (
+        CancelHandle,
+        impl Future<Output = Result<CallReply, CallError>> + Send + '_,
+    ) {
+        self.call_cancellable_inner(target, identity, move || Ok((body, false)), opts, Some(pin))
     }
 
     /// Sends a framed JSON object head and opaque payload with `FLAG_BINARY`.
@@ -2524,18 +2420,77 @@ impl SubcConsumer {
         CancelHandle,
         impl Future<Output = Result<CallReply, CallError>> + Send + '_,
     ) {
+        self.call_framed_cancellable_inner(target, identity, head, payload, opts, None)
+    }
+
+    /// Like [`Self::call_framed_cancellable_with_reply`], but pins every open,
+    /// including a reopen before a resend, as in [`Self::call_with_target_pin`].
+    /// The same local refusals apply: [`CallError::DaemonTooOld`] for a daemon
+    /// too old to open routes, or [`NotSentCause::RouteTargetPinUnsupported`]
+    /// as [`CallError::NotSent`] if only the pin capability is missing.
+    pub fn call_framed_cancellable_with_reply_with_target_pin(
+        &self,
+        target: RouteTarget,
+        identity: BindIdentity,
+        pin: RouteTargetPin,
+        head: serde_json::Value,
+        payload: Vec<u8>,
+        opts: CallOptions,
+    ) -> (
+        CancelHandle,
+        impl Future<Output = Result<CallReply, CallError>> + Send + '_,
+    ) {
+        self.call_framed_cancellable_inner(target, identity, head, payload, opts, Some(pin))
+    }
+
+    fn call_framed_cancellable_inner(
+        &self,
+        target: RouteTarget,
+        identity: BindIdentity,
+        head: serde_json::Value,
+        payload: Vec<u8>,
+        opts: CallOptions,
+        pin: Option<RouteTargetPin>,
+    ) -> (
+        CancelHandle,
+        impl Future<Output = Result<CallReply, CallError>> + Send + '_,
+    ) {
+        self.call_cancellable_inner(
+            target,
+            identity,
+            move || {
+                subc_protocol::framed_body::encode(&head, &payload)
+                    .map(|body| (body, true))
+                    .map_err(|error| {
+                        CallError::not_sent(format!("invalid framed request: {error}"))
+                    })
+            },
+            opts,
+            pin,
+        )
+    }
+
+    fn call_cancellable_inner<'a>(
+        &'a self,
+        target: RouteTarget,
+        identity: BindIdentity,
+        make_body: impl FnOnce() -> Result<(Vec<u8>, bool), CallError> + Send + 'a,
+        opts: CallOptions,
+        pin: Option<RouteTargetPin>,
+    ) -> (
+        CancelHandle,
+        impl Future<Output = Result<CallReply, CallError>> + Send + 'a,
+    ) {
         let (cancel, registration) = CancelRegistration::new(Arc::clone(&self.shared));
         (cancel, async move {
             let guard = registration;
-            let body = subc_protocol::framed_body::encode(&head, &payload)
-                .map_err(|error| CallError::not_sent(format!("invalid framed request: {error}")))?;
             self.call_inner(
                 target,
                 identity,
-                (body, true),
+                make_body()?,
                 opts,
                 Some(Arc::clone(&guard.state)),
-                None,
+                pin,
             )
             .await
         })
@@ -2890,9 +2845,9 @@ impl SubcConsumer {
         self.close_managed_route(target, identity, opts, None).await;
     }
 
-    /// Like [`Self::close_route`], but selects the cached route opened by
-    /// [`Self::call_with_target_pin`] with the same pin. An unpinned route or
-    /// a route with a different pin is left alone.
+    /// Like [`Self::close_route`], but selects the cached route matching both
+    /// the pin and `opts.scope`. Unpinned routes and routes with a different
+    /// pin or scope are left alone.
     pub async fn close_route_with_target_pin(
         &self,
         target: RouteTarget,
@@ -7726,6 +7681,7 @@ mod tests {
     mod not_sent_tests;
     mod route_close_tests;
     mod route_deadline_tests;
+    mod target_pin_tests;
 
     #[derive(Clone)]
     struct InstrumentedWriter {

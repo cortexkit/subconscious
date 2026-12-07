@@ -1212,8 +1212,7 @@ async fn prefix_child_registers_through_real_daemon() {
     daemon.kill_and_wait();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn clean_subc_client_rs_serves_through_real_daemon() {
+async fn start_supervised_echo() -> (ScratchDir, LiveDaemon, PathBuf) {
     let workspace = workspace_root();
     let daemon_bin = ensure_binary(
         &workspace,
@@ -1252,9 +1251,92 @@ async fn clean_subc_client_rs_serves_through_real_daemon() {
     )
     .unwrap();
 
-    let mut daemon = spawn_daemon(&daemon_bin, &runtime_dir, &config_dir);
+    let daemon = spawn_daemon(&daemon_bin, &runtime_dir, &config_dir);
     wait_for_connection_file(&daemon.connection_file, START_TIMEOUT).await;
     wait_for_catalog_module(&daemon.connection_file, MODULE_ID, START_TIMEOUT).await;
+    (temp_dir, daemon, events_path)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn target_pin_variants_refuse_a_different_catalog_spawn() {
+    let (_temp, mut daemon, _events) = start_supervised_echo().await;
+    let modules = catalog_modules(&daemon.connection_file, Some(MODULE_ID), 1).await;
+    let [entry] = modules.as_slice() else {
+        panic!("expected one catalog entry, got {modules:?}");
+    };
+    let pin: subc_client_rs::RouteTargetPin = serde_json::from_value(entry.clone()).unwrap();
+    let consumer = SubcConsumer::connect(&daemon.connection_file, fast_consumer_options())
+        .await
+        .unwrap();
+    let target = tool_target(MODULE_ID);
+    let identity = consumer_identity("target-pin");
+    let opts = fast_call_options();
+    let body = br#"{"kind":"unary","value":17}"#.to_vec();
+    let route = consumer
+        .open_route_with_target_pin(target.clone(), identity.clone(), pin.clone(), opts.clone())
+        .await
+        .unwrap();
+    let (_, reply) = consumer.call_cancellable_with_reply_with_target_pin(
+        target.clone(),
+        identity.clone(),
+        pin.clone(),
+        body.clone(),
+        opts.clone(),
+    );
+    let reply = reply.await.unwrap();
+    assert!(!reply.is_binary());
+    assert_eq!(
+        serde_json::from_slice::<Value>(reply.body()).unwrap(),
+        json!({"ok": true, "echo": {"kind": "unary", "value": 17}})
+    );
+
+    let wrong = subc_client_rs::RouteTargetPin {
+        spawn: pin.spawn + 1,
+        ..pin
+    };
+    let open = consumer
+        .open_route_with_target_pin(
+            target.clone(),
+            identity.clone(),
+            wrong.clone(),
+            opts.clone(),
+        )
+        .await;
+    let (_, unframed) = consumer.call_cancellable_with_reply_with_target_pin(
+        target.clone(),
+        identity.clone(),
+        wrong.clone(),
+        body,
+        opts.clone(),
+    );
+    let (_, framed) = consumer.call_framed_cancellable_with_reply_with_target_pin(
+        target,
+        identity,
+        wrong,
+        json!({"method": "chunk"}),
+        vec![0, 0xff],
+        opts,
+    );
+    for err in [
+        open.unwrap_err(),
+        unframed.await.unwrap_err(),
+        framed.await.unwrap_err(),
+    ] {
+        assert!(matches!(err, CallError::NotSent(_)), "{err:?}");
+        assert_eq!(err.code(), Some(subc_protocol::error_codes::TARGET_CHANGED));
+        assert_eq!(err.never_forwarded(), Some(true));
+    }
+    consumer
+        .close_handle(&route, CloseRouteOptions::default())
+        .await
+        .unwrap();
+    consumer.close().await;
+    daemon.kill_and_wait();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clean_subc_client_rs_serves_through_real_daemon() {
+    let (_temp, mut daemon, events_path) = start_supervised_echo().await;
 
     let mut client = connect_authed_client(&daemon.connection_file)
         .await

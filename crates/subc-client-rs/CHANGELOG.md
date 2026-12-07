@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.48.3
+
+- Add target-pinned cancellable calls that preserve reply flags, for both
+  ordinary and framed requests. Add explicit target-pinned route opens for
+  scoped and unscoped routes, sharing the pinned managed route cache.
+
 ## 0.48.2
 
 - Return `OperatorConfirmError::PresenceSetupRequired` when the computer's

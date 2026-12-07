@@ -133,6 +133,65 @@ async fn reader_skew_target_pin_without_advertisement_does_not_open_a_route() {
     assert!(wire.try_recv().is_err(), "no route.open may be sent");
 }
 
+#[tokio::test(start_paused = true)]
+async fn target_pin_variants_fail_closed_without_advertisement() {
+    let (consumer, mut wire) = fixture();
+    let describe_task = tokio::spawn({
+        let consumer = Arc::clone(&consumer);
+        async move {
+            describe(
+                &consumer,
+                &mut wire,
+                json!([ROUTE_CLOSE_REASONS_CAPABILITY]),
+            )
+            .await;
+            wire
+        }
+    });
+    let target = RouteTarget::ToolProvider {
+        module_id: "provider".into(),
+    };
+    let identity = BindIdentity::new("test", "reader");
+    let pin = RouteTargetPin {
+        incarnation: "daemon-1".into(),
+        spawn: 7,
+    };
+    let opts = CallOptions::default();
+    let open = consumer
+        .open_route_with_target_pin(target.clone(), identity.clone(), pin.clone(), opts.clone())
+        .await;
+    let mut wire = describe_task.await.unwrap();
+    let (_, unframed) = consumer.call_cancellable_with_reply_with_target_pin(
+        target.clone(),
+        identity.clone(),
+        pin.clone(),
+        b"call".to_vec(),
+        opts.clone(),
+    );
+    let (_, framed) = consumer.call_framed_cancellable_with_reply_with_target_pin(
+        target,
+        identity,
+        pin,
+        json!({}),
+        b"call".to_vec(),
+        opts,
+    );
+
+    for err in [
+        open.expect_err("explicit open must fail closed"),
+        unframed.await.expect_err("unframed call must fail closed"),
+        framed.await.expect_err("framed call must fail closed"),
+    ] {
+        assert!(err.is_not_sent(), "{err:?}");
+        assert_eq!(
+            err.not_sent_cause(),
+            Some(NotSentCause::RouteTargetPinUnsupported)
+        );
+        assert_eq!(err.never_forwarded(), Some(true));
+    }
+    assert!(wire.try_recv().is_err(), "no route.open may be sent");
+}
+
 async fn accept(consumer: &SubcConsumer, request: &Frame, channel: u16, target: Option<Value>) {
     let mut body = json!({"op":"route.open", "route_channel":channel, "route_epoch":1});
     if let Some(target) = target {

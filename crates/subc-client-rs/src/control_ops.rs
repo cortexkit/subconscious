@@ -9,13 +9,28 @@ pub(crate) fn validate(ops: Vec<String>) -> Result<Vec<String>, SubcModuleError>
                 .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
             && op.split(['.', '/']).all(|segment| !segment.is_empty());
         if !valid
-            || matches!(op.as_str(), "health.check" | "config.review" | "route.bind")
+            || matches!(
+                op.as_str(),
+                "health.check" | "config.review" | PRESENCE_REQUEST_OP | "route.bind"
+            )
             || !seen.insert(op)
         {
             return Err(SubcModuleError::InvalidControlOp(op.clone()));
         }
     }
     Ok(ops)
+}
+
+enum ControlRequest {
+    Presence(PresenceRequest),
+    Custom(String, serde_json::Value),
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum ControlReply {
+    Presence(PresenceReply),
+    Custom(serde_json::Value),
 }
 
 pub(crate) async fn request<H: ModuleHandler>(
@@ -25,10 +40,6 @@ pub(crate) async fn request<H: ModuleHandler>(
     dispatcher: &RequestDispatcher,
     handle: &ModuleHandle,
 ) -> Result<bool, SubcModuleError> {
-    let shared = handle.shared();
-    let Some(ops) = shared.served_control_ops.get() else {
-        return Ok(false);
-    };
     let Ok(body) = serde_json::from_slice::<serde_json::Value>(&frame.body) else {
         return Ok(false);
     };
@@ -39,9 +50,31 @@ pub(crate) async fn request<H: ModuleHandler>(
     else {
         return Ok(false);
     };
-    if !ops.iter().any(|declared| declared == op) {
+    let request = if op == PRESENCE_REQUEST_OP {
+        match serde_json::from_slice::<PresenceRequest>(&frame.body) {
+            Ok(request) => ControlRequest::Presence(request),
+            Err(_) => {
+                let refusal = reply(
+                    frame,
+                    Err(ErrorBody::new(
+                        "invalid_request",
+                        "invalid presence.request body",
+                    )),
+                )?;
+                send_outbound(egress, refusal).await?;
+                return Ok(true);
+            }
+        }
+    } else if handle
+        .shared()
+        .served_control_ops
+        .get()
+        .is_some_and(|ops| ops.iter().any(|declared| declared == op))
+    {
+        ControlRequest::Custom(op.to_owned(), body)
+    } else {
         return Ok(false);
-    }
+    };
     let permit = match dispatcher.control_slots.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
@@ -67,17 +100,34 @@ pub(crate) async fn request<H: ModuleHandler>(
         }
         pending.insert(key, cancellation.clone());
     }
-    let op = op.to_owned();
     let frame = frame.clone();
     let egress = egress.clone();
     let state = dispatcher.clone();
     dispatcher.spawn(async move {
-        let _permit = permit;
+        let mut permit = Some(permit);
         let result = async {
             let outcome = catch_handler_panic(async {
-                handler
-                    .on_control_request(&op, body, cancellation.clone())
-                    .await
+                match request {
+                    ControlRequest::Presence(request) => {
+                        let presence = handler.presence_request(request, cancellation.clone());
+                        tokio::pin!(presence);
+                        let reply = tokio::select! {
+                            biased;
+                            () = cancellation.cancelled() => {
+                                // Cancellation frees the slot without dropping the
+                                // handler's future before it can close the prompt.
+                                drop(permit.take());
+                                presence.await
+                            }
+                            reply = &mut presence => reply,
+                        };
+                        Ok(ControlReply::Presence(reply))
+                    }
+                    ControlRequest::Custom(op, body) => handler
+                        .on_control_request(&op, body, cancellation.clone())
+                        .await
+                        .map(ControlReply::Custom),
+                }
             })
             .await;
             let panicked = outcome.is_err();
@@ -116,7 +166,7 @@ pub(crate) async fn request<H: ModuleHandler>(
 
 fn reply(
     request: &Frame,
-    outcome: Result<serde_json::Value, ErrorBody>,
+    outcome: Result<ControlReply, ErrorBody>,
 ) -> Result<Frame, SubcModuleError> {
     let (ty, body) = match outcome {
         Ok(body) => (FrameType::Response, serde_json::to_vec(&body)?),

@@ -853,6 +853,13 @@ fn hello_frame(
     if config_gate {
         control_ops.push(config::CONFIG_REVIEW_OP.to_owned());
     }
+    if manifest.capabilities.as_ref().is_some_and(|caps| {
+        caps.provides
+            .iter()
+            .any(|cap| cap == PRESENCE_REQUEST_CAPABILITY)
+    }) {
+        control_ops.push(PRESENCE_REQUEST_OP.to_owned());
+    }
     control_ops.extend_from_slice(extra_control_ops);
     let body = serde_json::to_vec(&ModuleHelloBody {
         module_capabilities,

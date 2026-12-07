@@ -16,6 +16,67 @@ const BUDGET: Duration = Duration::from_secs(4);
 const CATALOG: &str = "catalog.update";
 
 #[test]
+fn hello_advertises_presence_request_only_for_the_manifest_opt_in() {
+    let manifest = |capability: Option<&str>| {
+        ModuleManifest::builder("test-module", "1")
+            .capabilities(capability.map(|cap| CapabilityDeclarations {
+                provides: vec![cap.into()],
+                requires: vec![],
+                must_never_reach: vec![],
+            }))
+            .build()
+    };
+    let extra_ops = ["sample.check".into()];
+    for capability in [None, Some("sample/v1")] {
+        let manifest = manifest(capability);
+        let hello = hello_frame(manifest.clone(), true, &extra_ops, None, None, None).unwrap();
+        let legacy_body = serde_json::to_vec(&ModuleHelloBody {
+            module_capabilities: None,
+            resume_token: None,
+            manifest,
+            protocol_ver: PROTOCOL_VERSION,
+            control_ops: Some(vec![
+                "health.check".into(),
+                "config.review".into(),
+                "sample.check".into(),
+            ]),
+            launch_nonce: None,
+        })
+        .unwrap();
+        let legacy_hello = Frame::build(
+            FrameType::Hello,
+            control_flags(),
+            0,
+            0,
+            HELLO_CORR,
+            legacy_body,
+        )
+        .unwrap();
+        assert_eq!(hello, legacy_hello);
+    }
+
+    let hello = hello_frame(
+        manifest(Some("presence-request/v1")),
+        true,
+        &extra_ops,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let hello: ModuleHelloBody = serde_json::from_slice(&hello.body).unwrap();
+    assert_eq!(
+        hello.control_ops.unwrap(),
+        [
+            "health.check",
+            "config.review",
+            "presence.request",
+            "sample.check"
+        ]
+    );
+}
+
+#[test]
 fn live_upgrade_capability_requires_opted_in_primary() {
     let default = ServeOptions {
         registration_channel: true,

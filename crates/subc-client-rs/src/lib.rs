@@ -124,7 +124,10 @@ pub use subc_protocol::{
         ExecutionMode, LaunchNonceSource, ManifestProvenance, ProvenanceFormError, ProviderRole,
         Tool, PROVENANCE_SENTINELS,
     },
-    session::{HealthReport, HealthStatus},
+    session::{
+        HealthReport, HealthStatus, PresenceOutcome, PresenceReply, PresenceRequest,
+        PRESENCE_REQUEST_CAPABILITY, PRESENCE_REQUEST_OP,
+    },
     AdmissionClass, MachineId, SUBC_PROTOCOL_CRATE_VERSION,
 };
 pub use subc_transport::connection_file::{
@@ -2295,8 +2298,9 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// Extra daemon-to-module operations served on channel 0, such as `consent/v1`.
     /// Read and validated once before HELLO: names must be nonempty ASCII names
     /// using letters, digits, `.`, `_`, `-` or `/`, with no empty segments.
-    /// Duplicates and SDK-owned `health.check`, `config.review` and `route.bind`
-    /// are refused with [`SubcModuleError::InvalidControlOp`] before advertising.
+    /// Duplicate names and SDK-owned ops (`health.check`, `config.review`,
+    /// `presence.request`, `route.bind`) are refused with
+    /// [`SubcModuleError::InvalidControlOp`] before advertising.
     fn control_ops(&self) -> Vec<String> {
         Vec::new()
     }
@@ -2306,8 +2310,9 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// with no `op`, such as `consent/v1`, it is the body's `protocol` string.
     /// Return a JSON RESPONSE body or an [`ErrorBody`] carrying a wire error code
     /// and message. Runs off the reader, independently of routes, health and
-    /// config review, with at most 16 concurrent calls per connection and no
-    /// queue; overload returns `resource_exhausted`. There is no SDK time limit.
+    /// config review. The 16 concurrent slots per connection are shared with
+    /// [`Self::presence_request`]. There is no queue or SDK time limit; overload
+    /// returns `resource_exhausted`.
     ///
     /// CANCEL for this request's correlation, or disconnect, signals `cancel`.
     /// A reply produced after cancellation is discarded. Cooperate with the
@@ -2346,6 +2351,19 @@ pub trait ModuleHandler: Send + Sync + 'static {
                 vec!["module has no config review implementation".into()],
             )],
         )
+    }
+
+    /// Ask the person on the phone that opened the route to verify a request.
+    /// Advertise [`PRESENCE_REQUEST_CAPABILITY`] in the module manifest to opt in.
+    /// A pending request holds one control slot until it is answered or cancelled.
+    /// Runs off the connection reader. Stop the prompt when `cancel` fires on
+    /// daemon CANCEL or disconnect; the SDK discards any reply after cancellation.
+    async fn presence_request(
+        &self,
+        _request: PresenceRequest,
+        _cancel: CancellationToken,
+    ) -> PresenceReply {
+        PresenceReply::new(PresenceOutcome::Unavailable, Some("not_supported".into()))
     }
 
     /// Atomically apply a complete view, or leave the previous view intact and

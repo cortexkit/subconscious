@@ -3,6 +3,8 @@ use serde_json::{json, Value};
 use subc_protocol::consent::{ConsentDecision, ConsentRequest, ConsentResponse, CONSENT_V1};
 use tokio::{io::DuplexStream, sync::Notify};
 
+mod presence;
+
 const WAIT: Duration = Duration::from_secs(2);
 
 struct Handler {
@@ -499,6 +501,7 @@ fn invalid_reserved_and_duplicate_control_names_are_refused() {
         "",
         "health.check",
         "config.review",
+        PRESENCE_REQUEST_OP,
         "route.bind",
         "has space",
         "bad\nname",

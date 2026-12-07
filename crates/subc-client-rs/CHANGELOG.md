@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.48.6
+
+- Add `ModuleHandler::presence_request` for daemon phone presence requests.
+  The handler receives a cancellation token; modules that do not override the
+  hook answer `unavailable` with reason `not_supported`.
+
 ## 0.48.5
 
 - Expose `CatalogState` and `CatalogEntry.is_running()` for catalog readers.

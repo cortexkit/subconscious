@@ -1,9 +1,9 @@
 //! Typed channel-0 calls for the supervisor's read and lifecycle operations:
-//! cached health, a fresh health probe, provenance, routes, retained stderr
-//! and exits, the server description, restart, stop and start, and the
-//! checked rescan that previews or applies a config.
+//! cached health, a fresh health probe, provenance, routes, processes, logs,
+//! retained stderr and exits, the server description, restart, stop and start,
+//! and the checked rescan that previews or applies a config.
 //!
-//! Each attempt sends one `ClientControlRequest` and decodes the matching
+//! Each unary attempt sends one `ClientControlRequest` and decodes the matching
 //! `ClientControlResponse` variant. A daemon refusal comes back as
 //! [`CallError::Module`], so its code is readable through [`CallError::code`].
 //!
@@ -13,14 +13,21 @@
 //! a request whose outcome is unknown may already have restarted or stopped the
 //! module, and repeating it would do so a second time.
 
-use subc_control::{
-    CapabilityRequirementStatus, ClientControlRequest, ClientControlResponse, RescanExpect,
-    SupervisorDaemonProvenance, SupervisorHealthEntry, SupervisorModuleProvenance,
-    SupervisorRescanResult, SupervisorRouteModule,
-};
-use tokio::time::Instant;
+use std::sync::Arc;
 
-use super::{is_retryable_catalog_transport_error, CallError, SubcConsumer, TerminalFrame};
+use subc_control::{
+    ops, CapabilityRequirementStatus, ChildMemoryKind, ClientControlRequest, ClientControlResponse,
+    RescanExpect, SupervisorDaemonProvenance, SupervisorHealthEntry, SupervisorLogEvent,
+    SupervisorLogOptions, SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance,
+    SupervisorProcess, SupervisorRescanResult, SupervisorRouteModule,
+};
+use tokio::{sync::Semaphore, time::Instant};
+
+use super::{
+    is_retryable_catalog_transport_error, AdmissionClass, CallError, Priority, RoutePermit,
+    SubcConsumer, Subscription, SubscriptionEnd, SubscriptionSend, TerminalFrame,
+    DEFAULT_SUBSCRIPTION_EVENT_BUFFER,
+};
 
 /// The stored health records `supervisor.health` answers with.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +72,79 @@ pub struct ServerDescription {
 pub struct StderrTailResponse {
     pub module_id: String,
     pub tail: subc_control::StderrTail,
+}
+
+/// A module's process census from `supervisor.processes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SupervisorProcessesResponse {
+    pub module_id: String,
+    pub measured_at_ms: u64,
+    /// The module's state when it is not running and the census is empty.
+    pub state: Option<String>,
+    /// The kind of memory measured for each process, not for the container.
+    pub memory_kind: Option<ChildMemoryKind>,
+    pub processes: Vec<SupervisorProcess>,
+    pub truncated: bool,
+}
+
+/// A page of a module's merged log files and captured stderr.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SupervisorLogsResponse {
+    pub module_id: String,
+    pub page: SupervisorLogPage,
+}
+
+/// A held `supervisor.logs_subscribe` request. Dropping it sends a best-effort
+/// cancellation.
+pub struct SupervisorLogsSubscription {
+    inner: Subscription,
+    finished: bool,
+}
+
+impl SupervisorLogsSubscription {
+    /// Yield the initial snapshot and then live lines, skipping unknown event kinds.
+    /// Queued events are delivered before the terminal outcome. A clean daemon end,
+    /// module removal, or local cancellation returns `Ok(None)`; other failures
+    /// return an error. Every read after the terminal outcome returns `Ok(None)`.
+    pub async fn next(&mut self) -> Result<Option<SupervisorLogPush>, CallError> {
+        if self.finished {
+            return Ok(None);
+        }
+        while let Some(body) = self.inner.events().recv().await {
+            let push = serde_json::from_slice::<SupervisorLogPush>(&body).map_err(|err| {
+                self.finished = true;
+                let _ = self.inner.unsubscribe();
+                CallError::invalid_response(format!(
+                    "failed to decode supervisor.logs_subscribe event: {err}"
+                ))
+            })?;
+            if matches!(
+                push.event,
+                SupervisorLogEvent::Snapshot | SupervisorLogEvent::Line
+            ) {
+                return Ok(Some(push));
+            }
+        }
+        let terminal = self.inner.closed().await;
+        self.finished = true;
+        match terminal {
+            Err(CallError::Module(body)) if body.code == "module_removed" => Ok(None),
+            result => result.map(|()| None),
+        }
+    }
+
+    /// Observe the terminal outcome without draining events. A daemon's
+    /// `module_removed` code is still available here as a [`SubscriptionEnd::Error`].
+    pub async fn ended(&mut self) -> SubscriptionEnd {
+        self.inner.ended().await
+    }
+
+    /// Cancel the held request so the daemon can release its watch slot.
+    pub fn unsubscribe(&self) -> Result<(), CallError> {
+        self.inner.unsubscribe()
+    }
 }
 
 /// One module's fresh health probe from `supervisor.health_probe`: the
@@ -225,6 +305,125 @@ impl SubcConsumer {
                 Ok(StderrTailResponse { module_id, tail })
             }
             _ => Err(unexpected(OP)),
+        }
+    }
+
+    /// Read the current process census for a supervised module (`supervisor.processes`).
+    /// A stopped module returns an empty census. A running module without a census
+    /// returns `resources_unavailable` rather than an empty census.
+    pub async fn supervisor_processes(
+        &self,
+        module_id: impl Into<String>,
+    ) -> Result<SupervisorProcessesResponse, CallError> {
+        match self
+            .control_request(
+                &ClientControlRequest::SupervisorProcesses {
+                    module_id: module_id.into(),
+                },
+                ops::SUPERVISOR_PROCESSES,
+                true,
+            )
+            .await?
+        {
+            ClientControlResponse::SupervisorProcesses {
+                module_id,
+                measured_at_ms,
+                state,
+                memory_kind,
+                processes,
+                truncated,
+            } => Ok(SupervisorProcessesResponse {
+                module_id,
+                measured_at_ms,
+                state,
+                memory_kind,
+                processes,
+                truncated,
+            }),
+            _ => Err(unexpected(ops::SUPERVISOR_PROCESSES)),
+        }
+    }
+
+    /// Read a page of merged log files and captured stderr (`supervisor.logs`),
+    /// oldest first within the page. Pass the returned `page.before` with the
+    /// same filters to read older lines.
+    pub async fn supervisor_logs(
+        &self,
+        module_id: impl Into<String>,
+        options: SupervisorLogOptions,
+        before: Option<String>,
+    ) -> Result<SupervisorLogsResponse, CallError> {
+        match self
+            .control_request(
+                &ClientControlRequest::SupervisorLogs {
+                    module_id: module_id.into(),
+                    options,
+                    before,
+                },
+                ops::SUPERVISOR_LOGS,
+                true,
+            )
+            .await?
+        {
+            ClientControlResponse::SupervisorLogs { module_id, page } => {
+                Ok(SupervisorLogsResponse { module_id, page })
+            }
+            _ => Err(unexpected(ops::SUPERVISOR_LOGS)),
+        }
+    }
+
+    /// Follow a module's merged logs on channel 0, starting with a snapshot.
+    /// Restarts and log rollover keep the watch open; module removal or a lost
+    /// connection ends it. The daemon limits each connection to 24 log watches
+    /// and reports `log_watch_limit` when it refuses another one.
+    pub async fn supervisor_logs_subscribe(
+        &self,
+        module_id: impl Into<String>,
+        options: SupervisorLogOptions,
+    ) -> Result<SupervisorLogsSubscription, CallError> {
+        let deadline = Instant::now() + self.shared.opts.call_timeout;
+        let body = serde_json::to_vec(&ClientControlRequest::SupervisorLogsSubscribe {
+            module_id: module_id.into(),
+            options,
+        })
+        .map_err(|err| {
+            CallError::not_sent(format!(
+                "failed to encode {}: {err}",
+                ops::SUPERVISOR_LOGS_SUBSCRIBE
+            ))
+        })?;
+        loop {
+            self.shared.ensure_connected_for_call(deadline).await?;
+            // Channel 0 has no route window. The daemon enforces its log watch
+            // limit, and the subscription holds its own permit until it ends.
+            let permit = Arc::new(Semaphore::new(1))
+                .acquire_owned()
+                .await
+                .map_err(|_| CallError::not_sent("log subscription permit closed"))?;
+            match self
+                .shared
+                .send_subscription(SubscriptionSend {
+                    expected_handle: None,
+                    channel: 0,
+                    epoch: 0,
+                    body: body.clone(),
+                    priority: Priority::Interactive,
+                    admission_class: AdmissionClass::Normal,
+                    event_buffer: DEFAULT_SUBSCRIPTION_EVENT_BUFFER,
+                    deadline,
+                    permit: RoutePermit::legacy(permit),
+                })
+                .await
+            {
+                Ok(inner) => {
+                    return Ok(SupervisorLogsSubscription {
+                        inner,
+                        finished: false,
+                    })
+                }
+                Err(err) if err.is_not_sent() && Instant::now() < deadline => continue,
+                Err(err) => return Err(err),
+            }
         }
     }
 
@@ -409,7 +608,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use subc_control::{SupervisorHealthStatus, SupervisorRouteModule};
+    use serde_json::{json, Value};
+    use subc_control::{
+        SupervisorHealthStatus, SupervisorLogLevel, SupervisorLogSource, SupervisorProcessRole,
+        SupervisorRouteModule,
+    };
     use subc_protocol::{ErrorBody, Flags, Frame, FrameType, Priority};
     use tokio::sync::mpsc;
 
@@ -447,6 +650,41 @@ mod tests {
             body,
         )
         .unwrap()
+    }
+
+    fn read_sample(tag: &str) -> Value {
+        include_str!("../../../../vectors/supervisor-reads-v1/samples.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|sample| sample["tag"] == tag)
+            .unwrap_or_else(|| panic!("missing supervisor read sample {tag}"))
+    }
+
+    async fn dispatch_sample(shared: &Arc<Shared>, request: &Frame, tag: &str) {
+        let sample = read_sample(tag);
+        assert_eq!(request.header.ty, FrameType::Request);
+        assert_eq!(request.header.channel, 0);
+        assert_eq!(request.header.epoch, 0);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body).unwrap(),
+            sample["request"],
+        );
+        let kind = match sample["frame"].as_str().unwrap() {
+            "response" => FrameType::Response,
+            "stream_data" => FrameType::StreamData,
+            "error" => FrameType::Error,
+            kind => panic!("unexpected sample frame type {kind}"),
+        };
+        let body = serde_json::to_vec(&sample["body"]).unwrap();
+        assert!(dispatch_frame(shared, 1, frame(kind, request.header.corr, body)).await);
+    }
+
+    fn log_options(limit: u32) -> SupervisorLogOptions {
+        SupervisorLogOptions {
+            levels: Some(vec![SupervisorLogLevel::Warn]),
+            text: Some("TIMEOUT".into()),
+            limit: Some(limit),
+        }
     }
 
     #[tokio::test]
@@ -665,6 +903,136 @@ mod tests {
         let tail = call.await.unwrap().unwrap();
         assert_eq!(tail.module_id, "broca");
         assert_eq!(tail.tail.entries.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn processes_decodes_running_and_disabled_samples() {
+        let (consumer, shared, mut rx) = consumer();
+        let call = tokio::spawn(async move {
+            let running = consumer.supervisor_processes("reed-reader").await.unwrap();
+            let disabled = consumer.supervisor_processes("reed-off").await.unwrap();
+            (running, disabled)
+        });
+        for tag in ["processes_running", "processes_off"] {
+            let request = rx.recv().await.unwrap().frame;
+            dispatch_sample(&shared, &request, tag).await;
+        }
+        let (running, disabled) = call.await.unwrap();
+        assert_eq!(running.module_id, "reed-reader");
+        assert_eq!(running.measured_at_ms, 1_793_600_000_000);
+        assert_eq!(running.state, None);
+        assert_eq!(running.memory_kind, Some(ChildMemoryKind::ResidentSet));
+        assert_eq!(running.processes.len(), 3);
+        assert_eq!(running.processes[0].role, SupervisorProcessRole::Root);
+        assert_eq!(running.processes[0].pid, 4201);
+        assert_eq!(
+            running.processes[2].role,
+            SupervisorProcessRole::AgentCommand
+        );
+        assert_eq!(running.processes[2].parent_pid, 4201);
+        assert_eq!(running.processes[2].cpu_ms, 40);
+        assert_eq!(running.processes[2].memory_bytes, 524_288);
+        assert!(!running.truncated);
+        assert_eq!(disabled.module_id, "reed-off");
+        assert_eq!(disabled.state.as_deref(), Some("disabled"));
+        assert_eq!(disabled.memory_kind, None);
+        assert!(disabled.processes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn logs_decodes_filtered_page_and_sends_its_cursor() {
+        let (consumer, shared, mut rx) = consumer();
+        let call = tokio::spawn(async move {
+            let first = consumer
+                .supervisor_logs("reed-reader", log_options(1), None)
+                .await
+                .unwrap();
+            let older = consumer
+                .supervisor_logs("reed-reader", log_options(1), first.page.before.clone())
+                .await
+                .unwrap();
+            (first, older)
+        });
+        for tag in ["logs_filtered_cut", "logs_before"] {
+            let request = rx.recv().await.unwrap().frame;
+            dispatch_sample(&shared, &request, tag).await;
+        }
+        let (first, older) = call.await.unwrap();
+        assert_eq!(first.module_id, "reed-reader");
+        assert_eq!(first.page.lines.len(), 1);
+        assert_eq!(first.page.lines[0].level, Some(SupervisorLogLevel::Warn));
+        assert_eq!(first.page.lines[0].source, SupervisorLogSource::Log);
+        assert!(first.page.lines[0].cut);
+        assert!(first.page.lines[0].text.starts_with("Timeout "));
+        assert_eq!(older.page.lines.len(), 1);
+        assert_eq!(older.page.lines[0].text, "timeout older");
+        assert!(!older.page.lines[0].cut);
+        assert_eq!(older.page.before, None);
+    }
+
+    #[tokio::test]
+    async fn logs_subscribe_yields_samples_then_ends_on_module_removal() {
+        let (consumer, shared, mut rx) = consumer();
+        let mut watch = consumer
+            .supervisor_logs_subscribe("reed-reader", log_options(2))
+            .await
+            .unwrap();
+        let request = rx.recv().await.unwrap().frame;
+        let corr = request.header.corr;
+        dispatch_sample(&shared, &request, "logs_subscribe_snapshot").await;
+        let unknown = json!({
+            "op": "supervisor.logs_subscribe", "module_id": "reed-reader", "event": "future_event"
+        });
+        let future_event = frame(
+            FrameType::StreamData,
+            corr,
+            serde_json::to_vec(&unknown).unwrap(),
+        );
+        assert!(dispatch_frame(&shared, 1, future_event).await);
+        dispatch_sample(&shared, &request, "logs_subscribe_line").await;
+        dispatch_sample(&shared, &request, "logs_subscribe_end").await;
+
+        let snapshot = watch.next().await.unwrap().unwrap();
+        assert_eq!(snapshot.module_id, "reed-reader");
+        assert_eq!(snapshot.event, SupervisorLogEvent::Snapshot);
+        let lines = snapshot.lines.unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "timeout older");
+        assert!(lines[1].cut);
+        let live = watch.next().await.unwrap().unwrap();
+        assert_eq!(live.event, SupervisorLogEvent::Line);
+        assert_eq!(live.line.unwrap().text, "timeout live");
+        assert!(watch.next().await.unwrap().is_none());
+        assert!(watch.next().await.unwrap().is_none());
+        assert!(
+            matches!(watch.ended().await, SubscriptionEnd::Error(body) if body.code == "module_removed")
+        );
+    }
+
+    #[tokio::test]
+    async fn logs_subscribe_handles_stream_end_and_cancels_on_drop() {
+        let (consumer, shared, mut rx) = consumer();
+        let mut watch = consumer
+            .supervisor_logs_subscribe("reed-reader", log_options(2))
+            .await
+            .unwrap();
+        let corr = rx.recv().await.unwrap().frame.header.corr;
+        assert!(dispatch_frame(&shared, 1, frame(FrameType::StreamEnd, corr, Vec::new())).await);
+        assert!(watch.next().await.unwrap().is_none());
+        assert_eq!(watch.ended().await, SubscriptionEnd::StreamEnd);
+        drop(watch);
+        assert!(rx.try_recv().is_err());
+
+        let watch = consumer
+            .supervisor_logs_subscribe("reed-reader", log_options(2))
+            .await
+            .unwrap();
+        let corr = rx.recv().await.unwrap().frame.header.corr;
+        drop(watch);
+        let cancel = rx.try_recv().unwrap().frame;
+        assert_eq!(cancel.header.ty, FrameType::Cancel);
+        assert_eq!(cancel.header.channel, 0);
+        assert_eq!(cancel.header.corr, corr);
     }
 
     fn expect() -> RescanExpect {

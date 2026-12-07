@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.48.1
+
+- Add typed `SubcConsumer` methods to list supervised processes, read retained
+  supervisor logs, and subscribe to live supervisor logs.
+
 ## 0.48.0
 
 - Expose settings dependency facts returned by `config_schema` and `config_show`.

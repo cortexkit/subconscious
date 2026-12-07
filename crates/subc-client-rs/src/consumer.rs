@@ -119,15 +119,15 @@ pub use config_ops::{
 };
 
 #[cfg(test)]
-mod reader_skew_tests;
-
-#[cfg(test)]
 mod connection_ops_tests;
+#[cfg(test)]
+mod reader_skew_tests;
 pub use cancellation::{CancelHandle, CancelOutcome};
 use cancellation::{CancelRegistration, UnaryCancel};
 pub use supervisor_ops::{
     HealthProbeResponse, ServerDescription, StderrTailResponse, SupervisorAck,
-    SupervisorHealthResponse, SupervisorProvenanceResponse,
+    SupervisorHealthResponse, SupervisorLogsResponse, SupervisorLogsSubscription,
+    SupervisorProcessesResponse, SupervisorProvenanceResponse,
 };
 
 /// `supervisor.spawn_subscribe` refused a cursor from another daemon incarnation.

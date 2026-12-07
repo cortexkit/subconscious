@@ -36,7 +36,8 @@ pub use consumer::{
     RouteTargetPin, ScopeBindProofRefusal, ScopeSelector, ServerDescription, SpawnStreamError,
     SpawnSubscription, StderrTailResponse, SubcConsumer, SubscribeOptions, Subscription,
     SubscriptionClosed, SubscriptionEnd, SupervisorAck, SupervisorEntry, SupervisorHealthResponse,
-    SupervisorListResponse, SupervisorProvenanceResponse, ACCEPTED_CLOSE_REASONS,
+    SupervisorListResponse, SupervisorLogsResponse, SupervisorLogsSubscription,
+    SupervisorProcessesResponse, SupervisorProvenanceResponse, ACCEPTED_CLOSE_REASONS,
     DEFAULT_CALL_TIMEOUT, DEFAULT_LIVENESS_PROBE_WINDOW, DEFAULT_ROUTE_RETRY_DEADLINE,
     SPAWN_CURSOR_INCARNATION_MISMATCH, SPAWN_CURSOR_TOO_OLD, SPAWN_SUBSCRIBER_LAGGED,
 };
@@ -46,6 +47,11 @@ pub use policy_cache::{
     PolicyVerdict, ProjectRef, Subject, DEFAULT_POLICY_RESOLVER_MODULE_ID,
 };
 pub use subc_control::{AppOpenReply, AppOpenStatus, CatalogOrigin, CatalogWatchResponse};
+pub use subc_control::{
+    ChildMemoryKind, SupervisorLogEvent, SupervisorLogLevel, SupervisorLogLine,
+    SupervisorLogOptions, SupervisorLogPage, SupervisorLogPush, SupervisorLogSource,
+    SupervisorProcess, SupervisorProcessRole,
+};
 pub use subc_control::{
     ScopeRef, ScopeWatchEvent, ScopeWatchPush, ScopeWatchResponse, ScopeWatchSelector,
     ScopeWatchState, ScopeWatchStatus,

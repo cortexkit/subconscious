@@ -68,6 +68,7 @@ actor RdvMessageQueue {
     private var messages: [FedWebSocketMessage] = []
     private var waiters: [CheckedContinuation<FedWebSocketMessage?, Error>] = []
     private var closed = false
+    private var closeError: FedWebSocketError?
 
     func push(_ message: FedWebSocketMessage) throws {
         guard !closed else { throw FedCarrierError.carrierClosed }
@@ -81,6 +82,7 @@ actor RdvMessageQueue {
 
     func pop() async throws -> FedWebSocketMessage? {
         if !messages.isEmpty { return messages.removeFirst() }
+        if let closeError { throw closeError }
         if closed { return nil }
         return try await withCheckedThrowingContinuation { continuation in
             waiters.append(continuation)
@@ -95,13 +97,15 @@ actor RdvMessageQueue {
         return messages.removeFirst()
     }
 
-    func close() {
+    func close(error: FedWebSocketError? = nil) {
         guard !closed else { return }
         closed = true
+        closeError = error
         let pending = waiters
         waiters.removeAll()
         for waiter in pending {
-            waiter.resume(returning: nil)
+            if let error { waiter.resume(throwing: error) }
+            else { waiter.resume(returning: nil) }
         }
     }
 }

@@ -116,6 +116,7 @@ public struct FedDialLadder: Sendable {
                 let value = try await runner.run(stage: .carrierConnect, duration: rungTimeout, operation: entry.dial)
                 return FedLadderResult(rung: entry.rung, value: value)
             } catch {
+                if FedPushServiceRefusal.isAccountDeleted(error) { throw FedPushServiceRefusal.accountDeleted }
                 // Any rung failure (timeout, transport, auth) falls through. The
                 // overall dial deadline is the caller's; the ladder only owns the
                 // per-rung bound.

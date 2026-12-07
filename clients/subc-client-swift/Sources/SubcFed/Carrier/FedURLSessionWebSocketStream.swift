@@ -16,6 +16,7 @@ public enum FedWebSocketCloseCode: Int, Sendable, Equatable {
     case violation = 4008 // protocol violation (seq replay, authority, schema)
     case frameCap = 4009 // frame cap exceeded
     case pressure = 4010 // relay capacity policy (partition-equivalent)
+    case accountDeleted = 4011 // account erasure started (terminal)
 }
 
 /// Errors surfaced by the WebSocket transport. A clean peer close is reported as
@@ -24,6 +25,8 @@ public enum FedWebSocketCloseCode: Int, Sendable, Equatable {
 public enum FedWebSocketError: Error, Sendable, Equatable {
     case close(FedWebSocketCloseCode)
     case connectionFailed
+    /// The HTTP upgrade returned 403; URLSession does not expose its JSON body.
+    case upgradeForbidden
     /// The upgrade failed with a transport-level cause. `urlErrorCode` is the
     /// `URLError.Code` raw value when the failure came from URLSession, so a
     /// caller can distinguish refused from reset from blackholed instead of
@@ -107,7 +110,12 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
         do {
             try await observer.awaitOpen()
         } catch {
+            let forbidden = (task.response as? HTTPURLResponse)?.statusCode == 403
             await stream.close()
+            if (error as? FedWebSocketError) == .close(.accountDeleted) {
+                throw error
+            }
+            if forbidden { throw FedWebSocketError.upgradeForbidden }
             // Report the transport's own cause: the URLError code is the difference
             // between "refused", "reset", and "accepted nothing and never answered".
             if let urlError = error as? URLError {
@@ -199,7 +207,7 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
     }
 
     public func send(_ message: FedWebSocketMessage) async throws {
-        guard !closed else { throw FedCarrierError.carrierClosed }
+        guard !closed else { throw terminalClose ?? FedCarrierError.carrierClosed }
         let taskMessage: URLSessionWebSocketTask.Message
         switch message {
         case .text(let string): taskMessage = .string(string)
@@ -209,11 +217,12 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
             try await task.send(taskMessage)
         } catch {
             closed = true
-            throw FedCarrierError.carrierClosed
+            throw terminalClose ?? FedCarrierError.carrierClosed
         }
     }
 
     public func receive() async throws -> FedWebSocketMessage? {
+        if let terminalClose { throw terminalClose }
         guard !closed else { return nil }
         do {
             let message = try await task.receive()
@@ -236,6 +245,11 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
             }
             throw FedCarrierError.carrierClosed
         }
+    }
+
+    private var terminalClose: Error? {
+        task.closeCode.rawValue == FedWebSocketCloseCode.accountDeleted.rawValue
+            ? FedWebSocketError.close(.accountDeleted) : nil
     }
 
     public func close() async {
@@ -300,6 +314,10 @@ private final class FedWebSocketOpenObserver: NSObject, URLSessionWebSocketDeleg
         reason: Data?
     ) {
         // A close before open means the upgrade was rejected or torn down.
+        if closeCode.rawValue == FedWebSocketCloseCode.accountDeleted.rawValue {
+            settle(.failure(FedWebSocketError.close(.accountDeleted)))
+            return
+        }
         settle(.failure(FedWebSocketError.upgradeFailed(
             urlErrorCode: nil,
             description: "closed before open (code \(closeCode.rawValue))"

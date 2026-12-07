@@ -216,6 +216,7 @@ public func fedCandidateFailure(
     stage: FedCandidateStage,
     error: Error
 ) -> CandidateFailureReason? {
+    if FedPushServiceRefusal.isAccountDeleted(error) { return nil }
     if let deadline = error as? FedDeadlineError {
         return .timedOut(deadlineStage(deadline))
     }
@@ -263,13 +264,15 @@ public func fedCandidateFailure(
 /// the caller: without this arm it collapses into `otherTransport` and the code
 /// is discarded, which is the difference between naming a DNS or refused-
 /// connection fault and reporting an unhelpful catch-all.
-private func webSocketFailureReason(_ error: FedWebSocketError) -> CandidateFailureReason {
+private func webSocketFailureReason(_ error: FedWebSocketError) -> CandidateFailureReason? {
     switch error {
     case .close(let code):
         // Auth-class closes must not be reported as ordinary transport faults:
         // they suppress reconnect until a fresh grant is minted, whereas a
         // partition-equivalent close is safe to fall through and retry.
         switch code {
+        case .accountDeleted:
+            return nil
         case .authFailed, .revoked, .consumed, .violation:
             return .relayAuthenticationFailed(code: "relay_close_\(code.rawValue)")
         case .pressure:
@@ -285,7 +288,7 @@ private func webSocketFailureReason(_ error: FedWebSocketError) -> CandidateFail
         }
     case .unsupportedMessage:
         return .transport(.webSocket)
-    case .connectionFailed:
+    case .connectionFailed, .upgradeForbidden:
         return .transport(.webSocket)
     case .upgradeFailed(let urlErrorCode, _):
         guard let urlErrorCode else { return .transport(.webSocket) }
@@ -318,8 +321,10 @@ private func webSocketFailureReason(_ error: FedWebSocketError) -> CandidateFail
 /// and the session may reconnect; auth/dead-pipe/revoked/violation closes become
 /// relay-authentication failures, which suppress automatic reconnect until a
 /// fresh relay_open mints a new grant (docs/rdv-wire.md §7.3).
-private func relayCloseFailureReason(_ outcome: FedRelayCloseOutcome) -> CandidateFailureReason {
+private func relayCloseFailureReason(_ outcome: FedRelayCloseOutcome) -> CandidateFailureReason? {
     switch outcome {
+    case .accountDeleted:
+        return nil
     case .idle, .peerClosed:
         return .transport(.eof)
     case .pressure:

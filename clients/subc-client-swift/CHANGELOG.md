@@ -6,6 +6,22 @@
   and `FedCatalogModule`. Unknown states are retained and are not running;
   older peers omit `state` and list only connected modules, including those still warming.
 
+- Handle push-service account deletion as terminal `FedRendezvousState.accountDeleted`,
+  distinct from changed-key lockout. Stop cloud dials, leave local data in place,
+  show signed out via `Configuration.onAccountDeleted`, and create a fresh
+  rendezvous client only after a new enrollment/device pass is available.
+- Phone integration: the app sends HTTP, so call `requireActiveAccount()` before
+  sending and feed each reply to `handlePushServiceReply(statusCode:body:)` before
+  decoding or retrying. This covers enroll, pair, token renew, enrollment reads
+  and collect, capabilities, device approvals/removals/merges/action keys, and
+  deletion read/cancel. Use `FedPushServiceRefusal.classify` before enrollment.
+  `accountDeletionPending` is final for an enroll or pair attempt, not sign-out.
+  Bind app-built relay candidates or material with `rendezvous.bindRelay(_:)`;
+  unbound relays surface the typed 4011 refusal without sharing the enrolled
+  client's terminal account-deleted state.
+- Add device-pass read/cancel request codecs and opt-in `account-deletion-v1`
+  signed notices with receipt-only acknowledgements.
+
 - Read the App Attest session assertion outcome on
   `FedSessionEstablishmentTimings.appAttest`. Provider failures leave the
   session unproven and report a kind and optional code without error text.

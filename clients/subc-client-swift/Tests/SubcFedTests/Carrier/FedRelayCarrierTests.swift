@@ -411,6 +411,55 @@ final class FedRelayCarrierTests: XCTestCase {
         await carrier.close()
     }
 
+    func testRelay4011SignsOutBoundEnrollmentAndPreventsAnotherUpgrade() async throws {
+        let (material, _) = try makeMaterial()
+        let identity = try FedRendezvousIdentity(accountId: accountID, tokenId: "test-token", tokenVersion: "7",
+            deviceToken: "test-pass", x25519Key: material.x25519Key, ed25519PrivateKey: deviceEd25519Priv)
+        let key = try RdvWireFixtures.signingKey()
+        let configuration = FedRendezvousClient.Configuration(controlURL: URL(string: "wss://rdv.test.invalid/v1/ws")!, identity: identity,
+            signingKeyPin: RdvAccountSigningKeyPin(keyId: key.keyId, ed25519PublicKey: key.publicKey))
+        let client = FedRendezvousClient(configuration: configuration) { _ in
+            XCTFail("The deleted account must not try the control socket")
+            throw FedWebSocketError.connectionFailed
+        }
+        let bound = try await client.bindRelay(material)
+        let candidate = try FedRelayCandidate(candidateID: "test-relay", relayURL: material.relayURL,
+            pipeToken: material.pipeToken, accountID: material.accountID, pipeID: material.pipeID, side: material.side,
+            tokenVersion: material.tokenVersion, accountSigningPublicKey: key.publicKey.rawRepresentation, accountKeyID: key.keyId)
+        let boundCandidate = try await client.bindRelay(candidate)
+        let challenge = try relayChallengeText(serverEphPubHex: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation.lowercaseHex)
+        let clock = FedFakeClock()
+        for relay in [material, bound] {
+            let stream = RelayCloseAfterReadyStream(challengeText: challenge, closeCode: .accountDeleted)
+            let carrier = try await FedRelayRecordCarrier.establish(material: relay, clock: clock) { stream }
+            do {
+                _ = try await carrier.receiveNoiseMessage()
+                XCTFail("Expected a typed relay close")
+            } catch {
+                XCTAssertEqual(error as? FedPushServiceRefusal, .accountDeleted)
+            }
+            let state = await client.state
+            XCTAssertEqual(state, relay.accountBinding == nil ? .disconnected : .accountDeleted)
+        }
+        let noDial = FedNetworkDialFactory(connect: { _, _ in throw FedCarrierError.carrierClosed }, relayUpgrade: { _ in
+            XCTFail("A candidate bound to the deleted account must not upgrade")
+            throw FedWebSocketError.connectionFailed
+        })
+        do {
+            _ = try await noDial.openPairingRelay(boundCandidate, staticKey: material.x25519Key, companionKey: deviceEd25519Priv,
+                                                  clock: clock, policy: FedDialPolicy())
+            XCTFail("Expected a terminal refusal before the relay dial")
+        } catch {
+            XCTAssertEqual(error as? FedPushServiceRefusal, .accountDeleted)
+        }
+        do {
+            try await client.refresh()
+            XCTFail("Expected a terminal refusal before the control dial")
+        } catch {
+            XCTAssertEqual(error as? FedPushServiceRefusal, .accountDeleted)
+        }
+    }
+
     // MARK: - Helpers
 
     /// Drive the scripted peer through challenge → relay_hello → relay_ready and

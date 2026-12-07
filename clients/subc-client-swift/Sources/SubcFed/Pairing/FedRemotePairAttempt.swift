@@ -115,7 +115,8 @@ actor FedRemotePairAttempt {
                                                  provider: provider, resultTimeout: resultTimeout)
                 output.yield(.ready(pending))
             } catch {
-                output.yield(.failed(error, terminal: directAuthenticated || dial.relayMode == .deviceRelay))
+                output.yield(.failed(error, terminal: FedPushServiceRefusal.isAccountDeleted(error)
+                    || directAuthenticated || dial.relayMode == .deviceRelay))
             }
         }
         let inbound = dial.relayMode == .targetRelay ? Task {
@@ -131,13 +132,13 @@ actor FedRemotePairAttempt {
                     } catch {
                         // A wrong-purpose or replayed message 1 does not own the
                         // local start. A disconnected hold can be tried again.
-                        if owner == .targetRelay || directAuthenticated || cancelled || Task.isCancelled
+                        if FedPushServiceRefusal.isAccountDeleted(error) || owner == .targetRelay || directAuthenticated || cancelled || Task.isCancelled
                             || error as? FedRemotePairingError != nil { throw error }
                         relayHold = nil
                     }
                 }
             } catch {
-                output.yield(.failed(error, terminal: owner == .targetRelay))
+                output.yield(.failed(error, terminal: FedPushServiceRefusal.isAccountDeleted(error) || owner == .targetRelay))
             }
         } : nil
         stopLegs = { primary.cancel(); inbound?.cancel(); output.finish() }

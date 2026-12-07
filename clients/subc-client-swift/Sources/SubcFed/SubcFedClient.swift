@@ -676,6 +676,7 @@ public actor SubcFedClient {
             else { link = try await dial.relay(status: true) }
         } catch {
             try checkRemotePairGeneration(generation)
+            if FedPushServiceRefusal.isAccountDeleted(error) { throw FedPushServiceRefusal.accountDeleted }
             throw FedRemotePairingError.statusUnavailable
         }
         do {
@@ -706,6 +707,7 @@ public actor SubcFedClient {
             return .notGranted
         } catch {
             await link.wire.close()
+            if FedPushServiceRefusal.isAccountDeleted(error) { throw FedPushServiceRefusal.accountDeleted }
             if let error = error as? FedRemotePairingError { throw error }
             try checkRemotePairGeneration(generation)
             throw FedRemotePairingError.statusUnavailable
@@ -2358,6 +2360,9 @@ public actor SubcFedClient {
                     if isDialStale(generation) || error is CancellationError || (error as? FedFailure) == .cancelled {
                         throw FedFailure.cancelled
                     }
+                    if FedPushServiceRefusal.isAccountDeleted(error) {
+                        throw finishAttempt(with: .accountDeleted, attemptID: attemptID)
+                    }
                     lazyRelayFailures.append(candidateAcquisitionFailure(error))
                     break
                 }
@@ -2550,6 +2555,9 @@ public actor SubcFedClient {
                 await handleSessionLoss(error)
                 throw error
             } catch {
+                if FedPushServiceRefusal.isAccountDeleted(error) {
+                    throw finishAttempt(with: .accountDeleted, attemptID: attemptID)
+                }
                 if let failure = error as? FedFailure {
                     if failure == .cancelled {
                         // The invalidating event owns the published state. Do not
@@ -2853,8 +2861,9 @@ public actor SubcFedClient {
         dialGeneration &+= 1
         cancelBackgroundWork()
         let generation = dialGeneration
-        let failure = (error as? FedFailure) ?? .disconnected
-        let canRecover = !explicitlyDisconnected && failure != .suspended && !(error is FedStateStoreClosed)
+        let failure: FedFailure = FedPushServiceRefusal.isAccountDeleted(error) ? .accountDeleted : (error as? FedFailure) ?? .disconnected
+        let canRecover = !explicitlyDisconnected && failure != .suspended && failure != .accountDeleted && !(error is FedStateStoreClosed)
+        if failure == .accountDeleted { finishMutationRecovery() }
         if let recovery = automaticRecovery, let lost = lostSession?.engine, recovery.replacement === lost {
             // A lost replacement cannot finish its queries. Let the next dial
             // reconcile the remaining effects under the original deadline.
@@ -2964,6 +2973,10 @@ public actor SubcFedClient {
     }
 
     private func finishCandidateAcquisition(with error: Error? = nil) -> FedFailure {
+        if let error, FedPushServiceRefusal.isAccountDeleted(error) {
+            finishMutationRecovery()
+            return finishPreCarrier(with: .accountDeleted)
+        }
         let failure = FedFailure.allCandidatesFailed([candidateAcquisitionFailure(error)])
         lastAttemptID = nil
         activatePendingProfileIfNeeded()
@@ -2976,6 +2989,7 @@ public actor SubcFedClient {
         attemptID: String,
         scheduleReconnect: Bool = false
     ) -> FedFailure {
+        if failure == .accountDeleted { finishMutationRecovery() }
         publish(.disconnected(reason: failure))
         activatePendingProfileIfNeeded()
         if scheduleReconnect && !explicitlyDisconnected {

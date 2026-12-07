@@ -130,8 +130,21 @@ final class FedURLSessionWebSocketStreamTests: XCTestCase {
         XCTAssertEqual(FedWebSocketCloseCode(rawValue: 4008), .violation)
         XCTAssertEqual(FedWebSocketCloseCode(rawValue: 4009), .frameCap)
         XCTAssertEqual(FedWebSocketCloseCode(rawValue: 4010), .pressure)
+        XCTAssertEqual(FedWebSocketCloseCode(rawValue: 4011), .accountDeleted)
         XCTAssertNil(FedWebSocketCloseCode(rawValue: 1000))
         XCTAssertNil(FedWebSocketCloseCode(rawValue: 1001))
+    }
+
+    func testNativeUpgradeReportsHTTP403AsForbidden() async throws {
+        let server = try await ManualWebSocketEchoServer.start(forbidsUpgrade: true)
+        defer { server.stop() }
+        let url = URL(string: "ws://127.0.0.1:\(server.port)/v1/ws")!
+        do {
+            _ = try await FedURLSessionWebSocketStream.connect(url: url, bearerToken: "test-device-token", upgradeTimeout: 5)
+            XCTFail("The server did not upgrade")
+        } catch {
+            XCTAssertEqual(error as? FedWebSocketError, .upgradeForbidden)
+        }
     }
 }
 
@@ -157,17 +170,19 @@ private final class ManualWebSocketEchoServer: @unchecked Sendable {
     /// NEVER answers a client ping, reproducing a server whose pong the client
     /// cannot rely on. Upgrade validation must not depend on a pong.
     private let answersPings: Bool
+    private let forbidsUpgrade: Bool
     let port: UInt16
 
-    private init(listener: NWListener, port: UInt16, answersPings: Bool = true) {
+    private init(listener: NWListener, port: UInt16, answersPings: Bool, forbidsUpgrade: Bool) {
         self.listener = listener
         self.port = port
         self.answersPings = answersPings
+        self.forbidsUpgrade = forbidsUpgrade
     }
 
-    static func start(answersPings: Bool = true) async throws -> ManualWebSocketEchoServer {
+    static func start(answersPings: Bool = true, forbidsUpgrade: Bool = false) async throws -> ManualWebSocketEchoServer {
         let listener = try NWListener(using: .tcp)
-        let server = ManualWebSocketEchoServer(listener: listener, port: 0, answersPings: answersPings)
+        let server = ManualWebSocketEchoServer(listener: listener, port: 0, answersPings: answersPings, forbidsUpgrade: forbidsUpgrade)
         listener.newConnectionHandler = { connection in
             let state = WebSocketConnectionState()
             connection.start(queue: server.queue)
@@ -192,7 +207,7 @@ private final class ManualWebSocketEchoServer: @unchecked Sendable {
             listener.cancel()
             throw FedCarrierError.carrierClosed
         }
-        return ManualWebSocketEchoServer(listener: listener, port: port, answersPings: answersPings)
+        return ManualWebSocketEchoServer(listener: listener, port: port, answersPings: answersPings, forbidsUpgrade: forbidsUpgrade)
     }
 
     func stop() {
@@ -224,6 +239,12 @@ private final class ManualWebSocketEchoServer: @unchecked Sendable {
         let bytes = Array(state.buffer)
         let separator: [UInt8] = [0x0D, 0x0A, 0x0D, 0x0A] // \r\n\r\n
         guard let headerEnd = indexOf(separator, in: bytes).map({ $0 + separator.count }) else {
+            return false
+        }
+        if forbidsUpgrade {
+            let body = #"{"error":"account_deleted"}"#
+            let response = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
             return false
         }
         let headerText = String(decoding: bytes[0..<headerEnd], as: UTF8.self)

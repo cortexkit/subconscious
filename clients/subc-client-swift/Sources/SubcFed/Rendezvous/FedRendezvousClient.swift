@@ -44,6 +44,8 @@ public enum FedRendezvousState: Sendable, Equatable {
     case ready
     case resyncing
     case lockout(RdvSignatureError)
+    /// The account was deleted. This enrolled client will never dial again.
+    case accountDeleted
     case failed(String)
 
     public static func == (lhs: FedRendezvousState, rhs: FedRendezvousState) -> Bool {
@@ -53,7 +55,8 @@ public enum FedRendezvousState: Sendable, Equatable {
              (.awaitingHelloChallenge, .awaitingHelloChallenge),
              (.awaitingBarrier, .awaitingBarrier),
              (.ready, .ready),
-             (.resyncing, .resyncing):
+             (.resyncing, .resyncing),
+             (.accountDeleted, .accountDeleted):
             return true
         case (.lockout(let lhsError), .lockout(let rhsError)):
             return lhsError == rhsError
@@ -104,6 +107,13 @@ public actor FedRendezvousClient {
         /// Nil by default: enabling approvals requires a durable store and a
         /// presentation sink, not merely recognizing the wire vocabulary.
         public var deviceApprovals: DeviceApprovalNoticeHandling?
+        /// Install alongside `DeviceCapabilitiesUpdate.accountDeletion`. Return
+        /// after accepting the notice, or throw to leave it unacknowledged. The
+        /// service can replay a notice across sessions; handle `noticeID`
+        /// idempotently if the app persists or presents a notification.
+        public var accountDeletionNotice: (@Sendable (FedAccountDeletionNotice) throws -> Void)?
+        /// Called once when this enrolled client's state becomes `.accountDeleted`.
+        public var onAccountDeleted: (@Sendable () -> Void)?
 
         public init(controlURL: URL, identity: FedRendezvousIdentity, signingKeyPin: RdvAccountSigningKeyPin) {
             self.controlURL = controlURL
@@ -114,6 +124,7 @@ public actor FedRendezvousClient {
 
     private let configuration: Configuration
     private let streamFactory: @Sendable (URL) async throws -> any FedWebSocketStream
+    private let readDeletionAfterForbiddenUpgrade: @Sendable () async -> (status: Int, body: Data)?
     private let verifier: RdvSignedEnvelopeVerifier
 
     private var stream: (any FedWebSocketStream)?
@@ -199,6 +210,18 @@ public actor FedRendezvousClient {
     ) {
         self.configuration = configuration
         self.streamFactory = streamFactory
+        self.readDeletionAfterForbiddenUpgrade = Self.deletionReader(for: configuration)
+        self.verifier = RdvSignedEnvelopeVerifier(pin: configuration.signingKeyPin)
+    }
+
+    init(
+        configuration: Configuration,
+        streamFactory: @escaping @Sendable (URL) async throws -> any FedWebSocketStream,
+        readDeletionAfterForbiddenUpgrade: @escaping @Sendable () async -> (status: Int, body: Data)?
+    ) {
+        self.configuration = configuration
+        self.streamFactory = streamFactory
+        self.readDeletionAfterForbiddenUpgrade = readDeletionAfterForbiddenUpgrade
         self.verifier = RdvSignedEnvelopeVerifier(pin: configuration.signingKeyPin)
     }
 
@@ -210,7 +233,36 @@ public actor FedRendezvousClient {
         self.streamFactory = { url in
             try await FedURLSessionWebSocketStream.connect(url: url, bearerToken: deviceToken)
         }
+        self.readDeletionAfterForbiddenUpgrade = Self.deletionReader(for: configuration)
         self.verifier = RdvSignedEnvelopeVerifier(pin: configuration.signingKeyPin)
+    }
+
+    /// Call before sending an app-owned push-service request for this enrollment.
+    /// A later sign-in uses a new client with its own pass and signing key pin.
+    public func requireActiveAccount() throws {
+        if state == .accountDeleted { throw FedPushServiceRefusal.accountDeleted }
+    }
+
+    /// Feed in the HTTP response before route-specific decoding or retry logic.
+    /// Use only with responses from the push service for this client's account.
+    @discardableResult
+    public func handlePushServiceReply(statusCode: Int, body: Data) async -> FedPushServiceRefusal? {
+        if state == .accountDeleted { return .accountDeleted }
+        let refusal = FedPushServiceRefusal.classify(statusCode: statusCode, body: body)
+        if refusal == .accountDeleted { await markAccountDeleted() }
+        return refusal
+    }
+
+    func markAccountDeleted() async {
+        guard state != .accountDeleted else { return }
+        state = .accountDeleted
+        readTask?.cancel()
+        let currentStream = stream
+        stream = nil
+        grantLedger = FedRelayGrantLedger()
+        endRelayGrantWaits(throwing: FedPushServiceRefusal.accountDeleted)
+        configuration.onAccountDeleted?()
+        if let currentStream { await currentStream.close() }
     }
 
     // MARK: - Connection lifecycle
@@ -220,6 +272,7 @@ public actor FedRendezvousClient {
     /// consumes the server's pushed deltas for the life of the session.
     public func connect() async throws {
         try await establishSession()
+        try requireActiveAccount()
         startReadLoop()
     }
 
@@ -227,6 +280,7 @@ public actor FedRendezvousClient {
     /// A fresh connect re-barriers with a new authoritative snapshot. The app
     /// calls this when the phone hops networks.
     public func refresh() async throws {
+        try requireActiveAccount()
         await teardown()
         try await connect()
     }
@@ -247,11 +301,32 @@ public actor FedRendezvousClient {
     static let keepalivePongDeadline: TimeInterval = 10
 
     private func establishSession() async throws {
+        do {
+            try await establishUnconfirmedSession()
+        } catch {
+            if FedPushServiceRefusal.isAccountDeleted(error) {
+                await markAccountDeleted()
+            } else if (error as? FedWebSocketError) == .upgradeForbidden, state != .accountDeleted,
+                      let reply = await readDeletionAfterForbiddenUpgrade() {
+                await handlePushServiceReply(statusCode: reply.status, body: reply.body)
+            }
+            try requireActiveAccount()
+            throw error
+        }
+    }
+
+    private func establishUnconfirmedSession() async throws {
+        try requireActiveAccount()
         if let handling = configuration.deviceApprovals {
             try await handling.store.pruneDeviceApprovalNotices(nowMS: handling.nowMS())
         }
+        try requireActiveAccount()
         state = .connecting
         let stream = try await streamFactory(configuration.controlURL)
+        if state == .accountDeleted {
+            await stream.close()
+            throw FedPushServiceRefusal.accountDeleted
+        }
         self.stream = stream
         loggedUnhandledDeviceApprovalNotice = false
         // Probe from connect, not from `.ready`: a link that dies during the
@@ -262,12 +337,16 @@ public actor FedRendezvousClient {
             pongDeadline: Self.keepalivePongDeadline
         )
 
+        try requireActiveAccount()
         state = .awaitingHelloChallenge
         let challenge = try await readHelloChallenge(from: stream)
+        try requireActiveAccount()
         try await sendHello(answering: challenge, on: stream)
 
+        try requireActiveAccount()
         state = .awaitingBarrier
         try await awaitBarrier(on: stream)
+        try requireActiveAccount()
         state = .ready
     }
 
@@ -277,7 +356,7 @@ public actor FedRendezvousClient {
         task?.cancel()
         let currentStream = stream
         stream = nil
-        endRelayGrantWaits()
+        if state != .accountDeleted { endRelayGrantWaits() }
         if let currentStream {
             await currentStream.close()
         }
@@ -285,13 +364,13 @@ public actor FedRendezvousClient {
         // stream and resets state) cannot race with a subsequent connect()'s new
         // session — refresh() reconnects immediately after teardown.
         _ = await task?.value
-        state = .disconnected
+        if state != .accountDeleted { state = .disconnected }
         expectedNextSeq = nil
         quarantined = false
         sessionSeq = 0
     }
 
-    private func endRelayGrantWaits() {
+    private func endRelayGrantWaits(throwing error: Error = FedRendezvousError.relayGrantSessionEnded) {
         // A replacement session reuses sequence numbers, not pending opens.
         let waiters = grantWaiters
         grantWaiters = [:]
@@ -299,10 +378,10 @@ public actor FedRendezvousClient {
         pairRelayWaiters = [:]
         pairRelayReservations.removeAll()
         for waiter in waiters.values {
-            waiter.continuation.resume(throwing: FedRendezvousError.relayGrantSessionEnded)
+            waiter.continuation.resume(throwing: error)
         }
         for waiter in pairingWaiters.values {
-            waiter.continuation.resume(throwing: FedRendezvousError.relayGrantSessionEnded)
+            waiter.continuation.resume(throwing: error)
         }
     }
 
@@ -372,6 +451,7 @@ public actor FedRendezvousClient {
             guard let message = try await stream.receive() else {
                 throw FedRendezvousError.closedBeforeBarrier
             }
+            try requireActiveAccount()
             guard case .text(let text) = message else { continue }
             let object = try Self.parseObject(text)
             guard case .string(let type)? = object["type"] else { throw FedRendezvousError.malformedMessage }
@@ -398,10 +478,12 @@ public actor FedRendezvousClient {
     private func readLoopSupervisor() async {
         while !Task.isCancelled {
             let outcome = await runReadLoop()
+            guard state != .accountDeleted else { return }
             let currentStream = stream
             stream = nil
             endRelayGrantWaits()
             if let currentStream { await currentStream.close() }
+            guard state != .accountDeleted else { return }
             switch outcome {
             case .needsResync:
                 resyncCount += 1
@@ -409,7 +491,7 @@ public actor FedRendezvousClient {
                 do {
                     try await establishSession()
                 } catch {
-                    state = .failed("\(error)")
+                    if state != .accountDeleted { state = .failed("\(error)") }
                     return
                 }
             case .lockout:
@@ -433,8 +515,10 @@ public actor FedRendezvousClient {
             do {
                 message = try await stream.receive()
             } catch {
+                if FedPushServiceRefusal.isAccountDeleted(error) { await markAccountDeleted() }
                 return .closed
             }
+            guard state != .accountDeleted else { return .closed }
             guard let message else { return .closed }
             // The control WS is text-only; binary frames belong to the relay pipe.
             guard case .text(let text) = message else { continue }
@@ -604,6 +688,14 @@ public actor FedRendezvousClient {
             }
             return await processDeviceApprovalNotice(notice)
         }
+        if case .string(let type)? = envelope.payload["type"], FedAccountDeletionNotice.isNoticeType(type) {
+            guard let accept = configuration.accountDeletionNotice else { return nil }
+            guard let notice = try? FedAccountDeletionNotice(envelope.payload) else {
+                undecodablePayloadCount += 1
+                return nil
+            }
+            return await processAccountDeletionNotice(notice, accept: accept)
+        }
 
         // The envelope's signature has already verified, so these bytes genuinely
         // came from the account key: an undecodable payload here is the server
@@ -697,12 +789,36 @@ public actor FedRendezvousClient {
             guard let stream else { return .closed }
             sessionSeq += 1
             let ack = try DeviceApprovalNoticeAck(notice: notice, seq: String(sessionSeq))
-            try await stream.send(.text(try ack.encode()))
+            try await sendControl(.text(try ack.encode()), on: stream)
             if case .apply = disposition { advanceCursor() }
             return nil
         } catch {
             // Without a durable mark there can be no receipt. A new session
             // replays the server inbox; no client ack outbox is necessary.
+            return .closed
+        }
+    }
+
+    private func processAccountDeletionNotice(
+        _ notice: FedAccountDeletionNotice,
+        accept: @Sendable (FedAccountDeletionNotice) throws -> Void
+    ) async -> ReadLoopOutcome? {
+        guard !quarantined, let stream else { return nil }
+        let disposition = classifyCursor(notice.serverSeq)
+        do {
+            switch disposition {
+            case .uninitialized: return nil
+            case .gap: return .needsResync
+            case .apply: try accept(notice)
+            case .dropped: break
+            }
+            // Like approval receipts, a duplicate uses a fresh client seq; no
+            // receipt outbox is needed because the service replays after the barrier.
+            sessionSeq += 1
+            try await sendControl(.text(try notice.encodeReceipt(seq: String(sessionSeq))), on: stream)
+            if case .apply = disposition { advanceCursor() }
+            return nil
+        } catch {
             return .closed
         }
     }
@@ -825,6 +941,7 @@ public actor FedRendezvousClient {
     /// Cancellation abandons the open; `relayGrantSessionEnded` means the
     /// control session ended before the grant.
     public func openRelayAndAwaitGrant(to peerPubkey: String, nonce: String) async throws -> RdvRelayGrant {
+        try requireActiveAccount()
         try Task.checkCancellation()
         guard state == .ready, let stream else { throw FedRendezvousError.relayOpenRequiresReady }
         sessionSeq += 1
@@ -842,7 +959,7 @@ public actor FedRendezvousClient {
                 grantWaiters[open.seq] = RelayWaiter(id: id, peer: peerPubkey, continuation: continuation)
                 Task {
                     guard grantWaiters[open.seq]?.id == id else { return }
-                    do { try await stream.send(message) }
+                    do { try await sendControl(message, on: stream) }
                     catch { endRelayGrantWait(sequence: open.seq, id: id, result: .failure(error)) }
                 }
             }
@@ -850,6 +967,7 @@ public actor FedRendezvousClient {
             Task { await self.endRelayGrantWait(sequence: open.seq, id: id, result: .failure(CancellationError())) }
         }
         try Task.checkCancellation()
+        try requireActiveAccount()
         return grant
     }
 
@@ -863,6 +981,7 @@ public actor FedRendezvousClient {
     func remotePairIdentity() -> FedRendezvousIdentity { configuration.identity }
 
     func admitRemotePairHandshake(target: Data, now: UInt64) throws {
+        try requireActiveAccount()
         // fed-wire §3.10 “Admission, ownership and consume” imports §3.4:
         // 6 message-1 trials/minute (burst 12), before DH, and 32 half-opens.
         // A relay hides the source IP; use the lower-key opener named by the
@@ -884,6 +1003,7 @@ public actor FedRendezvousClient {
     func finishRemotePairHandshake() { pairHandshakesInProgress -= 1 }
 
     func remotePairTarget(_ key: Data) throws -> RdvRegistryRow {
+        try requireActiveAccount()
         guard state == .ready, !quarantined else { throw FedRemotePairingError.unavailable }
         guard let row = deviceRow(forPubkey: key.lowercaseHex), row.servesFed,
               ["macos", "windows", "linux"].contains(row.platform) else { throw FedRemotePairingError.invalidTarget }
@@ -891,6 +1011,7 @@ public actor FedRendezvousClient {
     }
 
     func remotePairTargets(_ keys: [Data]) throws -> [Data: RdvRegistryRow] {
+        try requireActiveAccount()
         guard state == .ready, !quarantined else { throw FedRemotePairingError.unavailable }
         return Dictionary(uniqueKeysWithValues: keys.compactMap { key in
             (try? remotePairTarget(key)).map { (key, $0) }
@@ -898,6 +1019,7 @@ public actor FedRendezvousClient {
     }
 
     func reserveRemotePairRelays(_ targets: [Data], owner: UUID) throws {
+        try requireActiveAccount()
         guard state == .ready, !quarantined else { throw FedRemotePairingError.unavailable }
         let device = configuration.identity.x25519Key.publicKey
         let peers = targets.filter { $0.lexicographicallyPrecedes(device) }.map(\.lowercaseHex)
@@ -919,6 +1041,7 @@ public actor FedRendezvousClient {
     func remotePairRelay(
         peer: String, openNonce: String?, clock: any FedMonotonicClock, timeout: Duration, reservation: UUID? = nil
     ) async throws -> (FedRelayCandidate, Data) {
+        try requireActiveAccount()
         let id = UUID()
         guard let peerKey = FedRemotePairCodec.hex(peer, count: 32),
               let mode = try? FedRemotePairMode.relay(device: configuration.identity.x25519Key.publicKey, target: peerKey),
@@ -954,7 +1077,7 @@ public actor FedRendezvousClient {
                 pairRelayWaiters[id] = PairRelayWaiter(id: id, peer: peer, sequence: open?.seq, continuation: continuation)
                 if let open {
                     Task {
-                        do { try await stream.send(.text(try open.encode())) }
+                        do { try await sendControl(.text(try open.encode()), on: stream) }
                         catch { endPairRelayWait(id, .failure(error)) }
                     }
                 }
@@ -973,7 +1096,7 @@ public actor FedRendezvousClient {
             pipeToken: Data(grant.pipeToken.utf8), accountID: identity.accountId, pipeID: grant.pipeID, side: grant.side,
             tokenVersion: version, accountSigningPublicKey: pin.ed25519PublicKey.rawRepresentation, accountKeyID: pin.keyId,
             peerBarrierTimeout: .milliseconds(Int64(min(expiry - now, 60_000))), peerBarrierDeadlineEpochMs: expiry)
-        return (candidate, identity.ed25519PrivateKey.rawRepresentation)
+        return (try bindRelay(candidate), identity.ed25519PrivateKey.rawRepresentation)
     }
 
     private func endPairRelayWait(_ id: UUID, _ result: Result<RdvRelayGrant, Error>) {
@@ -985,7 +1108,37 @@ public actor FedRendezvousClient {
     /// redemption-TTL expiry: a reused grant throws `alreadyRedeemed` and is
     /// never retried; an expired grant (zero remaining ms) throws `expired`.
     public func redeemRelayGrant(_ grant: RdvRelayGrant, nowMs: UInt64) throws {
+        try requireActiveAccount()
         try grantLedger.redeem(grant: grant, nowMs: nowMs)
+    }
+
+    /// Bind an app-supplied pipe to this enrollment so a relay can report 4011
+    /// back to the control client and cannot open after that client signs out.
+    public func bindRelay(_ candidate: FedRelayCandidate) throws -> FedRelayCandidate {
+        try requireActiveAccount()
+        guard candidate.accountID == configuration.identity.accountId,
+              candidate.tokenVersion == UInt64(configuration.identity.tokenVersion),
+              candidate.accountKeyID == configuration.signingKeyPin.keyId,
+              candidate.accountSigningPublicKey == configuration.signingKeyPin.ed25519PublicKey.rawRepresentation,
+              candidate.accountBinding?.client === self || candidate.accountBinding == nil
+        else { throw FedFailure.invalidProfile(field: "relay enrollment") }
+        var bound = candidate
+        bound.accountBinding = FedRelayAccountBinding(client: self)
+        return bound
+    }
+
+    /// Bind a pipe used directly with `FedRelayRecordCarrier`.
+    public func bindRelay(_ material: FedRelayMaterial) throws -> FedRelayMaterial {
+        try requireActiveAccount()
+        guard material.accountID == configuration.identity.accountId,
+              material.tokenVersion == UInt64(configuration.identity.tokenVersion),
+              material.x25519Key.publicKey == configuration.identity.x25519Key.publicKey,
+              material.ed25519Key.publicKey.rawRepresentation == configuration.identity.ed25519PrivateKey.publicKey.rawRepresentation,
+              material.accountBinding?.client === self || material.accountBinding == nil
+        else { throw FedFailure.invalidProfile(field: "relay enrollment") }
+        var bound = material
+        bound.accountBinding = FedRelayAccountBinding(client: self)
+        return bound
     }
 
     /// Whether a pipe has already been redeemed on this device (single-use).
@@ -1002,7 +1155,52 @@ public actor FedRendezvousClient {
 
     // MARK: - Helpers
 
+    private func sendControl(_ message: FedWebSocketMessage, on stream: any FedWebSocketStream) async throws {
+        try requireActiveAccount()
+        do { try await stream.send(message) }
+        catch {
+            if FedPushServiceRefusal.isAccountDeleted(error) { await markAccountDeleted() }
+            try requireActiveAccount()
+            throw error
+        }
+    }
+
+    // URLSession reports the upgrade status but drops the body. A single
+    // authenticated read distinguishes deletion from other HTTP 403 refusals.
+    private static func deletionReader(for configuration: Configuration) -> @Sendable () async -> (Int, Data)? {
+        let url = configuration.controlURL
+        let token = configuration.identity.deviceToken
+        return { await readDeletion(controlURL: url, bearerToken: token) }
+    }
+
+    private static func readDeletion(controlURL: URL, bearerToken: String) async -> (Int, Data)? {
+        guard var url = URLComponents(url: controlURL, resolvingAgainstBaseURL: false), url.scheme == "wss" else {
+            return nil
+        }
+        url.scheme = "https"
+        url.path = FedAccountDeletionRequest.read.path
+        url.query = nil
+        url.fragment = nil
+        guard let endpoint = url.url else { return nil }
+        var request = URLRequest(url: endpoint)
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = FedURLSessionWebSocketStream.defaultUpgradeTimeout
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (body, response) = try? await session.data(for: request, delegate: NoDeletionConfirmationRedirects()),
+              let response = response as? HTTPURLResponse else { return nil }
+        return (response.statusCode, body)
+    }
+
     private static func parseObject(_ text: String) throws -> RdvJSONObject {
         try RdvJSONValue.parseObject(Data(text.utf8))
+    }
+}
+
+private final class NoDeletionConfirmationRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

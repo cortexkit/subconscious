@@ -1,5 +1,12 @@
 # SubcFed exact-byte fixture provenance
 
+## Account deletion (`account-deletion-handwritten.jsonl`)
+
+These rows were written manually with invented account and notice IDs. They
+contain HTTP replies or control payloads with their
+expected receipts. Tests sign the payloads with the rdv-wire fixture key to
+exercise pinned verification until the service publishes recorded samples.
+
 ## Batch remote pairing preview (`remote-pairing-batch-v1/`)
 
 Copied byte for byte from Callosum commit `bc3184d9` (unchanged since `c3e4047d`),
@@ -23,8 +30,8 @@ and runs the wire, negotiation, admission, budget and lifecycle cases. A
 missing file fails the test. `SUBCFED_SHARE_V2_VECTORS` can point it at another
 copy of a release for comparison.
 
-Every fixture in this directory is an exact-byte golden vector for the
-SubcFed wire layer. Except for the upstream vectors identified below, fixtures
+The wire vectors in this directory pin exact bytes for the
+SubcFed wire layer. Except for the upstream vectors identified below, those vectors
 are generated deterministically from the
 Swift implementation under `Sources/SubcFed/` using fixed cryptographic
 entropy, so the same source + same FED_HEAD-pinned wire contract always

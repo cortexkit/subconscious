@@ -31,6 +31,8 @@ public enum FedRelayCloseOutcome: Sendable, Equatable {
     /// 4010 — lifetime per-direction byte budget exhausted (A-B6). Treated as a
     /// partition-equivalent: recovery is a fresh relay_open, not a protocol fault.
     case pressure
+    /// 4011 — the account was deleted. Never retry this pipe or account.
+    case accountDeleted
     /// Any other close or transport failure: a generic partition.
     case transport
 
@@ -48,6 +50,7 @@ public enum FedRelayCloseOutcome: Sendable, Equatable {
         case .violation: return .violation
         case .frameCap: return .frameCap
         case .pressure: return .pressure
+        case .accountDeleted: return .accountDeleted
         case .superseded: return .transport
         }
     }
@@ -56,6 +59,7 @@ public enum FedRelayCloseOutcome: Sendable, Equatable {
     /// close code maps to its relay outcome; everything else is a generic
     /// transport partition.
     public static func classify(_ error: Error) -> FedRelayCloseOutcome {
+        if FedPushServiceRefusal.isAccountDeleted(error) { return .accountDeleted }
         if case FedWebSocketError.close(let code) = error {
             return classify(code)
         }
@@ -63,7 +67,20 @@ public enum FedRelayCloseOutcome: Sendable, Equatable {
     }
 }
 
+struct FedRelayAccountBinding: Sendable, Equatable {
+    let client: FedRendezvousClient
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.client === rhs.client }
+
+    static func translateDeletion(_ error: Error, boundTo binding: Self?) async -> Error {
+        guard FedPushServiceRefusal.isAccountDeleted(error) else { return error }
+        await binding?.client.markAccountDeleted()
+        return FedPushServiceRefusal.accountDeleted
+    }
+}
+
 public struct FedRelayMaterial: @unchecked Sendable {
+    var accountBinding: FedRelayAccountBinding?
     public let relayURL: URL
     public let pipeToken: Data
     public let accountID: String
@@ -210,6 +227,7 @@ public struct FedRelayAuthenticator: Sendable {
         let runner = FedStageDeadlineRunner(clock: clock)
         do {
             try await runner.run(stage: .relayAuthentication, duration: timeout) {
+                try await material.accountBinding?.client.requireActiveAccount()
                 try validatePipeToken(material)
                 guard let message = try await stream.receive() else {
                     throw FedCarrierError.carrierClosed
@@ -243,8 +261,9 @@ public struct FedRelayAuthenticator: Sendable {
             await stream.close()
             if case .timedOut(let stage) = error { throw FedCarrierError.timeout(stage) }
         } catch {
+            let failure = await FedRelayAccountBinding.translateDeletion(error, boundTo: material.accountBinding)
             await stream.close()
-            throw error
+            throw failure
         }
     }
 
@@ -330,6 +349,7 @@ public actor FedRelayRecordCarrier {
     private let authenticator: FedRelayAuthenticator
     private var readyToUse = false
     private var closed = false
+    private var accountBinding: FedRelayAccountBinding?
 
     public init(stream: any FedWebSocketStream, authenticator: FedRelayAuthenticator = FedRelayAuthenticator()) {
         self.stream = stream
@@ -355,10 +375,16 @@ public actor FedRelayRecordCarrier {
         let runner = FedStageDeadlineRunner(clock: clock)
         let stream: any FedWebSocketStream
         do {
-            stream = try await runner.run(stage: .webSocketUpgrade, policy: deadlines, operation: upgrade)
+            stream = try await runner.run(stage: .webSocketUpgrade, policy: deadlines) {
+                try await material.accountBinding?.client.requireActiveAccount()
+                try Task.checkCancellation()
+                return try await upgrade()
+            }
         } catch let error as FedDeadlineError {
             if case .timedOut(let stage) = error { throw FedCarrierError.timeout(stage) }
             throw error
+        } catch {
+            throw await FedRelayAccountBinding.translateDeletion(error, boundTo: material.accountBinding)
         }
         let carrier = FedRelayRecordCarrier(stream: stream)
         do {
@@ -385,6 +411,7 @@ public actor FedRelayRecordCarrier {
         progress: FedDialProgress? = nil
     ) async throws {
         guard !closed, !readyToUse else { throw FedNoiseError.handshakeState }
+        accountBinding = material.accountBinding
         do {
             if let barrierTimeout {
                 try await authenticator.authenticate(
@@ -396,6 +423,7 @@ public actor FedRelayRecordCarrier {
                     material: material, on: stream, clock: clock, timeout: timeout,
                     barrierDeadlineEpochMs: barrierDeadlineEpochMs, progress: progress)
             }
+            try await accountBinding?.client.requireActiveAccount()
             readyToUse = true
         } catch {
             closed = true
@@ -411,12 +439,14 @@ public actor FedRelayRecordCarrier {
             throw FedCarrierError.carrierClosed
         }
         do {
+            try await accountBinding?.client.requireActiveAccount()
             try await stream.send(.binary(try FedOuterRecordCodec.encode(message)))
         } catch {
             closed = true
             readyToUse = false
+            let failure = await translateRelayClose(error)
             await stream.close()
-            throw Self.translateRelayClose(error)
+            throw failure
         }
     }
 
@@ -426,6 +456,7 @@ public actor FedRelayRecordCarrier {
             throw FedCarrierError.carrierClosed
         }
         do {
+            try await accountBinding?.client.requireActiveAccount()
             guard let message = try await stream.receive() else {
                 throw FedCarrierError.carrierClosed
             }
@@ -433,15 +464,19 @@ public actor FedRelayRecordCarrier {
         } catch {
             closed = true
             readyToUse = false
+            let failure = await translateRelayClose(error)
             await stream.close()
-            throw Self.translateRelayClose(error)
+            throw failure
         }
     }
 
     /// Surface a relay application close code (4000/4003/4004/4005/4009/4010 …)
     /// as the typed `relayClosed` outcome; any other error passes through
     /// unchanged so framing/codec errors keep their own vocabulary.
-    private static func translateRelayClose(_ error: Error) -> Error {
+    private func translateRelayClose(_ error: Error) async -> Error {
+        if FedPushServiceRefusal.isAccountDeleted(error) {
+            return await FedRelayAccountBinding.translateDeletion(error, boundTo: accountBinding)
+        }
         if case FedWebSocketError.close(let code) = error {
             return FedCarrierError.relayClosed(FedRelayCloseOutcome.classify(code))
         }

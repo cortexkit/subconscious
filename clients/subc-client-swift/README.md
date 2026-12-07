@@ -250,7 +250,7 @@ let relayCandidate: SubcFedClient.RelayCandidateProvider = { trusted in
         accountKeyID: accountKeyID, peerBarrierTimeout: grant.barrierTimeout(nowMs: now),
         peerBarrierDeadlineEpochMs: UInt64(grant.expiresAtMs))
     try await rendezvous.redeemRelayGrant(grant, nowMs: now)
-    return .relay(candidate)
+    return .relay(try await rendezvous.bindRelay(candidate))
 }
 // Supply relayCandidate to the initializer, along with FedNetworkDialFactory().
 ```
@@ -673,6 +673,46 @@ The action key's data is software-key material for tests, **not** an enclave
 reference; do not pass it to the production restore/sign APIs. Never link
 `SubcFedTestSupport` into an app product. Its cross-target hooks use Swift 5.9
 `package` access, not public software-key overloads or SPI on `SubcFed`.
+
+### Account deletion and sign-out
+
+`FedRendezvousClient.state == .accountDeleted` means the service has started
+erasing the account. This is terminal for that enrolled client, not the
+changed-key `.lockout`. Show a neutral signed-out state and keep all local
+stores and pairings. `Configuration.onAccountDeleted` fires once, including
+when a bound relay is the first to receive WebSocket close code `4011`. A new
+sign-in supplies a new enrollment/device pass and signing pin: create a new
+`FedRendezvousClient`, instead of refreshing the deleted one.
+
+The app owns HTTP. Before sending a push-service request for an enrolled
+account, call `try await rendezvous.requireActiveAccount()`. Then call
+`await rendezvous.handlePushServiceReply(statusCode:body:)` before decoding the
+route or deciding to retry. Do this for enroll, pair, token renew, enrollment
+reads and collect, capability updates, all authenticated device approval,
+removal, merge and action-key routes, and deletion read/cancel. Before a
+client exists, use `FedPushServiceRefusal.classify(statusCode:body:)`. Do not
+retry `.accountDeleted`; `.accountDeletionPending` ends only the current
+enroll or pair attempt. Neither is an ordinary connection failure.
+
+SubcFed handles the control WebSocket itself. URLSession does not expose a
+failed upgrade's body, so only on HTTP 403 SubcFed makes one authenticated
+`GET /v1/device/deletion` to confirm `account_deleted`. Other failures and
+other replies never cause sign-out. Use `bindRelay(_:)` for app-built relay
+candidates or standalone relay material; unbound relays throw the typed
+refusal on 4011 but cannot share an enrollment's terminal state. SubcFed binds
+remote-pairing relays itself.
+
+Use `FedAccountDeletionRequest.read` and `.cancel` for device-pass request
+metadata and reply decoding. Success is an optional `FedAccountDeletionView`;
+`.devicePending` means the device itself is still pending. Cancellation does
+not use an action key or challenge.
+
+To receive signed pending and cancelled notices, set `Configuration.accountDeletionNotice`
+and advertise `account-deletion-v1` with `DeviceCapabilitiesUpdate.accountDeletion(enabled:current:)`.
+The handler should accept the notice before returning, handle replay idempotently
+by `noticeID`, and throw if it cannot accept the notice. SubcFed sends only a
+receipt, not approval of any action. Read the current view before drawing a card;
+the pending notice contains the original view, not necessarily the latest one.
 
 ### Signed approval control notices and opt-in
 

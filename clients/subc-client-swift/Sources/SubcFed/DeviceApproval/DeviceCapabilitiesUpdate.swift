@@ -30,4 +30,10 @@ public struct DeviceCapabilitiesUpdate: Sendable {
         try Self(current: current, adding: enabled ? ["device-approval-v1"] : [],
                  removing: enabled ? [] : ["device-approval-v1"])
     }
+
+    /// Configure the rendezvous notice handler before advertising support.
+    public static func accountDeletion(enabled: Bool, current: [String]) throws -> Self {
+        let token = FedAccountDeletionNotice.capability
+        return try Self(current: current, adding: enabled ? [token] : [], removing: enabled ? [] : [token])
+    }
 }

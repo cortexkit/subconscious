@@ -10,6 +10,7 @@ public struct DeviceCapabilitiesUpdateRefusal: Equatable, Sendable {
         public static let authFailed = Self(rawValue: "auth_failed")
         public static let revoked = Self(rawValue: "revoked")
         public static let deviceTokenExpired = Self(rawValue: "device_token_expired")
+        public static let accountDeleted = Self(rawValue: FedPushServiceRefusal.accountDeleted.rawValue)
         public static let notFound = Self(rawValue: "not_found")
         public static let internalError = Self(rawValue: "internal")
     }
@@ -54,6 +55,9 @@ extension DeviceCapabilitiesUpdate {
     /// Decode the account service's reply without performing HTTP. Only
     /// `{"ok":true}` with no additional members at status 200 confirms the update.
     public func decodeReply(_ json: Data, statusCode: Int) throws -> DeviceCapabilitiesUpdateReply {
+        if FedPushServiceRefusal.classify(statusCode: statusCode, body: json) == .accountDeleted {
+            return .refused(DeviceCapabilitiesUpdateRefusal(code: .accountDeleted, statusCode: statusCode, message: nil))
+        }
         do {
             let object = try ApprovalJSONObject(json: json)
             if statusCode == 200 {

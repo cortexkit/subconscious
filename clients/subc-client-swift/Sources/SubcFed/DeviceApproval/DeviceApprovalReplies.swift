@@ -62,6 +62,9 @@ public struct DeviceApprovalServerRefusal: Equatable, Sendable {
     }
 
     private static func decode(_ json: Data, statusCode: Int, allowed: [Int: Set<String>]) throws -> Self {
+        if FedPushServiceRefusal.classify(statusCode: statusCode, body: json) == .accountDeleted {
+            return Self(code: .accountDeleted, statusCode: statusCode, retryAfterSeconds: nil)
+        }
         let object = try ApprovalJSONObject(json: json)
         let retryable = statusCode == 429 || statusCode == 503
         try object.exact(retryable ? ["error", "retry_after_s"] : ["error"])

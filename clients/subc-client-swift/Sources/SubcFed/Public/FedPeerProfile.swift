@@ -113,6 +113,7 @@ public struct FedPublicDirectCandidate: Sendable, Equatable, Codable {
 /// Relay candidate material supplied by the embedding. The transport consumes
 /// these facts; it never mints or refreshes cloud-issued tokens.
 public struct FedRelayCandidate: Sendable, Equatable {
+    var accountBinding: FedRelayAccountBinding?
     public let candidateID: String
     public let relayURL: URL
     public let pipeToken: Data

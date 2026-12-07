@@ -19,6 +19,7 @@ public struct DeviceApprovalError: Error, Equatable, Sendable {
         public static let secureEnclaveUnavailable = Self(rawValue: "secure_enclave_unavailable")
         public static let keyMismatch = Self(rawValue: "key_mismatch")
         public static let accountKeyMismatch = Self(rawValue: "account_key_mismatch")
+        public static let accountDeleted = Self(rawValue: FedPushServiceRefusal.accountDeleted.rawValue)
         public static let signingFailed = Self(rawValue: "signing_failed")
         public static let keyRestorationFailed = Self(rawValue: "key_restoration_failed")
     }

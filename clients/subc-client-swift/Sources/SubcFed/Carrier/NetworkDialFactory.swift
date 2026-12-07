@@ -212,7 +212,7 @@ public struct FedNetworkDialFactory: FedCandidateDialFactory {
     func openPairingRelay(_ relay: FedRelayCandidate, staticKey: FedNoiseKeyPair, companionKey: Data,
                           clock: any FedMonotonicClock, policy: FedDialPolicy,
                           progress: FedDialProgress? = nil) async throws -> FedRelayRecordCarrier {
-        let material = try FedRelayMaterial(
+        var material = try FedRelayMaterial(
             relayURL: relay.relayURL,
             pipeToken: relay.pipeToken,
             accountID: relay.accountID,
@@ -222,6 +222,7 @@ public struct FedNetworkDialFactory: FedCandidateDialFactory {
             x25519Key: staticKey,
             ed25519PrivateKey: companionKey
         )
+        material.accountBinding = relay.accountBinding
 
         let upgrade = self.relayUpgrade
         // The upgrade and proof exchange each get a fresh relay budget. Waiting

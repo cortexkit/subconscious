@@ -187,6 +187,7 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
     case relayAuthenticationFailed(code: String)
     case responderKeyMismatch
     case accountKeyMismatch
+    case accountDeleted
     case noiseAuthenticationFailed
     case framingViolation
     case protocolViolation(byeCode: String)
@@ -241,7 +242,7 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
     private enum Kind: String, Codable {
         case notDialOwner, unsupportedEnrollmentClass, storeLossReenrollmentRequired, invalidProfile, candidateRejected,
              candidateTimedOut, relayAuthenticationFailed, responderKeyMismatch,
-             accountKeyMismatch, noiseAuthenticationFailed, framingViolation,
+             accountKeyMismatch, accountDeleted, noiseAuthenticationFailed, framingViolation,
              protocolViolation, catalogTargetUnavailable, fedBodyTooLarge,
              fedEffectsUnsupported, storeCorrupt, storeUnavailable, storeMigrationFailed,
              storeLocked, reservationFailed, persistenceFailed, cancelled, suspended, disconnected, callTimedOut,
@@ -262,6 +263,7 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
         case .relayAuthenticationFailed: self = .relayAuthenticationFailed(code: try c.decode(String.self, forKey: .code))
         case .responderKeyMismatch: self = .responderKeyMismatch
         case .accountKeyMismatch: self = .accountKeyMismatch
+        case .accountDeleted: self = .accountDeleted
         case .noiseAuthenticationFailed: self = .noiseAuthenticationFailed
         case .framingViolation: self = .framingViolation
         case .protocolViolation: self = .protocolViolation(byeCode: try c.decode(String.self, forKey: .code))
@@ -318,6 +320,7 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
             try c.encode(Kind.relayAuthenticationFailed, forKey: .kind); try c.encode(code, forKey: .code)
         case .responderKeyMismatch: try c.encode(Kind.responderKeyMismatch, forKey: .kind)
         case .accountKeyMismatch: try c.encode(Kind.accountKeyMismatch, forKey: .kind)
+        case .accountDeleted: try c.encode(Kind.accountDeleted, forKey: .kind)
         case .noiseAuthenticationFailed: try c.encode(Kind.noiseAuthenticationFailed, forKey: .kind)
         case .framingViolation: try c.encode(Kind.framingViolation, forKey: .kind)
         case .protocolViolation(let code):
@@ -359,7 +362,7 @@ public enum FedFailure: Error, Codable, Sendable, Equatable {
     public var isTerminalProfileFailure: Bool {
         switch self {
         case .notDialOwner, .unsupportedEnrollmentClass, .storeLossReenrollmentRequired, .invalidProfile, .accountKeyMismatch,
-             .protocolViolation, .storeCorrupt, .storeUnavailable, .storeMigrationFailed,
+             .accountDeleted, .protocolViolation, .storeCorrupt, .storeUnavailable, .storeMigrationFailed,
              .reservationFailed, .persistenceFailed, .cancelled, .suspended:
             return true
         case .storeLocked:
@@ -459,6 +462,8 @@ extension FedFailure: CustomStringConvertible {
             return "The remote device presented a different key than expected, so the connection was refused."
         case .accountKeyMismatch:
             return "The remote device belongs to a different account than expected."
+        case .accountDeleted:
+            return "Signed out."
         case .noiseAuthenticationFailed:
             return "The encrypted handshake failed to authenticate."
         case .pairingNotAccepted(let reason):

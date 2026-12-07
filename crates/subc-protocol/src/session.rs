@@ -25,6 +25,86 @@ pub const MODULE_TO_SUBC_OP_CATALOG_UPDATE: &str = "catalog.update";
 pub const MODULE_TO_SUBC_OP_CATALOG_UPDATE_ROLE_DECLARATIONS: &str =
     "catalog.update_role_declarations";
 
+/// Catalog capability advertised by the module that handles phone presence requests.
+pub const PRESENCE_REQUEST_CAPABILITY: &str = "presence-request/v1";
+/// Daemon-to-module channel-0 operation for checking presence on the phone that opened a route.
+pub const PRESENCE_REQUEST_OP: &str = "presence.request";
+
+/// Ask the phone that opened the route to verify an `operator.confirm` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PresenceRequest {
+    op: PresenceRequestOp,
+    /// Fresh opaque ID for the exchange with the phone.
+    pub request_id: String,
+    /// Fingerprint of the phone that opened the route, as 32 lowercase hex digits.
+    pub device: String,
+    /// The module's confirmation summary, unchanged.
+    pub summary: String,
+    /// The asking module's display name, or its ID if it has no display name.
+    pub asked_by: String,
+    /// The confirmation delivery deadline in Unix wall-clock milliseconds.
+    pub expires_at_ms: u64,
+}
+
+impl PresenceRequest {
+    pub fn new(
+        request_id: String,
+        device: String,
+        summary: String,
+        asked_by: String,
+        expires_at_ms: u64,
+    ) -> Self {
+        Self {
+            op: PresenceRequestOp::Op,
+            request_id,
+            device,
+            summary,
+            asked_by,
+            expires_at_ms,
+        }
+    }
+}
+
+/// Answer a presence request on its original channel-0 frame correlation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PresenceReply {
+    op: PresenceRequestOp,
+    pub outcome: PresenceOutcome,
+    /// An opaque explanation when the phone check was unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl PresenceReply {
+    pub fn new(outcome: PresenceOutcome, reason: Option<String>) -> Self {
+        Self {
+            op: PresenceRequestOp::Op,
+            outcome,
+            reason,
+        }
+    }
+}
+
+/// Result of asking the person on the phone to verify the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceOutcome {
+    /// The person verified the request.
+    Verified,
+    /// The person declined the request.
+    Declined,
+    /// The phone check could not be completed.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum PresenceRequestOp {
+    #[serde(rename = "presence.request")]
+    Op,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HealthStatus {
@@ -669,6 +749,33 @@ fn is_role_version(version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_wire_ignores_additive_members() {
+        let request: PresenceRequest = serde_json::from_value(serde_json::json!({
+            "op": "presence.request",
+            "request_id": "opaque",
+            "device": "0123456789abcdef0123456789abcdef",
+            "summary": "Change the setting",
+            "asked_by": "Settings",
+            "expires_at_ms": 1796688000000_u64,
+            "future": {"nested": true}
+        }))
+        .unwrap();
+        assert_eq!(request.summary, "Change the setting");
+        assert_eq!(request.expires_at_ms, 1796688000000);
+        let reply: PresenceReply = serde_json::from_value(serde_json::json!({
+            "op": "presence.request", "outcome": "unavailable", "reason": "not_connected",
+            "future": true
+        }))
+        .unwrap();
+        assert_eq!(reply.outcome, PresenceOutcome::Unavailable);
+        assert_eq!(reply.reason.as_deref(), Some("not_connected"));
+        assert!(serde_json::from_value::<PresenceReply>(serde_json::json!({
+            "op": "presence.request", "outcome": "new_outcome"
+        }))
+        .is_err());
+    }
 
     #[test]
     fn accepting_drain_wire_bodies_are_additive() {

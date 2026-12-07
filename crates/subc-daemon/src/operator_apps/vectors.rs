@@ -9,8 +9,7 @@ use subc_control::{
     TrustedAppBuild,
 };
 use subc_protocol::{
-    error_codes, peer::OperatorApp, ErrorBody, Frame, FrameType, ModuleHelloAckBody,
-    PROTOCOL_VERSION,
+    peer::OperatorApp, ErrorBody, Frame, FrameType, ModuleHelloAckBody, PROTOCOL_VERSION,
 };
 
 const FIXTURE_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -197,10 +196,11 @@ fn pin_trust_samples(samples: &mut Samples) {
         samples.pin_error_frame(name, frame);
     }
 
-    let mut declined = Outcome::refusal(error_codes::OPERATOR_DECLINED);
-    declined.reason = "person";
     for (name, outcome) in [
-        ("app-trust-operator-declined.json", declined),
+        (
+            "app-trust-operator-declined.json",
+            Outcome::declined("person"),
+        ),
         (
             "app-trust-no-presence.json",
             Outcome::unavailable("no_presence"),

@@ -1,8 +1,9 @@
 //! Operator confirmation policy and its blocking provider boundary.
 //!
-//! The forwarding lock precedes the state lock. Providers and deliveries never
-//! acquire the forwarding lock, and neither can hold up the policy timers.
+//! The forwarding lock precedes the state lock. Neither a provider call nor
+//! an egress send holds either lock while waiting.
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -26,6 +27,8 @@ use crate::{
     ConnectionId, Frame,
 };
 
+mod phone;
+pub(crate) use phone::PhoneContext;
 mod shortcut;
 pub(crate) use shortcut::ShortcutContext;
 
@@ -317,12 +320,15 @@ mod os_outcome_tests {
         );
         let refusal = Outcome::from_provider(root_error);
         assert_eq!(refusal.code, error_codes::OPERATOR_PRESENCE_UNAVAILABLE);
-        assert_eq!(refusal.reason, "root_user");
+        assert_eq!(refusal.reason.as_deref(), Some("root_user"));
         assert_eq!(os_outcome(Os::NoPresence), ProviderResult::NoPresence);
         assert_eq!(os_outcome(Os::SetupRequired), ProviderResult::SetupRequired);
         let refusal = Outcome::from_provider(ProviderResult::SetupRequired);
         assert_eq!(refusal.code, error_codes::OPERATOR_PRESENCE_UNAVAILABLE);
-        assert_eq!(refusal.reason, "operator_prompt_setup_required");
+        assert_eq!(
+            refusal.reason.as_deref(),
+            Some("operator_prompt_setup_required")
+        );
         assert_eq!(
             os_outcome(Os::UnsupportedPlatform),
             ProviderResult::UnsupportedPlatform
@@ -345,25 +351,25 @@ mod os_outcome_tests {
 #[derive(Clone, Debug)]
 pub(crate) struct Outcome {
     pub code: &'static str,
-    pub reason: &'static str,
+    reason: Option<Cow<'static, str>>,
     retry_after_ms: Option<u64>,
     os_error_domain: Option<String>,
     os_error_code: Option<isize>,
 }
 impl Outcome {
-    pub(crate) fn unavailable(reason: &'static str) -> Self {
+    pub(crate) fn unavailable(reason: impl Into<Cow<'static, str>>) -> Self {
         Self {
             code: error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
-            reason,
+            reason: Some(reason.into()),
             retry_after_ms: None,
             os_error_domain: None,
             os_error_code: None,
         }
     }
-    fn declined(reason: &'static str) -> Self {
+    pub(crate) fn declined(reason: &'static str) -> Self {
         Self {
             code: error_codes::OPERATOR_DECLINED,
-            reason,
+            reason: Some(reason.into()),
             retry_after_ms: None,
             os_error_domain: None,
             os_error_code: None,
@@ -376,7 +382,7 @@ impl Outcome {
     pub(crate) fn refusal(code: &'static str) -> Self {
         Self {
             code,
-            reason: "",
+            reason: None,
             retry_after_ms: None,
             os_error_domain: None,
             os_error_code: None,
@@ -386,7 +392,7 @@ impl Outcome {
         match result {
             ProviderResult::Approved => Self {
                 code: "confirmed",
-                reason: "",
+                reason: None,
                 retry_after_ms: None,
                 os_error_domain: None,
                 os_error_code: None,
@@ -425,12 +431,12 @@ impl Outcome {
             )
         } else {
             let mut error = ErrorBody::new(self.code, "operator confirmation refused");
-            if !self.reason.is_empty() {
+            if let Some(reason) = self.reason {
                 let detail = match self.retry_after_ms {
                     Some(retry_after_ms) => {
-                        serde_json::json!({"reason": self.reason, "retry_after_ms": retry_after_ms})
+                        serde_json::json!({"reason": reason, "retry_after_ms": retry_after_ms})
                     }
-                    None => serde_json::json!({"reason": self.reason}),
+                    None => serde_json::json!({"reason": reason}),
                 };
                 error = error.with_detail(detail);
             }
@@ -445,6 +451,10 @@ impl Outcome {
         } else {
             Flags::new(false, Priority::Passive, false)
         };
+        // A phone reason can fit in its reply but not in the larger error body.
+        if body.len() > subc_protocol::MAX_FRAME_BODY_LEN as usize {
+            return phone::unavailable().frame(request);
+        }
         Frame::build_with_version(
             request.header.ver,
             ty,
@@ -475,6 +485,7 @@ fn retry_after_ms(remaining: Duration) -> u64 {
     u64::try_from(rounded_milliseconds).expect("operator confirmation backoff fits in u64")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn audit(
     module_id: &str,
     summary: &str,
@@ -483,9 +494,11 @@ pub(crate) fn audit(
     wait: Duration,
     prompt: Duration,
     prompt_shown: bool,
+    device: Option<&str>,
 ) {
     tracing::info!(target: "subc_daemon::operator_confirm", module_id, summary = ?summary,
-        principal, outcome = outcome.code, reason = outcome.reason,
+        principal, outcome = outcome.code, reason = outcome.reason.as_deref().unwrap_or_default(),
+        presence = if device.is_some() { "phone" } else { "computer" }, device,
         os_error_domain = ?outcome.os_error_domain, os_error_code = ?outcome.os_error_code,
         wait_ms = wait.as_millis() as u64, prompt_ms = prompt.as_millis() as u64,
         prompt_shown, "operator_confirm_audit");
@@ -541,6 +554,7 @@ struct Request {
     // A handoff reserves its queue position before its outcome append finishes.
     prompt_ready: std::sync::atomic::AtomicBool,
     shortcut_audit: bool,
+    phone: Option<PhoneContext>,
 }
 struct Active {
     request: Arc<Request>,
@@ -566,6 +580,7 @@ struct State {
     running: bool,
     next_id: u64,
     shortcuts: HashMap<u64, shortcut::Pending>,
+    phones: HashMap<u64, phone::Pending>,
     #[cfg(test)]
     deliveries: usize,
 }
@@ -608,6 +623,7 @@ impl Default for OperatorConfirms {
                 running: false,
                 next_id: 0,
                 shortcuts: HashMap::new(),
+                phones: HashMap::new(),
                 #[cfg(test)]
                 deliveries: 0,
             }),
@@ -688,6 +704,7 @@ impl OperatorConfirms {
             binding,
             PromptNames::default(),
             None,
+            None,
         )
     }
 
@@ -702,6 +719,7 @@ impl OperatorConfirms {
         binding: Option<&RouteBinding>,
         names: PromptNames<'_>,
         shortcut: Option<ShortcutContext>,
+        phone: Option<PhoneContext>,
     ) -> Vec<Frame> {
         let principal = binding
             .map(|b| principal_label(&b.principal))
@@ -724,11 +742,11 @@ impl OperatorConfirms {
             .filter(|_| shortcut.is_none())
         {
             Some(Outcome::declined("backoff").with_retry_after_ms(retry_after_ms(until - now)))
-        } else if shortcut.is_none() && state.stuck {
+        } else if shortcut.is_none() && phone.is_none() && state.stuck {
             Some(Outcome::unavailable("provider_stuck"))
         } else if state.modules.contains_key(&module_id) {
             Some(Outcome::unavailable("module_limit"))
-        } else if shortcut.is_none() && state.queue.len() >= 4 {
+        } else if shortcut.is_none() && phone.is_none() && state.queue.len() >= 4 {
             Some(Outcome::unavailable("queue_full"))
         } else {
             None
@@ -742,6 +760,7 @@ impl OperatorConfirms {
                 Duration::ZERO,
                 Duration::ZERO,
                 false,
+                phone.as_ref().map(PhoneContext::device),
             );
             return vec![outcome.frame(&frame)];
         }
@@ -773,10 +792,13 @@ impl OperatorConfirms {
             delivery_deadline: now + state.limits.delivery_budget(),
             prompt_ready: true.into(),
             shortcut_audit: shortcut.is_some(),
+            phone,
         });
         state.modules.insert(pending.module_id.clone(), pending.id);
         if let Some(shortcut) = shortcut {
             self.start_shortcut(&mut state, pending, shortcut);
+        } else if pending.phone.is_some() {
+            self.start_phone(&mut state, pending, None);
         } else {
             self.enqueue(&mut state, pending);
         }
@@ -878,6 +900,7 @@ impl OperatorConfirms {
                     Duration::ZERO,
                     Duration::ZERO,
                     false,
+                    None,
                 );
                 return outcome;
             }
@@ -901,6 +924,7 @@ impl OperatorConfirms {
                 delivery_deadline: now + state.limits.delivery_budget(),
                 prompt_ready: true.into(),
                 shortcut_audit: shortcut.is_some(),
+                phone: None,
             });
             if let Some(shortcut) = shortcut {
                 self.start_shortcut(&mut state, pending, shortcut);
@@ -949,7 +973,9 @@ impl OperatorConfirms {
         let now = Instant::now();
         let wait = started.unwrap_or(now).duration_since(request.arrived);
         let prompt = started.map(|at| now.duration_since(at)).unwrap_or_default();
-        if outcome.reason == "person" && matches!(request.kind, RequestKind::Module(_)) {
+        let person_declined = outcome.code == error_codes::OPERATOR_DECLINED
+            && outcome.reason.as_deref() == Some("person");
+        if person_declined && matches!(request.kind, RequestKind::Module(_)) {
             state.backoff.insert(
                 (request.module_id.clone(), request.principal.clone()),
                 now + Duration::from_secs(30),
@@ -967,9 +993,9 @@ impl OperatorConfirms {
             wait,
             prompt,
             shown,
+            request.phone.as_ref().map(PhoneContext::device),
         );
         if let RequestKind::Privileged { answer, key } = &request.kind {
-            let person_declined = outcome.reason == "person";
             if let Some(answer) = answer.lock().unwrap_or_else(|p| p.into_inner()).take() {
                 let _ = answer.send(outcome);
             }
@@ -1048,6 +1074,16 @@ impl OperatorConfirms {
             .collect();
         for id in ids {
             self.end_shortcut(&mut state, id, Outcome::declined(reason), "withdrawn");
+            matched = true;
+        }
+        let ids: Vec<_> = state
+            .phones
+            .iter()
+            .filter(|(_, pending)| predicate(&pending.request))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.end_phone(&mut state, id, Outcome::declined(reason));
             matched = true;
         }
         let mut index = 0;

@@ -908,21 +908,39 @@ impl ControlHandler {
         ctx: &RouteCtx,
         frame: Frame,
     ) -> Result<Vec<Frame>, RouterError> {
-        use crate::operator_confirm::{audit, Outcome, PromptNames, ShortcutContext};
+        use crate::operator_confirm::{audit, Outcome, PhoneContext, PromptNames, ShortcutContext};
         let registration = self
             .registry
             .get_module_by_connection(ctx.connection_id)
             .map_err(|err| RouterError::backend(0, frame.header.corr, err.to_string()))?;
         let Some(registration) = registration else {
             let outcome = Outcome::refusal("not_registered");
-            audit("", "", "", &outcome, Duration::ZERO, Duration::ZERO, false);
+            audit(
+                "",
+                "",
+                "",
+                &outcome,
+                Duration::ZERO,
+                Duration::ZERO,
+                false,
+                None,
+            );
             return Ok(vec![outcome.frame(&frame)]);
         };
         let request = match serde_json::from_slice::<OperatorConfirmRequest>(&frame.body) {
             Ok(request) => request,
             Err(_) => {
                 let outcome = Outcome::refusal("invalid_control_body");
-                audit("", "", "", &outcome, Duration::ZERO, Duration::ZERO, false);
+                audit(
+                    "",
+                    "",
+                    "",
+                    &outcome,
+                    Duration::ZERO,
+                    Duration::ZERO,
+                    false,
+                    None,
+                );
                 return Ok(vec![outcome.frame(&frame)]);
             }
         };
@@ -963,7 +981,10 @@ impl ControlHandler {
                                 Principal::Reserved { module_id } => Some(module_id.clone()),
                                 _ => None,
                             };
-                            let shortcut_candidate = declared.then(|| {
+                            let shortcut_candidate = (declared
+                                && (self.operator_app_policy.phone_enabled
+                                    || PhoneContext::fingerprint(binding).is_none()))
+                            .then(|| {
                                 (
                                     binding.client_connection_id,
                                     ShortcutContext::phone_fingerprint(
@@ -1024,6 +1045,18 @@ impl ControlHandler {
                         })
                     })
                 });
+                let phone = binding.and_then(|binding| {
+                    PhoneContext::from_route(
+                        binding,
+                        registration
+                            .manifest
+                            .display_name
+                            .as_deref()
+                            .unwrap_or(&module_id),
+                        &self.forwarding,
+                        &self.registry,
+                    )
+                });
                 confirms.admit_with_shortcut(
                     ctx,
                     frame,
@@ -1038,6 +1071,7 @@ impl ControlHandler {
                             .filter(|_| same_binding.is_some()),
                     },
                     shortcut,
+                    phone,
                 )
             })
             .map_err(RouterError::Forwarding)

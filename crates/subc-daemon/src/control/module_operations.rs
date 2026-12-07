@@ -1,5 +1,6 @@
 use super::*;
 use crate::supervise::resume_hello::{self, HelloToken, PreparedAck, ResumeAttempt};
+use subc_protocol::session::PRESENCE_REQUEST_OP;
 
 /// Module-originated ops the daemon answers but does not advertise in
 /// `HELLO_ACK`. Empty today; an op is served from here while the feature it
@@ -1866,7 +1867,15 @@ impl ControlHandler {
         let mut secondary_error = None;
         let outcome = match frame.header.ty {
             FrameType::Response => match module_control_response_probe(&frame.body) {
-                Ok(probe) if probe.op == "route.bind" => {
+                Ok(probe)
+                    if probe.op == "route.bind"
+                        && self
+                            .forwarding
+                            .pending_module_control_op(connection_id, frame.header.corr)
+                            .map_err(RouterError::Forwarding)?
+                            .as_deref()
+                            != Some(PRESENCE_REQUEST_OP) =>
+                {
                     match serde_json::from_slice::<ModuleControlResponse>(&frame.body) {
                         Ok(ModuleControlResponse::RouteBindAck {}) => {
                             RouteBindRelayOutcome::Accepted
@@ -1895,7 +1904,7 @@ impl ControlHandler {
                 Ok(probe) => {
                     let outcome = if matches!(
                         probe.op.as_str(),
-                        "config.review" | "consent/v1" | "projects.enumerate"
+                        "config.review" | "consent/v1" | "projects.enumerate" | PRESENCE_REQUEST_OP
                     ) {
                         ModuleControlRpcOutcome::RawResponse(frame.body.clone())
                     } else {

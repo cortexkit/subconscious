@@ -11,6 +11,8 @@ use subc_protocol::{
 };
 use tokio::sync::mpsc;
 
+#[path = "phone_tests.rs"]
+mod phone_tests;
 #[path = "shortcut_tests.rs"]
 mod shortcut_tests;
 
@@ -906,6 +908,7 @@ fn operator_confirm_audit_logs_os_error_details_and_escapes_summary() {
                 Duration::ZERO,
                 Duration::ZERO,
                 false,
+                None,
             );
         }
         let no_presence = Outcome::from_provider(ProviderResult::LocalAuthenticationError {
@@ -921,9 +924,20 @@ fn operator_confirm_audit_logs_os_error_details_and_escapes_summary() {
             Duration::ZERO,
             Duration::ZERO,
             true,
+            None,
+        );
+        audit(
+            "m",
+            "phone check",
+            "reserved:callosum",
+            &no_presence,
+            Duration::ZERO,
+            Duration::ZERO,
+            false,
+            Some("0123456789abcdef0123456789abcdef"),
         );
     });
-    for fields in captured.lock().unwrap().iter() {
+    for fields in captured.lock().unwrap().iter().take(6) {
         let mut keys: Vec<_> = fields.keys().map(String::as_str).collect();
         keys.sort();
         assert_eq!(
@@ -934,6 +948,7 @@ fn operator_confirm_audit_logs_os_error_details_and_escapes_summary() {
                 "os_error_code",
                 "os_error_domain",
                 "outcome",
+                "presence",
                 "principal",
                 "prompt_ms",
                 "prompt_shown",
@@ -943,6 +958,7 @@ fn operator_confirm_audit_logs_os_error_details_and_escapes_summary() {
             ]
         );
         assert_eq!(fields["message"], "operator_confirm_audit");
+        assert_eq!(fields["presence"], "computer");
         assert!(!fields["summary"].contains(['\n', '\r', '\t', '\u{202e}']));
         assert!(fields["summary"].starts_with('"'));
     }
@@ -955,7 +971,9 @@ fn operator_confirm_audit_logs_os_error_details_and_escapes_summary() {
         "Some(\"com.apple.LocalAuthentication\")"
     );
     assert_eq!(fields["os_error_code"], "Some(-4)");
-    assert_eq!(captured.len(), 6);
+    assert_eq!(captured.len(), 7);
+    assert_eq!(captured[6]["presence"], "phone");
+    assert_eq!(captured[6]["device"], "0123456789abcdef0123456789abcdef");
 }
 
 #[cfg(feature = "test-support")]
@@ -2701,7 +2719,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                     )
                     .await
             };
-            assert_eq!(outcome.reason, "person");
+            assert_eq!(outcome.reason.as_deref(), Some("person"));
         }
         let outcome = if gate_first {
             confirms
@@ -2727,7 +2745,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                 .await
         };
         assert_eq!(outcome.code, error_codes::OPERATOR_DECLINED);
-        assert_eq!(outcome.reason, "backoff");
+        assert_eq!(outcome.reason.as_deref(), Some("backoff"));
     }
 }
 #[tokio::test]

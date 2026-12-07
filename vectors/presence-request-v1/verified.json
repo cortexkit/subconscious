@@ -1,0 +1,21 @@
+{
+  "operator_confirm": {
+    "body": {
+      "op": "operator.confirm",
+      "outcome": "confirmed"
+    },
+    "type": "RESPONSE"
+  },
+  "reply": {
+    "op": "presence.request",
+    "outcome": "verified"
+  },
+  "request": {
+    "asked_by": "Workspace Tools",
+    "device": "0123456789abcdef0123456789abcdef",
+    "expires_at_ms": 1796688000000,
+    "op": "presence.request",
+    "request_id": "abcdef0123456789abcdef0123456789",
+    "summary": "Apply the workspace changes"
+  }
+}

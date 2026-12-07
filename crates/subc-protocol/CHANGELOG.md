@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.39.9
+
+- Define the additive channel-0 `presence.request` exchange and its
+  `presence-request/v1` catalog capability.
+
 ## 0.39.8
 
 - Add optional `body_schema` to manifest event declarations. It describes the

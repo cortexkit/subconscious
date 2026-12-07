@@ -29,18 +29,8 @@ impl ShortcutContext {
         policy: &OperatorAppPolicy,
         binding: &RouteBinding,
     ) -> Option<String> {
-        if !policy.phone_enabled
-            || !matches!(&binding.principal, Principal::Reserved { module_id } if module_id == "callosum")
-            || binding.build_class.as_deref() != Some("production")
-        {
-            return None;
-        }
-        let fingerprint = binding.harness.strip_prefix("fed-phone:")?;
-        (fingerprint.len() == 32
-            && fingerprint
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        .then(|| fingerprint.to_owned())
+        policy.phone_enabled.then_some(())?;
+        PhoneContext::fingerprint(binding).map(str::to_owned)
     }
 
     async fn revalidate(&self) -> bool {
@@ -139,6 +129,7 @@ enum Decision {
     Ended(&'static str),
     Handoff,
     Queued,
+    Phone(oneshot::Sender<()>),
 }
 
 impl OperatorConfirms {
@@ -247,9 +238,9 @@ impl OperatorConfirms {
             return Decision::Ended(outcome);
         }
         let now = Instant::now();
-        let refusal = if state.stuck {
+        let refusal = if request.phone.is_none() && state.stuck {
             Some(Outcome::unavailable("provider_stuck"))
-        } else if state.queue.len() >= 4 {
+        } else if request.phone.is_none() && state.queue.len() >= 4 {
             Some(Outcome::unavailable("queue_full"))
         } else if let RequestKind::Privileged { key, .. } = &request.kind {
             state
@@ -281,6 +272,11 @@ impl OperatorConfirms {
             .remove(&request.id)
             .expect("pending checked");
         pending.ended.send_replace(Some("prompted"));
+        if request.phone.is_some() {
+            let (start, ready) = oneshot::channel();
+            self.start_phone(&mut state, request.clone(), Some(ready));
+            return Decision::Phone(start);
+        }
         request
             .prompt_ready
             .store(false, std::sync::atomic::Ordering::Release);
@@ -421,9 +417,9 @@ impl OperatorConfirms {
             decision = self.check_shortcut(&request, &context, true);
         }
         let outcome = fixed.unwrap_or_else(|| {
-            (*ending.borrow()).unwrap_or(match decision {
+            (*ending.borrow()).unwrap_or(match &decision {
                 Decision::Ended(outcome) => outcome,
-                Decision::Queued => "prompted",
+                Decision::Queued | Decision::Phone(_) => "prompted",
                 Decision::Handoff => unreachable!(),
             })
         });
@@ -447,13 +443,19 @@ impl OperatorConfirms {
                 tracing::warn!(error, outcome, "operator shortcut outcome append failed");
             }
         }
-        // Enqueue was atomic with the handoff re-check, but the provider must
-        // not run before the best-effort outcome append has been attempted.
-        if matches!(decision, Decision::Queued) {
-            request
-                .prompt_ready
-                .store(true, std::sync::atomic::Ordering::Release);
-            self.wake.notify_one();
+        // Handoff reserves the request before the best-effort outcome append,
+        // but neither presence provider may run before that append is attempted.
+        match decision {
+            Decision::Queued => {
+                request
+                    .prompt_ready
+                    .store(true, std::sync::atomic::Ordering::Release);
+                self.wake.notify_one();
+            }
+            Decision::Phone(start) => {
+                let _ = start.send(());
+            }
+            _ => {}
         }
         #[cfg(test)]
         if let Some(settled) = &context.hooks.settled {

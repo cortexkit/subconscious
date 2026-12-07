@@ -388,6 +388,7 @@ fn audit_fields(line: &str) -> BTreeMap<String, String> {
             "os_error_code",
             "os_error_domain",
             "outcome",
+            "presence",
             "principal",
             "prompt_ms",
             "prompt_shown",

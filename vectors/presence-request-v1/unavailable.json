@@ -1,0 +1,25 @@
+{
+  "operator_confirm": {
+    "body": {
+      "code": "operator_presence_unavailable",
+      "detail": {
+        "reason": "not_connected"
+      },
+      "message": "operator confirmation refused"
+    },
+    "type": "ERROR"
+  },
+  "reply": {
+    "op": "presence.request",
+    "outcome": "unavailable",
+    "reason": "not_connected"
+  },
+  "request": {
+    "asked_by": "workspace-tools",
+    "device": "0123456789abcdef0123456789abcdef",
+    "expires_at_ms": 1796688000000,
+    "op": "presence.request",
+    "request_id": "abcdef0123456789abcdef0123456789",
+    "summary": "Apply the workspace changes"
+  }
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.58.4
+
+- A module's operator confirmation on a route a production phone opened asks that phone,
+  through Connected Devices (`presence.request`), instead of the computer. An
+  unavailable phone path fails closed without prompting on the computer.
+
 ## 0.58.3
 
 - Report known CortexKit providers of unmet capabilities in `config.schema`

@@ -223,6 +223,16 @@ the daemon predates it, never that the machine has none.
   capability is unprovided refuses routes to the module with the retryable
   `module_warming` (`detail.reason: "required_capability_unprovided"`). See [`capability-grammar.md`](capability-grammar.md)
   and [`machine-id-and-required-capabilities.md`](machine-id-and-required-capabilities.md).
+  A capability name means the same thing in every module that declares it, so
+  new names are agreed with the subconscious maintainers before a module ships
+  them. Names that other modules' settings may point at with `x-ck-requires`:
+
+  | Name | Meaning | Declared by |
+  | --- | --- | --- |
+  | `backup/v1` | Backup and Restore is installed on this computer. | Backup and Restore (`engram`) |
+  | `connected-devices/v1` | Connected Devices is installed on this computer. | Connected Devices (`callosum`) |
+  | `message-bus/v1` | Runs the local message bus and issues bus credentials. | Message Bus (`ckbus`) |
+  | `web-search/v1` | Serves the `web_search` agent tool: web search through the person's search provider keys. | Service Connections (`plexus`) |
 - `ready`: absent or `true` means routable now. `false` means registered but
   warming: `route.open` is refused with a retryable code until the module sends
   `catalog.update` with `ready: true`. Test:

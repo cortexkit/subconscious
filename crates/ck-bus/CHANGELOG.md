@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.43
+
+- Declare `message-bus/v1`, so other modules' settings can say they need the local message bus.
+
 
 
 ## 0.13.42

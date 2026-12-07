@@ -49,6 +49,10 @@ use crate::{
 /// Health `metrics.cause` while a high-water entry is damaged.
 pub const HIGH_WATER_DAMAGED_CAUSE: &str = "epoch-high-water-damaged";
 
+/// Capability ck-bus declares: this module runs the local message bus and issues
+/// bus credentials.
+pub const MESSAGE_BUS_CAPABILITY: &str = "message-bus/v1";
+
 /// Routes are identified by channel and epoch: a module has one connection to the
 /// daemon, and the epoch distinguishes a reused channel.
 type RouteKey = (u16, u32);
@@ -61,7 +65,9 @@ fn route_key(handle: &RouteHandle) -> RouteKey {
 /// as a management surface, which is how a client's `route.open` reaches ck-bus.
 ///
 /// It also declares `bind-no-project/v1`: ck-bus never reads a project from a route's
-/// bind, so the daemon sends it none instead of filling a placeholder folder.
+/// bind, so the daemon sends it none instead of filling a placeholder folder. And it
+/// declares `message-bus/v1`, so another module's setting can say it needs the local
+/// message bus (`x-ck-requires`) and the daemon reports it unmet when ck-bus is absent.
 pub fn advertise(builder: ModuleManifestBuilder) -> ModuleManifest {
     let issuance = [
         (super::CREDENTIAL_OP, ManagementOperationKind::Mutate),
@@ -107,7 +113,10 @@ pub fn advertise(builder: ModuleManifestBuilder) -> ModuleManifest {
         .icon("network")
         .expect("ck-bus icon name is valid")
         .capabilities(Some(CapabilityDeclarations {
-            provides: vec![BIND_NO_PROJECT_CAPABILITY.to_string()],
+            provides: vec![
+                BIND_NO_PROJECT_CAPABILITY.to_string(),
+                MESSAGE_BUS_CAPABILITY.to_string(),
+            ],
             requires: vec![],
             must_never_reach: vec![],
         }))
@@ -536,14 +545,20 @@ mod advertise_tests {
     use super::*;
 
     #[test]
-    fn manifest_declares_it_reads_no_project_from_binds() {
+    fn manifest_declares_no_project_binds_and_the_message_bus() {
         let manifest = advertise(ModuleManifest::builder("ckbus", "0.0.0"));
         let provides = manifest
             .capabilities
             .as_ref()
             .map(|capabilities| capabilities.provides.clone())
             .unwrap_or_default();
-        assert_eq!(provides, vec![BIND_NO_PROJECT_CAPABILITY.to_string()]);
+        assert_eq!(
+            provides,
+            vec![
+                BIND_NO_PROJECT_CAPABILITY.to_string(),
+                "message-bus/v1".to_string()
+            ]
+        );
     }
 
     #[test]

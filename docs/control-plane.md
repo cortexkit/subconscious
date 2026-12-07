@@ -256,7 +256,8 @@ Settings can also tell apps when a choice or setting is useful:
   even if the module is stopped or busy.
 - `x-ck-shown-when`, for example `{"setting":"/enabled","equals":true}`, tells
   apps to show a setting only when another setting in the same module has the
-  given value. The JSON pointer must name a different, existing leaf that is
+  given value. Apps compare against that setting's effective value, as
+  `config.show` reports it in `effective`, so a default counts. The JSON pointer must name a different, existing leaf that is
   not hidden by `x-ck-hidden`. The comparison value must be a string, number,
   or boolean. Use this hint only on a setting the module ignores while the
   condition is off.

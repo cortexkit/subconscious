@@ -134,6 +134,26 @@ pub(super) fn component_grants(component: Component) -> &'static [Grant] {
         ],
         Component::Colliculus => &[("reserved:colliculus", "category", "media-provider", "read")],
         Component::Engram => &[("reserved:engram", "exact", "kem:bus-seal:1", "open")],
+        // Search by meaning with a hosted model reads the embedding and rerank
+        // keys the person stored under the vault's embedding-provider group.
+        Component::Aft => &[
+            ("reserved:aft", "category", "embedding-provider", "list"),
+            ("reserved:aft", "category", "embedding-provider", "read"),
+        ],
+        Component::Mc => &[
+            (
+                "reserved:magic-context",
+                "category",
+                "embedding-provider",
+                "list",
+            ),
+            (
+                "reserved:magic-context",
+                "category",
+                "embedding-provider",
+                "read",
+            ),
+        ],
         _ => &[],
     }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.101
+
+- `ck setup` grants AFT and Magic Context `list` and `read` on the vault's `embedding-provider`
+  group, so search by meaning can use a hosted embedding or rerank key even when the modules'
+  own declared grants haven't reached the vault.
+
 ## 0.24.100
 
 - Raise the minimum `subc-control` and `subc-client-rs` versions to the

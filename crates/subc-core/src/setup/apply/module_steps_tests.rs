@@ -82,7 +82,7 @@ impl CommandRunner for Fake {
 #[test]
 fn fresh_module_grant_steps_use_only_the_declared_tuples() {
     let mut runner = Fake {
-        answers: VecDeque::from(vec![(0, "already granted (no change)\n"); 20]),
+        answers: VecDeque::from(vec![(0, "already granted (no change)\n"); 24]),
         ..Default::default()
     };
     let mut auth = vault::Auth {
@@ -102,6 +102,8 @@ fn fresh_module_grant_steps_use_only_the_declared_tuples() {
         Component::Occipital,
         Component::Colliculus,
         Component::Engram,
+        Component::Aft,
+        Component::Mc,
     ] {
         assert!(!auth.ensure_component(component).unwrap());
     }
@@ -156,6 +158,20 @@ fn fresh_module_grant_steps_use_only_the_declared_tuples() {
         ),
         ("reserved:colliculus", "category", "media-provider", "read"),
         ("reserved:engram", "exact", "kem:bus-seal:1", "open"),
+        ("reserved:aft", "category", "embedding-provider", "list"),
+        ("reserved:aft", "category", "embedding-provider", "read"),
+        (
+            "reserved:magic-context",
+            "category",
+            "embedding-provider",
+            "list",
+        ),
+        (
+            "reserved:magic-context",
+            "category",
+            "embedding-provider",
+            "read",
+        ),
     ];
     assert_eq!(runner.calls.len(), tuples.len());
     for ((program, args), (principal, kind, selector, op)) in runner.calls.iter().zip(tuples) {
@@ -662,6 +678,8 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
     assert_eq!(
         rendered,
         [
+            "ensure aft vault grants",
+            "ensure mc vault grants",
             "ensure astrocyte vault grants",
             "ensure striatum vault grants",
             "ensure Broca deployment key: found 1 active key; ensures Broca's read grant on each",

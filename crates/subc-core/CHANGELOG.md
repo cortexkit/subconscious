@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.96
+
+- On a Mac, setup recommends the Qwen3 embedding model with the GTE reranker.
+
 ## 0.24.95
 
 - Stop installing `ck-synapse-opctl`, remove its managed copy when Synapse is

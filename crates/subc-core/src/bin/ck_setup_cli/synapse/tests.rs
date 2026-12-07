@@ -69,7 +69,8 @@ fn model_catalog_recommends_a_runnable_pair_for_each_platform() {
     assert_eq!(linux_windows[1].choice().bytes, 900_000_000);
 
     let mac_both = available(&catalog("not_installed", true, true), true);
-    assert_eq!(pair(&mac_both[0]), (QWEN_EMBEDDING, Some(QWEN_RERANKER)));
+    assert_eq!(pair(&mac_both[0]), (QWEN_EMBEDDING, Some(GTE_RERANKER)));
+    assert!(mac_both[0].choice().label.contains("English-only reranker"));
 
     let mac = available(&catalog("not_installed", false, true), true);
     assert_eq!(pair(&mac[0]), (QWEN_EMBEDDING, Some(GTE_RERANKER)));

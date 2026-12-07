@@ -144,7 +144,9 @@ fn find(models: &[Model], id: &str) -> Option<Model> {
 }
 
 fn recommended_pair(models: &[Model], macos: bool) -> Option<Offer> {
-    const MAC_RERANKERS: [&str; 2] = [QWEN_RERANKER, GTE_RERANKER];
+    // On a Mac the Qwen3 reranker runs only on the Neural Engine, where it and the Qwen3
+    // embedder evict each other's compiled programs; the GTE reranker runs on Metal.
+    const MAC_RERANKERS: [&str; 2] = [GTE_RERANKER, QWEN_RERANKER];
     const LINUX_WINDOWS_RERANKERS: [&str; 2] = [QWEN_RERANKER, GTE_RERANKER];
     let embedding = find(models, QWEN_EMBEDDING).or_else(|| find(models, GTE_EMBEDDING))?;
     let order = if macos {

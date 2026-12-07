@@ -79,7 +79,7 @@ use std::{
 };
 
 pub use async_trait::async_trait;
-pub use subc_control::{CatalogEntry, ConsumerIdentity};
+pub use subc_control::{CatalogEntry, CatalogState, ConsumerIdentity};
 mod scope_served_by;
 pub use scope_served_by::{ScopeServedByAnswer, ScopeServedByReply};
 pub mod registration;

@@ -214,6 +214,10 @@ export interface CatalogRichUiDescriptor {
 
 export interface CatalogEntry {
   module_id: string;
+  /** Lifecycle state; future values are kept as strings, and older daemons omit it. */
+  state?: string;
+  /** Whether the module accepts new route binds. Older daemons may omit it. */
+  ready?: boolean;
   /** Discovery metadata only; authorize against the route's attestation instead. */
   incarnation?: string;
   spawn?: number;
@@ -260,6 +264,11 @@ export interface CatalogEntry {
   role_declarations?: Record<string, Record<string, unknown>>;
   /** True only when HELLO passes the launch-nonce check required for a reserved module or swap candidate. */
   nonce_verified?: true;
+}
+
+/** Whether the module is running. Older daemons omit `state` and list only connected modules. */
+export function isCatalogEntryRunning({ state }: Pick<CatalogEntry, "state">): boolean {
+  return state == null || state === "running";
 }
 
 export interface RequestOptions {
@@ -960,7 +969,7 @@ export class SubcClient {
   }
 
   /**
-   * Resolve the sole catalog claimant for a capability.
+   * Resolve the sole running catalog claimant for a capability.
    *
    * This expresses singular intent even when the fleet permits plural claims;
    * ambiguity is returned instead of selecting an arbitrary module.
@@ -979,7 +988,7 @@ export class SubcClient {
     return claimants[0]!;
   }
 
-  /** Resolve every catalog claimant in deterministic module-id order. */
+  /** Resolve every running catalog claimant in deterministic module-id order. */
   async resolveProviders(capability: string): Promise<string[]> {
     if (!isValidCapabilityIdentifier(capability)) {
       throw new SubcError(
@@ -989,6 +998,7 @@ export class SubcClient {
     }
     const modules = await this.catalogList();
     return modules
+      .filter(isCatalogEntryRunning)
       .filter((module) => module.capabilities?.provides.includes(capability) ?? false)
       .map((module) => module.module_id)
       .sort();

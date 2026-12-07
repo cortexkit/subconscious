@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.48.4"
+version = "0.48.5"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3370,7 +3370,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.99"
+version = "0.24.100"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

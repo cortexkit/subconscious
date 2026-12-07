@@ -2007,12 +2007,11 @@ impl SubcConsumer {
         }
     }
 
-    /// Resolve the sole catalog claimant for a capability.
+    /// Resolve the sole running catalog claimant for a capability.
     ///
-    /// Resolution is deliberately based only on the static capabilities mirror in
-    /// `catalog.list`; module ids and role names are not fallback claims. Calling
-    /// this method expresses singular intent, so a plural catalog result is an
-    /// explicit ambiguity rather than an arbitrary choice.
+    /// Only explicit capability declarations count, not module ids or role names.
+    /// More than one running claimant returns an ambiguity error rather than
+    /// selecting an arbitrary module.
     pub async fn resolve_provider(&self, capability: &str) -> Result<String, CallError> {
         let claimants = self.resolve_providers(capability).await?;
         match claimants.as_slice() {
@@ -2027,7 +2026,7 @@ impl SubcConsumer {
         }
     }
 
-    /// Resolve every catalog claimant for a capability in module-id order.
+    /// Resolve every running catalog claimant for a capability in module-id order.
     ///
     /// The identifier is validated before any channel-0 request is made, so a
     /// typo cannot become a network-dependent "unprovided" result.
@@ -7393,6 +7392,7 @@ fn capability_claimants(catalog: &CatalogList, capability: &str) -> Vec<String> 
     let mut claimants = catalog
         .modules
         .iter()
+        .filter(|module| module.is_running())
         .filter(|module| {
             module.capabilities.as_ref().is_some_and(|capabilities| {
                 capabilities

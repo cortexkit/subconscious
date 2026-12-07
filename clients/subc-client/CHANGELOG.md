@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.1
+
+- Read optional `CatalogEntry.state` without discarding unknown values. Use
+  `isCatalogEntryRunning(entry)` to distinguish running modules from other
+  installed modules. Older daemons omit `state` and list only connected modules.
+- `resolveProvider` and `resolveProviders` only consider running catalog entries
+  when resolving a capability.
+
 ## 0.29.0
 
 - Add `SubcClient.callTool(moduleId, name, args, opts)` for tool-provider

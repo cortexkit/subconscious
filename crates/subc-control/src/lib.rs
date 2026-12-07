@@ -2563,7 +2563,19 @@ pub enum PollKind {
     Liveness,
 }
 
-/// A registered module's catalog projection.
+open_string_enum! {
+    /// A module's lifecycle state as reported by the catalog.
+    CatalogState {
+        Running => "running",
+        Starting => "starting",
+        Restarting => "restarting",
+        Stopped => "stopped",
+        Disabled => "disabled",
+        Failed => "failed",
+    }
+}
+
+/// A module's catalog projection.
 ///
 /// Use [`CatalogEntry::new`] and its `with_*` methods to construct entries so
 /// future fields do not require changes to callers.
@@ -2591,6 +2603,9 @@ pub struct CatalogEntry {
     /// does not host third-party code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts_third_party_code: Option<bool>,
+    /// The module's lifecycle state. Older daemons omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<CatalogState>,
     /// Whether the registered module currently accepts new route binds.
     ///
     /// This is the module's EFFECTIVE readiness: its own declared readiness
@@ -2734,6 +2749,12 @@ pub struct CatalogEntry {
 }
 
 impl CatalogEntry {
+    /// Whether the module is running, independently of whether it accepts new route binds.
+    /// Older daemons omit `state` and list only connected modules.
+    pub fn is_running(&self) -> bool {
+        matches!(&self.state, None | Some(CatalogState::Running))
+    }
+
     /// Sets the optional module-declared display name.
     #[must_use]
     pub fn with_display_name(mut self, display_name: Option<String>) -> Self {
@@ -2763,6 +2784,7 @@ impl CatalogEntry {
     ) -> Self {
         Self {
             module_id: module_id.into(),
+            state: None,
             ready: default_true(),
             display_name: None,
             module_name: None,
@@ -4596,6 +4618,7 @@ mod reader_skew_tests {
         assert_eq!(old.effective_declarations_digest, None);
         assert_eq!(old.effective_declarations, None);
         let old_bytes = serde_json::to_value(&old).unwrap();
+        assert!(old_bytes.get("state").is_none());
         let additions = json!({
             "incarnation": "daemon", "spawn": 17, "first_party": false,
             "origin": "development", "requested_declarations_digest": "requested",
@@ -4614,6 +4637,67 @@ mod reader_skew_tests {
         }
         assert_eq!(decoded.first_party, Some(false));
         assert_eq!(decoded.origin, Some(CatalogOrigin::Development));
+    }
+
+    #[test]
+    fn reader_skew_catalog_running_does_not_require_readiness() {
+        let mut body = catalog();
+        body["state"] = json!("running");
+        body["ready"] = json!(false);
+        let entry: CatalogEntry = serde_json::from_value(body).unwrap();
+        assert_eq!(entry.state, Some(CatalogState::Running));
+        assert!(!entry.ready);
+        assert!(entry.is_running());
+    }
+
+    #[test]
+    fn reader_skew_catalog_without_state_is_running_even_when_not_ready() {
+        for ready in [None, Some(true), Some(false)] {
+            let mut body = catalog();
+            if let Some(ready) = ready {
+                body["ready"] = json!(ready);
+            }
+            let entry: CatalogEntry = serde_json::from_value(body).unwrap();
+            assert_eq!(entry.state, None);
+            assert_eq!(entry.ready, ready.unwrap_or(true));
+            assert!(entry.is_running());
+        }
+    }
+
+    #[test]
+    fn reader_skew_catalog_unknown_state_is_retained_and_not_running() {
+        let mut body = catalog();
+        body["state"] = json!("paused");
+        body["ready"] = json!(true);
+        let entry: CatalogEntry = serde_json::from_value(body).unwrap();
+        assert_eq!(entry.state, Some(CatalogState::Unknown("paused".into())));
+        assert!(!entry.is_running());
+        assert_eq!(serde_json::to_value(entry).unwrap()["state"], "paused");
+    }
+
+    #[test]
+    fn reader_skew_catalog_not_running_without_process_fields() {
+        for (state, expected) in [
+            ("starting", CatalogState::Starting),
+            ("restarting", CatalogState::Restarting),
+            ("stopped", CatalogState::Stopped),
+            ("disabled", CatalogState::Disabled),
+            ("failed", CatalogState::Failed),
+        ] {
+            let mut body = catalog();
+            body["state"] = json!(state);
+            body["ready"] = json!(false);
+            let entry: CatalogEntry = serde_json::from_value(body.clone()).unwrap();
+            assert_eq!(entry.state, Some(expected));
+            assert!(!entry.is_running());
+            assert_eq!(entry.incarnation, None);
+            assert_eq!(entry.spawn, None);
+            assert!(!entry.nonce_verified);
+            assert_eq!(entry.first_party, None);
+            assert_eq!(entry.origin, None);
+            assert_eq!(entry.effective_declarations_digest, None);
+            assert_eq!(serde_json::to_value(entry).unwrap(), body);
+        }
     }
 
     #[test]

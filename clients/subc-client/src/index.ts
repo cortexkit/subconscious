@@ -18,6 +18,7 @@ export {
   classifyRouteCloseReason,
   routeCloseReason,
   isValidCapabilityIdentifier,
+  isCatalogEntryRunning,
   connectionFileExists,
   type BindIdentity,
   type RouteTarget,

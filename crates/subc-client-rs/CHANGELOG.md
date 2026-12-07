@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.48.5
+
+- Expose `CatalogState` and `CatalogEntry.is_running()` for catalog readers.
+- `resolve_provider` and `resolve_providers` only consider running catalog
+  entries when resolving a capability.
+
 ## 0.48.4
 
 - Add `RequestPools::with_long_held_wait_limit` so modules can bound how many

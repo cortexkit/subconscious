@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.100
+
+- Raise the minimum `subc-control` and `subc-client-rs` versions to the
+  releases that read catalog lifecycle state. Daemon catalog replies are unchanged.
+
 ## 0.24.99
 
 - `ck setup` on Linux accepts a module that hides its running image (the vault turns off

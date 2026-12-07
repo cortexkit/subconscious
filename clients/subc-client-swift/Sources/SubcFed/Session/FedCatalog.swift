@@ -39,13 +39,21 @@ public struct FedCatalogOperation: Sendable, Equatable {
 public struct FedCatalogModule: Sendable, Equatable {
     public let moduleID: String
     public let moduleVersion: String?
+    /// Lifecycle state; future values are kept as strings, and older peers omit it.
+    public let state: String?
+    public let ready: Bool
     public let operations: [FedCatalogOperation]
 
-    public init(moduleID: String, moduleVersion: String? = nil, operations: [FedCatalogOperation]) {
+    public init(moduleID: String, moduleVersion: String? = nil, operations: [FedCatalogOperation], state: String? = nil, ready: Bool = true) {
         self.moduleID = moduleID
         self.moduleVersion = moduleVersion
+        self.state = state
+        self.ready = ready
         self.operations = operations
     }
+
+    /// Whether the module is running. Older peers omit `state` and list only connected modules.
+    public var isRunning: Bool { state == nil || state == "running" }
 
     public func operation(named name: String) -> FedCatalogOperation? {
         operations.first { $0.name == name }
@@ -176,6 +184,19 @@ public enum FedCatalogCodec {
                 version = nil
             }
 
+            let state: String?
+            if case .value(.string(let value)) = rawModule["state"] {
+                state = value
+            } else {
+                state = nil
+            }
+            let ready: Bool
+            if case .value(.boolean(let value)) = rawModule["ready"] {
+                ready = value
+            } else {
+                ready = true
+            }
+
             var operations: [FedCatalogOperation] = []
             if peerFeatures.contains("mgmt-v1"),
                case .object(let management) = rawModule["management"],
@@ -234,7 +255,9 @@ public enum FedCatalogCodec {
             modules.append(FedCatalogModule(
                 moduleID: moduleID,
                 moduleVersion: version,
-                operations: operations
+                operations: operations,
+                state: state,
+                ready: ready
             ))
         }
 

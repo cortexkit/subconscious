@@ -502,6 +502,72 @@ async fn reader_skew_catalog_authority_fields_are_optional_discovery_facts() {
     }
 }
 
+#[tokio::test]
+async fn reader_skew_catalog_list_keeps_not_running_modules() {
+    let (consumer, mut wire) = fixture();
+    let caller = Arc::clone(&consumer);
+    let call = tokio::spawn(async move { caller.catalog_list().await });
+    let request = wire.recv().await.unwrap().frame;
+    reply(
+        &consumer,
+        request.header.corr,
+        json!({
+            "op": "catalog.list", "generation": 7, "subc_ops": [],
+            "modules": [{
+                "module_id": "provider", "state": "stopped", "ready": false,
+                "roles": [], "control_ops": ["inspect"]
+            }]
+        }),
+    )
+    .await;
+    let result = call.await.unwrap().unwrap();
+    let [entry] = result.modules.as_slice() else {
+        panic!("expected one installed module, got {:?}", result.modules);
+    };
+    assert_eq!(entry.state, Some(crate::CatalogState::Stopped));
+    assert!(!entry.is_running());
+    assert_eq!(entry.control_ops, ["inspect"]);
+    assert_eq!(entry.incarnation, None);
+}
+
+#[tokio::test]
+async fn reader_skew_catalog_capability_resolution_ignores_stopped_claimants() {
+    let (consumer, mut wire) = fixture();
+    let response = json!({
+        "op": "catalog.list", "generation": 7, "subc_ops": [],
+        "modules": [
+            {"module_id": "stopped", "state": "stopped", "ready": false,
+             "roles": [], "control_ops": [],
+             "capabilities": {"provides": ["stopped/v1", "mixed/v1"]}},
+            {"module_id": "running", "state": "running", "ready": false,
+             "roles": [], "control_ops": [],
+             "capabilities": {"provides": ["mixed/v1", "many/v1"]}},
+            {"module_id": "second", "state": "running", "ready": true,
+             "roles": [], "control_ops": [],
+             "capabilities": {"provides": ["many/v1"]}},
+            {"module_id": "legacy", "ready": false,
+             "roles": [], "control_ops": [],
+             "capabilities": {"provides": ["legacy/v1"]}},
+        ]
+    });
+    for (capability, expected) in [
+        ("stopped/v1", Err("capability_unprovided")),
+        ("mixed/v1", Ok("running")),
+        ("many/v1", Err("capability_ambiguous")),
+        ("legacy/v1", Ok("legacy")),
+    ] {
+        let caller = Arc::clone(&consumer);
+        let call = tokio::spawn(async move { caller.resolve_provider(capability).await });
+        let request = wire.recv().await.unwrap().frame;
+        reply(&consumer, request.header.corr, response.clone()).await;
+        match (call.await.unwrap(), expected) {
+            (Ok(provider), Ok(expected)) => assert_eq!(provider, expected),
+            (Err(err), Err(code)) => assert_eq!(err.code(), Some(code)),
+            (actual, expected) => panic!("{capability}: expected {expected:?}, got {actual:?}"),
+        }
+    }
+}
+
 #[test]
 fn reader_skew_authority_changed_reopens_and_stale_epoch_is_retryable_not_never_forwarded() {
     let push = ControlPush {

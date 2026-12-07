@@ -5,6 +5,7 @@ import { SubcProvider, type RouteBindRequest } from "../src/provider.js";
 import { buildFrame, decodeHeader, HEADER_LEN, SUBSCRIPTION_FLAG, FrameType, type Frame } from "../src/envelope.js";
 import { newConnectionToken } from "../src/route-handle.js";
 import { readFileSync } from "node:fs";
+import { rejectionOf } from "./settle.js";
 
 const json = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value));
 const target = { kind: "management_surface" as const, module_id: "example" };
@@ -101,6 +102,46 @@ describe("reader skew", () => {
     let failure: unknown;
     try { await h.client.catalogList(); } catch (error) { failure = error; }
     expect(failure).toBeInstanceOf(TypeError);
+  });
+
+  test("catalog decodes open lifecycle states and treats legacy warming entries as running", async () => {
+    const h = harness();
+    const declarations = { roles: [], control_ops: ["inspect"] };
+    const stopped = { ...declarations, module_id: "stopped", state: "stopped", ready: false };
+    h.setHandler((frame) => h.reply(frame, { op: "catalog.list", modules: [
+      { ...declarations, module_id: "warming", state: "running", ready: false },
+      stopped,
+      { ...declarations, module_id: "future", state: "paused", ready: true },
+      { ...declarations, module_id: "legacy-ready", ready: true },
+      { ...declarations, module_id: "legacy-warming", ready: false },
+      { ...declarations, module_id: "legacy" },
+    ] }));
+    const entries = await h.client.catalogList();
+    expect(entries.map((entry) => entry.state)).toEqual(["running", "stopped", "paused", undefined, undefined, undefined]);
+    expect(entries.map((entry) => entry.ready)).toEqual([false, false, true, true, false, undefined]);
+    expect(entries.map(sdk.isCatalogEntryRunning)).toEqual([true, false, false, true, true, true]);
+    expect(entries[1]).toEqual(stopped);
+  });
+
+  test("catalog capability resolution ignores stopped claimants", async () => {
+    const h = harness();
+    const declarations = { roles: [], control_ops: [] };
+    h.setHandler((frame) => h.reply(frame, { op: "catalog.list", modules: [
+      { ...declarations, module_id: "stopped", state: "stopped", ready: false,
+        capabilities: { provides: ["stopped/v1", "mixed/v1"] } },
+      { ...declarations, module_id: "running", state: "running", ready: false,
+        capabilities: { provides: ["mixed/v1", "many/v1"] } },
+      { ...declarations, module_id: "second", state: "running", ready: true,
+        capabilities: { provides: ["many/v1"] } },
+      { ...declarations, module_id: "legacy", ready: false,
+        capabilities: { provides: ["legacy/v1"] } },
+    ] }));
+    expect(await h.client.resolveProviders("stopped/v1")).toEqual([]);
+    expect(await rejectionOf(h.client.resolveProvider("stopped/v1"))).toMatchObject({ code: "capability_unprovided" });
+    expect(await h.client.resolveProviders("mixed/v1")).toEqual(["running"]);
+    expect(await h.client.resolveProvider("mixed/v1")).toBe("running");
+    expect(await rejectionOf(h.client.resolveProvider("many/v1"))).toMatchObject({ code: "capability_ambiguous" });
+    expect(await h.client.resolveProvider("legacy/v1")).toBe("legacy");
   });
 
   test("caller is carried into the provider bind with opaque declarations", async () => {

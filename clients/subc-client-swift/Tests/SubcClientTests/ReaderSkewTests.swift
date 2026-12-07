@@ -98,6 +98,27 @@ final class ReaderSkewTests: XCTestCase {
         }
     }
 
+    func testReaderSkewCatalogLifecycleState() throws {
+        let entries = try catalog([
+            ["module_id": "warming", "state": "running", "ready": false],
+            ["module_id": "stopped", "state": "stopped", "ready": false, "control_ops": ["inspect"]],
+            ["module_id": "future", "state": "paused", "ready": true],
+            ["module_id": "legacy-ready", "ready": true],
+            ["module_id": "legacy-warming", "ready": false],
+            ["module_id": "legacy"],
+        ])
+        XCTAssertEqual(entries.map(\.state), ["running", "stopped", "paused", nil, nil, nil])
+        XCTAssertEqual(entries.map(\.ready), [false, false, true, true, false, true])
+        XCTAssertEqual(entries.map(\.isRunning), [true, false, false, true, true, true])
+        let stopped = try XCTUnwrap(entries.first { $0.moduleId == "stopped" })
+        XCTAssertEqual(stopped.controlOps, ["inspect"])
+        XCTAssertNil(stopped.incarnation)
+        XCTAssertNil(stopped.spawn)
+        XCTAssertNil(stopped.nonceVerified)
+        XCTAssertNil(stopped.firstParty)
+        XCTAssertNil(stopped.origin)
+    }
+
     func testReaderSkewUnknownOriginReadsAsOther() throws {
         let entries = try catalog(["future", "other", "development", "release"].map {
             ["module_id": "module", "origin": $0]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.48.2
+
+- Read optional `CatalogEntry.state` without discarding unknown values.
+  `is_running()` is true for `running` or an absent state on older daemons.
+
 ## 0.48.1
 
 - Settings dependency rows can list known CortexKit providers in the optional

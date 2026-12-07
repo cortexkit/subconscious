@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read optional lifecycle `state` and expose `isRunning` on `CatalogEntry`
+  and `FedCatalogModule`. Unknown states are retained and are not running;
+  older peers omit `state` and list only connected modules, including those still warming.
+
 - Read the App Attest session assertion outcome on
   `FedSessionEstablishmentTimings.appAttest`. Provider failures leave the
   session unproven and report a kind and optional code without error text.

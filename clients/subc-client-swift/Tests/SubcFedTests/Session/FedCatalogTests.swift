@@ -23,6 +23,26 @@ final class FedCatalogTests: XCTestCase {
         return try FedCatalogCodec.parseRemote(frame: decoded, peerIncarnation: incarnation, peerFeatures: features)
     }
 
+    func testLifecycleStateIsMetadataAndDoesNotChangeOperationLookup() throws {
+        let management = #""management":{"operations":[{"name":"read","kind":"query"}]}"#
+        let catalog = try parse(#"""
+        {"modules":[
+            {"module_id":"warming","state":"running","ready":false,\#(management)},
+            {"module_id":"stopped","state":"stopped","ready":false,\#(management)},
+            {"module_id":"future","state":"paused","ready":true,\#(management)},
+            {"module_id":"legacy-ready","ready":true,\#(management)},
+            {"module_id":"legacy-warming","ready":false,\#(management)},
+            \#(good)
+        ]}
+        """#)
+        XCTAssertEqual(catalog.modules.map(\.state), ["running", "stopped", "paused", nil, nil, nil])
+        XCTAssertEqual(catalog.modules.map(\.ready), [false, false, true, true, false, true])
+        XCTAssertEqual(catalog.modules.map(\.isRunning), [true, false, false, true, true, true])
+        for module in catalog.modules {
+            XCTAssertNotNil(catalog.lookup(moduleID: module.moduleID, operation: "read"))
+        }
+    }
+
     func testNonObjectEntryDoesNotDisconnectHealthyModule() async throws {
         try await assertSurvivors("{\"modules\":[null,7,[],\(good)]}", ids: ["good"])
     }

@@ -266,6 +266,10 @@ Settings can also tell apps when a choice or setting is useful:
 - `x-ck-hidden: true` tells apps never to show the setting or anything in the
   group. The module still accepts the setting in its file, and `config.show`
   still reports its value. Use `true` or leave the hint out.
+- `x-ck-needs-fleet: true` tells apps the setting or group only works after this
+  computer joins a fleet. Apps check the computer's fleet state and show the
+  setting or group as unavailable with a way to join. The daemon does not report
+  this hint in `dependencies`. Use `true` or leave the hint out.
 
 Like `x-ck-level`, these hints go on named settings or groups, not the schema
 root or the contents of an array, dynamic map, tagged union, or opaque JSON
@@ -276,7 +280,8 @@ are valid or erase stored values. `config.schema` and `config.show` include a
 not for the current system. Each row gives the setting or group's JSON pointer
 in `path`, and gives `value` only for an individual choice. It lists missing
 capabilities in `unmet_requires` and reports a platform mismatch with
-`not_on_this_system: true`. Apps evaluate `x-ck-shown-when` themselves.
+`not_on_this_system: true`. Apps evaluate `x-ck-shown-when` and
+`x-ck-needs-fleet` themselves.
 
 A managed value can list scalar types (`string`, `number`, `integer`, `boolean`).
 An overlay replaces it and may use a different listed type. For arbitrary JSON

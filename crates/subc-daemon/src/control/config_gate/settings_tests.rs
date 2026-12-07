@@ -1557,6 +1557,7 @@ async fn settings_dependency_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
             "archive/sync":{
                 "type":"object", "unevaluatedProperties":false,
                 "x-ck-requires":["archive/v1"],
+                "x-ck-needs-fleet":true,
                 "properties":{"enabled":{"type":"boolean","description":"Sync the archive.","default":true}}
             },
             "mode":{
@@ -1609,6 +1610,11 @@ async fn settings_dependency_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
             assert_eq!(reply["effective"]["mode"], "spoken");
             assert_eq!(reply["effective"]["shortcut"], "Alt+R");
             assert_eq!(reply["effective"]["extension_flag"], true);
+        } else {
+            assert_eq!(
+                reply["schema"]["properties"]["archive/sync"]["x-ck-needs-fleet"],
+                true
+            );
         }
         samples.push((format!("{name}.request.json"), body));
         samples.push((format!("{name}.reply.json"), reply));

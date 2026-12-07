@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.58.2
+
+- Pass through the `x-ck-needs-fleet` settings hint in `config.schema` without
+  reporting fleet membership in `dependencies`.
+
 ## 0.58.1
 
 - Test only: config-settings-v1 samples for a tightening-only `config.plan` and `config.plan_get`.

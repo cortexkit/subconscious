@@ -15,6 +15,7 @@
     "x-ck-ordered": { "enum": [true] },
     "x-ck-level": { "enum": ["simple", "advanced", "expert"] },
     "x-ck-hidden": { "enum": [true] },
+    "x-ck-needs-fleet": { "enum": [true] },
     "x-ck-requires": {
       "type": "array",
       "minItems": 1,

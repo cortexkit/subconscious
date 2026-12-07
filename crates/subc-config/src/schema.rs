@@ -698,11 +698,13 @@ fn validate_setting_hints(
             return Err(schema_error(path));
         }
     }
-    if node
-        .get("x-ck-hidden")
-        .is_some_and(|value| !setting || value != true)
-    {
-        return Err(schema_error(path));
+    for hint in ["x-ck-hidden", "x-ck-needs-fleet"] {
+        if node
+            .get(hint)
+            .is_some_and(|value| !setting || value != true)
+        {
+            return Err(schema_error(path));
+        }
     }
     if let Some(value) = node.get("x-ck-shown-when") {
         if !setting
@@ -2211,6 +2213,8 @@ mod tests {
                 json!(["speech/v1"]),
             ),
             ("/properties/choice", "x-ck-hidden", json!(true)),
+            ("/properties/choice", "x-ck-needs-fleet", json!(true)),
+            ("/properties/controls", "x-ck-needs-fleet", json!(true)),
         ];
         for (path, key, hint) in &hints {
             let mut only_hint = declaration.clone();
@@ -2254,6 +2258,67 @@ mod tests {
         let mut branch = declaration;
         branch["properties"]["choice"]["oneOf"][0]["x-ck-hidden"] = json!(true);
         display_refused_at(branch, "/choice");
+    }
+
+    #[test]
+    fn display_hints_needs_fleet_refuses_anything_but_true() {
+        let mut opaque = field("object", json!({}));
+        opaque["x-ck-kind"] = json!("json");
+        let declaration = display_schema(json!({
+            "leaf": field("integer", json!(1)),
+            "opaque": opaque
+        }));
+        for value in [json!(false), json!(1), json!("true"), json!(null)] {
+            for name in ["leaf", "opaque"] {
+                let mut bad = declaration.clone();
+                bad["properties"][name]["x-ck-needs-fleet"] = value.clone();
+                display_refused_at(bad, &format!("/{name}"));
+            }
+        }
+    }
+
+    #[test]
+    fn display_hints_needs_fleet_refuses_locations_other_than_named_settings() {
+        let mut array = field("array", json!([]));
+        array["items"] = field("integer", json!(1));
+        let mut opaque = field("object", json!({}));
+        opaque["x-ck-kind"] = json!("json");
+        opaque["properties"] = json!({"nested":{"type":"string"}});
+        opaque["x-ck-needs-fleet"] = json!(true);
+        let declaration = display_schema(json!({
+            "array": array,
+            "map": display_map("^[a-z]+$"),
+            "union": level_union(),
+            "opaque": opaque,
+            "choice": {
+                "type":"string", "description":"Choice", "default":"a",
+                "x-ck-apply":"live", "x-ck-layers":["user"],
+                "oneOf":[{"const":"a","title":"A"},{"const":"b","title":"B"}]
+            }
+        }));
+        Schema::new(declaration.clone()).unwrap();
+        for (target, path) in [
+            ("", ""),
+            ("/properties/array/items", "/array/items"),
+            (
+                "/properties/map/patternProperties/^[a-z]+$",
+                "/map/patternProperties/^[a-z]+$",
+            ),
+            ("/properties/union/oneOf/0", "/union/oneOf/0"),
+            (
+                "/properties/union/oneOf/0/properties/mode",
+                "/union/oneOf/0/properties/mode",
+            ),
+            (
+                "/properties/opaque/properties/nested",
+                "/opaque/properties/nested/x-ck-needs-fleet",
+            ),
+            ("/properties/choice/oneOf/0", "/choice"),
+        ] {
+            let mut bad = declaration.clone();
+            bad.pointer_mut(target).unwrap()["x-ck-needs-fleet"] = json!(true);
+            display_refused_at(bad, path);
+        }
     }
 
     #[test]

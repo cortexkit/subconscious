@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.24
+
+- Validate and preserve `x-ck-needs-fleet: true` on named settings and groups
+  without changing which values are valid.
+
 ## 0.1.23
 
 - Validate and preserve the `x-ck-requires`, `x-ck-shown-when`,

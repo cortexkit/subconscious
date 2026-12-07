@@ -41,6 +41,7 @@
         "x-ck-layers": [
           "user"
         ],
+        "x-ck-needs-fleet": true,
         "x-ck-requires": [
           "archive/v1"
         ]
@@ -110,5 +111,5 @@
       "user"
     ]
   },
-  "schema_digest": "sha256:e9ad124636e708da82c0bd2a883680cbe0e57c90a2fe94e088f166eed700d320"
+  "schema_digest": "sha256:096d95bd3a72b3c0afdb484fb796828c7cd9390d3b28fb1c5b213ef2ab8408d3"
 }

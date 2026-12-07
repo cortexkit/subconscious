@@ -86,6 +86,7 @@ fn snapshot(
         limit,
         waiting,
         oldest_wait,
+        refused: 0,
     }
 }
 
@@ -312,6 +313,123 @@ async fn a_long_held_request_completes_while_the_default_pool_is_full() {
     assert_eq!(released, (1..=65).collect::<Vec<u64>>());
 }
 
+#[tokio::test(start_paused = true)]
+async fn long_held_wait_limit_refuses_excess_and_reopens_a_queue_entry() {
+    let pools = RequestPools::new()
+        .with_long_held_wait_limit(2, |body| {
+            ErrorBody::new("module_busy", "try again later")
+                .with_detail(json!({"request": std::str::from_utf8(body).unwrap()}))
+        })
+        .with_long_held(1, classify);
+    let mut harness = PoolHarness::new(pools);
+    harness.send(1, b"long hold").await;
+    harness.wait_for_held(1).await;
+    harness.send(2, b"long hold").await;
+    harness.send(3, b"long hold").await;
+    assert_eq!(harness.pool(RequestPool::LongHeld).waiting, 2);
+
+    harness.send(4, b"long fourth hold").await;
+    let answer = harness
+        .next_frame("an excess request must be refused before a slot frees")
+        .await;
+    assert_eq!(
+        (
+            answer.header.ty,
+            answer.header.channel,
+            answer.header.epoch,
+            answer.header.corr
+        ),
+        (FrameType::Error, ROUTE, 1, 4)
+    );
+    assert_eq!(
+        answer.body,
+        br#"{"code":"module_busy","message":"try again later","detail":{"request":"long fourth hold"}}"#
+    );
+    let pool = harness.pool(RequestPool::LongHeld);
+    assert_eq!((pool.in_use, pool.waiting, pool.refused), (1, 2, 1));
+    assert_eq!(harness.handler.held.load(Ordering::SeqCst), 1);
+
+    assert_eq!(harness.release(1).await, vec![1]);
+    harness.wait_for_held(2).await;
+    assert_eq!(harness.pool(RequestPool::LongHeld).waiting, 1);
+    harness.send(5, b"long hold").await;
+    assert_eq!(harness.pool(RequestPool::LongHeld).waiting, 2);
+    assert_eq!(harness.release(3).await, vec![2, 3, 5]);
+    assert_eq!(harness.handler.held.load(Ordering::SeqCst), 4);
+    let pool = harness.pool(RequestPool::LongHeld);
+    assert_eq!((pool.in_use, pool.waiting, pool.refused), (0, 0, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn long_held_wait_is_unbounded_without_the_builder() {
+    let mut harness = PoolHarness::new(two_pools(1));
+    harness.send(1, b"long hold").await;
+    harness.wait_for_held(1).await;
+    for corr in 2..=4 {
+        harness.send(corr, b"long hold").await;
+    }
+    settle().await;
+    let pool = harness.pool(RequestPool::LongHeld);
+    assert_eq!((pool.in_use, pool.waiting, pool.refused), (1, 3, 0));
+    assert!(matches!(
+        harness.rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    assert_eq!(harness.release(4).await, vec![1, 2, 3, 4]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn long_held_wait_limit_does_not_bound_the_default_pool() {
+    let pools = two_pools(1).with_long_held_wait_limit(0, |_| ErrorBody::new("busy", "busy"));
+    let mut harness = PoolHarness::new(pools);
+    let long = 100;
+    harness.send(long, b"long hold").await;
+    for corr in 1..=HANDLER_TASK_CAPACITY as u64 {
+        harness.send(corr, b"hold").await;
+    }
+    harness.wait_for_held(HANDLER_TASK_CAPACITY + 1).await;
+    let overflow = HANDLER_TASK_CAPACITY as u64 + 1;
+    harness.send(overflow, b"hold").await;
+    settle().await;
+    let pool = harness.pool(RequestPool::Default);
+    assert_eq!(
+        (pool.in_use, pool.waiting, pool.refused),
+        (HANDLER_TASK_CAPACITY, 1, 0)
+    );
+    assert!(matches!(
+        harness.rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+
+    let answers = harness.release(HANDLER_TASK_CAPACITY + 2).await;
+    assert_eq!(answers, (1..=overflow).chain([long]).collect::<Vec<_>>());
+}
+
+#[tokio::test(start_paused = true)]
+async fn panicking_long_held_wait_refusal_sends_redacted_error_and_keeps_serving() {
+    let pools = two_pools(1).with_long_held_wait_limit(0, |_| panic!("private request data"));
+    let mut harness = PoolHarness::new(pools);
+    harness.send(1, b"long hold").await;
+    harness.wait_for_held(1).await;
+    harness.send(2, b"long hold").await;
+    let answer = harness
+        .next_frame("a panicking refusal must be answered before a slot frees")
+        .await;
+    assert_eq!(
+        (answer.header.ty, answer.header.corr),
+        (FrameType::Error, 2)
+    );
+    assert_eq!(
+        answer.body,
+        br#"{"code":"internal","message":"module handler panicked"}"#
+    );
+    assert!(!harness.dispatcher.failed.is_cancelled());
+    let pool = harness.pool(RequestPool::LongHeld);
+    assert_eq!((pool.in_use, pool.waiting, pool.refused), (1, 0, 1));
+    assert_eq!(harness.release(1).await, vec![1]);
+    assert_eq!(harness.handler.held.load(Ordering::SeqCst), 1);
+}
+
 /// Records every WARN event's fields, on the thread that installs it. A
 /// current-thread test runtime runs every spawned task on that thread.
 #[derive(Clone, Default)]
@@ -369,6 +487,68 @@ impl tracing::Subscriber for WarnCapture {
     fn enter(&self, _span: &span::Id) {}
 
     fn exit(&self, _span: &span::Id) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn zero_long_held_wait_limit_refuses_only_when_full_and_rate_limits_warnings() {
+    let capture = WarnCapture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+    let pools = two_pools(1).with_long_held_wait_limit(0, |_| ErrorBody::new("busy", "busy"));
+    let mut harness = PoolHarness::new(pools);
+    harness.send(1, b"long hold").await;
+    harness.wait_for_held(1).await;
+    for corr in 2..=3 {
+        harness.send(corr, b"long private-body-text hold").await;
+        let answer = harness
+            .next_frame("a zero queue must refuse immediately")
+            .await;
+        assert_eq!(
+            (answer.header.ty, answer.header.corr),
+            (FrameType::Error, corr)
+        );
+    }
+    let warnings = capture.all();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = &warnings[0];
+    for (field, expected) in [
+        ("op", LONG_OP),
+        ("pool", "long_held"),
+        ("in_use", "1"),
+        ("limit", "1"),
+        ("waiting", "0"),
+        ("max_waiting", "0"),
+        ("channel", "7"),
+        ("corr", "2"),
+    ] {
+        assert_eq!(
+            warning.get(field).map(String::as_str),
+            Some(expected),
+            "{field}"
+        );
+    }
+    assert!(!format!("{warning:?}").contains("private-body-text"));
+
+    advance(Duration::from_secs(2)).await;
+    harness.send(4, b"long hold").await;
+    let answer = harness
+        .next_frame("a later excess request is still refused")
+        .await;
+    assert_eq!(
+        (answer.header.ty, answer.header.corr),
+        (FrameType::Error, 4)
+    );
+    assert_eq!(capture.all().len(), 2);
+    assert_eq!(harness.pool(RequestPool::LongHeld).refused, 3);
+
+    assert_eq!(harness.release(1).await, vec![1]);
+    harness.send(5, b"long quick").await;
+    let answer = harness
+        .next_frame("a free slot admits even with a zero queue")
+        .await;
+    assert_eq!(
+        (answer.header.ty, answer.header.corr),
+        (FrameType::Response, 5)
+    );
 }
 
 /// The clock is paused from the start (`start_paused`), so every timer in

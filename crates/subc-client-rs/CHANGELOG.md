@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.48.4
+
+- Add `RequestPools::with_long_held_wait_limit` so modules can bound how many
+  requests wait for a long-held slot and supply the error reply for excess
+  requests. The default pool and unconfigured long-held pools are unchanged.
+
 ## 0.48.3
 
 - Add target-pinned cancellable calls that preserve reply flags, for both

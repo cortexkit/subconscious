@@ -89,7 +89,9 @@ pub use route_authorize::{
 };
 mod request_pools;
 pub use registration::ClaimError;
-use request_pools::{wait_for_permit, DispatchPools, PermitWaitOutcome, WaitingRequest};
+use request_pools::{
+    wait_for_permit, DispatchPools, PermitAdmission, PermitWaitOutcome, WaitingRequest,
+};
 pub use request_pools::{RequestClass, RequestPool, RequestPoolSnapshot, RequestPools};
 /// The one launch-nonce reader for a module process: `launch_nonce()` reads
 /// the inherited Unix descriptor, the Windows named pipe, or, when neither is
@@ -2701,6 +2703,11 @@ impl RequestCtx {
         .map_err(SubcModuleError::FrameBuild)?;
         send_outbound(&self.egress, frame).await
     }
+
+    async fn send_error(&self, error: ErrorBody) -> Result<(), SubcModuleError> {
+        let body = serde_json::to_vec(&error).map_err(SubcModuleError::Json)?;
+        self.send_frame(FrameType::Error, data_flags(), body).await
+    }
 }
 
 /// Adds one to `counter` and returns the value it held before, or `None` once
@@ -3325,7 +3332,7 @@ where
             Ok(true)
         }
         FrameType::Request => {
-            spawn_data_request(frame, egress.clone(), handler, dispatcher, module_handle)?;
+            spawn_data_request(frame, egress.clone(), handler, dispatcher, module_handle).await?;
             Ok(true)
         }
         FrameType::Push if frame.header.channel == 0 => {
@@ -3456,7 +3463,7 @@ fn drain_deadline(deadline_ms: u64) -> SystemTime {
         .unwrap_or_else(SystemTime::now)
 }
 
-fn spawn_data_request<H>(
+async fn spawn_data_request<H>(
     frame: Frame,
     egress: mpsc::Sender<Frame>,
     handler: Arc<H>,
@@ -3468,12 +3475,17 @@ where
 {
     let handle = module_handle.route_handle(frame.header.channel, frame.header.epoch);
     let corr = frame.header.corr;
+    let key = (handle.channel, handle.epoch, corr);
+    // The module's classifier picks the pool from the raw body before the
+    // request takes a slot; the SDK passes the body on without interpreting it.
+    let (pool, op) = dispatcher.pools.classify(&frame.body);
+    let request = WaitingRequest {
+        op,
+        channel: handle.channel,
+        corr,
+    };
+    let admission = pool.admit(key, &request, &frame.body);
     let cancellation = CancellationToken::new();
-    {
-        let mut guard = lock_in_flight(&dispatcher.in_flight)?;
-        guard.insert((handle.channel, handle.epoch, corr), cancellation.clone());
-    }
-
     let ctx = RequestCtx {
         handle,
         corr,
@@ -3483,23 +3495,44 @@ where
         cancelled: cancellation,
         binary_reply: Arc::new(AtomicBool::new(false)),
         request_flags: frame.header.flags,
-        request_body: Arc::from(frame.body.as_slice()),
+        request_body: if admission.is_ok() {
+            Arc::from(frame.body.as_slice())
+        } else {
+            Arc::default()
+        },
         open: Arc::new(tokio::sync::Mutex::new(true)),
     };
     let body = frame.body;
+    let admission = match admission {
+        Ok(admission) => admission,
+        Err(error) => {
+            // Don't retain the request body or spawn a task waiting on the
+            // writer. The bounded egress queue applies backpressure here.
+            drop(body);
+            return match ctx.send_error(error).await {
+                Err(SubcModuleError::StaleRouteHandle(_)) => Ok(()),
+                Err(SubcModuleError::WriterClosed) => {
+                    dispatcher
+                        .undelivered_replies
+                        .fetch_add(1, Ordering::Relaxed);
+                    Err(SubcModuleError::WriterClosed)
+                }
+                result => result,
+            };
+        }
+    };
+    lock_in_flight(&dispatcher.in_flight)?.insert(key, ctx.cancelled.clone());
     let in_flight = Arc::clone(&dispatcher.in_flight);
-    // The module's classifier picks the pool from the raw body before the
-    // request takes a slot; the SDK passes the body on without interpreting it.
-    let (pool, op) = dispatcher.pools.classify(&body);
     let pool = pool.clone();
-    let wait = pool.start_waiting((handle.channel, handle.epoch, corr));
     dispatcher.clone().spawn_data(async move {
-        let waiting = WaitingRequest {
-            op,
-            channel: handle.channel,
-            corr,
+        let slot = match admission {
+            PermitAdmission::Acquired(permit) => PermitWaitOutcome::Acquired(permit),
+            PermitAdmission::Waiting(wait) => {
+                wait_for_permit(&pool, wait, request, &ctx.cancelled).await
+            }
+            PermitAdmission::Closed => PermitWaitOutcome::Closed,
         };
-        let permit = match wait_for_permit(&pool, wait, waiting, &ctx.cancelled).await {
+        let permit = match slot {
             PermitWaitOutcome::Acquired(permit) => Some(permit),
             // Cancelled while waiting: answered below at once, without a
             // slot, rather than after one frees.
@@ -3510,7 +3543,7 @@ where
                     .undelivered_replies
                     .fetch_add(1, Ordering::Relaxed);
                 if let Ok(mut guard) = in_flight.lock() {
-                    guard.remove(&(handle.channel, handle.epoch, corr));
+                    guard.remove(&key);
                 }
                 return;
             }
@@ -3526,9 +3559,9 @@ where
             catch_handler_panic(async { handler.handle(ctx.clone(), body).await }).await
         };
         let panicked = outcome.is_err();
-        let outcome = outcome.unwrap_or_else(|()| HandlerOutcome::Error {
-            code: "internal".to_string(),
-            message: "module handler panicked".to_string(),
+        let outcome = outcome.unwrap_or_else(|()| {
+            let ErrorBody { code, message, .. } = handler_panic_error();
+            HandlerOutcome::Error { code, message }
         });
         match send_handler_outcome(&ctx, outcome).await {
             // A route GOODBYE/rebind withdraws the reply destination. Dropping
@@ -3547,7 +3580,7 @@ where
             Ok(()) => {}
         }
         if let Ok(mut guard) = in_flight.lock() {
-            guard.remove(&(handle.channel, handle.epoch, corr));
+            guard.remove(&key);
         }
     });
     Ok(())
@@ -3635,24 +3668,25 @@ async fn send_handler_outcome(
             ctx.send_frame(FrameType::Response, flags, body).await
         }
         HandlerOutcome::Error { code, message } => {
-            let body = serde_json::to_vec(&ErrorBody::new(code, message))
-                .map_err(SubcModuleError::Json)?;
-            ctx.send_frame(FrameType::Error, data_flags(), body).await
+            ctx.send_error(ErrorBody::new(code, message)).await
         }
         HandlerOutcome::ErrorWithDetail {
             code,
             message,
             detail,
         } => {
-            let body = serde_json::to_vec(&ErrorBody::new(code, message).with_detail(detail))
-                .map_err(SubcModuleError::Json)?;
-            ctx.send_frame(FrameType::Error, data_flags(), body).await
+            ctx.send_error(ErrorBody::new(code, message).with_detail(detail))
+                .await
         }
         HandlerOutcome::Streamed => {
             ctx.send_frame(FrameType::StreamEnd, data_flags(), Vec::new())
                 .await
         }
     }
+}
+
+fn handler_panic_error() -> ErrorBody {
+    ErrorBody::new("internal", "module handler panicked")
 }
 
 /// Catch unwinds across every poll, including construction of the handler future.

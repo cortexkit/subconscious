@@ -215,7 +215,9 @@ async fn terminal_send_failure_is_reported_to_dispatcher() {
     );
     handle.install_route(handle.route_handle(1, 1)).unwrap();
     let frame = Frame::build(FrameType::Request, data_flags(), 1, 1, 42, Vec::new()).unwrap();
-    spawn_data_request(frame, tx, Arc::new(Echo), dispatcher.clone(), handle).unwrap();
+    spawn_data_request(frame, tx, Arc::new(Echo), dispatcher.clone(), handle)
+        .await
+        .unwrap();
     timeout(Duration::from_secs(1), dispatcher.failed.cancelled())
         .await
         .unwrap();

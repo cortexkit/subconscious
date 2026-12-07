@@ -12,22 +12,29 @@ use std::{
     collections::HashMap,
     fmt,
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
+use subc_protocol::ErrorBody;
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError},
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{ModuleHandle, RequestKey, DISPATCH_SATURATION_WAIT, HANDLER_TASK_CAPACITY};
+use crate::{
+    handler_panic_error, ModuleHandle, RequestKey, DISPATCH_SATURATION_WAIT, HANDLER_TASK_CAPACITY,
+};
 
 /// How long a data request waits for a handler slot before the SDK logs a
 /// warning about it. The warning is logged once, while the request is still
 /// waiting.
 pub(crate) const PERMIT_WAIT_WARNING: Duration = Duration::from_secs(2);
+const WAIT_REFUSAL_WARNING_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The handler-slot pool a data request waits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,6 +106,13 @@ impl Default for RequestClass {
 }
 
 type Classifier = dyn Fn(&[u8]) -> RequestClass + Send + Sync;
+type Refuse = dyn Fn(&[u8]) -> ErrorBody + Send + Sync;
+
+#[derive(Clone)]
+struct WaitLimit {
+    max_waiting: usize,
+    refuse: Arc<Refuse>,
+}
 
 /// How a module's data requests share handler slots, returned from
 /// [`ModuleHandler::request_pools`](crate::ModuleHandler::request_pools).
@@ -111,6 +125,7 @@ type Classifier = dyn Fn(&[u8]) -> RequestClass + Send + Sync;
 #[non_exhaustive]
 pub struct RequestPools {
     long_held: Option<(usize, Arc<Classifier>)>,
+    long_held_wait_limit: Option<WaitLimit>,
 }
 
 impl RequestPools {
@@ -138,6 +153,32 @@ impl RequestPools {
         F: Fn(&[u8]) -> RequestClass + Send + Sync + 'static,
     {
         self.long_held = Some((limit.max(1), Arc::new(classifier)));
+        self
+    }
+
+    /// Limit how many data requests may wait for a long-held slot, not
+    /// counting requests that already hold one. By default the wait is
+    /// unbounded. With `max_waiting` set to 0, requests never queue.
+    ///
+    /// When both the slots and the queue are full, the SDK calls `refuse`
+    /// with the raw request body and sends its [`ErrorBody`] on that request
+    /// without running the handler or taking a slot. The callback runs on
+    /// the task reading the connection, so it must be cheap and not block.
+    /// If it panics, the caller receives the same error as for a handler
+    /// panic, but the connection stays open.
+    ///
+    /// Set a bound if long-held requests can wait for a person: otherwise
+    /// queued request bodies can build up in memory while the slots are held.
+    /// This setting only applies with [`RequestPools::with_long_held`]; the
+    /// two builders can be called in either order. The default pool is unchanged.
+    pub fn with_long_held_wait_limit<F>(mut self, max_waiting: usize, refuse: F) -> Self
+    where
+        F: Fn(&[u8]) -> ErrorBody + Send + Sync + 'static,
+    {
+        self.long_held_wait_limit = Some(WaitLimit {
+            max_waiting,
+            refuse: Arc::new(refuse),
+        });
         self
     }
 
@@ -171,6 +212,8 @@ pub struct RequestPoolSnapshot {
     /// How long the request that has waited longest has been waiting, or
     /// `None` when no request is waiting.
     pub oldest_wait: Option<Duration>,
+    /// Requests refused by this pool's wait limit on this connection.
+    pub refused: usize,
 }
 
 type WaitingRequests = Arc<Mutex<HashMap<RequestKey, Instant>>>;
@@ -188,6 +231,7 @@ pub(crate) struct PermitPool {
     /// work, so health and snapshots can read it without queueing behind the
     /// work they measure.
     pub(crate) waiting: WaitingRequests,
+    bounded_wait: Option<Arc<BoundedWait>>,
 }
 
 impl PermitPool {
@@ -197,6 +241,7 @@ impl PermitPool {
             limit,
             permits: Arc::new(Semaphore::new(limit)),
             waiting: Arc::new(Mutex::new(HashMap::new())),
+            bounded_wait: None,
         }
     }
 
@@ -210,16 +255,41 @@ impl PermitPool {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Record that the request `key` has started waiting for a slot in this
-    /// pool. The record is removed when the returned guard drops.
-    pub(crate) fn start_waiting(&self, key: RequestKey) -> PermitWait {
+    /// Reserve a slot or queue entry. An unbounded pool keeps the usual path
+    /// of acquiring slots from the spawned request tasks.
+    pub(crate) fn admit(
+        &self,
+        key: RequestKey,
+        request: &WaitingRequest,
+        body: &[u8],
+    ) -> Result<PermitAdmission, ErrorBody> {
+        let mut waiting = self.lock_waiting();
+        if let Some(bounded) = &self.bounded_wait {
+            // Don't take a slot ahead of requests whose tasks haven't yet
+            // polled the semaphore. Registering them here lets them count
+            // toward the bound even before those tasks run.
+            if waiting.is_empty() {
+                match Arc::clone(&self.permits).try_acquire_owned() {
+                    Ok(permit) => return Ok(PermitAdmission::Acquired(permit)),
+                    Err(TryAcquireError::Closed) => return Ok(PermitAdmission::Closed),
+                    Err(TryAcquireError::NoPermits) => {}
+                }
+            } else if self.permits.is_closed() {
+                return Ok(PermitAdmission::Closed);
+            }
+            let count = waiting.len();
+            if count >= bounded.config.max_waiting {
+                drop(waiting);
+                return Err(bounded.refuse(self, request, count, body));
+            }
+        }
         let since = Instant::now();
-        self.lock_waiting().insert(key, since);
-        PermitWait {
+        waiting.insert(key, since);
+        Ok(PermitAdmission::Waiting(PermitWait {
             waiting: Arc::clone(&self.waiting),
             key,
             since,
-        }
+        }))
     }
 
     pub(crate) fn snapshot(&self) -> RequestPoolSnapshot {
@@ -233,6 +303,10 @@ impl PermitPool {
             limit: self.limit,
             waiting: count,
             oldest_wait,
+            refused: self
+                .bounded_wait
+                .as_ref()
+                .map_or(0, |bounded| bounded.refused.load(Ordering::Relaxed)),
         }
     }
 
@@ -277,6 +351,76 @@ impl Drop for PermitWait {
     }
 }
 
+pub(crate) enum PermitAdmission {
+    Acquired(OwnedSemaphorePermit),
+    Waiting(PermitWait),
+    Closed,
+}
+
+/// A connection's refusal settings, count, and log limits for the long-held pool.
+struct BoundedWait {
+    config: WaitLimit,
+    refused: AtomicUsize,
+    last_warning: Mutex<Option<Instant>>,
+    panic_logged: AtomicBool,
+}
+
+impl BoundedWait {
+    fn new(config: WaitLimit) -> Self {
+        Self {
+            config,
+            refused: AtomicUsize::new(0),
+            last_warning: Mutex::new(None),
+            panic_logged: AtomicBool::new(false),
+        }
+    }
+
+    fn refuse(
+        &self,
+        pool: &PermitPool,
+        request: &WaitingRequest,
+        waiting: usize,
+        body: &[u8],
+    ) -> ErrorBody {
+        self.refused.fetch_add(1, Ordering::Relaxed);
+        let warn = {
+            let mut last = self.last_warning.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if last.is_none_or(|last| now - last >= WAIT_REFUSAL_WARNING_INTERVAL) {
+                *last = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        if warn {
+            tracing::warn!(
+                op = request.op.unwrap_or("<none>"),
+                pool = pool.pool.name(),
+                in_use = pool.in_use(),
+                limit = pool.limit,
+                waiting,
+                max_waiting = self.config.max_waiting,
+                channel = request.channel,
+                corr = request.corr,
+                "data request refused because the handler slot queue is full",
+            );
+        }
+        catch_unwind(AssertUnwindSafe(|| (self.config.refuse)(body))).unwrap_or_else(|_| {
+            if !self.panic_logged.swap(true, Ordering::Relaxed) {
+                tracing::error!(
+                    op = request.op.unwrap_or("<none>"),
+                    pool = pool.pool.name(),
+                    channel = request.channel,
+                    corr = request.corr,
+                    "the module's long-held wait refusal callback panicked",
+                );
+            }
+            handler_panic_error()
+        })
+    }
+}
+
 /// The pools of one connection and the module's classifier.
 pub(crate) struct DispatchPools {
     pub(crate) default: PermitPool,
@@ -293,7 +437,11 @@ impl DispatchPools {
         Self {
             default: PermitPool::new(RequestPool::Default, default_limit),
             long_held: config.long_held.map(|(limit, classifier)| {
-                (PermitPool::new(RequestPool::LongHeld, limit), classifier)
+                let mut pool = PermitPool::new(RequestPool::LongHeld, limit);
+                pool.bounded_wait = config
+                    .long_held_wait_limit
+                    .map(|config| Arc::new(BoundedWait::new(config)));
+                (pool, classifier)
             }),
         }
     }
@@ -358,7 +506,7 @@ pub(crate) enum PermitWaitOutcome {
     Closed,
 }
 
-/// Where a waiting request came from, for the slow-wait warning.
+/// Where a request came from, for slow-wait and refusal logs.
 pub(crate) struct WaitingRequest {
     pub(crate) op: Option<&'static str>,
     pub(crate) channel: u16,

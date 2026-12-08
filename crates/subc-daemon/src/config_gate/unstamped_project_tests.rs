@@ -414,6 +414,17 @@ impl Wire {
     }
 
     async fn get(&mut self, project: Option<&str>) -> ConfigGetReply {
+        let frame = self.get_frame(project).await;
+        assert_eq!(
+            frame.header.ty,
+            FrameType::Response,
+            "{}",
+            String::from_utf8_lossy(&frame.body)
+        );
+        serde_json::from_slice(&frame.body).unwrap()
+    }
+
+    async fn get_frame(&mut self, project: Option<&str>) -> Frame {
         let request = Frame::build(
             FrameType::Request,
             control_flags(),
@@ -428,20 +439,51 @@ impl Wire {
         let run = handler.handle_control_frame(ctx, request);
         let reply = async {
             let mut frame = self.outbound.recv().await.unwrap();
-            assert_eq!(frame.frame.header.ty, FrameType::Response);
             frame.flushed.take().unwrap().send(()).unwrap();
-            serde_json::from_slice(&frame.frame.body).unwrap()
+            frame.frame
         };
         // A refusal returns a frame directly, rather than waiting for a flush.
         tokio::pin!(run, reply);
         tokio::select! {
-            response = &mut run => panic!("get refused: {response:?}"),
+            response = &mut run => {
+                let [response] = <[Frame; 1]>::try_from(response.unwrap()).unwrap();
+                response
+            }
             response = &mut reply => {
                 assert!(run.await.unwrap().is_empty());
                 response
             }
         }
     }
+}
+
+#[tokio::test]
+async fn unstamped_bare_get_ignores_missing_program_without_a_project_provider() {
+    use crate::config_gate::project_registry::EntorhinalProjectRegistry;
+
+    let mut rig = unstamped();
+    Arc::get_mut(&mut rig.owner).unwrap().capturer.projects =
+        Arc::new(EntorhinalProjectRegistry::new(
+            Arc::new(crate::Registry::default()),
+            Arc::new(ForwardingTable::default()),
+        ));
+    std::fs::write(rig.rig.path.join("cortexkit/a.jsonc"), b"{\"limit\":7}").unwrap();
+    std::fs::remove_file(rig.rig.path.join("program")).unwrap();
+    let mut wire = Wire::new(&rig);
+
+    let reply = wire.get(None).await;
+    assert!(reply.pending.is_none());
+    let view = reply.active.unwrap();
+    assert_eq!(view.effective["limit"], 7);
+    assert_eq!(view.generation, 0);
+    assert_eq!(view.status, ConfigStatus::Unstamped);
+    assert!(view.attempt.is_none());
+    assert!(view.project_id.is_none());
+
+    let refused = wire.get_frame(Some("P")).await;
+    assert_eq!(refused.header.ty, FrameType::Error);
+    let error: subc_protocol::ErrorBody = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(error.code, "project_registry_unavailable");
 }
 
 #[tokio::test]

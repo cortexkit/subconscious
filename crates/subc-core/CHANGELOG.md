@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.110
+
+- Give `ck config plan` 30 seconds to receive a plan or the daemon's typed timeout refusal.
+
 ## 0.24.109
 
 - `ck setup` on a fresh computer grants AFT and Magic Context their vault access right after the Credential Vault is installed, not while placing them, when `ck auth` does not exist yet. Before this, a fresh install stopped at AFT. Without a vault, no part asks for grants.

@@ -159,6 +159,74 @@ fn edit_plan_handler(
 }
 
 #[tokio::test]
+async fn config_plan_silent_reviewer_is_refused_before_cli_deadline() {
+    use subc_protocol::manifest::{Concurrency, ModuleManifest};
+
+    struct Admitted;
+    impl crate::config_gate::ReviewAdmission for Admitted {
+        fn check(&self, _: &crate::registry::ModuleRegistration) -> Result<(), GateError> {
+            Ok(())
+        }
+    }
+
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-silent-reviewer");
+    let (handler, ctx, _owner_outbound) = edit_plan_handler(
+        &root,
+        b"{\"limit\":7}",
+        json!({"limit":{"type":"integer","description":"Limit","default":1}}),
+    );
+    let handler = handler.with_config_review_admission(Arc::new(Admitted));
+    let reviewer = ConnectionId::new(10);
+    handler
+        .registry
+        .register_with_control_ops(
+            ModuleManifest::builder("demo", "0.1.0").build(),
+            subc_protocol::PROTOCOL_VERSION,
+            reviewer,
+            vec!["config.review".into()],
+        )
+        .unwrap();
+    let (tx, mut outbound) = tokio::sync::mpsc::channel(8);
+    handler
+        .forwarding
+        .register_module_connection(
+            reviewer,
+            "demo".into(),
+            subc_protocol::PROTOCOL_VERSION,
+            Concurrency::ModuleManaged,
+            crate::FrameSink::new(tx),
+        )
+        .unwrap();
+
+    // Pause after the blocking preparation so we can exercise the real RPC
+    // deadline without sleeping for 25 seconds.
+    let request = frame(json!({"op":"config.plan"}));
+    let corr = request.header.corr;
+    let mut plan = Box::pin(handler.handle_control_frame(&ctx, request));
+    let review = tokio::select! {
+        reply = &mut plan => panic!("plan returned before review: {reply:?}"),
+        review = outbound.recv() => review.unwrap().frame,
+    };
+    assert_eq!(review.header.ty, FrameType::Request);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&review.body).unwrap()["op"],
+        "config.review"
+    );
+    tokio::time::pause();
+    let [reply] = <[Frame; 1]>::try_from(
+        tokio::time::timeout(Duration::from_secs(29), plan)
+            .await
+            .expect("daemon must reply before the CLI's 30-second deadline")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply.header.corr, corr);
+    assert_eq!(reply.header.ty, FrameType::Error);
+    let error: ErrorBody = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(error.code, "config_review_timeout");
+}
+
+#[tokio::test]
 async fn config_plan_vectors_match_real_handler_bytes() {
     use sha2::{Digest as _, Sha256};
     let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors");

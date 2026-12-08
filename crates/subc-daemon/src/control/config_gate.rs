@@ -1,4 +1,5 @@
 use subc_control::config::{ConfigControlRequest, ConfigControlResponse};
+use subc_protocol::config::{ConfigGetRequest, ConfigView};
 
 use super::*;
 mod admission;
@@ -17,6 +18,10 @@ pub(super) const CONFIG_SETTINGS_SURFACE_ENABLED: bool = true;
 
 /// Bound each immutable module review so an unanswered request cannot approve a plan.
 const CONFIG_REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Bound the entire config.plan request, leaving time to return the refusal
+/// before ck's 30-second response deadline.
+const CONFIG_PLAN_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// After a phone answer, lock waits and freshness work have thirty seconds to
 /// reach durable publication. Publication already started returns its real result.
@@ -55,38 +60,87 @@ pub(super) fn is_module_config_op(op: &str) -> bool {
     matches!(op, "config.declare" | "config.get" | "config.applied")
 }
 
-/// One WARN per refused module settings operation, naming the daemon's own
-/// refusal code and message so a module owner can see in the daemon log why
-/// their declaration was not admitted. Request bodies and settings values are
-/// never logged.
-fn log_module_config_refused(
-    op: &str,
-    module_id: &str,
-    code: &str,
-    message: &str,
+struct ModuleConfigLog<'a> {
+    op: &'a str,
+    module_id: String,
     connection_id: ConnectionId,
-) {
-    warn!(
-        target: "control",
-        op,
-        module_id = ?module_id,
-        code,
-        message = ?message,
-        connection_id = connection_id.get(),
-        "module config op refused"
-    );
+    correlation_id: u64,
+    scope: Option<String>,
+    started: Instant,
+    recorded: bool,
 }
 
-/// One INFO per admitted settings declaration. Admissions are rare (once per
-/// connection), unlike `config.get`/`config.applied` which stay quiet.
-fn log_module_config_admitted(module_id: &str, active: bool, connection_id: ConnectionId) {
-    info!(
-        target: "control",
-        module_id = ?module_id,
-        active,
-        connection_id = connection_id.get(),
-        "module settings declaration admitted"
-    );
+impl ModuleConfigLog<'_> {
+    fn refused(&mut self, code: &str, message: &str) {
+        if code != "anchor_pending" {
+            warn!(
+                target: "control",
+                op = self.op,
+                module_id = self.module_id.as_str(),
+                code,
+                message = (self.op == "config.applied").then_some(tracing::field::debug(message)),
+                connection_id = self.connection_id.get(),
+                "module config op refused"
+            );
+        }
+        self.outcome(code, None);
+    }
+
+    fn outcome(&mut self, result: &str, view: Option<&ConfigView>) {
+        if !matches!(self.op, "config.declare" | "config.get") {
+            return;
+        }
+        self.recorded = true;
+        info!(
+            target: "control",
+            op = self.op,
+            module_id = self.module_id.as_str(),
+            connection_id = self.connection_id.get(),
+            correlation_id = self.correlation_id,
+            scope = self.scope.as_deref().unwrap_or("user"),
+            elapsed_ms = self.started.elapsed().as_millis() as u64,
+            result,
+            generation = view.map(|view| view.generation),
+            status = view.map(|view| view.status.as_str()),
+            "module config op completed"
+        );
+    }
+
+    fn declaration_admitted(&mut self, active: bool) {
+        self.recorded = true;
+        info!(
+            target: "control",
+            op = self.op,
+            module_id = self.module_id.as_str(),
+            active,
+            connection_id = self.connection_id.get(),
+            correlation_id = self.correlation_id,
+            scope = "user",
+            elapsed_ms = self.started.elapsed().as_millis() as u64,
+            result = "delivered",
+            "module settings declaration admitted"
+        );
+    }
+
+    async fn wait_for_owner<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        match tokio::time::timeout(Duration::from_secs(2), &mut work).await {
+            Ok(output) => output,
+            Err(_) => {
+                info!(
+                    target: "control",
+                    op = self.op,
+                    module_id = self.module_id.as_str(),
+                    connection_id = self.connection_id.get(),
+                    correlation_id = self.correlation_id,
+                    scope = self.scope.as_deref().unwrap_or("user"),
+                    elapsed_ms = self.started.elapsed().as_millis() as u64,
+                    "module config get still waiting on blocking owner work"
+                );
+                work.await
+            }
+        }
+    }
 }
 
 impl PrivilegedRequest for ConfigControlRequest {
@@ -199,14 +253,40 @@ impl ControlHandler {
         frame: Frame,
         op: &str,
     ) -> Result<Vec<Frame>, RouterError> {
+        let started = Instant::now();
+        let get =
+            (op == "config.get").then(|| serde_json::from_slice::<ConfigGetRequest>(&frame.body));
+        let mut log = ModuleConfigLog {
+            op,
+            module_id: "unknown".into(),
+            connection_id: ctx.connection_id,
+            correlation_id: frame.header.corr,
+            scope: get
+                .as_ref()
+                .and_then(|request| request.as_ref().ok())
+                .and_then(|request| request.project_id.clone()),
+            started,
+            recorded: false,
+        };
+        let result = self
+            .handle_module_config_request_inner(ctx, frame, get, &mut log)
+            .await;
+        if result.is_err() && !log.recorded {
+            log.outcome("backend_error", None);
+        }
+        result
+    }
+
+    async fn handle_module_config_request_inner(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+        get: Option<serde_json::Result<ConfigGetRequest>>,
+        log: &mut ModuleConfigLog<'_>,
+    ) -> Result<Vec<Frame>, RouterError> {
+        let op = log.op;
         let Some(runtime) = self.config_runtime.clone() else {
-            log_module_config_refused(
-                op,
-                "unknown",
-                "config_gate_inactive",
-                "no config store configured",
-                ctx.connection_id,
-            );
+            log.refused("config_gate_inactive", "no config store configured");
             return Ok(vec![control_error_frame(
                 &frame,
                 "config_gate_inactive",
@@ -218,12 +298,9 @@ impl ControlHandler {
             .get_module_by_connection(ctx.connection_id)
             .map_err(|error| RouterError::backend(0, frame.header.corr, error.to_string()))?;
         let Some(registration) = registration else {
-            log_module_config_refused(
-                op,
-                "unknown",
+            log.refused(
                 "not_registered",
                 "module config operations require a registered connection",
-                ctx.connection_id,
             );
             return Ok(vec![control_error_frame(
                 &frame,
@@ -232,6 +309,7 @@ impl ControlHandler {
             )?]);
         };
         let module = registration.manifest.module_id.clone();
+        log.module_id.clone_from(&module);
         let gate = runtime
             .module_gate(&module)
             .map_err(|e| RouterError::backend(0, frame.header.corr, e.to_string()))?;
@@ -252,12 +330,9 @@ impl ControlHandler {
             .map_err(|error| RouterError::backend(0, frame.header.corr, error.to_string()))?
             .is_some_and(|r| r.connection_id == ctx.connection_id);
         if !active && !candidate {
-            log_module_config_refused(
-                op,
-                &module,
+            log.refused(
                 "not_delivery_target",
                 "connection is no longer the active or candidate delivery target",
-                ctx.connection_id,
             );
             return Ok(vec![control_error_frame(
                 &frame,
@@ -285,24 +360,19 @@ impl ControlHandler {
                 }
             }
             "config.get" => {
-                let request =
-                    serde_json::from_slice::<subc_protocol::config::ConfigGetRequest>(&body)
-                        .map_err(|_| {
-                            GateError::new("invalid_control_body", "malformed config.get request")
-                        });
-                match request {
-                    Ok(request) => {
+                match get {
+                    Some(Ok(request)) => {
                         let module_id = module.clone();
                         let get = async {
                             if runtime.project_settings_enabled() && request.project_id.is_some() {
                                 let request = request.clone();
                                 let module = module_id.clone();
-                                let read = runtime
-                                    .on_blocking(move |owner| {
+                                let read = log
+                                    .wait_for_owner(runtime.on_blocking(move |owner| {
                                         owner.begin_unstamped_project_get(
                                             connection, module, request,
                                         )
-                                    })
+                                    }))
                                     .await?;
                                 if let Some(read) = read {
                                     // No delivery or module gate may wait on a repository mount.
@@ -312,9 +382,13 @@ impl ControlHandler {
                                     return Ok(reply);
                                 }
                             }
-                            config_work(runtime.clone(), ConfigWake::None, move |owner| {
-                                owner.module_get_for_rpc(connection, &module_id, request)
-                            })
+                            log.wait_for_owner(config_work(
+                                runtime.clone(),
+                                ConfigWake::None,
+                                move |owner| {
+                                    owner.module_get_for_rpc(connection, &module_id, request)
+                                },
+                            ))
                             .await
                         };
                         match get.await {
@@ -331,7 +405,10 @@ impl ControlHandler {
                             Err(error) => Err(error),
                         }
                     }
-                    Err(error) => Err(error),
+                    _ => Err(GateError::new(
+                        "invalid_control_body",
+                        "malformed config.get request",
+                    )),
                 }
             }
             "config.applied" => {
@@ -356,13 +433,6 @@ impl ControlHandler {
         };
         match result {
             Ok(response) => {
-                if op == "config.declare" {
-                    log_module_config_admitted(
-                        &registration.manifest.module_id,
-                        active,
-                        connection,
-                    );
-                }
                 let response =
                     control_response_body_frame(&frame, &response, "module config response")?;
                 if let Some(view) = delivered_view {
@@ -381,8 +451,8 @@ impl ControlHandler {
                             .filter(|_| view.declaration_pending.is_some()))
                         .and_then(|view| view.attempt.map(|attempt| (view.generation, attempt)));
                     let writing_project = project.clone();
-                    let window = runtime
-                        .on_blocking(move |owner| {
+                    let window = log
+                        .wait_for_owner(runtime.on_blocking(move |owner| {
                             if active {
                                 if let Some((generation, attempt)) = selected {
                                     owner.delivery_write_started_for(
@@ -395,7 +465,7 @@ impl ControlHandler {
                                 }
                             }
                             owner.delivery_window_for(connection, writing_project.as_deref())
-                        })
+                        }))
                         .await
                         .map_err(|error| {
                             RouterError::backend(0, frame.header.corr, error.to_string())
@@ -418,6 +488,7 @@ impl ControlHandler {
                         active,
                         frame.header.corr,
                     )? {
+                        log.outcome("not_delivery_target", None);
                         return Ok(vec![]);
                     }
                     drop(module_guard.take());
@@ -425,6 +496,13 @@ impl ControlHandler {
                         tokio::time::timeout_at(write_deadline, ctx.egress.send_flushed(response))
                             .await;
                     let flushed_at = tokio::time::Instant::now();
+                    match &flushed {
+                        Ok(Ok(())) => {
+                            log.outcome("delivered", view.pending.as_ref().or(view.active.as_ref()))
+                        }
+                        Ok(Err(_)) => log.outcome("flush_failed", None),
+                        Err(_) => log.outcome("flush_timed_out", None),
+                    }
                     let _gate = gate.lock().await;
                     let current_project = project.clone();
                     let current_window = runtime
@@ -509,6 +587,9 @@ impl ControlHandler {
                     }
                     Ok(vec![])
                 } else {
+                    if op == "config.declare" {
+                        log.declaration_admitted(active);
+                    }
                     Ok(vec![response])
                 }
             }
@@ -519,16 +600,7 @@ impl ControlHandler {
                     })
                     .await;
                 }
-                // anchor_pending is an expected wait that the module retries, not a refusal.
-                if error.code != "anchor_pending" {
-                    log_module_config_refused(
-                        op,
-                        &registration.manifest.module_id,
-                        &error.code,
-                        &error.detail,
-                        connection,
-                    );
-                }
+                log.refused(&error.code, &error.detail);
                 Ok(vec![
                     self.config_request_error_frame(&frame, op, true, error)?
                 ])
@@ -1186,6 +1258,17 @@ impl ControlHandler {
                     .await
                 }
             }
+            request @ ConfigControlRequest::Plan { .. } => tokio::time::timeout(
+                CONFIG_PLAN_TIMEOUT,
+                self.execute_config_plan(runtime, request),
+            )
+            .await
+            .map_err(|_| {
+                GateError::new(
+                    "config_review_timeout",
+                    "config.plan exceeded its 25-second deadline; no approval was requested",
+                )
+            })?,
             request => self.execute_config_plan(runtime, request).await,
         }
     }

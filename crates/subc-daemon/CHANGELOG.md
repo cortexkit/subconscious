@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.59.5
+
+- Serve unstamped user settings without capturing program files, log module settings request outcomes, and bound `config.plan` to 25 seconds.
+
 ## 0.59.4
 
 - Test only: the carried-stop containment test waits for the roster to remove a

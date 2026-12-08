@@ -1,6 +1,9 @@
 use super::*;
 use subc_control::config::ConfigControlRequest as Request;
 
+// The daemon bounds config.plan to 25 seconds; allow time for the reply to arrive.
+const PLAN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(super) const HELP: &str = "ck config — configuration gate\n\nusage:\n  ck config status|plan|stamp|unstamp|history\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nPlans, stamps, unstamps and rollbacks only prepare a view. Apply its digest to\nrequest approval on a trusted surface; terminal output is not approval.\nRevert restores the approved settings files covered by a pending capture plan.\nplace-program is available only with the daemon's dev-placement feature.\n";
 
 impl CkClient {
@@ -126,6 +129,8 @@ pub(super) async fn run(
     let places = matches!(request, Request::PlaceProgram { .. });
     let timeout = if applies {
         CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET)
+    } else if matches!(request, Request::Plan { .. }) {
+        PLAN_RESPONSE_TIMEOUT
     } else {
         CONTROL_RESPONSE_TIMEOUT
     };
@@ -181,6 +186,53 @@ fn describe_channel(value: Option<&mut Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn config_cli_plan_receives_delayed_typed_refusal() {
+        let (stream, mut server) = tokio::io::duplex(1024);
+        let mut client = CkClient {
+            path: PathBuf::from("scripted-connection.json"),
+            info: ConnectionInfo {
+                schema: connection_file::SCHEMA_VERSION,
+                wire_version: Some(subc_protocol::PROTOCOL_VERSION),
+                endpoints: vec![],
+                key: connection_file::generate_key().unwrap(),
+                daemon_id: connection_file::generate_daemon_id().unwrap(),
+                pid: std::process::id(),
+                daemon_ver: "scripted-test-daemon".into(),
+            },
+            stream: Box::new(stream),
+            next_corr: 1,
+        };
+        let daemon = async {
+            let request = read_frame(&mut server).await.unwrap().unwrap();
+            let body: Request = serde_json::from_slice(&request.body).unwrap();
+            assert!(matches!(body, Request::Plan { .. }));
+            // The daemon can use its full 25-second budget before sending the error.
+            time::sleep(Duration::from_secs(26)).await;
+            let reply = Frame::build(
+                FrameType::Error,
+                request.header.flags,
+                0,
+                0,
+                request.header.corr,
+                serde_json::to_vec(
+                    &json!({"code":"config_review_timeout","message":"plan timed out"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            write_frame(&mut server, &reply).await.unwrap();
+        };
+        let Command::Config(request) = parse(&["plan".into()]).unwrap() else {
+            panic!("expected a config.plan request");
+        };
+        let (result, ()) = tokio::join!(run(&mut client, request, true.into()), daemon);
+        assert!(
+            matches!(result, Err(CkError::Rejected { code: Some(ref code), .. }) if code == "config_review_timeout"),
+            "{result:?}"
+        );
+    }
 
     #[test]
     fn config_cli_parses_revert_with_exactly_one_digest() {

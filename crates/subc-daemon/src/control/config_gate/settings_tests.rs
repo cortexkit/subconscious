@@ -1714,7 +1714,7 @@ async fn module_config_declare_refusal_logs_warn_with_code() {
     // Connection 77 is observed but never registered as a module, so the
     // declare is refused before the body is even parsed.
     let (ctx, _rx) = context();
-    let (output, _guard) = log_capture(tracing::Level::WARN);
+    let (output, _guard) = log_capture(tracing::Level::INFO);
     let reply = handler
         .handle_control_frame(&ctx, request(json!({"op": "config.declare"})))
         .await
@@ -1728,10 +1728,26 @@ async fn module_config_declare_refusal_logs_warn_with_code() {
         .find(|line| line.contains("module config op refused"))
         .unwrap_or_else(|| panic!("a refused declare logs one WARN line: {logs}"));
     for field in [
+        "WARN",
         "op=\"config.declare\"",
         "module_id=\"unknown\"",
         "code=\"not_registered\"",
     ] {
         assert!(line.contains(field), "missing {field} in {line}");
+    }
+    let outcomes: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("module config op completed"))
+        .collect();
+    assert_eq!(outcomes.len(), 1, "{logs}");
+    for field in [
+        "INFO",
+        "connection_id=77",
+        "correlation_id=91",
+        "scope=\"user\"",
+        "elapsed_ms=",
+        "result=\"not_registered\"",
+    ] {
+        assert!(outcomes[0].contains(field), "missing {field} in {logs}");
     }
 }

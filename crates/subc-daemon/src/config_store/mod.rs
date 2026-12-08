@@ -28,6 +28,7 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+use subc_config::ApprovalChannel;
 use subc_os::config_keychain::{
     AnchorState, KeychainError, KeychainState, KeychainStore, StoreAnchor, StoreKey,
 };
@@ -37,6 +38,8 @@ pub const STORE_FILE: &str = "approved.json";
 /// Bound both reads and publications so a successful commit remains readable.
 pub const STORE_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 const KEYCHAIN_SERVICE: &str = "com.cortexkit.subc.config-gate";
+// A build-version floor would block undo even to releases that read `no_check_by_setting`.
+const FIRST_RELEASE_READING_NO_CHECK_BY_SETTING: &str = "0.59.0";
 
 fn wall_time_ms() -> u64 {
     std::time::SystemTime::now()
@@ -788,6 +791,26 @@ impl ConfigStore {
             .or(self.unanchored_ack.as_ref().map(|ack| &ack.visible))
             .unwrap_or(&self.envelope.body))
     }
+
+    /// Check loaded history before planning or publishing. Reads remain available.
+    pub(crate) fn ensure_history_writable(&self) -> Result<(), StoreError> {
+        let body = &self.envelope.body;
+        let channels = body
+            .generations
+            .values()
+            .map(|entry| entry.generation.approval_channel)
+            .chain(body.pruned.values().map(|entry| entry.approval_channel));
+        for channel in channels {
+            if channel == ApprovalChannel::Unrecognized {
+                return Err(StoreError::new(
+                    StoreErrorCode::InvalidState,
+                    "the settings history was written by a newer daemon",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn status(&mut self) -> StoreStatus {
         let _ = self.check();
         self.loaded_status()
@@ -941,6 +964,17 @@ fn hash(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+fn approval_version_floor(channel: ApprovalChannel) -> Result<Option<&'static str>, StoreError> {
+    match channel {
+        ApprovalChannel::Unrecognized => Err(StoreError::new(
+            StoreErrorCode::InvalidState,
+            "unrecognized approval channel for this commit",
+        )),
+        ApprovalChannel::NoCheckBySetting => Ok(Some(FIRST_RELEASE_READING_NO_CHECK_BY_SETTING)),
+        _ => Ok(None),
+    }
+}
+
 impl ConfigStore {
     fn next_revision(&self, sealed: bool, fresh: bool) -> Result<u64, StoreError> {
         let previous = if sealed {
@@ -976,7 +1010,9 @@ impl ConfigStore {
         })
     }
 
-    fn publish(&mut self, body: StoreBody, fresh: bool, now_ms: u64) -> Result<(), StoreError> {
+    fn publish(&mut self, mut body: StoreBody, fresh: bool, now_ms: u64) -> Result<(), StoreError> {
+        // Check the original history before a pruned or rebuilt body can erase newer channels.
+        self.ensure_history_writable()?;
         // The degraded envelope is only an ungated runtime view. Publishing it
         // would replace the sealed record and prevent verification on key restore.
         if let Some(reason) = &self.degraded_key {
@@ -995,6 +1031,10 @@ impl ConfigStore {
                 .map_err(|e| StoreError::new(StoreErrorCode::StoreUnverified, e))?
                 .as_deref()
                 .map(hash);
+        }
+        // Recovery can rebuild history, but must not clear a floor already recorded.
+        if let Some(floor) = &self.envelope.body.min_daemon_version {
+            body.min_daemon_version = Some(floor.clone());
         }
         let sealed = self.envelope.integrity == IntegrityMode::Sealed;
         let revision = self.next_revision(sealed, fresh)?;
@@ -1111,9 +1151,9 @@ impl ConfigStore {
     ) -> Result<u64, StoreError> {
         self.delivery_ready()?;
         let kind = entry.kind;
-        if entry.generation.approval_channel == subc_config::ApprovalChannel::DevelopmentPlacement
-            && kind != CommitKind::Development
-        {
+        let channel = entry.generation.approval_channel;
+        let floor = approval_version_floor(channel)?;
+        if channel == ApprovalChannel::DevelopmentPlacement && kind != CommitKind::Development {
             return Err(StoreError::new(
                 StoreErrorCode::InvalidState,
                 "development placement is not an approval channel for this commit",
@@ -1143,6 +1183,9 @@ impl ConfigStore {
         entry.bind_project_bases(&self.envelope.body);
         entry.initialize_project_outcomes();
         let mut body = self.envelope.body.clone();
+        if body.min_daemon_version.is_none() {
+            body.min_daemon_version = floor.map(str::to_owned);
+        }
         body.apply_project_file_approvals(files, id)?;
         body.last_generation = id;
         body.base_revision = self.next_revision(
@@ -1227,6 +1270,7 @@ impl ConfigStore {
     }
 
     fn select_stamp_mode(&mut self) -> Result<(), StoreError> {
+        self.ensure_history_writable()?;
         if let Some(reason) = &self.degraded_key {
             return Err(StoreError::new(StoreErrorCode::StoreUnverified, reason));
         }
@@ -1241,9 +1285,9 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Approved recovery exits discard every record from the rejected store.
-    /// Only a present readable keychain item's high-water survives. The caller
-    /// supplies a newly validated file snapshot and approval, just as for stamp.
+    /// Approved recovery exits discard rejected history, but retain an already
+    /// loaded version floor and a readable keychain item's high-water mark.
+    /// The caller supplies a newly validated snapshot and approval, as for stamp.
     pub fn recovery_exit(
         &mut self,
         mut entry: HistoryEntry,
@@ -1260,6 +1304,7 @@ impl ConfigStore {
                 "not a recovery exit",
             ));
         }
+        let floor = approval_version_floor(entry.generation.approval_channel)?;
         self.select_stamp_mode()?;
         let revision =
             self.next_revision(self.envelope.integrity == IntegrityMode::Sealed, true)?;
@@ -1270,6 +1315,7 @@ impl ConfigStore {
             stamped,
             base_revision: revision,
             last_generation: 1,
+            min_daemon_version: floor.map(str::to_owned),
             approved: snapshot,
             daemon: DaemonPointers {
                 active: 1,
@@ -1549,7 +1595,18 @@ impl ConfigStore {
         self.delivery_ready()?;
         let mut body = self.envelope.body.clone();
         let mut warm_up = None;
-        let changed = match body.daemon.restart {
+        let restart = match body.daemon.restart {
+            Some(intent) if self.ensure_history_writable().is_err() => {
+                tracing::warn!(
+                    generation = intent.generation,
+                    attempted = intent.attempted,
+                    "settings history was written by a newer daemon; settings are read-only until it runs again; leaving daemon restart intent pending"
+                );
+                None
+            }
+            restart => restart,
+        };
+        let changed = match restart {
             None => false,
             Some(intent) if intent.attempted => {
                 if let Some(entry) = body.generations.get_mut(&intent.generation) {

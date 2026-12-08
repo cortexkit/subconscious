@@ -298,6 +298,8 @@ pub struct StoreBody {
     pub stamped: bool,
     pub base_revision: u64,
     pub last_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_daemon_version: Option<String>,
     pub approved: Snapshot,
     pub generations: BTreeMap<u64, HistoryEntry>,
     pub versions: Vec<(Tuple, Versions)>,

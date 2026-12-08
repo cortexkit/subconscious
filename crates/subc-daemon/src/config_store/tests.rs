@@ -94,6 +94,30 @@ impl Rig {
     fn replace(&self, bytes: &[u8]) {
         fs::write(self.path.join(STORE_FILE), bytes).unwrap();
     }
+
+    /// Simulate a sealed publication one revision ahead of the keychain anchor.
+    fn publish_sealed_fixture(&self, edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        use serde_json::json;
+
+        let previous = self.bytes();
+        let mut unsigned: serde_json::Value = serde_json::from_slice(&previous).unwrap();
+        unsigned["revision"] = json!(unsigned["revision"].as_u64().unwrap() + 1);
+        unsigned["previous_digest"] = json!(hash(&previous));
+        unsigned.as_object_mut().unwrap().remove("mac").unwrap();
+        edit(&mut unsigned["body"]);
+
+        let mut bytes = serde_json::to_vec(&unsigned).unwrap();
+        let envelope: Envelope = serde_json::from_slice(&bytes).unwrap();
+        let key = self.key.lock().unwrap().load().unwrap().unwrap().key;
+        // Sign the raw bytes: reserializing the envelope would lose unknown channel names.
+        let mac = envelope.mac_over_bytes(&key, &bytes);
+        assert_eq!(bytes.pop(), Some(b'}'));
+        bytes.extend_from_slice(b",\"mac\":");
+        bytes.extend(serde_json::to_vec(&mac).unwrap());
+        bytes.push(b'}');
+        self.replace(&bytes);
+        bytes
+    }
 }
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -306,6 +330,161 @@ fn config_store_seals_optional_presence_marker() {
     rig.replace(tampered.as_bytes());
     assert_eq!(rig.open(true).status().state, StoreState::StoreUnverified);
 }
+
+#[test]
+fn config_store_approval_floor_is_published_with_first_no_check_commit() {
+    use serde_json::{json, Value};
+
+    for sealed in [false, true] {
+        let rig = Rig::new();
+        let mut store = rig.open(sealed);
+        commit(&mut store, CommitKind::Stamp);
+        commit(&mut store, CommitKind::Approved);
+        let disk_body = || serde_json::from_slice::<Value>(&rig.bytes()).unwrap()["body"].clone();
+        assert!(disk_body().get("min_daemon_version").is_none());
+
+        let mut approval = entry(CommitKind::Approved);
+        approval.generation.approval_channel = ApprovalChannel::NoCheckBySetting;
+        approval.generation.presence_skipped = Some("settings_no_prompt".into());
+        let sequence = store.publication_sequence();
+        let generation = store
+            .commit_generation(approval.clone(), snapshot(2, 1), snapshot(2, 1), 13)
+            .unwrap();
+        assert_eq!(store.publication_sequence(), sequence + 1);
+        let body = disk_body();
+        let id = generation.to_string();
+        assert_eq!(body["min_daemon_version"], json!("0.59.0"));
+        assert_eq!(
+            body["generations"][id.as_str()]["generation"]["approval_channel"],
+            json!("no_check_by_setting")
+        );
+        drop(store);
+
+        let mut store = rig.open(sealed);
+        assert_eq!(
+            store.body().unwrap().min_daemon_version.as_deref(),
+            Some("0.59.0")
+        );
+        commit(&mut store, CommitKind::Approved);
+        assert_eq!(disk_body()["min_daemon_version"], json!("0.59.0"));
+
+        if sealed {
+            drop(store);
+            rig.publish_sealed_fixture(|body| body["min_daemon_version"] = json!("0.61.0"));
+            store = rig.open(true);
+        }
+        store
+            .commit_generation(approval, snapshot(3, 1), snapshot(3, 1), 14)
+            .unwrap();
+        let expected = if sealed { "0.61.0" } else { "0.59.0" };
+        assert_eq!(disk_body()["min_daemon_version"], json!(expected));
+
+        store.enter_recovery("Testing history reset with a loaded version floor");
+        assert_eq!(
+            store
+                .recovery_exit(entry(CommitKind::Stamp), snapshot(3, 1), 15)
+                .unwrap(),
+            1
+        );
+        assert_eq!(disk_body()["min_daemon_version"], json!(expected));
+    }
+}
+
+#[test]
+fn config_store_approval_rejects_unrecognized_channel_on_new_commits() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    commit(&mut store, CommitKind::Stamp);
+    let before = rig.bytes();
+
+    let mut approval = entry(CommitKind::Approved);
+    approval.generation.approval_channel = ApprovalChannel::Unrecognized;
+    error_code(
+        store.commit_generation(approval.clone(), snapshot(1, 1), snapshot(1, 1), 13),
+        StoreErrorCode::InvalidState,
+    );
+    store.enter_recovery("Testing an invalid recovery approval");
+    approval.kind = CommitKind::Stamp;
+    error_code(
+        store.recovery_exit(approval, snapshot(1, 1), 13),
+        StoreErrorCode::InvalidState,
+    );
+    assert_eq!(rig.bytes(), before);
+    assert_eq!(store.publication_sequence(), 1);
+}
+
+#[test]
+fn config_store_approval_newer_history_refuses_all_publications() {
+    use serde_json::json;
+
+    for pruned in [false, true] {
+        let rig = Rig::new();
+        let mut store = rig.open(true);
+        commit(&mut store, CommitKind::Stamp);
+        let pending = commit(&mut store, CommitKind::Approved);
+        if pruned {
+            let mut body = store.body().unwrap().clone();
+            assert!(body.prune_oldest(13));
+            assert!(body.pruned.contains_key(&1));
+            store.publish(body, false, 13).unwrap();
+        }
+        drop(store);
+
+        let before = rig.publish_sealed_fixture(|body| {
+            let record = if pruned {
+                &mut body["pruned"]["1"]
+            } else {
+                &mut body["generations"]["1"]["generation"]
+            };
+            assert_eq!(record["approval_channel"], json!("os_prompt"));
+            record["approval_channel"] = json!("future_settings_check");
+        });
+        let mut store = rig.open(true);
+        assert_eq!(store.status().state, StoreState::Stamped);
+        let body = store.body().unwrap();
+        let channel = if pruned {
+            body.pruned[&1].approval_channel
+        } else {
+            body.generations[&1].generation.approval_channel
+        };
+        assert_eq!(channel, ApprovalChannel::Unrecognized);
+        assert_eq!(
+            serde_json::to_value(channel).unwrap(),
+            json!("unrecognized")
+        );
+
+        let newer_history = |error: StoreError| {
+            assert_eq!(error.code, StoreErrorCode::InvalidState);
+            assert_eq!(
+                error.detail,
+                "the settings history was written by a newer daemon"
+            );
+        };
+        newer_history(store.ensure_history_writable().unwrap_err());
+        assert!(!store.observe(snapshot(1, 1)).unwrap());
+        newer_history(store.observe(snapshot(2, 1)).unwrap_err());
+        newer_history(store.record_delivery(&tuple(), pending, true).unwrap_err());
+        newer_history(
+            store
+                .commit_generation(
+                    entry(CommitKind::Approved),
+                    snapshot(2, 1),
+                    snapshot(2, 1),
+                    14,
+                )
+                .unwrap_err(),
+        );
+        let mut without_history = store.body().unwrap().clone();
+        without_history.generations.clear();
+        without_history.pruned.clear();
+        newer_history(store.publish(without_history, true, 14).unwrap_err());
+
+        assert_eq!(rig.bytes(), before);
+        assert_eq!(store.publication_sequence(), 0);
+        assert_eq!(store.status().state, StoreState::Stamped);
+    }
+}
+
 fn error_code<T: std::fmt::Debug>(result: Result<T, StoreError>, code: StoreErrorCode) {
     assert_eq!(result.unwrap_err().code, code);
 }

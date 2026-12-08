@@ -128,6 +128,66 @@ fn config_daemon_restart_boot_without_readiness_fails_and_falls_back() {
 }
 
 #[test]
+fn config_daemon_restart_newer_history_boots_active_without_spending_intent() {
+    use serde_json::json;
+    use subc_protocol::config::{ConfigLayer, ConfigLayerSnapshot};
+
+    for attempted in [false, true] {
+        let rig = Rig::new();
+        let mut store = rig.open(true);
+        for (port, kind) in [(4001, CommitKind::Stamp), (4002, CommitKind::Approved)] {
+            let mut entry = daemon_entry(kind, &port.to_string(), kind == CommitKind::Approved);
+            entry.delivery.as_mut().unwrap().daemon = Some(ConfigLayerSnapshot::file(
+                "subc",
+                ConfigLayer::User,
+                "/approved/subc.jsonc",
+                Some(
+                    serde_json::to_vec(&json!({"version": 1, "port": port, "modules": {}}))
+                        .unwrap(),
+                ),
+            ));
+            store
+                .commit_generation(entry, snapshot(1, 1), snapshot(1, 1), 12)
+                .unwrap();
+        }
+        assert_eq!(store.assign_daemon_restart().unwrap(), Some(2));
+        if attempted {
+            assert_eq!(store.select_boot_generation().unwrap(), 2);
+        }
+        drop(store);
+
+        let before = rig.publish_sealed_fixture(|body| {
+            body["generations"]["2"]["generation"]["approval_channel"] =
+                json!("future_settings_check");
+        });
+        let mut restarted = rig.open(true);
+        assert_eq!(restarted.select_boot_generation().unwrap(), 1);
+        restarted.record_daemon_ready().unwrap();
+        let selected = restarted.booted_generation().unwrap();
+        let body = restarted.body().unwrap();
+        assert_eq!(
+            body.daemon.restart,
+            Some(RestartIntent {
+                generation: 2,
+                attempted
+            })
+        );
+        let active = body.generations[&selected]
+            .delivery
+            .as_ref()
+            .unwrap()
+            .daemon
+            .as_ref()
+            .unwrap();
+        let config: serde_json::Value =
+            serde_json::from_slice(active.bytes.as_deref().unwrap()).unwrap();
+        assert_eq!(config["port"], json!(4001));
+        assert_eq!(rig.bytes(), before);
+        assert_eq!(restarted.publication_sequence(), 0);
+    }
+}
+
+#[test]
 fn config_store_present_but_malformed_opens_in_recovery_without_a_sealed_anchor() {
     let rig = Rig::new();
     rig.replace(b"never a store");

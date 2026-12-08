@@ -954,6 +954,25 @@ impl ControlHandler {
                 .as_ref()
                 .is_some_and(|operations| operations.contains(operation))
         });
+        let settings = self.active_daemon_settings();
+        let routine_actions =
+            settings.map_or(RoutineActions::AppOnly, |settings| settings.routine_actions);
+        let routine_direct = declared
+            && routine_actions == RoutineActions::NoPrompt
+            && request.operation.as_ref().is_some_and(|operation| {
+                registration
+                    .manifest
+                    .routine_operations
+                    .as_ref()
+                    .is_some_and(|operations| operations.contains(operation))
+            });
+        let restrict_undeclared = !declared
+            && !matches!(
+                request.kind,
+                Some(subc_protocol::session::OperatorConfirmKind::Enrollment)
+            )
+            && settings.is_some_and(|settings| settings.refuse_dangerous_from_terminal);
+        let allow_shortcut = declared && routine_actions != RoutineActions::Prompt;
         let module_id = registration.manifest.module_id;
         // Read launch state before taking the forwarding lock. A registration
         // channel proves its own spawn; otherwise, use the launch nonce.
@@ -981,7 +1000,7 @@ impl ControlHandler {
                                 Principal::Reserved { module_id } => Some(module_id.clone()),
                                 _ => None,
                             };
-                            let shortcut_candidate = (declared
+                            let opener = ((allow_shortcut || restrict_undeclared)
                                 && (self.operator_app_policy.phone_enabled
                                     || PhoneContext::fingerprint(binding).is_none()))
                             .then(|| {
@@ -991,9 +1010,10 @@ impl ControlHandler {
                                         &self.operator_app_policy,
                                         binding,
                                     ),
+                                    matches!(binding.principal, Principal::Direct),
                                 )
                             });
-                            (binding.flow.clone(), opener_module, shortcut_candidate)
+                            (binding.flow.clone(), opener_module, opener)
                         })
                     })
                     .map_err(RouterError::Forwarding)?
@@ -1001,7 +1021,7 @@ impl ControlHandler {
                 None
             };
         // Keep registry lookups outside the forwarding lock used for admission.
-        let (flow, opener_display_name, shortcut) =
+        let (flow, opener_display_name, opener) =
             if let Some((flow, opener_module, candidate)) = route_facts {
                 let opener_display_name = opener_module.and_then(|id| {
                     self.registry
@@ -1011,18 +1031,17 @@ impl ControlHandler {
                         .manifest
                         .display_name
                 });
-                let shortcut = if let Some((opener, phone)) = candidate {
+                let opener = if let Some((opener, phone, direct)) = candidate {
                     let stamp = if phone.is_none() {
                         self.operator_shortcut_stamp(opener).await
                     } else {
                         None
                     };
-                    (phone.is_some() || stamp.is_some())
-                        .then(|| self.shortcut_context(stamp, phone, Some(route), opener))
+                    Some((opener, phone, direct, stamp))
                 } else {
                     None
                 };
-                (Some(flow), opener_display_name, shortcut)
+                (Some(flow), opener_display_name, opener)
             } else {
                 (None, None, None)
             };
@@ -1033,17 +1052,21 @@ impl ControlHandler {
                     flow.as_ref()
                         .is_some_and(|flow| Arc::ptr_eq(&current.flow, flow))
                 });
-                let shortcut = shortcut.filter(|context| {
-                    same_binding.is_some_and(|current| {
-                        context.stamp.as_ref().is_none_or(|stamp| {
-                            current
-                                .operator_app
-                                .as_ref()
-                                .map_or(stamp.launch_incarnation.is_none(), |bound| {
-                                    bound.same_generation(stamp)
-                                })
-                        })
-                    })
+                let mut trusted_opener = false;
+                let shortcut = opener.and_then(|(opener, phone, direct, stamp)| {
+                    let current = same_binding?;
+                    let matching_stamp = stamp.as_ref().is_some_and(|stamp| {
+                        current
+                            .operator_app
+                            .as_ref()
+                            .map_or(stamp.launch_incarnation.is_none(), |bound| {
+                                bound.same_generation(stamp)
+                            })
+                    });
+                    trusted_opener = matching_stamp || phone.is_some();
+                    (allow_shortcut
+                        && (trusted_opener || (routine_direct && direct && stamp.is_none())))
+                    .then(|| self.shortcut_context(stamp, phone, Some(route), opener))
                 });
                 let phone = binding.and_then(|binding| {
                     PhoneContext::from_route(
@@ -1072,6 +1095,7 @@ impl ControlHandler {
                     },
                     shortcut,
                     phone,
+                    restrict_undeclared && !trusted_opener,
                 )
             })
             .map_err(RouterError::Forwarding)

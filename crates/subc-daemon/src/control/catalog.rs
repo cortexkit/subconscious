@@ -537,6 +537,7 @@ impl ControlHandler {
                     .with_flow_operations(registration.manifest.flow_operations)
                     .with_operation_deferral(registration.manifest.operation_deferral)
                     .with_confirm_operations(registration.manifest.confirm_operations)
+                    .with_routine_operations(registration.manifest.routine_operations)
                     .with_rich_ui(registration.manifest.rich_ui)
                     .with_role_declarations(registration.manifest.role_declarations))
             })

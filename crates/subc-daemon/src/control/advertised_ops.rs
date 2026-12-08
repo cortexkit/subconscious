@@ -49,6 +49,7 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
 /// A malformed body still receives `invalid_control_body`, not an unknown op.
 pub(super) const SUBC_UNADVERTISED_CONTROL_OPS: &[&str] = &[
     ops::SUPERVISOR_RESCAN_CHECKED,
+    ops::SUPERVISOR_AUTHORIZE_MODULE_CONTROL,
     "config.modules",
     "config.schema",
     "config.show",

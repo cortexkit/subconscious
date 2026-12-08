@@ -352,6 +352,7 @@ mod os_outcome_tests {
 pub(crate) struct Outcome {
     pub code: &'static str,
     reason: Option<Cow<'static, str>>,
+    pub(crate) module_control_grant: Option<ModuleControlGrant>,
     retry_after_ms: Option<u64>,
     os_error_domain: Option<String>,
     os_error_code: Option<isize>,
@@ -361,6 +362,7 @@ impl Outcome {
         Self {
             code: error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
             reason: Some(reason.into()),
+            module_control_grant: None,
             retry_after_ms: None,
             os_error_domain: None,
             os_error_code: None,
@@ -370,6 +372,7 @@ impl Outcome {
         Self {
             code: error_codes::OPERATOR_DECLINED,
             reason: Some(reason.into()),
+            module_control_grant: None,
             retry_after_ms: None,
             os_error_domain: None,
             os_error_code: None,
@@ -383,6 +386,7 @@ impl Outcome {
         Self {
             code,
             reason: None,
+            module_control_grant: None,
             retry_after_ms: None,
             os_error_domain: None,
             os_error_code: None,
@@ -393,6 +397,7 @@ impl Outcome {
             ProviderResult::Approved => Self {
                 code: "confirmed",
                 reason: None,
+                module_control_grant: None,
                 retry_after_ms: None,
                 os_error_domain: None,
                 os_error_code: None,
@@ -499,6 +504,7 @@ pub(crate) fn audit(
     tracing::info!(target: "subc_daemon::operator_confirm", module_id, summary = ?summary,
         principal, outcome = outcome.code, reason = outcome.reason.as_deref().unwrap_or_default(),
         presence = if device.is_some() { "phone" } else { "computer" }, device,
+        approval_id = outcome.module_control_grant.map(|grant| grant.id),
         os_error_domain = ?outcome.os_error_domain, os_error_code = ?outcome.os_error_code,
         wait_ms = wait.as_millis() as u64, prompt_ms = prompt.as_millis() as u64,
         prompt_shown, "operator_confirm_audit");
@@ -531,11 +537,53 @@ pub(crate) fn valid_summary(summary: &str) -> bool {
         })
 }
 
+const MODULE_CONTROL_GRANT_LIFETIME: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ModuleControlGrant {
+    id: u64,
+    expires: Instant,
+}
+
+impl ModuleControlGrant {
+    pub(crate) fn remaining_ms(self) -> u64 {
+        self.expires
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64
+    }
+
+    pub(crate) fn audit_operation(self, operation: &str, text: &str, caller: &str) {
+        let outcome = Outcome {
+            reason: Some("module_control_approval".into()),
+            module_control_grant: Some(self),
+            ..Outcome::from_provider(ProviderResult::Approved)
+        };
+        audit(
+            operation,
+            text,
+            caller,
+            &outcome,
+            Duration::ZERO,
+            Duration::ZERO,
+            false,
+            None,
+        );
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClientPrompt {
+    Privileged,
+    Presence,
+    ModuleControlGrant,
+}
+
 enum RequestKind {
     Module(ModuleRouteKey),
     Privileged {
         answer: Mutex<Option<oneshot::Sender<Outcome>>>,
         key: DeclineKey,
+        prompt: ClientPrompt,
     },
 }
 
@@ -575,6 +623,7 @@ struct State {
     declines: HashMap<DeclineKey, VecDeque<Instant>>,
     /// When each privileged caller's cooldown ends.
     cooldowns: HashMap<DeclineKey, Instant>,
+    module_control_grants: HashMap<ConnectionId, ModuleControlGrant>,
     prompt: Option<Active>,
     stuck: bool,
     running: bool,
@@ -618,6 +667,7 @@ impl Default for OperatorConfirms {
                 cooldown_clock: Arc::new(Instant::now),
                 declines: HashMap::new(),
                 cooldowns: HashMap::new(),
+                module_control_grants: HashMap::new(),
                 prompt: None,
                 stuck: false,
                 running: false,
@@ -705,6 +755,7 @@ impl OperatorConfirms {
             PromptNames::default(),
             None,
             None,
+            false,
         )
     }
 
@@ -720,6 +771,7 @@ impl OperatorConfirms {
         names: PromptNames<'_>,
         shortcut: Option<ShortcutContext>,
         phone: Option<PhoneContext>,
+        app_only_refusal: bool,
     ) -> Vec<Frame> {
         let principal = binding
             .map(|b| principal_label(&b.principal))
@@ -735,6 +787,8 @@ impl OperatorConfirms {
             ))
         } else if !valid_summary(&request.summary) {
             Some(Outcome::refusal(error_codes::OPERATOR_SUMMARY_INVALID))
+        } else if phone.is_none() && app_only_refusal {
+            Some(Outcome::unavailable("app_only"))
         } else if let Some(until) = state
             .backoff
             .get(&(module_id.clone(), principal.clone()))
@@ -820,8 +874,51 @@ impl OperatorConfirms {
         key: DeclineKey,
         shortcut: Option<ShortcutContext>,
     ) -> Outcome {
-        self.approve_client(ctx, frame, operation, text, caller, key, shortcut, false)
-            .await
+        self.approve_client(
+            ctx,
+            frame,
+            operation,
+            text,
+            caller,
+            key,
+            shortcut,
+            ClientPrompt::Privileged,
+        )
+        .await
+    }
+
+    pub(crate) async fn approve_module_control_grant(
+        self: &Arc<Self>,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        text: String,
+        caller: String,
+        key: DeclineKey,
+    ) -> Outcome {
+        self.approve_client(
+            ctx,
+            frame,
+            subc_control::ops::SUPERVISOR_AUTHORIZE_MODULE_CONTROL,
+            text,
+            caller,
+            key,
+            None,
+            ClientPrompt::ModuleControlGrant,
+        )
+        .await
+    }
+
+    pub(crate) fn module_control_grant(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<ModuleControlGrant> {
+        let mut state = self.lock();
+        let grant = state.module_control_grants.get(&connection).copied()?;
+        if grant.expires <= Instant::now() {
+            state.module_control_grants.remove(&connection);
+            return None;
+        }
+        Some(grant)
     }
 
     pub(crate) async fn approve_config_gate(
@@ -833,8 +930,17 @@ impl OperatorConfirms {
         key: DeclineKey,
     ) -> Outcome {
         // Never accept an operator-app shortcut as config review.
-        self.approve_client(ctx, frame, "config.apply", text, caller, key, None, true)
-            .await
+        self.approve_client(
+            ctx,
+            frame,
+            "config.apply",
+            text,
+            caller,
+            key,
+            None,
+            ClientPrompt::Presence,
+        )
+        .await
     }
 
     #[cfg(target_os = "macos")]
@@ -856,7 +962,7 @@ impl OperatorConfirms {
             caller,
             key,
             None,
-            true,
+            ClientPrompt::Presence,
         )
         .await
     }
@@ -871,11 +977,15 @@ impl OperatorConfirms {
         caller: String,
         key: DeclineKey,
         shortcut: Option<ShortcutContext>,
-        gate_presence: bool,
+        prompt: ClientPrompt,
     ) -> Outcome {
         let (answer, receive) = oneshot::channel();
         let id = {
             let mut state = self.lock();
+            if prompt == ClientPrompt::ModuleControlGrant {
+                // A new check revokes the existing grant even if the prompt cannot be shown.
+                state.module_control_grants.remove(&ctx.connection_id);
+            }
             let now = (state.cooldown_clock)();
             state.cooldowns.retain(|_, until| *until > now);
             state.declines.retain(|_, declines| {
@@ -913,10 +1023,11 @@ impl OperatorConfirms {
                 summary: text.clone(),
                 principal: caller,
                 text,
-                gate_presence,
+                gate_presence: prompt == ClientPrompt::Presence,
                 kind: RequestKind::Privileged {
                     answer: Mutex::new(Some(answer)),
                     key,
+                    prompt,
                 },
                 ctx: ctx.clone(),
                 frame: frame.clone(),
@@ -966,7 +1077,7 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         state: &mut State,
         request: Arc<Request>,
-        outcome: Outcome,
+        mut outcome: Outcome,
         started: Option<Instant>,
         shown: bool,
     ) {
@@ -980,6 +1091,25 @@ impl OperatorConfirms {
                 (request.module_id.clone(), request.principal.clone()),
                 now + Duration::from_secs(30),
             );
+        }
+        if matches!(
+            request.kind,
+            RequestKind::Privileged {
+                prompt: ClientPrompt::ModuleControlGrant,
+                ..
+            }
+        ) {
+            let connection = request.ctx.connection_id;
+            if outcome.code == "confirmed" {
+                let grant = ModuleControlGrant {
+                    id: request.id,
+                    expires: now + MODULE_CONTROL_GRANT_LIFETIME,
+                };
+                state.module_control_grants.insert(connection, grant);
+                outcome.module_control_grant = Some(grant);
+            } else {
+                state.module_control_grants.remove(&connection);
+            }
         }
         audit(
             &request.module_id,
@@ -995,7 +1125,7 @@ impl OperatorConfirms {
             shown,
             request.phone.as_ref().map(PhoneContext::device),
         );
-        if let RequestKind::Privileged { answer, key } = &request.kind {
+        if let RequestKind::Privileged { answer, key, .. } = &request.kind {
             if let Some(answer) = answer.lock().unwrap_or_else(|p| p.into_inner()).take() {
                 let _ = answer.send(outcome);
             }
@@ -1140,6 +1270,7 @@ impl OperatorConfirms {
             },
             "caller_cancelled",
         );
+        self.lock().module_control_grants.remove(&connection);
     }
     pub(crate) fn cancel(self: &Arc<Self>, connection: crate::ConnectionId, corr: u64) -> bool {
         self.withdraw_matching(

@@ -11,10 +11,42 @@ use subc_protocol::{
 };
 use tokio::sync::mpsc;
 
+#[path = "module_control_tests.rs"]
+mod module_control_tests;
 #[path = "phone_tests.rs"]
 mod phone_tests;
 #[path = "shortcut_tests.rs"]
 mod shortcut_tests;
+
+fn settings_fixture(
+    fixture: &mut Fixture,
+    settings: &serde_json::Value,
+) -> cortexkit_test_support::ScratchDir {
+    use crate::config_gate::{
+        capture::{ConfigCapturer, OfflineProjectRegistry},
+        runtime::RuntimeOwner,
+    };
+    use crate::config_store::{ConfigStore, StoreRoot};
+
+    let root = cortexkit_test_support::ScratchDir::new("dispatch-settings");
+    std::fs::create_dir_all(root.join("cortexkit")).unwrap();
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    std::fs::write(root.join("cortexkit/daemon.jsonc"), settings.to_string()).unwrap();
+    std::fs::write(root.join("subc.jsonc"), r#"{"version":1}"#).unwrap();
+    let owner = Arc::new(RuntimeOwner::new(
+        "dispatch-settings".into(),
+        ConfigStore::open_digest_only_for_tests(
+            StoreRoot::from_service_definition(root.join("store")).unwrap(),
+        ),
+        ConfigCapturer {
+            daemon_path: root.join("subc.jsonc"),
+            config_home: root.to_path_buf(),
+            projects: Arc::new(OfflineProjectRegistry),
+        },
+    ));
+    fixture.handler = Arc::new((*fixture.handler).clone().with_config_runtime(owner));
+    root
+}
 
 fn frame(ty: FrameType, corr: u64, body: serde_json::Value) -> Frame {
     Frame::build(
@@ -141,6 +173,19 @@ impl Fixture {
         display_name: Option<&str>,
         operations: Option<Vec<String>>,
     ) -> Module {
+        self.module_with_routine_operations(name, id, nonce, display_name, operations, None)
+            .await
+    }
+
+    async fn module_with_routine_operations(
+        &self,
+        name: &str,
+        id: u64,
+        nonce: &str,
+        display_name: Option<&str>,
+        operations: Option<Vec<String>>,
+        routine_operations: Option<Vec<String>>,
+    ) -> Module {
         let (ctx, mut rx) = ctx(id, 8);
         self.supervisor.set_spawn_nonce(name, nonce.into());
         let mut manifest = ModuleManifest::builder(name, "0.1.0")
@@ -163,12 +208,13 @@ impl Fixture {
         if let Some(operations) = operations {
             manifest.provides.push(
                 serde_json::from_value(serde_json::json!({
-                    "role":"management_surface", "operations":[{"name":"reset","kind":"mutate"}],
+                    "role":"management_surface", "operations":[{"name":"reset","kind":"mutate"},{"name":"rotate","kind":"mutate"}],
                     "config_schema":{}, "observability":[], "identity_scope":[]
                 }))
                 .unwrap(),
             );
             manifest.confirm_operations = Some(operations);
+            manifest.routine_operations = routine_operations;
         }
         let hello = ModuleHelloBody {
             module_capabilities: None,

@@ -18,7 +18,8 @@ use subc_control::{
     ClientControlResponse, ConsumerIdentity, DaemonBuildProvenance, DaemonObservedProcess,
     ModuleDeclaredProvenance, ModuleProtocol, NotReadyReason, PendingReloadVerdict, PollKind,
     ReloadPathAgreement, ReloadPathUnavailableReason, RouteCloseReason, SpawnCursor,
-    StderrCaptureState, StderrTail, StderrTailEntry, SupervisorDaemonProvenance, SupervisorEntry,
+    StderrCaptureState, StderrTail, StderrTailEntry, SupervisorAuthorizeModuleControlReply,
+    SupervisorAuthorizeModuleControlRequest, SupervisorDaemonProvenance, SupervisorEntry,
     SupervisorHealthEntry, SupervisorModuleProvenance, SupervisorObservedProcess,
     SupervisorRescanResult, SupervisorRoute, SupervisorRouteConsumer, SupervisorRouteModule,
 };
@@ -31,9 +32,9 @@ use subc_protocol::{
         validate_hello_flow_operations, validate_hello_icon, validate_hello_module_name,
         validate_hello_operation_deferral, validate_hello_operation_metadata,
         validate_hello_rich_ui_descriptor, validate_hello_role_declarations,
-        validate_hello_self_signal_declarations, validate_role_declarations_value,
-        CapabilityDeclarations, CapabilityNeed, Concurrency, ManifestProvenance, ModuleManifest,
-        ProviderRole,
+        validate_hello_routine_operations, validate_hello_self_signal_declarations,
+        validate_role_declarations_value, CapabilityDeclarations, CapabilityNeed, Concurrency,
+        ManifestProvenance, ModuleManifest, ProviderRole, RoutineOperationsError,
     },
     peer::{
         ObservedPeer, RouteBindPeer, OBSERVED_PEER_CAPABILITY, OPERATOR_APP_CAPABILITY,
@@ -65,6 +66,7 @@ use crate::{
         RequirementStatus, RuntimeModule,
     },
     child_roster::DaemonShutdownFlag,
+    config_gate::daemon_settings::{ActiveDaemonSettings, RoutineActions, DAEMON_SETTINGS_MODULE},
     daemon_config::{PrivilegedOperatorPrompt, RestartRequiredSection},
     forwarding::{
         CloseReason, EndpointRoute, ForwardingError, ForwardingTable, GoodbyeTarget,
@@ -74,7 +76,7 @@ use crate::{
     observability::{
         ROUTE_OPEN_REFUSED_DECLARED_NOT_READY, ROUTE_OPEN_REFUSED_REQUIRED_CAPABILITY_UNPROVIDED,
     },
-    privileged_prompt::{prompt_text, PrivilegedOperation},
+    privileged_prompt::{module_control_prompt_text, prompt_text, PrivilegedOperation},
     provenance::{
         process_start_time, spawned_file_identity, ExecutableIdentityProbe, SpawnedFileIdentity,
     },
@@ -982,9 +984,10 @@ impl ControlHandler {
                 .forwarding
                 .module_endpoint_for_connection(ctx.connection_id)
                 .is_ok_and(|endpoint| endpoint.is_none())
-            && parse_client_control_request(&frame.body)
-                .ok()
-                .is_some_and(|request| privileged_operation(&request).is_some())
+            && (parse_client_control_request(&frame.body)
+                .is_ok_and(|request| privileged_operation(&request).is_some())
+                || serde_json::from_slice::<SupervisorAuthorizeModuleControlRequest>(&frame.body)
+                    .is_ok())
     }
 
     pub(crate) async fn handle_control_frame_timed(
@@ -1444,6 +1447,13 @@ impl ControlHandler {
                     )?]);
                 }
 
+                if op
+                    .as_ref()
+                    .is_some_and(|probe| probe.op == ops::SUPERVISOR_AUTHORIZE_MODULE_CONTROL)
+                {
+                    return self.authorize_module_control(ctx, &frame).await;
+                }
+
                 let request = match parse_client_control_request(&frame.body) {
                     Ok(request) => request,
                     Err((err, ControlRequestBodyError::UnknownOp)) => {
@@ -1807,6 +1817,53 @@ impl ControlHandler {
         scope_expiry::ScopeExpiryContext::new(self).emit_route_goodbyes(released_routes);
     }
 
+    fn active_daemon_settings(&self) -> Option<ActiveDaemonSettings> {
+        self.config_runtime
+            .as_ref()
+            .map(|owner| owner.active_daemon_settings())
+    }
+
+    async fn authorize_module_control(
+        &self,
+        ctx: &RouteCtx,
+        frame: &Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        const OP: &str = ops::SUPERVISOR_AUTHORIZE_MODULE_CONTROL;
+        if let Err(error) =
+            serde_json::from_slice::<SupervisorAuthorizeModuleControlRequest>(&frame.body)
+        {
+            return Ok(vec![control_error_frame(
+                frame,
+                "invalid_control_body",
+                error.to_string(),
+            )?]);
+        }
+        let reply = if self
+            .active_daemon_settings()
+            .is_some_and(|settings| settings.confirm_module_control)
+        {
+            let caller = self.resolve_caller(ctx.connection_id).await;
+            let outcome = self
+                .forwarding
+                .operator_confirms()
+                .approve_module_control_grant(
+                    ctx,
+                    frame,
+                    module_control_prompt_text(&caller),
+                    caller.description(),
+                    crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id),
+                )
+                .await;
+            let Some(grant) = outcome.module_control_grant else {
+                return Ok(vec![outcome.frame(frame)]);
+            };
+            SupervisorAuthorizeModuleControlReply::approved(grant.remaining_ms())
+        } else {
+            SupervisorAuthorizeModuleControlReply::not_required()
+        };
+        Ok(vec![control_response_body_frame(frame, &reply, OP)?])
+    }
+
     async fn handle_client_control_request(
         &self,
         ctx: &RouteCtx,
@@ -1865,7 +1922,10 @@ impl ControlHandler {
             let caller = self.resolve_caller(ctx.connection_id).await;
             let op = client_control_request_op(&request);
             let text = prompt_text(operation, &caller);
-            match if operation == PrivilegedOperation::UpgradeInPlace {
+            let settings = self.active_daemon_settings();
+            let module_control_check = operation.is_module_control()
+                && settings.is_some_and(|settings| settings.confirm_module_control);
+            match if module_control_check || operation == PrivilegedOperation::UpgradeInPlace {
                 PrivilegedOperatorPrompt::Enforce
             } else {
                 self.privileged_operator_prompt
@@ -1876,32 +1936,49 @@ impl ControlHandler {
                         "privileged request would prompt the operator");
                 }
                 PrivilegedOperatorPrompt::Enforce => {
-                    let key =
-                        crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id);
-                    let shortcut = if operation == PrivilegedOperation::UpgradeInPlace {
-                        None
+                    let confirms = self.forwarding.operator_confirms();
+                    if let Some(grant) = module_control_check
+                        .then(|| confirms.module_control_grant(ctx.connection_id))
+                        .flatten()
+                    {
+                        grant.audit_operation(op, &text, &caller.description());
                     } else {
-                        self.operator_shortcut_stamp(ctx.connection_id)
-                            .await
-                            .map(|stamp| {
-                                self.shortcut_context(Some(stamp), None, None, ctx.connection_id)
-                            })
-                    };
-                    let outcome = self
-                        .forwarding
-                        .operator_confirms()
-                        .approve_privileged_with_shortcut(
-                            ctx,
-                            &frame,
-                            op,
-                            text,
-                            caller.description(),
-                            key,
-                            shortcut,
-                        )
-                        .await;
-                    if outcome.code != "confirmed" {
-                        return Ok(vec![outcome.frame(&frame)]);
+                        let key = crate::operator_confirm::DeclineKey::for_caller(
+                            &caller,
+                            ctx.connection_id,
+                        );
+                        let shortcut = if module_control_check
+                            || operation == PrivilegedOperation::UpgradeInPlace
+                            || settings.is_some_and(|settings| {
+                                settings.routine_actions == RoutineActions::Prompt
+                            }) {
+                            None
+                        } else {
+                            self.operator_shortcut_stamp(ctx.connection_id)
+                                .await
+                                .map(|stamp| {
+                                    self.shortcut_context(
+                                        Some(stamp),
+                                        None,
+                                        None,
+                                        ctx.connection_id,
+                                    )
+                                })
+                        };
+                        let outcome = confirms
+                            .approve_privileged_with_shortcut(
+                                ctx,
+                                &frame,
+                                op,
+                                text,
+                                caller.description(),
+                                key,
+                                shortcut,
+                            )
+                            .await;
+                        if outcome.code != "confirmed" {
+                            return Ok(vec![outcome.frame(&frame)]);
+                        }
                     }
                 }
             }

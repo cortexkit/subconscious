@@ -21,6 +21,17 @@ pub enum PrivilegedOperation<'a> {
 }
 
 impl PrivilegedOperation<'_> {
+    pub(crate) fn is_module_control(self) -> bool {
+        match self {
+            Self::Restart { .. }
+            | Self::Swap { .. }
+            | Self::Reload { .. }
+            | Self::Rescan
+            | Self::SetEnabled { .. } => true,
+            Self::UpgradeInPlace | Self::ReleaseReserved { .. } => false,
+        }
+    }
+
     fn description(self) -> String {
         let (verb, target) = match self {
             Self::UpgradeInPlace => return "Upgrade the daemon in place".into(),
@@ -55,6 +66,19 @@ pub fn prompt_text(operation: PrivilegedOperation<'_>, caller: &CallerIdentity) 
             "{} — requested by an unidentified local process",
             operation.description()
         ),
+    }
+}
+
+pub(crate) fn module_control_prompt_text(caller: &CallerIdentity) -> String {
+    const TAIL: &str = " to restart, stop, start, swap, reload and rescan modules for up to 30 minutes, until it disconnects?";
+    match caller.pid().zip(caller.executable()) {
+        Some((pid, path)) => {
+            let prefix = format!("Allow pid {pid} (");
+            let budget = SUMMARY_LIMIT - prefix.chars().count() - 1 - TAIL.chars().count();
+            let path = shorten_path(&sanitize(&path.to_string_lossy()), budget);
+            format!("{prefix}{path}){TAIL}")
+        }
+        None => format!("Allow an unidentified local process{TAIL}"),
     }
 }
 
@@ -149,6 +173,18 @@ fn shorten_path(path: &str, budget: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safety_line_and_privileged_prompt_forbidden_sets_agree() {
+        for scalar in (0..=0x10ffff).filter_map(char::from_u32) {
+            assert_eq!(
+                forbidden(scalar),
+                subc_config::safety_line_forbidden(scalar),
+                "U+{:04X}",
+                scalar as u32
+            );
+        }
+    }
 
     fn resolved(operation: PrivilegedOperation<'_>) -> String {
         resolved_prompt_text(operation, 4121, Path::new("/bin/node"))

@@ -1,4 +1,5 @@
 use super::*;
+
 use crate::supervise::resume_hello::{self, HelloToken, PreparedAck, ResumeAttempt};
 use subc_protocol::session::PRESENCE_REQUEST_OP;
 
@@ -139,6 +140,9 @@ impl ControlHandler {
                 None,
             );
         };
+        if let Some(refusal) = reserved_hello_refusal(&frame, value)? {
+            return Ok(vec![refusal]);
+        }
         let refusal = || {
             control_error_frame(&frame, resume_hello::REFUSED, resume_hello::REFUSAL_MESSAGE)
                 .map(|error| vec![error])
@@ -283,6 +287,11 @@ impl ControlHandler {
             spawn: channel_spawn.clone(),
             sink: sink.clone(),
         };
+        if let Ok(value) = &hello_value {
+            if let Some(refusal) = reserved_hello_refusal(&frame, value)? {
+                return Ok(vec![refusal]);
+            }
+        }
         if let Some(spawn) = &channel_spawn {
             if let Err(code) = spawn.admit_hello(
                 hello_value
@@ -520,6 +529,22 @@ impl ControlHandler {
                 .as_str()
                 .unwrap_or("<unknown>");
             warn!(module_id, %reason, "dropping confirm_operations from HELLO");
+        }
+        if let Err(reason) = validate_hello_routine_operations(&hello_value) {
+            if matches!(
+                reason,
+                RoutineOperationsError::NotInConfirmOperations { .. }
+            ) {
+                return Ok(vec![control_error_frame(
+                    &frame,
+                    "invalid_manifest",
+                    reason.to_string(),
+                )?]);
+            }
+            let module_id = hello_value["manifest"]["module_id"]
+                .as_str()
+                .unwrap_or("<unknown>");
+            warn!(module_id, %reason, "dropping routine_operations from HELLO");
         }
         let hello = match <ModuleHelloBody as serde::Deserialize>::deserialize(&hello_value) {
             Ok(hello) => hello,
@@ -2263,4 +2288,132 @@ struct HelloAuthority {
     /// Whether admitting this HELLO froze the spawn's requested declarations,
     /// so a refusal after admission undoes that freeze and no other.
     froze: std::sync::atomic::AtomicBool,
+}
+
+fn reserved_hello_refusal(
+    frame: &Frame,
+    hello: &serde_json::Value,
+) -> Result<Option<Frame>, RouterError> {
+    (hello["manifest"]["module_id"].as_str() == Some(DAEMON_SETTINGS_MODULE))
+        .then(|| {
+            control_error_frame(
+                frame,
+                "reserved_module",
+                "daemon is reserved for the built-in settings module",
+            )
+        })
+        .transpose()
+}
+
+#[cfg(test)]
+mod routine_manifest_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn hello(module_id: &str, confirm: Option<Value>, routine: Value) -> Frame {
+        let mut manifest = serde_json::to_value(
+            ModuleManifest::builder(module_id, "0.1.0")
+                .protocol_ver(PROTOCOL_VERSION)
+                .build(),
+        )
+        .unwrap();
+        manifest["provides"] = json!([{"role":"management_surface", "operations":[
+            {"name":"rename","kind":"mutate"}, {"name":"rotate","kind":"mutate"}
+        ], "config_schema":{}, "observability":[], "identity_scope":[]}]);
+        if let Some(confirm) = confirm {
+            manifest["confirm_operations"] = confirm;
+        }
+        manifest["routine_operations"] = routine;
+        Frame::build(
+            FrameType::Hello,
+            control_flags(),
+            0,
+            0,
+            1,
+            serde_json::to_vec(&json!({
+                "protocol_ver":PROTOCOL_VERSION, "manifest":manifest
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn daemon_reserved_hello_does_not_register() {
+        let registry = Arc::new(Registry::default());
+        let handler = ControlHandler::new(registry.clone());
+        let connection = ConnectionId::new(41);
+        let replies = handler
+            .handle_hello(connection, None, hello("daemon", None, json!([])))
+            .unwrap();
+        assert_eq!(replies[0].header.ty, FrameType::Error);
+        let value: Value = serde_json::from_slice(&replies[0].body).unwrap();
+        assert_eq!(value["code"], "reserved_module");
+        assert!(registry
+            .get_module_by_connection(connection)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn routine_manifest_hello_rejects_names_outside_decoded_confirm_operations() {
+        let oversized = json!((0..=subc_protocol::manifest::MAX_CONFIRM_OPERATIONS)
+            .map(|index| format!("op_{index}"))
+            .collect::<Vec<_>>());
+        for (confirm, name) in [
+            (Some(json!(["rotate"])), "rename"),
+            (None, "rename"),
+            (Some(oversized), "rename"),
+            (Some(json!(["rotate"])), "missing"),
+        ] {
+            let registry = Arc::new(Registry::default());
+            let handler = ControlHandler::new(registry.clone());
+            let connection = ConnectionId::new(42);
+            let replies = handler
+                .handle_hello(connection, None, hello("target", confirm, json!([name])))
+                .unwrap();
+            assert_eq!(replies[0].header.ty, FrameType::Error);
+            let value: Value = serde_json::from_slice(&replies[0].body).unwrap();
+            assert_eq!(value["code"], "invalid_manifest");
+            assert_eq!(
+                value["message"],
+                format!("routine_operations names {name}, which is not in confirm_operations")
+            );
+            assert!(registry
+                .get_module_by_connection(connection)
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn routine_manifest_catalog_relays_decoded_list_and_omits_shape_faults() {
+        let oversized = json!((0..=subc_protocol::manifest::MAX_CONFIRM_OPERATIONS)
+            .map(|index| format!("op_{index}"))
+            .collect::<Vec<_>>());
+        for (routine, expected) in [
+            (json!(["rename"]), Some(json!(["rename"]))),
+            (json!([10]), None),
+            (json!("rename"), None),
+            (json!(["rename", "rename"]), None),
+            (oversized, None),
+        ] {
+            let handler = ControlHandler::new(Arc::new(Registry::default()));
+            let hello = hello("target", Some(json!(["rename", "rotate"])), routine);
+            let replies = handler
+                .handle_hello(ConnectionId::new(43), None, hello)
+                .unwrap();
+            assert_eq!(replies[0].header.ty, FrameType::HelloAck);
+            let catalog = handler.uncached_catalog_list(2, None).unwrap();
+            let catalog = serde_json::to_value(catalog).unwrap();
+            assert_eq!(
+                catalog["modules"][0]["confirm_operations"],
+                json!(["rename", "rotate"])
+            );
+            assert_eq!(
+                catalog["modules"][0].get("routine_operations"),
+                expected.as_ref()
+            );
+        }
+    }
 }

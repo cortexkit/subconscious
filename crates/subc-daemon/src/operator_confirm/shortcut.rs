@@ -84,9 +84,11 @@ impl ShortcutContext {
             if let Some(fingerprint) = &self.phone_fingerprint {
                 details["via"] = "phone".into();
                 details["phone_fingerprint"] = fingerprint.clone().into();
-            } else {
+            } else if let Some(stamp) = &self.stamp {
                 details["via"] = "operator_app".into();
-                details["app"] = self.stamp.as_ref().unwrap().app.app.clone().into();
+                details["app"] = stamp.app.app.clone().into();
+            } else {
+                details["via"] = "direct".into();
             }
             ("operator_shortcut", "Operator shortcut attempted", details)
         };

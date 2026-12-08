@@ -16,6 +16,7 @@ use subc_jsonc::jsonc_to_json;
 use subc_protocol::manifest::is_valid_capability_identifier;
 
 use crate::{
+    config_gate::daemon_settings::DAEMON_SETTINGS_MODULE,
     supervise::{ModuleOverlap, ScriptEntry, ScriptRuntime, SUBC_SPAWN_ROLE_ENV},
     HealthAction, HealthConfig, ModuleSpec, RestartPolicy,
 };
@@ -430,7 +431,7 @@ struct RawDaemonConfig {
     route_bind_relay_timeout_ms: Option<u64>,
     #[serde(default)]
     log: Option<RawLoggingConfig>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "decode_supervised_modules")]
     modules: BTreeMap<String, RawModuleConfig>,
     #[serde(default)]
     storage: Option<RawStorageConfig>,
@@ -448,6 +449,40 @@ struct RawDaemonConfig {
     reserved_capabilities: BTreeMap<String, String>,
     #[serde(default, deserialize_with = "crate::policy_root::present_section")]
     agent_policy_root: Option<serde_json::Value>,
+}
+
+fn decode_supervised_modules<'de, D>(de: D) -> Result<BTreeMap<String, RawModuleConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Modules;
+    impl<'de> serde::de::Visitor<'de> for Modules {
+        type Value = BTreeMap<String, RawModuleConfig>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a map of supervised modules")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut modules = BTreeMap::new();
+            while let Some(module_id) = map.next_key::<String>()? {
+                if module_id == DAEMON_SETTINGS_MODULE {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                    tracing::warn!(
+                        module_id,
+                        "skipping supervised entry reserved for built-in settings"
+                    );
+                } else {
+                    modules.insert(module_id, map.next_value()?);
+                }
+            }
+            Ok(modules)
+        }
+    }
+    de.deserialize_map(Modules)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2050,6 +2085,21 @@ mod tests {
                 "privileged_operator_prompt",
             ]
         );
+    }
+
+    #[test]
+    fn daemon_reserved_supervisor_entry_is_skipped_before_decoding_its_fields() {
+        for entry in [
+            r#"{"program":"/unused/application"}"#,
+            r#"{"program": false}"#,
+        ] {
+            let config = parse_doc(
+                &format!(r#"{{"version":1,"modules":{{"daemon":{entry},"regular":{{"program":"example-program"}}}}}}"#),
+                Path::new("subc.jsonc"),
+            ).unwrap();
+            assert_eq!(config.modules.len(), 1);
+            assert_eq!(config.modules[0].module_id, "regular");
+        }
     }
 
     #[test]

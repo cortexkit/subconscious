@@ -173,6 +173,7 @@ impl ShortcutFixture {
                             PromptNames::default(),
                             Some(context),
                             None,
+                            false,
                         )
                     },
                 )
@@ -728,6 +729,34 @@ async fn route_close_or_epoch_change_without_notice_is_refused_at_commit() {
 }
 
 #[tokio::test]
+async fn safety_dispatch_direct_shortcut_withdraws_when_route_closes_before_grant() {
+    let hold = gate();
+    let mut f = ShortcutFixture::new(
+        Hooks {
+            after_append: Some(hold.clone()),
+            ..Hooks::default()
+        },
+        WriterHooks::default(),
+    );
+    f.context.phone_fingerprint = None;
+    let mut running = f.start(false).await;
+    entered(&hold).await;
+    f.f.forwarding
+        .invalidate_operator_route_for_test(running.module.key, false);
+    hold.release.notify_one();
+    assert_eq!(
+        running.answer().await["code"],
+        error_codes::OPERATOR_REQUEST_NOT_PERMITTED
+    );
+    f.settled().await;
+    let records = f.records();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["details"]["via"], "direct");
+    assert_eq!(records[1]["details"]["outcome"], "closed");
+    assert_eq!(f.prompts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn revalidation_handoff_rechecks_withdrawal_before_prompting() {
     for privileged in [false, true] {
         let hold = gate();
@@ -1020,6 +1049,335 @@ async fn desktop_control_shortcuts_and_privileged_enforce_dispatch_are_audit_gat
             assert_eq!(text.contains("\"kind\":\"operator_shortcut\""), eligible);
             assert!(!text.contains("private summary"));
         }
+    }
+}
+
+#[tokio::test]
+async fn safety_dispatch_routine_and_dangerous_confirm_routes() {
+    use serde_json::json;
+    let cases = [
+        (
+            "app_only",
+            "prompt",
+            "desktop",
+            Some("operation"),
+            Some("rotate"),
+            "operator_app",
+        ),
+        (
+            "app_only",
+            "prompt",
+            "phone",
+            Some("operation"),
+            Some("rotate"),
+            "phone",
+        ),
+        (
+            "app_only",
+            "prompt",
+            "direct",
+            Some("operation"),
+            Some("reset"),
+            "prompt",
+        ),
+        (
+            "no_prompt",
+            "prompt",
+            "direct",
+            Some("operation"),
+            Some("reset"),
+            "direct",
+        ),
+        (
+            "no_prompt",
+            "prompt",
+            "direct",
+            Some("operation"),
+            Some("rotate"),
+            "prompt",
+        ),
+        (
+            "no_prompt",
+            "prompt",
+            "module",
+            Some("operation"),
+            Some("reset"),
+            "prompt",
+        ),
+        (
+            "prompt",
+            "prompt",
+            "desktop",
+            Some("operation"),
+            Some("reset"),
+            "prompt",
+        ),
+        (
+            "prompt",
+            "prompt",
+            "phone",
+            Some("operation"),
+            Some("reset"),
+            "phone_presence",
+        ),
+        (
+            "app_only",
+            "prompt",
+            "direct",
+            Some("operation"),
+            Some("other"),
+            "prompt",
+        ),
+        (
+            "app_only",
+            "refuse",
+            "direct",
+            Some("operation"),
+            Some("other"),
+            "refuse",
+        ),
+        (
+            "app_only",
+            "refuse",
+            "direct",
+            Some("operation"),
+            None,
+            "refuse",
+        ),
+        ("app_only", "refuse", "direct", None, None, "refuse"),
+        (
+            "app_only",
+            "refuse",
+            "direct",
+            Some("unknown"),
+            Some("reset"),
+            "refuse",
+        ),
+        (
+            "app_only",
+            "refuse",
+            "module",
+            Some("operation"),
+            Some("other"),
+            "refuse",
+        ),
+        (
+            "app_only",
+            "refuse",
+            "desktop",
+            Some("operation"),
+            Some("other"),
+            "prompt",
+        ),
+        (
+            "app_only",
+            "refuse",
+            "phone",
+            Some("operation"),
+            Some("other"),
+            "phone_presence",
+        ),
+        (
+            "app_only",
+            "refuse",
+            "direct",
+            Some("enrollment"),
+            None,
+            "prompt",
+        ),
+        (
+            "app_only",
+            "refuse",
+            "module",
+            Some("enrollment"),
+            None,
+            "prompt",
+        ),
+    ];
+    for (routine, dangerous, route, kind, op, expected) in cases {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut f = Fixture::new(Arc::new(Prompts(calls.clone())), OperatorLimits::default());
+        let root = settings_fixture(
+            &mut f,
+            &json!({"routine_actions":routine,"dangerous_from_terminal":dangerous}),
+        );
+        f.handler = Arc::new(
+            (*f.handler)
+                .clone()
+                .with_activity_ledger(root.path(), "dispatch".into())
+                .with_test_phone_shortcut(true),
+        );
+        Arc::get_mut(&mut f.handler)
+            .unwrap()
+            .operator_app_policy
+            .windows_enabled = true;
+        let mut module = f
+            .module_with_routine_operations(
+                "target",
+                51,
+                "nonce",
+                None,
+                Some(vec!["reset".into(), "rotate".into()]),
+                Some(vec!["reset".into()]),
+            )
+            .await;
+        f.forwarding
+            .alter_operator_binding_for_test(module.key, |binding| match route {
+                "desktop" => {
+                    let stamp = launch_stamp(publish_self(&f.handler.launch_table));
+                    f.handler
+                        .operator_apps
+                        .lock()
+                        .unwrap()
+                        .insert(binding.client_connection_id, stamp.clone());
+                    binding.operator_app = Some(stamp);
+                }
+                "phone" => {
+                    binding.principal = Principal::Reserved {
+                        module_id: "callosum".into(),
+                    };
+                    binding.build_class = Some("production".into());
+                    binding.harness = "fed-phone:0123456789abcdef0123456789abcdef".into();
+                }
+                "module" => {
+                    binding.principal = Principal::Reserved {
+                        module_id: "opener".into(),
+                    }
+                }
+                "direct" => binding.principal = Principal::Direct,
+                _ => unreachable!(),
+            });
+        let mut request = json!({"op":"operator.confirm", "summary":"private summary",
+            "route_channel":module.key.channel,"route_epoch":module.epoch});
+        if let Some(kind) = kind {
+            request["kind"] = kind.into();
+        }
+        if let Some(op) = op {
+            request["operation"] = op.into();
+        }
+        let replies = f
+            .handler
+            .handle_control_frame(&module.ctx, frame(FrameType::Request, 91, request))
+            .await
+            .unwrap();
+        let answer = match replies.as_slice() {
+            [] => receive(&mut module.rx).await,
+            [refusal] => refusal.clone(),
+            _ => panic!("expected one answer"),
+        };
+        let context = (routine, dangerous, route, kind, op);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            usize::from(expected == "prompt"),
+            "{context:?}"
+        );
+        let ledger = std::fs::read_to_string(root.join("activity.jsonl")).unwrap_or_default();
+        let attempt = ledger
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|record| record["kind"] == "operator_shortcut");
+        match expected {
+            "prompt" => assert_eq!(
+                body(&answer)["code"],
+                error_codes::OPERATOR_DECLINED,
+                "{context:?}"
+            ),
+            "refuse" => {
+                assert_eq!(
+                    body(&answer)["code"],
+                    error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
+                    "{context:?}"
+                );
+                assert_reason(&answer, "app_only");
+            }
+            "phone_presence" => {
+                assert_eq!(
+                    body(&answer)["code"],
+                    error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
+                    "{context:?}"
+                );
+                assert_reason(&answer, "phone_path_unavailable");
+            }
+            via => {
+                assert_eq!(answer.header.ty, FrameType::Response, "{context:?}");
+                let record = attempt.as_ref().unwrap();
+                assert_eq!(record["details"]["via"], via);
+                if via == "direct" {
+                    assert!(record["details"].get("app").is_none());
+                }
+            }
+        }
+        assert_eq!(
+            attempt.is_some(),
+            !matches!(expected, "prompt" | "refuse" | "phone_presence"),
+            "{context:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn safety_dispatch_privileged_desktop_checks_when_locked_or_routine_prompt_requires_it() {
+    use serde_json::json;
+    for (locked, routine, mode, expected_calls) in [
+        (
+            true,
+            "no_prompt",
+            crate::daemon_config::PrivilegedOperatorPrompt::Log,
+            1,
+        ),
+        (
+            false,
+            "prompt",
+            crate::daemon_config::PrivilegedOperatorPrompt::Enforce,
+            1,
+        ),
+        (
+            false,
+            "prompt",
+            crate::daemon_config::PrivilegedOperatorPrompt::Log,
+            0,
+        ),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut f = Fixture::new(Arc::new(Prompts(calls.clone())), OperatorLimits::default());
+        let root = settings_fixture(
+            &mut f,
+            &json!({"confirm_module_control":locked,"routine_actions":routine}),
+        );
+        f.handler = Arc::new(
+            (*f.handler)
+                .clone()
+                .with_activity_ledger(root.path(), "dispatch".into())
+                .with_privileged_operator_prompt(mode),
+        );
+        Arc::get_mut(&mut f.handler)
+            .unwrap()
+            .operator_app_policy
+            .windows_enabled = true;
+        let (client, _rx) = ctx_fn(1325);
+        let stamp = launch_stamp(publish_self(&f.handler.launch_table));
+        f.handler
+            .operator_apps
+            .lock()
+            .unwrap()
+            .insert(client.connection_id, stamp);
+        let replies = f
+            .handler
+            .handle_control_frame(&client, restart(1))
+            .await
+            .unwrap();
+        assert_eq!(
+            body(&replies[0])["code"],
+            if expected_calls == 0 {
+                "unknown_module"
+            } else {
+                error_codes::OPERATOR_DECLINED
+            }
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
+        assert!(!std::fs::read_to_string(root.join("activity.jsonl"))
+            .unwrap_or_default()
+            .contains("operator_shortcut"));
     }
 }
 

@@ -938,7 +938,7 @@ mod tests {
         let config = write_config(
             &temp,
             vec![
-                ("daemon", &daemon, true),
+                ("daemon-alias", &daemon, true),
                 ("consumer", &consumer, true),
                 ("disabled", &disabled, false),
             ],
@@ -952,7 +952,7 @@ mod tests {
         assert_eq!(
             report.render(),
             "checked 2 of 2 configured modules\n\
-verbose: skipped daemon entry daemon\n\
+verbose: skipped daemon entry daemon-alias\n\
 deny consistency = self-contradiction check\n\
 optional context-transform/v1: no provider (consumer degrades, by declaration)\n\
 required consumer credentials-provider/v1: no enabled provider\n\

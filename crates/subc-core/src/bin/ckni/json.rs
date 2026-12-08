@@ -232,6 +232,16 @@ mod tests {
                 PlainOutput::PipedText,
                 JsonForm::Exempt,
             ),
+            (
+                "safety",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.safety.status/v1"),
+            ),
+            (
+                "safety set locked",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.safety.set/v1"),
+            ),
             // Policy-root replies are the daemon's own replies, printed as piped ck
             // prints them, like the config replies above.
             ("policy-root show", PlainOutput::PipedText, JsonForm::Exempt),
@@ -457,6 +467,7 @@ mod tests {
         let mut commands = HashSet::new();
         let mut modules = HashSet::new();
         let mut configs = HashSet::new();
+        let mut safety_actions = HashSet::new();
         let mut stacks = HashSet::new();
         let mut schemas = BTreeSet::new();
         let mut walk = |text: &str, plain, json| {
@@ -478,6 +489,12 @@ mod tests {
                 assert!(
                     configs.insert(discriminant(config)),
                     "duplicate config variant: {text}"
+                );
+            }
+            if let Command::Safety(action) = &args.command {
+                assert!(
+                    safety_actions.insert(discriminant(action)),
+                    "duplicate safety action: {text}"
                 );
             }
             if let Command::Stack(action) = &args.command {
@@ -528,27 +545,32 @@ mod tests {
             variant_count(include_str!("../stack_cli/mod.rs"), "Action"),
             "unclassified stack action"
         );
-        // Settings pages send these requests; `ck config` has no command that
-        // produces them, so they have no CLI output to classify. Naming them
-        // keeps the count exact: a new request variant still fails here until
-        // it gets a `ck config` form above or joins this list on purpose.
-        let settings_page_only = [
+        assert_eq!(
+            safety_actions.len(),
+            variant_count(include_str!("../safety_cli/mod.rs"), "Action"),
+            "unclassified safety action"
+        );
+        // Settings pages and `ck safety` send these requests instead of
+        // `ck config`. Name them so a new request still needs an explicit entry.
+        let outside_ck_config = [
             "Modules",
             "Schema",
             "Show",
             "Watch",
             "PlanGet",
             "PlanDiscard",
+            "SafetyLevels",
+            "PlanLevel",
         ];
         let config_source = include_str!("../../../../subc-control/src/config.rs");
-        for name in settings_page_only {
+        for name in outside_ck_config {
             assert!(
                 config_source.contains(&format!("    {name} {{")),
                 "{name} is not a ConfigControlRequest variant"
             );
         }
         assert_eq!(
-            configs.len() + settings_page_only.len(),
+            configs.len() + outside_ck_config.len(),
             variant_count(config_source, "ConfigControlRequest"),
             "unclassified ConfigControlRequest variant"
         );

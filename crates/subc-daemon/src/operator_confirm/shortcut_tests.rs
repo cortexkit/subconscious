@@ -1174,7 +1174,7 @@ async fn safety_dispatch_routine_and_dangerous_confirm_routes() {
         ("direct", "refuse"),
         ("module", "refuse"),
         ("desktop", "prompt"),
-        ("phone", "prompt"),
+        ("phone", "phone_presence"),
     ]
     .into_iter()
     .flat_map(|(route, when_refuse)| {
@@ -1201,7 +1201,11 @@ async fn safety_dispatch_routine_and_dangerous_confirm_routes() {
                 route,
                 Some("enrollment"),
                 None,
-                "prompt",
+                if route == "phone" {
+                    "phone_presence"
+                } else {
+                    "prompt"
+                },
             ),
         ]
     });

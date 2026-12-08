@@ -832,6 +832,23 @@ identity/status and freshness/collection diagnostics exactly as reported.
 transformations; the JSON retains all accounts and identity fields. The
 provider argument validates a provider id but does not filter this raw payload.
 
+### `ck.safety.status/v1`
+
+`safety`: the daemon's `config.safety_levels` reply with `schema` added.
+It lists the settings in each level and reports whether settings approvals
+are protected by a key (`stamped`). `matches` names an exact level when there
+is one; otherwise `nearest` and `differs` describe the closest level and the
+settings that would need to change.
+
+### `ck.safety.set/v1`
+
+`safety set <open|balanced|careful|locked>`:
+`{schema, safety_level:string|null, safety_level_changed:boolean|null}`.
+`safety_level` is null if the requested level was not fully applied.
+`safety_level_changed` is null if the command could not determine whether
+settings changed. On failure the object also includes `safety_level_reason`
+(`"declined"`, `"unavailable"`, or `"failed"`).
+
 ### `ck.stack.status/v1`
 
 `stack status [--timeout <secs>]`: `{schema, source:"daemon"|"manager+roster",

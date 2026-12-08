@@ -680,7 +680,11 @@ mod tests {
                     && name.ends_with(".json")
             })
             .collect();
-        for name in ["plan-edit.json", "project-plan-root-refusals.json"] {
+        for name in [
+            "plan-edit.json",
+            "plan-level-stamped.json",
+            "project-plan-root-refusals.json",
+        ] {
             assert!(
                 paths.iter().any(|path| path.ends_with(name)),
                 "missing {name}"
@@ -710,6 +714,10 @@ mod tests {
                         .config_plan_discard(digest)
                         .await
                         .map(|()| ConfigControlResponse::PlanDiscard {}),
+                    ConfigControlRequest::PlanLevel { level } => consumer
+                        .config_plan_level(level)
+                        .await
+                        .map(|plans| ConfigControlResponse::PlanLevel { plans }),
                     other => panic!("unexpected plan request: {other:?}"),
                 }
             });
@@ -1032,9 +1040,11 @@ mod tests {
                 ConfigWatchEvent::Resync { modules, .. } => {
                     rows = modules;
                     if index == 0 {
-                        assert_eq!(rows.len(), 3);
+                        assert_eq!(rows.len(), 4);
                         assert_eq!(rows[2].project_id.as_deref(), Some("B"));
                         assert_eq!(rows[2].workspace_id.as_deref(), Some("W"));
+                        assert_eq!(rows[3].module_id, "daemon");
+                        assert_eq!(rows[3].project_id, None);
                     }
                 }
                 ConfigWatchEvent::Change {
@@ -1050,11 +1060,13 @@ mod tests {
                 other => panic!("unexpected settings watch event: {other:?}"),
             }
         }
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].project_id, None);
         assert_eq!(rows[1].project_id.as_deref(), Some("A"));
         assert_eq!(rows[1].workspace_id.as_deref(), Some("W"));
         assert_eq!(rows[1].file_error.as_ref().unwrap().code, "value_invalid");
+        assert_eq!(rows[2].module_id, "daemon");
+        assert_eq!(rows[2].project_id, None);
     }
 
     #[tokio::test]

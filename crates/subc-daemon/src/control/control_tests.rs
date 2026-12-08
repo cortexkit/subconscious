@@ -9,10 +9,11 @@ mod router_audit {
 }
 #[tokio::test]
 async fn route_busy_wait_attribution_resolves_targets_instead_of_trusting_selectors() {
+    let target = "reader-target";
     let registry = Arc::new(Registry::default());
     let handler = ControlHandler::new(registry);
     assert_eq!(
-        handler.resolve_reader_wait_target(ops::SUPERVISOR_HEALTH_PROBE, Some("daemon")),
+        handler.resolve_reader_wait_target(ops::SUPERVISOR_HEALTH_PROBE, Some(target)),
         None
     );
     let (ctx, mut rx) = route_ctx(ConnectionId::new(901));
@@ -20,19 +21,19 @@ async fn route_busy_wait_attribution_resolves_targets_instead_of_trusting_select
         &handler,
         &ctx,
         &mut rx,
-        hello_frame("daemon", PROTOCOL_VERSION, 1),
+        hello_frame(target, PROTOCOL_VERSION, 1),
     )
     .await;
     assert_eq!(
-        handler.resolve_reader_wait_target(ops::SUPERVISOR_HEALTH_PROBE, Some("daemon")),
-        Some("daemon".into())
+        handler.resolve_reader_wait_target(ops::SUPERVISOR_HEALTH_PROBE, Some(target)),
+        Some(target.into())
     );
     assert_eq!(
         handler.resolve_reader_wait_target(ops::SUPERVISOR_HEALTH_PROBE, Some("missing")),
         None
     );
     assert_eq!(
-        handler.resolve_reader_wait_target(ops::SUPERVISOR_TERMINALS, Some("daemon")),
+        handler.resolve_reader_wait_target(ops::SUPERVISOR_TERMINALS, Some(target)),
         None,
         "a registered module is not necessarily supervised"
     );
@@ -42,7 +43,7 @@ async fn route_busy_wait_attribution_resolves_targets_instead_of_trusting_select
         "aggregate provenance has no single target"
     );
     assert_eq!(
-        handler.resolve_reader_wait_target(ops::APP_OPEN, Some("daemon")),
+        handler.resolve_reader_wait_target(ops::APP_OPEN, Some(target)),
         None
     );
 }

@@ -323,6 +323,15 @@ fn config_settings_watch_resync_replaces_added_removed_and_stamp_state() {
 
 #[tokio::test]
 async fn config_settings_watch_filters_reopens_cancels_and_cleans_up() {
+    fn modules(event: &Value) -> BTreeSet<&str> {
+        event["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["module_id"].as_str().unwrap())
+            .collect()
+    }
+
     let rig = SettingsRig::new();
     let handler = handler(&rig);
     let (ctx, mut rx) = context();
@@ -354,15 +363,21 @@ async fn config_settings_watch_filters_reopens_cancels_and_cleans_up() {
         .is_empty());
     let initial = event(&mut rx).await;
     assert_eq!(initial["event"], "resync");
-    assert_eq!(initial["modules"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        modules(&initial),
+        BTreeSet::from(["daemon", "sample-reader"])
+    );
     rig.declare("sample-extra", 11, false);
     let added = event(&mut rx).await;
     assert_eq!(added["event"], "resync");
-    assert_eq!(added["modules"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        modules(&added),
+        BTreeSet::from(["daemon", "sample-extra", "sample-reader"])
+    );
     rig.owner.disconnected(ConnectionId::new(11));
     let removed = event(&mut rx).await;
     assert_eq!(removed["event"], "resync");
-    assert_eq!(removed["modules"].as_array().unwrap().len(), 1);
+    assert_eq!(modules(&removed), modules(&initial));
     rig.stamp();
     // Planning the stamp can announce a pending plan before the stamp flips.
     // Those changes are valid until the replacement resync arrives.
@@ -389,8 +404,7 @@ async fn config_settings_watch_filters_reopens_cancels_and_cleans_up() {
     .unwrap();
     assert_eq!(stamped["event"], "resync");
     assert_eq!(stamped["stamped"], true);
-    assert_eq!(stamped["modules"].as_array().unwrap().len(), 1);
-    assert_eq!(stamped["modules"][0]["module_id"], "sample-reader");
+    assert_eq!(modules(&stamped), modules(&initial));
     rig.activate();
     let change = event(&mut rx).await;
     assert_eq!(change["event"], "change");
@@ -403,7 +417,14 @@ async fn config_settings_watch_filters_reopens_cancels_and_cleans_up() {
         .is_empty());
     let reopened = event(&mut rx).await;
     assert_eq!(reopened["event"], "resync");
-    assert_eq!(reopened["modules"][0]["active_generation"], 1);
+    assert_eq!(modules(&reopened), modules(&initial));
+    let sample = reopened["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["module_id"] == "sample-reader")
+        .unwrap();
+    assert_eq!(sample["active_generation"], 1);
     handler.cleanup_connection(ctx.connection_id).unwrap();
     assert!(!handler.cancel_config_settings_subscription(ctx.connection_id, 91));
 }
@@ -524,9 +545,11 @@ async fn config_cpu_coordinator_drains_busy_disconnect_with_config_state() {
         else {
             panic!("expected settings rows");
         };
-        assert!(
-            modules.is_empty(),
-            "the disconnected declaration was retained"
+        let module_ids: Vec<_> = modules.iter().map(|row| row.module_id.as_str()).collect();
+        assert_eq!(
+            module_ids,
+            ["daemon"],
+            "only the built-in declaration survives the disconnect"
         );
     })
     .await
@@ -544,7 +567,10 @@ async fn config_settings_watch_retries_initial_capture_race() {
     let handler = handler(&rig);
     let (ctx, mut rx) = context();
     assert!(handler
-        .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
+        .handle_control_frame(
+            &ctx,
+            request(json!({"op":"config.watch","modules":["sample-reader"]})),
+        )
         .await
         .unwrap()
         .is_empty());
@@ -563,7 +589,10 @@ async fn config_settings_watch_retries_ongoing_capture_race() {
     let handler = handler(&rig);
     let (ctx, mut rx) = context();
     handler
-        .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
+        .handle_control_frame(
+            &ctx,
+            request(json!({"op":"config.watch","modules":["sample-reader"]})),
+        )
         .await
         .unwrap();
     assert_eq!(event(&mut rx).await["modules"][0]["status"], "adopted");
@@ -734,7 +763,10 @@ async fn config_settings_watch_unstamped_file_error_does_not_invent_values() {
     let handler = handler(&rig);
     let (ctx, mut rx) = context();
     assert!(handler
-        .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
+        .handle_control_frame(
+            &ctx,
+            request(json!({"op":"config.watch","modules":["sample-reader"]})),
+        )
         .await
         .unwrap()
         .is_empty());
@@ -787,7 +819,10 @@ async fn probe_save_window(partial: bool) {
     let handler = handler(&rig);
     let (ctx, mut rx) = context();
     handler
-        .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
+        .handle_control_frame(
+            &ctx,
+            request(json!({"op":"config.watch","modules":["sample-reader"]})),
+        )
         .await
         .unwrap();
     assert_eq!(event(&mut rx).await["modules"][0]["status"], "adopted");
@@ -845,10 +880,8 @@ async fn config_settings_watch_reports_persistent_file_error_and_recovers() {
     rig.activate_generation(2);
     let handler = handler(&rig);
     let (ctx, mut rx) = context();
-    handler
-        .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
-        .await
-        .unwrap();
+    let watch = || request(json!({"op":"config.watch","modules":["sample-reader"]}));
+    handler.handle_control_frame(&ctx, watch()).await.unwrap();
     assert_eq!(event(&mut rx).await["modules"][0]["status"], "adopted");
     let since = tokio::time::Instant::now();
     rig.write(b"{");
@@ -879,7 +912,7 @@ async fn config_settings_watch_reports_persistent_file_error_and_recovers() {
     assert!(handler.cancel_config_settings_subscription(ctx.connection_id, 91));
     rig.write(b"{");
     assert!(handler
-        .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
+        .handle_control_frame(&ctx, watch())
         .await
         .unwrap()
         .is_empty());
@@ -899,7 +932,10 @@ async fn config_settings_watch_skips_unstable_status_without_aging_file_error() 
     let handler = handler(&rig);
     let (ctx, mut rx) = context();
     handler
-        .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
+        .handle_control_frame(
+            &ctx,
+            request(json!({"op":"config.watch","modules":["sample-reader"]})),
+        )
         .await
         .unwrap();
     assert_eq!(event(&mut rx).await["modules"][0]["status"], "adopted");
@@ -965,7 +1001,10 @@ async fn config_settings_watch_reports_write_back_status_and_reason_changes() {
     let handler = handler(&rig);
     let (ctx, mut rx) = context();
     handler
-        .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
+        .handle_control_frame(
+            &ctx,
+            request(json!({"op":"config.watch","modules":["sample-reader"]})),
+        )
         .await
         .unwrap();
     assert_eq!(event(&mut rx).await["modules"][0]["status"], "adopted");

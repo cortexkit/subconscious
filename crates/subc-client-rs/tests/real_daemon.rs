@@ -241,7 +241,12 @@ async fn config_settings_calls_and_watch_use_the_real_daemon_local_connection() 
         .any(|capability| capability == "config.settings/v1"));
     let modules = consumer.config_modules().await.unwrap();
     assert!(!modules.stamped);
-    assert!(modules.modules.is_empty());
+    let module_ids: Vec<_> = modules
+        .modules
+        .iter()
+        .map(|row| row.module_id.as_str())
+        .collect();
+    assert_eq!(module_ids, ["daemon"]);
     assert_eq!(
         consumer.config_schema("missing").await.unwrap_err().code(),
         Some("unknown_module")
@@ -301,8 +306,12 @@ async fn config_settings_calls_and_watch_use_the_real_daemon_local_connection() 
     );
     consumer.config_plan_discard(view.digest).await.unwrap();
     let mut watch = consumer.config_watch(None).await.unwrap();
-    assert!(
-        matches!(timeout(EVENT_TIMEOUT, watch.next()).await.unwrap().unwrap(), Some(subc_client_rs::ConfigWatchEvent::Resync { modules, stamped:false }) if modules.is_empty())
+    assert_eq!(
+        timeout(EVENT_TIMEOUT, watch.next()).await.unwrap().unwrap(),
+        Some(subc_client_rs::ConfigWatchEvent::Resync {
+            modules: modules.modules,
+            stamped: false,
+        })
     );
     watch.unsubscribe().unwrap();
     assert_eq!(
@@ -315,7 +324,7 @@ async fn config_settings_calls_and_watch_use_the_real_daemon_local_connection() 
         .unwrap();
     assert!(matches!(
         timeout(EVENT_TIMEOUT, watch.next()).await.unwrap().unwrap(),
-        Some(subc_client_rs::ConfigWatchEvent::Resync { .. })
+        Some(subc_client_rs::ConfigWatchEvent::Resync { modules, stamped:false }) if modules.is_empty()
     ));
     daemon.kill_and_wait();
     assert_eq!(

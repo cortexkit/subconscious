@@ -1148,14 +1148,6 @@ async fn safety_dispatch_routine_and_dangerous_confirm_routes() {
         (
             "app_only",
             "refuse",
-            "direct",
-            Some("unknown"),
-            Some("reset"),
-            "refuse",
-        ),
-        (
-            "app_only",
-            "refuse",
             "module",
             Some("operation"),
             Some("other"),
@@ -1177,24 +1169,45 @@ async fn safety_dispatch_routine_and_dangerous_confirm_routes() {
             Some("other"),
             "phone_presence",
         ),
-        (
-            "app_only",
-            "refuse",
-            "direct",
-            Some("enrollment"),
-            None,
-            "prompt",
-        ),
-        (
-            "app_only",
-            "refuse",
-            "module",
-            Some("enrollment"),
-            None,
-            "prompt",
-        ),
     ];
-    for (routine, dangerous, route, kind, op, expected) in cases {
+    let enrollment_and_unknown = [
+        ("direct", "refuse"),
+        ("module", "refuse"),
+        ("desktop", "prompt"),
+        ("phone", "prompt"),
+    ]
+    .into_iter()
+    .flat_map(|(route, when_refuse)| {
+        [
+            (
+                "app_only",
+                "refuse",
+                route,
+                Some("enrollment"),
+                None,
+                when_refuse,
+            ),
+            (
+                "app_only",
+                "refuse",
+                route,
+                Some("unknown"),
+                Some("reset"),
+                when_refuse,
+            ),
+            (
+                "app_only",
+                "prompt",
+                route,
+                Some("enrollment"),
+                None,
+                "prompt",
+            ),
+        ]
+    });
+    for (routine, dangerous, route, kind, op, expected) in
+        cases.into_iter().chain(enrollment_and_unknown)
+    {
         let calls = Arc::new(AtomicUsize::new(0));
         let mut f = Fixture::new(Arc::new(Prompts(calls.clone())), OperatorLimits::default());
         let root = settings_fixture(

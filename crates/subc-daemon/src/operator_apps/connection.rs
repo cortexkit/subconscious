@@ -966,12 +966,10 @@ impl ControlHandler {
                     .as_ref()
                     .is_some_and(|operations| operations.contains(operation))
             });
-        let restrict_undeclared = !declared
-            && !matches!(
-                request.kind,
-                Some(subc_protocol::session::OperatorConfirmKind::Enrollment)
-            )
-            && settings.is_some_and(|settings| settings.refuse_dangerous_from_terminal);
+        // Enrollment never uses a shortcut. It can only prompt from a trusted
+        // app or production phone route when terminal requests are refused.
+        let restrict_undeclared =
+            !declared && settings.is_some_and(|settings| settings.refuse_dangerous_from_terminal);
         let allow_shortcut = declared && routine_actions != RoutineActions::Prompt;
         let module_id = registration.manifest.module_id;
         // Read launch state before taking the forwarding lock. A registration

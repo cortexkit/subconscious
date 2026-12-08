@@ -496,8 +496,10 @@ pub struct OperatorConfirmRequest {
     pub route_epoch: u32,
     /// What the asking module says it is confirming. Absent (an older module)
     /// means the same as an unrecognised kind: no confirmation shortcut. Only
-    /// [`OperatorConfirmKind::Operation`] can ever be answered without a
-    /// prompt; [`OperatorConfirmKind::Enrollment`] always prompts.
+    /// [`OperatorConfirmKind::Operation`] can be approved without a prompt.
+    /// [`OperatorConfirmKind::Enrollment`] prompts unless the daemon refuses
+    /// it before prompting, such as under `dangerous_from_terminal = refuse`
+    /// on a route not opened by the trusted desktop app or a production phone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<OperatorConfirmKind>,
     /// The management operation being confirmed, by the asking module's own
@@ -547,7 +549,9 @@ pub enum OperatorConfirmKind {
     /// A named management operation. It can skip the prompt only when the
     /// manifest lists it in `confirm_operations`.
     Operation,
-    /// Pairing or enrolling a device or credential. Always prompts.
+    /// Pairing or enrolling a device or credential. Prompts unless refused
+    /// before prompting, including under `dangerous_from_terminal = refuse`
+    /// on a route not opened by the trusted desktop app or a production phone.
     Enrollment,
     Unknown(String),
 }

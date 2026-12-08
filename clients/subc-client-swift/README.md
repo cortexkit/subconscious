@@ -703,9 +703,11 @@ refusal on 4011 but cannot share an enrollment's terminal state. SubcFed binds
 remote-pairing relays itself.
 
 Use `FedAccountDeletionRequest.read` and `.cancel` for device-pass request
-metadata and reply decoding. Success is an optional `FedAccountDeletionView`;
-`.devicePending` means the device itself is still pending. Cancellation does
-not use an action key or challenge.
+metadata and reply decoding. A read returns an optional `FedAccountDeletionView`.
+Cancel returns the cancelled view or `404 deletion_not_found` if no deletion is
+pending. Devices waiting for approval have no pass for these routes; they get
+`device_pending` when collecting their credential instead. Cancellation does not
+use an action key or challenge.
 
 To receive signed pending and cancelled notices, set `Configuration.accountDeletionNotice`
 and advertise `account-deletion-v1` with `DeviceCapabilitiesUpdate.accountDeletion(enabled:current:)`.

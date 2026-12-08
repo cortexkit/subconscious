@@ -30,20 +30,27 @@ final class FedAccountDeletionTests: XCTestCase {
 
     private func makeClient(
         account: String? = nil, optedIn: Bool = false, store: FedMemoryStateStore? = nil,
-        upgradeError: FedWebSocketError? = nil, confirmation: (Int, Data)? = nil
+        upgradeError: FedWebSocketError? = nil, confirmation: (Int, Data)? = nil,
+        signingPin: RdvAccountSigningKeyPin? = nil
     ) throws -> Harness {
         let account = account ?? self.account
         let identity = try FedRendezvousIdentity(accountId: account, tokenId: "token-\(account)",
             tokenVersion: "1", deviceToken: "test-pass-\(account)",
             x25519Key: FedNoiseKeyPair(privateKey: Data(repeating: 5, count: 32)),
             ed25519PrivateKey: Data(repeating: 6, count: 32))
-        let signingKey = try RdvWireFixtures.signingKey()
+        let pin: RdvAccountSigningKeyPin
+        if let signingPin {
+            pin = signingPin
+        } else {
+            let signingKey = try RdvWireFixtures.signingKey()
+            pin = RdvAccountSigningKeyPin(keyId: signingKey.keyId, ed25519PublicKey: signingKey.publicKey)
+        }
         var configuration = FedRendezvousClient.Configuration(controlURL: URL(string: "wss://rdv.test.invalid/v1/ws")!, identity: identity,
-            signingKeyPin: RdvAccountSigningKeyPin(keyId: signingKey.keyId, ed25519PublicKey: signingKey.publicKey))
+            signingKeyPin: pin)
         let pair = LoopbackWebSocketPair()
         let events = AccountDeletionEvents()
         configuration.onAccountDeleted = { events.record("deleted") }
-        if optedIn { configuration.accountDeletionNotice = { events.record($0.noticeID) } }
+        if optedIn { configuration.accountDeletionNotice = { events.record($0) } }
         if let store { configuration.deviceApprovals = DeviceApprovalNoticeHandling(store: store) { _ in } }
         let client = FedRendezvousClient(configuration: configuration, streamFactory: { _ in
             events.record("upgrade")
@@ -56,11 +63,15 @@ final class FedAccountDeletionTests: XCTestCase {
         return Harness(client: client, pair: pair, events: events)
     }
 
-    private func connect(_ harness: Harness) async throws {
+    private func connect(
+        _ harness: Harness, snapshotSeq: String = "100", keyID: String? = nil,
+        signingKey: Curve25519.Signing.PrivateKey? = nil
+    ) async throws {
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
         try await harness.pair.server.send(.text(RdvTestSigning.helloChallengeText(serverEphX25519PubkeyHex: ephemeral.publicKey.rawRepresentation.lowercaseHex)))
-        let snapshot = RdvTestSigning.registrySnapshotPayload(serverSeq: "100", devices: [])
-        try await harness.pair.server.send(.text(RdvTestSigning.signedEnvelopeText(signPayload: snapshot)))
+        let snapshot = RdvTestSigning.registrySnapshotPayload(serverSeq: snapshotSeq, devices: [])
+        try await harness.pair.server.send(.text(RdvTestSigning.signedEnvelopeText(
+            signPayload: snapshot, keyId: keyID, privateKey: signingKey)))
         try await harness.client.connect()
         _ = try await harness.pair.server.receive()
     }
@@ -120,14 +131,16 @@ final class FedAccountDeletionTests: XCTestCase {
     }
 
     func testForbiddenUpgradeRequiresOneConfirmation() async throws {
-        let body = Data(#"{"error":"account_deleted"}"#.utf8)
-        let confirmed = try makeClient(upgradeError: .upgradeForbidden, confirmation: (403, body))
+        // URLSession drops the rejected upgrade's body. The confirmation read
+        // returns the same status and error code when the account was deleted.
+        let reply = try XCTUnwrap(AccountDeletionRecording.load().sample("control-connect-account-deleted").reply)
+        let confirmed = try makeClient(upgradeError: .upgradeForbidden, confirmation: (reply.status, reply.data))
         await assertDeleted { try await confirmed.client.connect() }
         await assertDeleted { try await confirmed.client.refresh() }
         XCTAssertEqual(confirmed.events.read(), ["upgrade", "confirm", "deleted"])
 
         for error in [FedWebSocketError.upgradeForbidden, .connectionFailed, .close(.revoked)] {
-            let other = try makeClient(upgradeError: error, confirmation: (401, body))
+            let other = try makeClient(upgradeError: error, confirmation: (401, reply.data))
             do {
                 try await other.client.connect()
                 XCTFail("Expected the ordinary upgrade error")
@@ -298,12 +311,163 @@ final class FedAccountDeletionTests: XCTestCase {
             }
         }
     }
+
+    func testRecordedReadAndCancelReplies() async throws {
+        let recording = try AccountDeletionRecording.load()
+        let expected: [(String, FedAccountDeletionRequest, FedAccountDeletionView.State?, Int)] = [
+            ("device-read-null", .read, nil, 200),
+            ("device-cancel-null", .cancel, nil, 404),
+            ("device-read-pending", .read, .pending, 200),
+            ("device-cancel-pending", .cancel, .cancelled, 200),
+            ("device-read-cancelled", .read, .cancelled, 200),
+            ("device-cancel-cancelled", .cancel, nil, 404),
+        ]
+        let deviceReplies = recording.cases.filter { $0.reply != nil && $0.name.hasPrefix("device-") }
+        XCTAssertEqual(deviceReplies.map(\.name).sorted(), expected.map { $0.0 }.sorted())
+        let harness = try makeClient()
+        for (name, route, state, status) in expected {
+            let sample = try recording.sample(name)
+            let request = try XCTUnwrap(sample.request, name)
+            let reply = try XCTUnwrap(sample.reply, name)
+            XCTAssertEqual(route.method, request.method, name)
+            XCTAssertEqual(route.path, request.path, name)
+            XCTAssertEqual(route.body, request.body.map { Data($0.utf8) }, name)
+            XCTAssertEqual(reply.status, status, name)
+            let refusal = await harness.client.handlePushServiceReply(statusCode: reply.status, body: reply.data)
+            XCTAssertNil(refusal, name)
+            if status == 404 {
+                XCTAssertThrowsError(try route.decodeReply(reply.data, statusCode: reply.status), name) { error in
+                    XCTAssertEqual(error as? FedAccountDeletionHTTPError,
+                                   FedAccountDeletionHTTPError(statusCode: 404, code: "deletion_not_found", retryAfterSeconds: nil), name)
+                }
+            } else if let state {
+                let view = try XCTUnwrap(route.decodeReply(reply.data, statusCode: reply.status), name)
+                assertRecordedView(view, state: state)
+            } else {
+                XCTAssertNil(try route.decodeReply(reply.data, statusCode: reply.status), name)
+            }
+        }
+        try await harness.client.requireActiveAccount()
+        XCTAssertEqual(harness.events.read(), [])
+    }
+
+    func testRecordedHTTPRefusalsEndTheAttemptOrAccount() async throws {
+        let recording = try AccountDeletionRecording.load()
+        let pending = ["enroll-deletion-pending", "pair-deletion-pending"]
+        let deleted = ["control-connect-account-deleted", "renewal-challenge-account-deleted",
+                       "renewal-account-deleted", "enroll-account-deleted", "pair-account-deleted",
+                       "enrollment-read-account-deleted", "enrollment-proof-account-deleted",
+                       "enrollment-collect-account-deleted", "enrollment-refresh-account-deleted",
+                       "enrollment-cancel-account-deleted"]
+        let refusals = recording.cases.filter { $0.reply != nil && !$0.name.hasPrefix("device-") }
+        XCTAssertEqual(refusals.map(\.name).sorted(), (pending + deleted).sorted())
+        for name in pending + deleted {
+            let reply = try XCTUnwrap(recording.sample(name).reply, name)
+            let isDeleted = deleted.contains(name)
+            let expected: FedPushServiceRefusal = isDeleted ? .accountDeleted : .accountDeletionPending
+            XCTAssertEqual(reply.status, isDeleted ? 403 : 409, name)
+            XCTAssertEqual(FedPushServiceRefusal.classify(statusCode: reply.status, body: reply.data), expected, name)
+
+            let harness = try makeClient()
+            let refusal = await harness.client.handlePushServiceReply(statusCode: reply.status, body: reply.data)
+            XCTAssertEqual(refusal, expected, name)
+            if isDeleted {
+                _ = await harness.client.handlePushServiceReply(statusCode: reply.status, body: reply.data)
+                await harness.client.disconnect()
+                await assertDeleted { try await harness.client.connect() }
+                await assertDeleted { try await harness.client.refresh() }
+                await assertDeleted { try await harness.client.requireActiveAccount() }
+            } else {
+                try await harness.client.requireActiveAccount()
+            }
+            let state = await harness.client.state
+            XCTAssertEqual(state, isDeleted ? .accountDeleted : .disconnected, name)
+            XCTAssertEqual(harness.events.read(), isDeleted ? ["deleted"] : [], name)
+        }
+    }
+
+    private func assertRecordedView(_ view: FedAccountDeletionView, state: FedAccountDeletionView.State) {
+        XCTAssertEqual(view.account, "01KDY02188DE1E720000000001")
+        XCTAssertEqual(view.deletionID, "01KDY02188DE1E720000000003")
+        XCTAssertEqual(view.state, state)
+        XCTAssertEqual(view.stateVersion, state == .pending ? "1" : "2")
+        XCTAssertEqual(view.createdAtMS, "1800000000000")
+        XCTAssertEqual(view.executeAfterMS, "1800172800000")
+        XCTAssertEqual(view.automaticHold, state == .pending ? .coverageIncomplete : nil)
+        XCTAssertEqual(view.requestedMethod, .email)
+        XCTAssertEqual(view.cancelReason, state == .cancelled ? .requested : nil)
+    }
+
+    func testRecordedSignedNoticesAndReceipt() async throws {
+        let recording = try AccountDeletionRecording.load()
+        let pending = "account_deletion_pending"
+        let resolved = "account_deletion_resolved"
+        let ack = "account_deletion_ack"
+        let socketCases = recording.cases.filter { $0.reply == nil }
+        XCTAssertEqual(socketCases.map(\.name).sorted(), [pending, resolved, ack].sorted())
+        XCTAssertTrue(socketCases.allSatisfy { $0.transport == "websocket" })
+
+        let recordedAck = try recording.sample(ack)
+        XCTAssertEqual(recordedAck.direction, "device-to-server")
+        let resolvedAck = try XCTUnwrap(recordedAck.body)
+        let pendingAck = #"{"type":"account_deletion_ack","seq":"2","notice_id":"01KDY02188DE1E720000000004","deletion_id":"01KDY02188DE1E720000000003","state_version":"1"}"#
+        // Each session delivers the recorded notice immediately after its
+        // snapshot. Hello uses client seq 1, so the first receipt uses seq 2.
+        for (name, snapshotSeq, noticeSeq, noticeID, version, expectedAck) in [
+            (pending, "1", "2", "01KDY02188DE1E720000000004", "1", pendingAck),
+            (resolved, "2", "3", "01KDY02188DE1E720000000005", "2", resolvedAck),
+        ] {
+            let sample = try recording.sample(name)
+            XCTAssertEqual(sample.direction, "server-to-device", name)
+            let frame = try XCTUnwrap(sample.body, name)
+            let keyID = "0011223344556677"
+            let pin = try RdvAccountSigningKeyPin(keyId: keyID, ed25519PubkeyHex: XCTUnwrap(sample.signingPublicKey))
+            // Sign only the setup snapshot with the deterministic fixture key.
+            // The notice is sent with the original payload and signature.
+            let snapshotKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x11, count: 32))
+            XCTAssertEqual(snapshotKey.publicKey.rawRepresentation, pin.ed25519PublicKey.rawRepresentation, name)
+            let harness = try makeClient(account: "01KDY02188DE1E720000000001", optedIn: true, signingPin: pin)
+            try await connect(harness, snapshotSeq: snapshotSeq, keyID: keyID, signingKey: snapshotKey)
+            try await harness.pair.server.send(.text(frame))
+            await harness.pair.client.inbox.close()
+
+            let message = try await harness.pair.server.receive()
+            guard case .text(let receipt) = message else { return XCTFail("No receipt for \(name)") }
+            XCTAssertEqual(try RdvJSONValue.parseObject(Data(receipt.utf8)),
+                           try RdvJSONValue.parseObject(Data(expectedAck.utf8)), name)
+            let extra = try await harness.pair.server.receive()
+            XCTAssertNil(extra, name)
+            let notices = harness.events.readNotices()
+            XCTAssertEqual(notices.count, 1, name)
+            let notice = try XCTUnwrap(notices.first, name)
+            XCTAssertEqual(notice.noticeID, noticeID, name)
+            XCTAssertEqual(notice.serverSeq, noticeSeq, name)
+            XCTAssertEqual(notice.deletionID, "01KDY02188DE1E720000000003", name)
+            XCTAssertEqual(notice.stateVersion, version, name)
+            if name == pending {
+                guard case .pending(let view) = notice.item else { return XCTFail("Expected pending view") }
+                assertRecordedView(view, state: .pending)
+            } else {
+                XCTAssertEqual(notice.item, .cancelled, name)
+            }
+            try await harness.client.requireActiveAccount()
+            XCTAssertEqual(harness.events.read(), ["upgrade", noticeID], name)
+            await harness.client.disconnect()
+        }
+    }
 }
 
 private final class AccountDeletionEvents: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String] = []
+    private var notices: [FedAccountDeletionNotice] = []
 
     func record(_ value: String) { lock.lock(); defer { lock.unlock() }; values.append(value) }
+    func record(_ notice: FedAccountDeletionNotice) {
+        lock.lock(); defer { lock.unlock() }
+        values.append(notice.noticeID)
+        notices.append(notice)
+    }
     func read() -> [String] { lock.lock(); defer { lock.unlock() }; return values }
+    func readNotices() -> [FedAccountDeletionNotice] { lock.lock(); defer { lock.unlock() }; return notices }
 }

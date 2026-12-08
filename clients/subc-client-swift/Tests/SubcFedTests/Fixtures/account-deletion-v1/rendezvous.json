@@ -1,0 +1,362 @@
+{
+  "cases": [
+    {
+      "name": "device-read-null",
+      "request": {
+        "method": "GET",
+        "path": "/v1/device/deletion",
+        "headers": {
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": null
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"deletion\":null}"
+      }
+    },
+    {
+      "name": "device-cancel-null",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/deletion/cancel",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "{}"
+      },
+      "reply": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"deletion_not_found\"}"
+      }
+    },
+    {
+      "name": "device-read-pending",
+      "request": {
+        "method": "GET",
+        "path": "/v1/device/deletion",
+        "headers": {
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": null
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"deletion\":{\"deletion_id\":\"01KDY02188DE1E720000000003\",\"account\":\"01KDY02188DE1E720000000001\",\"state\":\"pending\",\"state_version\":\"1\",\"created_at_ms\":\"1800000000000\",\"execute_after_ms\":\"1800172800000\",\"automatic_hold\":\"coverage_incomplete\",\"requested_method\":\"email\",\"cancel_reason\":null}}"
+      }
+    },
+    {
+      "name": "account_deletion_pending",
+      "transport": "websocket",
+      "direction": "server-to-device",
+      "signing_public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "body": "{\"type\":\"signed\",\"key_id\":\"0011223344556677\",\"payload\":{\"type\":\"account_deletion_pending\",\"notice_id\":\"01KDY02188DE1E720000000004\",\"deletion\":{\"deletion_id\":\"01KDY02188DE1E720000000003\",\"account\":\"01KDY02188DE1E720000000001\",\"state\":\"pending\",\"state_version\":\"1\",\"automatic_hold\":\"coverage_incomplete\",\"requested_method\":\"email\",\"cancel_reason\":null,\"created_at_ms\":\"1800000000000\",\"execute_after_ms\":\"1800172800000\"},\"server_seq\":\"2\"},\"sig_hex\":\"88808524800265d410748fdf856db7b7a05407bccf1c7a3828a01a3b83abb53de4603da795d1b85d8b11aafdb1bf5b6eb5d1d1bfbddf25f87299b211f192c80f\"}"
+    },
+    {
+      "name": "device-cancel-pending",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/deletion/cancel",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "{}"
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"deletion\":{\"deletion_id\":\"01KDY02188DE1E720000000003\",\"account\":\"01KDY02188DE1E720000000001\",\"state\":\"cancelled\",\"state_version\":\"2\",\"created_at_ms\":\"1800000000000\",\"execute_after_ms\":\"1800172800000\",\"automatic_hold\":null,\"requested_method\":\"email\",\"cancel_reason\":\"requested\"}}"
+      }
+    },
+    {
+      "name": "device-read-cancelled",
+      "request": {
+        "method": "GET",
+        "path": "/v1/device/deletion",
+        "headers": {
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": null
+      },
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"deletion\":{\"deletion_id\":\"01KDY02188DE1E720000000003\",\"account\":\"01KDY02188DE1E720000000001\",\"state\":\"cancelled\",\"state_version\":\"2\",\"created_at_ms\":\"1800000000000\",\"execute_after_ms\":\"1800172800000\",\"automatic_hold\":null,\"requested_method\":\"email\",\"cancel_reason\":\"requested\"}}"
+      }
+    },
+    {
+      "name": "device-cancel-cancelled",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/deletion/cancel",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "{}"
+      },
+      "reply": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"deletion_not_found\"}"
+      }
+    },
+    {
+      "name": "account_deletion_resolved",
+      "transport": "websocket",
+      "direction": "server-to-device",
+      "signing_public_key": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+      "body": "{\"type\":\"signed\",\"key_id\":\"0011223344556677\",\"payload\":{\"type\":\"account_deletion_resolved\",\"notice_id\":\"01KDY02188DE1E720000000005\",\"deletion_id\":\"01KDY02188DE1E720000000003\",\"state\":\"cancelled\",\"state_version\":\"2\",\"server_seq\":\"3\"},\"sig_hex\":\"8798927cdbb4b017501c117674a3760ce7cf07d14cf6b6bc73951449b3eaca1c19738b999eab6da3e03a6a3ad8603fe2d4af635610854d458fff4fe1f4247e07\"}"
+    },
+    {
+      "name": "account_deletion_ack",
+      "transport": "websocket",
+      "direction": "device-to-server",
+      "body": "{\"type\":\"account_deletion_ack\",\"seq\":\"2\",\"notice_id\":\"01KDY02188DE1E720000000005\",\"deletion_id\":\"01KDY02188DE1E720000000003\",\"state_version\":\"2\"}"
+    },
+    {
+      "name": "enroll-deletion-pending",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/enroll",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "<challenge response>"
+      },
+      "reply": {
+        "status": 409,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deletion_pending\"}"
+      }
+    },
+    {
+      "name": "pair-deletion-pending",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/pair",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "<challenge response>"
+      },
+      "reply": {
+        "status": 409,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deletion_pending\"}"
+      }
+    },
+    {
+      "name": "control-connect-account-deleted",
+      "request": {
+        "method": "GET",
+        "path": "/v1/ws",
+        "headers": {
+          "connection": "Upgrade",
+          "upgrade": "websocket",
+          "sec-websocket-protocol": "rdv-v1",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": null
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    },
+    {
+      "name": "renewal-challenge-account-deleted",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/token/renew/challenge",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "{}"
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    },
+    {
+      "name": "renewal-account-deleted",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/token/renew",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "{\"challenge_id\":\"01KDY02188DE1E720000000002\",\"ed25519_sig_hex\":\"22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222\"}"
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    },
+    {
+      "name": "enroll-account-deleted",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/enroll",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "<challenge response>"
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    },
+    {
+      "name": "pair-account-deleted",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/pair",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "<challenge response>"
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    },
+    {
+      "name": "enrollment-read-account-deleted",
+      "request": {
+        "method": "GET",
+        "path": "/v1/device/enrollments/01KDY02188DE1E720000000002",
+        "headers": {
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": null
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    },
+    {
+      "name": "enrollment-proof-account-deleted",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/enrollments/01KDY02188DE1E720000000002/proof/challenge",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "{\"purpose\":\"collect\"}"
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    },
+    {
+      "name": "enrollment-collect-account-deleted",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/enrollments/01KDY02188DE1E720000000002/collect",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "{\"challenge_id\":\"01KDY02188DE1E720000000002\",\"ed25519_sig_hex\":\"22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222\"}"
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    },
+    {
+      "name": "enrollment-refresh-account-deleted",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/enrollments/01KDY02188DE1E720000000002/refresh",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "{\"challenge_id\":\"01KDY02188DE1E720000000002\",\"ed25519_sig_hex\":\"22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222\"}"
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    },
+    {
+      "name": "enrollment-cancel-account-deleted",
+      "request": {
+        "method": "POST",
+        "path": "/v1/device/enrollments/01KDY02188DE1E720000000002/cancel",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer <test-credential>"
+        },
+        "body": "{\"challenge_id\":\"01KDY02188DE1E720000000002\",\"ed25519_sig_hex\":\"22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222\"}"
+      },
+      "reply": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":\"account_deleted\"}"
+      }
+    }
+  ]
+}

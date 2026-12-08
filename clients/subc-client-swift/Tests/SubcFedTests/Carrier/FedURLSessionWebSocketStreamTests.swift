@@ -136,9 +136,13 @@ final class FedURLSessionWebSocketStreamTests: XCTestCase {
     }
 
     func testNativeUpgradeReportsHTTP403AsForbidden() async throws {
-        let server = try await ManualWebSocketEchoServer.start(forbidsUpgrade: true)
+        let sample = try AccountDeletionRecording.load().sample("control-connect-account-deleted")
+        let request = try XCTUnwrap(sample.request)
+        let reply = try XCTUnwrap(sample.reply)
+        XCTAssertEqual(reply.status, 403)
+        let server = try await ManualWebSocketEchoServer.start(rejectUpgradeWith: reply)
         defer { server.stop() }
-        let url = URL(string: "ws://127.0.0.1:\(server.port)/v1/ws")!
+        let url = URL(string: "ws://127.0.0.1:\(server.port)\(request.path)")!
         do {
             _ = try await FedURLSessionWebSocketStream.connect(url: url, bearerToken: "test-device-token", upgradeTimeout: 5)
             XCTFail("The server did not upgrade")
@@ -170,19 +174,21 @@ private final class ManualWebSocketEchoServer: @unchecked Sendable {
     /// NEVER answers a client ping, reproducing a server whose pong the client
     /// cannot rely on. Upgrade validation must not depend on a pong.
     private let answersPings: Bool
-    private let forbidsUpgrade: Bool
+    private let upgradeRejection: AccountDeletionRecording.Sample.Reply?
     let port: UInt16
 
-    private init(listener: NWListener, port: UInt16, answersPings: Bool, forbidsUpgrade: Bool) {
+    private init(listener: NWListener, port: UInt16, answersPings: Bool, upgradeRejection: AccountDeletionRecording.Sample.Reply?) {
         self.listener = listener
         self.port = port
         self.answersPings = answersPings
-        self.forbidsUpgrade = forbidsUpgrade
+        self.upgradeRejection = upgradeRejection
     }
 
-    static func start(answersPings: Bool = true, forbidsUpgrade: Bool = false) async throws -> ManualWebSocketEchoServer {
+    static func start(
+        answersPings: Bool = true, rejectUpgradeWith reply: AccountDeletionRecording.Sample.Reply? = nil
+    ) async throws -> ManualWebSocketEchoServer {
         let listener = try NWListener(using: .tcp)
-        let server = ManualWebSocketEchoServer(listener: listener, port: 0, answersPings: answersPings, forbidsUpgrade: forbidsUpgrade)
+        let server = ManualWebSocketEchoServer(listener: listener, port: 0, answersPings: answersPings, upgradeRejection: reply)
         listener.newConnectionHandler = { connection in
             let state = WebSocketConnectionState()
             connection.start(queue: server.queue)
@@ -207,7 +213,7 @@ private final class ManualWebSocketEchoServer: @unchecked Sendable {
             listener.cancel()
             throw FedCarrierError.carrierClosed
         }
-        return ManualWebSocketEchoServer(listener: listener, port: port, answersPings: answersPings, forbidsUpgrade: forbidsUpgrade)
+        return ManualWebSocketEchoServer(listener: listener, port: port, answersPings: answersPings, upgradeRejection: reply)
     }
 
     func stop() {
@@ -241,10 +247,10 @@ private final class ManualWebSocketEchoServer: @unchecked Sendable {
         guard let headerEnd = indexOf(separator, in: bytes).map({ $0 + separator.count }) else {
             return false
         }
-        if forbidsUpgrade {
-            let body = #"{"error":"account_deleted"}"#
-            let response = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+        if let reply = upgradeRejection {
+            let headers = reply.headers.map { "\($0.key): \($0.value)\r\n" }.joined()
+            let response = "HTTP/1.1 \(reply.status) Forbidden\r\n\(headers)Content-Length: \(reply.data.count)\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(response.utf8) + reply.data, completion: .contentProcessed { _ in connection.cancel() })
             return false
         }
         let headerText = String(decoding: bytes[0..<headerEnd], as: UTF8.self)

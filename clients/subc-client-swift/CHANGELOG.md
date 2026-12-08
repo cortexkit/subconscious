@@ -21,6 +21,9 @@
   client's terminal account-deleted state.
 - Add device-pass read/cancel request codecs and opt-in `account-deletion-v1`
   signed notices with receipt-only acknowledgements.
+- Replay the recorded rendezvous deletion replies, signed notices and receipt
+  against SubcFed, and verify that the contract's `4011` close signs out without
+  clearing local data.
 
 - Read the App Attest session assertion outcome on
   `FedSessionEstablishmentTimings.appAttest`. Provider failures leave the

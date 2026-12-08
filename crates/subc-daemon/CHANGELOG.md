@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.59.1
+
+- Recovery test: wait for both the started module and the completed exit, since the daemon
+  starts staged modules before it completes the exit.
+
 ## 0.59.0
 
 - Add built-in daemon safety settings and APIs to read and plan safety levels.

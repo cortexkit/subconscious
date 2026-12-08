@@ -1352,6 +1352,11 @@ async fn config_recovery_spawned_unstamp_stages_enable_until_exit_completion() {
         assert!(rig.dir.join("exit-completion-held").exists());
         std::fs::remove_file(rig.dir.join("fail-before-exit-complete")).unwrap();
         let mut last_observation = Value::Null;
+        // The daemon starts the staged module before it completes the authority
+        // exit (`control/config_gate/recovery.rs`: reconcile, then
+        // `complete_authority_exit`), so the module can be live while the status
+        // still reads the previous state. Wait for both.
+        let want = if stamp { "stamped" } else { "unstamped" };
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let status = rpc(&mut client, json!({"op":"config.status"})).await;
@@ -1360,19 +1365,16 @@ async fn config_recovery_spawned_unstamp_stages_enable_until_exit_completion() {
                     modules["modules"].as_array().unwrap().iter().any(|entry| {
                         entry["module_id"] == "held-fixture" && entry["live"] == true
                     });
+                let done = live && status["status"]["state"] == want;
                 last_observation = json!({"stamp":stamp, "status":status, "modules":modules});
-                if live {
-                    assert_eq!(
-                        status["status"]["state"],
-                        if stamp { "stamped" } else { "unstamped" }
-                    );
+                if done {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("coordinator must start staged enabled module after completing exit: {last_observation}"));
+        .unwrap_or_else(|_| panic!("coordinator must start staged enabled module and complete the exit ({want}): {last_observation}"));
         drop(daemon);
     }
 }

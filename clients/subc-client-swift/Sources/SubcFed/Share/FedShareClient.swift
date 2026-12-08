@@ -37,6 +37,8 @@ public struct FedShareClient: Sendable {
     let clock: any FedMonotonicClock
     private let dialer: Dialer
     private let observedNetwork: SubcFedClient.ObservedNetworkProvider
+    // Lets tests advance the clock after an outcome is durably recorded.
+    private let didRecord: (@Sendable () -> Void)?
 
     /// Uses a fresh local subnet snapshot for each dial unless `observedNetwork`
     /// supplies one, for example from the same provider as the main session.
@@ -56,15 +58,18 @@ public struct FedShareClient: Sendable {
         self.keyStore = keyStore; self.ledger = ledger; self.policy = helloPolicy
         self.dialPolicy = dialPolicy; self.clock = clock; self.observedNetwork = observedNetwork
         self.dialer = .network(networkFactory, entropy)
+        self.didRecord = nil
     }
 
     init(keyStore: any FedPrivateKeyStore, ledger: FedShareLedger, helloPolicy: FedHelloPolicy,
          dialPolicy: FedDialPolicy = FedDialPolicy(), clock: any FedMonotonicClock = SystemFedMonotonicClock(),
          observedNetwork: @escaping SubcFedClient.ObservedNetworkProvider = { .init() },
+         didRecord: (@Sendable () -> Void)? = nil,
          dial: @escaping Dial) {
         self.keyStore = keyStore; self.ledger = ledger; self.policy = helloPolicy
         self.dialPolicy = dialPolicy; self.clock = clock; self.observedNetwork = observedNetwork
         self.dialer = .injected(dial)
+        self.didRecord = didRecord
     }
 
     /// Requests beyond the negotiated session budget are left unattempted. Once
@@ -319,6 +324,7 @@ public struct FedShareClient: Sendable {
                 try ledger.recordOutcome(outcome, shareID: request.shareID, claim: claim, nowNanoseconds: clock.nowNanoseconds())
             }
             calls.append(FedShareCallResult(shareID: request.shareID, claim: claim, outcome: recorded))
+            didRecord?()
         }
         calls.append(contentsOf: try await unattempted(Array(requests.dropFirst(calls.count)), code: nil))
         try? await connection.send(FedFrame(type: "bye", fields: ["code": .string(FedShareByeCode.done.rawValue)]), maximum: remote.maximum)

@@ -99,8 +99,11 @@ extension FedShareTests {
     func testSessionLifetimeStopsNewCalls() async throws {
         let dir = try directory(), ledger = shareTestLedger(directoryURL: dir)
         let clock = FedFakeClock()
-        let server = ShareTestServer(advanceAfterResult: { clock.advance(byNanoseconds: 60_000_000_000) })
-        let report = try await client(ledger: ledger, server: server, clock: clock).send([request(), request(2)], to: entry(at: dir))
+        let server = ShareTestServer()
+        let client = try client(ledger: ledger, server: server, clock: clock, didRecord: {
+            clock.advance(byMilliseconds: 60_000)
+        })
+        let report = try await client.send([request(), request(2)], to: entry(at: dir))
         let count = await server.callCount
         XCTAssertEqual(count, 1)
         XCTAssertEqual(report.calls.map(\.outcome.disposition), [.sent, .outbox])
@@ -134,7 +137,6 @@ actor ShareTestServer: FedSessionByteTransport {
     let ledger: FedShareLedger?
     let resultBody: Data
     let rawResult: Data?
-    let advanceAfterResult: (@Sendable () -> Void)?
     var queue: [Data] = []
     var hello: FedFrame?
     var sentTypes: [String] = []
@@ -152,8 +154,8 @@ actor ShareTestServer: FedSessionByteTransport {
     var receivedCount = 0
 
     init(mode: Mode = .normal, epoch: String = "computer-epoch", ledger: FedShareLedger? = nil,
-         advanceAfterResult: (@Sendable () -> Void)? = nil, resultBody: Data = Data(), rawResult: Data? = nil) {
-        self.mode = mode; self.epoch = epoch; self.ledger = ledger; self.advanceAfterResult = advanceAfterResult
+         resultBody: Data = Data(), rawResult: Data? = nil) {
+        self.mode = mode; self.epoch = epoch; self.ledger = ledger
         self.resultBody = resultBody; self.rawResult = rawResult
     }
 
@@ -216,7 +218,7 @@ actor ShareTestServer: FedSessionByteTransport {
         guard !queue.isEmpty else { throw FedFailure.disconnected }
         let bytes = queue.removeFirst()
         if responseQueued && queue.isEmpty {
-            responseQueued = false; outstanding -= 1; advanceAfterResult?()
+            responseQueued = false; outstanding -= 1
         }
         return bytes
     }

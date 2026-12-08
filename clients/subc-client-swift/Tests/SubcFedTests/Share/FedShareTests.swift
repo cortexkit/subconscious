@@ -73,9 +73,11 @@ final class FedShareTests: XCTestCase {
 
     func client(ledger: FedShareLedger, server: ShareTestServer, privateKey: Data? = nil,
                 clock: any FedMonotonicClock = SystemFedMonotonicClock(),
-                snapshot: FedObservedNetworkSnapshot = .init()) throws -> FedShareClient {
+                snapshot: FedObservedNetworkSnapshot = .init(),
+                didRecord: (@Sendable () -> Void)? = nil) throws -> FedShareClient {
         try FedShareClient(keyStore: FedMemoryPrivateKeyStore(noisePrivateKey: privateKey ?? ownPrivate), ledger: ledger,
-                           helloPolicy: FedHelloPolicy(), clock: clock, observedNetwork: { snapshot }, dial: { candidate, _, _ in
+                           helloPolicy: FedHelloPolicy(), clock: clock, observedNetwork: { snapshot },
+                           didRecord: didRecord, dial: { candidate, _, _ in
             await server.dialed(candidate)
             return server
         })

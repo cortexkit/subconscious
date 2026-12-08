@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Daemon",
+  "type": "object",
+  "unevaluatedProperties": false,
+  "x-ck-layers": ["user"],
+  "x-ck-apply": "live",
+  "properties": {
+    "settings_changes": {
+      "type": "string",
+      "description": "When changes to approved settings need confirmation.",
+      "enum": ["no_prompt", "prompt_loosening", "prompt_always"],
+      "default": "prompt_loosening",
+      "x-ck-bound": "raise_only",
+      "x-ck-ordering": ["no_prompt", "prompt_loosening", "prompt_always"],
+      "x-ck-safety": {
+        "open": {"value": "no_prompt", "line": "Settings changes apply without asking"},
+        "balanced": {"value": "prompt_loosening", "line": "A settings change that loosens a rule asks you"},
+        "careful": {"value": "prompt_always", "line": "Every settings change asks you"},
+        "locked": {"value": "prompt_always", "line": "Every settings change asks you"}
+      }
+    },
+    "confirm_update_undo": {
+      "type": "boolean",
+      "description": "Ask before undoing an update.",
+      "default": true,
+      "x-ck-bound": "raise_only",
+      "x-ck-ordering": [false, true],
+      "x-ck-safety": {
+        "open": {"value": false, "line": "Undoing an update doesn't ask"},
+        "balanced": {"value": false, "line": "Undoing an update doesn't ask"},
+        "careful": {"value": true, "line": "Undoing an update asks you"},
+        "locked": {"value": true, "line": "Undoing an update asks you"}
+      }
+    },
+    "confirm_module_control": {
+      "type": "boolean",
+      "description": "Ask before starting, stopping, restarting, swapping, reloading or rescanning modules.",
+      "default": false,
+      "x-ck-bound": "raise_only",
+      "x-ck-ordering": [false, true],
+      "x-ck-safety": {
+        "open": {"value": false, "line": "Restarting or stopping a module doesn't ask"},
+        "balanced": {"value": false, "line": "Restarting or stopping a module doesn't ask"},
+        "careful": {"value": false, "line": "Restarting or stopping a module doesn't ask"},
+        "locked": {"value": true, "line": "Restarting, stopping or reloading a module asks you"}
+      }
+    },
+    "routine_actions": {
+      "type": "string",
+      "description": "When to ask before routine actions.",
+      "enum": ["no_prompt", "app_only", "prompt"],
+      "default": "app_only",
+      "x-ck-bound": "raise_only",
+      "x-ck-ordering": ["no_prompt", "app_only", "prompt"],
+      "x-ck-safety": {
+        "open": {"value": "no_prompt", "line": "Routine actions like renaming an agent don't ask"},
+        "balanced": {"value": "no_prompt", "line": "Routine actions like renaming an agent don't ask"},
+        "careful": {"value": "no_prompt", "line": "Routine actions like renaming an agent don't ask"},
+        "locked": {"value": "prompt", "line": "Routine actions like renaming an agent ask you, even in the app"}
+      }
+    },
+    "dangerous_from_terminal": {
+      "type": "string",
+      "description": "Whether dangerous actions can be approved from the terminal.",
+      "enum": ["prompt", "refuse"],
+      "default": "prompt",
+      "x-ck-bound": "raise_only",
+      "x-ck-ordering": ["prompt", "refuse"],
+      "x-ck-safety": {
+        "open": {"value": "prompt", "line": "Dangerous actions ask you, from the app or from ck"},
+        "balanced": {"value": "prompt", "line": "Dangerous actions ask you, from the app or from ck"},
+        "careful": {"value": "prompt", "line": "Dangerous actions ask you, from the app or from ck"},
+        "locked": {"value": "refuse", "line": "Dangerous actions work only from the Alfonso app"}
+      }
+    }
+  }
+}

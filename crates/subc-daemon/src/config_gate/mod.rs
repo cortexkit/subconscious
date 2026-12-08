@@ -10,6 +10,7 @@ mod apply;
 mod approval;
 pub mod capture;
 mod capture_plan;
+pub mod daemon_settings;
 pub(crate) mod program;
 pub mod project_layers;
 pub mod project_registry;
@@ -322,6 +323,7 @@ pub struct ConfigGate {
     attempts: BTreeMap<u64, approval::Attempt>,
     next_attempt: u64,
     next_plan_sequence: u64,
+    daemon_view: Option<subc_protocol::config::ConfigView>,
 }
 
 impl ConfigGate {
@@ -365,6 +367,7 @@ impl ConfigGate {
             attempts: BTreeMap::new(),
             next_attempt: 0,
             next_plan_sequence: 0,
+            daemon_view: None,
         }
     }
 
@@ -402,7 +405,16 @@ impl ConfigGate {
         review: impl FnOnce(&GateSnapshot, &GateSnapshot) -> Result<Changeset>,
     ) -> Result<ConfigPlanView> {
         self.plan_reviewed_inner(
-            store, kind, candidate, observed, record, None, None, None, review,
+            store,
+            kind,
+            candidate,
+            observed,
+            record,
+            None,
+            None,
+            None,
+            Vec::new(),
+            review,
         )
     }
 
@@ -417,9 +429,12 @@ impl ConfigGate {
         edits: Option<runtime::edits::EditPlan>,
         projects: Option<targets::ProjectReviews>,
         settings_file_witness: Option<Digest>,
+        refusals: Vec<subc_control::config::ConfigPlanRefusal>,
         review: impl FnOnce(&GateSnapshot, &GateSnapshot) -> Result<Changeset>,
     ) -> Result<ConfigPlanView> {
         let status = store.status();
+        store.ensure_history_writable()?;
+        candidate.strip_daemon_authority();
         let recovery = matches!(
             status.state,
             StoreState::StoreUnverified | StoreState::StoreMissing
@@ -444,6 +459,7 @@ impl ConfigGate {
         let mut rollback_programs = Vec::new();
         if let PlanKind::Rollback(id) = kind {
             let mut target = GateSnapshot::from_store(&store.rollback_configuration(id)?)?;
+            target.strip_daemon_authority();
             runtime::policy_root::preserve_root_on_rollback(store.body()?, id, &mut target)?;
             if target
                 .inputs
@@ -470,7 +486,7 @@ impl ConfigGate {
                 }
             }
         }
-        let (base_revision, base_generation, approved, active) =
+        let (base_revision, base_generation, mut approved, active) =
             if let Some(edit) = edits.as_ref().filter(|edit| edit.unstamped) {
                 (
                     status.base_revision,
@@ -486,6 +502,7 @@ impl ConfigGate {
                 let active = body
                     .versions
                     .iter()
+                    .filter(|(tuple, _)| tuple.module != daemon_settings::DAEMON_SETTINGS_MODULE)
                     .filter_map(|(tuple, versions)| {
                         versions
                             .active
@@ -499,6 +516,7 @@ impl ConfigGate {
                     active,
                 )
             };
+        approved.strip_daemon_authority();
         if !recovery {
             candidate.carry_project_inputs(&approved);
         }
@@ -595,11 +613,27 @@ impl ConfigGate {
         {
             changeset.apply_plan = serde_json::Value::Null;
         }
+        let previous = if edits
+            .as_ref()
+            .is_some_and(|edit| edit.replaces_invalid_daemon_layer.is_some())
+        {
+            let mut previous = approved.clone();
+            // The read set binds the rejected bytes. They have no values the
+            // running schema can describe to a reviewer.
+            for (key, input) in &mut previous.inputs {
+                if key.module() == Some(daemon_settings::DAEMON_SETTINGS_MODULE) {
+                    input.value = subc_config::RecordedValue::new(serde_json::json!({}));
+                }
+            }
+            previous.to_store()?
+        } else {
+            approved.to_store()?
+        };
         changeset.apply_plan = serde_json::json!({
             "operation": match kind { PlanKind::Change => "change", PlanKind::Stamp => "stamp", PlanKind::Unstamp => "unstamp", PlanKind::Rollback(_) => "rollback" },
             "rollback_to": if let PlanKind::Rollback(id) = kind { Some(id) } else { None },
             "review": changeset.apply_plan,
-            "previous": approved.to_store()?,
+            "previous": previous,
             "snapshot": candidate.to_store()?,
         });
         if let Some(mut transitions) = transitions {
@@ -615,6 +649,14 @@ impl ConfigGate {
         if matches!(kind, PlanKind::Rollback(_)) {
             changeset.apply_plan["rollback_programs"] = serde_json::Value::Array(rollback_programs);
         }
+        if !refusals.is_empty() {
+            let key = if kind == PlanKind::Stamp {
+                "stamp_refusals"
+            } else {
+                "rollback_refusals"
+            };
+            changeset.apply_plan[key] = serde_json::json!(refusals);
+        }
         let replaces_programs =
             !recovery && matches!(kind, PlanKind::Change | PlanKind::Rollback(_));
         if replaces_programs {
@@ -625,6 +667,9 @@ impl ConfigGate {
             // approval.
             let body = store.body()?;
             for module in &user_modules {
+                if module == daemon_settings::DAEMON_SETTINGS_MODULE {
+                    continue;
+                }
                 if reviewed_build::active(body, module)?
                     .is_some_and(|active| active != reviewed_build::identity(&candidate, module))
                 {
@@ -644,6 +689,10 @@ impl ConfigGate {
         let reviewed = match record {
             ReviewRecord::Absent | ReviewRecord::Copied(None) => None,
             ReviewRecord::Copied(Some(copied)) => {
+                let mut copied = copied;
+                if let Some(record) = copied.as_object_mut() {
+                    record.remove(daemon_settings::DAEMON_SETTINGS_MODULE);
+                }
                 changeset.apply_plan[reviewed_build::REVIEWED_PROGRAMS] = copied;
                 None
             }
@@ -656,8 +705,13 @@ impl ConfigGate {
                 BTreeMap::new()
             };
             let present = candidate.modules();
-            record.retain(|module, _| present.contains(module));
+            record.retain(|module, _| {
+                module != daemon_settings::DAEMON_SETTINGS_MODULE && present.contains(module)
+            });
             for module in reviewed {
+                if module == daemon_settings::DAEMON_SETTINGS_MODULE {
+                    continue;
+                }
                 // A stamp records the programs already running. Otherwise the
                 // reviewer is the process that acknowledged the active
                 // generation, or one admitted from the last approval when the
@@ -698,6 +752,15 @@ impl ConfigGate {
                 // settings clients read the keyed rows from view.refusals.
                 changeset.apply_plan["edit_refusals"] = serde_json::json!(edit.refusals);
             }
+            if let Some(level) = edit.level_plan {
+                changeset.apply_plan["level_plan"] = serde_json::json!(level);
+            }
+            if let Some(error) = &edit.replaces_invalid_daemon_layer {
+                changeset.apply_plan["replaces_invalid_layer"] = serde_json::json!({
+                    "module_id": daemon_settings::DAEMON_SETTINGS_MODULE,
+                    "file_error": error,
+                });
+            }
         }
         let mut modules = user_modules.clone();
         modules.extend(changed.iter().filter_map(|key| match key {
@@ -707,7 +770,7 @@ impl ConfigGate {
         if let Some(projects) = &projects {
             modules.extend(projects.tuples.keys().map(|tuple| tuple.module.clone()));
         }
-        let mut inputs = observed.read_set(&modules)?;
+        let mut inputs = plan_input_vector(observed, &modules, kind)?;
         add_settings_file_witness(&mut inputs, settings_file_witness.as_ref());
         let (delivery, project_files) = if let Some(projects) = projects {
             let body = if recovery { None } else { Some(store.body()?) };
@@ -736,6 +799,7 @@ impl ConfigGate {
         if let Some(edit) = &edits {
             view.refusals = edit.refusals.clone();
         }
+        view.refusals.extend(refusals);
         if self.plans.get(&view.digest).is_some_and(|plan| {
             plan.kept_after_refused_decline || plan.decline_accepted || plan.restoring
         }) {
@@ -864,6 +928,7 @@ impl ConfigGate {
         let mut target = GateSnapshot::from_store(&store.rollback_configuration(generation)?)?;
         runtime::policy_root::preserve_root_on_rollback(store.body()?, generation, &mut target)?;
         target.inputs.retain(|key, _| !key.is_project());
+        target.strip_daemon_authority();
         target.restore_programs_from(current_programs)?;
         let copied = store
             .body()?
@@ -903,7 +968,7 @@ impl ConfigGate {
             store.delivery_ready()?;
             store.body()?.base_revision
         };
-        let mut inputs = current.read_set(&plan.modules)?;
+        let mut inputs = plan_input_vector(current, &plan.modules, plan.kind)?;
         // Before publication, the registry reopens each reviewed workspace
         // file. That filesystem work must not hold the owner mutex.
         add_settings_file_witness(&mut inputs, plan.settings_file_witness.as_ref());
@@ -913,7 +978,11 @@ impl ConfigGate {
             } else {
                 GateError::stale()
             }
-        })
+        })?;
+        if let Some(edit) = &plan.edits {
+            edit.check_level_files()?;
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -984,14 +1053,23 @@ impl ConfigGate {
             let body = store.body()?;
             let previous = body.observed.as_ref().unwrap_or(&body.approved);
             let previous = GateSnapshot::from_store(previous)?;
-            if plan.settings_users.is_some() {
+            if plan.settings_users.is_some()
+                || plan
+                    .edits
+                    .as_ref()
+                    .is_some_and(|edit| edit.level_plan.is_some())
+            {
                 // The scoped read set intentionally never opens unrelated
                 // inputs. Keep their last observed proposals, not the approved
-                // values that the staged generation carries forward.
+                // values that the staged generation carries forward. The worker
+                // can refile those proposals on the new base; an old card's
+                // consent is bound to the digest of the superseded plan.
                 observed = previous.clone();
                 for key in &plan.changed {
                     if let Some(input) = plan.snapshot.inputs.get(key) {
                         observed.inputs.insert(key.clone(), input.clone());
+                    } else {
+                        observed.inputs.remove(key);
                     }
                 }
             }
@@ -1021,6 +1099,7 @@ impl ConfigGate {
                 }
             }
         }
+        observed.strip_daemon_authority();
         let observed = observed.to_store()?;
         if let Some(checkpoint) = before_publication()? {
             // This is a publication receipt, not a change to the reviewed
@@ -1052,6 +1131,24 @@ impl ConfigGate {
 }
 
 mod registration;
+
+fn plan_input_vector(
+    snapshot: &GateSnapshot,
+    modules: &BTreeSet<String>,
+    kind: PlanKind,
+) -> Result<subc_config::InputVector> {
+    let daemon = daemon_settings::DAEMON_SETTINGS_MODULE;
+    let mut inputs = snapshot.read_set(modules)?;
+    if matches!(kind, PlanKind::Stamp | PlanKind::Unstamp) && !modules.contains(daemon) {
+        // Check for a file created after review without making an absent user
+        // layer an approved delivery tuple.
+        inputs.inputs.insert(
+            "built-in-settings-file".into(),
+            snapshot.module_witness(daemon)?,
+        );
+    }
+    Ok(inputs)
+}
 
 fn add_settings_file_witness(inputs: &mut subc_config::InputVector, witness: Option<&Digest>) {
     if let Some(digest) = witness {

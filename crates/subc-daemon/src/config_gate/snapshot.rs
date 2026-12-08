@@ -36,6 +36,13 @@ pub enum InputKey {
 }
 
 impl InputKey {
+    pub(super) fn is_legacy_daemon_authority(&self) -> bool {
+        (matches!(
+            self,
+            Self::Declaration(_) | Self::Entry(_) | Self::Program { .. }
+        )) && self.module() == Some(super::daemon_settings::DAEMON_SETTINGS_MODULE)
+    }
+
     pub fn module(&self) -> Option<&str> {
         match self {
             Self::Daemon => None,
@@ -72,6 +79,11 @@ pub struct GateSnapshot {
 }
 
 impl GateSnapshot {
+    pub(super) fn strip_daemon_authority(&mut self) {
+        self.inputs
+            .retain(|key, _| !key.is_legacy_daemon_authority());
+    }
+
     pub fn to_store(&self) -> Result<Snapshot> {
         self.inputs
             .iter()
@@ -135,22 +147,12 @@ impl GateSnapshot {
             .ok_or_else(|| GateError::invalid("snapshot has no subc.jsonc input"))?;
         let mut inputs = BTreeMap::from([("subc.jsonc".into(), daemon.state.clone())]);
         for module in modules {
-            let inventory: BTreeMap<_, _> = self
-                .inputs
-                .iter()
-                .filter(|(key, _)| key.module() == Some(module))
-                .map(|(key, value)| (serde_json::to_string(key).expect("input key"), value))
-                .collect();
             inputs.insert(
                 format!(
                     "module:{}",
                     serde_json::to_string(module).expect("module id")
                 ),
-                InputState::Present {
-                    digest: subc_config::raw_digest(
-                        &serde_json::to_vec(&inventory).map_err(GateError::invalid)?,
-                    ),
-                },
+                self.module_witness(module)?,
             );
         }
         for (key, value) in &self.inputs {
@@ -169,6 +171,20 @@ impl GateSnapshot {
             }
         }
         Ok(InputVector::new(inputs))
+    }
+
+    pub(super) fn module_witness(&self, module: &str) -> Result<InputState> {
+        let inventory: BTreeMap<_, _> = self
+            .inputs
+            .iter()
+            .filter(|(key, _)| key.module() == Some(module) && !key.is_legacy_daemon_authority())
+            .map(|(key, value)| (serde_json::to_string(key).expect("input key"), value))
+            .collect();
+        Ok(InputState::Present {
+            digest: subc_config::raw_digest(
+                &serde_json::to_vec(&inventory).map_err(GateError::invalid)?,
+            ),
+        })
     }
 
     pub(super) fn restore_programs_from(&mut self, current: &Self) -> Result<()> {

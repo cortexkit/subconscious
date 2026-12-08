@@ -106,17 +106,22 @@ impl RuntimeOwner {
             .on_blocking(|owner| {
                 let mut state = owner.lock()?;
                 Self::check_authority(&mut state, false)?;
+                state.store.ensure_history_writable()?;
                 if state.recovery_exit_hold || state.store.status().state != StoreState::Stamped {
                     return Ok(None);
                 }
                 let scopes = Self::declarations(&mut state)?
                     .into_keys()
+                    .filter(|module| {
+                        module != super::super::daemon_settings::DAEMON_SETTINGS_MODULE
+                    })
                     .map(|module| (module, RegistryScope::all()))
                     .collect::<BTreeMap<_, _>>();
                 Ok(Some((state.store.body()?.base_revision, scopes)))
             })
             .await?;
-        let Some((base_revision, scopes)) = registry else {
+        let Some((base_revision, scopes)) = registry.filter(|(_, scopes)| !scopes.is_empty())
+        else {
             return self.on_blocking(move |owner| owner.prepare(kind)).await;
         };
         let batch = self.capturer.projects.capture_batch(&scopes).await;

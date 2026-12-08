@@ -134,7 +134,12 @@ fn config_bad_number_file_is_isolated_in_delivery_and_targeted_planning() {
         )
         .unwrap();
     assert_eq!(reply.active.unwrap().effective["limit"], 4);
-    check_error(rig.owner.prepare(PlanKind::Stamp).err().unwrap());
+    let prepared = rig.owner.prepare(PlanKind::Stamp).unwrap();
+    let stamp = rig.owner.finish_plan(prepared, daemon_review).unwrap();
+    let skipped = &stamp.skipped[0];
+    assert_eq!(skipped.module_id, "sample-extra");
+    check_error(GateError::new(&skipped.code, &skipped.message));
+    assert!(stamp.refusals.is_empty());
     let prepare = |module: &str| {
         let edit = serde_json::from_value(json!({
             "module_id":module, "layer":"user", "path":"/limit", "set":8
@@ -179,15 +184,19 @@ fn config_settings_retries_status_change_during_capture() {
         else {
             panic!("expected module rows")
         };
+        let reader = modules
+            .iter()
+            .find(|row| row.module_id == "sample-reader")
+            .unwrap();
         assert_eq!(
-            modules[0].status,
+            reader.status,
             if repair {
                 "adopted"
             } else {
                 "write_back_behind"
             }
         );
-        assert_eq!(modules[0].file_error.is_none(), repair);
+        assert_eq!(reader.file_error.is_none(), repair);
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }
@@ -469,16 +478,26 @@ impl SettingsRig {
         )
         .unwrap()
     }
+
+    fn row(&self, module: &str) -> Value {
+        self.modules()["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["module_id"] == module)
+            .unwrap()
+            .clone()
+    }
 }
 
 #[test]
 fn config_settings_missing_review_record_requires_rereview() {
     let rig = SettingsRig::new();
     rig.stamp_reviewed(false);
-    let rows = rig.modules();
-    assert_eq!(rows["modules"][1]["status"], "needs_rereview");
+    let reader = rig.row("sample-reader");
+    assert_eq!(reader["status"], "needs_rereview");
     assert_eq!(
-        rows["modules"][1]["status_reason"],
+        reader["status_reason"],
         "The admitted program awaits configuration review."
     );
 }
@@ -508,7 +527,7 @@ fn config_cpu_settings_revision_tracks_declarations_plans_and_ungated_ids() {
     let prepared = rig.owner.prepare(PlanKind::Stamp).unwrap();
     assert!(changes.has_changed().unwrap(), "ungated IDs changed");
     changes.borrow_and_update();
-    assert_eq!(rig.modules()["modules"][0]["module_id"], "sample-legacy");
+    assert_eq!(rig.row("sample-legacy")["status"], "ungated");
 
     let plan = rig.owner.finish_plan(prepared, daemon_review).unwrap();
     assert!(changes.has_changed().unwrap(), "pending plan was published");
@@ -598,12 +617,11 @@ fn config_settings_schema_annotations_titles_ungated_and_refusals() {
         admitted["properties"]["credential"]["x-ck-kind"],
         "credential_ref"
     );
-    let rows = rig.modules();
     assert_eq!(
-        rows["modules"][0],
+        rig.row("sample-legacy"),
         json!({"module_id":"sample-legacy","gated":false,"status":"ungated"})
     );
-    assert_eq!(rows["modules"][1]["display_name"], "Sample reader");
+    assert_eq!(rig.row("sample-reader")["display_name"], "Sample reader");
     for (module, code) in [
         ("missing", "unknown_module"),
         ("sample-legacy", "module_ungated"),
@@ -659,10 +677,10 @@ fn config_settings_status_priority_and_real_drift_sources() {
         "ungated"
     );
     let rig = SettingsRig::new();
-    assert_eq!(rig.modules()["modules"][1]["status"], "adopted");
+    assert_eq!(rig.row("sample-reader")["status"], "adopted");
     rig.stamp();
     // A newly stamped generation waits for activation, which outranks file drift.
-    assert_eq!(rig.modules()["modules"][1]["status"], "pending_activation");
+    assert_eq!(rig.row("sample-reader")["status"], "pending_activation");
     rig.owner
         .lock()
         .unwrap()
@@ -676,13 +694,13 @@ fn config_settings_status_priority_and_real_drift_sources() {
             true,
         )
         .unwrap();
-    assert_eq!(rig.modules()["modules"][1]["status"], "adopted");
+    assert_eq!(rig.row("sample-reader")["status"], "adopted");
     rig.write(
         br#"{ "limit":4,"group":{"enabled":true},"credential":{"vault_ref":"sample-reference"}}"#,
     );
-    assert_eq!(rig.modules()["modules"][1]["status"], "formatting_only");
+    assert_eq!(rig.row("sample-reader")["status"], "formatting_only");
     rig.write(br#"{"limit":5,"credential":{"vault_ref":"sample-reference"}}"#);
-    assert_eq!(rig.modules()["modules"][1]["status"], "pending_proposal");
+    assert_eq!(rig.row("sample-reader")["status"], "pending_proposal");
 }
 
 #[test]
@@ -702,12 +720,9 @@ fn config_settings_failed_delivery_reason_and_missing_approved_view() {
             false,
         )
         .unwrap();
-    let rows = rig.modules();
-    assert_eq!(rows["modules"][1]["status"], "failed_delivery");
-    assert_eq!(
-        rows["modules"][1]["status_reason"],
-        "Generation 1 failed delivery."
-    );
+    let reader = rig.row("sample-reader");
+    assert_eq!(reader["status"], "failed_delivery");
+    assert_eq!(reader["status_reason"], "Generation 1 failed delivery.");
     rig.declare("sample-unapproved", 11, false);
     assert_eq!(
         rig.owner
@@ -809,7 +824,7 @@ fn config_settings_written_back_edit_is_adopted_without_file_proposal() {
     );
     assert_eq!(rig.show(None)["effective"]["limit"], 8);
     assert_eq!(rig.show(None)["base_generation"], 2);
-    assert_eq!(rig.modules()["modules"][1]["status"], "adopted");
+    assert_eq!(rig.row("sample-reader")["status"], "adopted");
     assert_eq!(rig.owner.polled_status().unwrap().pending_proposals, 0);
     rig.owner.observe_file_proposal().unwrap();
     assert!(rig
@@ -837,10 +852,10 @@ fn config_settings_written_back_edit_is_adopted_without_file_proposal() {
     let mut formatted = bytes.clone();
     formatted.push(b'\n');
     rig.write(&formatted);
-    assert_eq!(rig.modules()["modules"][1]["status"], "write_back_behind");
+    assert_eq!(rig.row("sample-reader")["status"], "write_back_behind");
     assert_eq!(rig.owner.status().unwrap().pending_proposals, 1);
     rig.write(&bytes);
-    assert_eq!(rig.modules()["modules"][1]["status"], "adopted");
+    assert_eq!(rig.row("sample-reader")["status"], "adopted");
     assert_eq!(rig.owner.status().unwrap().pending_proposals, 0);
 }
 

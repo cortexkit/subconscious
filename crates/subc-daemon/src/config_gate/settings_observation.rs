@@ -18,6 +18,7 @@ pub(crate) struct SettingsFiles {
     observed: BTreeMap<PathBuf, std::result::Result<InputState, (String, String)>>,
     pub(super) write_back_pending: bool,
     incomplete: bool,
+    pub(super) immediate_path: Option<PathBuf>,
 }
 
 impl SettingsFiles {
@@ -71,8 +72,12 @@ impl SettingsFiles {
 
     pub(super) fn capture(&mut self, path: &Path) -> Result<CapturedFile> {
         let file = CapturedFile::open(path);
-        self.observed.insert(path.to_owned(), fingerprint(&file));
+        self.record(path, &file);
         file
+    }
+
+    pub(super) fn record(&mut self, path: &Path, file: &Result<CapturedFile>) {
+        self.observed.insert(path.to_owned(), fingerprint(file));
     }
 
     pub(crate) fn needs_observation(&self) -> bool {
@@ -312,7 +317,11 @@ impl SettingsHistory {
                     path.clone(),
                     SettingsEvent::Edit {
                         fingerprint: fingerprint.clone(),
-                        quiet_until: now + quiet,
+                        quiet_until: if files.immediate_path.as_ref() == Some(path) {
+                            now
+                        } else {
+                            now + quiet
+                        },
                     },
                 );
             }

@@ -88,6 +88,7 @@ fn prepare(rig: &mut Rig, reviews: ProjectReviews, fields: Vec<FieldChange>) -> 
             None,
             Some(reviews),
             None,
+            Vec::new(),
             |_, _| {
                 let mut changeset = Changeset::new();
                 changeset.fields = fields;

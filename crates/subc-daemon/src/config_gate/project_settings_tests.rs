@@ -688,12 +688,19 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     let initial = event(&mut opted_rx).await;
     assert_eq!(initial["event"], "resync");
     let rows = initial["modules"].as_array().unwrap();
-    assert_eq!(rows.len(), 3);
-    assert_eq!(user_only["modules"], json!([rows[0]]));
-    assert_eq!(rows[1]["project_id"], "A");
-    assert_eq!(rows[2]["project_id"], "B");
-    assert_eq!(rows[1]["workspace_id"], "W");
-    assert_eq!(rows[2]["workspace_id"], "W");
+    assert_eq!(rows.len(), 4);
+    let (users, projects): (Vec<_>, Vec<_>) =
+        rows.iter().partition(|row| row["project_id"].is_null());
+    let daemon = users
+        .iter()
+        .find(|row| row["module_id"] == "daemon")
+        .unwrap();
+    assert_eq!(daemon["display_name"], "Daemon");
+    assert_eq!(user_only["modules"], json!(users));
+    assert_eq!(projects[0]["project_id"], "A");
+    assert_eq!(projects[1]["project_id"], "B");
+    assert_eq!(projects[0]["workspace_id"], "W");
+    assert_eq!(projects[1]["workspace_id"], "W");
     let modules = request(&handler, &opted, 6, json!({"op":"config.modules"})).await;
     let ConfigControlResponse::Modules { modules, .. } =
         serde_json::from_slice(&modules[0].body).unwrap()
@@ -713,7 +720,7 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     assert_eq!(invalid_b["file_error"]["layer"], "project");
     assert_eq!(invalid_b["file_error"]["path"], json!(project_file));
     assert_eq!(invalid_b["file_error"]["pointer"], "/limit");
-    assert_eq!(invalid_b["status"], rows[2]["status"]);
+    assert_eq!(invalid_b["status"], projects[1]["status"]);
     assert!(matches!(legacy_rx.try_recv(), Err(TryRecvError::Empty)));
 
     std::fs::write(&workspace, b"not jsonc").unwrap();
@@ -732,8 +739,9 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     rig.set_projects(vec![member("A", Some("W"), &[]), member("C", None, &[])]);
     let dropped = event(&mut opted_rx).await;
     assert_eq!(dropped["event"], "resync");
-    assert_eq!(dropped["modules"].as_array().unwrap().len(), 2);
+    assert_eq!(dropped["modules"].as_array().unwrap().len(), 3);
     assert_eq!(dropped["modules"][1]["project_id"], "A");
+    assert_eq!(dropped["modules"][2]["module_id"], "daemon");
     assert!(matches!(legacy_rx.try_recv(), Err(TryRecvError::Empty)));
     handler.cleanup_connection(opted.connection_id).unwrap();
     handler.cleanup_connection(legacy.connection_id).unwrap();

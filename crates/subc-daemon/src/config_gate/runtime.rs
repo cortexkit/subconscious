@@ -461,6 +461,9 @@ pub(crate) fn daemon_review(
 }
 
 struct OwnerState {
+    daemon_declaration: ConfigDeclareRequest,
+    daemon_file_error: Option<subc_control::config::ConfigFileError>,
+    daemon_watch: Option<Option<super::capture::UserFileMetadata>>,
     authority_incarnation: std::sync::Arc<()>,
     observed_snapshot: Option<super::GateSnapshot>,
     stamp_channel_cutover: bool,
@@ -772,6 +775,9 @@ impl<'a> OwnerGuard<'a> {
             self.state.admission_holds.extend(holds);
             self.state.admission_releases.extend(releases);
             *cache = std::sync::Arc::new(Published {
+                daemon_settings: super::daemon_settings::active_settings(
+                    self.state.gate.daemon_view.as_ref(),
+                ),
                 admission: next,
                 approved_daemon,
                 refuses_control_in_recovery: Published::control_recovery(
@@ -949,6 +955,10 @@ pub(crate) use admission::SpawnAdmission;
 mod approval_request;
 #[path = "daemon_readers.rs"]
 mod daemon_readers;
+#[path = "runtime_daemon_settings.rs"]
+mod runtime_daemon_settings;
+#[path = "safety_levels.rs"]
+mod safety_levels;
 pub(crate) use daemon_readers::ApprovedDaemonView;
 #[path = "phone.rs"]
 mod phone;
@@ -1085,6 +1095,7 @@ impl RuntimeOwner {
             _ => BTreeMap::new(),
         };
         let published = std::sync::RwLock::new(std::sync::Arc::new(Published {
+            daemon_settings: super::daemon_settings::active_settings(None),
             admission,
             approved_daemon,
             refuses_control_in_recovery: Published::control_recovery(&store, false),
@@ -1135,6 +1146,9 @@ impl RuntimeOwner {
             config_workers: Mutex::new(std::collections::HashSet::new()),
             configured_modules: std::sync::RwLock::new(None),
             inner: Mutex::new(OwnerState {
+                daemon_declaration: super::daemon_settings::declaration(&capturer),
+                daemon_file_error: None,
+                daemon_watch: None,
                 authority_incarnation: std::sync::Arc::new(()),
                 observed_snapshot: None,
                 stamp_channel_cutover: false,
@@ -1237,8 +1251,8 @@ impl RuntimeOwner {
             #[cfg(all(test, unix))]
             approval_claim_pause: Mutex::new(None),
         };
-        if let Ok(state) = owner.lock() {
-            drop(state);
+        if let Ok(mut state) = owner.lock() {
+            owner.refresh_daemon_settings(&mut state);
         }
         owner
     }
@@ -1373,6 +1387,9 @@ impl RuntimeOwner {
         declaration: ConfigDeclareRequest,
         active: bool,
     ) -> Result<()> {
+        if module == super::daemon_settings::DAEMON_SETTINGS_MODULE {
+            return Err(super::daemon_settings::reserved());
+        }
         super::strict_json::check_canonical(&declaration.schema, "/schema")
             .map_err(|error| GateError::new(&error.code, format!("{module}: {}", error.detail)))?;
         let schema = subc_config::Schema::new(declaration.schema.clone()).map_err(|refusal| {
@@ -1710,6 +1727,10 @@ impl RuntimeOwner {
                 declarations.insert(module.clone(), declaration.clone());
             }
         }
+        declarations.insert(
+            super::daemon_settings::DAEMON_SETTINGS_MODULE.into(),
+            state.daemon_declaration.clone(),
+        );
         declarations
     }
 
@@ -1777,6 +1798,7 @@ impl RuntimeOwner {
             &mut state,
             matches!(kind, PlanKind::Stamp | PlanKind::Unstamp),
         )?;
+        state.store.ensure_history_writable()?;
         let registry = if let Some((base, reply)) = registry {
             if state.store.status().state != StoreState::Stamped
                 || state.store.status().base_revision != base
@@ -1803,7 +1825,11 @@ impl RuntimeOwner {
         }
         let (mut project_capture, observed) = if let Some((enumeration, revisions)) = registry {
             let declarations = Self::declarations(&mut state)?;
-            if !declarations.keys().eq(revisions.keys()) {
+            if !declarations
+                .keys()
+                .filter(|module| module.as_str() != super::daemon_settings::DAEMON_SETTINGS_MODULE)
+                .eq(revisions.keys())
+            {
                 return Err(capture_plan::changed());
             }
             if let Some(enumeration) = &enumeration {
@@ -1845,6 +1871,11 @@ impl RuntimeOwner {
             state.store.observe(observed.to_store()?)?;
             state.observed_snapshot = Some(observed);
             (Some(project_plan), captured)
+        } else if kind == PlanKind::Stamp {
+            let declarations = Self::declarations(&mut state)?;
+            let captured = self.capturer.capture_stamp(&declarations)?;
+            state.observed_snapshot = Some(captured.diagnostic.clone());
+            (None, captured)
         } else {
             (None, self.capture(&mut state)?)
         };
@@ -1868,7 +1899,7 @@ impl RuntimeOwner {
         } else {
             None
         };
-        let (candidate, mut observed, target) = if let Some((candidate, target)) = rollback {
+        let (mut candidate, mut observed, target) = if let Some((candidate, target)) = rollback {
             (candidate, Some(observed), Some(target))
         } else {
             (observed, None, None)
@@ -1877,11 +1908,28 @@ impl RuntimeOwner {
             super::registration::check_stamp(&candidate.diagnostic)?;
         }
         let base_revision = state.store.status().base_revision;
-        let old = if state.store.status().state == StoreState::Stamped {
+        let mut old = if state.store.status().state == StoreState::Stamped {
             super::GateSnapshot::from_store(&state.store.body()?.approved)?
         } else {
             super::GateSnapshot::default()
         };
+        old.strip_daemon_authority();
+        candidate.diagnostic.strip_daemon_authority();
+        let daemon = super::daemon_settings::DAEMON_SETTINGS_MODULE;
+        if kind == PlanKind::Change && candidate.daemon_file_error.is_some() {
+            let baseline = self.edit_baseline(&mut state, None)?;
+            let key = super::daemon_settings::user_key(&self.capturer);
+            if let Some(input) = old.inputs.get(&key) {
+                candidate.diagnostic.inputs.insert(key, input.clone());
+            }
+            if let Some(module) = baseline
+                .modules
+                .into_iter()
+                .find(|(module, _)| module == daemon)
+            {
+                candidate.modules.insert(module.0, module.1);
+            }
+        }
         let mut touched_modules: BTreeSet<_> = candidate
             .diagnostic
             .changed_keys(&old)
@@ -1892,6 +1940,7 @@ impl RuntimeOwner {
         if matches!(kind, PlanKind::Stamp | PlanKind::Unstamp) {
             touched_modules.extend(candidate.diagnostic.modules());
             touched_modules.extend(old.modules());
+            touched_modules.insert(daemon.into());
         }
         if let Some(target) = target {
             touched_modules.extend(
@@ -1911,6 +1960,7 @@ impl RuntimeOwner {
             .filter(|module|matches!(kind,PlanKind::Stamp|PlanKind::Unstamp) || candidate.diagnostic.changed_keys(&old).iter().any(|key|matches!(key,super::InputKey::Layer {module:owner,..}|super::InputKey::Declaration(owner) if owner==*module)))
             .cloned()
             .collect();
+        let review_daemon = review_modules.remove(daemon);
         if let Some(projects) = &project_capture {
             touched_modules.extend(projects.reviews.keys().map(|tuple| tuple.module.clone()));
         }
@@ -1923,9 +1973,13 @@ impl RuntimeOwner {
         if matches!(kind, PlanKind::Change | PlanKind::Rollback(_))
             && state.store.status().state == StoreState::Stamped
         {
-            for (module, rereview) in
-                super::reviewed_build::pending(state.store.body()?, candidate.modules.keys())?
-            {
+            for (module, rereview) in super::reviewed_build::pending(
+                state.store.body()?,
+                candidate
+                    .modules
+                    .keys()
+                    .filter(|module| module.as_str() != daemon),
+            )? {
                 if rereview == super::reviewed_build::Rereview::Ready
                     && !review_modules.contains(&module)
                 {
@@ -1964,6 +2018,17 @@ impl RuntimeOwner {
             .unwrap_or_default();
         let mut bases = BTreeMap::new();
         let mut base_schemas = BTreeMap::new();
+        if review_daemon {
+            let (_, body) = state.store.loaded_admission_state();
+            let view = if body.stamped {
+                super::daemon_settings::approved_view(&self.capturer, body)
+                    .unwrap_or_else(|_| super::daemon_settings::default_view())
+            } else {
+                super::daemon_settings::default_view()
+            };
+            bases.insert(daemon.to_owned(), view);
+            base_schemas.insert(daemon.to_owned(), super::daemon_settings::schema().clone());
+        }
         let mut active_generations = BTreeMap::new();
         if state.store.status().state == StoreState::Stamped {
             let body = state.store.body()?;
@@ -2052,7 +2117,7 @@ impl RuntimeOwner {
 
     pub fn finish_plan(
         &self,
-        mut prepared: PreparedPlan,
+        prepared: PreparedPlan,
         review: impl FnOnce(&super::GateSnapshot, &super::GateSnapshot) -> Result<Changeset>,
     ) -> Result<ConfigPlanView> {
         let workspaces = if let Some(projects) = &prepared.project_capture {
@@ -2070,10 +2135,21 @@ impl RuntimeOwner {
             None
         };
         let mut state = self.lock()?;
+        self.finish_plan_inner(&mut state, prepared, settings_file_witness, review)
+    }
+
+    fn finish_plan_inner(
+        &self,
+        state: &mut OwnerState,
+        mut prepared: PreparedPlan,
+        settings_file_witness: Option<Digest>,
+        review: impl FnOnce(&super::GateSnapshot, &super::GateSnapshot) -> Result<Changeset>,
+    ) -> Result<ConfigPlanView> {
         Self::check_authority(
-            &mut state,
+            state,
             matches!(prepared.kind, PlanKind::Stamp | PlanKind::Unstamp),
         )?;
+        state.store.ensure_history_writable()?;
         let project_plan = prepared.project_capture.take();
         if let Some(projects) = &project_plan {
             if !projects.reviews.is_empty() || !projects.refusals.is_empty() {
@@ -2096,11 +2172,11 @@ impl RuntimeOwner {
             BTreeMap::new()
         };
         let mut current = if let Some(users) = &prepared.settings_users {
-            self.capture_settings_users(&state, Some(users), None)
+            self.capture_settings_users(state, Some(users), None)
                 .map(|(capture, ..)| capture)
         } else if let Some(edit) = &prepared.edits {
             self.edit_baseline(
-                &mut state,
+                state,
                 Some(if edit.unstamped {
                     &prepared.touched_modules
                 } else {
@@ -2108,13 +2184,9 @@ impl RuntimeOwner {
                 }),
             )
         } else if let Some(projects) = &project_plan {
-            self.capture_with_project_context(
-                &mut state,
-                &prepared.touched_modules,
-                &projects.context,
-            )
+            self.capture_with_project_context(state, &prepared.touched_modules, &projects.context)
         } else {
-            self.capture_modules(&mut state, &prepared.touched_modules)
+            self.capture_modules(state, &prepared.touched_modules)
         }
         .map_err(|_| GateError::stale())?;
         if prepared.settings_users.is_none() {
@@ -2146,7 +2218,7 @@ impl RuntimeOwner {
                 .as_ref()
                 .is_some_and(|edit| edit.policy_root.is_some());
             if daemon_edit {
-                Self::no_pending_policy_root(&state)?;
+                Self::no_pending_policy_root(state)?;
             }
             let touched = &prepared.touched_modules;
             for (key, input) in &current.diagnostic.inputs {
@@ -2176,7 +2248,7 @@ impl RuntimeOwner {
             }
         }
         let mut project_context = None;
-        let mut project_skips = Vec::new();
+        let mut project_skips = std::mem::take(&mut prepared.candidate.stamp_skipped);
         let mut edit_registry = BTreeMap::new();
         let mut file_summary = Vec::new();
         if let Some(users) = &prepared.settings_users {
@@ -2259,6 +2331,9 @@ impl RuntimeOwner {
                 .candidate
                 .modules
                 .iter()
+                .filter(|(module, _)| {
+                    module.as_str() != super::daemon_settings::DAEMON_SETTINGS_MODULE
+                })
                 .map(|(module, captured)| (module.clone(), captured.declaration.clone()))
                 .collect(),
             ..DeliverySnapshot::default()
@@ -2303,6 +2378,9 @@ impl RuntimeOwner {
             matches!(prepared.kind, PlanKind::Change | PlanKind::Rollback(_))
                 && prepared.touched_modules.contains(*module)
         }) {
+            if module == super::daemon_settings::DAEMON_SETTINGS_MODULE {
+                continue;
+            }
             let active = if state.store.status().state == StoreState::Stamped {
                 let body = state.store.body()?;
                 body.versions
@@ -2331,6 +2409,8 @@ impl RuntimeOwner {
                 .into_values(),
             );
         }
+        let daemon_fields = prepared.daemon_review_fields()?;
+        let refusals = prepared.daemon_capture_refusals();
         let OwnerState { gate, store, .. } = &mut *state;
         let mut view = gate.plan_reviewed_inner(
             store,
@@ -2341,8 +2421,10 @@ impl RuntimeOwner {
             prepared.edits,
             prepared.projects,
             settings_file_witness,
+            refusals,
             |old, new| {
                 let mut changeset = review(old, new)?;
+                changeset.fields.extend(daemon_fields);
                 layer_file_rows(
                     &mut changeset,
                     old,
@@ -2794,6 +2876,8 @@ impl RuntimeOwner {
         );
         let committed_this_call = state.store.publication_sequence() != publication_before;
         if committed_this_call {
+            self.refresh_daemon_settings(&mut state);
+            self.acknowledge_daemon_settings(&mut state);
             if let Some((card, card_attempt)) = state.pending_settings_card.take() {
                 state.cancel_approval(card_attempt);
                 Self::discard_settings_plan(&mut state, &card);

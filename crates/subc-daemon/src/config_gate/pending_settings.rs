@@ -893,8 +893,9 @@ impl RuntimeOwner {
     pub(crate) async fn pending_settings_fingerprints(
         self: &std::sync::Arc<Self>,
     ) -> Result<Option<(u64, SettingsFiles)>> {
-        let Some((base, paths, modules, registry_required)) = self
+        let Some((base, paths, modules, registry_required, daemon_approved)) = self
             .on_blocking(|owner| {
+                owner.poll_daemon_settings()?;
                 let state = owner.lock()?;
                 let (store_state, body) = state.store.loaded_admission_state();
                 if state.recovery_exit_hold || store_state != StoreState::Stamped {
@@ -908,7 +909,11 @@ impl RuntimeOwner {
                 let modules: BTreeSet<_> = keys
                     .iter()
                     .filter_map(|key| match key {
-                        InputKey::Declaration(module) => Some(module.clone()),
+                        InputKey::Declaration(module)
+                            if module != super::super::daemon_settings::DAEMON_SETTINGS_MODULE =>
+                        {
+                            Some(module.clone())
+                        }
                         _ => None,
                     })
                     .collect();
@@ -921,11 +926,14 @@ impl RuntimeOwner {
                         _ => None,
                     })
                     .collect::<BTreeSet<_>>();
+                let daemon_approved =
+                    keys.contains(&super::super::daemon_settings::user_key(&owner.capturer));
                 Ok(Some((
                     body.base_revision,
                     paths,
                     modules,
                     capture_plan::known_projects(body),
+                    daemon_approved,
                 )))
             })
             .await?
@@ -933,7 +941,18 @@ impl RuntimeOwner {
             return Ok(None);
         };
         let mut files = self
-            .on_blocking(move |_| Ok(fingerprint_paths(paths)))
+            .on_blocking(move |owner| {
+                let mut files = fingerprint_paths(paths);
+                let path = super::super::daemon_settings::path(&owner.capturer);
+                let file = CapturedFile::open(&path);
+                if daemon_approved || !file.as_ref().is_ok_and(|file| file.bytes.is_none()) {
+                    files.record(&path, &file);
+                    // This in-process reviewer needs no connection or quiet
+                    // period. Its canonical file is still rechecked at review.
+                    files.immediate_path = Some(path);
+                }
+                Ok(files)
+            })
             .await?;
         if self.project_capture_enabled && !modules.is_empty() {
             match self.capturer.projects.enumerate_live().await {
@@ -1357,6 +1376,13 @@ impl RuntimeOwner {
             if confirmed.is_some_and(|paths| paths.get(&live.file.path) != Some(&live.file.state)) {
                 continue;
             }
+            if module == super::super::daemon_settings::DAEMON_SETTINGS_MODULE
+                && !approved.inputs.contains_key(&key)
+                && live.file.bytes.is_none()
+            {
+                settled.insert(live.file.path);
+                continue;
+            }
             if selected.is_some()
                 || approved
                     .inputs
@@ -1392,8 +1418,12 @@ impl RuntimeOwner {
         self: &std::sync::Arc<Self>,
         confirmed: Option<BTreeMap<PathBuf, subc_config::InputState>>,
     ) -> Result<SettingsPreparation> {
+        let daemon_path = super::super::daemon_settings::path(&self.capturer);
+        let daemon_only = confirmed
+            .as_ref()
+            .is_some_and(|paths| paths.keys().all(|path| path == &daemon_path));
         let Some((base, scopes)) = self
-            .on_blocking(|owner| {
+            .on_blocking(move |owner| {
                 let mut state = owner.lock()?;
                 if state.recovery_exit_hold || state.store.status().state != StoreState::Stamped {
                     return Ok(None);
@@ -1404,8 +1434,11 @@ impl RuntimeOwner {
                 let scopes = approved
                     .inputs
                     .keys()
+                    .filter(|_| !daemon_only)
                     .filter_map(|key| match key {
-                        InputKey::Declaration(module) => {
+                        InputKey::Declaration(module)
+                            if module != super::super::daemon_settings::DAEMON_SETTINGS_MODULE =>
+                        {
                             Some((module.clone(), RegistryScope::all()))
                         }
                         _ => None,
@@ -1417,10 +1450,7 @@ impl RuntimeOwner {
         else {
             return Ok(SettingsPreparation::default());
         };
-        if scopes.is_empty() {
-            return Ok(SettingsPreparation::default());
-        }
-        let batch = if self.project_capture_enabled {
+        let batch = if self.project_capture_enabled && !scopes.is_empty() {
             Some(self.capturer.projects.capture_batch(&scopes).await)
         } else {
             None
@@ -1483,7 +1513,11 @@ impl RuntimeOwner {
             let mut bases = BTreeMap::new();
             let mut base_schemas = BTreeMap::new();
             for module in &users {
-                if let Some(view) = approved_user(body, module) {
+                if module == super::super::daemon_settings::DAEMON_SETTINGS_MODULE {
+                    let view = super::super::daemon_settings::approved_view(&owner.capturer, body)
+                        .unwrap_or_else(|_| super::super::daemon_settings::default_view());
+                    bases.insert(module.clone(), view);
+                } else if let Some(view) = approved_user(body, module) {
                     let mut view = view.clone();
                     view.generation = crate::config_gate::module_base_generation(body, module);
                     bases.insert(module.clone(), view);
@@ -1509,7 +1543,12 @@ impl RuntimeOwner {
                     bases,
                     base_schemas,
                     kind: PlanKind::Change,
-                    review_modules: users,
+                    review_modules: users
+                        .into_iter()
+                        .filter(|module| {
+                            module != super::super::daemon_settings::DAEMON_SETTINGS_MODULE
+                        })
+                        .collect(),
                     rereview_modules: BTreeSet::new(),
                     base_revision: base,
                     active_generations,

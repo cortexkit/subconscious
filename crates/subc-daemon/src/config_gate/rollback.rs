@@ -9,6 +9,7 @@ pub(super) fn prepare(
     let mut target = GateSnapshot::from_store(&state.store.rollback_configuration(id)?)?;
     // A rollback restores user-level settings only; project layers stay as they are.
     target.inputs.retain(|key, _| !key.is_project());
+    target.strip_daemon_authority();
     let delivery = state
         .store
         .body()?
@@ -39,6 +40,7 @@ pub(super) fn prepare(
         ));
     }
     let mut candidate = owner.capturer.capture_retained(&target, delivery)?;
+    candidate.diagnostic.strip_daemon_authority();
     let approved = GateSnapshot::from_store(&state.store.body()?.approved)?;
     let root = super::policy_root::section_value(&approved);
     if super::policy_root::section_value(&target) != root {

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use subc_protocol::peer::SettingsCredentials;
 
 pub(crate) struct Published {
+    pub(super) daemon_settings: crate::config_gate::daemon_settings::ActiveDaemonSettings,
     pub(super) admission: admission::AdmissionCache,
     pub(crate) approved_daemon: ApprovedDaemonView,
     pub(crate) refuses_control_in_recovery: bool,

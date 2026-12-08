@@ -18,7 +18,8 @@ use subc_protocol::config::{
     ConfigDeclareRequest, ConfigLayer, ConfigLayerSnapshot, ConfigStatus, ConfigView,
 };
 
-use super::{CapturedInput, GateError, GateSnapshot, InputKey, Result};
+use super::{daemon_settings, CapturedInput, GateError, GateSnapshot, InputKey, Result};
+use daemon_settings::DAEMON_SETTINGS_MODULE;
 
 // A configuration document is small control-plane input, not an unbounded stream.
 /// Bound untrusted JSONC reads and parsing to 1 MiB per document.
@@ -292,6 +293,8 @@ pub struct CapturedModule {
 }
 
 pub struct CapturedConfiguration {
+    pub(super) daemon_file_error: Option<GateError>,
+    pub(super) stamp_skipped: Vec<subc_control::config::ConfigPlanRefusal>,
     pub diagnostic: GateSnapshot,
     pub daemon: CapturedFile,
     pub modules: BTreeMap<String, CapturedModule>,
@@ -402,6 +405,33 @@ impl CapturedConfiguration {
 }
 
 impl ConfigCapturer {
+    pub(super) fn capture_stamp(
+        &self,
+        declarations: &BTreeMap<String, ConfigDeclareRequest>,
+    ) -> Result<CapturedConfiguration> {
+        let captured = self.capture_status(declarations)?;
+        if let Some((_, error)) = captured.module_errors.into_iter().next() {
+            return Err(error);
+        }
+        let mut configuration = captured.configuration;
+        configuration.stamp_skipped = captured
+            .file_errors
+            .into_iter()
+            .filter(|(module, _)| module != DAEMON_SETTINGS_MODULE)
+            .map(
+                |(module_id, error)| subc_control::config::ConfigPlanRefusal {
+                    module_id,
+                    path: error.pointer.unwrap_or_default(),
+                    code: error.code,
+                    message: error.message,
+                    project_id: None,
+                    workspace_id: None,
+                },
+            )
+            .collect();
+        Ok(configuration)
+    }
+
     /// Candidate configuration only: no approved-store access, keychain work or
     /// executable capture belongs on a polled diagnostic read.
     pub(crate) fn capture_polled(
@@ -554,6 +584,7 @@ impl ConfigCapturer {
         let mut captured =
             self.capture_retained_inner(target, delivery, &delivery.declarations, true, false)?;
         captured.diagnostic = target.clone();
+        captured.diagnostic.strip_daemon_authority();
         Ok(captured)
     }
 
@@ -594,6 +625,9 @@ impl ConfigCapturer {
         }
         let mut files = BTreeMap::new();
         for (module, view) in &delivery.modules {
+            if module == DAEMON_SETTINGS_MODULE {
+                continue;
+            }
             let [layer] = view.layers.as_slice() else {
                 return Err(invalid());
             };
@@ -614,7 +648,9 @@ impl ConfigCapturer {
             )?;
             files.insert(file.path.clone(), file);
         }
-        let captured = self.capture_layers(daemon, declarations, None, programs, |path| {
+        let mut declarations = declarations.clone();
+        declarations.remove(DAEMON_SETTINGS_MODULE);
+        let mut captured = self.capture_layers(daemon, &declarations, None, programs, |path| {
             files.remove(path).ok_or_else(invalid)
         })?;
         if !files.is_empty()
@@ -622,7 +658,11 @@ impl ConfigCapturer {
                 && target
                     .inputs
                     .iter()
-                    .filter(|(key, _)| !key.is_program() && !key.is_project())
+                    .filter(|(key, _)| {
+                        !key.is_program()
+                            && !key.is_project()
+                            && key.module() != Some(DAEMON_SETTINGS_MODULE)
+                    })
                     .ne(captured
                         .diagnostic
                         .inputs
@@ -631,6 +671,37 @@ impl ConfigCapturer {
         {
             return Err(invalid());
         }
+        let raw = daemon_settings::approved_file(self, target, delivery);
+        let key = daemon_settings::user_key(self);
+        let capture = daemon_settings::approved_capture(
+            self,
+            CapturedFile::retained(raw.path.clone(), raw.bytes.clone(), raw.state.clone()),
+        );
+        let module = match capture {
+            Ok((module, _)) => module,
+            Err(error) => {
+                captured.daemon_file_error = Some(error);
+                let mut view = daemon_settings::default_view();
+                view.layers.push(ConfigLayerSnapshot::file(
+                    DAEMON_SETTINGS_MODULE,
+                    ConfigLayer::User,
+                    raw.path.to_string_lossy(),
+                    raw.bytes.clone(),
+                ));
+                CapturedModule {
+                    declaration: daemon_settings::declaration(self),
+                    schema: daemon_settings::schema().clone(),
+                    view,
+                    file: raw,
+                }
+            }
+        };
+        if let Some(input) = target.inputs.get(&key) {
+            captured.diagnostic.inputs.insert(key, input.clone());
+        }
+        captured
+            .modules
+            .insert(DAEMON_SETTINGS_MODULE.into(), module);
         Ok(captured)
     }
 
@@ -686,6 +757,9 @@ impl ConfigCapturer {
         );
         if let Some(entries) = safe_doc.get("modules").and_then(Value::as_object) {
             for (module, entry) in entries {
+                if module == DAEMON_SETTINGS_MODULE {
+                    continue;
+                }
                 diagnostic.inputs.insert(
                     InputKey::Entry(module.clone()),
                     CapturedInput {
@@ -705,7 +779,9 @@ impl ConfigCapturer {
             .filter(|_| programs)
         {
             for (module, entry) in entries {
-                if selected.is_some_and(|modules| !modules.contains(module)) {
+                if module == DAEMON_SETTINGS_MODULE
+                    || selected.is_some_and(|modules| !modules.contains(module))
+                {
                     continue;
                 }
                 if let Some(spec) = launch_specs.get(module) {
@@ -722,6 +798,7 @@ impl ConfigCapturer {
         let mut file_errors = BTreeMap::new();
         let mut refused_file_digests = BTreeMap::new();
         let mut module_errors = BTreeMap::new();
+        let mut daemon_file_error = None;
         for (module, declaration) in declarations {
             if selected.is_some_and(|modules| !modules.contains(module)) {
                 continue;
@@ -737,7 +814,18 @@ impl ConfigCapturer {
             let (captured, input) = match self.capture_module(module, declaration, &mut layer_file)
             {
                 Ok(captured) => captured,
+                Err(error)
+                    if module == DAEMON_SETTINGS_MODULE
+                        && !error.is_capture_race()
+                        && !REPORT_MODULE_ERRORS =>
+                {
+                    daemon_file_error = Some(error);
+                    continue;
+                }
                 Err(error) if REPORT_MODULE_ERRORS && !error.is_capture_race() => {
+                    if module == DAEMON_SETTINGS_MODULE {
+                        daemon_file_error = Some(error.clone());
+                    }
                     if is_settings_file_error(&error) {
                         if let Some(digest) = error
                             .settings_file
@@ -754,20 +842,26 @@ impl ConfigCapturer {
                 }
                 Err(error) => return Err(error),
             };
-            diagnostic.inputs.insert(
-                InputKey::Layer {
-                    module: module.clone(),
-                    path: captured.file.path.to_string_lossy().into_owned(),
-                },
-                input,
-            );
-            diagnostic
-                .inputs
-                .insert(InputKey::Declaration(module.clone()), decl_input);
+            if module != DAEMON_SETTINGS_MODULE || captured.file.bytes.is_some() {
+                diagnostic.inputs.insert(
+                    InputKey::Layer {
+                        module: module.clone(),
+                        path: captured.file.path.to_string_lossy().into_owned(),
+                    },
+                    input,
+                );
+            }
+            if module != DAEMON_SETTINGS_MODULE {
+                diagnostic
+                    .inputs
+                    .insert(InputKey::Declaration(module.clone()), decl_input);
+            }
             modules.insert(module.clone(), captured);
         }
         Ok(SettingsCapture {
             configuration: CapturedConfiguration {
+                daemon_file_error,
+                stamp_skipped: Vec::new(),
                 diagnostic,
                 daemon,
                 modules,

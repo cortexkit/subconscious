@@ -1,5 +1,6 @@
 //! User-layer edits use approved documents when stamped and active files otherwise.
 
+use super::super::daemon_settings::DAEMON_SETTINGS_MODULE;
 use super::super::{capture::CapturedFile, tagged_branches, GateSnapshot, InputKey};
 use super::*;
 use serde_json::{json, Value};
@@ -7,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use subc_config::{
     child_schema, Digest, InputState, Layer, LayerValue, RecordedValue, ValidationContext,
 };
-use subc_control::config::{ConfigEdit, ConfigEditAction, ConfigPlanRefusal, ConfigPlanView};
+use subc_control::config::{
+    ConfigEdit, ConfigEditAction, ConfigPlanRefusal, ConfigPlanView, SafetyLevel,
+};
 use subc_protocol::config::{ConfigLayerSnapshot, ConfigStatus, ConfigView};
 
 #[derive(Clone)]
@@ -18,6 +21,24 @@ pub(crate) struct EditPlan {
     pub files: Vec<WriteBack>,
     pub user_modules: BTreeSet<String>,
     pub policy_root: Option<crate::policy_root::Change>,
+    pub level_plan: Option<SafetyLevel>,
+    pub replaces_invalid_daemon_layer: Option<String>,
+}
+
+impl EditPlan {
+    pub(in crate::config_gate) fn check_level_files(&self) -> Result<()> {
+        if self.level_plan.is_some() {
+            for file in &self.files {
+                file.unchanged().map_err(|_| {
+                    GateError::new(
+                        "config_changed_since_review",
+                        "a user file changed since the level plan was reviewed",
+                    )
+                })?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -326,25 +347,35 @@ impl RuntimeOwner {
         edits: Vec<ConfigEdit>,
         touched: BTreeSet<String>,
     ) -> Result<PreparedPlan> {
-        self.prepare_edit_base_inner(base_generations, edits, touched, None)
+        self.prepare_edit_base_inner(base_generations, edits, touched, None, None, Vec::new())
     }
 
     pub(super) fn prepare_policy_root_edit(
         &self,
         movement: crate::policy_root::Move,
     ) -> Result<PreparedPlan> {
-        self.prepare_edit_base_inner(BTreeMap::new(), Vec::new(), BTreeSet::new(), Some(movement))
+        self.prepare_edit_base_inner(
+            BTreeMap::new(),
+            Vec::new(),
+            BTreeSet::new(),
+            Some(movement),
+            None,
+            Vec::new(),
+        )
     }
 
-    fn prepare_edit_base_inner(
+    pub(super) fn prepare_edit_base_inner(
         &self,
         base_generations: BTreeMap<String, u64>,
         mut edits: Vec<ConfigEdit>,
         touched: BTreeSet<String>,
         movement: Option<crate::policy_root::Move>,
+        level_plan: Option<SafetyLevel>,
+        mut refusals: Vec<ConfigPlanRefusal>,
     ) -> Result<PreparedPlan> {
         let mut state = self.lock()?;
         Self::check_authority(&mut state, false)?;
+        state.store.ensure_history_writable()?;
         let unstamped = state.store.status().state == StoreState::Unstamped;
         let user_modules: BTreeSet<_> = edits.iter().map(|edit| edit.module_id.clone()).collect();
         let approved = self.edit_baseline(&mut state, unstamped.then_some(&touched))?;
@@ -382,8 +413,22 @@ impl RuntimeOwner {
             edits.push(policy_root::edit_for(Some(json!(&change.next))));
         }
         let daemon_base = policy_root.as_ref().map(|_| candidate.daemon.bytes.clone());
-        let baseline = candidate.diagnostic.clone();
-        let mut refusals = Vec::new();
+        let mut baseline = candidate.diagnostic.clone();
+        baseline.strip_daemon_authority();
+        let replaces_invalid_daemon_layer =
+            if !unstamped && user_modules.contains(DAEMON_SETTINGS_MODULE) {
+                candidate.daemon_file_error.take().map(|error| {
+                    let module = candidate
+                        .modules
+                        .get_mut(DAEMON_SETTINGS_MODULE)
+                        .expect("retained daemon layer");
+                    module.file =
+                        CapturedFile::retained(module.file.path.clone(), None, InputState::Absent);
+                    error.detail
+                })
+            } else {
+                None
+            };
         let mut accepted: BTreeMap<String, Vec<ConfigEdit>> = BTreeMap::new();
         for edit in edits {
             let result: Result<()> = (|| {
@@ -393,10 +438,16 @@ impl RuntimeOwner {
                     }
                     return Err(GateError::new(
                         "value_invalid",
-                        "daemon settings cannot be edited in this version",
+                        "subc.jsonc settings cannot be edited through config.plan",
                     ));
                 }
                 if matches!(edit.layer.as_str(), "workspace" | "project") {
+                    if edit.module_id == DAEMON_SETTINGS_MODULE {
+                        return Err(GateError::new(
+                            "layer_forbidden",
+                            "daemon settings allow only the user layer",
+                        ));
+                    }
                     return Err(GateError::new(
                         "layer_not_served",
                         "workspace and project settings are not served yet",
@@ -453,20 +504,21 @@ impl RuntimeOwner {
                     )],
                     ConfigStatus::Pending,
                 );
-                let input = candidate
-                    .diagnostic
-                    .inputs
-                    .get_mut(&InputKey::Layer {
-                        module: edit.module_id.clone(),
-                        path: captured.file.path.to_string_lossy().into_owned(),
-                    })
-                    .ok_or_else(|| invalid("approved layer input is absent"))?;
-                input.state = captured.file.state.clone();
-                input.value = RecordedValue::new(
-                    captured
-                        .schema
-                        .record(&document)
-                        .map_err(GateError::invalid)?,
+                let key = InputKey::Layer {
+                    module: edit.module_id.clone(),
+                    path: captured.file.path.to_string_lossy().into_owned(),
+                };
+                candidate.diagnostic.inputs.insert(
+                    key,
+                    super::super::CapturedInput {
+                        state: captured.file.state.clone(),
+                        value: RecordedValue::new(
+                            captured
+                                .schema
+                                .record(&document)
+                                .map_err(GateError::invalid)?,
+                        ),
+                    },
                 );
                 Ok(())
             })();
@@ -480,7 +532,7 @@ impl RuntimeOwner {
         }
         let mut files = Vec::new();
         let mut observed_handles = Vec::new();
-        for (module, _) in accepted {
+        for (module, accepted_edits) in accepted {
             let (file, base) = if module == policy_root::DAEMON {
                 (
                     &candidate.daemon,
@@ -492,10 +544,24 @@ impl RuntimeOwner {
                     bases[&module].layers[0].bytes.as_deref(),
                 )
             };
-            let mut disk = CapturedFile::open(&file.path)?;
+            let mut disk = match CapturedFile::open(&file.path) {
+                Ok(disk) => disk,
+                Err(error) if level_plan.is_some() => {
+                    refusals.push(refused(&accepted_edits[0], &error.code, &error.detail));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             // Never sweep an unrelated dirty file value into an approved edit.
             // If it differs from the baseline, retain the approval but leave reconciliation pending.
             let skipped = disk.bytes.as_deref() != base;
+            if level_plan.is_some() && skipped {
+                refusals.push(refused(
+                    &accepted_edits[0],
+                    "file_has_unapplied_edits",
+                    "the user file contains unapproved edits",
+                ));
+            }
             let bytes = file.bytes.clone().unwrap_or_default();
             files.push(WriteBack {
                 module,
@@ -528,12 +594,15 @@ impl RuntimeOwner {
             })
             .cloned()
             .collect();
-        let review_modules = if unstamped && self.project_capture_enabled {
+        let review_modules = if unstamped && self.project_capture_enabled && level_plan.is_none() {
             BTreeSet::new()
         } else {
             user_modules
                 .iter()
-                .filter(|module| candidate.modules.contains_key(*module))
+                .filter(|module| {
+                    module.as_str() != DAEMON_SETTINGS_MODULE
+                        && candidate.modules.contains_key(*module)
+                })
                 .cloned()
                 .collect()
         };
@@ -560,6 +629,8 @@ impl RuntimeOwner {
                 files,
                 user_modules,
                 policy_root,
+                level_plan,
+                replaces_invalid_daemon_layer,
             }),
         })
     }
@@ -759,6 +830,9 @@ impl RuntimeOwner {
         for file in &edit.files {
             file.write_back()?;
         }
+        if edit.user_modules.contains(DAEMON_SETTINGS_MODULE) {
+            self.refresh_daemon_settings(&mut state);
+        }
         if let Some(change) = edit.policy_root {
             self.replace_unstamped_root(Ok(Some(change.next)));
         }
@@ -794,7 +868,9 @@ impl PreparedPlan {
         let mut fields = Vec::new();
         let written: BTreeSet<_> = edit.files.iter().map(|file| &file.module).collect();
         for module in written {
-            if !self.review_modules.contains(module) && self.candidate.modules.contains_key(module)
+            if module != DAEMON_SETTINGS_MODULE
+                && !self.review_modules.contains(module)
+                && self.candidate.modules.contains_key(module)
             {
                 fields.extend(self.refused_fields(module)?);
             }

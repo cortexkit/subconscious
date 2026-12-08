@@ -3,7 +3,9 @@ use crate::privileged_prompt::gate_prompt_text;
 use subc_config::{Digest, RecordedValue};
 use subc_protocol::consent::{ConsentRequest, ConsentResponse};
 
-use super::{ConfigGate, GateError, GateSnapshot, InputKey, PendingPlan, PlanKind, Result};
+use super::{
+    daemon_settings, ConfigGate, GateError, GateSnapshot, InputKey, PendingPlan, PlanKind, Result,
+};
 
 /// One phone card may wait for five minutes, including its outbound write.
 pub const CONFIG_PHONE_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -107,21 +109,21 @@ impl ApprovalChallenge {
 /// of `begin_approval` still receive an interactive challenge.
 pub(crate) enum ApplyChallenge {
     Interactive(ApprovalChallenge),
-    DesktopTighteningOnly { attempt: u64 },
+    WithoutPresence { attempt: u64 },
 }
 
 impl ApplyChallenge {
     pub(crate) fn attempt(&self) -> u64 {
         match self {
             Self::Interactive(challenge) => challenge.attempt(),
-            Self::DesktopTighteningOnly { attempt } => *attempt,
+            Self::WithoutPresence { attempt } => *attempt,
         }
     }
 
     pub(super) fn into_interactive(self) -> Result<ApprovalChallenge> {
         match self {
             Self::Interactive(challenge) => Ok(challenge),
-            Self::DesktopTighteningOnly { .. } => Err(unavailable()),
+            Self::WithoutPresence { .. } => Err(unavailable()),
         }
     }
 }
@@ -144,7 +146,7 @@ pub enum ApprovalReply {
 
 pub(crate) enum ApplyReply {
     Interactive(ApprovalReply),
-    DesktopTighteningOnly,
+    WithoutPresence,
 }
 
 impl From<ApprovalReply> for ApplyReply {
@@ -155,6 +157,7 @@ impl From<ApprovalReply> for ApplyReply {
 
 pub(super) enum Surface {
     DesktopTighteningOnly,
+    NoCheckBySetting,
     Desktop {
         channel: subc_config::ApprovalChannel,
     },
@@ -182,6 +185,50 @@ fn declined() -> GateError {
 }
 
 impl PendingPlan {
+    fn governed(&self) -> bool {
+        let changes = &self.view.plan.changeset;
+        self.kind == PlanKind::Change
+            && !self.view.unstamped
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(|edit| edit.policy_root.is_none())
+            && changes.policy_changes.is_empty()
+            && changes.launch_manifests.is_empty()
+            && changes.apply_plan["review"].is_null()
+            && self.changed.iter().all(|key| {
+                matches!(
+                    key,
+                    InputKey::Layer { .. }
+                        | InputKey::ProjectTuple { .. }
+                        | InputKey::ProjectFile { .. }
+                )
+            })
+    }
+
+    fn user_layer_only(&self) -> bool {
+        self.view.plan.changeset.affected_projects.is_empty()
+            && self
+                .changed
+                .iter()
+                .all(|key| matches!(key, InputKey::Layer { .. }))
+    }
+
+    fn allows_settings_skip(&self, facts: &ApprovalFacts) -> bool {
+        !facts.caller.is_daemon_settings()
+            && match facts.desktop_channel() {
+                Some(subc_config::ApprovalChannel::AttestedDesktop) => true,
+                None => !self.desktop_only(),
+                Some(_) => false,
+            }
+    }
+
+    fn allows_tightening_skip(&self, setting: daemon_settings::SettingsChanges) -> bool {
+        !self.governed()
+            || setting != daemon_settings::SettingsChanges::PromptAlways
+            || self.view.plan.changeset.apply_plan["level_plan"].is_string()
+    }
+
     fn desktop_only(&self) -> bool {
         if self.recovery && self.kind == PlanKind::Unstamp {
             return false;
@@ -219,6 +266,7 @@ impl PendingPlan {
             || !changes.launch_manifests.is_empty()
             || !changes.affected_projects.is_empty()
             || !changes.apply_plan["review"].is_null()
+            || !changes.apply_plan["replaces_invalid_layer"].is_null()
             || self.changed.len() != 1
             || self
                 .changed
@@ -365,16 +413,28 @@ impl ConfigGate {
         }
         self.next_attempt = self.next_attempt.checked_add(1).ok_or_else(unavailable)?;
         let id = self.next_attempt;
-        let (surface, challenge) = if let Some(channel) = facts.desktop_channel().filter(|_| {
+        let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
+        let (surface, challenge) = if wire_apply
+            && plan.governed()
+            && plan.user_layer_only()
+            && settings == daemon_settings::SettingsChanges::NoPrompt
+            && plan.allows_settings_skip(facts)
+        {
+            (
+                Surface::NoCheckBySetting,
+                ApplyChallenge::WithoutPresence { attempt: id },
+            )
+        } else if let Some(channel) = facts.desktop_channel().filter(|_| {
             !(facts.caller.is_daemon_settings() || plan.recovery && plan.kind == PlanKind::Unstamp)
         }) {
             if wire_apply
                 && channel == subc_config::ApprovalChannel::AttestedDesktop
+                && plan.allows_tightening_skip(settings)
                 && plan.tightening_only(store)
             {
                 (
                     Surface::DesktopTighteningOnly,
-                    ApplyChallenge::DesktopTighteningOnly { attempt: id },
+                    ApplyChallenge::WithoutPresence { attempt: id },
                 )
             } else {
                 if !facts.os_prompt_available {
@@ -526,7 +586,7 @@ impl ConfigGate {
             return Err(unavailable());
         }
         let (channel, presence_skipped) = match (&pending.surface, reply) {
-            (Surface::DesktopTighteningOnly, ApplyReply::DesktopTighteningOnly) => {
+            (Surface::DesktopTighteningOnly, ApplyReply::WithoutPresence) => {
                 if facts.desktop_channel() != Some(subc_config::ApprovalChannel::AttestedDesktop) {
                     return Err(unavailable());
                 }
@@ -535,6 +595,10 @@ impl ConfigGate {
                     Some("tightening_only"),
                 )
             }
+            (Surface::NoCheckBySetting, ApplyReply::WithoutPresence) => (
+                subc_config::ApprovalChannel::NoCheckBySetting,
+                Some("settings_no_prompt"),
+            ),
             (
                 Surface::Desktop { channel },
                 ApplyReply::Interactive(ApprovalReply::Presence(decision)),
@@ -585,9 +649,17 @@ impl ConfigGate {
             .get(&pending.digest)
             .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
         Self::fresh(plan, store, current)?;
-        if presence_skipped.is_some() && !plan.tightening_only(store) {
-            // The active tuple can change without altering the approved base.
-            return Err(GateError::stale());
+        let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
+        match (channel, presence_skipped) {
+            (subc_config::ApprovalChannel::AttestedDesktop, Some("tightening_only"))
+                if plan.allows_tightening_skip(settings) && plan.tightening_only(store) => {}
+            (subc_config::ApprovalChannel::NoCheckBySetting, Some("settings_no_prompt"))
+                if settings == daemon_settings::SettingsChanges::NoPrompt
+                    && plan.governed()
+                    && plan.user_layer_only()
+                    && plan.allows_settings_skip(facts) => {}
+            (_, None) => {}
+            _ => return Err(GateError::stale()),
         }
         self.commit(
             &pending.digest,

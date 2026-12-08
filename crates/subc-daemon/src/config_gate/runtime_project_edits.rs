@@ -151,18 +151,35 @@ impl RuntimeOwner {
             .chain(&user)
             .map(|edit| edit.module_id.clone())
             .collect();
-        let mut prepared = self
+        let prepared = self
             .on_blocking(move |owner| owner.prepare_edit_base(base, user, touched))
             .await?;
+        self.complete_control_edits(prepared, layers).await
+    }
+
+    pub(super) async fn complete_control_edits(
+        self: &Arc<Self>,
+        mut prepared: PreparedPlan,
+        layers: Vec<ConfigEdit>,
+    ) -> Result<PreparedPlan> {
+        use super::super::daemon_settings::DAEMON_SETTINGS_MODULE;
         let edit_plan = prepared.edits.as_mut().expect("prepared an edit plan");
         let mut scopes = BTreeMap::<String, RegistryScope>::new();
         if !edit_plan.unstamped {
             for write in &edit_plan.files {
-                scopes.insert(write.module.clone(), RegistryScope::all());
+                if write.module != DAEMON_SETTINGS_MODULE {
+                    scopes.insert(write.module.clone(), RegistryScope::all());
+                }
             }
         }
         for edit in &layers {
-            if !prepared.candidate.modules.contains_key(&edit.module_id) {
+            if edit.module_id == DAEMON_SETTINGS_MODULE {
+                edit_plan.refusals.push(refused(
+                    edit,
+                    "layer_forbidden",
+                    "daemon settings allow only the user layer",
+                ));
+            } else if !prepared.candidate.modules.contains_key(&edit.module_id) {
                 edit_plan.refusals.push(refused(
                     edit,
                     "unknown_module",

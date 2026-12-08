@@ -983,7 +983,7 @@ impl ControlHandler {
                     let _ = feedback.send(pending_settings::CardFeedback::Filed);
                 }
                 let reply = match &challenge {
-                    ApplyChallenge::DesktopTighteningOnly { .. }
+                    ApplyChallenge::WithoutPresence { .. }
                     | ApplyChallenge::Interactive(
                         ApprovalChallenge::Desktop { .. } | ApprovalChallenge::OsPrompt { .. },
                     ) => {
@@ -1002,7 +1002,7 @@ impl ControlHandler {
                                 if let ApplyChallenge::Interactive(challenge) = &challenge {
                                     Ok(ApprovalReply::Presence(self.confirm_config_gate_presence(ctx, frame, challenge).await).into())
                                 } else {
-                                    Ok(ApplyReply::DesktopTighteningOnly)
+                                    Ok(ApplyReply::WithoutPresence)
                                 }
                             } => reply?,
                         }

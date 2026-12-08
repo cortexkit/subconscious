@@ -2,7 +2,9 @@ use serde_json::Value;
 use subc_config::Schema;
 use subc_protocol::config::ConfigView;
 
-use super::{capture::parse_layer, runtime::placement, InputKey, PendingPlan, PlanKind};
+use super::{
+    capture::parse_layer, daemon_settings, runtime::placement, InputKey, PendingPlan, PlanKind,
+};
 use crate::config_store::{ConfigStore, DeliverySnapshot, Tuple};
 
 impl PendingPlan {
@@ -18,6 +20,7 @@ impl PendingPlan {
             || !self.view.refusals.is_empty()
             || !changes.launch_manifests.is_empty()
             || !changes.policy_changes.is_empty()
+            || !changes.apply_plan["replaces_invalid_layer"].is_null()
             || self.changed.is_empty()
             || self.changed.iter().any(|key| {
                 !matches!(
@@ -36,6 +39,36 @@ impl PendingPlan {
         let mut effective_change = false;
         for tuple in self.targets().ok()? {
             let module = &tuple.module;
+            if module == daemon_settings::DAEMON_SETTINGS_MODULE && tuple.project.is_none() {
+                let schema = daemon_settings::schema();
+                let old = body
+                    .generations
+                    .get(&placement::last_approved_generation(body))?
+                    .delivery
+                    .as_ref()?
+                    .modules
+                    .get(module);
+                let layers = match old
+                    .and_then(|view| view.layers.first())
+                    .and_then(|layer| layer.bytes.as_deref())
+                {
+                    Some(bytes) => vec![subc_config::LayerValue::new(
+                        subc_config::Layer::User,
+                        parse_layer(bytes).ok()?,
+                    )],
+                    None => Vec::new(),
+                };
+                let before = schema
+                    .review_tuple(&layers, &subc_config::ValidationContext::new(module, None))
+                    .ok()?
+                    .effective;
+                let after = &delivery.modules.get(module)?.effective;
+                if !schema.permits_tightening(&before, after) {
+                    return Some(false);
+                }
+                effective_change |= before != *after;
+                continue;
+            }
             let approved = if tuple.project.is_some() {
                 body.generations
                     .values()

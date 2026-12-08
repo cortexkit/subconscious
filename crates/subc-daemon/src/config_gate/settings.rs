@@ -2,6 +2,7 @@
 
 use super::settings_observation::{SettingsFiles, SettingsObservation};
 use super::*;
+use crate::config_gate::daemon_settings::{self, DAEMON_SETTINGS_MODULE};
 use crate::config_gate::{reviewed_build, GateSnapshot, InputKey};
 use crate::config_store::{HistoryEntry, StoreBody};
 use serde_json::Value;
@@ -114,6 +115,7 @@ impl RuntimeOwner {
             .collect();
         let declaration_pending = declarations
             .iter()
+            .filter(|(module, _)| module.as_str() != DAEMON_SETTINGS_MODULE)
             .filter_map(|(module, declaration)| {
                 Self::declaration_pending(state, module, declaration)
                     .map(|marker| (module.clone(), marker))
@@ -215,12 +217,36 @@ impl RuntimeOwner {
             self.log_user_file_observations(&captured);
         }
         let rereview = if snapshot.stamped {
-            reviewed_build::pending(body, snapshot.declarations.keys())?
+            reviewed_build::pending(
+                body,
+                snapshot
+                    .declarations
+                    .keys()
+                    .filter(|module| module.as_str() != DAEMON_SETTINGS_MODULE),
+            )?
         } else {
             BTreeMap::new()
         };
         let mut approvals = BTreeMap::new();
         for module in &snapshot.known {
+            if module == DAEMON_SETTINGS_MODULE {
+                let generation = crate::config_gate::module_base_generation(body, module);
+                approvals.insert(
+                    module.as_str(),
+                    ModuleApproval {
+                        approved: Some(generation),
+                        active: Some(
+                            state
+                                .gate
+                                .daemon_view
+                                .as_ref()
+                                .map_or(0, |view| view.generation),
+                        ),
+                        ..ModuleApproval::default()
+                    },
+                );
+                continue;
+            }
             let entry = approved_entry(body, module);
             let versions = body.versions.iter().find_map(|(tuple, versions)| {
                 (tuple.module == *module && tuple.project.is_none()).then_some(versions)
@@ -237,7 +263,7 @@ impl RuntimeOwner {
                 },
             );
         }
-        let project_state = projects.then_some(state);
+        let project_state = projects.then_some(&*state);
         let observed = snapshot
             .stamped
             .then(|| captured.proposal_snapshot(&approved));
@@ -247,7 +273,7 @@ impl RuntimeOwner {
             row.module_id = module.clone();
             row.gated = snapshot.declarations.contains_key(module);
             let mut module_error = captured.module_errors.get(module).cloned();
-            if module_error.is_none() {
+            if module == DAEMON_SETTINGS_MODULE || module_error.is_none() {
                 if let Some(declaration) = snapshot.declarations.get(module) {
                     match schema_with_digest(declaration) {
                         Ok((schema, digest)) => {
@@ -271,12 +297,20 @@ impl RuntimeOwner {
             }
             row.pending_plan = snapshot.pending.get(module).cloned();
             row.declaration_pending = snapshot.declaration_pending.get(module).cloned();
-            row.file_error = captured.file_errors.get(module).cloned();
+            row.file_error = if module == DAEMON_SETTINGS_MODULE {
+                state.daemon_file_error.clone()
+            } else {
+                None
+            }
+            .or_else(|| captured.file_errors.get(module).cloned());
             let mut proposal = false;
             let mut formatting = false;
             if let Some(observed) = observed.as_ref().filter(|_| row.file_error.is_none()) {
                 for key in approved.changed_keys(observed).into_iter().filter(|key| {
-                    key.module() == Some(module.as_str()) && !key.is_program() && !key.is_project()
+                    key.module() == Some(module.as_str())
+                        && !key.is_program()
+                        && !key.is_project()
+                        && !key.is_legacy_daemon_authority()
                 }) {
                     if approved.inputs.get(key).map(|input| &input.value)
                         == observed.inputs.get(key).map(|input| &input.value)
@@ -321,7 +355,7 @@ impl RuntimeOwner {
         }
         if let Some(state) = project_state {
             self.append_project_settings_rows(
-                &state,
+                state,
                 &snapshot,
                 &rereview,
                 &write_back,
@@ -380,6 +414,27 @@ impl RuntimeOwner {
         let approved = GateSnapshot::from_store(&body.approved)?;
         let snapshot = self.settings_snapshot(&state, &approved, known)?;
         let declaration = snapshot.declaration(module)?;
+        if module == DAEMON_SETTINGS_MODULE {
+            let view = state
+                .gate
+                .daemon_view
+                .clone()
+                .unwrap_or_else(daemon_settings::default_view);
+            let base_generation = crate::config_gate::module_base_generation(body, module);
+            let mut file_error = state.daemon_file_error.clone();
+            if file_error.is_none() {
+                file_error = self.capturer.settings_file_error(module, declaration)?;
+            }
+            return Ok(ShowView {
+                declaration: declaration.clone(),
+                view,
+                stamped: snapshot.stamped,
+                base_generation,
+                file_error,
+                pending_plan: snapshot.pending.get(module).cloned(),
+                declaration_pending: None,
+            });
+        }
         let (generation, view, approved_declaration) = if snapshot.stamped {
             let entry = approved_entry(body, module).ok_or_else(|| {
                 GateError::new("config_gated", "module has no approved configuration")

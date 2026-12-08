@@ -16,6 +16,21 @@ type Grant = (&'static str, &'static str, &'static str, &'static str);
 const MAC_PUSH: &str = "kem:mac-push:1";
 const AGENT_ASSERTION: &str = "signing:agent-assertion:1";
 
+impl super::SetupBackend {
+    #[doc(hidden)]
+    pub fn vault_recovery_control(&self) -> Option<super::super::ModuleControl> {
+        self.module_control.clone()
+    }
+}
+
+impl super::super::ModuleControl {
+    #[doc(hidden)]
+    pub fn set_vault_recovery_running(&self, running: bool) -> Result<(), String> {
+        self.set_enabled("claustrum", running)
+            .map_err(|error| error.text)
+    }
+}
+
 #[derive(Deserialize)]
 pub(in crate::setup) struct Credential {
     pub id: String,

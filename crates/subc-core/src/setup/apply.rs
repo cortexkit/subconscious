@@ -819,10 +819,22 @@ impl SetupBackend {
     }
 
     pub fn apply_plan(&mut self, plan: &SetupPlan, request: &SetupRequest) -> Result<(), String> {
+        self.apply_plan_with_vault_ready(plan, request, || Ok(()))
+    }
+
+    #[doc(hidden)]
+    pub fn apply_plan_with_vault_ready(
+        &mut self,
+        plan: &SetupPlan,
+        request: &SetupRequest,
+        vault_ready: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
         if let Some(key_path) = &request.claustrum_key_path {
             self.paths.claustrum_key_path = Some(key_path.clone());
         }
-        if let Err(error) = self.execute_transactions(plan, request.uninstall) {
+        if let Err(error) =
+            self.execute_transactions_with_vault_ready(plan, request.uninstall, vault_ready)
+        {
             let active = self.active_part.take();
             let component = active.unwrap_or(Component::Core);
             if active.is_none() {

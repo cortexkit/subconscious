@@ -1,0 +1,831 @@
+use std::ffi::OsStr;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use ck_ui::setup::Question;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use subc_core::setup::{callosum, presentation, ModuleControl};
+
+use presentation::{SetupEvent, SetupSession};
+
+const LATER: &str = "No recovery key is kept on this computer. Run \"ck auth recovery-key create\" in a terminal to make one.";
+const IMPORT_LATER: &str = "Run \"ck auth recovery-key import --expect-id <id>\" in a terminal to bring the key to this computer. Get the ID by running \"ck auth status\" on your other computer.";
+const WAITING: &str =
+    "Waiting for the Credential Vault to find the recovery key ID from your other computer.";
+const PENDING: &str =
+    "The vault has an unfinished recovery key change; run \"ck auth status\" to see it.";
+const CONFLICT: &str =
+    "Your computers keep different recovery keys; run \"ck auth status\" on each to see which.";
+const ACKNOWLEDGE: &str = "Write the words down now. Press Enter when they're safe.";
+const CLEAR_WORDS: &str = "\x1b[3J\x1b[2J\x1b[H";
+
+#[derive(Debug, Deserialize)]
+struct Status {
+    recovery_key_id: KeyId,
+    recovery_change_pending: bool,
+    fleet_recovery_key_id: KeyId,
+    fleet_recovery_key_conflict: bool,
+}
+
+// Unlike an Option field, this requires the member to be present even when null.
+#[derive(Debug, Deserialize)]
+struct KeyId(#[serde(deserialize_with = "decode_id")] Option<String>);
+
+fn decode_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let id = Option::<String>::deserialize(input)?;
+    if id
+        .as_ref()
+        .is_some_and(|id| id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(serde::de::Error::custom(
+            "expected a 32-digit hexadecimal key id",
+        ));
+    }
+    Ok(id)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Decision<'a> {
+    Kept,
+    Pending { kept: bool },
+    Conflict,
+    Create,
+    Import(&'a str),
+    CreateLater,
+    ImportLater,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Membership {
+    First,
+    Fleet,
+    Unknown,
+}
+
+fn membership(devices: Option<&Value>, existing_vault: bool) -> Membership {
+    if let Some(reply) = devices {
+        let body = reply.get("result").unwrap_or(reply);
+        let hub = callosum::hub(reply);
+        let other_computer = callosum::has_other_computer(reply);
+        if hub == Ok(callosum::Hub::Other)
+            || other_computer == Ok(true)
+            || body.get("unpaired_hub").is_some_and(|hub| !hub.is_null())
+        {
+            return Membership::Fleet;
+        }
+        if hub.is_ok() && other_computer == Ok(false) {
+            return Membership::First;
+        }
+    }
+    if existing_vault {
+        Membership::Unknown
+    } else {
+        Membership::First
+    }
+}
+
+fn status_membership(status: Option<&Status>, membership: Membership) -> Membership {
+    if status.is_some_and(|status| {
+        status.fleet_recovery_key_id.0.is_some() || status.fleet_recovery_key_conflict
+    }) {
+        Membership::Fleet
+    } else {
+        membership
+    }
+}
+
+fn awaiting_fleet_key(status: &Status) -> bool {
+    status.recovery_key_id.0.is_none()
+        && !status.recovery_change_pending
+        && status.fleet_recovery_key_id.0.is_none()
+        && !status.fleet_recovery_key_conflict
+}
+
+fn decide(status: Option<&Status>, may_ask: bool, membership: Membership) -> Decision<'_> {
+    let membership = status_membership(status, membership);
+    let later = match membership {
+        Membership::First => Decision::CreateLater,
+        Membership::Fleet | Membership::Unknown => Decision::ImportLater,
+    };
+    let Some(status) = status else {
+        return later;
+    };
+    let kept = status.recovery_key_id.0.is_some();
+    if status.recovery_change_pending {
+        return Decision::Pending { kept };
+    }
+    if kept {
+        return Decision::Kept;
+    }
+    if status.fleet_recovery_key_conflict {
+        return Decision::Conflict;
+    }
+    if !may_ask {
+        return later;
+    }
+    match status.fleet_recovery_key_id.0.as_deref() {
+        Some(id) => Decision::Import(id),
+        None if membership == Membership::First => Decision::Create,
+        None => Decision::ImportLater,
+    }
+}
+
+const FLEET_TRIES: usize = 6;
+const FLEET_PAUSE: Duration = Duration::from_secs(5);
+
+fn retry_fleet_status(mut status: Status, mut read: impl FnMut(bool) -> Option<Status>) -> Status {
+    for attempt in 1..FLEET_TRIES {
+        if !awaiting_fleet_key(&status) {
+            break;
+        }
+        if let Some(next) = read(attempt == 1) {
+            status = next;
+        }
+    }
+    status
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Summary {
+    Created,
+    Imported,
+    Kept,
+    NotNow,
+    NotSetUp,
+}
+
+impl Summary {
+    fn line(self) -> &'static str {
+        match self {
+            Self::Created => "Recovery key: created",
+            Self::Imported => "Recovery key: imported",
+            Self::Kept => "Recovery key: kept already",
+            Self::NotNow => "Recovery key: not now",
+            Self::NotSetUp => "Recovery key: not set up",
+        }
+    }
+}
+
+fn question(joining: bool) -> Question {
+    let mut question = if joining {
+        Question::new(
+            "Recovery key",
+            &["Your other computer keeps a recovery key. Bring it to this computer now?"],
+            &[
+                "Type the 24 words",
+                "Use the password-protected file",
+                "Not now",
+            ],
+        )
+    } else {
+        Question::new(
+            "Recovery key",
+            &["Create a recovery key now? It's the only way to get your passwords and keys back if this computer's key store is lost."],
+            &[
+                "Write down 24 words",
+                "Write down 24 words and save a password-protected file",
+                "Not now",
+            ],
+        )
+    };
+    question.selected = 0;
+    question
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action<'a> {
+    Create(Option<PathBuf>),
+    Import(&'a str, Option<PathBuf>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Exit {
+    Success,
+    Refused(i32),
+    Interrupted,
+}
+
+trait Runner {
+    fn set_running(&mut self, running: bool) -> Result<(), String>;
+    fn wait_healthy(&mut self) -> Result<(), String>;
+    fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit>;
+    fn acknowledge(&mut self) -> io::Result<Exit>;
+    fn interrupted(&mut self) -> bool;
+    fn notice(&mut self, line: &str);
+}
+
+struct Restart<'a, R: Runner> {
+    runner: &'a mut R,
+    armed: bool,
+}
+
+impl<R: Runner> Restart<'_, R> {
+    fn start(&mut self) -> Result<(), String> {
+        self.armed = false;
+        self.runner
+            .set_running(true)
+            .map_err(|error| format!("Could not start the Credential Vault again: {error}. Run \"ck module start claustrum\" to try again."))?;
+        self.runner.wait_healthy()
+    }
+}
+
+impl<R: Runner> Drop for Restart<'_, R> {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Err(error) = self.start() {
+                self.runner.notice(&error);
+            }
+        }
+    }
+}
+
+struct Attempt {
+    summary: Summary,
+    interrupted: bool,
+    restart_error: Option<String>,
+}
+
+fn execute(runner: &mut impl Runner, action: Action<'_>) -> Attempt {
+    // A lost stop reply does not tell us whether the vault is still running.
+    let mut restart = Restart {
+        runner,
+        armed: true,
+    };
+    let runner = &mut *restart.runner;
+    let (summary, interrupted) = match runner.set_running(false) {
+        Ok(()) if runner.interrupted() => (Summary::NotSetUp, true),
+        Ok(()) => run_action(runner, action),
+        Err(error) => {
+            runner.notice(&format!("Could not stop the Credential Vault: {error}"));
+            (Summary::NotSetUp, false)
+        }
+    };
+    let restart_error = restart.start().err();
+    Attempt {
+        summary,
+        interrupted: interrupted || restart.runner.interrupted(),
+        restart_error,
+    }
+}
+
+fn run_action(runner: &mut impl Runner, action: Action<'_>) -> (Summary, bool) {
+    let key_cmd = OsStr::new("recovery-key");
+    match action {
+        Action::Create(path) => {
+            match report(runner, |r| r.command(&[key_cmd, OsStr::new("create")])) {
+                Exit::Success => {}
+                Exit::Refused(11) => return (Summary::Kept, false),
+                Exit::Interrupted => return (Summary::NotSetUp, true),
+                Exit::Refused(_) => return (Summary::NotSetUp, false),
+            }
+            match report(runner, Runner::acknowledge) {
+                Exit::Success => {}
+                Exit::Interrupted => return (Summary::Created, true),
+                Exit::Refused(_) => return (Summary::Created, false),
+            }
+            let interrupted = path.is_some_and(|path| {
+                report(runner, |r| {
+                    r.command(&[
+                        key_cmd,
+                        OsStr::new("export"),
+                        OsStr::new("--to"),
+                        path.as_os_str(),
+                    ])
+                }) == Exit::Interrupted
+            });
+            (Summary::Created, interrupted)
+        }
+        Action::Import(id, file) => {
+            let mut args = vec![
+                key_cmd,
+                OsStr::new("import"),
+                OsStr::new("--expect-id"),
+                OsStr::new(id),
+            ];
+            if let Some(path) = &file {
+                args.extend([OsStr::new("--recovery-file"), path.as_os_str()]);
+            }
+            match report(runner, |r| r.command(&args)) {
+                Exit::Success => (Summary::Imported, false),
+                Exit::Interrupted => (Summary::NotSetUp, true),
+                Exit::Refused(_) => (Summary::NotSetUp, false),
+            }
+        }
+    }
+}
+
+fn report<R: Runner>(runner: &mut R, run: impl FnOnce(&mut R) -> io::Result<Exit>) -> Exit {
+    match run(runner) {
+        Ok(exit) => {
+            if let Exit::Refused(code) = exit {
+                if let Some(line) = refusal_message(code) {
+                    runner.notice(line);
+                }
+            }
+            exit
+        }
+        Err(error) => {
+            runner.notice(&format!("Could not finish the recovery key step: {error}"));
+            Exit::Refused(1)
+        }
+    }
+}
+
+fn refusal_message(code: i32) -> Option<&'static str> {
+    match code {
+        10 => Some("Run the recovery key command in a terminal."),
+        11 => Some("This computer already keeps a recovery key."),
+        15 => Some("That recovery key does not match the key your other computer keeps. Nothing was imported."),
+        22 => Some("That file already exists. Pick another path."),
+        25 => Some("Use a password of at least 12 characters."),
+        26 => Some(PENDING),
+        _ => None,
+    }
+}
+
+const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+pub(super) struct Offer<'a> {
+    session: &'a SetupSession,
+    program: &'a Path,
+    connection: Option<&'a Path>,
+    control: Option<ModuleControl>,
+    may_ask: bool,
+    pub(super) interrupted: bool,
+}
+
+impl<'a> Offer<'a> {
+    pub(super) fn new(
+        session: &'a SetupSession,
+        program: &'a Path,
+        connection: Option<&'a Path>,
+        control: Option<ModuleControl>,
+        may_ask: bool,
+    ) -> Self {
+        Self {
+            session,
+            program,
+            connection,
+            control,
+            may_ask,
+            interrupted: false,
+        }
+    }
+
+    pub(super) fn note_only(&self, installed: bool) {
+        Self::summarize(self.status_note(installed));
+    }
+
+    pub(super) fn note_on_no_changes(&self, installed: bool) {
+        self.session.important(self.status_note(installed).line());
+    }
+
+    fn status_note(&self, installed: bool) -> Summary {
+        let status = installed.then(|| self.status()).flatten();
+        let membership = self.current_membership(status.as_ref(), installed);
+        self.report_decision(decide(status.as_ref(), false, membership), membership)
+    }
+
+    pub(super) fn at_vault_boundary(
+        &mut self,
+        existing: bool,
+        joining: bool,
+    ) -> Result<bool, String> {
+        if !existing && joining {
+            return Ok(false);
+        }
+        let status = self.status();
+        let membership = self.current_membership(status.as_ref(), existing);
+        if joining && membership != Membership::Fleet {
+            return Ok(false);
+        }
+        self.run_with_status(status, membership)?;
+        Ok(true)
+    }
+
+    pub(super) fn after_join(&mut self) -> Result<(), String> {
+        let status = self.status();
+        self.run_with_status(status, Membership::Fleet)
+    }
+
+    fn run_with_status(
+        &mut self,
+        mut status: Option<Status>,
+        membership: Membership,
+    ) -> Result<(), String> {
+        if self.may_ask && membership == Membership::Fleet {
+            // Only a running vault that has read the hub knows the other computer's key ID.
+            status = status.map(|status| {
+                retry_fleet_status(status, |first_retry| {
+                    if first_retry {
+                        self.session.important(WAITING);
+                    }
+                    std::thread::sleep(FLEET_PAUSE);
+                    self.status()
+                })
+            });
+        }
+        let summary = match decide(status.as_ref(), self.may_ask, membership) {
+            Decision::Create => self.ask_if_healthy(None)?,
+            Decision::Import(id) => self.ask_if_healthy(Some(id))?,
+            decision => self.report_decision(decision, membership),
+        };
+        Self::summarize(summary);
+        Ok(())
+    }
+
+    fn report_decision(&self, decision: Decision<'_>, membership: Membership) -> Summary {
+        match decision {
+            Decision::Kept => Summary::Kept,
+            Decision::Pending { kept } => {
+                self.session.important(PENDING);
+                if kept {
+                    Summary::Kept
+                } else {
+                    if !self.may_ask {
+                        self.session.important(later_line(membership));
+                    }
+                    Summary::NotSetUp
+                }
+            }
+            Decision::Conflict => {
+                self.session.important(CONFLICT);
+                if !self.may_ask {
+                    self.session.important(IMPORT_LATER);
+                }
+                Summary::NotSetUp
+            }
+            Decision::CreateLater | Decision::ImportLater => {
+                self.session
+                    .important(if decision == Decision::CreateLater {
+                        LATER
+                    } else {
+                        IMPORT_LATER
+                    });
+                Summary::NotSetUp
+            }
+            Decision::Create | Decision::Import(_) => unreachable!("interactive recovery decision"),
+        }
+    }
+
+    fn summarize(summary: Summary) {
+        presentation::emit(SetupEvent::SummaryNote {
+            line: summary.line().into(),
+        });
+    }
+
+    fn status(&self) -> Option<Status> {
+        serde_json::from_slice(&self.read(&["auth", "status", "--json"], STATUS_TIMEOUT)?).ok()
+    }
+
+    fn current_membership(&self, status: Option<&Status>, existing: bool) -> Membership {
+        if status_membership(status, Membership::Unknown) == Membership::Fleet {
+            return Membership::Fleet;
+        }
+        if !existing {
+            return Membership::First;
+        }
+        membership(self.devices_report().as_ref(), existing)
+    }
+
+    fn devices_report(&self) -> Option<Value> {
+        use super::super::{discover_connection_file, policy_root_cli, CkClient};
+
+        bounded(Duration::from_secs(5), async {
+            let mut client = CkClient::connect(discover_connection_file(self.connection).ok()?)
+                .await
+                .ok()?;
+            let route =
+                policy_root_cli::open_management(&mut client, callosum::MODULE, "setup-recovery")
+                    .await
+                    .ok()?;
+            let result = client
+                .route_request_value(
+                    route,
+                    json!({"method": callosum::DEVICES_READ, "params": {}}),
+                )
+                .await;
+            client.route_goodbye(route).await;
+            result.ok()
+        })
+        .flatten()
+    }
+
+    fn healthy(&self, timeout: Duration) -> bool {
+        self.read(&["--json", "health", "claustrum"], timeout)
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|report| report.get("status").and_then(|v| v.as_str()) == Some("ok"))
+    }
+
+    fn read(&self, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
+        let mut command = tokio::process::Command::from(self.ck());
+        command.args(args).stdin(Stdio::null()).kill_on_drop(true);
+        let output = bounded(timeout, command.output())?.ok()?;
+        output.status.success().then_some(output.stdout)
+    }
+
+    fn ck(&self) -> Command {
+        // Use ck's dispatcher so only a program that opted in as `ck auth` can receive terminal input.
+        let mut command = Command::new(self.program);
+        if let Some(path) = self.connection {
+            command.env("SUBC_CONNECTION_FILE", path);
+        }
+        command
+    }
+
+    fn ask_if_healthy(&mut self, id: Option<&str>) -> Result<Summary, String> {
+        if !self.healthy(STATUS_TIMEOUT) {
+            self.session
+                .important("The Credential Vault is not healthy yet.");
+            self.session.important(later_line(if id.is_some() {
+                Membership::Fleet
+            } else {
+                Membership::First
+            }));
+            return Ok(Summary::NotSetUp);
+        }
+        self.ask_and_run(id)
+    }
+
+    fn ask_and_run(&mut self, id: Option<&str>) -> Result<Summary, String> {
+        let question = question(id.is_some());
+        let choice = if let Some(screen) = self.session.screen() {
+            screen.ask(question)
+        } else {
+            let result = presentation::ask_model_download(
+                &question,
+                &mut io::stdin().lock(),
+                &mut io::stdout().lock(),
+            );
+            self.session.account_for_answer_line();
+            result.map_err(|error| error.to_string())?
+        };
+        let Some(choice @ (0 | 1)) = choice else {
+            return Ok(Summary::NotNow);
+        };
+        let mut attempt = None;
+        let terminal = self.session.with_terminal(|| -> io::Result<()> {
+            let file = if choice == 1 {
+                let path = read_path(
+                    id.is_none(),
+                    &mut io::stdin().lock(),
+                    &mut io::stdout().lock(),
+                )?;
+                let Some(path) = path else { return Ok(()) };
+                Some(path)
+            } else {
+                None
+            };
+            let action = match id {
+                Some(id) => Action::Import(id, file),
+                None => Action::Create(file),
+            };
+            let mut runner = TerminalRunner {
+                offer: self,
+                interrupt: listen_for_interrupt()?,
+                was_interrupted: false,
+            };
+            attempt = Some(execute(&mut runner, action));
+            Ok(())
+        });
+        let terminal = terminal.and_then(|result| result);
+        let Some(attempt) = attempt else {
+            return if let Err(error) = terminal {
+                self.session.important(&format!(
+                    "Could not use the terminal for the recovery key: {error}"
+                ));
+                Ok(Summary::NotSetUp)
+            } else {
+                Ok(Summary::NotNow)
+            };
+        };
+        self.interrupted = attempt.interrupted;
+        if let Some(error) = attempt.restart_error {
+            Self::summarize(attempt.summary);
+            self.session.important(&error);
+            return Err(error);
+        }
+        if attempt.interrupted {
+            Self::summarize(attempt.summary);
+            self.session.important(
+                "Recovery key setup was interrupted. The Credential Vault is running again.",
+            );
+            return Err("Recovery key setup was interrupted.".into());
+        }
+        terminal.map_err(|error| error.to_string())?;
+        Ok(attempt.summary)
+    }
+}
+
+fn later_line(membership: Membership) -> &'static str {
+    if membership == Membership::First {
+        LATER
+    } else {
+        IMPORT_LATER
+    }
+}
+
+fn bounded<T>(timeout: Duration, run: impl std::future::Future<Output = T>) -> Option<T> {
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current()
+            .block_on(async { tokio::time::timeout(timeout, run).await })
+    })
+    .ok()
+}
+
+const DEFAULT_FILE: &str = "~/Documents/CortexKit recovery key.ckrecovery";
+
+fn read_path(
+    exporting: bool,
+    input: &mut impl io::BufRead,
+    output: &mut impl Write,
+) -> io::Result<Option<PathBuf>> {
+    let home = std::env::home_dir();
+    loop {
+        if exporting && home.is_some() {
+            write!(output, "Save the recovery file to [{DEFAULT_FILE}]: ")?;
+        } else if exporting {
+            write!(output, "Save the recovery file to: ")?;
+        } else {
+            write!(output, "Path to the password-protected recovery file: ")?;
+        }
+        output.flush()?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 {
+            return Ok(None);
+        }
+        let answer = match answer.trim() {
+            "" if exporting && home.is_some() => DEFAULT_FILE,
+            "" => return Ok(None),
+            path => path,
+        };
+        let path = match (answer.strip_prefix("~/"), &home) {
+            (Some(relative), Some(home)) => home.join(relative),
+            _ => PathBuf::from(answer),
+        };
+        if exporting {
+            match path.symlink_metadata() {
+                Ok(_) => {
+                    writeln!(output, "That file already exists. Pick another path.")?;
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(Some(path));
+    }
+}
+
+#[cfg(unix)]
+type Interrupt = tokio::signal::unix::Signal;
+#[cfg(windows)]
+type Interrupt = tokio::signal::windows::CtrlC;
+
+#[cfg(unix)]
+fn listen_for_interrupt() -> io::Result<Interrupt> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+}
+
+#[cfg(windows)]
+fn listen_for_interrupt() -> io::Result<Interrupt> {
+    tokio::signal::windows::ctrl_c()
+}
+
+struct TerminalRunner<'a, 'b> {
+    offer: &'a Offer<'b>,
+    interrupt: Interrupt,
+    was_interrupted: bool,
+}
+
+impl Runner for TerminalRunner<'_, '_> {
+    fn set_running(&mut self, running: bool) -> Result<(), String> {
+        self.offer
+            .control
+            .as_ref()
+            .ok_or("Setup could not reach the daemon.")?
+            .set_vault_recovery_running(running)
+    }
+
+    fn wait_healthy(&mut self) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + HEALTH_TIMEOUT;
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            if self.offer.healthy(remaining) {
+                return Ok(());
+            }
+            std::thread::sleep(
+                POLL_INTERVAL.min(deadline.saturating_duration_since(std::time::Instant::now())),
+            );
+        }
+        Err("The Credential Vault did not report healthy within 60 seconds. Run \"ck health claustrum\" to check it.".into())
+    }
+
+    fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit> {
+        if self.interrupted() {
+            return Ok(Exit::Interrupted);
+        }
+        let status = self
+            .offer
+            .ck()
+            .arg("auth")
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()?;
+        if status.success() {
+            return Ok(Exit::Success);
+        }
+        let code = status.code().unwrap_or(1);
+        if self.interrupted() || child_interrupted(status) {
+            if args.get(1) == Some(&OsStr::new("create")) {
+                clear_words()?;
+            }
+            Ok(Exit::Interrupted)
+        } else {
+            Ok(Exit::Refused(code))
+        }
+    }
+
+    fn acknowledge(&mut self) -> io::Result<Exit> {
+        let result = wait_for_enter(|| self.interrupted());
+        self.was_interrupted |= matches!(result, Ok(Exit::Interrupted));
+        let cleared = clear_words();
+        result.and_then(|exit| cleared.map(|()| exit))
+    }
+
+    fn interrupted(&mut self) -> bool {
+        use std::task::{Context, Waker};
+        let mut context = Context::from_waker(Waker::noop());
+        self.was_interrupted |= self.interrupt.poll_recv(&mut context).is_ready();
+        self.was_interrupted
+    }
+
+    fn notice(&mut self, line: &str) {
+        let _ = writeln!(io::stdout().lock(), "{line}");
+    }
+}
+
+fn child_interrupted(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(rustix::process::Signal::INT.as_raw()) || status.code() == Some(130)
+    }
+    #[cfg(windows)]
+    {
+        status.code() == Some(0xC000_013A_u32 as i32) || status.code() == Some(130)
+    }
+}
+
+fn wait_for_enter(mut interrupted: impl FnMut() -> bool) -> io::Result<Exit> {
+    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use crossterm::terminal;
+
+    struct Raw;
+    impl Drop for Raw {
+        fn drop(&mut self) {
+            let _ = terminal::disable_raw_mode();
+        }
+    }
+
+    {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{ACKNOWLEDGE}")?;
+        out.flush()?;
+    }
+    terminal::enable_raw_mode()?;
+    let _raw = Raw;
+    loop {
+        if interrupted() {
+            return Ok(Exit::Interrupted);
+        }
+        if event::poll(POLL_INTERVAL)? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Release {
+                    continue;
+                }
+                if key.code == KeyCode::Enter {
+                    return Ok(Exit::Success);
+                }
+                if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                    return Ok(Exit::Interrupted);
+                }
+            }
+        }
+    }
+}
+
+fn clear_words() -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    write!(out, "{CLEAR_WORDS}")?;
+    out.flush()
+}
+
+#[cfg(test)]
+mod tests;

@@ -53,10 +53,20 @@ impl SetupBackend {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn execute_transactions(
         &mut self,
         plan: &SetupPlan,
         uninstall: bool,
+    ) -> Result<(), String> {
+        self.execute_transactions_with_vault_ready(plan, uninstall, || Ok(()))
+    }
+
+    pub(super) fn execute_transactions_with_vault_ready(
+        &mut self,
+        plan: &SetupPlan,
+        uninstall: bool,
+        mut vault_ready: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
         let mut groups = BTreeMap::<Component, Vec<SetupOperation>>::new();
         let mut message_plane = Vec::new();
@@ -88,8 +98,16 @@ impl SetupBackend {
         }
         self.prepare_apply(plan)?;
         let mut unchanged = Vec::new();
+        let mut offer_recovery = !uninstall && plan.validation.contains(&Component::Claustrum);
         for component in Component::ALL {
-            if component > Component::Claustrum && !message_plane.is_empty() {
+            if component > Component::Claustrum {
+                if std::mem::take(&mut offer_recovery) {
+                    // The vault owns recovery key changes; its install journal must already be closed.
+                    if let Err(error) = vault_ready() {
+                        self.active_part = Some(Component::Claustrum);
+                        return Err(error);
+                    }
+                }
                 // The vault owns the keys and grants. Commit the vault before
                 // touching them or starting the bus, even when it had no writes.
                 for operation in std::mem::take(&mut message_plane) {

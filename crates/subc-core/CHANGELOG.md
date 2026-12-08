@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.107
+
+- Offer to create or import a Credential Vault recovery key during interactive setup.
+
 ## 0.24.106
 
 - Install Magic Context without probing for or converting its standalone plugin store.

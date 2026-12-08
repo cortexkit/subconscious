@@ -16,6 +16,7 @@ use super::{
 };
 
 pub(super) mod interaction;
+mod recovery;
 mod synapse;
 use interaction::{ckni_refuses_to_ask, confirm_setup, setup_would_ask};
 
@@ -171,7 +172,20 @@ async fn run_setup(
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
 
+    let (stdin_terminal, stdout_terminal) = (io::stdin().is_terminal(), io::stdout().is_terminal());
+    let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
+    let mut recovery = recovery::Offer::new(
+        session,
+        program,
+        connection,
+        backend.vault_recovery_control(),
+        may_ask && !json && !request.dry_run && !request.uninstall,
+    );
+    let vault_installed =
+        observed.component_state(setup::Component::Claustrum) != setup::ComponentState::Missing;
+
     if plan.mutation_count() == 0 && request.uninstall {
+        recovery.note_on_no_changes(vault_installed);
         for line in setup_no_change_summary(&observed, request) {
             session.important(&line);
         }
@@ -197,11 +211,15 @@ async fn run_setup(
         && parts
             .iter()
             .any(|part| part.component == setup::Component::Synapse);
-    let (stdin_terminal, stdout_terminal) = (io::stdin().is_terminal(), io::stdout().is_terminal());
-    let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
+    let has_vault = parts
+        .iter()
+        .any(|part| part.component == setup::Component::Claustrum);
     let may_offer_model = may_ask && !json;
     let may_join = may_ask && !json;
     let safety_interactive = safety_cli::interactive(ckni, json);
+    if request.dry_run && (has_vault || request.uninstall) {
+        recovery.note_only(vault_installed);
+    }
 
     if plan.mutation_count() == 0 {
         for part in parts {
@@ -217,8 +235,24 @@ async fn run_setup(
         }
         let synapse = has_synapse.then(|| backend.synapse_backend_check());
         drop(backend);
-        if !request.dry_run && request.computer == Some(setup::SetupComputer::Additional) {
-            join_summary(session, program, may_join).await;
+        if !request.dry_run {
+            let joining = request.computer == Some(setup::SetupComputer::Additional);
+            let recovery_result = async {
+                let recovery_done =
+                    !has_vault || recovery.at_vault_boundary(vault_installed, joining)?;
+                if joining {
+                    join_summary(session, program, may_join).await;
+                }
+                if !recovery_done {
+                    recovery.after_join()?;
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = recovery_result {
+                presentation::emit(SetupEvent::Summary { settings_path });
+                return Err(recovery_error(&recovery, error));
+            }
         }
         if let Some(check) = synapse {
             synapse::offer(session, may_offer_model, check).await?;
@@ -272,38 +306,42 @@ async fn run_setup(
             .map(|()| SetupCompletion::Skipped)
             .map_err(CkError::Message);
     }
+    // A new computer must join before the vault can see the other computer's key.
+    // Ask before applying so a first computer can set up recovery at the vault step.
+    let mut computer = request.computer;
+    if has_vault && plan.configures_message_bus() {
+        computer = computer.or_else(|| ask_computer(session, may_ask));
+    }
     if let Some(paused) = paused {
         backend
             .resume_confirmation(paused, request, &observed, &plan)
             .map_err(CkError::Message)?;
     }
-    if let Err(error) = backend.apply_plan(&plan, request) {
+    let joining = computer == Some(setup::SetupComputer::Additional);
+    if request.uninstall {
+        recovery.note_only(vault_installed);
+    }
+    let mut recovered_before_join = false;
+    if let Err(error) = backend.apply_plan_with_vault_ready(&plan, request, || {
+        recovered_before_join = recovery.at_vault_boundary(vault_installed, joining)?;
+        Ok(())
+    }) {
         presentation::log(format!("setup stopped: {error}"));
         session.freeze();
         presentation::emit(SetupEvent::Summary { settings_path });
         session.check().map_err(CkError::Message)?;
-        return Err(CkError::RenderedExit { exit_code: 1 });
+        return Err(CkError::RenderedExit {
+            exit_code: if recovery.interrupted { 130 } else { 1 },
+        });
     }
     let synapse = has_synapse.then(|| backend.synapse_backend_check());
     // The install has committed. Do not hold its lock while asking about the model or the hub.
     drop(backend);
     if plan.configures_message_bus() {
         session.freeze();
-        let computer = request.computer.or_else(|| {
-            if !may_ask {
-                return None;
-            }
-            match session.screen() {
-                Some(screen) => screen
-                    .ask(ck_ui::setup::Question::new(
-                        "Your computers",
-                        &[ck_hub_setup::HUB_QUESTION],
-                        &ck_hub_setup::HUB_CHOICES,
-                    ))
-                    .and_then(ck_hub_setup::hub_choice),
-                None => ck_hub_setup::ask_on_terminal(),
-            }
-        });
+        if !has_vault {
+            computer = computer.or_else(|| ask_computer(session, may_ask));
+        }
         if computer == Some(setup::SetupComputer::Additional) {
             join_summary(session, program, may_join).await;
         } else {
@@ -311,6 +349,12 @@ async fn run_setup(
         }
     } else if !request.uninstall && request.computer == Some(setup::SetupComputer::Additional) {
         join_summary(session, program, may_join).await;
+    }
+    if has_vault && !request.uninstall && joining && !recovered_before_join {
+        if let Err(error) = recovery.after_join() {
+            presentation::emit(SetupEvent::Summary { settings_path });
+            return Err(recovery_error(&recovery, error));
+        }
     }
     if let Some(check) = synapse {
         synapse::offer(session, may_offer_model, check).await?;
@@ -321,6 +365,34 @@ async fn run_setup(
         .check()
         .map(|()| SetupCompletion::Completed)
         .map_err(CkError::Message)
+}
+
+fn ask_computer(
+    session: &setup::presentation::SetupSession,
+    may_ask: bool,
+) -> Option<setup::SetupComputer> {
+    if !may_ask {
+        return None;
+    }
+    session.freeze();
+    match session.screen() {
+        Some(screen) => screen
+            .ask(ck_ui::setup::Question::new(
+                "Your computers",
+                &[ck_hub_setup::HUB_QUESTION],
+                &ck_hub_setup::HUB_CHOICES,
+            ))
+            .and_then(ck_hub_setup::hub_choice),
+        None => ck_hub_setup::ask_on_terminal(),
+    }
+}
+
+fn recovery_error(offer: &recovery::Offer<'_>, error: String) -> CkError {
+    if offer.interrupted {
+        CkError::RenderedExit { exit_code: 130 }
+    } else {
+        CkError::Message(error)
+    }
 }
 
 async fn join_summary(

@@ -3588,24 +3588,30 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
     #[cfg(unix)]
     set_setup_managed_modes(&fixture);
     let index = serve_signed_index(|base| setup_index(base, None));
-    let mut daemon = ScriptedDaemon::start(
+    // Setup opens one connection for the vault recovery step, then another for the hub.
+    let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-hub-declined",
         vec![
-            setup_hub_call(
-                "callosum",
-                "callosum.devices_read",
-                json!({}),
-                Ok(json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]})),
-            ),
-            setup_hub_call(
-                "callosum",
-                "callosum.hub_set",
-                json!({"self":true,"only_if_lone":true}),
-                Err(subc_protocol::ErrorBody::new(
-                    "fed_operator_confirmation_refused",
-                    "fixture decline",
-                )),
-            ),
+            vec![setup_recovery_devices_read(
+                json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]}),
+            )],
+            vec![
+                setup_hub_call(
+                    "callosum",
+                    "callosum.devices_read",
+                    json!({}),
+                    Ok(json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]})),
+                ),
+                setup_hub_call(
+                    "callosum",
+                    "callosum.hub_set",
+                    json!({"self":true,"only_if_lone":true}),
+                    Err(subc_protocol::ErrorBody::new(
+                        "fed_operator_confirmation_refused",
+                        "fixture decline",
+                    )),
+                ),
+            ],
         ],
     )
     .await;
@@ -3630,12 +3636,34 @@ fn setup_hub_call(
     params: Value,
     reply: Result<Value, subc_protocol::ErrorBody>,
 ) -> ScriptedControlStep {
+    setup_call("setup-hub", module, method, params, reply)
+}
+
+/// The vault recovery step reads Connected Devices first, to tell a first
+/// computer from one whose existing vault may already belong to a fleet.
+fn setup_recovery_devices_read(reply: Value) -> ScriptedControlStep {
+    setup_call(
+        "setup-recovery",
+        "callosum",
+        "callosum.devices_read",
+        json!({}),
+        Ok(reply),
+    )
+}
+
+fn setup_call(
+    session: &str,
+    module: &str,
+    method: &str,
+    params: Value,
+    reply: Result<Value, subc_protocol::ErrorBody>,
+) -> ScriptedControlStep {
     ScriptedControlStep {
         expected: ClientControlRequest::RouteOpen {
             target: RouteTarget::ManagementSurface {
                 module_id: module.into(),
             },
-            identity: BindIdentity::new("ck", "setup-hub"),
+            identity: BindIdentity::new("ck", session),
             busy_refusals: None,
             consumer_identity: None,
             consumer_capabilities: None,
@@ -3656,38 +3684,44 @@ async fn setup_first_computer_puts_the_registry_refusal_in_the_log_not_the_summa
     #[cfg(unix)]
     set_setup_managed_modes(&fixture);
     let index = serve_signed_index(|base| setup_index(base, None));
-    let mut daemon = ScriptedDaemon::start(
+    // Setup opens one connection for the vault recovery step, then another for the hub.
+    let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-registry-key-missing",
         vec![
-            setup_hub_call(
-                "callosum",
-                "callosum.devices_read",
-                json!({}),
-                Ok(json!({"hub":{"source":"self"},"self":{"fingerprint":"local"},"devices":[]})),
-            ),
-            ScriptedControlStep {
-                expected: ClientControlRequest::SupervisorHealthProbe {
-                    module_id: "ckbus".into(),
-                },
-                action: ScriptedControlAction::Reply(Box::new(
-                    ClientControlResponse::SupervisorHealthProbe {
+            vec![setup_recovery_devices_read(
+                json!({"hub":{"source":"self"},"self":{"fingerprint":"local"},"devices":[]}),
+            )],
+            vec![
+                setup_hub_call(
+                    "callosum",
+                    "callosum.devices_read",
+                    json!({}),
+                    Ok(json!({"hub":{"source":"self"},"self":{"fingerprint":"local"},"devices":[]})),
+                ),
+                ScriptedControlStep {
+                    expected: ClientControlRequest::SupervisorHealthProbe {
                         module_id: "ckbus".into(),
-                        status: subc_protocol::session::HealthStatus::Ok,
-                        detail: None,
-                        metrics: Some(json!({"fed.hub_setup":"ready","fed.hub_state":"ok"})),
-                        summary: None,
                     },
-                )),
-            },
-            setup_hub_call(
-                "entorhinal",
-                "identity_log.enable",
-                json!({}),
-                Err(subc_protocol::ErrorBody::new(
-                    "epoch_key_unavailable",
-                    "the vault has no fleet epoch key",
-                )),
-            ),
+                    action: ScriptedControlAction::Reply(Box::new(
+                        ClientControlResponse::SupervisorHealthProbe {
+                            module_id: "ckbus".into(),
+                            status: subc_protocol::session::HealthStatus::Ok,
+                            detail: None,
+                            metrics: Some(json!({"fed.hub_setup":"ready","fed.hub_state":"ok"})),
+                            summary: None,
+                        },
+                    )),
+                },
+                setup_hub_call(
+                    "entorhinal",
+                    "identity_log.enable",
+                    json!({}),
+                    Err(subc_protocol::ErrorBody::new(
+                        "epoch_key_unavailable",
+                        "the vault has no fleet epoch key",
+                    )),
+                ),
+            ],
         ],
     )
     .await;

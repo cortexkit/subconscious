@@ -9,8 +9,8 @@ invented. The credential reference is a reference, never a secret.
 | File | Body |
 | --- | --- |
 | `modules.request.json` | List settings modules |
-| `modules.reply.json` | Stamped module rows before activation |
-| `modules.declaration-error.reply.json` | Healthy settings row beside a stored declaration that cannot be encoded |
+| `modules.reply.json` | Built-in daemon settings and a stamped module row before activation |
+| `modules.declaration-error.reply.json` | Built-in daemon settings and a healthy module beside a stored declaration that cannot be encoded |
 | `schema.request.json` | Read the sample module's schema |
 | `schema.reply.json` | Normalized admitted schema and digest |
 | `schema-empty.reply.json` | A declared module with no settings fields |
@@ -24,6 +24,8 @@ invented. The credential reference is a reference, never a secret.
 | `schema-display-hints.reply.json` | Two per-model columns sharing a table id, a model reference, an array of folder paths, and an ordered model ladder |
 | `schema-setting-levels.request.json` | Read the invented module whose settings have technical levels |
 | `schema-setting-levels.reply.json` | A tagged leaf, group, tagged union, and array; one group child inherits the level and the other declares a more technical level |
+| `schema-safety-marks.request.json` | Read the built-in daemon schema |
+| `schema-safety-marks.reply.json` | The daemon's five marked settings and their level values and lines |
 | `schema-titled-values.request.json` | Read a schema with human-readable labels for a closed string setting |
 | `schema-titled-values.reply.json` | The `/flow_install/self` setting with a titled `oneOf`, an optional branch description, and its default |
 | `schema-dependencies.request.json` | Read a schema with capability, visibility, platform, hidden-setting, and fleet hints |
@@ -45,6 +47,21 @@ invented. The credential reference is a reference, never a secret.
 | `watch.change.json` | Activation changed the row's fields |
 | `watch.file-error.json` | A settled user-file failure without ending the watch |
 | `SHA256SUMS` | SHA-256 of every JSON sample in this directory |
+
+## Safety level reads and plans
+
+| File | Body |
+| --- | --- |
+| `safety-levels.request.json` | Read the computed levels for the daemon and two modules |
+| `safety-levels.reply.json` | Stamped settings with no exact match, the nearest level and its differences, and per-entry `matched_levels` |
+| `plan-level-stamped.json` | One Locked plan spanning three user files, with the level recorded in its digest-bound `apply_plan` |
+| `plan-level-unstamped.json` | Three Locked plans in entry order, each editing one user file |
+| `plan-level-empty.json` | No plans after the settings already match Locked |
+
+The level-plan samples replace temporary paths with `/config` and normalize
+captured input fingerprints before computing the resulting plan digests.
+
+## Settings watch
 
 The watch emits StreamData bodies. A resync may arrive at any time, including
 when modules are added or removed or the stamp changes; it replaces all state.

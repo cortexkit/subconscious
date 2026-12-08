@@ -1,0 +1,10 @@
+{
+  "reply": {
+    "op": "config.plan_level",
+    "plans": []
+  },
+  "request": {
+    "level": "locked",
+    "op": "config.plan_level"
+  }
+}

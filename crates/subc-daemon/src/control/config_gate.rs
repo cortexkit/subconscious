@@ -34,7 +34,9 @@ pub(super) fn is_config_op(op: &str) -> bool {
             | "config.schema"
             | "config.show"
             | "config.watch"
+            | "config.safety_levels"
             | "config.plan"
+            | "config.plan_level"
             | "config.plan_get"
             | "config.plan_discard"
             | "config.revert"
@@ -618,7 +620,11 @@ impl ControlHandler {
             && serde_json::from_slice::<ControlOpProbe>(&request.body).is_ok_and(|probe| {
                 matches!(
                     probe.op.as_str(),
-                    "config.plan" | "config.stamp" | "config.unstamp" | "config.rollback"
+                    "config.plan"
+                        | "config.plan_level"
+                        | "config.stamp"
+                        | "config.unstamp"
+                        | "config.rollback"
                 )
             })
     }
@@ -635,6 +641,7 @@ impl ControlHandler {
         if !matches!(
             probe.op.as_str(),
             "config.plan"
+                | "config.plan_level"
                 | "config.plan_get"
                 | "config.stamp"
                 | "config.unstamp"
@@ -649,6 +656,13 @@ impl ControlHandler {
             | ConfigControlResponse::Stamp { view }
             | ConfigControlResponse::Unstamp { view }
             | ConfigControlResponse::Rollback { view } => Some(view),
+            // Stamped level plans contain at most one view. Unstamped views
+            // need no approval receipt, even when the batch has one file.
+            ConfigControlResponse::PlanLevel { mut plans }
+                if plans.len() == 1 && !plans[0].unstamped =>
+            {
+                plans.pop()
+            }
             _ => None,
         }
     }
@@ -861,6 +875,32 @@ impl ControlHandler {
                 })
                 .await?;
                 Ok(ConfigControlResponse::PlanGet { view })
+            }
+            ConfigControlRequest::SafetyLevels {} => {
+                let system = self.settings_platform();
+                config_work(runtime, ConfigWake::None, move |owner| {
+                    owner.safety_levels(system)
+                })
+                .await
+            }
+            ConfigControlRequest::PlanLevel { level } => {
+                let prepared = runtime
+                    .prepare_level(level, self.settings_platform().into())
+                    .await?;
+                if prepared.is_empty() {
+                    return Ok(ConfigControlResponse::PlanLevel { plans: Vec::new() });
+                }
+                let mut batch = Vec::with_capacity(prepared.len());
+                for mut plan in prepared {
+                    let mut changes = subc_config::Changeset::new();
+                    changes.fields = self.collect_config_review(&runtime, &mut plan).await?;
+                    batch.push((plan, changes));
+                }
+                let plans = config_work(runtime, ConfigWake::Delivery, move |owner| {
+                    owner.finish_level_plans(batch)
+                })
+                .await?;
+                Ok(ConfigControlResponse::PlanLevel { plans })
             }
             ConfigControlRequest::PlanDiscard { digest } => {
                 config_work(runtime, ConfigWake::Delivery, move |owner| {
@@ -1295,14 +1335,41 @@ impl ControlHandler {
         runtime: Arc<crate::config_gate::runtime::RuntimeOwner>,
         mut prepared: crate::config_gate::runtime::PreparedPlan,
     ) -> std::result::Result<subc_control::config::ConfigPlanView, GateError> {
+        let fields = self.collect_config_review(&runtime, &mut prepared).await?;
         if prepared.capture_refused() {
-            let view = config_work(runtime, ConfigWake::None, move |owner| {
+            return config_work(runtime, ConfigWake::None, move |owner| {
                 owner.capture_refusal(&prepared)?.ok_or_else(|| {
                     GateError::new("module_review_invalid", "project refusal is absent")
                 })
             })
-            .await?;
-            return Ok(view);
+            .await;
+        }
+        config_work(runtime, ConfigWake::Delivery, move |owner| {
+                    owner.finish_plan(prepared, move |old, new| {
+                        let mut changeset = crate::config_gate::runtime::daemon_review(old, new)?;
+                        changeset.fields = fields;
+                        let mut effects: std::collections::BTreeMap<String,std::collections::BTreeMap<String,Vec<String>>> = Default::default();
+                        for field in changeset.fields.iter().filter(|field| field.project_id.is_none()) {
+                            let kind = serde_json::to_value(field.apply).map_err(|_| GateError::new("schema_invalid", "could not encode apply kind"))?.as_str().ok_or_else(|| GateError::new("schema_invalid","apply kind is not a string"))?.to_owned();
+                            effects.entry(field.module_id.clone()).or_default().entry(kind).or_default().push(field.path.clone());
+                        }
+                        if changeset.fields.iter().any(|field| field.project_id.is_none() && !matches!(field.apply, subc_config::ApplyKind::Live | subc_config::ApplyKind::NewSessions)) {
+                            changeset.apply_plan = serde_json::json!({"daemon_effects":changeset.apply_plan,"modules":effects});
+                        }
+                        Ok(changeset)
+                    })
+                })
+                .await
+    }
+
+    // Review without publishing a plan so a level batch can be registered atomically.
+    async fn collect_config_review(
+        &self,
+        runtime: &Arc<crate::config_gate::runtime::RuntimeOwner>,
+        prepared: &mut crate::config_gate::runtime::PreparedPlan,
+    ) -> Result<Vec<subc_config::FieldChange>, GateError> {
+        if prepared.capture_refused() {
+            return Ok(Vec::new());
         }
         let mut fields = Vec::new();
         let mut edit_refusals = Vec::new();
@@ -1317,7 +1384,7 @@ impl ControlHandler {
             }
             let base = prepared.bases.get(module);
             let reply = self
-                .review_config_tuple(&runtime, module, base, &captured.view)
+                .review_config_tuple(runtime, module, base, &captured.view)
                 .await;
             let reply = match reply {
                 Ok(reply) => reply,
@@ -1408,7 +1475,7 @@ impl ControlHandler {
             };
             let bytes = self
                 .review_config_tuple(
-                    &runtime,
+                    runtime,
                     &tuple.module,
                     review.base.as_ref(),
                     &review.approval.view,
@@ -1463,33 +1530,11 @@ impl ControlHandler {
             return Err(error.with_settings_review_paths(refused_paths.into_iter().collect()));
         }
         if prepared.capture_refused() {
-            let view = runtime
-                .on_blocking(move |owner| {
-                    owner.capture_refusal(&prepared)?.ok_or_else(|| {
-                        GateError::new("module_review_invalid", "project refusal is absent")
-                    })
-                })
-                .await?;
-            return Ok(view);
+            return Ok(Vec::new());
         }
         prepared.add_edit_refusals(edit_refusals);
         fields.extend(prepared.unreviewed_fields()?);
-        config_work(runtime, ConfigWake::Delivery, move |owner| {
-                    owner.finish_plan(prepared, move |old, new| {
-                        let mut changeset = crate::config_gate::runtime::daemon_review(old, new)?;
-                        changeset.fields = fields;
-                        let mut effects: std::collections::BTreeMap<String,std::collections::BTreeMap<String,Vec<String>>> = Default::default();
-                        for field in changeset.fields.iter().filter(|field| field.project_id.is_none()) {
-                            let kind = serde_json::to_value(field.apply).map_err(|_| GateError::new("schema_invalid", "could not encode apply kind"))?.as_str().ok_or_else(|| GateError::new("schema_invalid","apply kind is not a string"))?.to_owned();
-                            effects.entry(field.module_id.clone()).or_default().entry(kind).or_default().push(field.path.clone());
-                        }
-                        if changeset.fields.iter().any(|field| field.project_id.is_none() && !matches!(field.apply, subc_config::ApplyKind::Live | subc_config::ApplyKind::NewSessions)) {
-                            changeset.apply_plan = serde_json::json!({"daemon_effects":changeset.apply_plan,"modules":effects});
-                        }
-                        Ok(changeset)
-                    })
-                })
-                .await
+        Ok(fields)
     }
 
     async fn review_config_tuple(

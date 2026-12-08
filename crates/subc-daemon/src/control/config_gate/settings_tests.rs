@@ -2,6 +2,9 @@ use super::*;
 use crate::config_gate::runtime::settings::tests::SettingsRig;
 use serde_json::{json, Value};
 
+#[path = "settings_safety_tests.rs"]
+mod safety;
+
 fn request(body: Value) -> Frame {
     request_with_corr(body, 91)
 }
@@ -1492,13 +1495,20 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     samples.push(("schema-titled-values.reply.json".into(), reply));
 
     samples.extend(settings_dependency_samples(&ctx).await);
+    samples.extend(safety::samples(&ctx).await);
 
     let (modules, watch) = bad_number_rows().await;
     samples.push(("modules.declaration-error.reply.json".into(), modules));
     samples.push(("watch.declaration-error.resync.json".into(), watch));
-    let directory =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    let directory = if update {
+        std::env::var_os("CONFIG_SETTINGS_VECTOR_OUTPUT").map(std::path::PathBuf::from)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1")
+    });
     let mut sums = Vec::new();
     for (name, value) in samples {
         let canonical = subc_config::canonical_json(&value).unwrap();

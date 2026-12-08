@@ -1,6 +1,15 @@
 {
   "modules": [
     {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "display_name": "Daemon",
+      "gated": true,
+      "module_id": "daemon",
+      "schema_digest": "sha256:e23c7d1b3ec7912c53e20c8f62241b31b5481310c2be3919ebe2914e7ba2b13b",
+      "status": "adopted"
+    },
+    {
       "approved_generation": 1,
       "display_name": "Sample reader",
       "gated": true,

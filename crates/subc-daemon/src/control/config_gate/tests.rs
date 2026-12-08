@@ -55,7 +55,9 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
         json!({"op":"config.schema","module_id":"sample-reader"}),
         json!({"op":"config.show","module_id":"sample-reader"}),
         json!({"op":"config.watch"}),
+        json!({"op":"config.safety_levels"}),
         json!({"op":"config.plan"}),
+        json!({"op":"config.plan_level","level":"balanced"}),
         json!({"op":"config.plan_get","digest":subc_config::raw_digest(b"plan")}),
         json!({"op":"config.plan_discard","digest":subc_config::raw_digest(b"plan")}),
         json!({"op":"config.revert","digest":subc_config::raw_digest(b"plan")}),
@@ -85,7 +87,12 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
     }
     for body in [
         json!({"op":"config.apply"}),
+        json!({"op":"config.apply","digest":subc_config::raw_digest(b"plan"),"level_plan":"balanced"}),
         json!({"op":"config.plan","reviewed":true}),
+        json!({"op":"config.plan","level_plan":"balanced"}),
+        json!({"op":"config.plan_level","level":"balanced","edits":[]}),
+        json!({"op":"config.plan_level","level":"custom"}),
+        json!({"op":"config.safety_levels","level":"balanced"}),
     ] {
         let response = handler
             .handle_control_frame(&ctx, frame(body))

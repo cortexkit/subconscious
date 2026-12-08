@@ -429,7 +429,12 @@ impl State {
         match event {
             SetupEvent::Started { parts, total_download_bytes, .. } => {
                 let parts = parts.into_iter().map(|part| json!({
-                    "component": part.component.label(), "name": part.name, "action": part.action,
+                    // The app shows `name` as given, so it is the plain name; the
+                    // terminal's "Name (id)" label stays in `SetupPart::name`.
+                    "component": part.component.label(),
+                    "name": super::part_plain_name(part.component),
+                    "module_id": super::part_module_id(part.component),
+                    "action": part.action,
                     "version": part.version, "from_version": part.from_version,
                     "planned": plain(&part.planned, 500), "download_bytes": part.download_bytes,
                     "limit": part.limit.map(|line| plain(&line, 500)),

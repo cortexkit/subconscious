@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.114
+
+- `ck setup --stream`: a `plan` row's `name` is the part's plain name ("Credential Vault"), and the new `module_id` member carries the id (`claustrum`, `subconscious` for the daemon). The terminal keeps its "Name (id)" labels.
+
 ## 0.24.113
 
 - Record byte-for-byte JSON samples and exit codes for `ck stack status` and `ck stack start`.

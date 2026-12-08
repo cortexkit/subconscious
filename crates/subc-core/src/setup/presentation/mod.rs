@@ -304,21 +304,34 @@ pub fn parts(
 /// config files use, so a reader can match the screen to `subc.jsonc` and
 /// `ck module` output. The daemon itself is listed as "Daemon (subconscious)".
 pub fn part_name(component: Component) -> String {
-    if component == Component::Core {
-        return "Daemon (subconscious)".to_string();
+    match part_module_id(component) {
+        Some(id) => format!("{} ({id})", part_plain_name(component)),
+        None => part_plain_name(component).to_string(),
     }
-    let name = component
+}
+
+/// A part's plain name alone, as the app shows it ("Credential Vault").
+pub fn part_plain_name(component: Component) -> &'static str {
+    if component == Component::Core {
+        return "Daemon";
+    }
+    component
         .display_name()
         .or_else(|| {
             component
                 .module_id()
                 .and_then(Component::module_display_name)
         })
-        .unwrap_or("CortexKit module");
-    match component.module_id() {
-        Some(id) => format!("{name} ({id})"),
-        None => name.to_string(),
+        .unwrap_or("CortexKit module")
+}
+
+/// The id `subc.jsonc` and `ck module` use for a part, if it has one; the
+/// daemon's is "subconscious".
+pub fn part_module_id(component: Component) -> Option<&'static str> {
+    if component == Component::Core {
+        return Some("subconscious");
     }
+    component.module_id()
 }
 
 fn planned_action<'a>(

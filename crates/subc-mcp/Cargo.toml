@@ -23,7 +23,7 @@ rmcp = { version = "3.8", default-features = false, features = ["server", "trans
 cortexkit-paths = "0.1.1"
 cortexkit-store-types = "0.2.2"
 subc-client-rs = { path = "../subc-client-rs", version = "0.48.0" }
-subc-control = { path = "../subc-control", version = "0.48.0" }
+subc-control = { path = "../subc-control", version = "0.49.0" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.5" }
 subc-os = { path = "../subc-os", version = "0.1.47" }
 subc-protocol = { path = "../subc-protocol", version = "0.39.3" }

@@ -105,6 +105,8 @@ pub use scope_watch::*;
 
 mod subtree;
 pub use subtree::*;
+mod supervisor_module_control;
+pub use supervisor_module_control::*;
 mod supervisor_reads;
 pub use supervisor_reads::*;
 mod tree;
@@ -163,6 +165,7 @@ pub mod ops {
     pub const ROUTE_CLOSING: &str = "route.closing";
     pub const ROUTE_CLOSED: &str = "route.closed";
     pub const SUPERVISOR_LIST: &str = "supervisor.list";
+    pub const SUPERVISOR_AUTHORIZE_MODULE_CONTROL: &str = "supervisor.authorize_module_control";
     pub const SUPERVISOR_RESTART: &str = "supervisor.restart";
     pub const SUPERVISOR_SWAP: &str = "supervisor.swap";
     pub const SUPERVISOR_RELOAD: &str = "supervisor.reload";
@@ -2700,6 +2703,11 @@ pub struct CatalogEntry {
     /// the field. The daemon relays it and refuses nothing on its basis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_operations: Option<Vec<String>>,
+    /// Subset of `confirm_operations` mirrored from the registered manifest.
+    /// When routine actions are set to `no_prompt`, clients such as scripts can
+    /// confirm these operations without a prompt on routes they open directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_operations: Option<Vec<String>>,
     /// Rich-UI descriptor mirrored verbatim from the registering manifest.
     /// The daemon does not fetch or interpret the manifest described here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2806,6 +2814,7 @@ impl CatalogEntry {
             flow_operations: None,
             operation_deferral: None,
             confirm_operations: None,
+            routine_operations: None,
             rich_ui: None,
             role_declarations: BTreeMap::new(),
             nonce_verified: false,
@@ -2852,6 +2861,13 @@ impl CatalogEntry {
     #[must_use]
     pub fn with_confirm_operations(mut self, confirm_operations: Option<Vec<String>>) -> Self {
         self.confirm_operations = confirm_operations;
+        self
+    }
+
+    /// Set or clear the routine operation list mirrored from the manifest.
+    #[must_use]
+    pub fn with_routine_operations(mut self, routine_operations: Option<Vec<String>>) -> Self {
+        self.routine_operations = routine_operations;
         self
     }
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.49.0
+
+- Add wire types for `config.safety_levels`, `config.plan_level`, and
+  `supervisor.authorize_module_control`, plus optional `CatalogEntry.routine_operations`.
+- Breaking: the re-exported `ApprovalChannel` is non-exhaustive and accepts
+  `no_check_by_setting`. Unknown channels in history and approval records
+  decode as `Unrecognized` and serialize as `unrecognized`.
+
 ## 0.48.2
 
 - Read optional `CatalogEntry.state` without discarding unknown values.

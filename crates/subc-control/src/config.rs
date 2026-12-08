@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 pub use subc_config::{ApprovalChannel, Digest, Generation, Plan};
 pub use subc_protocol::config::ConfigDeclarationPending;
 
+mod safety_levels;
+pub use safety_levels::*;
+
 pub const CONFIG_GATE_CAPABILITY: &str = "config.gate";
 pub const CONFIG_SETTINGS_CAPABILITY: &str = "config.settings/v1";
 pub const CONFIG_SETTINGS_PROJECTS_CAPABILITY: &str = "config.settings.projects/v1";
@@ -91,6 +94,8 @@ pub enum ConfigControlRequest {
     Status {},
     #[serde(rename = "config.modules")]
     Modules {},
+    #[serde(rename = "config.safety_levels")]
+    SafetyLevels {},
     #[serde(rename = "config.schema")]
     Schema { module_id: String },
     #[serde(rename = "config.show")]
@@ -118,6 +123,8 @@ pub enum ConfigControlRequest {
     },
     #[serde(rename = "config.plan_get")]
     PlanGet { digest: Digest },
+    #[serde(rename = "config.plan_level")]
+    PlanLevel { level: SafetyLevel },
     #[serde(rename = "config.plan_discard")]
     PlanDiscard { digest: Digest },
     /// Restore approved bytes only for unchanged files in the pending capture.
@@ -149,11 +156,13 @@ impl ConfigControlRequest {
         match self {
             Self::Status {} => "config.status",
             Self::Modules {} => "config.modules",
+            Self::SafetyLevels {} => "config.safety_levels",
             Self::Schema { .. } => "config.schema",
             Self::Show { .. } => "config.show",
             Self::Watch { .. } => "config.watch",
             Self::Plan { .. } => "config.plan",
             Self::PlanGet { .. } => "config.plan_get",
+            Self::PlanLevel { .. } => "config.plan_level",
             Self::PlanDiscard { .. } => "config.plan_discard",
             Self::Revert { .. } => "config.revert",
             Self::Apply { .. } => "config.apply",
@@ -627,6 +636,14 @@ pub enum ConfigControlResponse {
         modules: Vec<ConfigModule>,
         stamped: bool,
     },
+    #[serde(rename = "config.safety_levels")]
+    SafetyLevels {
+        entries: Vec<ConfigSafetyLevelEntry>,
+        stamped: bool,
+        matches: Option<SafetyLevel>,
+        nearest: Option<SafetyLevel>,
+        differs: Vec<ConfigSafetyLevelDifference>,
+    },
     #[serde(rename = "config.schema")]
     Schema {
         module_id: String,
@@ -660,6 +677,8 @@ pub enum ConfigControlResponse {
     Plan { view: ConfigPlanView },
     #[serde(rename = "config.plan_get")]
     PlanGet { view: ConfigPlanView },
+    #[serde(rename = "config.plan_level")]
+    PlanLevel { plans: Vec<ConfigPlanView> },
     #[serde(rename = "config.plan_discard")]
     PlanDiscard {},
     #[serde(rename = "config.revert")]

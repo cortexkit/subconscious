@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.23
+
+- On Windows, store data under `%LOCALAPPDATA%\cortexkit`, like the daemon (cortexkit-store-types 0.2.3). Before this it went under `%APPDATA%` (Roaming), so files the daemon or setup pointed at in `AppData\Local` weren't there.
+
 ## 0.8.22
 
 - Update the adapter's client and protocol dependencies and the daemon used by

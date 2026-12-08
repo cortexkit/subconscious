@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.46"
+version = "0.13.47"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.23"
+version = "0.5.24"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "async-trait",
  "cortexkit-store-types",
@@ -942,9 +942,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-store-types"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94feb32be066be355bd3191fdf3de1f733a54a9cb84932413145b7b7f4b2135e"
+checksum = "e497ed4084e578bfe38d9feb453c11862de66794acb323bfa9c02789cae3ebcf"
 dependencies = [
  "serde",
 ]
@@ -2061,7 +2061,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.8.22"
+version = "0.8.23"
 dependencies = [
  "cortexkit-log",
  "cortexkit-store-types",
@@ -3491,7 +3491,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.34"
+version = "0.2.35"
 dependencies = [
  "async-trait",
  "cortexkit-log",

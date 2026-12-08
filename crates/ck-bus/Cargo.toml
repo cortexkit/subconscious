@@ -1,6 +1,6 @@
 [package]
 name = "ck-bus"
-version = "0.13.46"
+version = "0.13.47"
 edition = "2021"
 publish = false
 description = "Supervised owner of the CortexKit NATS message plane."
@@ -28,7 +28,7 @@ cortexkit-bus-trait = "0.3.1"
 cortexkit-bus-inmemory = "0.4.0"
 cortexkit-bus-naming = "0.5.14"
 cortexkit-bus-nats = "0.5.10"
-cortexkit-store-types = "0.2.2"
+cortexkit-store-types = "0.2.3"
 # Base32 for the nkey encoding ck-bus builds from a vault public key (role prefix, base32,
 # crc16). Pinned exactly, with nkeys, per the spec's rule for nkey and JWT crates.
 data-encoding = "=2.11.1"

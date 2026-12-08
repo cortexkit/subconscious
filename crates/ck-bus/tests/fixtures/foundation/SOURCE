@@ -3,10 +3,10 @@ source_commit: b9e827c69d98fb0c1241925961ebb5184752a25a
 source_path: docs/specs/nats-message-plane-foundation.md
 source_sha256: bc306d7478134fb02b3ac5c5cc8271e52b34cbeffd95fb1a999ed5d6916ef657
 golden_repository: cortexkit/commons
-golden_commit: 358ff9995961748afe56daafd29004602921ca99
+golden_commit: 30b83ace432a4e3700de7026d4e5cdc392bec3de
 golden_path: crates/cortexkit-bus-naming/tests/grants/permission_golden.txt
 golden_sha256: 2da643e5792ba74842f29a21fc213c40cb52aa0d0abb3ab1706d1e4ce754ea2b
-recorded_at: 2026-11-30
-golden_crate_version: cortexkit-bus-naming 0.5.12
+recorded_at: 2026-12-08
+golden_crate_version: cortexkit-bus-naming 0.5.14
 hub_golden_path: crates/cortexkit-bus-naming/test-vectors/federation/hub.json
-hub_golden_sha256: 9f9014db2a2fd7cd89224940f606d66f397501926a053d6dc1fad6db4cd9fb1a
+hub_golden_sha256: ac1531f2825b9be481ada173919ff58b81810221d03b173b8f0010e485d92df6

@@ -31,12 +31,12 @@ session leaves no live-hint history on the bus.
 
 Each participant may publish only on `ck.{acct}.live.<its module>.>`, just as for
 its own event branch. Subscription authorization mirrors the existing event-reader
-durable filters from `cortexkit-bus-naming`, one for one, replacing only `event`
-with `live`. Basal's all-events reader gets `live.>`; named readers get only their
-existing modules and kinds, including prefrontal's narrow Basal and broad Broca
-filters. A participant without an event-reader durable gets no live subscription.
-A concrete module or `*` module subscription is allowed only when those filters
-cover it; prefrontal still cannot subscribe to broad `live.basal.>`.
+durable filters from `cortexkit-bus-naming`, replacing `event` with `live`. Basal's
+all-events reader gets `live.>`; named readers get only their allowed modules and
+kinds, including prefrontal's narrow Basal and broad Broca filters. Prefrontal also
+gets `ck.{acct}.live.plexus.plugin_access_changed.v1`, with no corresponding durable
+filter. A concrete module or `*` module subscription is allowed only when the live
+filters cover it; prefrontal still cannot subscribe to broad `live.basal.>`.
 
 No configured stream captures this root: ROOM, WAKE, PEER, EFFECT and EFFECT_DEAD
 bind their own branches, EVENT binds only `ck.{acct}.event.>`, and the census
@@ -458,11 +458,14 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     and `inbox_prefix: "ckdel.{box_id}.{module}"`. This user can access only its assigned
     hub streams: `magic-context` uses HUB_MEMORY, `prefrontal` uses HUB_ROOMS,
     `entorhinal` uses HUB_IDLOG and KV_residence, and `engram` uses OBJ_cuts. The vault,
-    `claustrum`, reads the `vault-shared-logins` and `vault-manifest-active` KV buckets. It
-    writes only keys under its own box id in `vault-shared-logins` and the one key equal to
-    its box id in `vault-manifest-active`. `plexus` reads `vault-manifest-active` and has no
-    KV write grant; creating a consumer to read the bucket's stream is not a KV write. The
-    legacy `prefrontal-core` id could also use the room grant, with its own inbox prefix.
+    `claustrum`, reads the `vault-shared-logins`, `vault-manifest-active`, and
+    `vault-recovery-key` KV buckets. It writes only keys under its own box id in
+    `vault-shared-logins` and the one key equal to its box id in `vault-manifest-active`
+    and `vault-recovery-key`. Leaf credentials also read `vault-recovery-key` and can
+    write only their own box id's key there. `plexus` reads `vault-manifest-active`
+    and has no KV write grant; creating a consumer to read the bucket's stream is not a
+    KV write. The legacy `prefrontal-core` id could also use the room grant, with its own
+    inbox prefix.
     These users cannot publish or subscribe on per-machine federation subjects.
   - `ckbus.hub_credential_renew` takes `credential_public`, like `ckbus.credential_renew`.
     Both hub credential answers include `hub: {"id": "<64 lowercase hex>", "generation": "<decimal string>"}`

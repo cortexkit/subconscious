@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.46
+
+- Provision the `vault-recovery-key` hub bucket. Leaves and the vault module can
+  read it and can write only the key for their own box ID. Grant prefrontal the
+  live plugin-access-change hint.
+
 ## 0.13.45
 
 - Use the control, client, and protocol versions that support daemon safety

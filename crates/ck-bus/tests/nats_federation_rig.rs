@@ -1332,11 +1332,16 @@ mod leaf_link {
             "a stream already at the shipped settings must not receive an update request"
         );
 
-        let vault_streams = [HubStream::VaultSharedLogins, HubStream::VaultManifestActive];
+        let vault_streams = [
+            HubStream::VaultSharedLogins,
+            HubStream::VaultManifestActive,
+            HubStream::VaultRecoveryKey,
+        ];
         hub.ensure_streams(&record, &vault_streams).await.unwrap();
         for (bucket, max_value, max_bytes) in [
             ("vault-shared-logins", 256 * 1024, 64 * 1024 * 1024),
             ("vault-manifest-active", 16 * 1024, 16 * 1024 * 1024),
+            ("vault-recovery-key", 4 * 1024, 1024 * 1024),
         ] {
             let kv = js.get_key_value(bucket).await.unwrap();
             let mut stream = js.get_stream(format!("KV_{bucket}")).await.unwrap();

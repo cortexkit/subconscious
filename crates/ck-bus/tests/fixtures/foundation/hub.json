@@ -26,6 +26,7 @@
       "$JS.hub.API.$KV.residence.>",
       "$JS.hub.API.$KV.vault-shared-logins.0123456789abcdef0123456789abcdef.>",
       "$JS.hub.API.$KV.vault-manifest-active.0123456789abcdef0123456789abcdef",
+      "$JS.hub.API.$KV.vault-recovery-key.0123456789abcdef0123456789abcdef",
       "$O.cuts.>",
       "ck.fleet.idlog",
       "ck.fleet.room.>",
@@ -85,6 +86,13 @@
       "$JS.hub.API.CONSUMER.CREATE.KV_vault-manifest-active.>",
       "$JS.hub.API.CONSUMER.INFO.KV_vault-manifest-active.>",
       "$JS.hub.API.CONSUMER.DELETE.KV_vault-manifest-active.>",
+      "$JS.hub.API.STREAM.INFO.KV_vault-recovery-key",
+      "$JS.hub.API.DIRECT.GET.KV_vault-recovery-key",
+      "$JS.hub.API.DIRECT.GET.KV_vault-recovery-key.>",
+      "$JS.hub.API.CONSUMER.CREATE.KV_vault-recovery-key",
+      "$JS.hub.API.CONSUMER.CREATE.KV_vault-recovery-key.>",
+      "$JS.hub.API.CONSUMER.INFO.KV_vault-recovery-key.>",
+      "$JS.hub.API.CONSUMER.DELETE.KV_vault-recovery-key.>",
       "$JS.hub.API.STREAM.PURGE.OBJ_cuts"
     ],
     "subscribe": [
@@ -302,6 +310,54 @@
         "work_queue": false
       },
       "bucket": "vault-manifest-active",
+      "history": 1
+    },
+    "vault_recovery_key_hosted": {
+      "backing_stream": {
+        "allow_direct": true,
+        "allow_rollup_hdrs": false,
+        "deny_delete": true,
+        "discard": "new",
+        "duplicate_window_seconds": null,
+        "kind": "kv_vault_recovery_key",
+        "max_age_seconds": 0,
+        "max_bytes": 1048576,
+        "max_consumers": 256,
+        "max_message_size": 4096,
+        "max_msgs_per_subject": 1,
+        "name": "KV_vault-recovery-key",
+        "replicas": 3,
+        "storage": "file",
+        "subjects": [
+          "$KV.vault-recovery-key.>"
+        ],
+        "work_queue": false
+      },
+      "bucket": "vault-recovery-key",
+      "history": 1
+    },
+    "vault_recovery_key_self_hosted": {
+      "backing_stream": {
+        "allow_direct": true,
+        "allow_rollup_hdrs": false,
+        "deny_delete": true,
+        "discard": "new",
+        "duplicate_window_seconds": null,
+        "kind": "kv_vault_recovery_key",
+        "max_age_seconds": 0,
+        "max_bytes": 1048576,
+        "max_consumers": 256,
+        "max_message_size": 4096,
+        "max_msgs_per_subject": 1,
+        "name": "KV_vault-recovery-key",
+        "replicas": 1,
+        "storage": "file",
+        "subjects": [
+          "$KV.vault-recovery-key.>"
+        ],
+        "work_queue": false
+      },
+      "bucket": "vault-recovery-key",
       "history": 1
     },
     "vault_shared_logins_hosted": {

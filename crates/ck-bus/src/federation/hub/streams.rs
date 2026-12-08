@@ -3,8 +3,8 @@
 use async_nats::jetstream::stream;
 use cortexkit_bus_naming::federation::{
     cuts_object_store, hub_idlog_stream, hub_inbox_stream, hub_memory_stream, hub_rooms_stream,
-    residence_bucket, vault_manifest_active_bucket, vault_shared_logins_bucket, BoxId, HubKind,
-    HubStreamSpec,
+    residence_bucket, vault_manifest_active_bucket, vault_recovery_key_bucket,
+    vault_shared_logins_bucket, BoxId, HubKind, HubStreamSpec,
 };
 
 use super::seams::HubStream;
@@ -28,6 +28,9 @@ pub fn config_for(hub_stream: &HubStream) -> Result<stream::Config, String> {
         }
         HubStream::VaultManifestActive => {
             vault_manifest_active_bucket(HubKind::SelfHosted).backing_stream
+        }
+        HubStream::VaultRecoveryKey => {
+            vault_recovery_key_bucket(HubKind::SelfHosted).backing_stream
         }
     };
     Ok(hub_config(&spec))
@@ -80,6 +83,10 @@ mod tests {
             (
                 HubStream::VaultManifestActive,
                 vault_manifest_active_bucket(HubKind::SelfHosted).backing_stream,
+            ),
+            (
+                HubStream::VaultRecoveryKey,
+                vault_recovery_key_bucket(HubKind::SelfHosted).backing_stream,
             ),
         ] {
             let config = config_for(&stream).unwrap();

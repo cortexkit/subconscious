@@ -327,6 +327,25 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
             ))),
             module_id == "claustrum"
         );
+        let is_vault = module_id == "claustrum";
+        assert_eq!(
+            publish.contains(&json!("$JS.hub.API.DIRECT.GET.KV_vault-recovery-key")),
+            is_vault
+        );
+        let recovery_writes: Vec<_> = publish
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|subject| subject.starts_with("$JS.hub.API.$KV.vault-recovery-key."))
+            .collect();
+        let own_recovery_key = format!("$JS.hub.API.$KV.vault-recovery-key.{box_id}");
+        assert_eq!(
+            recovery_writes,
+            if is_vault {
+                vec![own_recovery_key.as_str()]
+            } else {
+                vec![]
+            }
+        );
     }
     assert_eq!(answer["acct"], format!("fed_{box_id}"));
     assert_eq!(answer["account_public"], fixture.federation);

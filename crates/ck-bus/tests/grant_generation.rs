@@ -392,11 +392,14 @@ fn live_subscriptions_preserve_event_reader_boundaries() {
             vec![
                 "ck.box_livefixture.live.broca.run.v1",
                 "ck.box_livefixture.live.basal.flow_instance_created.v1",
+                "ck.box_livefixture.live.plexus.plugin_access_changed.v1",
             ],
             vec![
                 "ck.box_livefixture.live.basal.>",
                 "ck.box_livefixture.live.basal.step.finished.v1",
                 "ck.box_livefixture.live.*.step.finished.v1",
+                "ck.box_livefixture.live.plexus.>",
+                "ck.box_livefixture.event.plexus.plugin_access_changed.v1",
             ],
         ),
         (
@@ -430,7 +433,7 @@ fn live_subscriptions_preserve_event_reader_boundaries() {
                     .subscribe_allow()
                     .iter()
                     .any(|pattern| subject_matches(pattern, subject)),
-                "existing event reader must be allowed: {subject}"
+                "authorized live subscribe must be allowed: {subject}"
             );
         }
         for subject in refused {
@@ -443,6 +446,16 @@ fn live_subscriptions_preserve_event_reader_boundaries() {
             );
         }
     }
+    let durable_subject = "ck.box_livefixture.event.plexus.plugin_access_changed.v1";
+    assert!(cortexkit_bus_naming::event_consumer_specs(&account)
+        .unwrap()
+        .iter()
+        .filter(|spec| spec.consumer.durable.starts_with("m_prefrontal"))
+        .all(|spec| spec
+            .consumer
+            .filter_subjects
+            .iter()
+            .all(|filter| !subject_matches(filter, durable_subject))));
 }
 
 #[test]
@@ -801,9 +814,9 @@ fn vendored_foundation_and_golden_match_their_source_record() {
     // so it moves with the pin in Cargo.toml.
     assert_eq!(
         field("golden_commit"),
-        "358ff9995961748afe56daafd29004602921ca99"
+        "30b83ace432a4e3700de7026d4e5cdc392bec3de"
     );
-    assert_eq!(field("golden_crate_version"), "cortexkit-bus-naming 0.5.12");
+    assert_eq!(field("golden_crate_version"), "cortexkit-bus-naming 0.5.14");
     for (file, digest_field) in [
         ("nats-message-plane-foundation.md", "source_sha256"),
         ("permission_golden.txt", "golden_sha256"),

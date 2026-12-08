@@ -1,6 +1,6 @@
 use std::{
     ffi::OsString,
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -11,10 +11,11 @@ use subc_control::config::{
     ConfigControlRequest as Request, ConfigControlResponse as Response, ConfigPlanView, SafetyLevel,
 };
 use subc_core::setup::{self, presentation::SetupSession};
+use subc_daemon::config_gate::{record_safety_asked, safety_asked_path};
 
 use super::{
-    discover_connection_file, CkClient, CkError, Command, JsonOutput, CONTROL_RESPONSE_TIMEOUT,
-    OPERATOR_RESPONSE_BUDGET,
+    discover_connection_file, CkClient, CkError, ClientControlRequest, Command, JsonOutput,
+    CONTROL_RESPONSE_TIMEOUT, OPERATOR_RESPONSE_BUDGET,
 };
 
 mod batch;
@@ -143,7 +144,11 @@ impl Outcome {
         value
     }
 
-    fn finish(&self, marker: &Result<PathBuf, String>, print: &dyn Fn(&str)) {
+    fn answered(&self) -> bool {
+        self.reason != Some(Reason::Failed)
+    }
+
+    fn finish(&self, print: &dyn Fn(&str)) {
         let name = text::label(self.level);
         match self.reason {
             None if self.changed == Some(false) => print(&format!("Safety level: {name} (nothing changed)")),
@@ -158,9 +163,6 @@ impl Outcome {
                 self.level.as_str()
             ));
         }
-        if self.reason != Some(Reason::Failed) {
-            record_answer(marker, print);
-        }
     }
 }
 
@@ -174,38 +176,65 @@ impl Reason {
     }
 }
 
-fn marker_path() -> Result<PathBuf, String> {
-    setup::data_directory().map(|directory| directory.join("safety-level-asked"))
+struct QuestionCopy {
+    asked: bool,
+    texts: text::Cards,
 }
 
-fn write_marker(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+async fn question_copy(client: &mut CkClient) -> Result<QuestionCopy, CkError> {
+    let reply = client
+        .rpc_value_with_timeout(Request::SafetyQuestion {}, CONTROL_RESPONSE_TIMEOUT)
+        .await?;
+    match serde_json::from_value(reply)? {
+        Response::SafetyQuestion { asked, texts, .. } => Ok(QuestionCopy { asked, texts }),
+        _ => Err(CkError::Message(
+            "unexpected config.safety_question response".into(),
+        )),
     }
-    #[cfg(windows)]
-    let created = subc_os::windows_acl::create_private_file(path);
-    #[cfg(not(windows))]
-    let created = {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        use std::os::unix::fs::OpenOptionsExt;
-        #[cfg(unix)]
-        options.mode(0o600);
-        options.open(path)
+}
+
+async fn read_question(client: &mut CkClient) -> Result<Option<QuestionCopy>, CkError> {
+    let reply = client
+        .rpc_value(ClientControlRequest::ServerDescribe {})
+        .await?;
+    if reply["subc_ops"]
+        .as_array()
+        .is_some_and(|ops| ops.iter().any(|op| op == "config.safety_question"))
+    {
+        question_copy(client).await.map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+async fn record_answer(
+    client: &mut CkClient,
+    use_daemon: Result<bool, CkError>,
+    data_directory: &Result<PathBuf, String>,
+    print: &dyn Fn(&str),
+) {
+    let written = match use_daemon {
+        Ok(true) => async {
+            let reply = client
+                .rpc_value_with_timeout(Request::SafetyAsked {}, CONTROL_RESPONSE_TIMEOUT)
+                .await?;
+            match serde_json::from_value(reply)? {
+                Response::SafetyAsked { asked: true, .. } => Ok(()),
+                _ => Err(CkError::Message(
+                    "unexpected config.safety_asked response".into(),
+                )),
+            }
+        }
+        .await
+        .map_err(|error| error.to_string()),
+        Ok(false) => data_directory
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|directory| {
+                record_safety_asked(directory).map_err(|error| error.to_string())
+            }),
+        Err(error) => Err(error.to_string()),
     };
-    match created {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-fn record_answer(marker: &Result<PathBuf, String>, print: &dyn Fn(&str)) {
-    let written = marker
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|path| write_marker(path).map_err(|error| error.to_string()));
     if let Err(error) = written {
         print(&format!(
             "Could not mark the safety question answered: {}",
@@ -240,18 +269,32 @@ pub(super) async fn run(
             let outcome = match client {
                 Ok(mut client) => match read(&mut client).await {
                     Ok((status, _)) => {
+                        let question = read_question(&mut client).await;
                         if !output.enabled {
                             text::status(&status, &print);
+                            if let Ok(Some(question)) = &question {
+                                text::nutshell(&question.texts, level, &print);
+                            }
                         }
-                        batch::run(&mut client, &status, level, false, &print)
+                        let outcome = batch::run(&mut client, &status, level, false, &print)
                             .await
-                            .outcome()
+                            .outcome();
+                        if outcome.answered() {
+                            record_answer(
+                                &mut client,
+                                question.map(|q| q.is_some()),
+                                &setup::data_directory(),
+                                &print,
+                            )
+                            .await;
+                        }
+                        outcome
                     }
                     Err(error) => read_failed(level, &error, &print),
                 },
                 Err(error) => read_failed(level, &error, &print),
             };
-            outcome.finish(&marker_path(), &print);
+            outcome.finish(&print);
             if output.enabled {
                 output.print(&outcome.json())?;
             }
@@ -284,10 +327,9 @@ pub(super) async fn after_setup(
     if request.dry_run || request.uninstall {
         return;
     }
-    let marker = marker_path();
     let outcome = offer(
         connection,
-        &marker,
+        &setup::data_directory(),
         explicit,
         request.yes,
         interactive,
@@ -304,9 +346,7 @@ pub(super) async fn after_setup(
     .await;
     if let Some(outcome) = outcome {
         use setup::presentation::{emit, SetupEvent};
-        outcome.finish(&marker, &|line| {
-            emit(SetupEvent::SummaryNote { line: line.into() })
-        });
+        outcome.finish(&|line| emit(SetupEvent::SummaryNote { line: line.into() }));
     }
 }
 
@@ -314,11 +354,10 @@ pub(super) async fn before_app(connection: Option<&Path>) {
     let term = std::env::var("TERM").ok();
     let full_screen =
         setup::presentation::full_screen_wanted(true, true, false, false, term.as_deref());
-    let marker = marker_path();
     let print = |line: &str| println!("{line}");
     let outcome = offer(
         connection,
-        &marker,
+        &setup::data_directory(),
         None,
         false,
         true,
@@ -334,7 +373,7 @@ pub(super) async fn before_app(connection: Option<&Path>) {
     )
     .await;
     if let Some(outcome) = outcome {
-        outcome.finish(&marker, &print);
+        outcome.finish(&print);
     }
 }
 
@@ -351,49 +390,84 @@ fn plain_prompt(choices: &[ck_ui::setup::SafetyChoice], selected: usize) -> Opti
 
 async fn offer(
     connection: Option<&Path>,
-    marker: &Result<PathBuf, String>,
+    data_directory: &Result<PathBuf, String>,
     explicit: Option<SafetyLevel>,
     yes: bool,
     interactive: bool,
     mut pick: impl FnMut(&[ck_ui::setup::SafetyChoice], usize) -> Option<usize>,
     print: &dyn Fn(&str),
 ) -> Option<Outcome> {
-    if explicit.is_none()
-        && ((!yes && !interactive) || marker.as_ref().is_ok_and(|path| path.exists()))
-    {
+    if explicit.is_none() && !yes && !interactive {
         return None;
     }
     let started = async {
         let mut client = connect(connection).await?;
         let (status, _) = read(&mut client).await?;
-        Ok((client, status))
+        let question = read_question(&mut client).await?;
+        Ok((client, status, question))
     }
     .await;
-    let (mut client, mut status) = match started {
+    let (mut client, mut status, mut question) = match started {
         Ok(started) => started,
         Err(error) => return explicit.map(|level| read_failed(level, &error, print)),
     };
-    if explicit.is_none() && status.matches.is_some() {
-        record_answer(marker, print);
-        return None;
+    let use_daemon = question.is_some();
+    if explicit.is_none() {
+        let asked = if let Some(question) = &question {
+            question.asked
+        } else {
+            data_directory
+                .as_ref()
+                .is_ok_and(|directory| safety_asked_path(directory).exists())
+        };
+        if asked {
+            return None;
+        }
+        if status.matches.is_some() {
+            record_answer(&mut client, Ok(use_daemon), data_directory, print).await;
+            return None;
+        }
     }
     if let Some(level) = explicit.or(yes.then_some(SafetyLevel::Balanced)) {
-        return Some(
-            batch::run(&mut client, &status, level, false, print)
-                .await
-                .outcome(),
-        );
+        let outcome = batch::run(&mut client, &status, level, false, print)
+            .await
+            .outcome();
+        if outcome.answered() {
+            record_answer(&mut client, Ok(use_daemon), data_directory, print).await;
+        }
+        return Some(outcome);
     }
 
     let mut selected = 1;
-    while let Some(index) = pick(&text::choices(&status), selected) {
+    let empty_cards = text::Cards::new();
+    while let Some(index) = pick(
+        &text::choices(
+            &status,
+            question.as_ref().map_or(&empty_cards, |q| &q.texts),
+        ),
+        selected,
+    ) {
         let level = SafetyLevel::ALL[index];
+        if let Some(question) = &question {
+            text::nutshell(&question.texts, level, print);
+        }
         match batch::run(&mut client, &status, level, true, print).await {
-            batch::Attempt::Done(outcome) => return Some(outcome),
+            batch::Attempt::Done(outcome) => {
+                if outcome.answered() {
+                    record_answer(&mut client, Ok(use_daemon), data_directory, print).await;
+                }
+                return Some(outcome);
+            }
             batch::Attempt::ChangedSinceDisplay => {
                 match read(&mut client).await {
                     Ok((updated, _)) => status = updated,
                     Err(error) => return Some(read_failed(level, &error, print)),
+                }
+                if use_daemon {
+                    match question_copy(&mut client).await {
+                        Ok(updated) => question = Some(updated),
+                        Err(error) => return Some(read_failed(level, &error, print)),
+                    }
                 }
                 selected = index;
             }

@@ -54,6 +54,10 @@ invented. The credential reference is a reference, never a secret.
 | --- | --- |
 | `safety-levels.request.json` | Read the computed levels for the daemon and two modules |
 | `safety-levels.reply.json` | Stamped settings with no exact match, the nearest level and its differences, and per-entry `matched_levels` |
+| `safety-question.request.json` | Read the safety question |
+| `safety-question.reply.json` | The unanswered safety question and card copy with ordered headline keys |
+| `safety-asked.request.json` | Record that the safety question has been answered |
+| `safety-asked.reply.json` | The daemon now has an answer marker |
 | `plan-level-stamped.json` | One Locked plan spanning three user files, with the level recorded in its digest-bound `apply_plan` |
 | `plan-level-unstamped.json` | Three Locked plans in entry order, each editing one user file |
 | `plan-level-empty.json` | No plans after the settings already match Locked |

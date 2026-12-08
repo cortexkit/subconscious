@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.49.1
+
+- Add `config.safety_question` and `config.safety_asked` to read the safety
+  question's card copy and to read and record the per-user answer state.
+
 ## 0.49.0
 
 - Add wire types for `config.safety_levels`, `config.plan_level`, and

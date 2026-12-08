@@ -289,6 +289,7 @@ pub struct ControlHandler {
     /// Central storage policy. When set, each registering module receives its
     /// resolved storage descriptor in HELLO_ACK; `None` leaves the field absent.
     storage_config: Option<crate::daemon_config::StorageConfig>,
+    safety_data_directory: PathBuf,
     /// The machine id established at boot, served on every HELLO_ACK and on
     /// `server.describe`. Fixed for the daemon's lifetime: `ck machine adopt`
     /// changes the file, never this value. `None` serves no id.
@@ -543,6 +544,7 @@ impl ControlHandler {
             route_bind_breaker_cooldown: DEFAULT_ROUTE_BIND_BREAKER_COOLDOWN,
             health_probe_timeout: DEFAULT_HEALTH_PROBE_TIMEOUT,
             storage_config: None,
+            safety_data_directory: crate::config_gate::default_safety_data_directory(),
             machine_id: None,
             admission_facts_carrier_module_id: None,
             admission_facts_targets: None,

@@ -65,6 +65,7 @@ mod tests {
         for source in [
             include_str!("../bootstrap.rs"),
             include_str!("../daemon_config.rs"),
+            include_str!("safety_asked.rs"),
             include_str!("../systemd_kill_mode.rs"),
             include_str!("../../../subc-core/src/main.rs"),
         ] {
@@ -160,6 +161,8 @@ mod tests {
             ("child_resources.rs", 1),
             ("config_gate/program.rs", 1),
             ("config_gate/runtime.rs", 1),
+            // LOCALAPPDATA locates the existing per-user safety answer on Windows.
+            ("config_gate/safety_asked.rs", 1),
             ("config_store/writer_lock.rs", 1),
             // `SUPERVISOR_READS_VECTOR_OUTPUT` and `UPDATE_GOLDEN` regenerate the
             // supervisor-reads samples; test-only.

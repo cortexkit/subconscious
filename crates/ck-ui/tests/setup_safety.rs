@@ -10,13 +10,18 @@ fn choices() -> Vec<SafetyChoice> {
         .into_iter()
         .map(|label| SafetyChoice {
             label: label.into(),
+            sentence: if label == "Balanced" {
+                "Balanced has a longer sentence about what agents can do when nothing else is asking for your attention.".into()
+            } else {
+                format!("{label} has a short sentence.")
+            },
+            recommended: label == "Balanced",
             highlights: vec![
-                r"Settings\u202E".into(),
-                "  A settings change that loosens a rule asks you".into(),
-                "  Undoing an update doesn't ask".into(),
-                "  Restarting or stopping a module doesn't ask".into(),
-                "  + 2 more".into(),
+                r"Settings\u202E: Ask when a setting loosens a rule".into(),
+                "Settings: Undoing an update doesn't ask".into(),
+                "Settings: Restarting or stopping a module doesn't ask".into(),
             ],
+            more_highlights: 2,
             details: vec![
                 r#"Settings\u202E /key\u202E: "a\u000A\u202E" → "b" — Text setting"#.into(),
                 r#"Files /allow: ["b","a"] → ["a","b"] (unchanged) — Files allowed"#.into(),
@@ -25,11 +30,11 @@ fn choices() -> Vec<SafetyChoice> {
         .collect()
 }
 
-fn compare_frame(view: &SetupView, content: &[(usize, &str)], footer: &str) {
+fn compare_frame(view: &SetupView, heading: &str, content: &[(usize, &str)], footer: &str) {
     let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
     ck_ui::screens::setup::render(&mut buffer, view, Theme::test());
     let mut expected = vec![String::new(); 30];
-    expected[0] = " ◆ Safety level".into();
+    expected[0] = heading.into();
     for band in [1, 28] {
         expected[band] = "─".repeat(100);
     }
@@ -55,16 +60,26 @@ fn safety_level_list_and_details_golden_frames_at_100x30() {
     };
     compare_frame(
         &view,
+        " ◆ How careful should CortexKit be on this computer?",
         &[
-            (3, "     Open"),
-            (4, "   ❯ Balanced"),
-            (5, "     Careful"),
-            (6, "     Locked"),
-            (8, r"   Settings\u202E"),
-            (9, "     A settings change that loosens a rule asks you"),
-            (10, "     Undoing an update doesn't ask"),
-            (11, "     Restarting or stopping a module doesn't ask"),
-            (12, "     + 2 more"),
+            (3, "     1  Open       Open has a short sentence."),
+            (
+                4,
+                "   › 2  Balanced   Balanced has a longer sentence about what agents can do when",
+            ),
+            (
+                5,
+                "                   nothing else is asking for your attention.  (recommended)",
+            ),
+            (6, "     3  Careful    Careful has a short sentence."),
+            (7, "     4  Locked     Locked has a short sentence."),
+            (9, r"   Settings\u202E: Ask when a setting loosens a rule"),
+            (10, "   Settings: Undoing an update doesn't ask"),
+            (
+                11,
+                "   Settings: Restarting or stopping a module doesn't ask",
+            ),
+            (12, "   + 2 more"),
         ],
         "  ↑↓  choose    ?  details    ⏎  apply    esc/q  skip",
     );
@@ -72,6 +87,7 @@ fn safety_level_list_and_details_golden_frames_at_100x30() {
     assert_eq!(view.key(press(KeyCode::Char('?'))), KeyOutcome::Moved);
     compare_frame(
         &view,
+        " ◆ Safety level",
         &[
             (3, "   Careful — all settings"),
             (
@@ -101,11 +117,15 @@ fn safety_level_numbered_prompt_golden_transcript_and_dismissal() {
     assert_eq!(
         String::from_utf8(out).unwrap(),
         concat!(
-            "Safety level\n  1. Open\n  2. Balanced\n  3. Careful\n  4. Locked\n",
-            "\nBalanced:\n  Settings\\u202E\n",
-            "    A settings change that loosens a rule asks you\n",
-            "    Undoing an update doesn't ask\n",
-            "    Restarting or stopping a module doesn't ask\n    + 2 more\n",
+            "How careful should CortexKit be on this computer?\n",
+            "  1  Open       Open has a short sentence.\n",
+            "› 2  Balanced   Balanced has a longer sentence about what agents can do when\n",
+            "                nothing else is asking for your attention.  (recommended)\n",
+            "  3  Careful    Careful has a short sentence.\n",
+            "  4  Locked     Locked has a short sentence.\n",
+            "\nBalanced:\n  Settings\\u202E: Ask when a setting loosens a rule\n",
+            "  Settings: Undoing an update doesn't ask\n",
+            "  Settings: Restarting or stopping a module doesn't ask\n  + 2 more (press ?)\n",
             "Choose a level [1-4], ? <number> for details, or Enter to skip: Careful details:\n",
             "  Settings\\u202E /key\\u202E: \"a\\u000A\\u202E\" → \"b\" — Text setting\n",
             "  Files /allow: [\"b\",\"a\"] → [\"a\",\"b\"] (unchanged) — Files allowed\n",

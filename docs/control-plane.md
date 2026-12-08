@@ -452,11 +452,13 @@ not new variants of the legacy exhaustive client control enums:
 | --- | --- |
 | `config.status` | Stamp state, integrity mode, proposals, missing approval surfaces, platform warnings, approved-but-inactive differences, optional settings file diagnostics and optional `root_io` health. |
 | `config.safety_levels` | Compute which safety preset matches the current user settings. |
+| `config.safety_question` | Read the safety question's answer state and card copy; listed in `subc_ops`. |
+| `config.safety_asked` | Record that the safety question has been answered on this computer; listed in `subc_ops`. |
 | `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. |
 | `config.plan_level` | Return the reviewable edit plans for a safety preset. |
 | `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). |
 | `config.history` | Retained generations and summaries of pruned history. |
-| `config.revert` | Restores the files a pending file-capture plan covers to their approved bytes, skipping any file edited since review. Unlike the other operations in this table, it is listed in `subc_ops`, so a client can tell whether the daemon serves it. |
+| `config.revert` | Restores the files a pending file-capture plan covers to their approved bytes, skipping any file edited since review. It is listed in `subc_ops`, so a client can tell whether the daemon serves it. |
 
 Every returned plan view includes `unstamped`, a boolean that is true exactly
 when the store was unstamped at plan creation. `config.plan_get` returns the
@@ -566,7 +568,7 @@ folder's inheritable access-control list (ACL) applies just as it does to a
 file you create there.
 Windows uses the inherited security descriptor in this case.
 
-#### Safety-level reads and plans
+#### Safety-level reads, answer state and plans
 
 The standalone client requests `{"op":"config.safety_levels"}` and
 `{"op":"config.plan_level","level":"careful"}` are not listed in `subc_ops`.
@@ -587,6 +589,21 @@ user layer, never the workspace or project layer. On a stamped store it uses
 the approved layer, even if `delivery_pending: true` says the module still
 runs the previous value. An unset value without a default is `null`. With a
 file error, `current` is the last active value, if available, or `null`.
+
+On a daemon whose `server.describe` `subc_ops` lists `config.safety_question`, an
+owner-local client may send `{"op":"config.safety_question"}` on channel 0.
+The reply contains `asked`, true if the daemon's per-user data directory
+contains the `safety-level-asked` marker, and `texts`, which maps each level name to a card with
+`sentence` (a short description), `nutshell` (a list of summary lines), and
+`headline` (an ordered list of `{module_id, path}` keys to display first).
+The daemon filters headline keys using the same settings snapshot as a safety-level
+read. Reading the question does not change settings or prompt for approval.
+
+On a daemon whose `server.describe` `subc_ops` lists `config.safety_asked`, an
+owner-local client may send `{"op":"config.safety_asked"}` on channel 0. The
+daemon creates the marker with owner-only access if it does not exist, then
+replies `{"op":"config.safety_asked","asked":true}`. This is idempotent and
+does not prompt for approval or change settings.
 
 Use the daemon's `matched_levels` to decide which entries are unchanged. The
 daemon compares numbers numerically and `subset_only` arrays as sets; entries

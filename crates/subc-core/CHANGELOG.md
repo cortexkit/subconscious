@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.105
+
+- Show the daemon's safety card sentences and nutshell, and record the answer
+  through the daemon when supported. Keep the local marker fallback for older daemons.
+
 ## 0.24.104
 
 - Give each test kit a random short socket directory, so two test processes never pick the same

@@ -96,6 +96,10 @@ pub enum ConfigControlRequest {
     Modules {},
     #[serde(rename = "config.safety_levels")]
     SafetyLevels {},
+    #[serde(rename = "config.safety_question")]
+    SafetyQuestion {},
+    #[serde(rename = "config.safety_asked")]
+    SafetyAsked {},
     #[serde(rename = "config.schema")]
     Schema { module_id: String },
     #[serde(rename = "config.show")]
@@ -157,6 +161,8 @@ impl ConfigControlRequest {
             Self::Status {} => "config.status",
             Self::Modules {} => "config.modules",
             Self::SafetyLevels {} => "config.safety_levels",
+            Self::SafetyQuestion {} => "config.safety_question",
+            Self::SafetyAsked {} => "config.safety_asked",
             Self::Schema { .. } => "config.schema",
             Self::Show { .. } => "config.show",
             Self::Watch { .. } => "config.watch",
@@ -644,6 +650,15 @@ pub enum ConfigControlResponse {
         nearest: Option<SafetyLevel>,
         differs: Vec<ConfigSafetyLevelDifference>,
     },
+    #[serde(rename = "config.safety_question")]
+    #[non_exhaustive]
+    SafetyQuestion {
+        asked: bool,
+        texts: BTreeMap<SafetyLevel, ConfigSafetyLevelText>,
+    },
+    #[serde(rename = "config.safety_asked")]
+    #[non_exhaustive]
+    SafetyAsked { asked: bool },
     #[serde(rename = "config.schema")]
     Schema {
         module_id: String,
@@ -708,6 +723,19 @@ pub enum ConfigControlResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         generation: Option<u64>,
     },
+}
+
+impl ConfigControlResponse {
+    pub fn safety_question(
+        asked: bool,
+        texts: BTreeMap<SafetyLevel, ConfigSafetyLevelText>,
+    ) -> Self {
+        Self::SafetyQuestion { asked, texts }
+    }
+
+    pub fn safety_asked(asked: bool) -> Self {
+        Self::SafetyAsked { asked }
+    }
 }
 
 #[cfg(test)]

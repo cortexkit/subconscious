@@ -37,6 +37,8 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     subc_control::policy_root::SET_OP,
     subc_control::policy_root::RECOVER_OP,
     "config.revert",
+    "config.safety_question",
+    "config.safety_asked",
     #[cfg(target_os = "macos")]
     ops::APP_TRUST,
     #[cfg(target_os = "macos")]

@@ -56,6 +56,8 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
         json!({"op":"config.show","module_id":"sample-reader"}),
         json!({"op":"config.watch"}),
         json!({"op":"config.safety_levels"}),
+        json!({"op":"config.safety_question"}),
+        json!({"op":"config.safety_asked"}),
         json!({"op":"config.plan"}),
         json!({"op":"config.plan_level","level":"balanced"}),
         json!({"op":"config.plan_get","digest":subc_config::raw_digest(b"plan")}),
@@ -69,7 +71,10 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
     ] {
         let request: ConfigControlRequest = serde_json::from_value(body.clone()).unwrap();
         assert!(privileged_operation(&request).is_none(), "{}", request.op());
-        if request.op() == "config.revert" {
+        if matches!(
+            request.op(),
+            "config.revert" | "config.safety_question" | "config.safety_asked"
+        ) {
             assert!(SUBC_CONTROL_OPS.contains(&request.op()));
         } else {
             assert!(SUBC_UNADVERTISED_CONTROL_OPS.contains(&request.op()));
@@ -93,6 +98,8 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
         json!({"op":"config.plan_level","level":"balanced","edits":[]}),
         json!({"op":"config.plan_level","level":"custom"}),
         json!({"op":"config.safety_levels","level":"balanced"}),
+        json!({"op":"config.safety_question","level":"balanced"}),
+        json!({"op":"config.safety_asked","asked":false}),
     ] {
         let response = handler
             .handle_control_frame(&ctx, frame(body))

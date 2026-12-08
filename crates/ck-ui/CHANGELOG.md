@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.30
+
+- Show safety level sentences and ordered highlights in the setup chooser.
+
 ## 0.9.29
 
 - Let people choose a daemon safety level in setup and show when it will take

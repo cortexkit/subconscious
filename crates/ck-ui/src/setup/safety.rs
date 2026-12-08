@@ -4,12 +4,31 @@ use crossterm::event::KeyCode;
 
 use super::KeyOutcome;
 
+pub(crate) const SAFETY_QUESTION: &str = "How careful should CortexKit be on this computer?";
+pub(crate) const SENTENCE_COLUMN: usize = 16;
+
 /// Safe, single-line display text supplied by the settings client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SafetyChoice {
     pub label: String,
+    pub sentence: String,
+    pub recommended: bool,
     pub highlights: Vec<String>,
+    pub more_highlights: usize,
     pub details: Vec<String>,
+}
+
+impl SafetyChoice {
+    pub(crate) fn sentence_lines(&self, width: usize) -> Vec<String> {
+        let mut sentence = self.sentence.clone();
+        if self.recommended {
+            if !sentence.is_empty() {
+                sentence.push_str("  ");
+            }
+            sentence.push_str("(recommended)");
+        }
+        crate::screens::upgrade::wrap_verbatim(&sentence, width)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,13 +81,24 @@ pub fn ask_safety_on_terminal(
     let Some(initial) = choices.get(selected) else {
         return Ok(None);
     };
-    writeln!(output, "Safety level")?;
+    let columns = crossterm::terminal::size().map_or(80, |(width, _)| width.min(80));
+    let sentence_width = (columns as usize).saturating_sub(SENTENCE_COLUMN);
+    writeln!(output, "{SAFETY_QUESTION}")?;
     for (index, choice) in choices.iter().enumerate() {
-        writeln!(output, "  {}. {}", index + 1, choice.label)?;
+        let cursor = if index == selected { '›' } else { ' ' };
+        let lines = choice.sentence_lines(sentence_width);
+        let first = format!("{cursor} {}  {:<8}   {}", index + 1, choice.label, lines[0]);
+        writeln!(output, "{}", first.trim_end())?;
+        for line in &lines[1..] {
+            writeln!(output, "{:SENTENCE_COLUMN$}{}", "", line.trim_end())?;
+        }
     }
     writeln!(output, "\n{}:", initial.label)?;
     for line in &initial.highlights {
         writeln!(output, "  {line}")?;
+    }
+    if initial.more_highlights > 0 {
+        writeln!(output, "  + {} more (press ?)", initial.more_highlights)?;
     }
     loop {
         write!(

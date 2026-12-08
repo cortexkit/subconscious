@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.59.3
+
+- Serve the safety preset card text and headline order from the daemon. A
+  local owner can read and record the per-user answer state without a prompt.
+
 ## 0.59.2
 
 - Add plain-language titles for built-in daemon settings and their choices.

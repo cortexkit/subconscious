@@ -158,6 +158,16 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         ("safety-levels.request.json".into(), read.clone()),
         ("safety-levels.reply.json".into(), reply),
     ];
+    let question = json!({"op":"config.safety_question"});
+    let reply = call(&stamped, ctx, question.clone(), FrameType::Response).await;
+    assert_eq!(reply["asked"], false);
+    samples.push(("safety-question.request.json".into(), question));
+    samples.push(("safety-question.reply.json".into(), reply));
+    let mark = json!({"op":"config.safety_asked"});
+    let reply = call(&stamped, ctx, mark.clone(), FrameType::Response).await;
+    assert_eq!(reply, json!({"op":"config.safety_asked","asked":true}));
+    samples.push(("safety-asked.request.json".into(), mark));
+    samples.push(("safety-asked.reply.json".into(), reply));
     let schema = json!({"op":"config.schema","module_id":"daemon"});
     let reply = call(&stamped, ctx, schema.clone(), FrameType::Response).await;
     assert_eq!(
@@ -233,6 +243,42 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         json!({"request":locked(),"reply":reply}),
     ));
     samples
+}
+
+#[tokio::test]
+async fn config_safety_asked_records_an_owner_only_marker_without_replacing_it() {
+    let (rig, handler) = fixture(false);
+    let (ctx, _rx) = context();
+    let read = json!({"op":"config.safety_question"});
+    let mark = json!({"op":"config.safety_asked"});
+    let marker = rig.root.join("data/safety-level-asked");
+    assert_eq!(
+        call(&handler, &ctx, read.clone(), FrameType::Response).await["asked"],
+        false
+    );
+    let expected = json!({"op":"config.safety_asked","asked":true});
+    assert_eq!(
+        call(&handler, &ctx, mark.clone(), FrameType::Response).await,
+        expected
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&marker).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    std::fs::write(&marker, "existing marker").unwrap();
+    assert_eq!(
+        call(&handler, &ctx, mark, FrameType::Response).await,
+        expected
+    );
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "existing marker");
+    assert_eq!(
+        call(&handler, &ctx, read, FrameType::Response).await["asked"],
+        true
+    );
 }
 
 #[tokio::test]

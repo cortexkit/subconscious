@@ -16,6 +16,14 @@ fn safety_control_wire_config_requests_are_strict() {
             ConfigControlRequest::SafetyLevels {},
         ),
         (
+            json!({"op": "config.safety_question"}),
+            ConfigControlRequest::SafetyQuestion {},
+        ),
+        (
+            json!({"op": "config.safety_asked"}),
+            ConfigControlRequest::SafetyAsked {},
+        ),
+        (
             json!({"op": "config.plan_level", "level": "locked"}),
             ConfigControlRequest::PlanLevel {
                 level: SafetyLevel::Locked,
@@ -101,6 +109,31 @@ fn safety_control_wire_level_entries_keep_approved_delivery_pending_and_file_err
     assert!(entries[1].current.is_null());
     assert_eq!(entries[1].file_error.as_ref().unwrap().code, "invalid_file");
     assert_eq!(to_value(&reply).unwrap(), wire);
+}
+
+#[test]
+fn safety_control_wire_question_and_answer_replies_accept_extensions() {
+    let question = json!({"op":"config.safety_question", "asked":false, "texts":{
+        "open":{"sentence":"A short sentence", "nutshell":["One detail"],
+            "headline":[{"module_id":"daemon", "path":"/settings_changes"}]}
+    }});
+    let mut extended = question.clone();
+    extended["future_reply_member"] = json!(true);
+    extended["texts"]["open"]["future_card_member"] = json!(true);
+    assert_eq!(
+        to_value(from_value::<ConfigControlResponse>(extended).unwrap()).unwrap(),
+        question
+    );
+
+    let marked = from_value::<ConfigControlResponse>(
+        json!({"op":"config.safety_asked", "asked":true, "extra":42}),
+    )
+    .unwrap();
+    assert_eq!(marked, ConfigControlResponse::safety_asked(true));
+    assert_eq!(
+        to_value(marked).unwrap(),
+        json!({"op":"config.safety_asked","asked":true})
+    );
 }
 
 #[test]

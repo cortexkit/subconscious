@@ -107,7 +107,7 @@ impl ConfigSafetyLevelEntry {
     }
 }
 
-/// Identifies a marked setting that differs from the nearest level.
+/// Identifies a marked setting in a safety level reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConfigSafetyLevelDifference {
@@ -119,5 +119,28 @@ pub struct ConfigSafetyLevelDifference {
 impl ConfigSafetyLevelDifference {
     pub fn new(module_id: String, path: String) -> Self {
         Self { module_id, path }
+    }
+}
+
+/// Display copy and ordered highlights for one safety preset.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigSafetyLevelText {
+    pub sentence: String,
+    pub nutshell: Vec<String>,
+    pub headline: Vec<ConfigSafetyLevelDifference>,
+}
+
+impl ConfigSafetyLevelText {
+    pub fn new(
+        sentence: String,
+        nutshell: Vec<String>,
+        headline: Vec<ConfigSafetyLevelDifference>,
+    ) -> Self {
+        Self {
+            sentence,
+            nutshell,
+            headline,
+        }
     }
 }

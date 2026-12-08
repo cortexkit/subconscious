@@ -28,6 +28,16 @@ impl RuntimeOwner {
         })
     }
 
+    pub(crate) fn safety_question(
+        &self,
+        system: &str,
+        asked: bool,
+    ) -> Result<ConfigControlResponse> {
+        let snapshot = self.level_snapshot(system, false)?;
+        let texts = crate::config_gate::safety_texts::texts(&snapshot.entries);
+        Ok(ConfigControlResponse::safety_question(asked, texts))
+    }
+
     pub async fn prepare_level(
         self: &std::sync::Arc<Self>,
         level: SafetyLevel,

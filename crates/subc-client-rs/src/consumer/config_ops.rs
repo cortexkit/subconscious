@@ -13,8 +13,8 @@ use subc_control::config::{ConfigControlRequest, ConfigControlResponse, ConfigWa
 pub use subc_control::config::{
     ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer, ConfigModule,
     ConfigPlanRefusal, ConfigPlanView, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry,
-    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingsLayer, ConfigStatus,
-    ConfigThrough, ConfigWatchEvent, Digest, SafetyLevel,
+    ConfigSafetyLevelText, ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingsLayer,
+    ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest, SafetyLevel,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -61,6 +61,14 @@ impl ConfigSafetyLevelsResponse {
             differs,
         }
     }
+}
+
+/// Whether the safety question was answered, and the card copy for each preset.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct ConfigSafetyQuestionResponse {
+    pub asked: bool,
+    pub texts: BTreeMap<SafetyLevel, ConfigSafetyLevelText>,
 }
 
 /// The admitted module schema, including its settings annotations.
@@ -195,6 +203,32 @@ impl SubcConsumer {
                 entries, stamped, matches, nearest, differs,
             )),
             _ => Err(unexpected("config.safety_levels")),
+        }
+    }
+
+    /// Read the safety question's answer state and card copy without prompting.
+    /// Use [`Self::connect_local`] on a daemon that advertises `config.safety_question`.
+    pub async fn config_safety_question(&self) -> Result<ConfigSafetyQuestionResponse, CallError> {
+        match self
+            .config_request(ConfigControlRequest::SafetyQuestion {}, true)
+            .await?
+        {
+            ConfigControlResponse::SafetyQuestion { asked, texts, .. } => {
+                Ok(ConfigSafetyQuestionResponse { asked, texts })
+            }
+            _ => Err(unexpected("config.safety_question")),
+        }
+    }
+
+    /// Record that the safety question was answered, without prompting. Use
+    /// [`Self::connect_local`] on a daemon that advertises `config.safety_asked`.
+    pub async fn config_safety_asked(&self) -> Result<bool, CallError> {
+        match self
+            .config_request(ConfigControlRequest::SafetyAsked {}, true)
+            .await?
+        {
+            ConfigControlResponse::SafetyAsked { asked, .. } => Ok(asked),
+            _ => Err(unexpected("config.safety_asked")),
         }
     }
 
@@ -602,6 +636,51 @@ mod tests {
         assert_eq!(status.matches, Some(SafetyLevel::Balanced));
         assert_eq!(status.entries[0].matched_levels, [SafetyLevel::Balanced]);
         assert_eq!(serde_json::to_value(status).unwrap(), fields);
+    }
+
+    #[tokio::test]
+    async fn config_safety_question_preserves_card_copy_and_marker_state() {
+        let (consumer, mut rx) = consumer();
+        let shared = consumer.shared.clone();
+        let call = tokio::spawn(async move { consumer.config_safety_question().await });
+        let sent = request(&mut rx, json!({"op":"config.safety_question"})).await;
+        respond(
+            &shared,
+            &sent,
+            json!({
+                "op":"config.safety_question", "asked":true, "extra":42,
+                "texts":{"balanced":{"sentence":"Choose the middle preset.",
+                    "nutshell":["One detail"], "headline":[{"module_id":"demo", "path":"/items"}]}}
+            }),
+        )
+        .await;
+        let answer = call.await.unwrap().unwrap();
+        assert!(answer.asked);
+        let card = &answer.texts[&SafetyLevel::Balanced];
+        assert_eq!(card.sentence, "Choose the middle preset.");
+        assert_eq!(card.nutshell, ["One detail"]);
+        assert_eq!(
+            card.headline,
+            [ConfigSafetyLevelDifference::new(
+                "demo".into(),
+                "/items".into()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn config_safety_asked_records_the_answer_on_channel_zero() {
+        let (consumer, mut rx) = consumer();
+        let shared = consumer.shared.clone();
+        let call = tokio::spawn(async move { consumer.config_safety_asked().await });
+        let sent = request(&mut rx, json!({"op":"config.safety_asked"})).await;
+        respond(
+            &shared,
+            &sent,
+            json!({"op":"config.safety_asked","asked":true}),
+        )
+        .await;
+        assert!(call.await.unwrap().unwrap());
     }
 
     #[tokio::test]

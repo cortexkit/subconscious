@@ -50,8 +50,9 @@ async fn config_settings_watch_caps_open_subscriptions_per_connection() {
 }
 
 fn handler(rig: &SettingsRig) -> ControlHandler {
-    let handler =
+    let mut handler =
         ControlHandler::new(Arc::new(Registry::default())).with_config_runtime(rig.owner.clone());
+    handler.safety_data_directory = rig.root.join("data");
     #[cfg(unix)]
     let observed = subc_protocol::peer::ObservedPeer::observed_uid(subc_os::effective_uid());
     #[cfg(windows)]

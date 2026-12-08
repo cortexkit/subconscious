@@ -11,8 +11,8 @@ mod run;
 mod safety;
 
 pub use run::{Input, SetupScreen, TerminalInput};
-pub(crate) use safety::SafetyQuestion;
 pub use safety::{ask_safety_on_terminal, SafetyChoice};
+pub(crate) use safety::{SafetyQuestion, SAFETY_QUESTION, SENTENCE_COLUMN};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 

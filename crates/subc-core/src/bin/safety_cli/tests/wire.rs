@@ -115,6 +115,30 @@ fn read_request() -> Value {
     json!({"op":"config.safety_levels"})
 }
 
+fn script_offer(
+    root: &ScratchDir,
+    mut streams: Vec<Vec<Step>>,
+    advertised: bool,
+) -> (PathBuf, JoinHandle<()>) {
+    for steps in &mut streams {
+        if matches!(&steps[0].1, Some((FrameType::Response, _))) {
+            let ops = if advertised {
+                vec!["config.safety_question", "config.safety_asked"]
+            } else {
+                vec![]
+            };
+            steps.insert(
+                1,
+                reply(
+                    json!({"op":"server.describe"}),
+                    json!({"op":"server.describe", "subc_ops":ops}),
+                ),
+            );
+        }
+    }
+    script(root, streams)
+}
+
 fn plan_request(level: SafetyLevel) -> Value {
     json!({"op":"config.plan_level", "level":level})
 }
@@ -401,7 +425,7 @@ async fn safety_setup_discards_changed_plan_then_applies_tagged_values_after_new
     let changed = view("daemon", 2);
     let added = view("module", 1);
     let plans = plan_reply(&[changed.clone(), added.clone()]);
-    let (path, task) = script(
+    let (path, task) = script_offer(
         &root,
         vec![vec![
             reply(read_request(), levels(vec![setting("daemon", 1)], None)),
@@ -416,12 +440,13 @@ async fn safety_setup_discards_changed_plan_then_applies_tagged_values_after_new
             ack(&changed),
             ack(&added),
         ]],
+        false,
     );
-    let marker = Ok(root.join("safety-level-asked"));
+    let data = Ok(root.join("data"));
     let mut shown = Vec::new();
     let result = offer(
         Some(&path),
-        &marker,
+        &data,
         None,
         false,
         true,
@@ -441,8 +466,7 @@ async fn safety_setup_discards_changed_plan_then_applies_tagged_values_after_new
     assert!(shown[0].1[0].contains("1 → 3"));
     assert!(shown[1].1[0].contains("2 → 3"));
     assert!(shown[1].1[1].starts_with("module"));
-    result.finish(&marker, &|_| {});
-    assert!(marker.as_ref().unwrap().exists());
+    assert!(root.join("data/safety-level-asked").exists());
     task.await.unwrap();
 }
 
@@ -463,7 +487,7 @@ async fn safety_setup_refusal_and_redaction_do_not_redisplay() {
         json!(RecordedValue::redacted(&json!(1)).unwrap());
     for view in [refused, redacted] {
         let root = ScratchDir::new("safety-refused");
-        let (path, task) = script(
+        let (path, task) = script_offer(
             &root,
             vec![vec![
                 reply(read_request(), levels(vec![setting("daemon", 1)], None)),
@@ -473,12 +497,13 @@ async fn safety_setup_refusal_and_redaction_do_not_redisplay() {
                 ),
                 discard(&view),
             ]],
+            false,
         );
-        let marker = Ok(root.join("safety-level-asked"));
+        let data = Ok(root.join("data"));
         let mut picks = 0;
         let result = offer(
             Some(&path),
-            &marker,
+            &data,
             None,
             false,
             true,
@@ -494,8 +519,7 @@ async fn safety_setup_refusal_and_redaction_do_not_redisplay() {
             (result.reason, result.changed, picks),
             (Some(Reason::Failed), Some(false), 1)
         );
-        result.finish(&marker, &|_| {});
-        assert!(!marker.as_ref().unwrap().exists());
+        assert!(!root.join("data/safety-level-asked").exists());
         task.await.unwrap();
     }
 }
@@ -503,15 +527,16 @@ async fn safety_setup_refusal_and_redaction_do_not_redisplay() {
 #[tokio::test]
 async fn safety_bare_question_dismissal_decline_and_marker() {
     let root = ScratchDir::new("safety-question");
-    let marker = Ok(root.join("safety-level-asked"));
+    let data = Ok(root.join("data"));
+    let marker = root.join("data/safety-level-asked");
     let before = levels(vec![setting("daemon", 1)], None);
     let plan = view("daemon", 1);
-    let (path, task) = script(
+    let (path, task) = script_offer(
         &root,
         vec![
             vec![reply(read_request(), before.clone())],
             vec![
-                reply(read_request(), before),
+                reply(read_request(), before.clone()),
                 reply(
                     plan_request(LOCKED),
                     plan_reply(std::slice::from_ref(&plan)),
@@ -519,11 +544,14 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
                 refuse(apply(&plan), "approval_declined"),
                 discard(&plan),
             ],
+            vec![reply(read_request(), before.clone())],
+            vec![reply(read_request(), before)],
         ],
+        false,
     );
     assert!(offer(
         Some(&path),
-        &marker,
+        &data,
         None,
         false,
         false,
@@ -535,7 +563,7 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
     let mut picks = 0;
     assert!(offer(
         Some(&path),
-        &marker,
+        &data,
         None,
         false,
         true,
@@ -548,10 +576,10 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
     .await
     .is_none());
     assert_eq!(picks, 1);
-    assert!(!marker.as_ref().unwrap().exists());
+    assert!(!marker.exists());
     let result = offer(
         Some(&path),
-        &marker,
+        &data,
         None,
         false,
         true,
@@ -561,11 +589,18 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
     .await
     .unwrap();
     assert_eq!(result.reason, Some(Reason::Declined));
-    result.finish(&marker, &|_| {});
-    assert!(marker.as_ref().unwrap().exists());
+    assert!(marker.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(marker).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
     assert!(offer(
         Some(&path),
-        &marker,
+        &data,
         None,
         false,
         true,
@@ -576,7 +611,7 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
     .is_none());
     assert!(offer(
         Some(&path),
-        &marker,
+        &data,
         None,
         true,
         false,
@@ -585,6 +620,87 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
     )
     .await
     .is_none());
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn safety_setup_uses_daemon_answer_state_and_prints_card_copy_before_review() {
+    let root = ScratchDir::new("safety-daemon-answer");
+    let directory = root.join("data");
+    record_safety_asked(&directory).unwrap();
+    let data = Ok(directory.clone());
+    let levels = levels(vec![setting("daemon", 1)], None);
+    let question = json!({"op":"config.safety_question"});
+    let before = json!({"op":"config.safety_question", "asked":false, "texts":{"locked":{
+        "sentence":"The setting\u{202e} is reviewed.",
+        "nutshell":["First item.", "A second\nitem.", "Third item.", "Fourth item.", "Last item."],
+        "headline":[{"module_id":"daemon","path":"/setting"}]
+    }}});
+    let mut answered = before.clone();
+    answered["asked"] = json!(true);
+    let plan = view("daemon", 1);
+    let (path, task) = script_offer(
+        &root,
+        vec![
+            vec![
+                reply(read_request(), levels.clone()),
+                reply(question.clone(), before),
+                reply(
+                    plan_request(LOCKED),
+                    plan_reply(std::slice::from_ref(&plan)),
+                ),
+                ack(&plan),
+                reply(
+                    json!({"op":"config.safety_asked"}),
+                    json!({"op":"config.safety_asked","asked":true}),
+                ),
+            ],
+            vec![reply(read_request(), levels), reply(question, answered)],
+        ],
+        true,
+    );
+    let shown = std::cell::RefCell::new(Vec::new());
+    let result = offer(
+        Some(&path),
+        &data,
+        None,
+        false,
+        true,
+        |choices, _| {
+            assert_eq!(choices[3].sentence, r"The setting\u202E is reviewed.");
+            Some(3)
+        },
+        &|line| shown.borrow_mut().push(line.to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.reason, None);
+    assert_eq!(
+        shown.into_inner(),
+        [
+            "Locked in a nutshell",
+            "  First item.",
+            r"  A second\u000Aitem.",
+            "  Third item.",
+            "  Fourth item.",
+            "  Last item.",
+            "  daemon /setting: 1 → 3",
+        ]
+    );
+    let marker = safety_asked_path(&directory);
+    std::fs::remove_file(&marker).unwrap();
+    assert!(offer(
+        Some(&path),
+        &data,
+        None,
+        false,
+        true,
+        |_, _| panic!("already answered"),
+        &|_| {}
+    )
+    .await
+    .is_none());
+    assert!(!marker.exists());
     task.await.unwrap();
 }
 
@@ -602,11 +718,11 @@ async fn safety_bare_skips_old_and_recovery_daemons_and_records_an_existing_matc
         ),
     ] {
         let root = ScratchDir::new("safety-quiet");
-        let marker = Ok(root.join("safety-level-asked"));
-        let (path, task) = script(&root, vec![vec![response]]);
+        let data = Ok(root.join("data"));
+        let (path, task) = script_offer(&root, vec![vec![response]], false);
         assert!(offer(
             Some(&path),
-            &marker,
+            &data,
             None,
             false,
             true,
@@ -615,15 +731,15 @@ async fn safety_bare_skips_old_and_recovery_daemons_and_records_an_existing_matc
         )
         .await
         .is_none());
-        assert_eq!(marker.as_ref().unwrap().exists(), answered);
+        assert_eq!(root.join("data/safety-level-asked").exists(), answered);
         task.await.unwrap();
     }
     let root = ScratchDir::new("safety-offline");
-    let marker = Ok(root.join("safety-level-asked"));
+    let data = Ok(root.join("data"));
     let offline = root.join("missing-connection.json");
     assert!(offer(
         Some(&offline),
-        &marker,
+        &data,
         None,
         false,
         true,
@@ -634,7 +750,7 @@ async fn safety_bare_skips_old_and_recovery_daemons_and_records_an_existing_matc
     .is_none());
     let result = offer(
         Some(&offline),
-        &marker,
+        &data,
         Some(LOCKED),
         false,
         false,
@@ -647,23 +763,23 @@ async fn safety_bare_skips_old_and_recovery_daemons_and_records_an_existing_matc
         (result.reason, result.changed),
         (Some(Reason::Failed), Some(false))
     );
-    result.finish(&marker, &|_| {});
-    assert!(!marker.as_ref().unwrap().exists());
+    assert!(!root.join("data/safety-level-asked").exists());
 }
 
 #[tokio::test]
 async fn safety_setup_yes_defaults_to_balanced_but_explicit_level_ignores_marker() {
     let root = ScratchDir::new("safety-yes");
-    let marker = Ok(root.join("safety-level-asked"));
+    let data = Ok(root.join("data"));
     let before = levels(vec![setting("daemon", 1)], None);
     let plan = view("daemon", 1);
-    let (path, task) = script(
+    let (path, task) = script_offer(
         &root,
         vec![
             vec![
                 reply(read_request(), before.clone()),
                 reply(plan_request(SafetyLevel::Balanced), plan_reply(&[])),
             ],
+            vec![reply(read_request(), before.clone())],
             vec![
                 reply(read_request(), before),
                 reply(
@@ -673,25 +789,25 @@ async fn safety_setup_yes_defaults_to_balanced_but_explicit_level_ignores_marker
                 ack(&plan),
             ],
         ],
+        false,
     );
     let no_pick =
         |_: &[ck_ui::setup::SafetyChoice], _| panic!("--yes or explicit level must not prompt");
-    let balanced = offer(Some(&path), &marker, None, true, false, no_pick, &|_| {})
+    let balanced = offer(Some(&path), &data, None, true, false, no_pick, &|_| {})
         .await
         .unwrap();
     assert_eq!(
         (balanced.level, balanced.reason),
         (SafetyLevel::Balanced, None)
     );
-    balanced.finish(&marker, &|_| {});
     assert!(
-        offer(Some(&path), &marker, None, true, false, no_pick, &|_| {})
+        offer(Some(&path), &data, None, true, false, no_pick, &|_| {})
             .await
             .is_none()
     );
     let locked = offer(
         Some(&path),
-        &marker,
+        &data,
         Some(LOCKED),
         true,
         false,

@@ -35,6 +35,8 @@ pub(super) fn is_config_op(op: &str) -> bool {
             | "config.show"
             | "config.watch"
             | "config.safety_levels"
+            | "config.safety_question"
+            | "config.safety_asked"
             | "config.plan"
             | "config.plan_level"
             | "config.plan_get"
@@ -880,6 +882,24 @@ impl ControlHandler {
                 let system = self.settings_platform();
                 config_work(runtime, ConfigWake::None, move |owner| {
                     owner.safety_levels(system)
+                })
+                .await
+            }
+            ConfigControlRequest::SafetyQuestion {} => {
+                let system = self.settings_platform();
+                let path = crate::config_gate::safety_asked_path(&self.safety_data_directory);
+                config_work(runtime, ConfigWake::None, move |owner| {
+                    owner.safety_question(system, path.exists())
+                })
+                .await
+            }
+            ConfigControlRequest::SafetyAsked {} => {
+                let directory = self.safety_data_directory.clone();
+                config_work(runtime, ConfigWake::None, move |_| {
+                    crate::config_gate::record_safety_asked(&directory)
+                        .map_err(|error| GateError::new("config_unavailable", error))?;
+                    let asked = crate::config_gate::safety_asked_path(&directory).exists();
+                    Ok(ConfigControlResponse::safety_asked(asked))
                 })
                 .await
             }

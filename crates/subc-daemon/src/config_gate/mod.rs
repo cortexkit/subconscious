@@ -21,6 +21,8 @@ pub(crate) mod review;
 mod reviewed_build;
 mod root_io;
 pub mod runtime;
+mod safety_asked;
+mod safety_texts;
 mod snapshot;
 mod strict_json;
 pub(crate) mod targets;
@@ -28,6 +30,8 @@ mod tightening;
 
 pub(crate) use apply::Transition;
 pub use approval::*;
+pub(crate) use safety_asked::default_safety_data_directory;
+pub use safety_asked::{record_safety_asked, safety_asked_path};
 pub use snapshot::{CapturedInput, GateSnapshot, InputKey};
 
 /// The settings edit base advances only when a retained generation names the module.

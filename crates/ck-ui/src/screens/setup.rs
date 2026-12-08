@@ -11,7 +11,10 @@ use ratatui::buffer::Buffer;
 
 use crate::draw::{frame_end, trunc, width, Canvas};
 use crate::screens::upgrade::wrap_verbatim;
-use crate::setup::{Mark, Question, Row, SafetyQuestion, SetupView, Tone, CLOSE_LINE, TITLE};
+use crate::setup::{
+    Mark, Question, Row, SafetyQuestion, SetupView, Tone, CLOSE_LINE, SAFETY_QUESTION,
+    SENTENCE_COLUMN, TITLE,
+};
 use crate::theme::{Bg, St, Theme};
 
 /// The sentence under the title before setup knows what it will do.
@@ -129,9 +132,15 @@ fn draw_safety(c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
         return;
     };
     c.put(1, 0, "◆", St::A.bold());
-    c.put(3, 0, "Safety level", St::B);
+    let title = if question.detail_offset.is_some() {
+        "Safety level"
+    } else {
+        SAFETY_QUESTION
+    };
+    c.put(3, 0, title, St::B);
     c.hline(0, 1, c.w);
     let inner = (c.w - 6).max(0) as usize;
+    let mut highlights;
     let (top, lines, offset, hints) = if let Some(offset) = question.detail_offset {
         c.put(3, 3, &format!("{} — all settings", choice.label), St::B);
         (
@@ -141,25 +150,34 @@ fn draw_safety(c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
             [("↑↓", "scroll"), ("?", "levels")],
         )
     } else {
+        let mut y = 3;
+        let sentence_x = 3 + SENTENCE_COLUMN as i32;
+        let sentence_width = inner.min(80).saturating_sub(SENTENCE_COLUMN);
         for (index, choice) in question.choices.iter().enumerate() {
-            let y = index as i32 + 3;
+            let lines = choice.sentence_lines(sentence_width);
             if selected == index {
-                c.put(3, y, "❯", St::A.bold());
-                c.paint(2, y, (c.w - 4).max(0), St::bg(Bg::Sel));
+                c.put(3, y, "›", St::A.bold());
+                for row in y..y + lines.len() as i32 {
+                    c.paint(2, row, (c.w - 4).max(0), St::bg(Bg::Sel));
+                }
             }
+            c.put(5, y, &(index + 1).to_string(), St::D);
             c.put(
-                5,
+                8,
                 y,
                 &choice.label,
                 if selected == index { St::B } else { St::NONE },
             );
+            for line in lines {
+                c.put(sentence_x, y, line.trim_end(), St::NONE);
+                y += 1;
+            }
         }
-        (
-            question.choices.len() as i32 + 4,
-            &choice.highlights,
-            0,
-            [("↑↓", "choose"), ("?", "details")],
-        )
+        highlights = choice.highlights.clone();
+        if choice.more_highlights > 0 {
+            highlights.push(format!("+ {} more", choice.more_highlights));
+        }
+        (y + 1, &highlights, 0, [("↑↓", "choose"), ("?", "details")])
     };
     let room = (c.h - top - 3).max(0) as usize;
     let offset = offset.min(lines.len().saturating_sub(room));

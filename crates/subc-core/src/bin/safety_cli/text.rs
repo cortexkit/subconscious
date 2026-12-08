@@ -1,8 +1,9 @@
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write};
 
 use ck_ui::setup::SafetyChoice;
 use serde_json::Value;
 use subc_config::{safety_line_forbidden, RecordedValue};
+use subc_control::config::ConfigSafetyLevelText;
 
 use super::{CkError, ConfigPlanView, Levels, SafetyLevel};
 
@@ -82,33 +83,25 @@ fn value_text(value: &Value) -> String {
     out
 }
 
-pub(super) fn choices(status: &Levels) -> [SafetyChoice; 4] {
+pub(super) type Cards = BTreeMap<SafetyLevel, ConfigSafetyLevelText>;
+
+pub(super) fn choices(status: &Levels, texts: &Cards) -> [SafetyChoice; 4] {
     SafetyLevel::ALL.map(|level| {
         let mut highlights = Vec::new();
         let mut details = Vec::new();
-        let mut module = None;
-        let mut count = 0;
-        let more = |lines: &mut Vec<String>, count: usize| {
-            if count > 3 {
-                lines.push(format!("  + {} more", count - 3));
-            }
-        };
+        let card = texts.get(&level);
+        let headline = card.map_or(&[][..], |card| card.headline.as_slice());
         for row in &status.entries {
             let Some(target) = row.levels.get(level) else {
                 continue;
             };
             let name = inline(&row.display_name);
-            if module != Some(&row.module_id) {
-                more(&mut highlights, count);
-                highlights.push(name.clone());
-                module = Some(&row.module_id);
-                count = 0;
-            }
             let line = inline(&target.line);
-            if count < 3 {
-                highlights.push(format!("  {line}"));
-            }
-            count += 1;
+            let priority = headline
+                .iter()
+                .position(|key| key.module_id == row.module_id && key.path == row.path)
+                .unwrap_or(headline.len());
+            highlights.push((priority, format!("{name}: {line}")));
             let unchanged = if row.matched_levels.contains(&level) {
                 " (unchanged)"
             } else {
@@ -121,13 +114,29 @@ pub(super) fn choices(status: &Levels) -> [SafetyChoice; 4] {
                 value_text(&target.value)
             ));
         }
-        more(&mut highlights, count);
+        highlights.sort_by_key(|(priority, _)| *priority);
         SafetyChoice {
             label: label(level).into(),
-            highlights,
+            sentence: card.map_or_else(String::new, |card| inline(&card.sentence)),
+            recommended: level == SafetyLevel::Balanced,
+            more_highlights: highlights.len().saturating_sub(6),
+            highlights: highlights
+                .into_iter()
+                .take(6)
+                .map(|(_, line)| line)
+                .collect(),
             details,
         }
     })
+}
+
+pub(super) fn nutshell(texts: &Cards, level: SafetyLevel, print: &dyn Fn(&str)) {
+    if let Some(card) = texts.get(&level) {
+        print(&format!("{} in a nutshell", label(level)));
+        for line in &card.nutshell {
+            print(&format!("  {}", inline(line)));
+        }
+    }
 }
 
 pub(super) fn status(status: &Levels, print: &dyn Fn(&str)) {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.49.2
+
+- Add `SubcConsumer::config_safety_question` to read the safety question's
+  answer state and card copy, and `config_safety_asked` to record an answer.
+
 ## 0.49.1
 
 - Add `OperatorConfirmError::PresenceAppOnly` for `operator_presence_unavailable` with

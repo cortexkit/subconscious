@@ -1,7 +1,8 @@
 use serde_json::{json, Value};
 use subc_protocol::manifest::{
-    validate_hello_confirm_operations, Concurrency, ConfirmOperationsError, ManagementOperation,
-    ManagementOperationKind, ModuleManifest, ProviderRole, MAX_CONFIRM_OPERATIONS,
+    validate_hello_confirm_operations, validate_hello_routine_operations, Concurrency,
+    ConfirmOperationsError, ManagementOperation, ManagementOperationKind, ModuleManifest,
+    ProviderRole, RoutineOperationsError, MAX_CONFIRM_OPERATIONS,
 };
 
 fn management(names: &[String]) -> ProviderRole {
@@ -182,4 +183,127 @@ fn an_invalid_confirm_list_leaves_a_valid_flow_list_alone() {
     let decoded: ModuleManifest = serde_json::from_value(wire).unwrap();
     assert_eq!(decoded.flow_operations, None);
     assert_eq!(decoded.confirm_operations, Some(names(&["pair.device"])));
+}
+
+fn decode_routine_wire(wire: Value) -> (ModuleManifest, Value) {
+    let hello = json!({ "manifest": wire.clone() });
+    (serde_json::from_value(wire).unwrap(), hello)
+}
+
+#[test]
+fn routine_operations_builder_round_trips_absent_empty_and_present_lists() {
+    for (routine, expected) in [
+        (None, None),
+        (Some(vec![]), Some(json!([]))),
+        (Some(names(&["reset"])), Some(json!(["reset"]))),
+    ] {
+        let manifest = ModuleManifest::builder("confirm-ops", "1.0.0")
+            .provides(vec![management(&names(&["pair.device", "reset"]))])
+            .confirm_operations(Some(names(&["pair.device", "reset"])))
+            .routine_operations(routine.clone())
+            .build();
+        let wire = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(wire.get("routine_operations"), expected.as_ref());
+        assert_eq!(wire["confirm_operations"], json!(["pair.device", "reset"]));
+        let (decoded, hello) = decode_routine_wire(wire);
+        assert_eq!(decoded, manifest);
+        assert_eq!(decoded.routine_operations, routine);
+        assert_eq!(validate_hello_routine_operations(&hello), Ok(()));
+    }
+}
+
+#[test]
+fn routine_operations_non_array_or_non_string_items_are_dropped() {
+    for malformed in [json!(null), json!("reset"), json!(["reset", 1])] {
+        let mut wire = serde_json::to_value(base()).unwrap();
+        wire["confirm_operations"] = json!(["reset"]);
+        wire["routine_operations"] = malformed;
+        let (decoded, hello) = decode_routine_wire(wire);
+        assert_eq!(decoded.confirm_operations, Some(names(&["reset"])));
+        assert_eq!(decoded.routine_operations, None);
+        assert!(serde_json::to_value(decoded)
+            .unwrap()
+            .get("routine_operations")
+            .is_none());
+        assert_eq!(
+            validate_hello_routine_operations(&hello),
+            Err(RoutineOperationsError::NotAList)
+        );
+    }
+}
+
+#[test]
+fn routine_operations_duplicates_are_dropped_before_checking_membership() {
+    let mut wire = serde_json::to_value(base()).unwrap();
+    wire["routine_operations"] = json!(["reset", "reset"]);
+    let (decoded, hello) = decode_routine_wire(wire);
+    assert_eq!(decoded.routine_operations, None);
+    assert_eq!(
+        validate_hello_routine_operations(&hello),
+        Err(RoutineOperationsError::DuplicateOperation {
+            operation: "reset".into()
+        })
+    );
+}
+
+#[test]
+fn routine_operations_accept_the_cap_and_drop_larger_lists() {
+    let operations: Vec<String> = (0..=MAX_CONFIRM_OPERATIONS)
+        .map(|index| format!("op.{index}"))
+        .collect();
+    let at_cap = &operations[..MAX_CONFIRM_OPERATIONS];
+    let manifest = ModuleManifest::builder("confirm-ops", "1.0.0")
+        .provides(vec![management(&operations)])
+        .confirm_operations(Some(at_cap.to_vec()))
+        .routine_operations(Some(at_cap.to_vec()))
+        .build();
+    let mut wire = serde_json::to_value(manifest).unwrap();
+    let (decoded, hello) = decode_routine_wire(wire.clone());
+    assert_eq!(decoded.routine_operations.as_deref(), Some(at_cap));
+    assert_eq!(validate_hello_routine_operations(&hello), Ok(()));
+
+    wire["routine_operations"] = json!(operations);
+    let (decoded, hello) = decode_routine_wire(wire);
+    assert_eq!(decoded.routine_operations, None);
+    assert_eq!(decoded.confirm_operations.as_deref(), Some(at_cap));
+    assert_eq!(
+        validate_hello_routine_operations(&hello),
+        Err(RoutineOperationsError::TooMany { count: 257 })
+    );
+}
+
+#[test]
+fn routine_operations_refusal_names_the_operation_outside_decoded_confirm_list() {
+    let mut oversized = names(&["reset"]);
+    oversized.extend((0..MAX_CONFIRM_OPERATIONS).map(|index| format!("op.{index}")));
+    for (confirm, expected_confirm, out_of_subset) in [
+        (
+            Some(json!(["pair.device"])),
+            Some(names(&["pair.device"])),
+            "reset",
+        ),
+        (None, None, "reset"),
+        (Some(json!(oversized)), None, "reset"),
+        (Some(json!(["reset", "missing"])), None, "missing"),
+    ] {
+        let mut wire = serde_json::to_value(base()).unwrap();
+        if let Some(confirm) = confirm {
+            wire["confirm_operations"] = confirm;
+        }
+        wire["routine_operations"] = json!([out_of_subset]);
+        let (decoded, hello) = decode_routine_wire(wire);
+        assert_eq!(decoded.confirm_operations, expected_confirm);
+        assert_eq!(decoded.routine_operations, Some(names(&[out_of_subset])));
+        let error = validate_hello_routine_operations(&hello).unwrap_err();
+        assert_eq!(
+            error,
+            RoutineOperationsError::NotInConfirmOperations {
+                operation: out_of_subset.into(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("routine_operations names {out_of_subset}, which is not in confirm_operations")
+        );
+    }
 }

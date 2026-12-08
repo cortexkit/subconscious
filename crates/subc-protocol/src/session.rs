@@ -495,15 +495,15 @@ pub struct OperatorConfirmRequest {
     /// The epoch of that route on the asking module's connection.
     pub route_epoch: u32,
     /// What the asking module says it is confirming. Absent (an older module)
-    /// means the same as an unrecognised kind: the person is prompted. Only
+    /// means the same as an unrecognised kind: no confirmation shortcut. Only
     /// [`OperatorConfirmKind::Operation`] can ever be answered without a
     /// prompt; [`OperatorConfirmKind::Enrollment`] always prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<OperatorConfirmKind>,
     /// The management operation being confirmed, by the asking module's own
     /// name for it. Meaningful only with [`OperatorConfirmKind::Operation`];
-    /// absent means the person is prompted. The daemon may skip the prompt only
-    /// when the manifest lists this name in `confirm_operations`.
+    /// absent means no confirmation shortcut. The daemon may skip the prompt
+    /// only when the manifest lists this name in `confirm_operations`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
 }
@@ -540,8 +540,8 @@ impl OperatorConfirmRequest {
 /// The `kind` of an [`OperatorConfirmRequest`].
 ///
 /// A value from a newer module decodes as [`OperatorConfirmKind::Unknown`],
-/// keeping its spelling, rather than refusing the request. The daemon prompts
-/// for every kind except an explicit `operation`.
+/// keeping its spelling, rather than failing to decode. Only an explicit
+/// `operation` can qualify for the confirmation shortcut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperatorConfirmKind {
     /// A named management operation. It can skip the prompt only when the

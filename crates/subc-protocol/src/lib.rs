@@ -375,9 +375,10 @@ pub mod error_codes {
     /// An `operator.confirm` was declined or withdrawn. `detail.reason` is
     /// `person`, `backoff`, `route_closed`, `module_closed` or `caller_cancelled`.
     pub const OPERATOR_DECLINED: &str = "operator_declined";
-    /// An `operator.confirm` could not prompt or complete. `detail.reason` is
-    /// `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`,
-    /// `provider_stuck`, `unsupported_platform` or `provider_error`.
+    /// An `operator.confirm` was not allowed to prompt or could not complete.
+    /// `detail.reason` is `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`,
+    /// `provider_stuck`, `unsupported_platform`, `provider_error` or `app_only`.
+    /// `app_only` means the request requires a trusted app or phone route.
     pub const OPERATOR_PRESENCE_UNAVAILABLE: &str = "operator_presence_unavailable";
     /// The summary of an `operator.confirm` breaks the daemon's summary rules.
     pub const OPERATOR_SUMMARY_INVALID: &str = "operator_summary_invalid";

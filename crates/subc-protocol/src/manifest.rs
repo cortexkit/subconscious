@@ -27,7 +27,8 @@ pub const MAX_ROLE_DECLARATIONS_BYTES: usize = 16_384;
 /// Maximum number of names in [`ModuleManifest::flow_operations`].
 pub const MAX_FLOW_OPERATIONS: usize = 256;
 
-/// Maximum number of names in [`ModuleManifest::confirm_operations`].
+/// Maximum number of names in each of [`ModuleManifest::confirm_operations`]
+/// and [`ModuleManifest::routine_operations`].
 pub const MAX_CONFIRM_OPERATIONS: usize = 256;
 
 /// A module that implements the local `doctor` command declares this capability.
@@ -183,27 +184,37 @@ pub struct ModuleManifest {
     /// with scope-federated/v1. The daemon relays, but never enforces, this map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_deferral: Option<BTreeMap<String, bool>>,
-    /// Routine management operations: ones the person can undo in the app with
-    /// another action, so a confirmation that arrives on a route from the
-    /// trusted Alfonso app may be answered without a prompt.
+    /// Management operations that the trusted app may confirm without a prompt.
     ///
     /// `Some(list)` names them; `Some(vec![])` names none. `None` means the
     /// module has not said, which a reader treats as unknown. A module asks
     /// `operator.confirm` with kind `operation` for every guarded operation,
-    /// routine or not, and names it in the request's `operation`; the daemon
-    /// may answer without a prompt only for an operation listed here, and
-    /// prompts for everything else. Leave out anything that deletes data,
-    /// widens what an agent, device or program can reach, or hands out keys.
+    /// and names it in the request's `operation`. Only listed operations are
+    /// eligible for confirmation without a prompt. The daemon's settings and
+    /// the request's route determine whether it uses that shortcut.
     ///
     /// Decoding drops the whole list, without refusing HELLO, when it is not an
     /// array of strings, holds more than [`MAX_CONFIRM_OPERATIONS`] names,
     /// repeats a name, or names something that is not a management operation of
     /// this same manifest; see [`ModuleManifest::validate_confirm_operations`].
-    /// The daemon relays a valid list through `catalog.list` and refuses nothing
-    /// on its basis. Absence preserves legacy bytes, and older daemons silently
-    /// drop the field.
+    /// The daemon refuses HELLO if a well-formed [`Self::routine_operations`]
+    /// list names an operation not in the decoded `confirm_operations` list.
+    /// A valid list is relayed through `catalog.list`. Absence preserves legacy
+    /// bytes, and older daemons silently drop the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_operations: Option<Vec<String>>,
+    /// The subset of [`Self::confirm_operations`] eligible for confirmation
+    /// without a prompt on a Direct route when `routine_actions` is `no_prompt`.
+    /// Leave out operations that must still prompt from the terminal.
+    ///
+    /// Absence means no routine operations and preserves legacy bytes. Decoding
+    /// drops the whole list if it is not an array of strings, exceeds
+    /// [`MAX_CONFIRM_OPERATIONS`] names, or repeats a name. A well-formed list
+    /// is retained for HELLO admission: any name outside the decoded
+    /// `confirm_operations` list (absent or dropped means empty) refuses HELLO.
+    /// Older daemons silently drop this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_operations: Option<Vec<String>>,
     /// An opaque rich-UI manifest descriptor discoverable from `catalog.list`.
     ///
     /// The daemon validates the descriptor's shape at HELLO and relays it without
@@ -254,6 +265,7 @@ pub struct ModuleManifestBuilder {
     flow_operations: Option<Vec<String>>,
     operation_deferral: Option<BTreeMap<String, bool>>,
     confirm_operations: Option<Vec<String>>,
+    routine_operations: Option<Vec<String>>,
     rich_ui: Option<RichUiDescriptor>,
     role_declarations: BTreeMap<String, serde_json::Map<String, Value>>,
     provider_declarations: Option<ProviderDeclarations>,
@@ -297,6 +309,7 @@ impl ModuleManifest {
             flow_operations: None,
             operation_deferral: None,
             confirm_operations: None,
+            routine_operations: None,
             rich_ui: None,
             role_declarations: BTreeMap::new(),
             provider_declarations: None,
@@ -504,7 +517,7 @@ impl ModuleManifestBuilder {
         self
     }
 
-    /// Declares the routine management operations the trusted app may confirm
+    /// Declares the management operations the trusted app may confirm
     /// without a prompt; see [`ModuleManifest::confirm_operations`].
     ///
     /// `None` (the default) leaves the answer unknown and preserves legacy wire
@@ -513,6 +526,14 @@ impl ModuleManifestBuilder {
     /// is dropped when the manifest is decoded.
     pub fn confirm_operations(mut self, confirm_operations: Option<Vec<String>>) -> Self {
         self.confirm_operations = confirm_operations;
+        self
+    }
+
+    /// Declares operations eligible to skip a prompt on a Direct route; see
+    /// [`ModuleManifest::routine_operations`].
+    /// `None` (the default) omits the field.
+    pub fn routine_operations(mut self, routine_operations: Option<Vec<String>>) -> Self {
+        self.routine_operations = routine_operations;
         self
     }
 
@@ -566,6 +587,7 @@ impl ModuleManifestBuilder {
             flow_operations: self.flow_operations,
             operation_deferral: self.operation_deferral,
             confirm_operations: self.confirm_operations,
+            routine_operations: self.routine_operations,
             rich_ui: self.rich_ui,
             role_declarations: self.role_declarations,
             provider_declarations: self.provider_declarations,
@@ -642,6 +664,8 @@ struct ModuleManifestWire {
     // Kept raw for the same reason as `flow_operations`.
     #[serde(default)]
     confirm_operations: Option<Value>,
+    #[serde(default)]
+    routine_operations: Option<Value>,
     #[serde(default)]
     rich_ui: Option<RichUiDescriptor>,
     // `runtime_computed` belongs to --manifest output rather than the retained
@@ -739,6 +763,9 @@ impl<'de> Deserialize<'de> for ModuleManifest {
         manifest.confirm_operations = wire
             .confirm_operations
             .and_then(|value| decode_confirm_operations(&manifest, &value).ok());
+        manifest.routine_operations = wire
+            .routine_operations
+            .and_then(|value| decode_routine_operations(&value).ok());
         manifest
             .validate_capability_grammar()
             .map_err(D::Error::custom)?;
@@ -3322,6 +3349,89 @@ pub fn validate_hello_confirm_operations(hello: &Value) -> Result<(), ConfirmOpe
         return Ok(());
     };
     decode_confirm_operations(&manifest, value).map(|_| ())
+}
+
+/// A shape or membership fault in [`ModuleManifest::routine_operations`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RoutineOperationsError {
+    /// The wire value is not an array of strings.
+    NotAList,
+    /// The list holds more than [`MAX_CONFIRM_OPERATIONS`] names.
+    TooMany { count: usize },
+    /// The same name appears more than once.
+    DuplicateOperation { operation: String },
+    /// The name is not in the decoded `confirm_operations` list.
+    NotInConfirmOperations { operation: String },
+}
+
+impl fmt::Display for RoutineOperationsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAList => f.write_str("routine_operations must be an array of operation names"),
+            Self::TooMany { count } => write!(
+                f,
+                "routine_operations lists {count} names, more than {MAX_CONFIRM_OPERATIONS}"
+            ),
+            Self::DuplicateOperation { operation } => {
+                write!(f, "routine_operations names '{operation}' more than once")
+            }
+            Self::NotInConfirmOperations { operation } => write!(
+                f,
+                "routine_operations names {operation}, which is not in confirm_operations"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RoutineOperationsError {}
+
+fn decode_routine_operations(value: &Value) -> Result<Vec<String>, RoutineOperationsError> {
+    let list = value.as_array().ok_or(RoutineOperationsError::NotAList)?;
+    if list.len() > MAX_CONFIRM_OPERATIONS {
+        return Err(RoutineOperationsError::TooMany { count: list.len() });
+    }
+    let operations =
+        Vec::<String>::deserialize(value).map_err(|_| RoutineOperationsError::NotAList)?;
+    let mut seen = HashSet::new();
+    for operation in &operations {
+        if !seen.insert(operation.as_str()) {
+            return Err(RoutineOperationsError::DuplicateOperation {
+                operation: operation.clone(),
+            });
+        }
+    }
+    Ok(operations)
+}
+
+/// Checks a raw HELLO's `routine_operations` so the daemon can diagnose invalid lists.
+///
+/// [`RoutineOperationsError::NotInConfirmOperations`] means the daemon must
+/// refuse HELLO with `invalid_manifest`, using the error's message. Every other
+/// error is a shape fault: decoding drops the whole list and the daemon warns
+/// without refusing HELLO on that basis. Shape checks run before membership
+/// checks, which use the decoded `confirm_operations` (absent or dropped is
+/// empty). An omitted `routine_operations` succeeds; an explicit `null` is a
+/// shape fault.
+pub fn validate_hello_routine_operations(hello: &Value) -> Result<(), RoutineOperationsError> {
+    let Some(manifest_value) = hello.get("manifest") else {
+        return Ok(());
+    };
+    let Some(value) = manifest_value.get("routine_operations") else {
+        return Ok(());
+    };
+    let operations = decode_routine_operations(value)?;
+    let Ok(manifest) = ModuleManifest::deserialize(manifest_value) else {
+        return Ok(()); // A manifest that failed to decode is already refused.
+    };
+    let confirm_operations = manifest.confirm_operations.as_deref().unwrap_or_default();
+    if let Some(operation) = operations
+        .into_iter()
+        .find(|operation| !confirm_operations.contains(operation))
+    {
+        return Err(RoutineOperationsError::NotInConfirmOperations { operation });
+    }
+    Ok(())
 }
 
 /// Operation exposed on the management plane.

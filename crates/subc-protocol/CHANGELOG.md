@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.39.10
+
+- Add optional manifest `routine_operations` and its builder method. Decoding
+  drops malformed lists; HELLO validation identifies names outside the decoded
+  `confirm_operations` list. Document `app_only` as an operator presence refusal
+  reason. Manifests without the new field keep their existing wire encoding.
+
 ## 0.39.9
 
 - Define the additive channel-0 `presence.request` exchange and its

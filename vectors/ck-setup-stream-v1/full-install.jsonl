@@ -1,0 +1,43 @@
+{"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":"0.17.10"}
+{"parts":[{"action":"install","component":"core","download_bytes":12047987,"from_version":null,"limit":null,"name":"Daemon (subconscious)","planned":"would install","version":"0.17.10"},{"action":"install","component":"claustrum","download_bytes":24092650,"from_version":null,"limit":null,"name":"Credential Vault (claustrum)","planned":"would install","version":"0.8.0"},{"action":"install","component":"synapse","download_bytes":496,"from_version":null,"limit":null,"name":"Local AI Engine (synapse)","planned":"would install","version":"0.1.0"}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":36141133,"type":"plan"}
+{"body":[],"choices":[{"detail":[],"label":"Install","tone":null},{"detail":[],"label":"Cancel","tone":null}],"id":1,"kind":"confirm_plan","leave":"Cancel setup","schema":"ck.setup.event/v1","selected":0,"seq":3,"title":"Install CortexKit?","type":"question"}
+{"body":["Is this your first CortexKit computer, or are you adding one to computers you already have?"],"choices":[{"detail":[],"label":"This is my first CortexKit computer","tone":null},{"detail":[],"label":"Add this computer to my other computers","tone":null}],"id":2,"kind":"computer","leave":"Skip","schema":"ck.setup.event/v1","selected":0,"seq":4,"title":"Your computers","type":"question"}
+{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":5,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":6,"state":"working","text":"downloading","total_bytes":251,"type":"part"}
+{"component":"core","done_bytes":251,"schema":"ck.setup.event/v1","seq":7,"state":"working","text":"downloading","total_bytes":251,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":8,"state":"working","text":"downloading","total_bytes":263,"type":"part"}
+{"component":"core","done_bytes":263,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"downloading","total_bytes":263,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":10,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
+{"component":"core","done_bytes":300,"schema":"ck.setup.event/v1","seq":11,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":12,"state":"working","text":"downloading","total_bytes":315,"type":"part"}
+{"component":"core","done_bytes":315,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"downloading","total_bytes":315,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":14,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
+{"component":"core","done_bytes":270,"schema":"ck.setup.event/v1","seq":15,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":16,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
+{"component":"core","done_bytes":270,"schema":"ck.setup.event/v1","seq":17,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":18,"state":"working","text":"downloading","total_bytes":12046318,"type":"part"}
+{"component":"core","done_bytes":12046318,"schema":"ck.setup.event/v1","seq":19,"state":"working","text":"downloading","total_bytes":12046318,"type":"part"}
+{"component":"core","schema":"ck.setup.event/v1","seq":20,"state":"done","text":"installed, running","type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":21,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":22,"state":"working","text":"downloading","total_bytes":12046330,"type":"part"}
+{"component":"claustrum","done_bytes":12046330,"schema":"ck.setup.event/v1","seq":23,"state":"working","text":"downloading","total_bytes":12046330,"type":"part"}
+{"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"downloading","total_bytes":12046320,"type":"part"}
+{"component":"claustrum","done_bytes":12046320,"schema":"ck.setup.event/v1","seq":25,"state":"working","text":"downloading","total_bytes":12046320,"type":"part"}
+{"component":"claustrum","schema":"ck.setup.event/v1","seq":26,"state":"done","text":"installed","type":"part"}
+{"kind":"recovery_key","schema":"ck.setup.event/v1","seq":27,"text":"Create your recovery key in the app.","type":"summary_note"}
+{"component":"synapse","done_bytes":null,"schema":"ck.setup.event/v1","seq":28,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":29,"state":"working","text":"downloading","total_bytes":199,"type":"part"}
+{"component":"synapse","done_bytes":199,"schema":"ck.setup.event/v1","seq":30,"state":"working","text":"downloading","total_bytes":199,"type":"part"}
+{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":31,"state":"working","text":"downloading","total_bytes":297,"type":"part"}
+{"component":"synapse","done_bytes":297,"schema":"ck.setup.event/v1","seq":32,"state":"working","text":"downloading","total_bytes":297,"type":"part"}
+{"component":"synapse","schema":"ck.setup.event/v1","seq":33,"state":"done","text":"installed","type":"part"}
+{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":34,"state":"working","text":"setting up the message hub","total_bytes":null,"type":"part"}
+{"component":"core","schema":"ck.setup.event/v1","seq":35,"state":"limited","text":"installed; the message hub isn't ready yet: hub approval was declined or unavailable. Run ck callosum hub set self later.","type":"part"}
+{"body":["Your agents can find code, memories, notes and skills by what they mean, not only by exact words. It's used by code search, memory and history search, and skill search.","Any language, embedding only: Qwen3 Embedding 0.6B, an embedding model from huggingface.co, published by Qwen (Alibaba Cloud).","Results won't be reordered by a reranker on this computer.","This model runs on this computer. Your text never leaves it."],"choices":[{"detail":[],"label":"Any language, embedding only (recommended) — about 1.2 GB","tone":null},{"detail":[],"label":"Not now — search by exact words","tone":null}],"id":3,"kind":"search_models","leave":"Skip","schema":"ck.setup.event/v1","selected":0,"seq":36,"title":"Search by meaning","type":"question"}
+{"component":"synapse","done_bytes":600000000,"schema":"ck.setup.event/v1","seq":37,"state":"model_download","text":"downloading the model, 600 MB of 1.2 GB","total_bytes":1203010848,"type":"part"}
+{"kind":"text","schema":"ck.setup.event/v1","seq":38,"text":"Qwen3 Embedding 0.6B: installed.","type":"summary_note"}
+{"component":"synapse","schema":"ck.setup.event/v1","seq":39,"state":"done","text":"search models ready","type":"part"}
+{"body":[],"choices":[{"detail":[""],"label":"Open","tone":null},{"detail":[""],"label":"Balanced","tone":null},{"detail":[""],"label":"Careful","tone":null},{"detail":[""],"label":"Locked","tone":null}],"id":4,"kind":"safety_level","leave":"Not now","schema":"ck.setup.event/v1","selected":1,"seq":40,"title":"Safety level","type":"question"}
+{"kind":"text","schema":"ck.setup.event/v1","seq":41,"text":"Safety level: Balanced (nothing changed)","type":"summary_note"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":42,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
+{"exit_code":0,"schema":"ck.setup.event/v1","seq":43,"type":"end"}

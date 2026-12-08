@@ -347,6 +347,18 @@ impl ReleaseArtifactSource {
         let archive = temp.join(&archive_name);
         #[cfg(unix)]
         file_modes::create_new_file(&archive, 0o600)?;
+        let progress = |done_bytes| {
+            super::presentation::emit(super::presentation::SetupEvent::DownloadProgress {
+                component,
+                state: super::presentation::PartState::Working {
+                    phrase: "downloading".into(),
+                },
+                done_bytes: Some(done_bytes),
+                total_bytes: Some(asset.bytes),
+                redraw_terminal: false,
+            });
+        };
+        progress(0);
         release_index::download(&asset.url, &archive)
             .map_err(|raw| self.network_download_error(binary, &raw))?;
         file_modes::set_new_file_mode(&archive, 0o600)?;
@@ -360,6 +372,7 @@ impl ReleaseArtifactSource {
         let archive_bytes = fs::metadata(&archive)
             .map_err(|error| format!("could not inspect {archive_name}: {error}"))?
             .len();
+        progress(archive_bytes);
         println!(
             "  downloaded and verified {binary} ({})",
             format_mebibytes(archive_bytes)
@@ -726,7 +739,7 @@ pub(super) fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
     }
 }
 
-fn installed_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
+pub(super) fn installed_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
     let desired = desired_binary_path(binary_home, binary);
     if cfg!(target_os = "macos") && binary == "ck-subc" && !desired.is_file() {
         return binary_home.join("ck-subc");

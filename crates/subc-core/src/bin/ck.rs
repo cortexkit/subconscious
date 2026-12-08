@@ -435,7 +435,7 @@ fn record_test_probe(path: &Path) {
 pub(crate) async fn main() {
     let argv = env::args_os().collect::<Vec<_>>();
     let ckni = argv.first().map(Path::new).is_some_and(invoked_as_ckni);
-    ck_help::dispatch_early(&argv, ckni);
+    ck_help::dispatch_early(&argv, ckni).await;
     match run(argv).await {
         Ok(()) => process::exit(0),
         Err(err @ CkError::NotSetUp { json: true }) => {

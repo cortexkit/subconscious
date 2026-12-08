@@ -202,11 +202,18 @@ impl<W: Write> TerminalRenderer<W> {
                 removing,
             } => self.start(parts, total_download_bytes, dry_run, removing),
             SetupEvent::Part { component, state } => self.change_part(component, state),
+            SetupEvent::DownloadProgress {
+                component,
+                state,
+                redraw_terminal: true,
+                ..
+            } => self.change_part(component, state),
+            SetupEvent::DownloadProgress { .. } => Ok(()),
             SetupEvent::Prompt { sentence } => self.announce_prompt(sentence),
             // The plain screen leaves the announcement where it printed it.
             SetupEvent::PromptEnded => Ok(()),
             SetupEvent::Notice { line } => self.visible_notice(&line),
-            SetupEvent::SummaryNote { line } => {
+            SetupEvent::SummaryNote { line } | SetupEvent::StreamNote { line, .. } => {
                 self.log.line(&line)?;
                 self.summary_notes.push(line);
                 Ok(())
@@ -812,6 +819,9 @@ mod tests {
             planned: "would install".into(),
             download_bytes: bytes,
             limit: None,
+            action: "install",
+            version: None,
+            from_version: None,
         }
     }
 

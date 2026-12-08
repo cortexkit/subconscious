@@ -1545,6 +1545,8 @@ mod tests {
             releases,
             unowned_binaries: BTreeMap::new(),
             available_core_version: None,
+            release_versions: BTreeMap::new(),
+            installed_versions: BTreeMap::new(),
             claustrum_release: Some((
                 format!("claustrum-v{BUS_VAULT_FLOOR}"),
                 BUS_VAULT_FLOOR.parse().ok(),

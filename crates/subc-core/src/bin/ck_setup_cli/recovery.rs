@@ -404,21 +404,24 @@ impl<'a> Offer<'a> {
         if joining && membership != Membership::Fleet {
             return Ok(false);
         }
-        self.run_with_status(status, membership)?;
+        self.run_with_status(status, membership, true)?;
         Ok(true)
     }
 
     pub(super) fn after_join(&mut self) -> Result<(), String> {
         let status = self.status();
-        self.run_with_status(status, Membership::Fleet)
+        // The stream leaves sign-in and pairing to the app. Do not wait for
+        // a key ID to appear as a result of a join that setup did not run.
+        self.run_with_status(status, Membership::Fleet, self.session.stream().is_none())
     }
 
     fn run_with_status(
         &mut self,
         mut status: Option<Status>,
         membership: Membership,
+        wait_for_fleet: bool,
     ) -> Result<(), String> {
-        if self.may_ask && membership == Membership::Fleet {
+        if self.may_ask && membership == Membership::Fleet && wait_for_fleet {
             // Only a running vault that has read the hub knows the other computer's key ID.
             status = status.map(|status| {
                 retry_fleet_status(status, |first_retry| {
@@ -431,6 +434,13 @@ impl<'a> Offer<'a> {
             });
         }
         let summary = match decide(status.as_ref(), self.may_ask, membership) {
+            Decision::Create | Decision::CreateLater if self.session.stream().is_some() => {
+                presentation::emit(SetupEvent::StreamNote {
+                    kind: "recovery_key",
+                    line: "Create your recovery key in the app.".into(),
+                });
+                return Ok(());
+            }
             Decision::Create => self.ask_if_healthy(None)?,
             Decision::Import(id) => self.ask_if_healthy(Some(id))?,
             decision => self.report_decision(decision, membership),
@@ -553,6 +563,9 @@ impl<'a> Offer<'a> {
     }
 
     fn ask_and_run(&mut self, id: Option<&str>) -> Result<Summary, String> {
+        if let (Some(stream), Some(id)) = (self.session.stream(), id) {
+            return self.import_from_stream(stream, id);
+        }
         let question = question(id.is_some());
         let choice = if let Some(screen) = self.session.screen() {
             screen.ask(question)
@@ -619,6 +632,78 @@ impl<'a> Offer<'a> {
         }
         terminal.map_err(|error| error.to_string())?;
         Ok(attempt.summary)
+    }
+
+    fn import_from_stream(
+        &mut self,
+        stream: &presentation::SetupStream,
+        id: &str,
+    ) -> Result<Summary, String> {
+        let mut body = "Enter the 24 recovery words from your other computer.";
+        loop {
+            let Some(words) = stream.recovery_words(body) else {
+                self.session.important(IMPORT_LATER);
+                return Ok(Summary::NotNow);
+            };
+            if words.as_ref().len() > 4096
+                || words
+                    .as_ref()
+                    .split(|b| b.is_ascii_whitespace())
+                    .filter(|word| !word.is_empty())
+                    .count()
+                    != 24
+            {
+                body = "Enter all 24 recovery words and try again.";
+                continue;
+            }
+            let mut runner = StreamRunner {
+                offer: self,
+                stream,
+                words: Some(words),
+                refused: None,
+            };
+            // From the moment the vault can be stopped, Ctrl+C must leave
+            // setup alive long enough to finish the terminal runner's restart.
+            let stop = stream.defer_stop_for_recovery();
+            let attempt = execute(&mut runner, Action::Import(id, None));
+            let refused = runner.refused;
+            drop(runner);
+            self.interrupted = stop.finish() || attempt.interrupted;
+            if let Some(error) = attempt.restart_error {
+                if self.interrupted {
+                    presentation::log(&error);
+                    stream.error("vault_restart_failed", "Could not start the Credential Vault again. Run \"ck module start claustrum\" to try again.", true);
+                }
+                return Err(error);
+            }
+            if self.interrupted {
+                return Err("Recovery key setup was interrupted.".into());
+            }
+            match refused {
+                Some(10 | 11 | 26) | None => return Ok(attempt.summary),
+                Some(_) => body = "The recovery words couldn't be imported. Check them and try again, or skip this step.",
+            }
+        }
+    }
+
+    fn set_running(&self, running: bool) -> Result<(), String> {
+        self.control
+            .as_ref()
+            .ok_or("Setup could not reach the daemon.")?
+            .set_vault_recovery_running(running)
+    }
+
+    fn wait_healthy(&self) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + HEALTH_TIMEOUT;
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            if self.healthy(remaining) {
+                return Ok(());
+            }
+            std::thread::sleep(
+                POLL_INTERVAL.min(deadline.saturating_duration_since(std::time::Instant::now())),
+            );
+        }
+        Err("The Credential Vault did not report healthy within 60 seconds. Run \"ck health claustrum\" to check it.".into())
     }
 }
 
@@ -703,26 +788,111 @@ struct TerminalRunner<'a, 'b> {
     was_interrupted: bool,
 }
 
-impl Runner for TerminalRunner<'_, '_> {
+struct StreamRunner<'a, 'b> {
+    offer: &'a Offer<'b>,
+    stream: &'a presentation::SetupStream,
+    words: Option<presentation::SecretWords>,
+    refused: Option<i32>,
+}
+
+impl Runner for StreamRunner<'_, '_> {
     fn set_running(&mut self, running: bool) -> Result<(), String> {
-        self.offer
-            .control
-            .as_ref()
-            .ok_or("Setup could not reach the daemon.")?
-            .set_vault_recovery_running(running)
+        self.offer.set_running(running)
     }
 
     fn wait_healthy(&mut self) -> Result<(), String> {
-        let deadline = std::time::Instant::now() + HEALTH_TIMEOUT;
-        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
-            if self.offer.healthy(remaining) {
-                return Ok(());
-            }
-            std::thread::sleep(
-                POLL_INTERVAL.min(deadline.saturating_duration_since(std::time::Instant::now())),
-            );
+        self.offer.wait_healthy()
+    }
+
+    fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit> {
+        let words = self.words.take().expect("one import per recovery answer");
+        let Some(status) = import_words(self.stream, self.offer.ck(), args, words.as_ref())? else {
+            return Ok(Exit::Interrupted);
+        };
+        if status.success() {
+            Ok(Exit::Success)
+        } else if child_interrupted(status) {
+            Ok(Exit::Interrupted)
+        } else {
+            let code = status.code().unwrap_or(1);
+            self.refused = Some(code);
+            Ok(Exit::Refused(code))
         }
-        Err("The Credential Vault did not report healthy within 60 seconds. Run \"ck health claustrum\" to check it.".into())
+    }
+
+    fn acknowledge(&mut self) -> io::Result<Exit> {
+        unreachable!("recovery words are never created in the stream")
+    }
+
+    fn interrupted(&mut self) -> bool {
+        self.stream.stopping()
+    }
+
+    fn notice(&mut self, line: &str) {
+        self.offer.session.important(line);
+    }
+}
+
+fn import_words(
+    stream: &presentation::SetupStream,
+    mut ck: Command,
+    args: &[&OsStr],
+    words: &[u8],
+) -> io::Result<Option<std::process::ExitStatus>> {
+    // The import reads until EOF. Even if a child accidentally echoes the
+    // secret, neither its stdout nor its stderr belongs in setup's log.
+    ck.arg("auth")
+        .args(args)
+        .arg("--words-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(not(windows))]
+    let Some(mut child) = stream.spawn_recovery_child(|| ck.spawn())?
+    else {
+        return Ok(None);
+    };
+    #[cfg(windows)]
+    let Some(subc_jobobject::ContainedChild { mut child, job }) =
+        stream.spawn_recovery_child(|| subc_jobobject::spawn_contained(&mut ck))?
+    else {
+        return Ok(None);
+    };
+    let result = child
+        .stdin
+        .take()
+        .expect("piped import input")
+        .write_all(words);
+    #[cfg(not(windows))]
+    let status = child.wait()?;
+    #[cfg(windows)]
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        // Without a console, stop the job: ck dispatches the importer as a
+        // separate child on Windows, so killing just ck wouldn't stop it.
+        if stream.stopping() {
+            if job.terminate().is_err() {
+                drop(job);
+            }
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    if status.success() {
+        result?;
+    }
+    Ok(Some(status))
+}
+
+impl Runner for TerminalRunner<'_, '_> {
+    fn set_running(&mut self, running: bool) -> Result<(), String> {
+        self.offer.set_running(running)
+    }
+
+    fn wait_healthy(&mut self) -> Result<(), String> {
+        self.offer.wait_healthy()
     }
 
     fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit> {

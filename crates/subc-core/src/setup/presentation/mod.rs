@@ -6,6 +6,7 @@
 
 mod render;
 mod screen;
+mod stream;
 
 #[doc(hidden)]
 pub use render::ask_model_download;
@@ -13,10 +14,13 @@ pub use render::ask_model_download;
 pub use render::model_download_progress_text;
 pub(crate) use render::{command_output, diagnostic};
 pub use render::{SetupLog, TerminalRenderer, TerminalSession};
+#[cfg(unix)]
+pub use screen::signal_setup_group;
 pub use screen::{
     confirm_question, full_screen_wanted, model_download_question, search_unavailable_question,
     ScreenRenderer, ScreenSession, SearchModelChoice, SetupSession,
 };
+pub use stream::{RecoveryStop, SecretWords, SetupStream, StreamQuestion};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +44,9 @@ pub struct SetupPart {
     pub download_bytes: u64,
     /// A known limitation to report if the part otherwise succeeds.
     pub limit: Option<String>,
+    pub action: &'static str,
+    pub version: Option<String>,
+    pub from_version: Option<String>,
 }
 
 /// The presentation state of one planned part.
@@ -68,6 +75,14 @@ pub enum SetupEvent {
         component: Component,
         state: PartState,
     },
+    /// Byte counters supplement the display state without changing the terminal's redraws.
+    DownloadProgress {
+        component: Component,
+        state: PartState,
+        done_bytes: Option<u64>,
+        total_bytes: Option<u64>,
+        redraw_terminal: bool,
+    },
     /// A plain-language announcement immediately before an OS or tool prompt.
     Prompt { sentence: String },
     /// The prompt announced last has been answered or has gone away.
@@ -76,6 +91,8 @@ pub enum SetupEvent {
     Notice { line: String },
     /// An optional follow-up that belongs in the closing summary.
     SummaryNote { line: String },
+    /// A follow-up that the stream reader can offer as an action.
+    StreamNote { kind: &'static str, line: String },
     /// Detailed diagnostics. Normal terminal mode writes these only to the log.
     Log { line: String },
     /// The person declined an existing setup question.
@@ -252,12 +269,33 @@ pub fn parts(
     Component::ALL
         .into_iter()
         .filter(|component| included.contains(component))
-        .map(|component| SetupPart {
-            component,
-            name: part_name(component),
-            planned: planned_phrase(observed, plan, request, component),
-            download_bytes: downloads.get(&component).copied().unwrap_or(0),
-            limit: limitation(observed, plan, component),
+        .map(|component| {
+            let (action, planned, upgrade) = planned_action(observed, plan, request, component);
+            let from_version = upgrade.map(|(from, _)| from).or_else(|| {
+                observed
+                    .installed_versions
+                    .get(&component)
+                    .map(String::as_str)
+            });
+            let version = match action {
+                "remove" => None,
+                "update" => upgrade.map(|(_, to)| to),
+                "install" => observed
+                    .release_versions
+                    .get(&component)
+                    .map(String::as_str),
+                _ => from_version,
+            };
+            SetupPart {
+                component,
+                name: part_name(component),
+                planned,
+                download_bytes: downloads.get(&component).copied().unwrap_or(0),
+                limit: limitation(observed, plan, component),
+                action,
+                version: version.map(str::to_owned),
+                from_version: from_version.map(str::to_owned),
+            }
         })
         .collect()
 }
@@ -283,12 +321,12 @@ pub fn part_name(component: Component) -> String {
     }
 }
 
-fn planned_phrase(
+fn planned_action<'a>(
     observed: &SetupObserved,
-    plan: &SetupPlan,
+    plan: &'a SetupPlan,
     request: &SetupRequest,
     component: Component,
-) -> String {
+) -> (&'static str, String, Option<(&'a str, &'a str)>) {
     if request.uninstall
         || plan.operations.iter().any(|operation| {
             matches!(
@@ -297,7 +335,7 @@ fn planned_phrase(
             )
         })
     {
-        return "would remove".into();
+        return ("remove", "would remove".into(), None);
     }
     let installs = plan.operations.iter().any(|operation| {
         matches!(
@@ -311,9 +349,9 @@ fn planned_phrase(
             .iter()
             .find(|outcome| matches!(outcome, PlanOutcome::UpgradeAvailable { target, .. } if target.component == component))
         {
-            return format!("would update {from} → {to}");
+            return ("update", format!("would update {from} → {to}"), Some((from, to)));
         }
-        return "would install".into();
+        return ("install", "would install".into(), None);
     }
     if observed.component_state(component) == ComponentState::Correct
         && !plan
@@ -321,12 +359,12 @@ fn planned_phrase(
             .iter()
             .any(|operation| operation.component() == Some(component) && operation.mutates())
     {
-        return "already current".into();
+        return ("keep", "already current".into(), None);
     }
     if observed.component_state(component) == ComponentState::Configured {
-        return "would register".into();
+        return ("configure", "would register".into(), None);
     }
-    "would configure".into()
+    ("configure", "would configure".into(), None)
 }
 
 fn limitation(observed: &SetupObserved, plan: &SetupPlan, component: Component) -> Option<String> {

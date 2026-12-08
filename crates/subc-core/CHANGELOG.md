@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.108
+
+- Add `ck setup --stream` for interactive setup over JSON Lines, including
+  progress, choices, and private input for importing an existing recovery key.
+
 ## 0.24.107
 
 - Offer to create or import a Credential Vault recovery key during interactive setup.

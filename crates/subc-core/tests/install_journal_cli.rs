@@ -142,13 +142,39 @@ fn bootstrap_kill_after_write_ahead_is_recovered_by_the_verified_temporary_ck() 
     assert!(fixture.journal().is_file());
     assert!(!fixture.public().exists());
     assert!(!fixture.manifest().exists());
-    ok(fixture.install().output().unwrap());
+    let output = fixture.install().output().unwrap();
+    let placed = format!(
+        "Placed ck at {}; ck setup will record ownership.\n",
+        fixture.public().display()
+    );
+    assert_eq!(output.stdout, placed.as_bytes());
+    assert_eq!(
+        output.stderr, b"",
+        "bootstrap recovery is silent on success"
+    );
+    ok(output);
     assert!(fixture.public().is_file());
     assert!(
         fixture.journal().is_file(),
         "bootstrap owes ownership to installed setup"
     );
     assert!(!fixture.manifest().exists());
+}
+
+#[test]
+fn bootstrap_bad_arguments_print_only_the_existing_refusal() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command(&fixture.extracted)
+        .arg("__install-bootstrap")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    assert_eq!(
+        output.stderr,
+        b"refusal: __install-bootstrap requires the archive digest and release version\n"
+    );
 }
 
 #[test]

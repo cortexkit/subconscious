@@ -607,6 +607,9 @@ fn matches_confirmed_setup(
 }
 
 fn stable_observation(mut observed: SetupObserved) -> SetupObserved {
+    // Row metadata supplements the display; it is not an input to the plan.
+    observed.release_versions.clear();
+    observed.installed_versions.clear();
     // The choice to treat a release as unavailable matters; the wording of a
     // network failure does not change which targets the user approved.
     for release in observed.releases.values_mut() {

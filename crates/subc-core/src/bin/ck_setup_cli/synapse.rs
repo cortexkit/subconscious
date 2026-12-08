@@ -4,7 +4,9 @@ use ck_ui::setup::Question;
 use serde_json::{json, Value};
 use subc_control::ClientControlRequest;
 use subc_core::setup::{
-    presentation::{self, PartState, SetupEvent, SetupSession, MODEL_DOWNLOAD_CONTINUES},
+    presentation::{
+        self, PartState, SetupEvent, SetupSession, StreamQuestion, MODEL_DOWNLOAD_CONTINUES,
+    },
     Component, SynapseBackendCheck,
 };
 use tokio::time;
@@ -55,8 +57,12 @@ pub(super) async fn offer(
 
     let picked = if may_ask {
         let choices = offers.iter().map(Offer::choice).collect::<Vec<_>>();
-        ask(session, presentation::model_download_question(&choices))
-            .and_then(|index| offers.get(index))
+        ask(
+            session,
+            presentation::model_download_question(&choices),
+            StreamQuestion::new("search_models", "Skip"),
+        )
+        .and_then(|index| offers.get(index))
     } else {
         None
     };
@@ -68,7 +74,7 @@ pub(super) async fn offer(
     };
 
     let watch = download_offer(&mut client, picked, progress, report_download);
-    let installed = if session.screen().is_some() {
+    let installed = if session.screen().is_some() || session.stream().is_some() {
         watch.await
     } else {
         tokio::select! {
@@ -104,7 +110,11 @@ fn unavailable_reason(check: SynapseBackendCheck) -> Option<&'static str> {
 
 fn show_unavailable(session: &SetupSession, may_ask: bool, reason: &str) {
     if may_ask {
-        ask(session, presentation::search_unavailable_question(reason));
+        ask(
+            session,
+            presentation::search_unavailable_question(reason),
+            StreamQuestion::new("search_unavailable", "Continue"),
+        );
     } else {
         presentation::emit(SetupEvent::SummaryNote {
             line: reason.into(),
@@ -112,7 +122,10 @@ fn show_unavailable(session: &SetupSession, may_ask: bool, reason: &str) {
     }
 }
 
-fn ask(session: &SetupSession, question: Question) -> Option<usize> {
+fn ask(session: &SetupSession, question: Question, meta: StreamQuestion<'_>) -> Option<usize> {
+    if let Some(stream) = session.stream() {
+        return stream.ask(question, meta);
+    }
     if let Some(screen) = session.screen() {
         return screen.ask(question);
     }
@@ -207,7 +220,7 @@ mod wire {
 
     pub(super) enum Status {
         Installed,
-        Waiting(String),
+        Waiting(ModelProgress),
     }
 
     pub(super) fn job_status(reply: &Value) -> Result<Status, DownloadError> {
@@ -236,14 +249,31 @@ mod wire {
             Some("verifying") => "verifying".into(),
             _ => "waiting for the model download".into(),
         };
-        Ok(Status::Waiting(phrase))
+        let downloading = reply["state"] == "downloading";
+        Ok(Status::Waiting(ModelProgress {
+            phrase,
+            done_bytes: downloading.then(|| reply["bytes_done"].as_u64()).flatten(),
+            total_bytes: downloading.then(|| reply["bytes_total"].as_u64()).flatten(),
+        }))
     }
 }
 
-fn progress(phrase: String) {
-    presentation::emit(SetupEvent::Part {
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ModelProgress {
+    phrase: String,
+    done_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+}
+
+fn progress(progress: ModelProgress, redraw_terminal: bool) {
+    presentation::emit(SetupEvent::DownloadProgress {
         component: COMPONENT,
-        state: PartState::ModelDownload { phrase },
+        state: PartState::ModelDownload {
+            phrase: progress.phrase,
+        },
+        done_bytes: progress.done_bytes,
+        total_bytes: progress.total_bytes,
+        redraw_terminal,
     });
 }
 
@@ -291,7 +321,7 @@ fn report_download(model: &Model, result: Result<(), DownloadError>) {
 async fn download_offer(
     client: &mut impl ModelCalls,
     offer: &Offer,
-    mut progress: impl FnMut(String),
+    mut progress: impl FnMut(ModelProgress, bool),
     mut finished: impl FnMut(&Model, Result<(), DownloadError>),
 ) -> bool {
     let mut installed = true;
@@ -308,19 +338,22 @@ async fn download_offer(
 async fn download(
     client: &mut impl ModelCalls,
     id: &str,
-    mut report: impl FnMut(String),
+    mut report: impl FnMut(ModelProgress, bool),
 ) -> Result<(), DownloadError> {
     let mut reply = client
         .model_call(wire::DOWNLOAD, json!({"catalog_id": id}))
         .await?;
     let status_params = wire::status_params(&reply)?;
-    let mut last = String::new();
+    let mut last: Option<ModelProgress> = None;
     loop {
         match wire::job_status(&reply)? {
             wire::Status::Installed => return Ok(()),
-            wire::Status::Waiting(phrase) if phrase != last => {
-                last = phrase.clone();
-                report(phrase);
+            wire::Status::Waiting(update) if last.as_ref() != Some(&update) => {
+                let redraw_terminal = last
+                    .as_ref()
+                    .is_none_or(|last| last.phrase != update.phrase);
+                last = Some(update.clone());
+                report(update, redraw_terminal);
             }
             wire::Status::Waiting(_) => {}
         }

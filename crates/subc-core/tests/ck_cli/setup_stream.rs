@@ -1,0 +1,717 @@
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::process::CommandExt,
+    process::{Child, ChildStdin, Stdio},
+    sync::mpsc,
+    time::Duration,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+struct SetupRun {
+    child: Child,
+    input: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+    captured: Vec<String>,
+}
+
+impl SetupRun {
+    fn new(command: &mut Command) -> Self {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take();
+        let output = child.stdout.take().unwrap();
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(output);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if send.send(line).is_err() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        });
+        Self {
+            child,
+            input,
+            lines,
+            captured: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, command: Value) {
+        self.raw(&command.to_string());
+    }
+
+    fn raw(&mut self, line: &str) {
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn answer(&mut self, question: &Value, choice: Option<usize>) {
+        self.send(json!({"type":"answer", "id":question["id"], "choice":choice}));
+    }
+
+    fn next(&mut self) -> Value {
+        let line = self
+            .lines
+            .recv_timeout(TIMEOUT)
+            .unwrap_or_else(|error| panic!("{error} after {:?}", self.captured));
+        assert!(line.ends_with('\n'));
+        let event: Value =
+            serde_json::from_str(&line).unwrap_or_else(|error| panic!("{error}: {line}"));
+        self.captured.push(line);
+        assert_eq!(event["schema"], "ck.setup.event/v1");
+        assert_eq!(event["seq"], self.captured.len());
+        if self.captured.len() == 1 {
+            assert_eq!(event["type"], "start");
+        }
+        event
+    }
+
+    fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let value = self.next();
+            if predicate(&value) {
+                return value;
+            }
+            assert_ne!(value["type"], "end", "{:?}", self.captured);
+        }
+    }
+
+    fn event(&mut self, kind: &str) -> Value {
+        self.until(|value| value["type"] == kind)
+    }
+
+    fn question(&mut self, kind: &str) -> Value {
+        let question = self.event("question");
+        assert_eq!(question["kind"], kind, "{:?}", self.captured);
+        question
+    }
+
+    fn finish(mut self, code: i32, sample: Option<&str>) -> Vec<Value> {
+        let end = self.event("end");
+        if end["exit_code"] != code {
+            let start: Value = serde_json::from_str(&self.captured[0]).unwrap();
+            let log = start["log_path"]
+                .as_str()
+                .and_then(|path| fs::read_to_string(path).ok())
+                .unwrap_or_default();
+            panic!(
+                "expected exit {code}, got {end}; stream: {:?}; log: {log}",
+                self.captured
+            );
+        }
+        self.input.take();
+        assert!(matches!(
+            self.lines.recv_timeout(TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        assert_eq!(self.child.wait().unwrap().code(), Some(code));
+        let values = self
+            .captured
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect::<Vec<Value>>();
+        if let (Some(name), Some(directory)) = (sample, std::env::var_os("CK_RECORD_SETUP_STREAM"))
+        {
+            let mut recorded = self.captured.concat();
+            // Fixture directories and the log's timestamp change each run.
+            // Every other byte is the CLI's actual flushed output.
+            if let Some(log) = values[0]["log_path"].as_str() {
+                recorded = recorded.replace(log, "/example/state/cortexkit/setup/setup.log");
+            }
+            for value in &values {
+                if let Some(settings) = value["settings_path"].as_str() {
+                    recorded = recorded.replace(settings, "/example/config/cortexkit/subc.jsonc");
+                }
+            }
+            fs::write(
+                PathBuf::from(directory).join(format!("{name}.jsonl")),
+                recorded,
+            )
+            .unwrap();
+        }
+        values
+    }
+}
+
+impl Drop for SetupRun {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn stream_command(fixture: &SetupFixture, index: &SignedIndex, args: &[&str]) -> Command {
+    let mut command = fixture.command(index, args);
+    command.env("XDG_STATE_HOME", fixture._root.path().join("state"));
+    command
+}
+
+fn installed(name: &str) -> SetupFixture {
+    let fixture = SetupFixture::installed(name);
+    set_setup_managed_modes(&fixture);
+    fixture
+}
+
+fn mc_index(fixture: &SetupFixture) -> SignedIndex {
+    let mc = fixture_archive(fixture._root.path(), "ck-mc", "ck-mc-alpha.22464bf2", 0);
+    serve_signed_index(|base| setup_index(base, Some(&mc)))
+}
+
+#[test]
+fn setup_stream_refuses_bad_args_and_ckni_before_opening_setup() {
+    for (name, args) in [
+        (Some("bad-args"), vec!["setup", "--stream", "--yes"]),
+        (None, vec!["setup", "--stream", "-y"]),
+        (None, vec!["setup", "--stream", "--verbose"]),
+        (None, vec!["setup", "aft", "--stream", "--convert"]),
+        (None, vec!["setup", "join", "--stream"]),
+        (None, vec!["setup", "share-keys", "--stream"]),
+        (None, vec!["setup", "operator-prompt", "--stream"]),
+        (None, vec!["setup", "--stream", "--parent-window", "-1"]),
+        (None, vec!["setup", "--stream", "--with"]),
+        (None, vec!["setup", "--stream", "--uninstall", "aft"]),
+    ] {
+        let events = SetupRun::new(direct_ck_command().args(args)).finish(2, name);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1]["code"], "bad_args");
+        assert_eq!(events[1]["retry"], false);
+    }
+    let fixture = installed("setup-stream-ckni");
+    let ckni = fixture.tools.join("ckni");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ck-under-test"), &ckni).unwrap();
+    let mut command = Command::new(ckni);
+    isolate_ck_command(&mut command);
+    let events = SetupRun::new(command.args(["setup", "--stream"])).finish(2, None);
+    assert_eq!(events[1]["code"], "ckni");
+}
+
+#[test]
+fn setup_stream_dry_run_decline_and_leave_do_not_apply() {
+    let fixture = installed("setup-stream-no-apply");
+    let index = mc_index(&fixture);
+    let args = ["setup", "--stream", "mc"];
+    let mut dry = SetupRun::new(stream_command(&fixture, &index, &args).arg("--dry-run"));
+    let start = dry.next();
+    assert_eq!(start["dry_run"], true);
+    assert_eq!(start["version"], "0.17.9");
+    let plan = dry.event("plan");
+    let part = plan["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["component"] == "mc")
+        .unwrap();
+    assert_eq!(part["action"], "install");
+    assert!(part["download_bytes"].as_u64().unwrap() > 0);
+    assert!(dry
+        .finish(0, Some("dry-run"))
+        .iter()
+        .all(|event| event["type"] != "question"));
+
+    for (choice, name) in [(Some(1), "declined"), (None, "leave-question")] {
+        let mut run = SetupRun::new(&mut stream_command(&fixture, &index, &args));
+        let question = run.question("confirm_plan");
+        assert_eq!(question["leave"], "Cancel setup");
+        run.answer(&question, choice);
+        run.event("nothing_changed");
+        run.finish(0, Some(name));
+    }
+    let mut eof = SetupRun::new(&mut stream_command(&fixture, &index, &args));
+    eof.question("confirm_plan");
+    eof.input.take();
+    eof.event("nothing_changed");
+    eof.finish(0, None);
+    assert!(!fixture.data_home.join("cortexkit/bin/ck-mc").exists());
+}
+
+#[test]
+fn setup_stream_rejects_bad_commands_without_consuming_the_question() {
+    let fixture = installed("setup-stream-bad-command");
+    let index = mc_index(&fixture);
+    let mut run = SetupRun::new(&mut stream_command(
+        &fixture,
+        &index,
+        &["setup", "mc", "--stream"],
+    ));
+    let question = run.question("confirm_plan");
+    for line in [
+        "not JSON or an action".to_owned(),
+        json!({"type":"answer","id":question["id"]}).to_string(),
+        json!({"type":"answer","id":question["id"],"choice":99}).to_string(),
+        json!({"type":"answer","id":900,"choice":0}).to_string(),
+        json!({"type":"secret","id":question["id"],"words":"do-not-echo"}).to_string(),
+        "x".repeat(64 * 1024 + 1),
+    ] {
+        run.raw(&line);
+        let error = run.event("error");
+        assert_eq!(error["code"], "bad_command");
+        assert!(!error.to_string().contains("do-not-echo"));
+    }
+    run.answer(&question, Some(1));
+    run.finish(0, Some("bad-command"));
+}
+
+#[test]
+fn setup_stream_rejects_a_stale_plan() {
+    let fixture = installed("setup-stream-plan-changed");
+    let index = mc_index(&fixture);
+    let mut run = SetupRun::new(&mut stream_command(
+        &fixture,
+        &index,
+        &["setup", "mc", "--stream", "--first-computer"],
+    ));
+    let question = run.question("confirm_plan");
+    let path = fixture.config_home.join("cortexkit/subc.jsonc");
+    let original = fs::read(&path).unwrap();
+    let changed = [original, b"\n".to_vec()].concat();
+    fs::write(&path, &changed).unwrap();
+    run.answer(&question, Some(0));
+    let error = run.event("error");
+    assert_eq!(error["code"], "plan_changed");
+    assert_eq!(error["retry"], true);
+    run.finish(2, Some("plan-changed"));
+    assert_eq!(fs::read(path).unwrap(), changed);
+}
+
+#[test]
+fn setup_stream_failed_part_keeps_the_exact_cause_in_the_log() {
+    let fixture = installed("setup-stream-part-failed");
+    let archive = fixture_archive(fixture._root.path(), "ck-mc", "ck-mc-alpha.22464bf2", 0);
+    let index = serve_signed_index(|base| {
+        let (mut document, assets) = setup_index(base, Some(&archive));
+        document["components"]["mc"]["assets"][host_target()]["ck-mc"]["sha256"] =
+            json!("0".repeat(64));
+        (document, assets)
+    });
+    let mut run = SetupRun::new(&mut stream_command(
+        &fixture,
+        &index,
+        &["setup", "mc", "--stream", "--first-computer"],
+    ));
+    let start = run.next();
+    let question = run.question("confirm_plan");
+    run.answer(&question, Some(0));
+    let failed = run.until(|value| value["type"] == "part" && value["state"] == "failed");
+    assert_eq!(failed["component"], "mc");
+    assert!(failed["text"].as_str().unwrap().contains("See the log"));
+    assert!(run
+        .finish(1, Some("failed-part"))
+        .iter()
+        .all(|value| !value.to_string().contains("digest mismatch")));
+    assert!(fs::read_to_string(start["log_path"].as_str().unwrap())
+        .unwrap()
+        .contains("digest mismatch"));
+}
+
+#[test]
+fn setup_stream_stops_during_work_without_signalling_the_launcher_group() {
+    let fixture = installed("setup-stream-stop");
+    let index = mc_index(&fixture);
+    // Hold the component download so stop hits work, not an already completed run.
+    let curl = ["/usr/bin/curl", "/bin/curl"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .unwrap();
+    let reached = fixture._root.path().join("downloader-entered");
+    write_executable(
+        &fixture.tools.join("curl"),
+        &format!(
+            r#"#!/bin/sh
+for arg do
+    case "$arg" in
+        */ck-mc.zip) : > "$CK_TEST_DOWNLOADER_ENTERED"; exec sleep 60 ;;
+    esac
+done
+exec {curl} "$@"
+"#
+        ),
+    );
+    let command = stream_command(
+        &fixture,
+        &index,
+        &["setup", "mc", "--stream", "--first-computer"],
+    );
+    let marker = fixture._root.path().join("launcher-sigint");
+    let mut launcher = Command::new("/bin/sh");
+    launcher
+        .process_group(0)
+        .args([
+            "-c",
+            "trap ': > \"$CK_TEST_LAUNCHER_SIGINT\"; exit 42' INT; \"$@\"; exit $?",
+            "setup-launcher",
+        ])
+        .arg(command.get_program())
+        .args(command.get_args())
+        .env("CK_TEST_LAUNCHER_SIGINT", &marker)
+        .env("CK_TEST_DOWNLOADER_ENTERED", &reached);
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            launcher.env(name, value);
+        } else {
+            launcher.env_remove(name);
+        }
+    }
+    let mut run = SetupRun::new(&mut launcher);
+    let question = run.question("confirm_plan");
+    run.answer(&question, Some(0));
+    run.until(|value| value["component"] == "mc" && value["done_bytes"] == 0);
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while !reached.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "setup did not start the downloader"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    run.send(json!({"type":"stop"}));
+    run.event("stopping");
+    run.finish(130, Some("stopped"));
+    assert!(!marker.exists(), "stop signalled the launcher's group");
+}
+
+fn synapse_index(
+    base: &str,
+    fixture: &SetupFixture,
+    usable: bool,
+) -> (Value, BTreeMap<String, Vec<u8>>) {
+    let (mut document, mut assets) = fresh_setup_index(base, fixture);
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --check-backend ]; then exit {}; fi\necho 'ck-synapse 0.1.0'\n",
+        if usable { 0 } else { 2 }
+    );
+    let synapse = [
+        "ck-synapse",
+        "ck-synapse-worker-llama",
+        "ck-synapse-worker-ane-direct",
+    ]
+    .map(|binary| {
+        let archive = if binary == "ck-synapse" {
+            stored_zip(&[(binary, script.as_bytes())])
+        } else {
+            fixture_archive(fixture._root.path(), binary, &format!("{binary} 0.1.0"), 0)
+        };
+        let path = format!("/{binary}.zip");
+        let asset = fixture_asset(
+            format!("{base}{path}"),
+            sha256_hex(&archive),
+            archive.len() as u64,
+            Some("0.1.0"),
+        );
+        assets.insert(path, archive);
+        (binary, asset)
+    });
+    document["components"]["synapse"] =
+        index_component("synapse-v0.1.0", Some("0.1.0"), &host_target(), synapse);
+    (document, assets)
+}
+
+fn health_ok(module: &str) -> ScriptedControlStep {
+    let request = ClientControlRequest::SupervisorHealthProbe {
+        module_id: module.into(),
+    };
+    let response = serde_json::from_value(
+        json!({"op":"supervisor.health_probe","module_id":module,"status":"ok"}),
+    )
+    .unwrap();
+    ScriptedControlStep {
+        expected: request,
+        action: ScriptedControlAction::Reply(Box::new(response)),
+    }
+}
+
+// Some setup operations must use the owner-local endpoint even though the
+// same daemon serves module calls over its scripted TCP endpoint.
+async fn script_local(
+    daemon: &ScriptedDaemon,
+    sessions: Vec<Vec<(Value, Value)>>,
+) -> tokio::task::JoinHandle<()> {
+    use subc_transport::connection_file;
+    let socket = daemon.connection_file_path.with_file_name("setup.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let info = connection_file::read_for_client(&daemon.connection_file_path).unwrap();
+    connection_file::write_atomic_with_local_endpoint(
+        &daemon.connection_file_path,
+        &info,
+        Some(&connection_file::LocalEndpoint::Unix { path: socket }),
+    )
+    .unwrap();
+    tokio::spawn(async move {
+        for steps in sessions {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            subc_transport::authenticate_server(
+                &mut stream,
+                &info.key,
+                &info.daemon_id,
+                &info.daemon_ver,
+                TIMEOUT,
+            )
+            .await
+            .unwrap();
+            for (expected, reply) in steps {
+                let request = subc_transport::read_frame(&mut stream)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let value: Value = serde_json::from_slice(&request.body).unwrap();
+                assert_eq!(value, expected);
+                let frame = subc_protocol::Frame::build_with_version(
+                    request.header.ver,
+                    subc_protocol::FrameType::Response,
+                    request.header.flags,
+                    0,
+                    0,
+                    request.header.corr,
+                    serde_json::to_vec(&reply).unwrap(),
+                )
+                .unwrap();
+                subc_transport::write_frame(&mut stream, &frame)
+                    .await
+                    .unwrap();
+            }
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_stream_full_install_answers_search_and_safety() {
+    let fixture = SetupFixture::fresh("setup-stream-install");
+    let index = serve_signed_index(|base| synapse_index(base, &fixture, true));
+    let model = "qwen3-embedding-0.6b";
+    let devices = json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]});
+    let mut daemon = ScriptedDaemon::start_sessions("setup-stream-install", vec![
+        vec![
+            setup_hub_call("callosum", "callosum.devices_read", json!({}), Ok(devices)),
+            setup_hub_call("callosum", "callosum.hub_set", json!({"self":true,"only_if_lone":true}),
+                Err(subc_protocol::ErrorBody::new("fed_operator_confirmation_refused", "fixture decline"))),
+        ],
+        vec![
+            health_ok("synapse"),
+            setup_call("setup-model", "synapse", "models.catalog", json!({"runnable_here":true}),
+                Ok(json!({"models":[{"id":model,"name":"Qwen3 Embedding 0.6B","task":"embed","download_bytes":1203010848,"install_state":"not_installed","backends":[{"runnable":true}]}]}))),
+            setup_call("setup-model", "synapse", "models.download", json!({"catalog_id":model}),
+                Ok(json!({"job_id":"test-job","state":"downloading","bytes_done":600000000,"bytes_total":1203010848}))),
+            setup_call("setup-model", "synapse", "model.status", json!({"job_id":"test-job"}), Ok(json!({"state":"committed"}))),
+        ],
+    ]).await;
+    let safety = script_local(&daemon, vec![vec![no_module_approval()], vec![
+        (json!({"op":"config.safety_levels"}), json!({"op":"config.safety_levels","stamped":false,"matches":null,"nearest":null,"differs":[],"entries":[]})),
+        (json!({"op":"server.describe"}), json!({"op":"server.describe","subc_ops":[]})),
+        (json!({"op":"config.plan_level","level":"balanced"}), json!({"op":"config.plan_level","plans":[]})),
+    ]]).await;
+    let mut command = stream_command(
+        &fixture,
+        &index,
+        &["setup", "--stream", "--with", "claustrum,synapse"],
+    );
+    command.env("SUBC_CONNECTION_FILE", &daemon.connection_file_path);
+    let mut run = SetupRun::new(&mut command);
+    let plan = run.event("plan");
+    assert_eq!(plan["parts"][0]["version"], "0.17.10");
+    for (kind, choice) in [
+        ("confirm_plan", 0),
+        ("computer", 0),
+        ("search_models", 0),
+        ("safety_level", 1),
+    ] {
+        let question = run.question(kind);
+        run.answer(&question, Some(choice));
+    }
+    let lines = run.finish(0, Some("full-install"));
+    assert!(lines
+        .iter()
+        .any(|value| value["kind"] == "recovery_key" && value["type"] == "summary_note"));
+    assert!(lines
+        .iter()
+        .any(|value| value["state"] == "model_download" && value["done_bytes"] == 600000000));
+    assert!(lines.iter().any(|value| value["state"] == "working"
+        && value["done_bytes"].as_u64().is_some_and(|n| n > 0)
+        && value["done_bytes"] == value["total_bytes"]));
+    daemon.assert_complete().await;
+    tokio::time::timeout(TIMEOUT, safety)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn setup_stream_search_unavailable_and_join_are_follow_ups() {
+    let fixture = SetupFixture::fresh("setup-stream-search-unavailable");
+    let index = serve_signed_index(|base| synapse_index(base, &fixture, false));
+    let mut run = SetupRun::new(&mut stream_command(
+        &fixture,
+        &index,
+        &["setup", "--stream", "--with", "claustrum,synapse"],
+    ));
+    for (kind, choice) in [
+        ("confirm_plan", 0),
+        ("computer", 1),
+        ("search_unavailable", 0),
+    ] {
+        let question = run.question(kind);
+        run.answer(&question, Some(choice));
+    }
+    let lines = run.finish(0, Some("search-unavailable"));
+    assert!(lines
+        .iter()
+        .any(|value| value["type"] == "summary_note" && value["kind"] == "join_computers"));
+    assert!(lines.iter().all(|value| value["type"] != "secret_needed"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_stream_imports_recovery_words_only_on_child_stdin() {
+    recovery_word_fixture(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_stream_stop_during_import_restarts_the_vault_before_end() {
+    recovery_word_fixture(true).await;
+}
+
+fn no_module_approval() -> (Value, Value) {
+    (
+        json!({"op":"supervisor.authorize_module_control"}),
+        json!({"op":"supervisor.authorize_module_control","required":false}),
+    )
+}
+
+async fn recovery_word_fixture(stop_during_import: bool) {
+    let fixture = installed("setup-stream-secret");
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let key_id = "12".repeat(16);
+    let status = json!({"recovery_key_id":null,"recovery_change_pending":false,
+        "fleet_recovery_key_id":key_id,"fleet_recovery_key_conflict":false});
+    let auth = fixture.data_home.join("cortexkit/bin/ck-auth");
+    let fallback = fixture.tools.join("fixture-vault-auth");
+    fs::rename(&auth, &fallback).unwrap();
+    write_executable(
+        &auth,
+        &format!(
+            r#"#!/bin/sh
+case "$1" in
+  --ck-domain) echo 'Recovery fixture' ;;
+  --version) echo 'ck-auth {VAULT_VERSION}' ;;
+  status) echo '{status}' ;;
+  recovery-key)
+    test "$#" = 5 && test "$2" = import && test "$3" = --expect-id && test "$4" = '{key_id}' && test "$5" = --words-stdin || exit 91
+    words=$(cat)
+    printf '%s\n' "$words"
+    printf '%s\n' "$words" >&2
+    if [ "$words" = "$CK_TEST_IMPORT_WORDS" ]; then
+        : > "$CK_TEST_IMPORT_RECEIVED"
+        if [ "$CK_TEST_BLOCK_IMPORT" = 1 ]; then exec sleep 60; fi
+    else
+        exit 15
+    fi ;;
+  *) exec "$CK_TEST_VAULT_FALLBACK" "$@" ;;
+esac
+"#
+        ),
+    );
+    let attempts = if stop_during_import { 1 } else { 2 };
+    let mut daemon = ScriptedDaemon::start_sessions(
+        "setup-stream-secret",
+        (0..=attempts)
+            .map(|_| vec![health_ok("claustrum")])
+            .collect(),
+    )
+    .await;
+    let mut local = vec![no_module_approval()];
+    let list = || {
+        (
+            json!({"op":"supervisor.list"}),
+            json!({"op":"supervisor.list","modules":[]}),
+        )
+    };
+    for enabled in (0..attempts).flat_map(|_| [false, true]) {
+        local.extend([
+            list(),
+            (
+                json!({"op":"supervisor.set_enabled","module_id":"claustrum","enabled":enabled}),
+                json!({"op":"supervisor.ack","module_id":"claustrum","applied":true}),
+            ),
+            list(),
+        ]);
+    }
+    let control = script_local(&daemon, vec![local]).await;
+    let words = ["fixture-word"; 24].join(" ");
+    let wrong = ["fixture-mismatch"; 24].join(" ");
+    let marker = fixture._root.path().join("fake-import-received");
+    let mut command = stream_command(
+        &fixture,
+        &index,
+        &["setup", "claustrum", "--stream", "--add-computer"],
+    );
+    command
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env("CK_TEST_VAULT_FALLBACK", &fallback)
+        .env(
+            "CK_TEST_BLOCK_IMPORT",
+            if stop_during_import { "1" } else { "0" },
+        )
+        .env("CK_TEST_IMPORT_WORDS", &words)
+        .env("CK_TEST_IMPORT_RECEIVED", &marker);
+    let mut run = SetupRun::new(&mut command);
+    let start = run.next();
+    let mut event =
+        run.until(|value| matches!(value["type"].as_str(), Some("question" | "secret_needed")));
+    if event["type"] == "question" {
+        assert_eq!(event["kind"], "confirm_plan");
+        run.answer(&event, Some(0));
+        event = run.event("secret_needed");
+    }
+    assert_eq!(event["word_count"], 24);
+    if !stop_during_import {
+        run.send(json!({"type":"secret", "id":event["id"], "words":wrong}));
+        let retry = run.event("secret_needed");
+        assert_ne!(retry["id"], event["id"]);
+        event = retry;
+    }
+    run.send(json!({"type":"secret", "id":event["id"], "words":words}));
+    let lines = if stop_during_import {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while !marker.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "import did not read its input"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        run.send(json!({"type":"stop"}));
+        run.event("stopping");
+        run.finish(130, Some("stopped-recovery"))
+    } else {
+        let lines = run.finish(0, Some("recovery-words"));
+        assert!(lines.iter().any(|value| value["kind"] == "join_computers"));
+        assert!(lines
+            .iter()
+            .any(|value| value["text"] == "Recovery key: imported"));
+        lines
+    };
+    assert!(marker.exists());
+    let log = fs::read_to_string(start["log_path"].as_str().unwrap()).unwrap();
+    for phrase in ["fixture-word", "fixture-mismatch"] {
+        assert!(!log.contains(phrase));
+        assert!(lines
+            .iter()
+            .all(|value| !value.to_string().contains(phrase)));
+    }
+    daemon.assert_complete().await;
+    tokio::time::timeout(TIMEOUT, control)
+        .await
+        .unwrap()
+        .unwrap();
+}

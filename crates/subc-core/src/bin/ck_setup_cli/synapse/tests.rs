@@ -225,7 +225,7 @@ async fn model_download_reads_runnable_catalog_then_downloads_each_selected_mode
         download_offer(
             &mut fake,
             &offers[0],
-            |_| {},
+            |_, _| {},
             |model, result| {
                 reports.push((model.id, result.is_ok()));
             }
@@ -243,17 +243,23 @@ async fn model_download_reports_bytes_and_verification_before_commit() {
     fetching["bytes_total"] = json!(1_203_010_848);
     let mut fake = fake_synapse([fetching, status("verifying"), status("committed")]);
     let mut progress = Vec::new();
-    download(&mut fake, QWEN_EMBEDDING, |line| progress.push(line))
+    download(&mut fake, QWEN_EMBEDDING, |update, _| progress.push(update))
         .await
         .unwrap();
     assert_eq!(
-        progress,
+        progress
+            .iter()
+            .map(|update| update.phrase.as_str())
+            .collect::<Vec<_>>(),
         [
             "queued",
             "downloading the model, 600 MB of 1.2 GB",
             "verifying"
         ]
     );
+    assert_eq!(progress[1].done_bytes, Some(600_000_000));
+    assert_eq!(progress[1].total_bytes, Some(1_203_010_848));
+    assert_eq!(progress[2].done_bytes, None);
     assert!(fake.0.is_empty());
 }
 
@@ -261,7 +267,7 @@ async fn model_download_reports_bytes_and_verification_before_commit() {
 async fn model_download_reports_storage_full() {
     let mut failed = status("failed");
     failed["error"] = json!({"code": "download_failed", "details": {"file": "model.bin", "reason": "storage_full"}});
-    let result = download(&mut fake_synapse([failed]), QWEN_EMBEDDING, |_| {}).await;
+    let result = download(&mut fake_synapse([failed]), QWEN_EMBEDDING, |_, _| {}).await;
     assert!(matches!(result, Err(DownloadError::DiskFull)), "{result:?}");
 }
 
@@ -270,7 +276,7 @@ async fn model_download_detects_cancellation() {
     let result = download(
         &mut fake_synapse([status("cancelled")]),
         QWEN_EMBEDDING,
-        |_| {},
+        |_, _| {},
     )
     .await;
     assert!(

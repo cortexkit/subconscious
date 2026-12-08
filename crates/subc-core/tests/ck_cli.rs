@@ -50,6 +50,9 @@ mod message_bus;
 #[path = "ck_cli/policy_root.rs"]
 mod policy_root;
 #[cfg(unix)]
+#[path = "ck_cli/setup_stream.rs"]
+mod setup_stream;
+#[cfg(unix)]
 #[path = "ck_cli/store_formats.rs"]
 mod store_formats;
 #[path = "ck_cli/upgrade_backup.rs"]
@@ -2107,6 +2110,7 @@ impl SetupFixture {
                     *arg,
                     "--first-computer"
                         | "--add-computer"
+                        | "--stream"
                         | "--dry-run"
                         | "--uninstall"
                         | "share-keys"
@@ -4864,9 +4868,7 @@ fn setup_callosum_uses_defaults_and_keeps_owned_legacy_profile_until_uninstall()
 // task it cannot find. The Windows registration path is exercised by the
 // setup-runtime CI job against a real scheduled task instead.
 #[cfg(not(windows))]
-#[test]
-fn fresh_setup_installs_runner_without_agent_connection_instructions() {
-    let fixture = SetupFixture::fresh("ck-setup-fresh-next");
+fn fresh_setup_index(base: &str, fixture: &SetupFixture) -> (Value, BTreeMap<String, Vec<u8>>) {
     let subc = fixture_archive(fixture._root.path(), "ck-subc", "ck-subc 0.17.10", 0);
     let mcp = fixture_archive(
         fixture._root.path(),
@@ -4874,56 +4876,61 @@ fn fresh_setup_installs_runner_without_agent_connection_instructions() {
         "ck-subc-mcp 0.17.10",
         0,
     );
-    let index = serve_signed_index(|base| {
-        let target = host_target();
-        let mut assets = BTreeMap::new();
-        assets.insert("/ck-subc.zip".to_string(), subc.clone());
-        assets.insert("/ck-subc-mcp.zip".to_string(), mcp.clone());
-        let runner = fixture_archive(
-            fixture._root.path(),
-            "ck-script-runner-bun",
-            "ck-script-runner-bun 0.1.0 (Bun 1.4.4)",
-            0,
-        );
-        assets.insert("/runner.zip".to_string(), runner.clone());
-        let python = fixture_archive(
-            fixture._root.path(),
-            "ck-script-runner-python",
-            "ck-script-runner-python 0.1.0 (CPython 3.13.18)",
-            0,
-        );
-        assets.insert("/python.zip".to_string(), python.clone());
-        let (nats_engine, nats_server) = nats_fixture_archives(&fixture);
-        assets.insert("/nats-engine.zip".to_string(), nats_engine.clone());
-        assets.insert("/nats-server.zip".to_string(), nats_server.clone());
-        let bus = message_bus_fixture_asset(base, &mut assets, "ck-bus");
-        let vault = vault_fixture_release(base, &mut assets, &target);
-        (
-            json!({
-                "schema": 1,
-                "channel": "alpha",
-                "generated_at_ms": now_ms(),
-                "components": {
-                    "core": index_component(
-                        "subc-core-v0.17.10",
-                        Some("0.17.10"),
-                        &target,
-                        [
-                            ("ck-subc", fixture_asset(format!("{base}/ck-subc.zip"), sha256_hex(&subc), subc.len() as u64, Some("0.17.10"))),
-                            ("ck-subc-mcp", fixture_asset(format!("{base}/ck-subc-mcp.zip"), sha256_hex(&mcp), mcp.len() as u64, Some("0.17.10"))),
-                            ("ck-script-runner-bun", fixture_asset(format!("{base}/runner.zip"), sha256_hex(&runner), runner.len() as u64, None)),
-                            ("ck-script-runner-python", fixture_asset(format!("{base}/python.zip"), sha256_hex(&python), python.len() as u64, None)),
-                            ("ck-nats-engine", fixture_asset(format!("{base}/nats-engine.zip"), sha256_hex(&nats_engine), nats_engine.len() as u64, None)),
-                            ("ck-nats-server", fixture_asset(format!("{base}/nats-server.zip"), sha256_hex(&nats_server), nats_server.len() as u64, None)),
-                            ("ck-bus", bus),
-                        ],
-                    ),
-                    "claustrum": vault,
-                },
-            }),
-            assets,
-        )
-    });
+    let target = host_target();
+    let mut assets = BTreeMap::new();
+    assets.insert("/ck-subc.zip".to_string(), subc.clone());
+    assets.insert("/ck-subc-mcp.zip".to_string(), mcp.clone());
+    let runner = fixture_archive(
+        fixture._root.path(),
+        "ck-script-runner-bun",
+        "ck-script-runner-bun 0.1.0 (Bun 1.4.4)",
+        0,
+    );
+    assets.insert("/runner.zip".to_string(), runner.clone());
+    let python = fixture_archive(
+        fixture._root.path(),
+        "ck-script-runner-python",
+        "ck-script-runner-python 0.1.0 (CPython 3.13.18)",
+        0,
+    );
+    assets.insert("/python.zip".to_string(), python.clone());
+    let (nats_engine, nats_server) = nats_fixture_archives(fixture);
+    assets.insert("/nats-engine.zip".to_string(), nats_engine.clone());
+    assets.insert("/nats-server.zip".to_string(), nats_server.clone());
+    let bus = message_bus_fixture_asset(base, &mut assets, "ck-bus");
+    let vault = vault_fixture_release(base, &mut assets, &target);
+    (
+        json!({
+            "schema": 1,
+            "channel": "alpha",
+            "generated_at_ms": now_ms(),
+            "components": {
+                "core": index_component(
+                    "subc-core-v0.17.10",
+                    Some("0.17.10"),
+                    &target,
+                    [
+                        ("ck-subc", fixture_asset(format!("{base}/ck-subc.zip"), sha256_hex(&subc), subc.len() as u64, Some("0.17.10"))),
+                        ("ck-subc-mcp", fixture_asset(format!("{base}/ck-subc-mcp.zip"), sha256_hex(&mcp), mcp.len() as u64, Some("0.17.10"))),
+                        ("ck-script-runner-bun", fixture_asset(format!("{base}/runner.zip"), sha256_hex(&runner), runner.len() as u64, None)),
+                        ("ck-script-runner-python", fixture_asset(format!("{base}/python.zip"), sha256_hex(&python), python.len() as u64, None)),
+                        ("ck-nats-engine", fixture_asset(format!("{base}/nats-engine.zip"), sha256_hex(&nats_engine), nats_engine.len() as u64, None)),
+                        ("ck-nats-server", fixture_asset(format!("{base}/nats-server.zip"), sha256_hex(&nats_server), nats_server.len() as u64, None)),
+                        ("ck-bus", bus),
+                    ],
+                ),
+                "claustrum": vault,
+            },
+        }),
+        assets,
+    )
+}
+
+#[cfg(not(windows))]
+#[test]
+fn fresh_setup_installs_runner_without_agent_connection_instructions() {
+    let fixture = SetupFixture::fresh("ck-setup-fresh-next");
+    let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
     let output = fixture
         .command(&index, &["setup"])
         .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")

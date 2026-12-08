@@ -1,0 +1,11 @@
+{"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":"0.17.9"}
+{"parts":[{"action":"configure","component":"core","download_bytes":0,"from_version":null,"limit":null,"name":"Daemon (subconscious)","planned":"would configure","version":null},{"action":"install","component":"mc","download_bytes":252,"from_version":null,"limit":null,"name":"Context and Memory Manager (magic-context)","planned":"would install","version":null},{"action":"keep","component":"claustrum","download_bytes":0,"from_version":null,"limit":null,"name":"Credential Vault (claustrum)","planned":"already current","version":null}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":252,"type":"plan"}
+{"body":[],"choices":[{"detail":[],"label":"Install","tone":null},{"detail":[],"label":"Cancel","tone":null}],"id":1,"kind":"confirm_plan","leave":"Cancel setup","schema":"ck.setup.event/v1","selected":0,"seq":3,"title":"Install CortexKit?","type":"question"}
+{"code":"bad_command","retry":false,"schema":"ck.setup.event/v1","sentence":"That command is not valid for the current setup step.","seq":4,"type":"error"}
+{"code":"bad_command","retry":false,"schema":"ck.setup.event/v1","sentence":"That command is not valid for the current setup step.","seq":5,"type":"error"}
+{"code":"bad_command","retry":false,"schema":"ck.setup.event/v1","sentence":"That command is not valid for the current setup step.","seq":6,"type":"error"}
+{"code":"bad_command","retry":false,"schema":"ck.setup.event/v1","sentence":"That command is not valid for the current setup step.","seq":7,"type":"error"}
+{"code":"bad_command","retry":false,"schema":"ck.setup.event/v1","sentence":"That command is not valid for the current setup step.","seq":8,"type":"error"}
+{"code":"bad_command","retry":false,"schema":"ck.setup.event/v1","sentence":"That command is not valid for the current setup step.","seq":9,"type":"error"}
+{"schema":"ck.setup.event/v1","seq":10,"type":"nothing_changed"}
+{"exit_code":0,"schema":"ck.setup.event/v1","seq":11,"type":"end"}

@@ -1,0 +1,38 @@
+{"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":"0.17.10"}
+{"parts":[{"action":"install","component":"core","download_bytes":12047987,"from_version":null,"limit":null,"name":"Daemon (subconscious)","planned":"would install","version":"0.17.10"},{"action":"install","component":"claustrum","download_bytes":24092650,"from_version":null,"limit":null,"name":"Credential Vault (claustrum)","planned":"would install","version":"0.8.0"},{"action":"install","component":"synapse","download_bytes":496,"from_version":null,"limit":null,"name":"Local AI Engine (synapse)","planned":"would install","version":"0.1.0"}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":36141133,"type":"plan"}
+{"body":[],"choices":[{"detail":[],"label":"Install","tone":null},{"detail":[],"label":"Cancel","tone":null}],"id":1,"kind":"confirm_plan","leave":"Cancel setup","schema":"ck.setup.event/v1","selected":0,"seq":3,"title":"Install CortexKit?","type":"question"}
+{"body":["Is this your first CortexKit computer, or are you adding one to computers you already have?"],"choices":[{"detail":[],"label":"This is my first CortexKit computer","tone":null},{"detail":[],"label":"Add this computer to my other computers","tone":null}],"id":2,"kind":"computer","leave":"Skip","schema":"ck.setup.event/v1","selected":0,"seq":4,"title":"Your computers","type":"question"}
+{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":5,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":6,"state":"working","text":"downloading","total_bytes":251,"type":"part"}
+{"component":"core","done_bytes":251,"schema":"ck.setup.event/v1","seq":7,"state":"working","text":"downloading","total_bytes":251,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":8,"state":"working","text":"downloading","total_bytes":263,"type":"part"}
+{"component":"core","done_bytes":263,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"downloading","total_bytes":263,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":10,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
+{"component":"core","done_bytes":300,"schema":"ck.setup.event/v1","seq":11,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":12,"state":"working","text":"downloading","total_bytes":315,"type":"part"}
+{"component":"core","done_bytes":315,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"downloading","total_bytes":315,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":14,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
+{"component":"core","done_bytes":270,"schema":"ck.setup.event/v1","seq":15,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":16,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
+{"component":"core","done_bytes":270,"schema":"ck.setup.event/v1","seq":17,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":18,"state":"working","text":"downloading","total_bytes":12046318,"type":"part"}
+{"component":"core","done_bytes":12046318,"schema":"ck.setup.event/v1","seq":19,"state":"working","text":"downloading","total_bytes":12046318,"type":"part"}
+{"component":"core","schema":"ck.setup.event/v1","seq":20,"state":"done","text":"installed, running","type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":21,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":22,"state":"working","text":"downloading","total_bytes":12046330,"type":"part"}
+{"component":"claustrum","done_bytes":12046330,"schema":"ck.setup.event/v1","seq":23,"state":"working","text":"downloading","total_bytes":12046330,"type":"part"}
+{"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"downloading","total_bytes":12046320,"type":"part"}
+{"component":"claustrum","done_bytes":12046320,"schema":"ck.setup.event/v1","seq":25,"state":"working","text":"downloading","total_bytes":12046320,"type":"part"}
+{"component":"claustrum","schema":"ck.setup.event/v1","seq":26,"state":"done","text":"installed","type":"part"}
+{"component":"synapse","done_bytes":null,"schema":"ck.setup.event/v1","seq":27,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":28,"state":"working","text":"downloading","total_bytes":199,"type":"part"}
+{"component":"synapse","done_bytes":199,"schema":"ck.setup.event/v1","seq":29,"state":"working","text":"downloading","total_bytes":199,"type":"part"}
+{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":30,"state":"working","text":"downloading","total_bytes":297,"type":"part"}
+{"component":"synapse","done_bytes":297,"schema":"ck.setup.event/v1","seq":31,"state":"working","text":"downloading","total_bytes":297,"type":"part"}
+{"component":"synapse","schema":"ck.setup.event/v1","seq":32,"state":"skipped","text":"not supported on this computer: no usable GPU","type":"part"}
+{"kind":"join_computers","schema":"ck.setup.event/v1","seq":33,"text":"Join your other computers in the app.","type":"summary_note"}
+{"schema":"ck.setup.event/v1","seq":34,"text":"Run \"ck auth recovery-key import --expect-id <id>\" in a terminal to bring the key to this computer. Get the ID by running \"ck auth status\" on your other computer.","type":"notice"}
+{"kind":"text","schema":"ck.setup.event/v1","seq":35,"text":"Recovery key: not set up","type":"summary_note"}
+{"body":["This computer has no graphics hardware Local AI Engine can use, so search works by exact words."],"choices":[{"detail":[],"label":"Continue","tone":null}],"id":3,"kind":"search_unavailable","leave":"Continue","schema":"ck.setup.event/v1","selected":0,"seq":36,"title":"Search by meaning","type":"question"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":37,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
+{"exit_code":0,"schema":"ck.setup.event/v1","seq":38,"type":"end"}

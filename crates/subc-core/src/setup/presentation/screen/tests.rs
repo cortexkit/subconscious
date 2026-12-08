@@ -9,6 +9,9 @@ fn part(component: Component, name: &str, bytes: u64) -> SetupPart {
         planned: "would install".into(),
         download_bytes: bytes,
         limit: None,
+        action: "install",
+        version: None,
+        from_version: None,
     }
 }
 

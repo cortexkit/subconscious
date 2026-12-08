@@ -1069,7 +1069,15 @@ fn error_reply_ownership_requires_evidence_and_operator_decline_never_owns() {
         );
         let run = rig.run(true, &Prompt(|_: &str| true));
         let row = first_fix(&run);
-        assert_eq!(row.skip_reason, Some(ModuleFixSkip::StopFailed));
+        let expected = if code == "operator_presence_unavailable" {
+            ModuleFixSkip::OperatorPresenceUnavailable
+        } else {
+            ModuleFixSkip::StopFailed
+        };
+        assert_eq!(row.skip_reason, Some(expected));
+        if code == "operator_presence_unavailable" {
+            assert_eq!(serde_json::to_value(row).unwrap()["skip_reason"], code);
+        }
         assert_eq!(row.restart, owns.then_some(ModuleRestart::Enabled));
         assert!(!rig.marker("m").exists());
         let mut expected = vec![LIST, LIST, STOP];

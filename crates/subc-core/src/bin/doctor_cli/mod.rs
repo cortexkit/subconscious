@@ -581,6 +581,7 @@ fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
             ModuleFixSkip::RevertFirst => "revert_first",
             ModuleFixSkip::ManagerObservationOverdue => "manager_observation_overdue",
             ModuleFixSkip::StopFailed => "stop_failed",
+            ModuleFixSkip::OperatorPresenceUnavailable => "operator_presence_unavailable",
             ModuleFixSkip::ProgramChanged => "program_changed",
             ModuleFixSkip::Interrupted => "interrupted",
             ModuleFixSkip::SignalSetupFailed => "signal_setup_failed",

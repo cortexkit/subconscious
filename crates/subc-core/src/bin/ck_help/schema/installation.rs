@@ -28,6 +28,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         value("--key-path", "file", "use this key when installing the authentication component"),
         DRY_RUN, VERBOSE,
         flag("--yes|-y", "skip the confirmation prompt"),
+        value("--safety-level", "open|balanced|careful|locked", "apply this level after setup; incompatible with --dry-run or --uninstall"),
         flag("--first-computer", "set up this computer as the first one"),
         flag("--add-computer", "add this computer to an existing setup"),
         UNINSTALL,

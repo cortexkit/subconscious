@@ -43,8 +43,9 @@ pub(super) fn plain_output(command: &Command) -> PlainOutput {
             | ModuleCommand::Rescan { .. }
             | ModuleCommand::ReleaseReserved { .. } => PlainOutput::PipedText,
         },
-        Command::Setup(_)
+        Command::Setup(..)
         | Command::Config(_)
+        | Command::Safety(_)
         | Command::App(_)
         | Command::PolicyRoot(_)
         | Command::Stack(_)

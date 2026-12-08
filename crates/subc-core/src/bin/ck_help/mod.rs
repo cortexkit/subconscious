@@ -1,8 +1,8 @@
 use super::{
     activity, app_cli, ck_hub, config_cli, doctor_cli, external_domain_candidates, policy_root_cli,
-    probe_external_domain, run_domain_probe, stack_cli, ExternalDomain, CATALOG_HELP, DAEMON_HELP,
-    HEALTH_HELP, MACHINE_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP, SETUP_HELP,
-    UPGRADE_HELP,
+    probe_external_domain, run_domain_probe, safety_cli, stack_cli, ExternalDomain, CATALOG_HELP,
+    DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP,
+    SETUP_HELP, UPGRADE_HELP,
 };
 
 mod early;
@@ -43,6 +43,7 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "provenance",
     "quota",
     "routes",
+    "safety",
     "setup",
     "stack",
     "upgrade",
@@ -57,7 +58,8 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
   hub       move or inspect the message-bus hub
   activity  consequential agent and module events
   app       trust, list, or untrust macOS desktop development builds
-  stack     stop, start, and check the stack";
+  stack     stop, start, and check the stack
+  safety    show or set the safety level";
 
 const TOP_HELP_TAIL: &str = "flags:\n  --subc <file>   use a specific connection file (default: auto-discover)\n  --json          raw JSON output instead of tables\n  --verbose       include diagnostic detail and complete metrics\n\nrun 'ck <domain>' with no verb to see that domain's commands";
 
@@ -72,6 +74,7 @@ pub(super) fn topic_help(topic: Option<&str>) -> String {
         Some("upgrade") => UPGRADE_HELP,
         Some("module") => MODULE_HELP,
         Some("config") => config_cli::HELP,
+        Some("safety") => safety_cli::HELP,
         Some("policy-root") => policy_root_cli::HELP,
         Some("routes") => ROUTES_HELP,
         Some("catalog") => CATALOG_HELP,

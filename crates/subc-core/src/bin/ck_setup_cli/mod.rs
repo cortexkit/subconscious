@@ -5,23 +5,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use subc_control::config::SafetyLevel;
 use subc_core::setup::text::human_blocking_outcome;
 use subc_core::setup::{self, CommandResult, CommandRunner, SystemCommandRunner};
 
 use super::{
-    ck_hub_setup, ck_startup, ckni_refuses_to_ask, confirm_setup, confirm_setup_if_interactive,
-    discover_connection_file, policy_root_cli, preview_rescan_restart_required, running_executable,
-    setup_no_change_summary, setup_unavailable_message, setup_would_ask, CkArgs, CkClient, CkError,
-    Command,
+    ck_hub_setup, ck_startup, discover_connection_file, policy_root_cli,
+    preview_rescan_restart_required, running_executable, safety_cli, setup_no_change_summary,
+    setup_unavailable_message, CkArgs, CkClient, CkError, Command,
 };
 
+pub(super) mod interaction;
 mod synapse;
+use interaction::{ckni_refuses_to_ask, confirm_setup, setup_would_ask};
 
 pub(super) const SETUP_HELP: &str = "ck setup — plan managed CortexKit installation
 
 usage:
   ck setup [<component> | --with <component>,<component>] [--dry-run] [--verbose] [--yes|-y]
-           [--first-computer | --add-computer]
+           [--first-computer | --add-computer] [--safety-level open|balanced|careful|locked]
   ck setup [<component> | --with <component>,<component>] --key-path <file>
   ck setup <aft|mc> --convert [--confirm]
   ck setup --uninstall [--dry-run]
@@ -48,6 +50,8 @@ usage:
   skips the confirmation. After the local message bus is live, setup asks if
   this is your first computer. With --yes, in ckni, or without a terminal,
   setup skips the hub step unless you pass --first-computer or --add-computer.
+  --safety-level picks a safety level; --yes picks Balanced if the safety
+  question is still open. Neither skips any required settings approval.
   --convert requires --confirm before applying a conversion. --verbose shows the
   full operation list, settings diffs, diagnostics and child-process output.";
 
@@ -73,16 +77,25 @@ pub(super) async fn setup_command(
     ckni: bool,
     json: bool,
 ) -> Result<SetupCompletion, CkError> {
-    setup_command_inner(program, request, ckni, json, None).await
+    setup_command_inner(program, request, ckni, json, None, None).await
 }
 
 pub(super) async fn setup_command_at(
     program: &Path,
     request: &setup::SetupRequest,
+    level: Option<SafetyLevel>,
     ckni: bool,
     args: &CkArgs,
 ) -> Result<SetupCompletion, CkError> {
-    setup_command_inner(program, request, ckni, args.json, args.subc.as_deref()).await
+    setup_command_inner(
+        program,
+        request,
+        ckni,
+        args.json,
+        args.subc.as_deref(),
+        level,
+    )
+    .await
 }
 
 async fn setup_command_inner(
@@ -91,6 +104,7 @@ async fn setup_command_inner(
     ckni: bool,
     json: bool,
     connection: Option<&Path>,
+    level: Option<SafetyLevel>,
 ) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation;
 
@@ -106,7 +120,7 @@ async fn setup_command_inner(
         .map_err(CkError::Message)?;
     let result = {
         let _events = session.event_scope();
-        run_setup(program, request, ckni, json, &session, connection).await
+        run_setup(program, request, ckni, json, &session, connection, level).await
     };
     // The screen shows an error until it closes; ck prints it afterwards.
     let error = match &result {
@@ -124,6 +138,7 @@ async fn run_setup(
     json: bool,
     session: &subc_core::setup::presentation::SetupSession,
     connection: Option<&Path>,
+    level: Option<SafetyLevel>,
 ) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation::{self, PartState, SetupEvent};
 
@@ -186,6 +201,7 @@ async fn run_setup(
     let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
     let may_offer_model = may_ask && !json;
     let may_join = may_ask && !json;
+    let safety_interactive = safety_cli::interactive(ckni, json);
 
     if plan.mutation_count() == 0 {
         for part in parts {
@@ -207,6 +223,7 @@ async fn run_setup(
         if let Some(check) = synapse {
             synapse::offer(session, may_offer_model, check).await?;
         }
+        safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -233,16 +250,21 @@ async fn run_setup(
         .then(|| backend.pause_confirmation(&plan, request))
         .transpose()
         .map_err(CkError::Message)?;
-    let confirmed = confirm_setup_if_interactive(request, stdin_terminal, stdout_terminal, || {
-        if let Some(screen) = session.screen() {
-            let question = presentation::confirm_question(request.uninstall);
-            return Ok(screen.ask(question) == Some(0));
-        }
-        let answer = confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
-            .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")));
-        session.account_for_answer_line();
-        answer
-    })?;
+    let confirmed = interaction::confirm_setup_if_interactive(
+        request,
+        stdin_terminal,
+        stdout_terminal,
+        || {
+            if let Some(screen) = session.screen() {
+                let question = presentation::confirm_question(request.uninstall);
+                return Ok(screen.ask(question) == Some(0));
+            }
+            let answer = confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
+                .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")));
+            session.account_for_answer_line();
+            answer
+        },
+    )?;
     if !confirmed {
         presentation::emit(SetupEvent::NothingChanged);
         return session
@@ -293,6 +315,7 @@ async fn run_setup(
     if let Some(check) = synapse {
         synapse::offer(session, may_offer_model, check).await?;
     }
+    safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session
         .check()
@@ -369,7 +392,8 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
             return Ok(Command::SetupExtra(Extra::OperatorPrompt { uninstall }));
         }
     }
-    parse_setup_command(tail).map(Command::Setup)
+    let (request, level) = parse_setup_options(tail)?;
+    Ok(Command::Setup(request, level))
 }
 
 pub(super) async fn run(
@@ -477,7 +501,14 @@ impl CommandRunner for ShareRunner {
     }
 }
 
+#[cfg(test)]
 pub(super) fn parse_setup_command(tail: &[OsString]) -> Result<setup::SetupRequest, CkError> {
+    parse_setup_options(tail).map(|(request, _)| request)
+}
+
+fn parse_setup_options(
+    tail: &[OsString],
+) -> Result<(setup::SetupRequest, Option<SafetyLevel>), CkError> {
     let mut optional = BTreeSet::new();
     let mut explicit_component = None;
     let mut used_with = false;
@@ -489,6 +520,7 @@ pub(super) fn parse_setup_command(tail: &[OsString]) -> Result<setup::SetupReque
     let mut convert = false;
     let mut conversion_confirmed = false;
     let mut claustrum_key_path = None;
+    let mut level = None;
     let mut index = 0;
 
     while let Some(argument) = tail.get(index) {
@@ -533,6 +565,15 @@ pub(super) fn parse_setup_command(tail: &[OsString]) -> Result<setup::SetupReque
             "--yes" | "-y" => {
                 yes = true;
                 index += 1;
+            }
+            "--safety-level" => {
+                if level.is_some() {
+                    return Err(CkError::Usage("ck setup accepts one --safety-level".into()));
+                }
+                level = Some(tail.get(index + 1).and_then(safety_cli::level).ok_or_else(||
+                    CkError::Usage("ck setup --safety-level requires open, balanced, careful or locked".into())
+                )?);
+                index += 2;
             }
             "--first-computer" | "--add-computer" => {
                 if computer.is_some() {
@@ -592,6 +633,11 @@ pub(super) fn parse_setup_command(tail: &[OsString]) -> Result<setup::SetupReque
         }
     }
 
+    if level.is_some() && (uninstall || dry_run) {
+        return Err(CkError::Usage(
+            "ck setup --safety-level cannot be used with --dry-run or --uninstall".into(),
+        ));
+    }
     if uninstall && (!optional.is_empty() || convert || conversion_confirmed) {
         return Err(CkError::Usage(format!(
             "ck setup --uninstall cannot be combined with component installation or conversion\n\n{SETUP_HELP}"
@@ -625,7 +671,7 @@ pub(super) fn parse_setup_command(tail: &[OsString]) -> Result<setup::SetupReque
             "ck setup --key-path is only valid when claustrum is selected\n\n{SETUP_HELP}"
         )));
     }
-    Ok(request)
+    Ok((request, level))
 }
 
 pub(super) fn parse_setup_component(value: &str) -> Result<setup::Component, CkError> {

@@ -136,6 +136,7 @@ pub enum ModuleFixSkip {
     RevertFirst,
     ManagerObservationOverdue,
     StopFailed,
+    OperatorPresenceUnavailable,
     ProgramChanged,
     Interrupted,
     SignalSetupFailed,

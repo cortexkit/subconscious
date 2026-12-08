@@ -513,7 +513,7 @@ mod lifecycle {
             action: impl FnOnce(Option<&Guard<'_>>) -> Result<T, ModuleFixSkip>,
         ) -> (Result<T, ModuleFixSkip>, Option<ModuleRestart>) {
             let mut owned = None;
-            let mut may_run = true;
+            let mut stopped = Ok(());
             if let Some(entry) = entry.filter(|entry| {
                 entry.enabled || (self.require_verified_stop && !verified_stopped(entry))
             }) {
@@ -525,22 +525,25 @@ mod lifecycle {
                 else {
                     return (Err(ModuleFixSkip::Interrupted), None);
                 };
-                let (owns_stop, stopped) = if entry.enabled {
+                let (owns_stop, result) = if entry.enabled {
                     self.stop(id, deadline, &guard, programs)
                 } else {
-                    (false, self.await_stopped(id, &guard, programs))
+                    (
+                        false,
+                        self.await_stopped(id, &guard, programs)
+                            .then_some(())
+                            .ok_or(ModuleFixSkip::StopFailed),
+                    )
                 };
-                may_run = stopped;
+                stopped = result;
                 if owns_stop {
                     owned = Some((guard, budget));
                 }
             }
             let result = if programs.interrupt.signal().is_some() {
                 Err(ModuleFixSkip::Interrupted)
-            } else if !may_run {
-                Err(ModuleFixSkip::StopFailed)
             } else {
-                action(owned.as_ref().map(|(guard, _)| guard))
+                stopped.and_then(|()| action(owned.as_ref().map(|(guard, _)| guard)))
             };
             let restart = owned.map(|(guard, budget)| {
                 let deadline = Instant::now() + budget;
@@ -615,25 +618,24 @@ mod lifecycle {
             deadline: Instant,
             guard: &Guard<'_>,
             programs: &Programs<'_>,
-        ) -> (bool, bool) {
+        ) -> (bool, Result<(), ModuleFixSkip>) {
             let result = self
                 .current
                 .as_ref()
                 .expect("an enabled entry requires a daemon")
                 .set_enabled(id, false, deadline);
+            let stopped = |ready: bool| ready.then_some(()).ok_or(ModuleFixSkip::StopFailed);
             match result {
                 Ok(false) => (
                     false,
-                    !self.require_verified_stop || self.await_stopped(id, guard, programs),
+                    stopped(!self.require_verified_stop || self.await_stopped(id, guard, programs)),
                 ),
-                Ok(true) => (true, self.await_stopped(id, guard, programs)),
-                Err(SetEnabledError::Reply(code))
-                    if matches!(
-                        code.as_str(),
-                        "operator_declined" | "operator_presence_unavailable"
-                    ) =>
-                {
-                    (false, false)
+                Ok(true) => (true, stopped(self.await_stopped(id, guard, programs))),
+                Err(SetEnabledError::Reply(code)) if code == "operator_presence_unavailable" => {
+                    (false, Err(ModuleFixSkip::OperatorPresenceUnavailable))
+                }
+                Err(SetEnabledError::Reply(code)) if code == "operator_declined" => {
+                    (false, Err(ModuleFixSkip::StopFailed))
                 }
                 Err(SetEnabledError::Reply(_)) => {
                     let deadline = Instant::now() + self.rpc_budget;
@@ -641,7 +643,7 @@ mod lifecycle {
                     let untouched = self
                         .list_entry(id, deadline, Some(guard))
                         .is_some_and(|row| row.enabled && row.state != "draining");
-                    (!untouched, false)
+                    (!untouched, Err(ModuleFixSkip::StopFailed))
                 }
                 Err(SetEnabledError::Rpc(error)) => {
                     // The disable can still be queued. A snapshot of its old state
@@ -649,7 +651,7 @@ mod lifecycle {
                     if matches!(error, RpcError::ConnectionLost) {
                         self.replace(Some(guard), None);
                     }
-                    (true, false)
+                    (true, Err(ModuleFixSkip::StopFailed))
                 }
             }
         }

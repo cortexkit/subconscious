@@ -11,7 +11,7 @@ use ratatui::buffer::Buffer;
 
 use crate::draw::{frame_end, trunc, width, Canvas};
 use crate::screens::upgrade::wrap_verbatim;
-use crate::setup::{Mark, Question, Row, SetupView, Tone, CLOSE_LINE, TITLE};
+use crate::setup::{Mark, Question, Row, SafetyQuestion, SetupView, Tone, CLOSE_LINE, TITLE};
 use crate::theme::{Bg, St, Theme};
 
 /// The sentence under the title before setup knows what it will do.
@@ -52,6 +52,12 @@ impl Panel {
 }
 
 pub fn draw(c: &mut Canvas, view: &SetupView) {
+    if let Some(question) = &view.question {
+        if let Some(safety) = &question.safety {
+            draw_safety(c, safety, question.selected);
+            return;
+        }
+    }
     c.put(1, 0, "◆", St::A.bold());
     c.put(3, 0, TITLE, St::B);
     c.hline(0, 1, c.w);
@@ -118,6 +124,64 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     frame_end(c, hints, status, St::D);
 }
 
+fn draw_safety(c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
+    let Some(choice) = question.choices.get(selected) else {
+        return;
+    };
+    c.put(1, 0, "◆", St::A.bold());
+    c.put(3, 0, "Safety level", St::B);
+    c.hline(0, 1, c.w);
+    let inner = (c.w - 6).max(0) as usize;
+    let (top, lines, offset, hints) = if let Some(offset) = question.detail_offset {
+        c.put(3, 3, &format!("{} — all settings", choice.label), St::B);
+        (
+            5,
+            &choice.details,
+            offset,
+            [("↑↓", "scroll"), ("?", "levels")],
+        )
+    } else {
+        for (index, choice) in question.choices.iter().enumerate() {
+            let y = index as i32 + 3;
+            if selected == index {
+                c.put(3, y, "❯", St::A.bold());
+                c.paint(2, y, (c.w - 4).max(0), St::bg(Bg::Sel));
+            }
+            c.put(
+                5,
+                y,
+                &choice.label,
+                if selected == index { St::B } else { St::NONE },
+            );
+        }
+        (
+            question.choices.len() as i32 + 4,
+            &choice.highlights,
+            0,
+            [("↑↓", "choose"), ("?", "details")],
+        )
+    };
+    let room = (c.h - top - 3).max(0) as usize;
+    let offset = offset.min(lines.len().saturating_sub(room));
+    for (index, line) in lines.iter().skip(offset).take(room).enumerate() {
+        c.put(3, top + index as i32, &trunc(line, inner), St::NONE);
+    }
+    if question.detail_offset.is_some() && lines.len() > room && room > 0 {
+        c.put(
+            3,
+            c.h - 3,
+            &format!("{}–{} of {}", offset + 1, offset + room, lines.len()),
+            St::D,
+        );
+    }
+    frame_end(
+        c,
+        &[hints[0], hints[1], ("⏎", "apply"), ("esc/q", "skip")],
+        "",
+        St::D,
+    );
+}
+
 /// The panel that shows now: a question first, then the approval notice,
 /// then the summary.
 fn panel(view: &SetupView, inner: usize) -> Option<Panel> {
@@ -132,6 +196,7 @@ fn panel(view: &SetupView, inner: usize) -> Option<Panel> {
         body,
         choices,
         selected,
+        ..
     }) = &view.question
     {
         return Some(Panel {

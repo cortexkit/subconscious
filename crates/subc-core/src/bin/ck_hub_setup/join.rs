@@ -209,7 +209,12 @@ fn hub_question(name: &str) -> Question {
 }
 
 fn choose_hub_question(paired: &BTreeMap<String, String>) -> Question {
-    let choices: Vec<_> = paired
+    let mut question = Question::new(
+        "Choose the hub computer",
+        &["Which paired computer holds your message hub?"],
+        &[],
+    );
+    question.choices = paired
         .iter()
         .map(|(fingerprint, name)| {
             if paired.values().filter(|other| *other == name).count() > 1 {
@@ -220,14 +225,7 @@ fn choose_hub_question(paired: &BTreeMap<String, String>) -> Question {
         })
         .chain(std::iter::once("Skip".into()))
         .collect();
-    Question {
-        choices,
-        ..Question::new(
-            "Choose the hub computer",
-            &["Which paired computer holds your message hub?"],
-            &[],
-        )
-    }
+    question
 }
 
 fn login_feedback(code: Option<i32>) -> &'static str {

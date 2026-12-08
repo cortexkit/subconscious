@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::super::{ck_hub, stack_cli, CkError, Command, ModuleCommand};
+use super::super::{ck_hub, safety_cli, stack_cli, CkError, Command, ModuleCommand};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JsonForm {
@@ -14,6 +14,8 @@ pub(crate) enum JsonForm {
 pub(crate) fn json_form(command: &Command) -> JsonForm {
     match command {
         Command::Config(_) | Command::PolicyRoot(_) | Command::App(_) => JsonForm::Exempt,
+        Command::Safety(safety_cli::Action::Show) => JsonForm::Schema("ck.safety.status/v1"),
+        Command::Safety(safety_cli::Action::Set(_)) => JsonForm::Schema("ck.safety.set/v1"),
         Command::Stack(action) => match action {
             stack_cli::Action::Status(_) => JsonForm::Schema("ck.stack.status/v1"),
             stack_cli::Action::Stop(_) | stack_cli::Action::Start(_) => {
@@ -55,7 +57,7 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
             ck_hub::Action::CancelJoin => JsonForm::Schema("ck.hub.join.cancel/v1"),
         },
         Command::Quota { .. } => JsonForm::Schema("ck.quota/v1"),
-        Command::Setup(_) | Command::SetupExtra(_) => JsonForm::None("setup"),
+        Command::Setup(..) | Command::SetupExtra(_) => JsonForm::None("setup"),
         Command::Upgrade { .. } | Command::UpgradeRecord(_) => JsonForm::None("upgrade"),
         Command::FleetLint { .. } => JsonForm::None("daemon lint"),
         Command::Help(text) => {
@@ -103,7 +105,10 @@ impl JsonOutput {
             && (ckni
                 || matches!(
                     command,
-                    Command::Stack(_) | Command::UpgradeRecord(_) | Command::Doctor(_)
+                    Command::Stack(_)
+                        | Command::UpgradeRecord(_)
+                        | Command::Doctor(_)
+                        | Command::Safety(_)
                 )) {
             match json_form(command) {
                 JsonForm::Schema(schema) => Some(schema),

@@ -8,8 +8,11 @@
 //! moment setup starts until the person closes the summary.
 
 mod run;
+mod safety;
 
 pub use run::{Input, SetupScreen, TerminalInput};
+pub(crate) use safety::SafetyQuestion;
+pub use safety::{ask_safety_on_terminal, SafetyChoice};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -55,6 +58,7 @@ pub struct Question {
     pub choices: Vec<String>,
     /// The choice the cursor is on.
     pub selected: usize,
+    pub(crate) safety: Option<SafetyQuestion>,
 }
 
 impl Question {
@@ -64,6 +68,21 @@ impl Question {
             body: body.iter().map(|line| line.to_string()).collect(),
             choices: choices.iter().map(|choice| choice.to_string()).collect(),
             selected: 0,
+            safety: None,
+        }
+    }
+
+    /// Builds the level picker with a preview and a scrollable details view.
+    pub fn safety(choices: &[SafetyChoice], selected: usize) -> Self {
+        Self {
+            title: "Safety level".into(),
+            body: Vec::new(),
+            choices: choices.iter().map(|choice| choice.label.clone()).collect(),
+            selected: selected.min(choices.len().saturating_sub(1)),
+            safety: Some(SafetyQuestion {
+                choices: choices.to_vec(),
+                detail_offset: None,
+            }),
         }
     }
 }
@@ -130,9 +149,16 @@ impl SetupView {
         let ctrl_c =
             key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
         if let Some(question) = &mut self.question {
+            if ctrl_c {
+                return KeyOutcome::Interrupt;
+            }
+            if let Some(safety) = &mut question.safety {
+                if let Some(outcome) = safety.key(key.code, question.selected) {
+                    return outcome;
+                }
+            }
             let last = question.choices.len().saturating_sub(1);
             return match key.code {
-                _ if ctrl_c => KeyOutcome::Interrupt,
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab | KeyCode::Left => {
                     question.selected = question.selected.saturating_sub(1);
                     KeyOutcome::Moved

@@ -51,10 +51,15 @@ mod module_status;
 mod policy_root_cli;
 mod response_budget;
 mod routes_cli;
+mod safety_cli;
 use routes_cli::supervisor_routes;
 mod stack_cli;
 use ck_dashboard_alerts::dashboard_alerts_line;
 use ck_help::{discover_external_domains, is_builtin_domain, top_help, BUILTIN_DOMAINS};
+#[cfg(test)]
+use ck_setup_cli::interaction::{
+    ckni_refuses_to_ask, confirm_setup, confirm_setup_if_interactive, setup_would_ask,
+};
 use ck_setup_cli::SETUP_HELP;
 #[cfg(test)]
 use ck_setup_cli::{parse_setup_command, parse_setup_component};
@@ -501,7 +506,8 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
     if matches!(&args.command, Command::Dashboard) {
         // A bare `ck` typed at a terminal opens the app; piped or redirected,
         // it prints the dashboard as it always has.
-        if !args.json && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        if safety_cli::interactive(ckni, args.json) {
+            safety_cli::before_app(args.subc.as_deref()).await;
             return run_app(args.subc.as_deref()).await;
         }
         return dashboard(&args).await;
@@ -512,10 +518,16 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
     if let Command::Module(ModuleCommand::CheckScript { file, runtime }) = &args.command {
         return module_check_script(&running_executable()?, file, *runtime).await;
     }
-    if let Command::Setup(request) = &args.command {
-        return ck_setup_cli::setup_command_at(&running_executable()?, request, ckni, &args)
-            .await
-            .map(|_| ());
+    if let Command::Setup(request, level) = &args.command {
+        return ck_setup_cli::setup_command_at(
+            &running_executable()?,
+            request,
+            *level,
+            ckni,
+            &args,
+        )
+        .await
+        .map(|_| ());
     }
     if let Command::SetupExtra(action) = args.command {
         return ck_setup_cli::run(action, args.subc, ckni, args.json).await;
@@ -579,15 +591,23 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         .map_err(|error| decorate_error(error, args.json, args.subc.as_deref()));
     }
 
-    let resolved = discover_connection_file(args.subc.as_deref())
-        .map_err(|error| decorate_error(error, args.json, args.subc.as_deref()))?;
-    let connected = if matches!(args.command, Command::App(_)) {
-        CkClient::connect_owner_local(resolved, "app").await
-    } else if matches!(args.command, Command::Config(_) | Command::PolicyRoot(_)) {
-        CkClient::connect_config_local(resolved).await
-    } else {
-        CkClient::connect(resolved).await
-    };
+    let connected = async {
+        let resolved = discover_connection_file(args.subc.as_deref())?;
+        if matches!(args.command, Command::App(_)) {
+            CkClient::connect_owner_local(resolved, "app").await
+        } else if matches!(
+            args.command,
+            Command::Config(_) | Command::PolicyRoot(_) | Command::Safety(_)
+        ) {
+            CkClient::connect_config_local(resolved).await
+        } else {
+            CkClient::connect(resolved).await
+        }
+    }
+    .await;
+    if let Command::Safety(action) = args.command {
+        return safety_cli::run(connected, action, json_output).await;
+    }
     let mut client =
         connected.map_err(|error| decorate_error(error, args.json, args.subc.as_deref()))?;
 
@@ -743,7 +763,8 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
             .await
         }
         Command::FleetLint { .. }
-        | Command::Setup(_)
+        | Command::Setup(..)
+        | Command::Safety(_)
         | Command::SetupExtra(_)
         | Command::Hub(_)
         | Command::Upgrade { .. }
@@ -1411,7 +1432,11 @@ enum Command {
     /// Prints built-in command names so module command names can be checked for collisions.
     CliFaceReservedNames,
     Dashboard,
-    Setup(setup::SetupRequest),
+    Setup(
+        setup::SetupRequest,
+        Option<subc_control::config::SafetyLevel>,
+    ),
+    Safety(safety_cli::Action),
     SetupExtra(ck_setup_cli::Extra),
     Hub(ck_hub::Action),
     Upgrade {
@@ -6002,49 +6027,6 @@ async fn preview_rescan_restart_required_async() -> Result<Vec<String>, String> 
         .unwrap_or_default())
 }
 
-fn confirm_setup_if_interactive(
-    request: &setup::SetupRequest,
-    stdin_terminal: bool,
-    stdout_terminal: bool,
-    confirm: impl FnOnce() -> Result<bool, CkError>,
-) -> Result<bool, CkError> {
-    if setup_would_ask(request, stdin_terminal, stdout_terminal) {
-        confirm()
-    } else {
-        Ok(true)
-    }
-}
-
-/// Setup asks only when both ends are terminals and `--yes` wasn't given.
-fn setup_would_ask(
-    request: &setup::SetupRequest,
-    stdin_terminal: bool,
-    stdout_terminal: bool,
-) -> bool {
-    !request.yes && stdin_terminal && stdout_terminal
-}
-
-/// The noninteractive `ckni` command directs the caller to pass `--yes`.
-fn ckni_refuses_to_ask(
-    ckni: bool,
-    request: &setup::SetupRequest,
-    stdin_terminal: bool,
-    stdout_terminal: bool,
-) -> Result<(), CkError> {
-    if ckni && setup_would_ask(request, stdin_terminal, stdout_terminal) {
-        return Err(CkError::Usage(CKNI_SETUP_WOULD_ASK.to_string()));
-    }
-    Ok(())
-}
-
-fn confirm_setup(input: &mut impl io::BufRead, output: &mut impl io::Write) -> io::Result<bool> {
-    write!(output, "Continue? [y/N] ")?;
-    output.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    Ok(matches!(answer.trim(), "y" | "yes"))
-}
-
 fn setup_no_change_summary(
     observed: &setup::SetupObserved,
     request: &setup::SetupRequest,
@@ -6391,6 +6373,7 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
             "unknown command 'window'. Run ck --help.".into(),
         )),
         "setup" => ck_setup_cli::parse(tail),
+        "safety" => safety_cli::parse(tail),
         "upgrade"
             if tail
                 .iter()
@@ -10250,7 +10233,7 @@ mod tests {
                 convert: None,
                 conversion_confirmed: false,
                 ..
-            }) if optional_components.is_empty()
+            }, None) if optional_components.is_empty()
         ));
 
         for component in ["aft", "mc"] {
@@ -10260,7 +10243,7 @@ mod tests {
                 Command::Setup(setup::SetupRequest {
                     optional_components,
                     ..
-                }) if optional_components == [parse_setup_component(component).unwrap()]
+                }, None) if optional_components == [parse_setup_component(component).unwrap()]
             ));
         }
 
@@ -10270,7 +10253,7 @@ mod tests {
             Command::Setup(setup::SetupRequest {
                 optional_components,
                 ..
-            }) if optional_components == [setup::Component::Aft, setup::Component::Mc]
+            }, None) if optional_components == [setup::Component::Aft, setup::Component::Mc]
         ));
 
         for component in ["aft", "mc"] {
@@ -10281,22 +10264,25 @@ mod tests {
                     convert: Some(convert),
                     conversion_confirmed: false,
                     ..
-                }) if convert == parse_setup_component(component).unwrap()
+                }, None) if convert == parse_setup_component(component).unwrap()
             ));
         }
 
         let uninstall = parse_command("setup", &test_tail(&["--uninstall"])).unwrap();
         assert!(matches!(
             uninstall,
-            Command::Setup(setup::SetupRequest {
-                uninstall: true,
-                ..
-            })
+            Command::Setup(
+                setup::SetupRequest {
+                    uninstall: true,
+                    ..
+                },
+                None
+            )
         ));
         let dry_run = parse_command("setup", &test_tail(&["--dry-run"])).unwrap();
         assert!(matches!(
             dry_run,
-            Command::Setup(setup::SetupRequest { dry_run: true, .. })
+            Command::Setup(setup::SetupRequest { dry_run: true, .. }, None)
         ));
         assert!(matches!(
             parse_command("upgrade", &[]).unwrap(),

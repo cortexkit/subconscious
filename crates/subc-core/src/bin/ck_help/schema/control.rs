@@ -27,6 +27,10 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("config place-program", "<module> <path> <sha256> [<manifest-json>]", "place a module program for development", true, [],
         detail = "Requires the daemon's dev-placement feature."),
 
+    command!("safety", "", "show the current safety level and any differences", true, []),
+    command!("safety set", "<open|balanced|careful|locked>", "apply a safety level", true, [],
+        detail = "The daemon decides whether the change needs approval."),
+
     command!("daemon", "[<command>]", "inspect, triage, lint, or upgrade the daemon", true, [VERBOSE],
         detail = "With no command, show the running daemon's status."),
     command!("daemon announce-restart", "", "tell the daemon a restart is coming", true, [VERBOSE], hidden = true),

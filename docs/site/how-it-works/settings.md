@@ -3,7 +3,7 @@ title: Settings and how they are approved
 description: Where CortexKit settings live and how changes take effect.
 ---
 
-CortexKit keeps its settings in JSONC files: JSON that may contain comments. The daemon has one file for itself and the modules it runs. Each module that has settings has its own file, and a workspace or project folder can add its own files on top.
+CortexKit keeps its settings in JSONC files: JSON that may contain comments. The daemon's startup configuration and its live approval settings use separate files. Each module that has settings has its own file, and a workspace or project folder can add its own files on top.
 
 ## Where settings live
 
@@ -11,8 +11,9 @@ The settings folder is `~/.config/cortexkit` on macOS and Linux (or `$XDG_CONFIG
 
 | File | What it holds |
 | --- | --- |
-| `subc.jsonc` in the settings folder | The daemon's own settings and the list of modules it runs. `ck setup` writes it. |
-| `<module id>.jsonc` in the settings folder | Your settings for one module, for example `broca.jsonc`. |
+| `subc.jsonc` in the settings folder | The daemon's startup configuration and the list of modules it runs. `ck setup` writes it. |
+| `daemon.jsonc` in the settings folder | The daemon's five live approval settings. You can set them only in this user file, not in a workspace or project. |
+| `<module id>.jsonc` in the settings folder | Your settings for one module. |
 | `.cortexkit/<module id>.jsonc` in a workspace folder | Settings for every project in that workspace. |
 | `.cortexkit/<module id>.jsonc` in a project folder | Settings for that one project. |
 
@@ -50,7 +51,7 @@ ck module rescan --dry-run   # show what would change
 ck module rescan             # apply it
 ```
 
-You can switch on settings approval, so that no change takes effect until a person approves it. This is called stamping:
+You can make approved settings authoritative instead of the files. This is called stamping:
 
 ```sh
 ck config stamp
@@ -74,7 +75,34 @@ Other commands:
 - `ck config rollback <generation>` prepares a plan to go back to one of them.
 - `ck config unstamp` prepares a plan to switch approval off, so the files are used again.
 
-Each of these needs `ck config apply <digest>` and an approval too.
+Rollback and unstamp each need `ck config apply <digest>` and an approval too. The history command only reads.
+
+## Safety levels
+
+Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. On an unstamped install, a preset does not protect the files from later edits. On a stamped install, the settings in force before the change decide whether applying the preset needs approval. See [Approvals and prompts](./approvals.md#prompts-for-daemon-actions).
+
+### Declaring a setting for a preset
+
+In a module's settings schema, `x-ck-safety` maps one or more of `open`, `balanced`, `careful` and `locked` to objects with exactly two fields: `value`, which must be valid for the setting, and `line`, which tells the person what that value means. Omitting a level leaves that setting unchanged when the level is applied and excludes it when checking for a match. For example, a boolean setting could declare:
+
+```json
+{
+  "type": "boolean",
+  "x-ck-layers": ["user"],
+  "x-ck-bound": "raise_only",
+  "x-ck-ordering": [false, true],
+  "x-ck-safety": {
+    "open": { "value": false, "line": "Deleting a saved item doesn't ask" },
+    "locked": { "value": true, "line": "Deleting a saved item asks you" }
+  }
+}
+```
+
+- After resolving local `$ref`s, a marked setting must declare `type`. Use `string`, `number`, `integer` or `boolean`, or a non-empty list of those types. For a setting of type `array`, its `items` must be a schema with one of those scalar type declarations, and the setting must not declare `prefixItems`. Any `const`, `enum` or titled `oneOf` values must also be non-null scalars. Do not mark an object, a tagged union, a setting with `x-ck-kind`, or a setting hidden by `x-ck-hidden` on itself or an enclosing group.
+- The setting must allow the `user` layer and declare an `x-ck-bound`. From Open through Locked, each declared value must be as strict as or stricter than the earlier ones: at least as high for `raise_only`, at most as high for `lower_only`, or a subset for `subset_only`. Non-numeric `raise_only` and `lower_only` settings need `x-ck-ordering`; booleans use `[false, true]`.
+- Use one plain line of 1–80 Unicode scalar values, with no control characters, line breaks, or disallowed invisible or formatting characters.
+
+`config.schema` returns the mark inside the normalized schema. Older daemons reject unknown `x-ck-*` annotations, so upgrade the daemon wherever the module will run before declaring the mark.
 
 ## When a change applies
 

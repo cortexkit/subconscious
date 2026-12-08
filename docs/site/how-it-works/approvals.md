@@ -10,7 +10,7 @@ Some actions change what CortexKit is allowed to do, or touch data you care abou
 Agents and modules run as your user, so they can do much of what you can do. An approval makes sure that a person, not a program, decided on an important change. CortexKit asks before, for example:
 
 - a module makes a change that it has asked you to confirm first;
-- a settings change takes effect, once settings approval is turned on (see [Settings and how they are approved](./settings.md));
+- a settings change needs approval on a stamped install (see [Settings and how they are approved](./settings.md));
 - a new computer joins your other computers, or the hub moves to another computer (see [The message bus and connected computers](./message-bus.md)).
 
 The terminal never counts as an approval. When a `ck` command needs one, it asks for it on a trusted surface and waits. For example, `ck config apply <digest>` requests approval for a settings plan; running the command doesn't approve it.
@@ -45,19 +45,25 @@ On Linux, only someone in your active local session can approve. A prompt from a
 
 ### Prompts for daemon actions
 
-The daemon can also ask before it restarts, stops, starts or reloads a module. This is off by default: the daemon records that it would have asked, and goes ahead. To turn it on, set this in the daemon configuration file, `subc.jsonc`:
+The Locked [safety preset](./settings.md#safety-levels) requires the computer's own prompt before restarting, stopping, starting, swapping or reloading a module, or applying a rescan. A rescan preview does not ask. With this preset, `ck setup` and `ck upgrade` ask for one approval for their module-control steps on the same connection. It lasts up to 30 minutes or until the connection closes. If the check is declined or unavailable, the command stops and tells you what to rerun. The approval does not cover settings changes or replacing the running daemon.
+
+If the installation is stopped, setup or upgrade may need to start the daemon and the modules it normally runs before it can ask. If it cannot start the installed daemon early, it asks after installation steps and before requesting module control. Neither a terminal `Continue?` nor `--yes` answers the computer's prompt.
+
+Locked also blocks actions that haven't been declared eligible for the confirmation shortcut when they come from the terminal or a module-opened route. For those actions, use the desktop app or a trusted phone route. Enrollment still asks rather than being blocked. Folder approvals and catalog installs from `ck` do not become prompt-free at any level.
+
+For daemon actions governed by the legacy prompt policy, the default is to record that a prompt would have been shown and go ahead. To turn on that policy's prompts, set this in the daemon configuration file, `subc.jsonc`:
 
 ```json
 "privileged_operator_prompt": "enforce"
 ```
 
-The daemon reads this setting only when it starts. See [Settings and how they are approved](./settings.md#where-settings-live) for where the file is.
+The daemon reads `privileged_operator_prompt` only when it starts. The separate `confirm_module_control` setting in `daemon.jsonc` takes effect without a restart and can require a prompt even when the legacy policy only logs.
 
 ## Approving from the apps
 
-A system prompt has room for a short summary only. Larger requests need a full review in the desktop app or on your phone. For settings, that means:
+A system prompt has room for a short summary only. When a settings plan needs approval, larger requests need a full review in the desktop app or on your phone:
 
-- A change whose complete description fits in the system prompt can be approved with the system prompt alone.
+- A plan with a single field and a single changed input can use the system prompt if its complete description fits.
 - Other settings changes need a review in the desktop app or on your phone.
 - Turning on settings approval for the first time (a "stamp") can be approved only in the desktop app.
 

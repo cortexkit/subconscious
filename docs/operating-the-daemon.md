@@ -85,6 +85,39 @@ difference as `running (config: disabled)` or `stopped (config: enabled)`.
 A module that hit its crash budget stays down
 until `ck module start` or `ck module restart`.
 
+### Module-control approval for setup and upgrade
+
+With `confirm_module_control: true` (the Locked preset), restart, stop, start,
+swap, reload and applying rescans require the computer's approval prompt, even
+when `privileged_operator_prompt` is `log`. Rescan previews do not ask. A
+`ck doctor` repair that stops and starts a module can ask twice. Without a local
+system prompt provider, these operations fail with
+`operator_presence_unavailable`; the desktop app and phone cannot substitute
+for this prompt.
+
+Non-preview `ck setup` and `ck upgrade` check once on their owner-local
+connection before changing a running installation. When approval is required,
+it covers only module-control operations on that connection, for up to 30
+minutes or until it closes. Each covered operation is audited. If the grant
+expires or the daemon restarts mid-run, the command checks again before its
+next module-control operation. This grant does not cover settings changes or
+an in-place daemon upgrade, which always asks separately.
+
+If the stack is stopped and the setting requires approval or cannot be read,
+the command tries to start the installed daemon first. That is a normal start:
+it also starts enabled modules. If approval is then declined or unavailable,
+the command stops before making any other change and reports that it started
+the daemon and its configured modules. On a fresh install, or if the installed
+daemon cannot be started early, the check comes after installation steps, when
+the command first connects and before its first module-control request. With
+the setting off there is no early start. Older daemons that do not support
+the check are treated as not requiring it.
+
+A decline or unavailable check exits nonzero and prints the command to rerun.
+If it happens after work has already been done, the failure report identifies
+completed steps. This refusal is separate from the safety-level choice at the
+end of setup.
+
 ## 4. Change the configuration
 
 First check whether the daemon is stamped:
@@ -118,11 +151,152 @@ edit to a running module's `restart` block also waits for the next daemon start.
 narrow flow-scope authority defined in `docs/scopes.md`. A module may not appear
 in both authority lists; config load refuses an overlap and names the module.
 
+### Safety levels and live daemon settings
+
+The five live approval settings belong to the built-in settings id `daemon`,
+not to `subc.jsonc`. Their user file is `<config home>/cortexkit/daemon.jsonc`.
+Workspace and project files cannot set them. Inspect the active settings with
+`ck config show daemon`. The defaults preserve the behavior of an installation
+that has not picked a level.
+
+| Setting | Default | Open | Balanced | Careful | Locked |
+| --- | --- | --- | --- | --- | --- |
+| `settings_changes` | `prompt_loosening` | `no_prompt` | `prompt_loosening` | `prompt_always` | `prompt_always` |
+| `confirm_update_undo` | `true` | `false` | `false` | `true` | `true` |
+| `confirm_module_control` | `false` | `false` | `false` | `false` | `true` |
+| `routine_actions` | `app_only` | `no_prompt` | `no_prompt` | `no_prompt` | `prompt` |
+| `dangerous_from_terminal` | `prompt` | `prompt` | `prompt` | `prompt` | `refuse` |
+
+- **`settings_changes`** governs explicit settings edit plans on a stamped
+  store. `prompt_loosening` skips the check only for tightening-only plans from
+  an attested desktop channel; the terminal still asks for approval.
+  `prompt_always` also asks the desktop app, except for a tightening-only
+  preset plan applied there unchanged. `no_prompt` waives the check for
+  eligible user-layer-only plans, including from the terminal; project and
+  workspace edits keep the `prompt_loosening` rule. Desktop-only plans still
+  require the desktop app. Hand edits still make approval cards, and stamp,
+  unstamp, rollback, recovery, capture plans and changes to program admission,
+  declarations, `subc.jsonc` or the policy root keep their normal checks.
+  Changing `settings_changes` itself follows the value in force before the edit.
+- **`confirm_update_undo`** controls the local check before `ck upgrade --undo`.
+  The command skips it only if the installed daemon reports a valid active
+  `false` over the owner-local connection. A pending hand edit does not count.
+  If the daemon cannot be reached or the value cannot be read, undo asks. A
+  decline stops the undo. The [minimum daemon version](#safety-level-limits)
+  applies independently of this setting.
+- **`confirm_module_control`** requires the system prompt for state-changing
+  module control, independently of the legacy prompt mode. When `false`, the
+  legacy `privileged_operator_prompt` policy applies. See
+  [Module-control approval for setup and upgrade](#module-control-approval-for-setup-and-upgrade).
+- **`routine_actions`** controls the audited confirmation shortcut. `app_only`
+  allows it for declared confirmation operations on trusted desktop app and
+  phone routes. `no_prompt` extends it to `ck` and other Direct callers, but
+  only for operations explicitly declared routine by their module.
+  Module-opened routes do not get the shortcut. `prompt` disables it on all
+  routes and for privileged daemon requests, but doesn't turn a legacy
+  log-only action into a prompt or change phone presence requests.
+- **`dangerous_from_terminal`** controls operations not declared eligible for
+  the confirmation shortcut. `prompt` lets them ask from any permitted route.
+  `refuse` blocks them from `ck` and module-opened routes, returning
+  `operator_presence_unavailable` with reason `app_only` without showing a
+  prompt. Use the desktop app or a trusted phone route instead. Enrollment
+  requests still prompt, including when started from the terminal.
+
+Approving a project folder or installing from the catalog through `ck` still
+requires the computer's check at every level. So does `ck app trust`; device
+pairing keeps its confirmation as well.
+
+Unstamped, a valid `daemon.jsonc` applies on startup and edits apply on the
+next file poll. Stamped, changes are active on the next request after approval,
+without a restart. A pending or invalid file leaves the last active values in
+force, or the defaults when none are available. An invalid `daemon.jsonc`
+blocks stamping rather than dropping the settings. On upgrade from a stamped
+installation that has no approved `daemon` layer, the defaults apply and any
+existing `daemon.jsonc` is treated as an edit awaiting approval.
+
+### Choose or inspect a safety level
+
+```sh
+ck safety                     # show the match or the nearest level and differences
+ck safety set careful         # review and apply the Careful preset
+ck safety set locked --json   # report the outcome as one JSON object
+```
+
+A level fills in marked user settings once. The daemon does not store a
+current level: `ck safety` reports the best match to the current values, or
+Custom with the nearest level and what differs. It also reports whether the
+store is stamped, any file errors, and settings that are approved but not yet
+running in a module. `ck safety --json` reports the same read as JSON.
+
+Applying a preset on an unstamped install does not ask for settings approval.
+On a stamped install, the current `settings_changes` policy governs. From the
+defaults, none of the presets fits in a one-field system prompt: apply from
+the desktop app or have a trusted phone available when you apply from `ck`.
+If a touched file has unapproved edits, settle them before applying the level.
+A stamped apply commits one generation; unstamped plans apply one file at a
+time, so a later failure can leave earlier files changed. Run `ck safety` to
+see where you ended up. `ck safety set` exits nonzero if declined, if approval
+is unavailable, or if it fails. Its JSON reports `safety_level` (or `null`),
+`safety_level_changed` (`null` if a write could not be confirmed), and a
+`safety_level_reason` on failure.
+
+Interactive `ck setup` and bare `ck` offer a level if none matches and the
+question has not been answered. Dismissing it without choosing leaves it open
+for next time. Use `ck setup --safety-level <open|balanced|careful|locked>` to
+choose explicitly, even after answering once. `--yes` chooses Balanced only
+if the question is open. Neither flag approves a settings change or the
+separate module-control check. Dry runs and uninstall do not offer or apply
+a level and cannot be combined with `--safety-level`. If the level step is
+declined, unavailable or fails, setup reports it without undoing a successful
+installation or changing its exit status. Bare `ck` still opens the app.
+
+### Safety level limits
+
+- **Local processes and unstamped stores.** Any process running as the local
+  owner can loosen all five settings by editing `daemon.jsonc` on an unstamped
+  store. The edit takes effect at the next poll without a check. A sealed store
+  whose key cannot be loaded runs as unstamped, so `daemon.jsonc` governs until
+  the key is restored. On a stamped store, `settings_changes: "no_prompt"`
+  similarly lets a local owner process loosen the daemon settings without a
+  check by applying an eligible edit plan.
+- **Recovery.** If the daemon starts in `store_missing` or `store_unverified`,
+  it enforces the defaults, not Locked's settings. A running daemon that
+  enters recovery keeps its last active values or the defaults; it does not
+  take authority from `daemon.jsonc`. Level reads and plans refuse with
+  `config_gated`, so `ck safety` cannot show a level until recovery is complete.
+- **Undo and minimum daemon version.** Undo to a release that predates these
+  settings loses all five settings' effects. The first generation committed
+  without a check under `no_prompt` records `no_check_by_setting` and sets a
+  minimum daemon version in the store. Once set, `ck upgrade --undo` refuses
+  an older or unidentifiable target even if undo approval is off, and reports
+  “Settings were changed at the Open level; this computer can't go back to a
+  daemon older than X”, with the required version in place of X. It checks
+  before asking or stopping the stack and again after shutdown, before
+  restoring anything. If it cannot read the store to check the minimum version,
+  it refuses the undo. A manual reinstall with an older installer or package
+  bypasses that minimum version. The older daemon cannot read a store with
+  `no_check_by_setting`; reinstall a daemon that supports it to read the store.
+- **History clients.** A `config.history` reader built with an older
+  `subc-control` cannot decode history containing `no_check_by_setting`. Use an
+  updated client, including an updated desktop app, to read that history.
+- **Incompatible approved layers.** If an undo target's built-in schema
+  rejects the approved `daemon` layer, the layer is invalid and the daemon
+  uses the last active values or the defaults. An edit plan can replace that
+  layer in full. Read the plan before approving: the plan data says the layer
+  is discarded, but the desktop prompt itself does not. This replacement does
+  not qualify for the one-field system prompt or the tightening-only exception.
+- **Setup and upgrade from a stopped stack.** At Locked, starting the old
+  daemon early also starts its enabled modules. If it cannot be started early,
+  the approval comes after installation steps, not before them.
+- **Modules not running.** Preset reads and plans see only modules with a
+  currently admitted settings declaration. A stopped, crashed or not yet
+  connected module contributes no entries. Recheck the level after it connects.
+
 ### Stamp, plan and approve
 
-Stamping snapshots the daemon configuration, opted-in modules' declared layers
-and every module's covered program files. Review the complete stamp on the
-desktop approval surface, then approve its digest:
+Stamping snapshots the daemon configuration, the built-in `daemon` settings,
+opted-in modules' declared layers and every module's covered program files.
+Review the complete stamp on the desktop approval surface, then approve its digest:
 
 ```sh
 ck config stamp

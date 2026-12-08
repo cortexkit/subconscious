@@ -117,11 +117,11 @@ The daemon refuses the `HELLO` with an `ERROR` when
 | Code | Cause |
 | --- | --- |
 | `invalid_hello` | The body does not parse, the connection is already registered, or the connection has already opened client routes (a connection is either a client or a module, never both). |
-| `invalid_manifest` | `protocol_ver` differs between body and manifest, the id is empty, or provenance, self-signal, or rich-UI descriptor data is malformed. Rich-UI refusals name the malformed `rich_ui` field. |
+| `invalid_manifest` | `protocol_ver` differs between body and manifest, the id is empty, provenance, self-signal, or rich-UI descriptor data is malformed, or a well-formed `routine_operations` list names an operation outside the decoded `confirm_operations`. The latter refusal names the operation. Rich-UI refusals name the malformed `rich_ui` field. |
 | `invalid_capability_grammar` | The capability declaration breaks [`capability-grammar.md`](capability-grammar.md). |
 | `invalid_event_declaration` | An event declaration is malformed. |
 | `version_unsupported` | `protocol_ver` is not `2`. |
-| `reserved_module` | The id is reserved (or under a reserved prefix) and the nonce does not match the one the daemon gave the process it spawned. Test: `reserved_module_hello_requires_matching_launch_nonce` (`crates/subc-daemon/src/control/control_tests.rs`). |
+| `reserved_module` | The id is `daemon` (reserved for built-in settings), or the id is reserved (or under a reserved prefix) and the nonce does not match the one the daemon gave the process it spawned. Test: `reserved_module_hello_requires_matching_launch_nonce` (`crates/subc-daemon/src/control/control_tests.rs`). |
 | `swap_token_invalid` | A swap is open for this id and the nonce is not the candidate's. |
 | `reserved_capability` | The manifest claims a capability reserved to another module id. |
 | `duplicate_module_id` | Another registration already holds the id. |
@@ -200,6 +200,25 @@ the daemon predates it, never that the machine has none.
   pass `operationRequires` to `managementSurfaceManifest` in TypeScript.
   HELLO refuses invalid groups or dependencies with `invalid_manifest` and
   names the relevant field. Older daemons ignore the new maps.
+- Optional `confirm_operations`: management operations of this manifest that
+  may be confirmed without a prompt on a trusted desktop app or phone route,
+  depending on the daemon's `routine_actions` setting. The module still sends
+  `operator.confirm` with `kind: "operation"` and the operation name; being
+  listed does not itself grant approval. An empty list declares none; omission
+  means the module has not declared a list. A list that is not an array of
+  strings, has more than 256 names, repeats a name, or names something other
+  than one of the manifest's management operations is dropped.
+- Optional `routine_operations`: the subset of `confirm_operations` that may
+  also skip the prompt on a Direct route (such as `ck` or a script) when
+  `routine_actions` is `no_prompt`. Include only actions the person can undo
+  and that grant no access, such as renaming an item. Leave out folder approval,
+  package installs, deletion and key grants. An absent list means none. A list
+  that is not an array of strings, has more than 256 names, or repeats a name
+  is dropped without refusing HELLO. A well-formed list naming an operation
+  outside the decoded `confirm_operations` instead refuses HELLO with
+  `invalid_manifest`; an absent or dropped `confirm_operations` counts as empty.
+  SDK manifest builders expose both lists, and `catalog.list` relays them when
+  present and not dropped. Older daemons ignore `routine_operations`.
 - Optional `hosts_third_party_code`: `false` declares that the module does not
   host third-party code. The daemon treats `true`, omission, and non-boolean
   values as hosting. A module declaring `phone_operations` must also declare

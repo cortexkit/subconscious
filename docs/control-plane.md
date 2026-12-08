@@ -19,12 +19,12 @@ checked by `protocol_wire_shapes_match_golden_json_and_round_trip` (`crates/subc
 
 ## 1. Rules that hold for every operation
 
-1. **Unknown fields are ignored, except in scope records.** Request bodies are
-   not `deny_unknown_fields`, so an older daemon silently drops a field it does
-   not know. A sender that depends on a new field first checks that the daemon
-   advertises the capability that introduced it (section 6). Scope records and
-   scope selectors are the exception: they refuse unknown fields, so a scope
-   attribute is never silently lost. Tests:
+1. **Unknown fields are generally ignored.** Most legacy request bodies let an
+   older daemon silently drop a field it does not know. A sender that depends
+   on a new field first checks that the daemon advertises the capability that
+   introduced it (section 6). Scope records and selectors, standalone `config.*`
+   requests, and `supervisor.authorize_module_control` refuse unknown fields.
+   Scope tests:
    `scope_records_refuse_unknown_fields_at_every_level` (`crates/subc-protocol/tests/golden_json.rs`) and
    `scope_selector_refuses_unknown_principal_fields` (`crates/subc-protocol/tests/golden_json.rs`).
 2. **A new behaviour that must not degrade silently is a new op.** An unknown
@@ -41,8 +41,10 @@ checked by `protocol_wire_shapes_match_golden_json_and_round_trip` (`crates/subc
    `privileged_operator_prompt: "enforce"` in the daemon config the daemon asks
    the person at the machine to approve each one before acting, naming the
    operation and the requesting process. With the default, `"log"`, it logs
-   that a prompt would have been shown and proceeds
-   (`privileged_operation` in `crates/subc-daemon/src/control.rs`). Tests:
+   that a prompt would have been shown and proceeds. Some operations, such as
+   in-place daemon upgrade, always enforce. The live `confirm_module_control`
+   setting can also require the system prompt regardless of the legacy mode
+   (see [Module-control approval](#module-control-approval)). Tests:
    `privileged_operator_prompt_defaults_to_log_and_accepts_both_modes` (`crates/subc-daemon/src/daemon_config.rs`),
    `privileged_restart_approval_holds_dispatch_until_provider_approves` (`crates/subc-daemon/src/operator_confirm/tests.rs`) and
    `privileged_restart_decline_never_dispatches` (`crates/subc-daemon/src/operator_confirm/tests.rs`).
@@ -84,7 +86,8 @@ so over a second, client connection. Test:
 | `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. | Privileged. Refused for a disabled module. |
 | `supervisor.set_enabled` | Stop and disable, or enable and start, a module. Enabling a module that is down after its crash budget ran out starts it again. | Privileged. Held in memory only, not written to `subc.jsonc`. Unstamped, an applying rescan restores configured enabled for every module. Stamped rescans cannot apply configuration. |
 | `supervisor.rescan` | Unstamped, re-read `subc.jsonc` and reconcile the supervised set. `preview: true` computes changes without applying them. | Privileged unless preview. Stamped apply returns `config_gated` before the legacy prompt and still observes files as a proposal; file preview compares against approved entries and records a proposal. |
-| `supervisor.rescan_checked` | Preview client-supplied candidate text, or apply a file whose hash and staged generation match a preview. | Candidate preview records nothing. Stamped checked apply returns `config_gated` before the legacy prompt, with the existing request shape unchanged. |
+| `supervisor.rescan_checked` | Preview client-supplied candidate text, or apply a file whose hash and staged generation match a preview. | Privileged unless preview. Candidate preview records nothing. Stamped checked apply returns `config_gated` before the legacy prompt, with the existing request shape unchanged. |
+| `supervisor.authorize_module_control` | Ask for approval to perform module-control operations on this connection. | No request fields beyond `op`. See [Module-control approval](#module-control-approval). |
 | `supervisor.release_reserved` | Forget the retained reserved id of a retired module, so another process may register it. | Privileged. While stamped, membership comes from the approved generation, not a proposed file re-add. |
 | `activity.record`, `activity.query`, `activity.subscribe` | The activity ledger. | Accepted from client and module connections; who may call each is in [`activity-ledger.md`](activity-ledger.md). |
 
@@ -107,6 +110,31 @@ values. To compare a start or stop with the configuration, read the target's
 configured entry (for example, a daemon without a config file), and on older
 daemons. Absent values are omitted rather than serialized as `null`, preserving
 older list-entry bytes.
+
+`catalog.list` also carries the optional `confirm_operations` and
+`routine_operations` lists from the decoded manifest. Absent or dropped lists
+are omitted; see [The manifest](module-surface.md#31-the-manifest).
+
+### Module-control approval
+
+When `confirm_module_control` is `true`, `supervisor.restart`,
+`supervisor.set_enabled` (in either direction), `supervisor.swap`,
+`supervisor.reload`, and applying either form of rescan require the computer's
+operator prompt or a grant on the calling connection. Neither rescan preview
+needs approval. Other privilege and admission checks still apply; a grant does
+not let a stamped daemon apply a rescan.
+
+`{"op":"supervisor.authorize_module_control"}` is a standalone client request,
+not listed in `subc_ops`. The reply carries the same `op` and `required: false`
+without a prompt if the setting is off. If it is on, the daemon prompts even
+if the connection already has a grant. Success returns `required: true` and
+`expires_in_ms`, the remaining grant lifetime at reply time. The grant covers
+only module-control operations on this connection, until it closes or 30
+minutes pass from approval, whichever comes first. Each covered operation
+records `operator_confirm_audit` with reason `module_control_approval` and the
+approval id. `operator_declined` and `operator_presence_unavailable` clear any
+grant for the connection. The app shortcut and phone cards cannot answer this
+check.
 
 ### Provider declarations for paired devices
 
@@ -154,6 +182,12 @@ The `config.settings.projects/v1` capability
 adds workspace and project settings. These operations remain on channel 0 with
 their existing admission checks; a `project_id` selects settings, not caller authority.
 
+`daemon` is the built-in settings id for live approval settings in `daemon.jsonc`.
+It is listed by `config.modules` and can be read and edited like other settings,
+but it has no declaring connection or pending delivery. External declarations
+of this id are refused with `reserved_module`. It is not the `subc.jsonc`
+configuration file or its policy target `subc`.
+
 On a stamped install (after a person approves a configuration stamp),
 `config.get` normally serves the approved active and
 deliverable pending views. If the connection's declaration matches neither
@@ -181,6 +215,9 @@ The [config vocabulary](../crates/subc-config/vocabulary.schema.json) defines th
 `x-ck-*` annotations admitted by `config.declare`, including `x-ck-layers`,
 `x-ck-apply`, `x-ck-kind` and the `x-ck-options` picker metadata.
 `config.schema` preserves admitted annotations in the module's normalized schema.
+
+`x-ck-safety` marks user-layer preset values on a bounded scalar or scalar
+array setting. See [Declaring a setting for a preset](site/how-it-works/settings.md#declaring-a-setting-for-a-preset).
 
 `x-ck-apply` names when a change takes effect: `live`, `new_sessions`,
 `route_rebind`, `next_supervision`, `module_restart` or `daemon_restart`.
@@ -414,8 +451,10 @@ not new variants of the legacy exhaustive client control enums:
 | Op | Result |
 | --- | --- |
 | `config.status` | Stamp state, integrity mode, proposals, missing approval surfaces, platform warnings, approved-but-inactive differences, optional settings file diagnostics and optional `root_io` health. |
+| `config.safety_levels` | Compute which safety preset matches the current user settings. |
 | `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. |
-| `config.apply` | Requests approval of that digest, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). |
+| `config.plan_level` | Return the reviewable edit plans for a safety preset. |
+| `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). |
 | `config.history` | Retained generations and summaries of pruned history. |
 | `config.revert` | Restores the files a pending file-capture plan covers to their approved bytes, skipping any file edited since review. Unlike the other operations in this table, it is listed in `subc_ops`, so a client can tell whether the daemon serves it. |
 
@@ -432,9 +471,10 @@ array item; discriminated unions can be set or removed as whole values.
 `ck config plan` followed by `ck config apply <digest>` replaces edit-and-rescan
 on a stamped daemon. The terminal is not a trusted surface and a client's claim
 to have reviewed a diff grants no authority. Stamp approval is desktop-only.
-Other plans require a trusted desktop or phone review unless the entire change
-fits the OS prompt: the daemon-generated description must remain unaltered,
-with no sanitizer substitutions or target truncation, in the 200-character
+When approval is required for another plan, it needs a trusted desktop or phone
+review unless the entire change fits the OS prompt. A small plan must have one
+field and one changed input. The daemon-generated description must remain
+unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
 use the interactive OS prompt alone. Stamp, ordinary unstamp, rollback,
 declaration changes and program changes are never small. Recovery unstamp is
@@ -447,9 +487,9 @@ generation is created and the plan stays pending. Other phone error codes,
 declined approval and unanswered cards return `approval_declined`. Changed plan
 inputs return `plan_stale`, without supplying a new digest.
 
-The trusted Alfonso desktop app is the only route eligible to skip the OS
-presence prompt for a settings change that only tightens a rule. Every changed
-setting leaf must have an `x-ck-bound` schema hint and move in its direction from
+The default `settings_changes: "prompt_loosening"` lets an attested desktop
+channel skip the presence prompt for a change that only tightens rules. Each
+changed leaf must have an `x-ck-bound` schema hint and move in its direction from
 both the last approved effective value and the active effective value if they
 differ: `raise_only` allows a value at least as high, `lower_only` a value at
 most as high, and `subset_only` a subset. Adding or removing a key, changing an
@@ -461,7 +501,27 @@ prompt. For an eligible request from the trusted desktop, the daemon checks
 eligibility again at apply and skips the presence prompt. It records
 `presence_skipped: "tightening_only"` alongside the `attested_desktop` channel
 in retained history and status. Pruned history does not keep the presence
-reason. The terminal, agents, phone, and other callers do not get this exception.
+reason. No other channel gets the tightening-only exception.
+
+`settings_changes` is read before applying the plan. It governs explicit
+settings edits on a stamped store, not stamp, unstamp, rollback, recovery,
+capture plans, hand-edit approval cards, policy-root moves, `subc.jsonc` changes,
+or plans that admit a declaration or change a program. `prompt_always` removes
+the tightening-only exception except for genuine tightening-only level plans
+applied unchanged from an attested desktop channel. `no_prompt` lets eligible
+user-layer-only edits apply without a check, from the terminal as well as an
+attested desktop channel. Project and workspace edits keep the
+`prompt_loosening` rule under `no_prompt`. Desktop-only plans still require the
+desktop channel. No approval exemption replaces the plan's admission or
+freshness checks.
+
+A stamped commit that skips the check because of `no_prompt` records
+`approval_channel: "no_check_by_setting"` with
+`presence_skipped: "settings_no_prompt"`. If a check did run, history records
+the actual channel. Older `subc-control` readers cannot decode a history that
+contains `no_check_by_setting`. Current readers decode unknown channels as
+`unrecognized`; a store containing one in retained history can still serve
+reads but refuses writes and new edit plans, to avoid rewriting that history.
 
 If the same digest already has an open phone card, `config.apply` returns
 `config_approval_pending` with `detail.digest`; it does not start another
@@ -505,6 +565,64 @@ no sibling, without overriding umask or directory restrictions. On macOS the
 folder's inheritable access-control list (ACL) applies just as it does to a
 file you create there.
 Windows uses the inherited security descriptor in this case.
+
+#### Safety-level reads and plans
+
+The standalone client requests `{"op":"config.safety_levels"}` and
+`{"op":"config.plan_level","level":"careful"}` are not listed in `subc_ops`.
+`level` is one of `open`, `balanced`, `careful` or `locked`. Both operations
+use the marked settings of `daemon` and modules with currently admitted
+declarations. On a stamped store they use approved marks, not declarations
+awaiting approval. A setting is excluded if its own platform restriction or
+an enclosing group's excludes this system. In store recovery both operations
+return `config_gated`.
+
+`config.safety_levels` replies with `stamped`, `entries`, `matches`, `nearest`
+and `differs`. Each entry carries `module_id`, `display_name` (or the module id
+if no name is known), JSON pointer `path`, `levels` (a map of level names to
+`{value, line}`), `current`, `matched_levels`, and optionally `file_error` and
+`delivery_pending`. Entries are ordered with `daemon` first, then by display
+name, module id and path. `current` is the declared default overlaid by the
+user layer, never the workspace or project layer. On a stamped store it uses
+the approved layer, even if `delivery_pending: true` says the module still
+runs the previous value. An unset value without a default is `null`. With a
+file error, `current` is the last active value, if available, or `null`.
+
+Use the daemon's `matched_levels` to decide which entries are unchanged. The
+daemon compares numbers numerically and `subset_only` arrays as sets; entries
+with a file error match no levels. A level matches if at least one entry sets
+it and every entry that sets it matches its value. `matches` names the safest
+matching level. If none matches, `matches` is
+`null`, `nearest` names the level with the fewest differing entries (safer wins
+ties), and `differs` lists those entries as `{module_id, path}` in entry order.
+When a level matches, `nearest` is `null` and `differs` is empty. Show all
+`file_error` entries even if they do not affect the reported level.
+
+`config.plan_level` returns `plans`, a list of the same view shape as
+`config.plan`. It plans only entries that set the requested level and either
+do not match it or carry `file_error`. With no edits or refusals,
+`plans` is empty. A stamped store gets one plan over all touched user files,
+committed as one generation. An unstamped store gets one plan per touched
+file, in entry order. The batch is registered all at once or not at all;
+`config_busy` leaves existing plans pending. A touched invalid file or an
+unapproved edit in a touched file causes a refusal, except that an invalid
+approved `daemon` layer can be replaced as a whole. An unrelated hand edit
+remains pending. If a touched file changes after planning, apply stops with
+`config_changed_since_review`.
+
+If any plan has refusals, apply none. Otherwise send `config.apply` with each
+plan's `digest` in order, stopping at the first failure. Discard unapplied
+plans with `config.plan_discard {digest}`. Two callers planning the same edits
+from the same base share a pending digest; discarding it removes it for both.
+An unstamped partial apply leaves earlier files written, so re-read the level
+to report the result.
+
+The daemon puts the preset name in `plan.changeset.apply_plan.level_plan`,
+which enters the plan digest and is retained in history for a committed plan.
+It is not the current level. Clients cannot supply `level_plan` in a request.
+A new `config.plan` with the same edits is an ordinary plan and gets no
+level-plan approval exemption. An unknown digest fails with `plan_unknown`
+without a prompt.
 
 **Project-tuple plans.** A capture plan (`config.plan` without `edits`) checks
 registered roots for external changes. An edit names `layer: "workspace"`
@@ -1137,12 +1255,28 @@ A module serving a route may ask the person to confirm a write before doing
 it. The daemon accepts the request on any connection but refuses it unless the
 conditions under `operator_request_not_permitted` below hold. The request names a `summary` and the caller's `route_channel` and
 `route_epoch` on the module's connection. Only `outcome: "confirmed"` confirms.
+
+A request with `kind: "operation"` and an `operation` in the manifest's
+`confirm_operations` may use the audit-gated shortcut on trusted desktop app
+or phone routes. With `routine_actions: "no_prompt"`, a Direct route (one
+opened by a client that is neither a module nor a trusted app or phone) may
+also use it, but only for `routine_operations`; the ledger records
+`operator_shortcut` with `via: "direct"`. Module-opened routes do not get that
+shortcut. With `routine_actions: "prompt"`, none of these routes uses the
+shortcut. `presence.request` is unchanged.
+
+With `dangerous_from_terminal: "refuse"`, an undeclared operation on a Direct
+or module-opened route is refused with `operator_presence_unavailable` and
+`detail.reason: "app_only"`, without a prompt. An absent or unknown `kind`, an
+absent operation name or a name outside `confirm_operations` counts as
+undeclared, except that `kind: "enrollment"` keeps the prompt on every route.
+
 Refusals:
 
 | Code | Meaning |
 | --- | --- |
 | `operator_declined` | Declined or withdrawn. `detail.reason`: `person`, `backoff`, `route_closed`, `module_closed`, `caller_cancelled`. A module `backoff` refusal also includes `detail.retry_after_ms`, the rounded-up milliseconds until its 30-second `(module, principal)` cooldown ends; older daemons may omit it. |
-| `operator_presence_unavailable` | The prompt could not be shown or completed. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform`, `provider_error`. |
+| `operator_presence_unavailable` | The prompt could not be shown or completed, or the operation requires an app route. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform`, `provider_error`, `app_only`. |
 | `operator_summary_invalid` | The summary breaks the daemon's summary rules. |
 | `operator_request_not_permitted` | The asking connection is not a nonce-proven module serving an open route with a verified opener. |
 

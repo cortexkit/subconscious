@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "async-nats",
  "async-trait",

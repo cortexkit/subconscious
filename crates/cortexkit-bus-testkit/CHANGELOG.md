@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.1
+
+- Make the JWT expiry watch test verify that NATS removed the expired connection
+  without relying on the socket close log.
+
 ## 0.13.0
 
 - Update the test helpers to use the client, control, protocol, and transport

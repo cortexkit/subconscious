@@ -9,13 +9,14 @@ use async_nats::{jetstream, Auth, AuthError, ClientError, ConnectOptions, Event,
 use cortexkit_bus_nats::{ConnectConfig, NatsConnection, NatsConnectionEvent, NatsConnectionState};
 use cortexkit_bus_testkit::{
     skip_or_fail,
-    trust::{box_root_id, unix_now, TrustChain},
+    trust::{box_root_id, system_root_id, unix_now, TrustChain},
     BusOptions, BusServer, PreloadedAccount,
 };
 use cortexkit_bus_trait::{
     BusError, Register, RegisterEntry, RegisterUpdate, RegisterWatch, Revision, WatchEvent,
 };
 use nkeys::KeyPair;
+use serde_json::{json, Value};
 use time::{OffsetDateTime, PrimitiveDateTime};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -152,7 +153,7 @@ async fn jwt_expiry(renew: bool) {
     if let ReconnectOutcome::Exhausted { boundary_connected } =
         check_pending_watch(renew, &store, &mut watch, &mut state, &mut events).await
     {
-        check_broker_rejections(&server, &watcher_key, expires_at, boundary_connected);
+        check_broker_rejections(&server, &watcher_key, expires_at, boundary_connected).await;
     }
 }
 
@@ -274,29 +275,13 @@ async fn check_pending_watch(
     reconnect
 }
 
-fn check_broker_rejections(
+async fn check_broker_rejections(
     server: &BusServer,
     watcher_key: &str,
     expires_at: i64,
     boundary_connected: bool,
 ) {
-    // The broker writes the boundary connection's close line after the client
-    // has already seen the close, so read the log again until that line is
-    // there (or a short limit passes and the asserts below report it).
-    let read_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let log = loop {
-        let log = std::fs::read_to_string(&server.log).expect("NATS broker log");
-        let boundary_cid = log
-            .lines()
-            .filter(|line| line.contains("Authenticated JWT:") && line.contains(watcher_key))
-            .nth(1)
-            .map(broker_log_cid);
-        let complete = boundary_cid.is_none_or(|cid| broker_boundary_close(&log, cid).is_some());
-        if complete || std::time::Instant::now() >= read_deadline {
-            break log;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
+    let log = std::fs::read_to_string(&server.log).expect("NATS broker log");
     let mut accepted = log
         .lines()
         .filter(|line| line.contains("Authenticated JWT:") && line.contains(watcher_key));
@@ -315,15 +300,8 @@ fn check_broker_rejections(
             expires_at,
             "wrong second:\n{log}"
         );
-        let cid = broker_log_cid(boundary);
-        let closed = broker_boundary_close(&log, cid)
-            .unwrap_or_else(|| panic!("no expiry close for boundary connection {cid}:\n{log}"));
-        let elapsed = (broker_log_time(closed) - authenticated).abs();
-        assert!(
-            elapsed <= Duration::from_millis(10),
-            "boundary connection did not close promptly:\n{log}"
-        );
-        eprintln!("boundary JWT connection ({elapsed}):\n{boundary}\n{closed}");
+        let cid = broker_log_cid(boundary).expect("boundary connection id");
+        check_boundary_expiry(server, cid, authenticated).await;
     } else {
         assert!(
             !boundary_connected,
@@ -350,25 +328,73 @@ fn check_broker_rejections(
     }
 }
 
-fn broker_boundary_close<'a>(log: &'a str, cid: &str) -> Option<&'a str> {
-    let mut expiry_logged = false;
-    for line in log
-        .lines()
-        .filter(|line| line.split_whitespace().any(|word| word == cid))
-    {
-        if line.ends_with(" - Client connection closed: Authentication Expired") {
+async fn check_boundary_expiry(server: &BusServer, cid: u64, authenticated: OffsetDateTime) {
+    let user = Arc::new(KeyPair::new_user());
+    let jwt = server
+        .trust
+        .user_jwt(&system_root_id(), &server.system_account, &user, unix_now());
+    let monitor = within(
+        "system account connection",
+        ConnectOptions::with_jwt(jwt, move |nonce| {
+            let user = user.clone();
+            async move { user.sign(&nonce).map_err(AuthError::new) }
+        })
+        .connect(&server.url),
+    )
+    .await
+    .expect("connect as the system account");
+    let subject = format!("$SYS.REQ.SERVER.{}.CONNZ", monitor.server_info().server_id);
+    let request = json!({ "cid": cid }).to_string();
+    let result = timeout(Duration::from_secs(3), async {
+        loop {
+            let reply = monitor
+                .request(subject.clone(), request.clone().into())
+                .await
+                .expect("request open connections by CID");
+            let reply: Value = serde_json::from_slice(&reply.payload).expect("CONNZ JSON reply");
+            let open = reply["data"]["num_connections"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("missing CONNZ connection count: {reply}"));
+            if open == 0 {
+                let log = std::fs::read_to_string(&server.log).expect("NATS broker log");
+                if let Some(expired) = broker_boundary_expiry(&log, cid) {
+                    let elapsed = (broker_log_time(expired) - authenticated).abs();
+                    assert!(
+                        elapsed <= Duration::from_millis(10),
+                        "boundary connection was not rejected promptly:\n{log}"
+                    );
+                    eprintln!("boundary JWT connection rejected ({elapsed}): {expired}");
+                    break;
+                }
+            }
+        }
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "boundary connection cid:{cid} still open or missing expiry evidence:\n{}",
+        server.log_text()
+    );
+}
+
+fn broker_boundary_expiry(log: &str, cid: u64) -> Option<&str> {
+    // NATS sends -ERR before asking to close the socket. If socket I/O wins
+    // the close mark, NATS does not log a second close for JWT expiry.
+    // See nats-server v2.15.3 server/client.go:2580–2593, 2117–2159.
+    let mut expiry_close = None;
+    for line in log.lines().filter(|line| broker_log_cid(line) == Some(cid)) {
+        if line
+            .split(" - ")
+            .any(|field| field == "User Authentication Expired")
+        {
             return Some(line);
         }
-        // The expiry error can make async-nats drop the socket before NATS
-        // records its own close. EOF alone is not evidence of expiry.
-        if line.ends_with(" - Client connection closed: Client Closed") {
-            return expiry_logged.then_some(line);
+        // The expiry error's debug log can be rate-limited.
+        if line.ends_with(" - Client connection closed: Authentication Expired") {
+            expiry_close = Some(line);
         }
-        expiry_logged |= line
-            .split(" - ")
-            .any(|field| field == "User Authentication Expired");
     }
-    None
+    expiry_close
 }
 
 fn broker_log_time(line: &str) -> OffsetDateTime {
@@ -384,14 +410,20 @@ fn broker_log_time(line: &str) -> OffsetDateTime {
         .assume_utc()
 }
 
-fn broker_log_cid(line: &str) -> &str {
-    line.split_whitespace()
-        .find(|word| word.starts_with("cid:"))
-        .expect("broker log connection id")
+fn broker_log_cid(line: &str) -> Option<u64> {
+    line.split(" - ").nth(1)?.strip_prefix("cid:")?.parse().ok()
 }
 
 #[test]
-fn boundary_client_close_requires_same_connection_expiry() {
+fn boundary_expiry_can_be_logged_without_a_close_line() {
+    let expiry = "[4381] 2026/12/02 17:25:28.197301 [DBG] 127.0.0.1:36812 - cid:13 - User Authentication Expired";
+    let rejected = "[4381] 2026/12/02 17:25:29.199360 [DBG] 127.0.0.1:36832 - cid:14 - User JWT no longer valid: &{Issues:[claim is expired]}";
+    let log = format!("{expiry}\n{rejected}");
+    assert_eq!(broker_boundary_expiry(&log, 13), Some(expiry));
+}
+
+#[test]
+fn boundary_expiry_requires_same_connection_evidence() {
     let expiry = "[4381] 2026/12/02 17:25:28.197301 [DBG] 127.0.0.1:36812 - cid:13 - User Authentication Expired";
     let closed = "[4381] 2026/12/02 17:25:28.199360 [DBG] 127.0.0.1:36812 - cid:13 - Client connection closed: Client Closed";
     for suffix in [
@@ -400,20 +432,29 @@ fn boundary_client_close_requires_same_connection_expiry() {
         " - Account:fixture-account - jwt:watcher",
     ] {
         assert_eq!(
-            broker_boundary_close(&format!("{expiry}{suffix}\n{closed}"), "cid:13"),
-            Some(closed)
+            broker_boundary_expiry(&format!("{closed}\n{expiry}{suffix}"), 13),
+            Some(format!("{expiry}{suffix}").as_str())
         );
     }
+
+    let explicit_expiry = closed.replace("Client Closed", "Authentication Expired");
+    assert_eq!(
+        broker_boundary_expiry(&explicit_expiry, 13),
+        Some(explicit_expiry.as_str())
+    );
+    assert_eq!(
+        broker_boundary_expiry(&format!("{explicit_expiry}\n{expiry}"), 13),
+        Some(expiry)
+    );
 
     let other_expiry = expiry.replace("cid:13", "cid:10");
     let auth_failure = closed.replace("Client Closed", "Authentication Failure");
     for log in [
         closed.to_owned(),
         format!("{other_expiry}\n{closed}"),
-        format!("{closed}\n{expiry}"),
-        format!("{expiry}\n{auth_failure}"),
+        auth_failure,
     ] {
-        assert_eq!(broker_boundary_close(&log, "cid:13"), None, "{log}");
+        assert_eq!(broker_boundary_expiry(&log, 13), None, "{log}");
     }
 }
 

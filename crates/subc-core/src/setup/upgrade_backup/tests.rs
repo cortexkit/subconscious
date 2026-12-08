@@ -1,13 +1,14 @@
 use super::*;
 use crate::{
-    setup::install_journal::{bootstrap::FileRecovery, Journal},
+    setup::install_journal::{bootstrap::FileRecovery, open_journal, Journal},
     window::{
         journal::Action,
         update::{ChangeAction, ChangeState, UpdateMetadata},
     },
 };
 use cortexkit_test_support::ScratchDir;
-use std::fs;
+use serde_json::{json, Value};
+use std::{fs, io::Write};
 
 fn record_fixture(root: &Path) -> UpgradeBackupPlan {
     let mut plan = UpgradeBackupPlan {
@@ -150,6 +151,239 @@ fn upgrade_backup_preserves_files_stores_and_only_changed_inventory_rows() {
         fs::read_to_string(dir.join("saved/2")).unwrap(),
         "old executable"
     );
+}
+
+#[test]
+fn upgrade_undo_restores_the_renamed_mc_release_store_and_binary() {
+    check_mc_release_rename_undo(false);
+}
+
+#[test]
+fn upgrade_undo_discards_the_new_mc_store_floor_without_a_binary_format_map() {
+    check_mc_release_rename_undo(true);
+}
+
+fn write_owned_fixture_file(path: &Path, bytes: &[u8]) {
+    open_journal(path, true).unwrap().write_all(bytes).unwrap();
+}
+
+#[cfg(windows)]
+fn replace_with_owned_fixture_file(path: &Path) {
+    let staging = path.with_extension("owned-fixture");
+    write_owned_fixture_file(&staging, &fs::read(path).unwrap());
+    fs::rename(staging, path).unwrap();
+}
+
+fn check_mc_release_rename_undo(write_floor: bool) {
+    use crate::{
+        setup::{Component, UpgradeTarget},
+        window::{journal::Role, RevertOutcome},
+    };
+
+    let root = ScratchDir::new("upgrade-undo-mc-rename");
+    let binary = "ck-mc";
+    // Undo checks that the binary's folder belongs to the current user. On an
+    // elevated Windows runner the scratch folder itself belongs to
+    // Administrators, so the binary goes in a private folder of its own.
+    let bin = root.join("bin");
+    subc_os::create_private_directory_exclusive(&bin).unwrap();
+    let destination = bin.join(format!("{binary}{}", std::env::consts::EXE_SUFFIX));
+    write_owned_fixture_file(&destination, b"old mc executable");
+    let component = Component::Mc;
+    let module = "magic-context";
+    let data_home = root.join("data");
+    let data_folder = data_home.join("cortexkit").join(module);
+    fs::create_dir_all(data_folder.parent().unwrap()).unwrap();
+    subc_os::create_private_directory_exclusive(&data_folder).unwrap();
+    let config = root.join("subc.jsonc");
+    fs::write(
+        &config,
+        json!({"version":1,"storage":{"backend":"sqlite","data_home":data_home}}).to_string(),
+    )
+    .unwrap();
+    let context = data_folder.join("context.db");
+    write_owned_fixture_file(&context, b"");
+    let sqlite = rusqlite::Connection::open(&context).unwrap();
+    // Keep the committed data in the WAL when the old module closes its database.
+    sqlite
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    sqlite
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+         CREATE TABLE records (value TEXT);
+         INSERT INTO records VALUES ('original chat in WAL');",
+        )
+        .unwrap();
+    let sessions = data_folder.join("sessions.db");
+    write_owned_fixture_file(&sessions, b"");
+    rusqlite::Connection::open(&sessions)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE sessions (id INTEGER PRIMARY KEY); INSERT INTO sessions VALUES (1);",
+        )
+        .unwrap();
+    let sessions_before = fs::read(&sessions).unwrap();
+
+    let release = |version: &str, stores: Value| -> ReleaseIndex {
+        serde_json::from_value(json!({
+            "schema": 1, "channel": "alpha", "generated_at_ms": 1,
+            "components": {"mc": {"release": format!("mc-v{version}"), "version": version, "stores": stores}}
+        })).unwrap()
+    };
+    let installed = release("1.0.0", json!({"context.db":114,"sessions.db":8}));
+    let next = release("2.0.0", json!({"context.db":115,"mc.db":1,"sessions.db":8}));
+    let installed_formats = installed.store_formats_for(component).unwrap().unwrap();
+    let next_formats = next.store_formats_for(component).unwrap().unwrap();
+    let mut inventory = inventory(&root);
+    inventory.record(
+        "managed-binary",
+        &destination,
+        json!({"component":"mc","version":"1.0.0","stores":installed_formats})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    inventory.save().unwrap();
+
+    let found = ManagedUpgradeTarget {
+        target: UpgradeTarget {
+            component,
+            binary,
+            module_id: Some(module),
+        },
+        destination: destination.clone(),
+        installed_version: "1.0.0".into(),
+        installed_archive_sha256: None,
+        registration_channel_missing: false,
+    };
+    let mut plan = UpgradeBackupPlan {
+        root: root.path().to_owned(),
+        files: BTreeMap::new(),
+        stores: Vec::new(),
+        native_stores: BTreeMap::new(),
+        capture_error: None,
+        names: BTreeSet::from(["Magic Context".into()]),
+        bytes: 0,
+    };
+    plan.file(destination.clone(), false, true);
+    plan.files.get_mut(&destination).unwrap().module = Some(module.into());
+    plan.plan_module_stores(&next, &inventory, &found, Some(&found), &config, module)
+        .unwrap();
+    assert!(plan.bytes > 0);
+    plan.apply(None, true, || {
+        inventory.start_transaction().unwrap();
+        inventory
+            .transaction()
+            .unwrap()
+            .write(&destination, b"new mc executable", 0o755)
+            .unwrap();
+        inventory
+            .update_owned_string("managed-binary", &destination, "version", "2.0.0".into())
+            .unwrap();
+        inventory
+            .update_owned_field(
+                "managed-binary",
+                &destination,
+                "stores",
+                Some(json!(next_formats)),
+            )
+            .unwrap();
+        upgrade_recording::record(|recording| recording.stores_in_use(module)).unwrap();
+        inventory.commit_transaction(&mut FileRecovery).unwrap();
+    })
+    .unwrap();
+    drop(inventory);
+    sqlite.close().unwrap();
+
+    // An elevated Windows token can assign Administrators ownership to the
+    // installer transaction's new binary and to SQLite's sidecars. Keep the
+    // recorded bytes but use the current user's ownership for undo.
+    #[cfg(windows)]
+    {
+        replace_with_owned_fixture_file(&destination);
+        for sidecar in ["context.db-wal", "context.db-shm"] {
+            replace_with_owned_fixture_file(&data_folder.join(sidecar));
+        }
+    }
+
+    let windows = Windows::at(&root, None).unwrap();
+    let (dir, update) = read_update(&root);
+    let snapshot = windows
+        .snapshot(dir.file_name().unwrap().to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        snapshot.steps.len(),
+        2,
+        "only the changed store and binary are saved"
+    );
+    // The journal records the canonical store path: /private/tmp on macOS and a
+    // \\?\ long path on Windows, where the test built a plain temporary path.
+    let canonical_context = std::fs::canonicalize(context.parent().unwrap())
+        .unwrap()
+        .join(context.file_name().unwrap());
+    assert_eq!(snapshot.steps[0].step.target, canonical_context);
+    assert!(matches!(
+        snapshot.steps[0].step.action,
+        Action::Store { .. }
+    ));
+    assert_eq!(snapshot.steps[1].step.role, Some(Role::Binary));
+    assert_eq!(snapshot.steps[1].step.module.as_deref(), Some(module));
+    let absent = update
+        .changes
+        .iter()
+        .filter_map(|change| match &change.action {
+            ChangeAction::AbsentStore { relative, .. } => Some((relative.as_str(), change.state)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(absent, [("mc.db", ChangeState::Done)]);
+    assert_eq!(update.native_stores[module].formats, installed_formats);
+    assert_eq!(fs::read(&destination).unwrap(), b"new mc executable");
+
+    for suffix in ["", "-wal", "-shm"] {
+        fs::rename(
+            data_folder.join(format!("context.db{suffix}")),
+            data_folder.join(format!("mc.db{suffix}")),
+        )
+        .unwrap();
+    }
+    assert!(!context.exists());
+    let floor = data_folder.join("format-floor.json");
+    if write_floor {
+        write_owned_fixture_file(&floor, br#"{"floors":{"mc.db":1}}"#);
+    }
+
+    let result = windows.undo_with_test_stack();
+    assert_eq!(
+        result.outcome,
+        RevertOutcome::Reverted,
+        "{}",
+        result.human()
+    );
+    let restored =
+        rusqlite::Connection::open_with_flags(&context, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(
+        restored
+            .query_row("SELECT value FROM records", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "original chat in WAL"
+    );
+    for suffix in ["", "-wal", "-shm"] {
+        assert!(!data_folder.join(format!("mc.db{suffix}")).exists());
+    }
+    assert!(!floor.exists());
+    assert_eq!(fs::read(&sessions).unwrap(), sessions_before);
+    assert_eq!(fs::read(&destination).unwrap(), b"old mc executable");
+    let disk = Inventory::load_snapshot(root.join("installer-manifest.json"), "test").unwrap();
+    let row = disk.entry_for_path("managed-binary", &destination).unwrap();
+    assert_eq!(row["version"], "1.0.0");
+    assert_eq!(row["stores"], json!(installed_formats));
 }
 
 #[test]

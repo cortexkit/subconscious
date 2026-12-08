@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.106
+
+- Install Magic Context without probing for or converting its standalone plugin store.
+  `ck setup aft --convert` still requires confirmation.
+
 ## 0.24.105
 
 - Show the daemon's safety card sentences and nutshell, and record the answer

@@ -6,8 +6,6 @@ use std::{
 
 use super::{
     bus_monitoring::{BusMonitoring, BusTarget},
-    detection,
-    mc_detection::{self, McDetection},
     release_stores::StoreFormats,
 };
 
@@ -381,18 +379,6 @@ pub struct PartialInstall {
     pub module_state: ComponentState,
 }
 
-/// Read-only standalone-detection evidence. Detection can affect an offer, but
-/// it never authorizes the corresponding installation mutation on its own.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[allow(dead_code)]
-pub enum DetectionOutcome {
-    None,
-    OfferConversion,
-    InstalledAndLive,
-    Unknown,
-    OwnerGated { reason: String },
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnownedBinary {
     pub path: std::path::PathBuf,
@@ -442,10 +428,6 @@ pub struct SetupObserved {
     /// `None` for any other `ck` (a build folder, a package manager), which
     /// setup never puts `ckni` beside.
     pub ckni: Option<super::ckni::CkniObservation>,
-    /// Retains the MC database probe result so the planner can distinguish an
-    /// absent installation from a state that is unsafe for automatic conversion.
-    pub mc_detection: Option<McDetection>,
-    pub detections: BTreeMap<Component, DetectionOutcome>,
     /// Sections a live daemon reported that rescan cannot apply. Empty when
     /// the runtime is not live or the preview returned none. The daemon keeps
     /// the config it loaded at start for some sections; setup must restart it
@@ -463,9 +445,8 @@ pub struct SetupObserved {
 
 impl SetupObserved {
     /// A safe host snapshot for the command surface before the installation
-    /// backend supplies manifest and filesystem probes. It reads host facts and
-    /// the MC database through the non-mutating detector, then deliberately
-    /// assumes no managed state rather than inferring ownership from user data.
+    /// backend supplies manifest and filesystem probes. It reads host facts
+    /// but assumes no managed state rather than inferring ownership from user data.
     pub fn unconfigured_current_host() -> Self {
         let mut components = BTreeMap::new();
         let mut releases = BTreeMap::new();
@@ -473,14 +454,6 @@ impl SetupObserved {
             components.insert(component, ComponentState::Missing);
             releases.insert(component, ReleaseAvailability::Available);
         }
-        let mc_detection = mc_detection::detect_current();
-        let mut detections = BTreeMap::new();
-        // AFT automatic detection is disabled for alpha. Its owner has not
-        // supplied the marker contract needed to avoid false-positive conversion.
-        detections.insert(
-            Component::Mc,
-            detection::mc_detection_outcome(&mc_detection),
-        );
         Self {
             platform: PlatformObservation::current(),
             components,
@@ -502,8 +475,6 @@ impl SetupObserved {
             partial_installs: BTreeMap::new(),
             running_ck_adoption: None,
             ckni: None,
-            mc_detection: Some(mc_detection),
-            detections,
             restart_required: Vec::new(),
             inventory_owned_paths: 0,
             has_bus_trust: false,
@@ -539,6 +510,7 @@ pub struct SetupRequest {
     pub verbose: bool,
     pub yes: bool,
     pub computer: Option<SetupComputer>,
+    /// Only AFT supports explicit conversion.
     pub convert: Option<Component>,
     pub conversion_confirmed: bool,
     /// The one key-file answer used for both claustrum bootstrap and daemon env.
@@ -625,10 +597,6 @@ pub enum PlanOutcome {
         to: String,
         reason: Option<String>,
     },
-    OwnerGatedDetection {
-        component: Component,
-        reason: String,
-    },
     /// A live daemon cannot apply the core configuration change by rescan.
     CoreRestartRequired {
         sections: Vec<String>,
@@ -713,9 +681,6 @@ impl fmt::Display for PlanOutcome {
                 }
                 Ok(())
             }
-            Self::OwnerGatedDetection { component, reason } => {
-                write!(formatter, "owner-gated detection: {component}: {reason}")
-            }
             Self::CoreRestartRequired { sections } => write!(
                 formatter,
                 "CortexKit: configuration change requires a daemon restart ({})",
@@ -732,9 +697,6 @@ impl fmt::Display for PlanOutcome {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SetupOperation {
     ObservePlatform,
-    OfferConversion {
-        component: Component,
-    },
     ConfirmConversion {
         component: Component,
     },
@@ -869,7 +831,6 @@ impl SetupOperation {
             Self::BootstrapClaustrum { .. } => Some(Component::Claustrum),
             Self::ConfigureMessageHub => Some(Component::Core),
             Self::ObservePlatform
-            | Self::OfferConversion { .. }
             | Self::ConfirmConversion { .. }
             | Self::AdoptRunningCk { .. }
             | Self::LinkCkni { .. }
@@ -892,9 +853,6 @@ impl fmt::Display for SetupOperation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ObservePlatform => formatter.write_str("observe alpha platform support"),
-            Self::OfferConversion { component } => {
-                write!(formatter, "offer standalone {component} conversion")
-            }
             Self::ConfirmConversion { component } => {
                 write!(formatter, "confirm explicit {component} conversion")
             }

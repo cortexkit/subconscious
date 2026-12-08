@@ -378,7 +378,6 @@ fn installed_observation() -> SetupObserved {
         .components
         .values_mut()
         .for_each(|state| *state = ComponentState::Correct);
-    observed.detections.clear();
     observed
 }
 

@@ -524,9 +524,6 @@ impl SetupBackend {
                 println!("{}", observed.bus_monitoring);
             }
         }
-        // AFT automatic detection is disabled for alpha until its owner supplies
-        // a marker contract with false-positive classification rules.
-        observed.detections.remove(&Component::Aft);
         // Dry-run cannot ask the live daemon: the new section is not on disk
         // yet, so a preview rescan always answers empty. Intersect the keys
         // core would write with the sections rescan cannot apply. The apply
@@ -776,7 +773,6 @@ impl SetupBackend {
                     ));
                 }
                 SetupOperation::ObservePlatform
-                | SetupOperation::OfferConversion { .. }
                 | SetupOperation::ConfirmConversion { .. }
                 | SetupOperation::RescanComponent { .. }
                 | SetupOperation::StartRuntime
@@ -1647,7 +1643,6 @@ impl SetupExecutor for SetupBackend {
             }
             SetupOperation::RemoveManagedComponent { .. }
             | SetupOperation::ObservePlatform
-            | SetupOperation::OfferConversion { .. }
             | SetupOperation::ConfirmConversion { .. }
             | SetupOperation::Validate { .. }
             | SetupOperation::RetainUserData => Ok(()),

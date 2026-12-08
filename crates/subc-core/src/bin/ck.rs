@@ -10221,6 +10221,15 @@ mod tests {
     }
 
     #[test]
+    fn setup_mc_does_not_accept_conversion_flags() {
+        let error =
+            parse_setup_command(&["mc", "--convert", "--confirm"].map(OsString::from)).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("--convert is only valid with 'aft'"));
+    }
+
+    #[test]
     fn setup_and_upgrade_command_surfaces_are_parsed_and_documented() {
         let test_tail = |tokens: &[&str]| tokens.iter().map(OsString::from).collect::<Vec<_>>();
         let bare = parse_command("setup", &[]).unwrap();
@@ -10256,17 +10265,18 @@ mod tests {
             }, None) if optional_components == [setup::Component::Aft, setup::Component::Mc]
         ));
 
-        for component in ["aft", "mc"] {
-            let command = parse_command("setup", &test_tail(&[component, "--convert"])).unwrap();
-            assert!(matches!(
-                command,
-                Command::Setup(setup::SetupRequest {
-                    convert: Some(convert),
+        let command = parse_command("setup", &test_tail(&["aft", "--convert"])).unwrap();
+        assert!(matches!(
+            command,
+            Command::Setup(
+                setup::SetupRequest {
+                    convert: Some(setup::Component::Aft),
                     conversion_confirmed: false,
                     ..
-                }, None) if convert == parse_setup_component(component).unwrap()
-            ));
-        }
+                },
+                None
+            )
+        ));
 
         let uninstall = parse_command("setup", &test_tail(&["--uninstall"])).unwrap();
         assert!(matches!(

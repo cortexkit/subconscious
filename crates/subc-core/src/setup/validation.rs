@@ -315,7 +315,6 @@ mod tests {
             let floor = super::super::planner::BUS_VAULT_FLOOR;
             observed.claustrum_release = Some((format!("claustrum-v{floor}"), floor.parse().ok()));
             observed.platform = PlatformObservation::Supported(AlphaTarget::LinuxX64);
-            observed.detections.clear();
             observed.releases.insert(
                 Component::Mc,
                 super::super::model::ReleaseAvailability::DeclaredUnavailable {

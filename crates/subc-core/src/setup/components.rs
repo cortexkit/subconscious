@@ -2682,7 +2682,6 @@ mod tests {
         let mut observed = super::super::model::SetupObserved::unconfigured_current_host();
         observed.platform =
             super::super::model::PlatformObservation::Supported(AlphaTarget::LinuxX64);
-        observed.detections.clear();
         observed
             .releases
             .insert(Component::Core, ReleaseAvailability::Available);
@@ -2744,7 +2743,6 @@ mod tests {
 
         let mut observed = SetupObserved::unconfigured_current_host();
         observed.platform = PlatformObservation::Supported(source.target);
-        observed.detections.clear();
         if matches!(
             source.target,
             AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64

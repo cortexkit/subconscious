@@ -6,7 +6,7 @@ use super::{
     components::{component_needs, needs_closure},
     conversion::{explicit_conversion_requires_confirmation, is_bare_setup, selected_components},
     model::{
-        Component, ComponentState, CoreVersion, DetectionOutcome, PlanOutcome, PlatformObservation,
+        Component, ComponentState, CoreVersion, PlanOutcome, PlatformObservation,
         ReleaseAvailability, RuntimeState, SetupObserved, SetupOperation, SetupRequest,
         UpgradeObserved, UpgradeOperation, UpgradeState, UpgradeTarget,
     },
@@ -88,6 +88,16 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
         return plan_uninstall(observed, plan);
     }
 
+    if request
+        .convert
+        .is_some_and(|component| component != Component::Aft)
+    {
+        plan.outcomes.push(PlanOutcome::Refusal {
+            reason: "explicit conversion is only available for AFT".into(),
+        });
+        return plan;
+    }
+
     // Refuse a direct Windows Cerebellum request even if one of its needs
     // would independently be unavailable. Installing needs cannot enable it.
     if request.optional_components.contains(&Component::Cerebellum) {
@@ -144,7 +154,6 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
         });
     }
 
-    record_detection_outcomes(observed, &mut plan);
     let selected = selected_components(request);
 
     if let Some(component) = request.convert {
@@ -181,7 +190,6 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
         {
             component_refusal(
                 observed,
-                request,
                 component,
                 *target,
                 needs_placement,
@@ -402,7 +410,6 @@ fn runtime_steps(observed: &SetupObserved) -> (Vec<SetupOperation>, Vec<PlanOutc
 
 fn component_refusal(
     observed: &SetupObserved,
-    request: &SetupRequest,
     component: Component,
     target: super::model::AlphaTarget,
     needs_placement: bool,
@@ -481,20 +488,13 @@ fn component_refusal(
     if let Some(reason) = unowned_binary_refusal(observed, component) {
         return Some(PlanOutcome::Refusal { reason });
     }
-    if needs_placement {
-        if observed.detections.get(&component) == Some(&DetectionOutcome::OfferConversion)
-            && request.convert != Some(component)
+    if needs_placement
+        && component.module_id().is_some()
+        && !observed.partial_installs.contains_key(&component)
+    {
+        if let Some(reason) = setup_core_floor_refusal(observed, component, core_is_being_installed)
         {
-            return Some(PlanOutcome::Refusal {
-                reason: format!("standalone {component} detected; run ck setup {component} --convert to convert it"),
-            });
-        }
-        if component.module_id().is_some() && !observed.partial_installs.contains_key(&component) {
-            if let Some(reason) =
-                setup_core_floor_refusal(observed, component, core_is_being_installed)
-            {
-                return Some(PlanOutcome::TargetRefused { component, reason });
-            }
+            return Some(PlanOutcome::TargetRefused { component, reason });
         }
     }
     observed
@@ -667,27 +667,6 @@ fn setup_core_floor_refusal(
             "{name} needs CortexKit {floor} or later; CortexKit {installed_text} is installed. Run `ck upgrade` first."
         )
     })
-}
-
-fn record_detection_outcomes(observed: &SetupObserved, plan: &mut SetupPlan) {
-    for (component, outcome) in &observed.detections {
-        match outcome {
-            DetectionOutcome::OwnerGated { reason } => {
-                plan.outcomes.push(PlanOutcome::OwnerGatedDetection {
-                    component: *component,
-                    reason: reason.clone(),
-                });
-            }
-            DetectionOutcome::OfferConversion => {
-                plan.operations.push(SetupOperation::OfferConversion {
-                    component: *component,
-                });
-            }
-            DetectionOutcome::None
-            | DetectionOutcome::InstalledAndLive
-            | DetectionOutcome::Unknown => {}
-        }
-    }
 }
 
 fn plan_uninstall(observed: &SetupObserved, mut plan: SetupPlan) -> SetupPlan {
@@ -1584,8 +1563,6 @@ mod tests {
             partial_installs: BTreeMap::new(),
             running_ck_adoption: None,
             ckni: None,
-            mc_detection: None,
-            detections: BTreeMap::new(),
             restart_required: Vec::new(),
             inventory_owned_paths: 0,
             has_bus_trust: false,
@@ -2567,29 +2544,16 @@ mod tests {
     }
 
     #[test]
-    fn refusal_and_owner_gate_are_distinct_and_apply_nothing() {
+    fn configuration_refusal_applies_nothing() {
         let mut observed = observed_setup();
         observed.configuration_refusals.insert(
             Component::Core,
             "user-owned configuration conflicts at key 'transport'".into(),
         );
-        observed.detections.insert(
-            Component::Aft,
-            DetectionOutcome::OwnerGated {
-                reason: "detector contract absent".to_string(),
-            },
-        );
         let plan = plan_setup(&observed, &SetupRequest::install(vec![Component::Aft]));
         assert!(plan.outcomes.iter().any(|outcome| matches!(
             outcome,
             PlanOutcome::Refusal { reason } if reason.contains("transport")
-        )));
-        assert!(plan.outcomes.iter().any(|outcome| matches!(
-            outcome,
-            PlanOutcome::OwnerGatedDetection {
-                component: Component::Aft,
-                ..
-            }
         )));
         let mut executor = RecordingExecutor::default();
         let report = execute_setup(&plan, ExecutionMode::Apply, &mut executor).unwrap();
@@ -2723,81 +2687,36 @@ mod tests {
     }
 
     #[test]
-    fn automatic_mc_offer_does_not_install_or_configure_mc() {
+    fn confirmed_aft_conversion_reuses_component_addition_and_declining_applies_nothing() {
         let mut observed = observed_setup();
         observed
             .components
             .insert(Component::Core, ComponentState::Correct);
-        observed.runtime = RuntimeState::Correct;
-        observed
-            .detections
-            .insert(Component::Mc, DetectionOutcome::OfferConversion);
-        for component in Component::ALL
-            .into_iter()
-            .filter(|component| *component != Component::Mc)
-        {
-            observed
-                .components
-                .insert(component, ComponentState::Correct);
-        }
-
-        let plan = plan_setup(&observed, &SetupRequest::install(Vec::new()));
-
-        assert!(plan.operations.iter().any(|operation| matches!(
-            operation,
-            SetupOperation::OfferConversion {
-                component: Component::Mc
-            }
-        )));
-        assert!(!plan.operations.iter().any(|operation| matches!(
-            operation,
-            SetupOperation::InstallComponent {
-                component: Component::Mc
-            } | SetupOperation::ConfigureComponent {
-                component: Component::Mc
-            }
-        )));
-        let mut executor = RecordingExecutor::default();
-        let report = execute_setup(&plan, ExecutionMode::Apply, &mut executor).unwrap();
-        assert_eq!(
-            report.applied,
-            [
-                SetupOperation::GrantMessageKeys,
-                SetupOperation::ConfigureMessageHub,
-                SetupOperation::ConfigureMessageBus,
-            ]
-        );
-        assert_eq!(executor.applied, report.applied);
-    }
-
-    #[test]
-    fn confirmed_mc_conversion_reuses_component_addition_and_declining_applies_nothing() {
-        let mut observed = observed_setup();
         observed
             .components
-            .insert(Component::Core, ComponentState::Correct);
+            .insert(Component::Aft, ComponentState::Missing);
         observed.runtime = RuntimeState::Correct;
 
         let mut accepted = SetupRequest::install(Vec::new());
-        accepted.convert = Some(Component::Mc);
+        accepted.convert = Some(Component::Aft);
         accepted.conversion_confirmed = true;
         let accepted_plan = plan_setup(&observed, &accepted);
         assert!(accepted_plan.operations.iter().any(|operation| matches!(
             operation,
             SetupOperation::ConfirmConversion {
-                component: Component::Mc
+                component: Component::Aft
             }
         )));
         assert!(accepted_plan.operations.iter().any(|operation| matches!(
             operation,
             SetupOperation::InstallComponent {
-                component: Component::Mc
+                component: Component::Aft
             }
         )));
         assert!(accepted_plan.operations.iter().any(|operation| matches!(
             operation,
             SetupOperation::ConfigureComponent {
-                component: Component::Mc
+                component: Component::Aft
             }
         )));
 

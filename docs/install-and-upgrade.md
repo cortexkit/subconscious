@@ -172,9 +172,12 @@ dependencies, and installs `ck-basal` and `ck-basal-worker` side by side. `ck up
 stops an enabled Basal before replacing the pair and starts it again only
 after both binaries are in place. A module you stopped stays stopped.
 
-`ck setup aft --convert` and `ck setup mc --convert` move an existing
-standalone installation under the daemon. They print the plan and change
-nothing until you add `--confirm`.
+`ck setup aft --convert` plans the move of an existing standalone AFT
+installation under the daemon and changes nothing until you add `--confirm`.
+
+`ck setup mc` installs Magic Context without converting a 0.49 plugin store.
+The module leaves the plugin's `context.db` alone. You can import old chats
+later from the desktop app.
 
 ### Share Broca keys between paired computers
 

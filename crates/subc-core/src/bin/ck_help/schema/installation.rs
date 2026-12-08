@@ -32,7 +32,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         flag("--first-computer", "set up this computer as the first one"),
         flag("--add-computer", "add this computer to an existing setup"),
         UNINSTALL,
-        flag("--convert", "plan conversion for aft or mc"),
+        flag("--convert", "plan conversion for aft"),
         flag("--confirm", "apply the requested conversion"),
     ], detail = "With no component specified, install core and all available components. Explicit picks also install their requirements."),
     command!("setup operator-prompt", "", "print commands for an operator with administrator approval", false, [UNINSTALL]),

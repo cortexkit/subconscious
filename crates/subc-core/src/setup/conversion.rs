@@ -10,7 +10,7 @@ pub const fn is_bare_setup(request: &SetupRequest) -> bool {
 }
 
 /// Selects components through the ordinary component-add path. A confirmed
-/// explicit conversion contributes its component to this same set, so it cannot
+/// AFT conversion contributes AFT to this same set, so it cannot
 /// acquire a separate installation or configuration path.
 pub fn selected_components(request: &SetupRequest) -> BTreeSet<Component> {
     if request.uninstall {
@@ -39,9 +39,9 @@ mod tests {
 
     #[test]
     fn explicit_conversion_selects_the_same_component_as_component_addition() {
-        let add = SetupRequest::install(vec![Component::Mc]);
+        let add = SetupRequest::install(vec![Component::Aft]);
         let mut convert = SetupRequest::install(Vec::new());
-        convert.convert = Some(Component::Mc);
+        convert.convert = Some(Component::Aft);
         convert.conversion_confirmed = true;
 
         assert_eq!(selected_components(&add), selected_components(&convert));
@@ -50,7 +50,7 @@ mod tests {
     #[test]
     fn an_unconfirmed_explicit_conversion_is_not_authorized() {
         let mut request = SetupRequest::install(Vec::new());
-        request.convert = Some(Component::Mc);
+        request.convert = Some(Component::Aft);
         assert!(explicit_conversion_requires_confirmation(&request));
         request.conversion_confirmed = true;
         assert!(!explicit_conversion_requires_confirmation(&request));

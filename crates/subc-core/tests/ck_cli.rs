@@ -3995,8 +3995,24 @@ fn set_setup_managed_modes(fixture: &SetupFixture) {
 // pin; the refusal itself is covered by the planner's unit tests.
 #[cfg(not(windows))]
 #[test]
-fn setup_mc_verbose_apply_reports_each_completed_change_without_a_plan() {
+fn setup_mc_verbose_apply_leaves_the_standalone_plugin_store_untouched() {
     let fixture = SetupFixture::installed("ck-setup-mc-apply");
+    let plugin_dir = fixture.data_home.join("cortexkit/magic-context");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    let plugin_store = plugin_dir.join("context.db");
+    let sqlite = rusqlite::Connection::open(&plugin_store).unwrap();
+    sqlite
+        .execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER NOT NULL);
+         INSERT INTO schema_migrations VALUES (105);
+         CREATE TABLE compartments (id INTEGER PRIMARY KEY);
+         INSERT INTO compartments VALUES (1);
+         CREATE TABLE memories (id INTEGER PRIMARY KEY);
+         CREATE TABLE tags (id INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+    sqlite.close().unwrap();
+    let store_before = fs::read(&plugin_store).unwrap();
     let archive = fixture_archive(
         fixture._root.path(),
         "ck-mc",
@@ -4006,6 +4022,8 @@ fn setup_mc_verbose_apply_reports_each_completed_change_without_a_plan() {
     let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
     let output = fixture
         .command(&index, &["setup", "mc", "--verbose"])
+        .env_remove("MAGIC_CONTEXT_TEST_DATA_DIR")
+        .env_remove("MAGIC_CONTEXT_STORAGE_DIR")
         .output()
         .unwrap();
 
@@ -4045,6 +4063,8 @@ fn setup_mc_verbose_apply_reports_each_completed_change_without_a_plan() {
         document["modules"]["magic-context"]["registration_channel"],
         true
     );
+    assert_eq!(fs::read(&plugin_store).unwrap(), store_before);
+    assert!(!plugin_dir.join("mc.db").exists());
 }
 
 #[cfg(not(windows))]

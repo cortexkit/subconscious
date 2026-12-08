@@ -2705,7 +2705,6 @@ mod reconciliation_tests {
     }
     fn plan(state: RuntimeState) -> super::super::planner::SetupPlan {
         let mut observed = SetupObserved::unconfigured_current_host();
-        observed.mc_detection = None;
         observed
             .components
             .insert(Component::Core, ComponentState::Correct);

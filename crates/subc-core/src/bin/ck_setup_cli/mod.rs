@@ -25,7 +25,7 @@ usage:
   ck setup [<component> | --with <component>,<component>] [--dry-run] [--verbose] [--yes|-y]
            [--first-computer | --add-computer] [--safety-level open|balanced|careful|locked]
   ck setup [<component> | --with <component>,<component>] --key-path <file>
-  ck setup <aft|mc> --convert [--confirm]
+  ck setup aft --convert [--confirm]
   ck setup --uninstall [--dry-run]
   ck setup operator-prompt [--uninstall]
   ck setup share-keys --with <paired-computer>
@@ -643,9 +643,9 @@ fn parse_setup_options(
             "ck setup --uninstall cannot be combined with component installation or conversion\n\n{SETUP_HELP}"
         )));
     }
-    if convert && explicit_component.is_none() {
+    if convert && explicit_component != Some(setup::Component::Aft) {
         return Err(CkError::Usage(format!(
-            "ck setup --convert requires 'aft' or 'mc'\n\n{SETUP_HELP}"
+            "ck setup --convert is only valid with 'aft'\n\n{SETUP_HELP}"
         )));
     }
     if conversion_confirmed && !convert {

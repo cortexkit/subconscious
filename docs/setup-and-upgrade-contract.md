@@ -401,7 +401,7 @@ The command surface is:
   `y` or `yes`. Declining or ending input exits successfully with
   `Nothing was changed.` No-op plans and refusals do not ask. `--yes` (`-y`)
   skips this question, not safety checks or the separate `--confirm` required
-  for conversion. If either stream is not a terminal, setup skips the plan
+  for AFT conversion. If either stream is not a terminal, setup skips the plan
   confirmation. Setup can also finish without setting up a hub (see
   [Message-bus hub](#message-bus-hub)). The Unix bootstrap installer connects
   setup's stdin to the controlling terminal when available, since its own
@@ -412,8 +412,7 @@ The command surface is:
   profile it changed and prints the `source` command that loads it in the
   current terminal. The PowerShell installer updates the current session's
   PATH itself.
-- `ck setup aft --convert` and `ck setup mc --convert` are explicit conversion
-  paths and require confirmation before any mutation.
+- `ck setup aft --convert` requires confirmation before any mutation.
 - `ck setup --uninstall` prints a removal plan, deregisters only manifest-owned
   runtime registrations, removes manifest-owned links and binaries, and leaves
   user configuration and stores on disk with a retention note. It keeps the
@@ -540,50 +539,13 @@ specify its path, environment precedence, qualifying predicate,
 malformed-or-locked classification, and false-positive fixtures. This installer implementation
 must not invent that contract.
 
-<a id="mc-detection"></a>
-## Magic Context detection
+## Magic Context stores
 
-Magic Context automatic detection is read-only and selects one data directory in this
-order:
-
-1. `MAGIC_CONTEXT_TEST_DATA_DIR`
-2. `MAGIC_CONTEXT_STORAGE_DIR`
-3. `$XDG_DATA_HOME/cortexkit/magic-context/`
-4. `~/.local/share/cortexkit/magic-context/` when `XDG_DATA_HOME` is unset
-
-Each override names the directory containing `context.db`. On Windows the
-literal default is `%USERPROFILE%\.local\share\cortexkit\magic-context\`.
-No AppData path exists or is probed for Magic Context detection; this is the user-profile
-resolution of the Unix fallback.
-
-The detector opens `context.db` using a read-only SQLite `mode=ro` URI. It does
-not create directories, checkpoint WAL state, write the database, or infer an
-installation from a directory or from
-`~/.config/cortexkit/magic-context.jsonc`.
-
-- **Tier 1** requires a real, valid SQLite `context.db` containing a
-  `schema_migrations` table with at least one row whose `version` is below
-  `10000`.
-- **Tier 2** requires tier 1 plus a positive total row count across
-  `compartments`, `memories`, and `tags`.
-
-Only tier 2 is eligible for an automatic conversion offer. Tier-1-empty state
-is fresh and gets no offer. A foreign SQLite database without qualifying
-migration evidence and torn state with `context.db-wal` or `context.db-shm`
-but no `context.db` get no offer. Sidecar absence is not evidence either way.
-
-`SQLITE_BUSY` while opening or reading a qualifying Magic Context database means
-**installed and live**. It deliberately produces no automatic conversion offer
-because the detector cannot safely determine tier-2 durable state while the
-installation is live. `ck setup mc --convert` remains available for that
-classification and every other classification, and it always requires
-confirmation before mutation.
-
-Automatic Magic Context detection on Windows has an additional owner gate: it may offer
-conversion only after the Magic Context owner confirms that standalone Windows installs
-write the literal default path above. Until that confirmation, Windows uses
-only the explicit confirmed `ck setup mc --convert` path. A no-override Windows
-fixture is required.
+Setup does not probe Magic Context's `context.db` to decide whether to install
+the module. Magic Context creates `mc.db` on a fresh install and leaves 0.49
+plugin stores (schema 105 or earlier) for a later import from the desktop app.
+If `context.db` is already a module store (schema 106 or later), Magic Context
+renames it and its SQLite sidecars to `mc.db` on startup, not during setup.
 
 ## Per-user runtime registration
 

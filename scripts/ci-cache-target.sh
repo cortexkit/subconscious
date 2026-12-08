@@ -29,8 +29,10 @@ with open(sys.argv[1], "wb") as archive:
 case "$mode" in
   restore)
     mkdir -p "$cargo_home"
-    tar -xzf "$archive" target
-    tar -xzf "$archive" -C "$cargo_home" registry git
+    # Read the archive on stdin: GNU tar takes a `-f` name with a colon
+    # (`D:\a\_temp\...` on Windows runners) as host:path and fails.
+    tar -xzf - target < "$archive"
+    tar -xzf - -C "$cargo_home" registry git < "$archive"
     ;;
   pack)
     mkdir -p "$cargo_home/registry" "$cargo_home/git"

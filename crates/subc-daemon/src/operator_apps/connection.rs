@@ -966,8 +966,8 @@ impl ControlHandler {
                     .as_ref()
                     .is_some_and(|operations| operations.contains(operation))
             });
-        // Enrollment never uses a shortcut. It can only prompt from a trusted
-        // app or production phone route when terminal requests are refused.
+        // Enrollment never skips presence. When terminal requests are refused,
+        // only a rechecked desktop app or a production phone can ask for it.
         let restrict_undeclared =
             !declared && settings.is_some_and(|settings| settings.refuse_dangerous_from_terminal);
         let allow_shortcut = declared && routine_actions != RoutineActions::Prompt;

@@ -243,6 +243,63 @@ async fn phone_requires_ready_capable_registration_without_desktop_fallback() {
 }
 
 #[tokio::test]
+async fn production_phone_routes_request_presence_under_all_safety_settings() {
+    for routine in ["no_prompt", "app_only", "prompt"] {
+        for dangerous in ["prompt", "refuse"] {
+            for operation in ["rotate", "unlisted"] {
+                let scenario = (routine, dangerous, operation);
+                let (mut f, prompts) = phone_fixture(OperatorLimits::default());
+                let _settings = settings_fixture(
+                    &mut f,
+                    &json!({"routine_actions": routine, "dangerous_from_terminal": dangerous}),
+                );
+                let mut phone = FakePhone::register(&f, true, true).await;
+                let mut asker = f
+                    .module_with_routine_operations(
+                        "workspace-tools",
+                        43,
+                        "nonce",
+                        None,
+                        Some(vec!["rotate".into()]),
+                        Some(vec!["rotate".into()]),
+                    )
+                    .await;
+                stamp_phone(&f, &asker);
+                let request = json!({"op":"operator.confirm", "summary":SUMMARY,
+                    "kind":"operation", "operation":operation,
+                    "route_channel":asker.key.channel, "route_epoch":asker.epoch});
+                let immediate = f
+                    .handler
+                    .handle_control_frame(&asker.ctx, frame(FrameType::Request, 7, request))
+                    .await
+                    .unwrap();
+                assert!(immediate.is_empty(), "{scenario:?}");
+                let outbound = phone.request().await;
+                let sent: PresenceRequest = serde_json::from_slice(&outbound.body).unwrap();
+                assert_eq!(sent.device, DEVICE, "{scenario:?}");
+                assert!(asker.rx.try_recv().is_err(), "{scenario:?}");
+                phone
+                    .reply(
+                        &f,
+                        frame(
+                            FrameType::Response,
+                            outbound.header.corr,
+                            serde_json::to_value(PresenceReply::new(
+                                PresenceOutcome::Verified,
+                                None,
+                            ))
+                            .unwrap(),
+                        ),
+                    )
+                    .await;
+                assert_eq!(receive(&mut asker.rx).await.header.ty, FrameType::Response);
+                assert_eq!(prompts.load(Ordering::SeqCst), 0, "{scenario:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn phone_route_only_direct_route_still_prompts_on_computer() {
     let (f, prompts) = phone_fixture(OperatorLimits::default());
     let mut phone = FakePhone::register(&f, true, true).await;

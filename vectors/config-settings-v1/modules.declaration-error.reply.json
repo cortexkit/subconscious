@@ -6,7 +6,7 @@
       "display_name": "Daemon",
       "gated": true,
       "module_id": "daemon",
-      "schema_digest": "sha256:e23c7d1b3ec7912c53e20c8f62241b31b5481310c2be3919ebe2914e7ba2b13b",
+      "schema_digest": "sha256:b4ea851ba83fb4e6961ec4eaeb1c570529173d6fb1d91a5522cb3fa6736ac6d9",
       "status": "adopted"
     },
     {

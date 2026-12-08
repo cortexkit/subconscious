@@ -7,6 +7,7 @@
       "confirm_module_control": {
         "default": false,
         "description": "Ask before starting, stopping, restarting, swapping, reloading or rescanning modules.",
+        "title": "Ask before restarting or stopping modules",
         "type": "boolean",
         "x-ck-apply": "live",
         "x-ck-bound": "raise_only",
@@ -39,6 +40,7 @@
       "confirm_update_undo": {
         "default": true,
         "description": "Ask before undoing an update.",
+        "title": "Ask before undoing an update",
         "type": "boolean",
         "x-ck-apply": "live",
         "x-ck-bound": "raise_only",
@@ -71,10 +73,17 @@
       "dangerous_from_terminal": {
         "default": "prompt",
         "description": "Whether dangerous actions can be approved from the terminal.",
-        "enum": [
-          "prompt",
-          "refuse"
+        "oneOf": [
+          {
+            "const": "prompt",
+            "title": "Ask"
+          },
+          {
+            "const": "refuse",
+            "title": "Refuse, use the Alfonso app"
+          }
         ],
+        "title": "Dangerous actions from the terminal",
         "type": "string",
         "x-ck-apply": "live",
         "x-ck-bound": "raise_only",
@@ -107,11 +116,21 @@
       "routine_actions": {
         "default": "app_only",
         "description": "When to ask before routine actions.",
-        "enum": [
-          "no_prompt",
-          "app_only",
-          "prompt"
+        "oneOf": [
+          {
+            "const": "no_prompt",
+            "title": "Don't ask"
+          },
+          {
+            "const": "app_only",
+            "title": "Don't ask in the Alfonso app"
+          },
+          {
+            "const": "prompt",
+            "title": "Always ask"
+          }
         ],
+        "title": "Routine actions",
         "type": "string",
         "x-ck-apply": "live",
         "x-ck-bound": "raise_only",
@@ -145,11 +164,21 @@
       "settings_changes": {
         "default": "prompt_loosening",
         "description": "When changes to approved settings need confirmation.",
-        "enum": [
-          "no_prompt",
-          "prompt_loosening",
-          "prompt_always"
+        "oneOf": [
+          {
+            "const": "no_prompt",
+            "title": "Apply without asking"
+          },
+          {
+            "const": "prompt_loosening",
+            "title": "Ask when a change loosens a rule"
+          },
+          {
+            "const": "prompt_always",
+            "title": "Always ask"
+          }
         ],
+        "title": "Settings changes",
         "type": "string",
         "x-ck-apply": "live",
         "x-ck-bound": "raise_only",
@@ -189,5 +218,5 @@
       "user"
     ]
   },
-  "schema_digest": "sha256:e23c7d1b3ec7912c53e20c8f62241b31b5481310c2be3919ebe2914e7ba2b13b"
+  "schema_digest": "sha256:b4ea851ba83fb4e6961ec4eaeb1c570529173d6fb1d91a5522cb3fa6736ac6d9"
 }

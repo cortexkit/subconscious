@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.59.2
+
+- Add plain-language titles for built-in daemon settings and their choices.
+
 ## 0.59.1
 
 - Recovery test: wait for both the started module and the completed exit, since the daemon

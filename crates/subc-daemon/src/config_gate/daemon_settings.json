@@ -8,8 +8,13 @@
   "properties": {
     "settings_changes": {
       "type": "string",
+      "title": "Settings changes",
       "description": "When changes to approved settings need confirmation.",
-      "enum": ["no_prompt", "prompt_loosening", "prompt_always"],
+      "oneOf": [
+        {"const": "no_prompt", "title": "Apply without asking"},
+        {"const": "prompt_loosening", "title": "Ask when a change loosens a rule"},
+        {"const": "prompt_always", "title": "Always ask"}
+      ],
       "default": "prompt_loosening",
       "x-ck-bound": "raise_only",
       "x-ck-ordering": ["no_prompt", "prompt_loosening", "prompt_always"],
@@ -22,6 +27,7 @@
     },
     "confirm_update_undo": {
       "type": "boolean",
+      "title": "Ask before undoing an update",
       "description": "Ask before undoing an update.",
       "default": true,
       "x-ck-bound": "raise_only",
@@ -35,6 +41,7 @@
     },
     "confirm_module_control": {
       "type": "boolean",
+      "title": "Ask before restarting or stopping modules",
       "description": "Ask before starting, stopping, restarting, swapping, reloading or rescanning modules.",
       "default": false,
       "x-ck-bound": "raise_only",
@@ -48,8 +55,13 @@
     },
     "routine_actions": {
       "type": "string",
+      "title": "Routine actions",
       "description": "When to ask before routine actions.",
-      "enum": ["no_prompt", "app_only", "prompt"],
+      "oneOf": [
+        {"const": "no_prompt", "title": "Don't ask"},
+        {"const": "app_only", "title": "Don't ask in the Alfonso app"},
+        {"const": "prompt", "title": "Always ask"}
+      ],
       "default": "app_only",
       "x-ck-bound": "raise_only",
       "x-ck-ordering": ["no_prompt", "app_only", "prompt"],
@@ -62,8 +74,12 @@
     },
     "dangerous_from_terminal": {
       "type": "string",
+      "title": "Dangerous actions from the terminal",
       "description": "Whether dangerous actions can be approved from the terminal.",
-      "enum": ["prompt", "refuse"],
+      "oneOf": [
+        {"const": "prompt", "title": "Ask"},
+        {"const": "refuse", "title": "Refuse, use the Alfonso app"}
+      ],
       "default": "prompt",
       "x-ck-bound": "raise_only",
       "x-ck-ordering": ["prompt", "refuse"],

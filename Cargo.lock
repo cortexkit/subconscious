@@ -3370,7 +3370,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.109"
+version = "0.24.110"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3422,7 +3422,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.59.4"
+version = "0.59.5"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-log",

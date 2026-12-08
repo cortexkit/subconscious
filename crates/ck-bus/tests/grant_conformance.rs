@@ -205,6 +205,25 @@ async fn stored(observer: &jetstream::Context, stream: &str) -> u64 {
         .messages
 }
 
+/// Waits until `stream` holds `expected` messages. A flushed publish only means the
+/// server read it; JetStream stores it a moment later, and on a loaded runner that
+/// can take longer than the 250 ms `expect_allowed` waits. Panics with the last count
+/// after 10 s, so a publish that was never stored still fails.
+async fn stored_reaches(observer: &jetstream::Context, stream: &str, expected: u64, what: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let count = stored(observer, stream).await;
+        if count == expected {
+            return;
+        }
+        assert!(
+            count < expected && tokio::time::Instant::now() < deadline,
+            "{what}: {stream} holds {count} messages, expected {expected}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn generated_grants_hold_on_a_live_server() {
     let _gate = harness::acceptance_gate().await;
@@ -296,11 +315,7 @@ async fn generated_grants_hold_on_a_live_server() {
         let before = stored(&observer, stream).await;
         a.publish(&subject, b"delivered").await;
         a.expect_allowed(&subject).await;
-        assert_eq!(
-            stored(&observer, stream).await,
-            before + 1,
-            "{subject} stored"
-        );
+        stored_reaches(&observer, stream, before + 1, &format!("{subject} stored")).await;
     }
     // Refused: it creates no consumer, writes no census key and reaches no `$SYS`.
     let mut authority_refused = vec![
@@ -429,11 +444,20 @@ async fn generated_grants_hold_on_a_live_server() {
     p.publish(&room, b"post").await;
     p.expect_allowed(&dead).await;
     p.expect_allowed(&room).await;
-    assert_eq!(
-        stored(&observer, &streams.effect_dead).await,
-        dead_before + 1
-    );
-    assert_eq!(stored(&observer, &streams.room).await, room_before + 1);
+    stored_reaches(
+        &observer,
+        &streams.effect_dead,
+        dead_before + 1,
+        "dead effect stored",
+    )
+    .await;
+    stored_reaches(
+        &observer,
+        &streams.room,
+        room_before + 1,
+        "room post stored",
+    )
+    .await;
 
     // Allowed: its own module events, stored on the event stream ck-bus created.
     let own_event = names
@@ -442,7 +466,13 @@ async fn generated_grants_hold_on_a_live_server() {
     let event_before = stored(&observer, &streams.event).await;
     p.publish(&own_event, b"{}").await;
     p.expect_allowed(&own_event).await;
-    assert_eq!(stored(&observer, &streams.event).await, event_before + 1);
+    stored_reaches(
+        &observer,
+        &streams.event,
+        event_before + 1,
+        "own event stored",
+    )
+    .await;
 
     // Live delivery uses the same readers as event durables, but no stream stores it.
     let flow = mint(&trust, &bus::box_root_id(), &account_public, |user| {
@@ -672,7 +702,13 @@ async fn generated_grants_hold_on_a_live_server() {
     let event_before = stored(&observer, &streams.event).await;
     b.publish(&activity, b"{}").await;
     b.expect_allowed(&activity).await;
-    assert_eq!(stored(&observer, &streams.event).await, event_before + 1);
+    stored_reaches(
+        &observer,
+        &streams.event,
+        event_before + 1,
+        "daemon activity stored",
+    )
+    .await;
     let foreign_event = names.event_subject("broca", "run", 1).unwrap();
     b.publish(&foreign_event, b"{}").await;
     b.expect_denied(&foreign_event).await;

@@ -47,7 +47,10 @@ const MODULE_ID: &str = "subc-client-rs-echo";
 // only decides how long a broken test takes to fail. A CI runner with many
 // daemons up at once took over 3 s to answer a control request.
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+// How long a test daemon may take to write its connection file. Like the read
+// bound, it only decides how long a broken start takes to fail: a
+// stalled CI runner once held several daemons past 10 s at the same time.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTH_DEADLINE: Duration = Duration::from_secs(2);
 const CONSUMER_MODULE_A: &str = "subc-client-rs-consumer-a";

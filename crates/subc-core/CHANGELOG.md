@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.111
+
+- `ck setup` on Windows sees the daemon's scheduled task as running. It matched `status: running`, but schtasks pads that row (`Status:        Running`), so a fresh install stopped at the daemon with "candidate did not become ready".
+
 ## 0.24.110
 
 - Give `ck config plan` 30 seconds to receive a plan or the daemon's typed timeout refusal.

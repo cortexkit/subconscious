@@ -115,12 +115,7 @@ pub(crate) fn observe(
             if !result.success {
                 return Err(failed("schtasks.exe", &args, &result));
             }
-            let status = result.stdout.lines().find_map(|line| {
-                let (key, value) = line.split_once(':')?;
-                key.trim()
-                    .eq_ignore_ascii_case("status")
-                    .then(|| value.trim().to_ascii_lowercase())
-            });
+            let status = runtime::windows_task_status(&result.stdout);
             match status.as_deref() {
                 Some("running") => Ok(Job::new(Running)),
                 Some("ready" | "disabled" | "queued" | "could not start") => Ok(Job::new(Loaded)),

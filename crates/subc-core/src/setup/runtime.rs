@@ -559,14 +559,22 @@ pub fn observe<R: CommandRunner>(
                     "LIST".to_string(),
                 ],
             )?;
-            result.success
-                && result
-                    .stdout
-                    .to_ascii_lowercase()
-                    .contains("status: running")
+            result.success && windows_task_status(&result.stdout).as_deref() == Some("running")
         }
     };
     Ok(RuntimeStatus { registered, live })
+}
+
+/// The value of the `Status:` row in `schtasks /Query /FO LIST` output, trimmed
+/// and lowercased. schtasks pads the label to a column (`Status:        Running`),
+/// so match the row by its key rather than by a fixed string.
+pub(crate) fn windows_task_status(stdout: &str) -> Option<String> {
+    stdout.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim()
+            .eq_ignore_ascii_case("status")
+            .then(|| value.trim().to_ascii_lowercase())
+    })
 }
 
 /// Compare only parsed values; a legacy inventory row is trusted only when its
@@ -1512,6 +1520,31 @@ mod tests {
 
     use super::*;
     use cortexkit_test_support::ScratchDir;
+
+    #[test]
+    fn windows_task_status_reads_the_padded_list_row() {
+        // schtasks pads the label to a column and ends lines with CRLF; an
+        // exact "status: running" match never saw a running daemon.
+        let running = "\r\nFolder: \\CortexKit\r\nHostName:      PC\r\nStatus:        Running\r\nLogon Mode:    Interactive only\r\n";
+        assert_eq!(windows_task_status(running).as_deref(), Some("running"));
+        let ready = running.replace("Running", "Ready");
+        assert_eq!(windows_task_status(&ready).as_deref(), Some("ready"));
+        assert_eq!(windows_task_status("TaskName: x\r\n"), None);
+
+        struct Schtasks;
+        impl CommandRunner for Schtasks {
+            fn run(&mut self, _: &str, _: &[String]) -> Result<CommandResult, String> {
+                Ok(CommandResult {
+                    success: true,
+                    exit_code: Some(0),
+                    stdout: "Folder: \\CortexKit\r\nStatus:        Running\r\n".to_string(),
+                    stderr: String::new(),
+                })
+            }
+        }
+        let status = observe(RuntimePlatform::Windows, &mut Schtasks).unwrap();
+        assert!(status.registered && status.live);
+    }
 
     #[derive(Default)]
     struct RecordingRunner {

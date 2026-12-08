@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.113
+
+- Record byte-for-byte JSON samples and exit codes for `ck stack status` and `ck stack start`.
+
 ## 0.24.112
 
 - Remember when you keep current safety settings, and group the chooser's highlights by module without repeating lines.

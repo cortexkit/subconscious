@@ -5,8 +5,8 @@ use subc_control::{ClientControlRequest, ClientControlResponse};
 use subc_daemon::{read_frame, write_frame, Frame};
 use subc_protocol::{FrameType, PROTOCOL_VERSION};
 use subc_transport::{
-    authenticate_server, generate_daemon_id, generate_key, write_atomic, ConnectionInfo, Endpoint,
-    SCHEMA_VERSION,
+    authenticate_server, generate_daemon_id, generate_key, write_atomic, AuthError, AuthStage,
+    ConnectionInfo, Endpoint, SCHEMA_VERSION,
 };
 use tokio::{io::AsyncWriteExt, net::TcpListener, task::JoinHandle};
 
@@ -47,7 +47,15 @@ impl ScriptedDaemon {
     }
 
     pub async fn start_sessions(name: &str, sessions: Vec<Vec<ScriptedControlStep>>) -> Self {
-        Self::start_inner(name, sessions, false).await
+        Self::start_inner(name, sessions.into_iter(), false).await
+    }
+
+    /// Serve the same script for each connection until the fixture is dropped.
+    pub async fn start_repeating(
+        name: &str,
+        session: impl FnMut() -> Vec<ScriptedControlStep> + Send + 'static,
+    ) -> Self {
+        Self::start_inner(name, std::iter::repeat_with(session), false).await
     }
 
     /// Lifecycle requests can wait for a drain while another connection reads progress.
@@ -55,12 +63,12 @@ impl ScriptedDaemon {
         name: &str,
         sessions: Vec<Vec<ScriptedControlStep>>,
     ) -> Self {
-        Self::start_inner(name, sessions, true).await
+        Self::start_inner(name, sessions.into_iter(), true).await
     }
 
     async fn start_inner(
         name: &str,
-        sessions: Vec<Vec<ScriptedControlStep>>,
+        sessions: impl Iterator<Item = Vec<ScriptedControlStep>> + Send + 'static,
         concurrent: bool,
     ) -> Self {
         let temp_dir = ScratchDir::new(name);
@@ -89,10 +97,14 @@ impl ScriptedDaemon {
         let task = tokio::spawn(async move {
             let mut tasks = tokio::task::JoinSet::new();
             for steps in sessions {
-                let (mut stream, _) = listener.accept().await.expect("ck connects");
-                let connection = connection.clone();
-                let session = async move {
-                    authenticate_server(
+                // `ck` may first open a bare TCP connection to check that
+                // something listens (connection-file discovery does this when
+                // more than one candidate file exists, as on a shared CI
+                // runner). Such a probe closes before its ClientHello; it is
+                // not one of the scripted sessions, so accept the next one.
+                let mut stream = loop {
+                    let (mut stream, _) = listener.accept().await.expect("ck connects");
+                    match authenticate_server(
                         &mut stream,
                         &connection.key,
                         &connection.daemon_id,
@@ -100,8 +112,17 @@ impl ScriptedDaemon {
                         Duration::from_secs(2),
                     )
                     .await
-                    .expect("ck authenticates");
-
+                    {
+                        Ok(_) => break stream,
+                        Err(AuthError::UnexpectedEof {
+                            stage: AuthStage::ClientHello,
+                            actual: 0,
+                            ..
+                        }) => continue,
+                        Err(error) => panic!("ck authenticates: {error:?}"),
+                    }
+                };
+                let session = async move {
                     for step in steps {
                         let request_frame = read_frame(&mut stream)
                             .await

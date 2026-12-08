@@ -1,0 +1,25 @@
+{
+  "daemon_pid": null,
+  "daemon_start_time": null,
+  "daemon_version": "unknown",
+  "manager": "loaded",
+  "manager_error": null,
+  "modules": [
+    {
+      "detail": null,
+      "health": "unknown",
+      "name": "aft",
+      "state": "stopped"
+    },
+    {
+      "detail": null,
+      "health": "unknown",
+      "name": "claustrum",
+      "state": "stopped"
+    }
+  ],
+  "roster_error": null,
+  "schema": "ck.stack.status/v1",
+  "source": "manager+roster",
+  "stopped_marker": "present"
+}

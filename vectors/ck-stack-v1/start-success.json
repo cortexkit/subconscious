@@ -1,0 +1,16 @@
+{
+  "daemon_past_bound": false,
+  "daemon_unreachable": false,
+  "degraded": [],
+  "exit": 0,
+  "manager_error": null,
+  "marker_removed": true,
+  "message": null,
+  "not_health_checked": [],
+  "relaunched_pid": null,
+  "restored": [],
+  "roster_error": null,
+  "schema": "ck.stack.result/v1",
+  "survivors": [],
+  "unhealthy": []
+}

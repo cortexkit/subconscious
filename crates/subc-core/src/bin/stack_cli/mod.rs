@@ -56,6 +56,14 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     Ok(Command::Stack(action(timeout)))
 }
 
+pub(crate) fn start(
+    stack: Stack,
+    timeout: Duration,
+    window: impl FnOnce() -> WindowCheck,
+) -> StackResult {
+    stack.start(timeout, window)
+}
+
 pub(super) async fn run(
     action: Action,
     connection: Option<PathBuf>,
@@ -77,12 +85,14 @@ pub(super) async fn run(
             ),
             Action::Start(timeout) => (
                 stack.map_or_else(StackResult::refused, |stack| {
-                    stack.start(timeout, || match Windows::discover(connection) {
-                        Ok(windows) => windows.stack_check(None),
-                        Err(error) => WindowCheck::Unreadable {
-                            id: "windows".into(),
-                            error: error.message,
-                        },
+                    crate::stack_cli::start(stack, timeout, || {
+                        match Windows::discover(connection) {
+                            Ok(windows) => windows.stack_check(None),
+                            Err(error) => WindowCheck::Unreadable {
+                                id: "windows".into(),
+                                error: error.message,
+                            },
+                        }
                     })
                 }),
                 false,

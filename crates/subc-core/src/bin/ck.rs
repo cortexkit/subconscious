@@ -53,7 +53,7 @@ mod response_budget;
 mod routes_cli;
 mod safety_cli;
 use routes_cli::supervisor_routes;
-mod stack_cli;
+pub(crate) mod stack_cli;
 use ck_dashboard_alerts::dashboard_alerts_line;
 use ck_help::{discover_external_domains, is_builtin_domain, top_help, BUILTIN_DOMAINS};
 #[cfg(test)]

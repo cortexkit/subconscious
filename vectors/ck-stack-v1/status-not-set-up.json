@@ -1,0 +1,12 @@
+{
+  "daemon_pid": null,
+  "daemon_start_time": null,
+  "daemon_version": "unknown",
+  "manager": "not_loaded",
+  "manager_error": null,
+  "modules": [],
+  "roster_error": null,
+  "schema": "ck.stack.status/v1",
+  "source": "manager+roster",
+  "stopped_marker": "absent"
+}

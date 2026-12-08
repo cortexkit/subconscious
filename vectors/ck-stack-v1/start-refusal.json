@@ -1,0 +1,16 @@
+{
+  "daemon_past_bound": false,
+  "daemon_unreachable": false,
+  "degraded": [],
+  "exit": 2,
+  "manager_error": null,
+  "marker_removed": false,
+  "message": "the daemon start file /example/home/.config/systemd/user/cortexkit-subc.service is missing; run ck setup to repair it",
+  "not_health_checked": [],
+  "relaunched_pid": null,
+  "restored": [],
+  "roster_error": null,
+  "schema": "ck.stack.result/v1",
+  "survivors": [],
+  "unhealthy": []
+}

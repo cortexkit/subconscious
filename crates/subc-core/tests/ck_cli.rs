@@ -52,6 +52,9 @@ mod policy_root;
 #[cfg(unix)]
 #[path = "ck_cli/setup_stream.rs"]
 mod setup_stream;
+#[cfg(target_os = "linux")]
+#[path = "ck_cli/stack_vectors.rs"]
+mod stack_vectors;
 #[cfg(unix)]
 #[path = "ck_cli/store_formats.rs"]
 mod store_formats;

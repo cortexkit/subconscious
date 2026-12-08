@@ -1,0 +1,25 @@
+{
+  "daemon_pid": 4242,
+  "daemon_start_time": 1700000000000,
+  "daemon_version": "1.2.3",
+  "manager": "running",
+  "manager_error": null,
+  "modules": [
+    {
+      "detail": null,
+      "health": "healthy",
+      "name": "aft",
+      "state": "running"
+    },
+    {
+      "detail": null,
+      "health": "healthy",
+      "name": "claustrum",
+      "state": "running"
+    }
+  ],
+  "roster_error": null,
+  "schema": "ck.stack.status/v1",
+  "source": "daemon",
+  "stopped_marker": "absent"
+}

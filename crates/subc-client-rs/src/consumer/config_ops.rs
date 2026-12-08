@@ -7,24 +7,23 @@
 //! planning, discarding and applying are sent once, because an unknown outcome
 //! may already have created, removed or applied the plan.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc};
 
 use subc_control::config::{ConfigControlRequest, ConfigControlResponse, ConfigWatchResponse};
 pub use subc_control::config::{
     ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer, ConfigModule,
-    ConfigPlanRefusal, ConfigPlanView, ConfigSettingsLayer, ConfigStatus, ConfigThrough,
-    ConfigWatchEvent, Digest,
+    ConfigPlanRefusal, ConfigPlanView, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry,
+    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingsLayer, ConfigStatus,
+    ConfigThrough, ConfigWatchEvent, Digest, SafetyLevel,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
 use super::{
     is_retryable_catalog_transport_error, AdmissionClass, CallError, Priority, RoutePermit,
     SubcConsumer, Subscription, SubscriptionEnd, SubscriptionSend, TerminalFrame,
+    OPERATOR_RESPONSE_BUDGET,
 };
 
-// The CLI reserves the same budget for the daemon's operator response, beyond
-// the ordinary control round trip, so a person can review a stamped apply.
-const OPERATOR_RESPONSE_BUDGET: Duration = Duration::from_secs(290);
 const CONFIG_EVENT_BUFFER: usize = 256;
 
 /// Settings module rows and whether the install has an approval stamp.
@@ -32,6 +31,36 @@ const CONFIG_EVENT_BUFFER: usize = 256;
 pub struct ConfigModulesResponse {
     pub modules: Vec<ConfigModule>,
     pub stamped: bool,
+}
+
+/// How user settings compare with the presets. The daemon reads approved
+/// settings on an install with an approval stamp, and user files otherwise.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[non_exhaustive]
+pub struct ConfigSafetyLevelsResponse {
+    pub entries: Vec<ConfigSafetyLevelEntry>,
+    pub stamped: bool,
+    pub matches: Option<SafetyLevel>,
+    pub nearest: Option<SafetyLevel>,
+    pub differs: Vec<ConfigSafetyLevelDifference>,
+}
+
+impl ConfigSafetyLevelsResponse {
+    pub fn new(
+        entries: Vec<ConfigSafetyLevelEntry>,
+        stamped: bool,
+        matches: Option<SafetyLevel>,
+        nearest: Option<SafetyLevel>,
+        differs: Vec<ConfigSafetyLevelDifference>,
+    ) -> Self {
+        Self {
+            entries,
+            stamped,
+            matches,
+            nearest,
+            differs,
+        }
+    }
 }
 
 /// The admitted module schema, including its settings annotations.
@@ -149,6 +178,26 @@ impl SubcConsumer {
         }
     }
 
+    /// Read safety presets and the daemon's match for the user settings
+    /// (`config.safety_levels`), without prompting. Use [`Self::connect_local`].
+    pub async fn config_safety_levels(&self) -> Result<ConfigSafetyLevelsResponse, CallError> {
+        match self
+            .config_request(ConfigControlRequest::SafetyLevels {}, true)
+            .await?
+        {
+            ConfigControlResponse::SafetyLevels {
+                entries,
+                stamped,
+                matches,
+                nearest,
+                differs,
+            } => Ok(ConfigSafetyLevelsResponse::new(
+                entries, stamped, matches, nearest, differs,
+            )),
+            _ => Err(unexpected("config.safety_levels")),
+        }
+    }
+
     /// Read an admitted schema (`config.schema`), never prompting. Expect
     /// `unknown_module` for an unknown id or `module_ungated` for one without a schema.
     pub async fn config_schema(
@@ -254,6 +303,24 @@ impl SubcConsumer {
         {
             ConfigControlResponse::Plan { view } => Ok(view),
             _ => Err(unexpected("config.plan")),
+        }
+    }
+
+    /// Prepare plans for a safety preset without prompting or applying it
+    /// (`config.plan_level`). The daemon returns no plans when nothing needs
+    /// changing. On an install without an approval stamp, it plans each affected
+    /// file separately. Check all views for refusals before applying any, and
+    /// discard plans you will not apply. Sent once, never retried.
+    pub async fn config_plan_level(
+        &self,
+        level: SafetyLevel,
+    ) -> Result<Vec<ConfigPlanView>, CallError> {
+        match self
+            .config_request(ConfigControlRequest::PlanLevel { level }, false)
+            .await?
+        {
+            ConfigControlResponse::PlanLevel { plans } => Ok(plans),
+            _ => Err(unexpected("config.plan_level")),
         }
     }
 
@@ -437,6 +504,7 @@ mod tests {
     use super::super::{dispatch_frame, ConsumerOptions, Shared, WriteCommand};
     use super::*;
     use serde_json::{json, Value};
+    use std::time::Duration;
     use subc_protocol::{ErrorBody, Flags, Frame, FrameType};
     use tokio::sync::mpsc;
 
@@ -498,6 +566,105 @@ mod tests {
             subc_config::Changeset::new(),
         ))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn config_safety_levels_retries_and_preserves_wire_status() {
+        let (consumer, mut rx) = consumer();
+        let shared = consumer.shared.clone();
+        let call = tokio::spawn(async move { consumer.config_safety_levels().await });
+        let expected = json!({"op":"config.safety_levels"});
+        let first = rx.recv().await.unwrap();
+        assert!(shared
+            .lock_inner()
+            .pending
+            .remove(&first.pending.unwrap())
+            .is_some());
+        let second = tokio::time::timeout(Duration::from_secs(5), request(&mut rx, expected))
+            .await
+            .expect("a read is retried after losing its reply");
+        assert_eq!(first.frame.body, second.body);
+        assert_ne!(first.frame.header.corr, second.header.corr);
+
+        let fields = json!({
+            "entries": [{
+                "module_id": "demo", "display_name": "Demo", "path": "/items",
+                "levels": {"balanced": {"value": [1, 2], "line": "Limit the items"}},
+                "current": [2, 1], "matched_levels": ["balanced"], "delivery_pending": true
+            }],
+            "stamped": true, "matches": "balanced", "nearest": null, "differs": []
+        });
+        let mut reply = fields.clone();
+        reply["op"] = json!("config.safety_levels");
+        reply["future_extension"] = json!(true);
+        respond(&shared, &second, reply).await;
+        let status = call.await.unwrap().unwrap();
+        assert_eq!(status.matches, Some(SafetyLevel::Balanced));
+        assert_eq!(status.entries[0].matched_levels, [SafetyLevel::Balanced]);
+        assert_eq!(serde_json::to_value(status).unwrap(), fields);
+    }
+
+    #[tokio::test]
+    async fn config_plan_level_returns_ordered_plans_and_empty_batch() {
+        let (consumer, mut rx) = consumer();
+        let shared = consumer.shared.clone();
+        let first = plan();
+        let mut second = ConfigPlanView::new(subc_config::Plan::new(
+            1,
+            1,
+            "test-daemon",
+            Default::default(),
+            subc_config::Changeset::new(),
+        ))
+        .unwrap();
+        second.refusals.push(ConfigPlanRefusal {
+            module_id: "demo".into(),
+            path: "/limit".into(),
+            code: "value_invalid".into(),
+            message: "invalid limit".into(),
+            project_id: None,
+            workspace_id: None,
+        });
+        let call = tokio::spawn(async move {
+            let plans = consumer
+                .config_plan_level(SafetyLevel::Locked)
+                .await
+                .unwrap();
+            let empty = consumer.config_plan_level(SafetyLevel::Open).await.unwrap();
+            (plans, empty)
+        });
+        let req = request(&mut rx, json!({"op":"config.plan_level","level":"locked"})).await;
+        respond(
+            &shared,
+            &req,
+            json!({"op":"config.plan_level","plans":[first, second]}),
+        )
+        .await;
+        let req = request(&mut rx, json!({"op":"config.plan_level","level":"open"})).await;
+        respond(&shared, &req, json!({"op":"config.plan_level","plans":[]})).await;
+        let (plans, empty) = call.await.unwrap();
+        assert_eq!(plans, [first, second]);
+        assert!(empty.is_empty());
+    }
+
+    #[tokio::test]
+    async fn config_plan_level_does_not_retry_lost_reply() {
+        let (consumer, mut rx) = consumer();
+        let consumer = Arc::new(consumer);
+        let c = Arc::clone(&consumer);
+        let call = tokio::spawn(async move { c.config_plan_level(SafetyLevel::Careful).await });
+        let sent = rx.recv().await.unwrap();
+        assert!(consumer
+            .shared
+            .lock_inner()
+            .pending
+            .remove(&sent.pending.unwrap())
+            .is_some());
+        let error = tokio::select! {
+            result = call => result.unwrap().unwrap_err(),
+            Some(command) = rx.recv() => panic!("unexpected frame after lost level plan reply: {:?}", command.frame.header),
+        };
+        assert!(error.outcome_cause().is_some(), "{error:?}");
     }
 
     #[tokio::test]

@@ -111,12 +111,7 @@ mod config_ops;
 mod supervisor_ops;
 use catalog::decode_route_open_response;
 pub use catalog::CatalogSubscription;
-pub use config_ops::{
-    ConfigApplyResponse, ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer,
-    ConfigModule, ConfigModulesResponse, ConfigPlanRefusal, ConfigPlanView, ConfigSchemaResponse,
-    ConfigSettingsLayer, ConfigShowResponse, ConfigStatus, ConfigSubscription, ConfigThrough,
-    ConfigWatchEvent, Digest,
-};
+pub use config_ops::*;
 
 #[cfg(test)]
 mod connection_ops_tests;
@@ -129,6 +124,11 @@ pub use supervisor_ops::{
     SupervisorHealthResponse, SupervisorLogsResponse, SupervisorLogsSubscription,
     SupervisorProcessesResponse, SupervisorProvenanceResponse,
 };
+
+// Configuration apply and module-control authorization can wait for a person.
+// Add that time to the ordinary control-call timeout so the caller still has
+// its usual budget for sending the request and receiving the reply.
+const OPERATOR_RESPONSE_BUDGET: Duration = Duration::from_secs(290);
 
 /// `supervisor.spawn_subscribe` refused a cursor from another daemon incarnation.
 pub const SPAWN_CURSOR_INCARNATION_MISMATCH: &str = "spawn_cursor_incarnation_mismatch";

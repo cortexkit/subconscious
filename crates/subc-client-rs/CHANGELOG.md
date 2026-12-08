@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.48.7
+
+- Add typed `SubcConsumer` methods to read and plan safety presets and request
+  approval for module control on the current connection.
+
 ## 0.48.6
 
 - Add `ModuleHandler::presence_request` for daemon phone presence requests.

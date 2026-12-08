@@ -1,7 +1,8 @@
 //! Typed channel-0 calls for the supervisor's read and lifecycle operations:
 //! cached health, a fresh health probe, provenance, routes, processes, logs,
 //! retained stderr and exits, the server description, restart, stop and start,
-//! and the checked rescan that previews or applies a config.
+//! the checked rescan that previews or applies a config, and approval for
+//! module control on the current connection.
 //!
 //! Each unary attempt sends one `ClientControlRequest` and decodes the matching
 //! `ClientControlResponse` variant. A daemon refusal comes back as
@@ -17,16 +18,17 @@ use std::sync::Arc;
 
 use subc_control::{
     ops, CapabilityRequirementStatus, ChildMemoryKind, ClientControlRequest, ClientControlResponse,
-    RescanExpect, SupervisorDaemonProvenance, SupervisorHealthEntry, SupervisorLogEvent,
-    SupervisorLogOptions, SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance,
-    SupervisorProcess, SupervisorRescanResult, SupervisorRouteModule,
+    RescanExpect, SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
+    SupervisorDaemonProvenance, SupervisorHealthEntry, SupervisorLogEvent, SupervisorLogOptions,
+    SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance, SupervisorProcess,
+    SupervisorRescanResult, SupervisorRouteModule,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
 use super::{
     is_retryable_catalog_transport_error, AdmissionClass, CallError, Priority, RoutePermit,
     SubcConsumer, Subscription, SubscriptionEnd, SubscriptionSend, TerminalFrame,
-    DEFAULT_SUBSCRIPTION_EVENT_BUFFER,
+    DEFAULT_SUBSCRIPTION_EVENT_BUFFER, OPERATOR_RESPONSE_BUDGET,
 };
 
 /// The stored health records `supervisor.health` answers with.
@@ -171,6 +173,37 @@ pub struct SupervisorAck {
 }
 
 impl SubcConsumer {
+    /// Ask for approval to control modules on this connection
+    /// (`supervisor.authorize_module_control`). When approval is disabled, the
+    /// daemon replies with `required: false` without prompting. Otherwise each
+    /// call asks again, and an approval expires after the returned lifetime or
+    /// when this connection closes, whichever comes first.
+    ///
+    /// The deadline includes the operator response budget. The request is never
+    /// retried: the daemon may already have prompted even if its reply was lost.
+    pub async fn supervisor_authorize_module_control(
+        &self,
+    ) -> Result<SupervisorAuthorizeModuleControlReply, CallError> {
+        const OP: &str = ops::SUPERVISOR_AUTHORIZE_MODULE_CONTROL;
+        let deadline = Instant::now()
+            + self
+                .shared
+                .opts
+                .call_timeout
+                .saturating_add(OPERATOR_RESPONSE_BUDGET);
+        let body = serde_json::to_vec(&SupervisorAuthorizeModuleControlRequest::Authorize {})
+            .map_err(|err| CallError::not_sent(format!("failed to encode {OP}: {err}")))?;
+        match self.shared.control_call(body, deadline).await? {
+            TerminalFrame::Response { body, .. } => serde_json::from_slice(&body).map_err(|err| {
+                CallError::invalid_response(format!("failed to decode {OP} response: {err}"))
+            }),
+            TerminalFrame::Error { body, .. } => Err(CallError::Module(body)),
+            TerminalFrame::StreamEnd => Err(CallError::invalid_response(format!(
+                "{OP} returned StreamEnd"
+            ))),
+        }
+    }
+
     /// Send one control request and return the daemon's decoded reply.
     /// `retry` repeats transport failures until the call deadline; only reads
     /// pass it.
@@ -837,6 +870,95 @@ mod tests {
             call.await.unwrap().unwrap_err().code(),
             Some("module_reserved")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn authorize_module_control_decodes_both_replies_and_waits_for_the_prompt() {
+        let (consumer, shared, mut rx) = consumer();
+        let call = tokio::spawn(async move {
+            let first = consumer
+                .supervisor_authorize_module_control()
+                .await
+                .unwrap();
+            let second = consumer
+                .supervisor_authorize_module_control()
+                .await
+                .unwrap();
+            (first, second)
+        });
+        for required in [false, true] {
+            let command = rx.recv().await.unwrap();
+            assert_eq!(command.frame.header.channel, 0);
+            assert_eq!(command.frame.header.ty, FrameType::Request);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&command.frame.body).unwrap(),
+                json!({"op":"supervisor.authorize_module_control"})
+            );
+            let mut reply = json!({
+                "op":"supervisor.authorize_module_control", "required":required,
+                "future_extension":true
+            });
+            if required {
+                tokio::time::advance(std::time::Duration::from_secs(319)).await;
+                reply["expires_in_ms"] = json!(1_799_000);
+            }
+            assert!(
+                dispatch_frame(
+                    &shared,
+                    1,
+                    frame(
+                        FrameType::Response,
+                        command.frame.header.corr,
+                        serde_json::to_vec(&reply).unwrap(),
+                    ),
+                )
+                .await
+            );
+        }
+        let (not_required, approved) = call.await.unwrap();
+        assert_eq!(
+            not_required,
+            SupervisorAuthorizeModuleControlReply::not_required()
+        );
+        assert_eq!(
+            approved,
+            SupervisorAuthorizeModuleControlReply::approved(1_799_000)
+        );
+    }
+
+    #[tokio::test]
+    async fn authorize_module_control_preserves_refusals_and_does_not_retry_lost_reply() {
+        let (consumer, shared, mut rx) = consumer();
+        let consumer = Arc::new(consumer);
+        for code in [
+            "operator_declined",
+            "operator_presence_unavailable",
+            "unknown_control_op",
+        ] {
+            let c = Arc::clone(&consumer);
+            let call = tokio::spawn(async move { c.supervisor_authorize_module_control().await });
+            let command = rx.recv().await.unwrap();
+            let body = serde_json::to_vec(&ErrorBody::new(code, "refused")).unwrap();
+            assert!(
+                dispatch_frame(
+                    &shared,
+                    1,
+                    frame(FrameType::Error, command.frame.header.corr, body)
+                )
+                .await
+            );
+            assert_eq!(call.await.unwrap().unwrap_err().code(), Some(code));
+        }
+
+        let c = Arc::clone(&consumer);
+        let call = tokio::spawn(async move { c.supervisor_authorize_module_control().await });
+        let sent = rx.recv().await.unwrap();
+        lose_reply(&shared, &sent);
+        let error = tokio::select! {
+            result = call => result.unwrap().unwrap_err(),
+            Some(command) = rx.recv() => panic!("unexpected frame after lost approval reply: {:?}", command.frame.header),
+        };
+        assert!(error.outcome_cause().is_some(), "{error:?}");
     }
 
     #[tokio::test]

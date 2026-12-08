@@ -284,6 +284,7 @@ async fn operator_confirm_daemon_presence_reasons_map_to_variants() {
         (presence, Some("no_presence"), PresenceUnavailable),
         (presence, Some("root_user"), PresenceUnavailable),
         (presence, Some("queue_wait"), PresenceUnavailable),
+        (presence, Some("app_only"), PresenceUnavailable),
         (presence, Some("new_reason"), PresenceUnavailable),
         (presence, None, PresenceUnavailable),
         ("some_new_code", Some("timeout"), PresenceUnavailable),

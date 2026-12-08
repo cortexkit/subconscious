@@ -204,8 +204,12 @@ pub struct ModuleManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_operations: Option<Vec<String>>,
     /// The subset of [`Self::confirm_operations`] eligible for confirmation
-    /// without a prompt on a Direct route when `routine_actions` is `no_prompt`.
-    /// Leave out operations that must still prompt from the terminal.
+    /// without a prompt on a Direct route (the terminal or a script) when the
+    /// daemon's `routine_actions` setting is `no_prompt`. List only actions the
+    /// person can undo and that grant no access, such as renaming an agent or
+    /// changing its picture, tags or labels. Leave out anything that approves a
+    /// folder, installs a package, deletes data or hands out keys: those keep
+    /// the computer's check from the terminal at every level.
     ///
     /// Absence means no routine operations and preserves legacy bytes. Decoding
     /// drops the whole list if it is not an array of strings, exceeds

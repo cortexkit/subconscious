@@ -13,6 +13,7 @@ commands:
   routes           show live route consumers for a module or the whole daemon
   app              manage trusted macOS desktop development builds
   config           plan, apply, and inspect daemon configuration changes
+  safety           show the current safety level and any differences
   daemon           inspect, triage, lint, or upgrade the daemon
   hub              move, join, or inspect the message-bus hub
   machine          show or restore this machine's ID

@@ -1531,6 +1531,7 @@ fn hidden_cli_face_reserved_names_list_every_builtin_domain() {
             "provenance",
             "quota",
             "routes",
+            "safety",
             "setup",
             "stack",
             "upgrade",
@@ -5559,6 +5560,7 @@ fn upgrade_runs_message_maintenance_while_check_only_reports_binary_currency() {
 #[tokio::test]
 async fn upgrade_pre_bus_core_replaces_the_daemon_with_a_differing_digest_and_adds_the_bus() {
     use common::scripted_daemon::ScriptedDescribeDaemon;
+    use subc_transport::connection_file::{write_atomic_with_local_endpoint, LocalEndpoint};
 
     let fixture = UpgradeFixture::new("ck-upgrade-pre-bus-core");
     let data = fixture.home.join(".local/share/cortexkit");
@@ -5625,6 +5627,49 @@ async fn upgrade_pre_bus_core_replaces_the_daemon_with_a_differing_digest_and_ad
         }),
     )
     .await;
+    // The restarted daemon needs an owner-local endpoint even though this
+    // release predates the module-control authorization operation.
+    let owner_path = running.connection_file_path.with_file_name("o.sock");
+    let owner = tokio::net::UnixListener::bind(&owner_path).unwrap();
+    let connection = subc_transport::read_for_client(&running.connection_file_path).unwrap();
+    write_atomic_with_local_endpoint(
+        &running.connection_file_path,
+        &connection,
+        Some(&LocalEndpoint::Unix { path: owner_path }),
+    )
+    .unwrap();
+    let authorize = tokio::spawn(async move {
+        let (mut stream, _) = owner.accept().await.unwrap();
+        subc_transport::authenticate_server(
+            &mut stream,
+            &connection.key,
+            &connection.daemon_id,
+            &connection.daemon_ver,
+            READ_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        let request = read_frame(&mut stream).await.unwrap().unwrap();
+        assert_eq!(request.header.ty, FrameType::Request);
+        assert_eq!(request.header.channel, 0);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body).unwrap(),
+            json!({"op":"supervisor.authorize_module_control"})
+        );
+        let response = Frame::build_with_version(
+            request.header.ver,
+            FrameType::Error,
+            Flags::new(false, Priority::Passive, false).with_daemon_origin(),
+            0,
+            0,
+            request.header.corr,
+            serde_json::to_vec(&json!({"code":"unknown_control_op","message":"not supported"}))
+                .unwrap(),
+        )
+        .unwrap();
+        write_frame(&mut stream, &response).await.unwrap();
+        stream.flush().await.unwrap();
+    });
     let tools = fixture._root.join("tools");
     fs::create_dir(&tools).unwrap();
     // Publish the matching connection only when the installer restarts the service.
@@ -5648,6 +5693,10 @@ async fn upgrade_pre_bus_core_replaces_the_daemon_with_a_differing_digest_and_ad
         .unwrap();
 
     assert_exit(&output, 0);
+    timeout(READ_TIMEOUT, authorize)
+        .await
+        .expect("upgrade checks the restarted daemon for module-control authorization")
+        .unwrap();
     let stdout = text(&output.stdout);
     assert!(stdout.contains("Configured the message bus"), "{stdout}");
     assert_eq!(

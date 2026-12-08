@@ -1,0 +1,30 @@
+ ◆ CortexKit setup
+──────────────────────────────────────────────────────────────────────
+
+
+
+
+  ╭─ How careful should CortexKit be on this computer? ────────────╮
+  │                                                                │
+  │    1  Open       You watch your agents yourself and want       │
+  │                  almost no questions.                          │
+  │  ❯ 2  Balanced   Agents work freely in their own projects.     │
+  │                  Anything that widens what they can do asks    │
+  │                  you.  (recommended)                           │
+  │    3  Careful    You approve more of what agents start.        │
+  │    4  Locked     Agents stay inside the project folder.        │
+  │                  Almost every change asks you.                 │
+  │                                                                │
+  ╰────────────────────────────────────────────────────────────────╯
+
+     Daemon
+       Restarting or stopping a module doesn't ask
+       Undoing an update doesn't ask
+     Automations
+       Personality automations can start without asking you, up …
+       Automations that report only to their creator can start w…
+     Voice and Media
+       Agent names go with the audio for better transcripts
+──────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ?  every setting
+  ⏎  apply    esc/q  keep current settings

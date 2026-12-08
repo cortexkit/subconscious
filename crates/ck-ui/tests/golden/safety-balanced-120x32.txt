@@ -1,0 +1,32 @@
+ ◆ Safety level
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   How careful should CortexKit be on this computer?
+   Now: Custom, closest to Careful. You can change this later with ck safety.
+
+   ╭─ Level ──────────────╮  ╭─ Balanced ───────────────────────────────────────────────────────────── recommended ─╮
+   │                      │  │ Agents work freely in their own projects. Anything that widens what they can do      │
+   │    Open              │  │ asks you.                                                                            │
+   │  ❯ Balanced          │  │                                                                                      │
+   │    Careful  closest  │  │ Daemon                                                                               │
+   │    Locked            │  │   · Restarting or stopping a module doesn't ask                                      │
+   │                      │  │   · Undoing an update doesn't ask                                                    │
+   │                      │  │ Automations                                                                          │
+   │                      │  │   · Personality automations can start without asking you, up to a limit              │
+   │                      │  │   · Automations that report only to their creator can start without asking you       │
+   │                      │  │ Voice and Media                                                                      │
+   │                      │  │   · Agent names go with the audio for better transcripts                             │
+   │                      │  │   · Voice messages and dictation use cloud speech engines                            │
+   │                      │  │                                                                                      │
+   │                      │  │ Applying Balanced changes 6 settings here.                                           │
+   │                      │  │                                                                                      │
+   ╰──────────────────────╯  ╰──────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    PgUp/PgDn  scroll    ?  every setting    ⏎  apply    esc/q  keep current settings

@@ -186,6 +186,15 @@ impl SetupStream {
     }
 
     pub fn ask(&self, question: Question, meta: StreamQuestion<'_>) -> Option<usize> {
+        self.try_ask(question, meta).ok().flatten()
+    }
+
+    /// Asks over the stream, reporting a closed stream separately from an explicit leave answer.
+    pub fn try_ask(
+        &self,
+        question: Question,
+        meta: StreamQuestion<'_>,
+    ) -> io::Result<Option<usize>> {
         let choices = question.choices.iter().enumerate().map(|(index, label)| {
             json!({
                 "label": plain(label, 80), "detail": meta.details.get(index).map_or_else(Vec::new, |detail| sentences(detail)),
@@ -196,8 +205,9 @@ impl SetupStream {
             "kind": meta.kind, "title": plain(&question.title, 80), "body": sentences(&question.body),
             "choices": choices, "selected": question.selected, "leave": meta.leave,
         })) {
-            Reply::Choice(index) => Some(index),
-            _ => None,
+            Some(Reply::Choice(index)) => Ok(Some(index)),
+            Some(Reply::Leave) => Ok(None),
+            _ => Err(io::Error::other("the setup stream closed before receiving an answer")),
         }
     }
 
@@ -205,7 +215,7 @@ impl SetupStream {
         match self.wait("secret_needed", Expected::Secret, json!({
             "kind": "recovery_words", "title": "Recovery words", "body": [plain(body, 500)], "word_count": 24,
         })) {
-            Reply::Secret(words) => Some(words),
+            Some(Reply::Secret(words)) => Some(words),
             _ => None,
         }
     }
@@ -234,7 +244,7 @@ impl SetupStream {
         }
     }
 
-    fn wait(&self, kind: &'static str, expected: Expected, mut fields: Value) -> Reply {
+    fn wait(&self, kind: &'static str, expected: Expected, mut fields: Value) -> Option<Reply> {
         let mut state = self.state();
         state.id += 1;
         let id = state.id;
@@ -254,11 +264,7 @@ impl SetupStream {
                     && state.pending.as_ref().is_some_and(|p| p.reply.is_none())
             })
             .expect("setup stream lock poisoned");
-        state
-            .pending
-            .take()
-            .and_then(|pending| pending.reply)
-            .unwrap_or(Reply::Leave)
+        state.pending.take().and_then(|pending| pending.reply)
     }
 
     /// Runs on a separate thread so stop works even during a blocking install step.
@@ -596,6 +602,12 @@ mod tests {
             StreamQuestion::new("confirm_plan", "Cancel setup"),
         );
         assert_eq!(answer, None);
+        assert!(stream
+            .try_ask(
+                Question::new("Safety level", &[], &["Balanced"]),
+                StreamQuestion::new("safety_level", "Keep current settings"),
+            )
+            .is_err());
         assert!(stream.recovery_words("Supply recovery words.").is_none());
         stream.end(0);
     }

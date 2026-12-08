@@ -172,9 +172,17 @@ impl SetupScreen {
     /// Asks `question` and waits for the answer: the index of the picked
     /// choice, or `None` when the person dismissed it or the screen is gone.
     pub fn ask(&self, question: Question) -> Option<usize> {
+        self.try_ask(question).ok().flatten()
+    }
+
+    /// Like [`Self::ask`], but reports a closed screen separately from dismissal.
+    pub fn try_ask(&self, question: Question) -> io::Result<Option<usize>> {
+        let closed = || io::Error::other("the setup screen closed before receiving an answer");
         let (answer, answered) = mpsc::channel();
-        self.commands.send(Command::Ask(question, answer)).ok()?;
-        answered.recv().ok().flatten()
+        self.commands
+            .send(Command::Ask(question, answer))
+            .map_err(|_| closed())?;
+        answered.recv().map_err(|_| closed())
     }
 
     /// Draws every cell again on the next frame.
@@ -262,10 +270,10 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
             if !self.take_commands() {
                 break;
             }
-            self.draw();
+            let (columns, rows) = self.draw();
             match self.input.next(TICK) {
                 Ok(Some(Event::Key(key))) => {
-                    let outcome = lock(&self.view).key(key);
+                    let outcome = lock(&self.view).key_in_viewport(key, columns, rows);
                     if !self.act(outcome) {
                         break;
                     }
@@ -362,12 +370,12 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
         }
     }
 
-    fn draw(&mut self) {
+    fn draw(&mut self) -> (u16, u16) {
         let view = lock(&self.view).clone();
         let theme = self.theme;
-        let _ = self
-            .terminal
-            .draw(|frame| crate::screens::setup::render(frame.buffer_mut(), &view, theme));
+        self.terminal
+            .draw(|frame| crate::screens::setup::render(frame.buffer_mut(), &view, theme))
+            .map_or((0, 0), |frame| (frame.area.width, frame.area.height))
     }
 }
 

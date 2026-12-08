@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.31
+
+- Put safety levels beside a scrollable preview of what each level changes, and show how to keep current settings.
+
 ## 0.9.30
 
 - Show safety level sentences and ordered highlights in the setup chooser.

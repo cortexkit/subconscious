@@ -450,10 +450,10 @@ async fn safety_setup_discards_changed_plan_then_applies_tagged_values_after_new
         None,
         false,
         true,
-        |choices, index| {
+        |choices, index, _| {
             shown.push((index, choices[3].details.clone()));
             assert!(shown.len() <= 2);
-            Some(3)
+            Pick::Level(3)
         },
         &|_| {},
     )
@@ -507,9 +507,9 @@ async fn safety_setup_refusal_and_redaction_do_not_redisplay() {
             None,
             false,
             true,
-            |_, _| {
+            |_, _, _| {
                 picks += 1;
-                Some(3)
+                Pick::Level(3)
             },
             &|_| {},
         )
@@ -525,7 +525,97 @@ async fn safety_setup_refusal_and_redaction_do_not_redisplay() {
 }
 
 #[tokio::test]
-async fn safety_bare_question_dismissal_decline_and_marker() {
+async fn safety_offer_skip_records_answer_without_changing_settings() {
+    let root = ScratchDir::new("safety-skip");
+    let data = Ok(root.join("data"));
+    let before = levels(vec![setting("daemon", 1)], None);
+    let question = json!({"op":"config.safety_question"});
+    let (path, task) = script_offer(
+        &root,
+        vec![
+            vec![
+                reply(read_request(), before.clone()),
+                reply(
+                    question.clone(),
+                    json!({"op":"config.safety_question", "asked":false, "texts":{}}),
+                ),
+                reply(
+                    json!({"op":"config.safety_asked"}),
+                    json!({"op":"config.safety_asked", "asked":true}),
+                ),
+            ],
+            vec![
+                reply(read_request(), before),
+                reply(
+                    question,
+                    json!({"op":"config.safety_question", "asked":true, "texts":{}}),
+                ),
+            ],
+        ],
+        true,
+    );
+    let mut picks = 0;
+    assert!(offer(
+        Some(&path),
+        &data,
+        None,
+        false,
+        true,
+        |_, _, _| {
+            picks += 1;
+            Pick::Skip
+        },
+        &|line| panic!("{line}"),
+    )
+    .await
+    .is_none());
+    assert_eq!(picks, 1);
+    assert!(offer(
+        Some(&path),
+        &data,
+        None,
+        false,
+        true,
+        |_, _, _| panic!("prompt after skip"),
+        &|line| panic!("{line}"),
+    )
+    .await
+    .is_none());
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn safety_offer_only_records_an_intentional_skip_in_the_local_marker() {
+    let root = ScratchDir::new("safety-local-skip");
+    let directory = root.join("data");
+    let marker = safety_asked_path(&directory);
+    let data = Ok(directory);
+    let unchanged = reply(read_request(), levels(vec![setting("daemon", 1)], None));
+    let (path, task) = script_offer(&root, vec![vec![unchanged.clone()], vec![unchanged]], false);
+    for (answer, recorded) in [(Pick::Unavailable, false), (Pick::Skip, true)] {
+        let mut answer = Some(answer);
+        assert!(offer(
+            Some(&path),
+            &data,
+            None,
+            false,
+            true,
+            |_, _, _| answer.take().expect("only one prompt"),
+            &|line| panic!("{line}"),
+        )
+        .await
+        .is_none());
+        assert!(
+            answer.is_none(),
+            "offer must ask before it can record an answer"
+        );
+        assert_eq!(marker.exists(), recorded);
+    }
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn safety_bare_question_decline_and_marker() {
     let root = ScratchDir::new("safety-question");
     let data = Ok(root.join("data"));
     let marker = root.join("data/safety-level-asked");
@@ -534,7 +624,6 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
     let (path, task) = script_offer(
         &root,
         vec![
-            vec![reply(read_request(), before.clone())],
             vec![
                 reply(read_request(), before.clone()),
                 reply(
@@ -555,27 +644,11 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
         None,
         false,
         false,
-        |_, _| panic!("nonterminal prompt"),
+        |_, _, _| panic!("nonterminal prompt"),
         &|_| {}
     )
     .await
     .is_none());
-    let mut picks = 0;
-    assert!(offer(
-        Some(&path),
-        &data,
-        None,
-        false,
-        true,
-        |_, _| {
-            picks += 1;
-            None
-        },
-        &|_| {}
-    )
-    .await
-    .is_none());
-    assert_eq!(picks, 1);
     assert!(!marker.exists());
     let result = offer(
         Some(&path),
@@ -583,7 +656,7 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
         None,
         false,
         true,
-        |_, _| Some(3),
+        |_, _, _| Pick::Level(3),
         &|_| {},
     )
     .await
@@ -604,7 +677,7 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
         None,
         false,
         true,
-        |_, _| panic!("prompt after decline"),
+        |_, _, _| panic!("prompt after decline"),
         &|_| {}
     )
     .await
@@ -615,7 +688,7 @@ async fn safety_bare_question_dismissal_decline_and_marker() {
         None,
         true,
         false,
-        |_, _| panic!("prompt after decline"),
+        |_, _, _| panic!("prompt after decline"),
         &|_| {}
     )
     .await
@@ -666,9 +739,9 @@ async fn safety_setup_uses_daemon_answer_state_and_prints_card_copy_before_revie
         None,
         false,
         true,
-        |choices, _| {
+        |choices, _, _| {
             assert_eq!(choices[3].sentence, r"The setting\u202E is reviewed.");
-            Some(3)
+            Pick::Level(3)
         },
         &|line| shown.borrow_mut().push(line.to_owned()),
     )
@@ -695,7 +768,7 @@ async fn safety_setup_uses_daemon_answer_state_and_prints_card_copy_before_revie
         None,
         false,
         true,
-        |_, _| panic!("already answered"),
+        |_, _, _| panic!("already answered"),
         &|_| {}
     )
     .await
@@ -726,7 +799,7 @@ async fn safety_bare_skips_old_and_recovery_daemons_and_records_an_existing_matc
             None,
             false,
             true,
-            |_, _| panic!("unexpected prompt"),
+            |_, _, _| panic!("unexpected prompt"),
             &|_| {}
         )
         .await
@@ -743,7 +816,7 @@ async fn safety_bare_skips_old_and_recovery_daemons_and_records_an_existing_matc
         None,
         false,
         true,
-        |_, _| panic!("offline prompt"),
+        |_, _, _| panic!("offline prompt"),
         &|_| {}
     )
     .await
@@ -754,7 +827,7 @@ async fn safety_bare_skips_old_and_recovery_daemons_and_records_an_existing_matc
         Some(LOCKED),
         false,
         false,
-        |_, _| panic!("explicit prompt"),
+        |_, _, _| panic!("explicit prompt"),
         &|_| {},
     )
     .await
@@ -791,8 +864,7 @@ async fn safety_setup_yes_defaults_to_balanced_but_explicit_level_ignores_marker
         ],
         false,
     );
-    let no_pick =
-        |_: &[ck_ui::setup::SafetyChoice], _| panic!("--yes or explicit level must not prompt");
+    let no_pick = |_: &[SafetyChoice], _, _| panic!("--yes or explicit level must not prompt");
     let balanced = offer(Some(&path), &data, None, true, false, no_pick, &|_| {})
         .await
         .unwrap();

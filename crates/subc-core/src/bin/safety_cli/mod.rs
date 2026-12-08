@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ck_ui::setup::{ask_safety_on_terminal, Question, SetupScreen};
+use ck_ui::setup::{ask_safety_on_terminal, Question, SafetyChoice, SafetyStatus, SetupScreen};
 use serde_json::{json, Value};
 use subc_client_rs::ConfigSafetyLevelsResponse as Levels;
 use subc_control::config::{
@@ -333,7 +333,7 @@ pub(super) async fn after_setup(
         explicit,
         request.yes,
         interactive,
-        |choices, selected| {
+        |choices, selected, status| {
             if let Some(stream) = session.stream() {
                 let details = choices
                     .iter()
@@ -343,12 +343,19 @@ pub(super) async fn after_setup(
                             .collect()
                     })
                     .collect::<Vec<_>>();
-                let mut meta = setup::presentation::StreamQuestion::new("safety_level", "Not now");
+                let mut meta = setup::presentation::StreamQuestion::new(
+                    "safety_level",
+                    "Keep current settings",
+                );
                 meta.details = &details;
-                return stream.ask(Question::safety(choices, selected), meta);
+                return stream
+                    .try_ask(Question::safety(choices, selected, status), meta)
+                    .into();
             }
             if let Some(screen) = session.screen() {
-                screen.ask(Question::safety(choices, selected))
+                screen
+                    .try_ask(Question::safety(choices, selected, status))
+                    .into()
             } else {
                 session.freeze();
                 plain_prompt(choices, selected)
@@ -374,10 +381,12 @@ pub(super) async fn before_app(connection: Option<&Path>) {
         None,
         false,
         true,
-        |choices, selected| {
+        |choices, selected, status| {
             if full_screen {
                 if let Ok(screen) = SetupScreen::start(Box::new(|| std::process::exit(130))) {
-                    return screen.ask(Question::safety(choices, selected));
+                    return screen
+                        .try_ask(Question::safety(choices, selected, status))
+                        .into();
                 }
             }
             plain_prompt(choices, selected)
@@ -390,15 +399,30 @@ pub(super) async fn before_app(connection: Option<&Path>) {
     }
 }
 
-fn plain_prompt(choices: &[ck_ui::setup::SafetyChoice], selected: usize) -> Option<usize> {
+enum Pick {
+    Level(usize),
+    Skip,
+    Unavailable,
+}
+
+impl From<io::Result<Option<usize>>> for Pick {
+    fn from(answer: io::Result<Option<usize>>) -> Self {
+        match answer {
+            Ok(Some(index)) => Self::Level(index),
+            Ok(None) => Self::Skip,
+            Err(_) => Self::Unavailable,
+        }
+    }
+}
+
+fn plain_prompt(choices: &[SafetyChoice], selected: usize) -> Pick {
     ask_safety_on_terminal(
         &mut io::stdin().lock(),
         &mut io::stdout().lock(),
         choices,
         selected,
     )
-    .ok()
-    .flatten()
+    .into()
 }
 
 async fn offer(
@@ -407,7 +431,7 @@ async fn offer(
     explicit: Option<SafetyLevel>,
     yes: bool,
     interactive: bool,
-    mut pick: impl FnMut(&[ck_ui::setup::SafetyChoice], usize) -> Option<usize>,
+    mut pick: impl FnMut(&[SafetyChoice], usize, SafetyStatus) -> Pick,
     print: &dyn Fn(&str),
 ) -> Option<Outcome> {
     if explicit.is_none() && !yes && !interactive {
@@ -453,13 +477,19 @@ async fn offer(
 
     let mut selected = 1;
     let empty_cards = text::Cards::new();
-    while let Some(index) = pick(
-        &text::choices(
+    loop {
+        let choices = text::choices(
             &status,
             question.as_ref().map_or(&empty_cards, |q| &q.texts),
-        ),
-        selected,
-    ) {
+        );
+        let index = match pick(&choices, selected, text::chooser_status(&status)) {
+            Pick::Level(index) => index,
+            Pick::Skip => {
+                record_answer(&mut client, Ok(use_daemon), data_directory, print).await;
+                return None;
+            }
+            Pick::Unavailable => return None,
+        };
         let level = SafetyLevel::ALL[index];
         if let Some(question) = &question {
             text::nutshell(&question.texts, level, print);
@@ -486,7 +516,6 @@ async fn offer(
             }
         }
     }
-    None
 }
 
 #[cfg(test)]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.112
+
+- Remember when you keep current safety settings, and group the chooser's highlights by module without repeating lines.
+
 ## 0.24.111
 
 - `ck setup` on Windows sees the daemon's scheduled task as running. It matched `status: running`, but schtasks pads that row (`Status:        Running`), so a fresh install stopped at the daemon with "candidate did not become ready".

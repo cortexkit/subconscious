@@ -1,9 +1,13 @@
-use std::{collections::BTreeMap, fmt::Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
-use ck_ui::setup::SafetyChoice;
+use ck_ui::setup::{SafetyChoice, SafetyHighlight, SafetyStatus};
 use serde_json::Value;
 use subc_config::{safety_line_forbidden, RecordedValue};
 use subc_control::config::ConfigSafetyLevelText;
+use subc_core::setup::Component;
 
 use super::{CkError, ConfigPlanView, Levels, SafetyLevel};
 
@@ -85,10 +89,25 @@ fn value_text(value: &Value) -> String {
 
 pub(super) type Cards = BTreeMap<SafetyLevel, ConfigSafetyLevelText>;
 
+pub(super) fn chooser_status(status: &Levels) -> SafetyStatus {
+    let index = |level| {
+        SafetyLevel::ALL
+            .iter()
+            .position(|candidate| *candidate == level)
+    };
+    match status.matches.and_then(index) {
+        Some(index) => SafetyStatus::Current(index),
+        None => SafetyStatus::Custom {
+            nearest: status.nearest.and_then(index),
+        },
+    }
+}
+
 pub(super) fn choices(status: &Levels, texts: &Cards) -> [SafetyChoice; 4] {
     SafetyLevel::ALL.map(|level| {
         let mut highlights = Vec::new();
         let mut details = Vec::new();
+        let mut changed_settings = 0;
         let card = texts.get(&level);
         let headline = card.map_or(&[][..], |card| card.headline.as_slice());
         for row in &status.entries {
@@ -101,10 +120,12 @@ pub(super) fn choices(status: &Levels, texts: &Cards) -> [SafetyChoice; 4] {
                 .iter()
                 .position(|key| key.module_id == row.module_id && key.path == row.path)
                 .unwrap_or(headline.len());
-            highlights.push((priority, format!("{name}: {line}")));
+            let highlight = target.line.strip_suffix('.').unwrap_or(&target.line);
+            highlights.push((priority, row, highlight));
             let unchanged = if row.matched_levels.contains(&level) {
                 " (unchanged)"
             } else {
+                changed_settings += 1;
                 ""
             };
             details.push(format!(
@@ -114,16 +135,25 @@ pub(super) fn choices(status: &Levels, texts: &Cards) -> [SafetyChoice; 4] {
                 value_text(&target.value)
             ));
         }
-        highlights.sort_by_key(|(priority, _)| *priority);
+        highlights.sort_by_key(|(priority, _, _)| *priority);
+        let mut seen = BTreeSet::new();
+        highlights.retain(|(_, row, line)| seen.insert((row.module_id.as_str(), *line)));
         SafetyChoice {
             label: label(level).into(),
             sentence: card.map_or_else(String::new, |card| inline(&card.sentence)),
             recommended: level == SafetyLevel::Balanced,
-            more_highlights: highlights.len().saturating_sub(6),
+            changed_settings,
             highlights: highlights
                 .into_iter()
-                .take(6)
-                .map(|(_, line)| line)
+                .map(|(_, row, line)| {
+                    let name =
+                        Component::module_display_name(&row.module_id).unwrap_or(&row.display_name);
+                    SafetyHighlight {
+                        module_id: row.module_id.clone(),
+                        heading: inline(name),
+                        line: inline(line),
+                    }
+                })
                 .collect(),
             details,
         }

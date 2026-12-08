@@ -11,8 +11,8 @@ mod run;
 mod safety;
 
 pub use run::{Input, SetupScreen, TerminalInput};
-pub use safety::{ask_safety_on_terminal, SafetyChoice};
-pub(crate) use safety::{SafetyQuestion, SAFETY_QUESTION, SENTENCE_COLUMN};
+pub use safety::{ask_safety_on_terminal, SafetyChoice, SafetyHighlight, SafetyStatus};
+pub(crate) use safety::{SafetyQuestion, PREVIEW_LIMIT, SAFETY_QUESTION, SENTENCE_COLUMN};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -73,7 +73,7 @@ impl Question {
     }
 
     /// Builds the level picker with a preview and a scrollable details view.
-    pub fn safety(choices: &[SafetyChoice], selected: usize) -> Self {
+    pub fn safety(choices: &[SafetyChoice], selected: usize, status: SafetyStatus) -> Self {
         Self {
             title: "Safety level".into(),
             body: Vec::new(),
@@ -81,6 +81,8 @@ impl Question {
             selected: selected.min(choices.len().saturating_sub(1)),
             safety: Some(SafetyQuestion {
                 choices: choices.to_vec(),
+                status,
+                preview_offset: 0,
                 detail_offset: None,
             }),
         }
@@ -143,6 +145,11 @@ impl SetupView {
     /// Applies a key press. Only presses count: Windows also reports
     /// releases, which would otherwise move the cursor twice.
     pub fn key(&mut self, key: KeyEvent) -> KeyOutcome {
+        self.key_in_viewport(key, 0, 0)
+    }
+
+    /// Applies a key press using the last drawn viewport to size a page of preview text.
+    pub fn key_in_viewport(&mut self, key: KeyEvent, columns: u16, rows: u16) -> KeyOutcome {
         if key.kind == KeyEventKind::Release {
             return KeyOutcome::Ignored;
         }
@@ -156,9 +163,19 @@ impl SetupView {
                 if let Some(outcome) = safety.key(key.code, question.selected) {
                     return outcome;
                 }
+                if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+                    return crate::screens::setup::page_safety(
+                        safety,
+                        question.selected,
+                        i32::from(columns),
+                        i32::from(rows),
+                        key.code == KeyCode::PageDown,
+                    );
+                }
             }
             let last = question.choices.len().saturating_sub(1);
-            return match key.code {
+            let previous = question.selected;
+            let outcome = match key.code {
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab | KeyCode::Left => {
                     question.selected = question.selected.saturating_sub(1);
                     KeyOutcome::Moved
@@ -171,6 +188,12 @@ impl SetupView {
                 KeyCode::Esc => KeyOutcome::Dismissed,
                 _ => KeyOutcome::Ignored,
             };
+            if question.selected != previous {
+                if let Some(safety) = &mut question.safety {
+                    safety.preview_offset = 0;
+                }
+            }
+            return outcome;
         }
         if self.summary.is_some() {
             return match key.code {

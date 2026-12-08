@@ -9,11 +9,11 @@
 
 use ratatui::buffer::Buffer;
 
-use crate::draw::{frame_end, trunc, width, Canvas};
+use crate::draw::{footer_fit, frame_end, keys, trunc, width, Canvas};
 use crate::screens::upgrade::wrap_verbatim;
 use crate::setup::{
-    Mark, Question, Row, SafetyQuestion, SetupView, Tone, CLOSE_LINE, SAFETY_QUESTION,
-    SENTENCE_COLUMN, TITLE,
+    KeyOutcome, Mark, Question, Row, SafetyChoice, SafetyQuestion, SafetyStatus, SetupView, Tone,
+    CLOSE_LINE, PREVIEW_LIMIT, SAFETY_QUESTION, SENTENCE_COLUMN, TITLE,
 };
 use crate::theme::{Bg, St, Theme};
 
@@ -41,14 +41,17 @@ pub fn render(buf: &mut Buffer, view: &SetupView, theme: Theme) {
 struct Panel {
     title: String,
     lines: Vec<(String, St)>,
-    choices: Option<(Vec<String>, usize)>,
+    choices: Option<(Vec<Vec<String>>, usize)>,
 }
 
 impl Panel {
     /// Rows the panel takes: its border, a blank row inside each edge, the
     /// lines, and the choices after a blank row.
     fn height(&self) -> usize {
-        let choices = self.choices.as_ref().map_or(0, |(c, _)| c.len());
+        let choices = self
+            .choices
+            .as_ref()
+            .map_or(0, |(choices, _)| choices.iter().map(Vec::len).sum());
         let gap = usize::from(!self.lines.is_empty() && choices > 0);
         self.lines.len() + gap + choices + 4
     }
@@ -127,77 +130,304 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     frame_end(c, hints, status, St::D);
 }
 
+const SAFETY_HINTS: &[(&str, &str)] = &[
+    ("↑↓", "choose"),
+    ("PgUp/PgDn", "scroll"),
+    ("?", "every setting"),
+    ("⏎", "apply"),
+    ("esc/q", "keep current settings"),
+];
+const STACKED_HINTS: &[(&str, &str)] = &[
+    SAFETY_HINTS[0],
+    SAFETY_HINTS[2],
+    SAFETY_HINTS[3],
+    SAFETY_HINTS[4],
+];
+const DETAILS_HINTS: &[(&str, &str)] = &[
+    ("↑↓", "scroll"),
+    ("?/esc", "levels"),
+    SAFETY_HINTS[3],
+    ("q", "keep current settings"),
+];
+
+fn safety_footer_top(columns: i32, rows: i32, hints: &[(&str, &str)]) -> i32 {
+    rows - 2 - i32::from(footer_fit(columns, hints, "").0 < hints.len())
+}
+
+fn safety_footer(c: &mut Canvas, hints: &[(&str, &str)]) {
+    let rule = safety_footer_top(c.w, c.h, hints);
+    if rule == c.h - 2 {
+        frame_end(c, hints, "", St::D);
+    } else {
+        let (navigation, answers) = hints.split_at(hints.len() - 2);
+        c.hline(0, rule, c.w);
+        for (row, group) in [(rule + 1, navigation), (rule + 2, answers)] {
+            let (count, _) = footer_fit(c.w, group, "");
+            keys(c, 1, row, &group[..count]);
+        }
+    }
+}
+
 fn draw_safety(c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
     let Some(choice) = question.choices.get(selected) else {
         return;
     };
     c.put(1, 0, "◆", St::A.bold());
-    let title = if question.detail_offset.is_some() {
-        "Safety level"
-    } else {
-        SAFETY_QUESTION
-    };
-    c.put(3, 0, title, St::B);
     c.hline(0, 1, c.w);
-    let inner = (c.w - 6).max(0) as usize;
-    let mut highlights;
-    let (top, lines, offset, hints) = if let Some(offset) = question.detail_offset {
+    let hints = if let Some(offset) = question.detail_offset {
+        c.put(3, 0, "Safety level", St::B);
         c.put(3, 3, &format!("{} — all settings", choice.label), St::B);
-        (
-            5,
-            &choice.details,
-            offset,
-            [("↑↓", "scroll"), ("?", "levels")],
-        )
-    } else {
-        let mut y = 3;
-        let sentence_x = 3 + SENTENCE_COLUMN as i32;
-        let sentence_width = inner.min(80).saturating_sub(SENTENCE_COLUMN);
-        for (index, choice) in question.choices.iter().enumerate() {
-            let lines = choice.sentence_lines(sentence_width);
-            if selected == index {
-                c.put(3, y, "›", St::A.bold());
-                for row in y..y + lines.len() as i32 {
-                    c.paint(2, row, (c.w - 4).max(0), St::bg(Bg::Sel));
-                }
-            }
-            c.put(5, y, &(index + 1).to_string(), St::D);
+        let inner = (c.w - 6).max(0) as usize;
+        let footer = safety_footer_top(c.w, c.h, DETAILS_HINTS);
+        let room = (footer - 6).max(0) as usize;
+        let offset = offset.min(choice.details.len().saturating_sub(room));
+        for (index, line) in choice.details.iter().skip(offset).take(room).enumerate() {
+            c.put(3, 5 + index as i32, &trunc(line, inner), St::NONE);
+        }
+        if choice.details.len() > room && room > 0 {
             c.put(
-                8,
-                y,
-                &choice.label,
-                if selected == index { St::B } else { St::NONE },
+                3,
+                footer - 1,
+                &format!(
+                    "{}–{} of {}",
+                    offset + 1,
+                    offset + room,
+                    choice.details.len()
+                ),
+                St::D,
             );
-            for line in lines {
-                c.put(sentence_x, y, line.trim_end(), St::NONE);
-                y += 1;
+        }
+        DETAILS_HINTS
+    } else if let Some(preview) = SafetyPreview::new(question, choice, c.w, c.h) {
+        c.put(3, 0, "Safety level", St::B);
+        preview.draw(c, question, selected);
+        SAFETY_HINTS
+    } else {
+        c.put(3, 0, TITLE, St::B);
+        let x = 2;
+        let w = (c.w - 4).max(1);
+        let inner = (w - 6).max(0) as usize;
+        let sentence_width = inner.min(80).saturating_sub(SENTENCE_COLUMN);
+        let indent = " ".repeat(SENTENCE_COLUMN - 2);
+        let choices = question
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| {
+                let mut lines = choice.sentence_lines(sentence_width);
+                lines[0] = format!("{}  {:<8}   {}", index + 1, choice.label, lines[0]);
+                for line in &mut lines[1..] {
+                    line.insert_str(0, &indent);
+                }
+                lines
+            })
+            .collect();
+        let panel = Panel {
+            title: trunc(SAFETY_QUESTION, (w - 6).max(0) as usize),
+            lines: Vec::new(),
+            choices: Some((choices, selected)),
+        };
+        let height = panel.height() as i32;
+        let footer = safety_footer_top(c.w, c.h, STACKED_HINTS);
+        let y = (footer - height).clamp(2, LIST_Y + 1);
+        draw_panel(c, x, y, w, &panel);
+
+        let top = y + height + 1;
+        let room = (footer - top).max(0) as usize;
+        let highlights = choice
+            .highlight_groups(PREVIEW_LIMIT)
+            .flat_map(|(heading, lines)| {
+                std::iter::once(heading.to_string())
+                    .chain(lines.into_iter().map(|line| format!("  {line}")))
+            });
+        let more = choice.highlights.len().saturating_sub(PREVIEW_LIMIT);
+        let more_line = (more > 0).then(|| format!("+ {more} more"));
+        for (index, line) in highlights.chain(more_line).take(room).enumerate() {
+            c.put(x + 3, top + index as i32, &trunc(&line, inner), St::NONE);
+        }
+        STACKED_HINTS
+    };
+    safety_footer(c, hints);
+}
+
+const LEVEL_WIDTH: i32 = 24;
+const PANE_GAP: i32 = 2;
+const MAX_PREVIEW_INNER: i32 = 84;
+// Two borders and a blank row below the content.
+const PANE_FRAME_ROWS: i32 = 3;
+
+struct SafetyPreview {
+    x: i32,
+    top: i32,
+    height: i32,
+    right_width: i32,
+    status: Vec<String>,
+    lines: Vec<(String, St)>,
+}
+
+impl SafetyPreview {
+    fn new(
+        question: &SafetyQuestion,
+        choice: &SafetyChoice,
+        columns: i32,
+        rows: i32,
+    ) -> Option<Self> {
+        if columns < 72 || rows < 20 {
+            return None;
+        }
+        let w = (columns - 4).min(LEVEL_WIDTH + PANE_GAP + MAX_PREVIEW_INNER + 4);
+        let right_width = w - LEVEL_WIDTH - PANE_GAP;
+        let inner = (right_width - 4) as usize;
+        let level = |index: usize| question.choices.get(index).map(|item| item.label.as_str());
+        let now = match question.status {
+            SafetyStatus::Current(index) => level(index).unwrap_or("Custom").to_string(),
+            SafetyStatus::Custom { nearest } => nearest.and_then(level).map_or_else(
+                || "Custom".to_string(),
+                |name| format!("Custom, closest to {name}"),
+            ),
+        };
+        let status = wrap_verbatim(
+            &format!("Now: {now}. You can change this later with ck safety."),
+            w as usize,
+        );
+        let top = 4 + status.len() as i32;
+        let mut lines: Vec<_> = wrap_verbatim(&choice.sentence, inner)
+            .into_iter()
+            .map(|line| (line, St::NONE))
+            .collect();
+        for (index, (heading, items)) in choice.highlight_groups(usize::MAX).enumerate() {
+            if index == 0 {
+                lines.push((String::new(), St::NONE));
+            }
+            lines.extend(
+                wrap_verbatim(heading, inner)
+                    .into_iter()
+                    .map(|line| (line, St::B)),
+            );
+            for item in items {
+                lines.extend(wrap_verbatim(item, inner - 4).into_iter().enumerate().map(
+                    |(line_index, line)| {
+                        let prefix = if line_index == 0 { "  · " } else { "    " };
+                        (format!("{prefix}{line}"), St::NONE)
+                    },
+                ));
             }
         }
-        highlights = choice.highlights.clone();
-        if choice.more_highlights > 0 {
-            highlights.push(format!("+ {} more", choice.more_highlights));
-        }
-        (y + 1, &highlights, 0, [("↑↓", "choose"), ("?", "details")])
-    };
-    let room = (c.h - top - 3).max(0) as usize;
-    let offset = offset.min(lines.len().saturating_sub(room));
-    for (index, line) in lines.iter().skip(offset).take(room).enumerate() {
-        c.put(3, top + index as i32, &trunc(line, inner), St::NONE);
-    }
-    if question.detail_offset.is_some() && lines.len() > room && room > 0 {
-        c.put(
-            3,
-            c.h - 3,
-            &format!("{}–{} of {}", offset + 1, offset + room, lines.len()),
-            St::D,
+        lines.push((String::new(), St::NONE));
+        let summary = match choice.changed_settings {
+            0 => format!("Your settings already match {}.", choice.label),
+            1 => format!("Applying {} changes 1 setting here.", choice.label),
+            count => format!("Applying {} changes {count} settings here.", choice.label),
+        };
+        lines.extend(
+            wrap_verbatim(&summary, inner)
+                .into_iter()
+                .map(|line| (line, St::D)),
         );
+        // The level list also has a blank row above its first choice.
+        let content_rows = lines.len().max(question.choices.len() + 1);
+        let height = (content_rows as i32 + PANE_FRAME_ROWS)
+            .min(safety_footer_top(columns, rows, SAFETY_HINTS) - top);
+        Some(Self {
+            x: (columns - w) / 2,
+            top,
+            height,
+            right_width,
+            status,
+            lines,
+        })
     }
-    frame_end(
-        c,
-        &[hints[0], hints[1], ("⏎", "apply"), ("esc/q", "skip")],
-        "",
-        St::D,
-    );
+
+    fn room(&self) -> usize {
+        (self.height - PANE_FRAME_ROWS).max(0) as usize
+    }
+
+    fn last_offset(&self) -> usize {
+        self.lines.len().saturating_sub(self.room())
+    }
+
+    fn draw(&self, c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
+        c.put(self.x, 2, SAFETY_QUESTION, St::NONE);
+        for (index, line) in self.status.iter().enumerate() {
+            c.put(self.x, 3 + index as i32, line.trim_end(), St::D);
+        }
+
+        c.boxed(self.x, self.top, LEVEL_WIDTH, self.height, "Level");
+        for (index, choice) in question.choices.iter().enumerate() {
+            let row = self.top + 2 + index as i32;
+            let tag = match question.status {
+                SafetyStatus::Current(current) if index == current => "current",
+                SafetyStatus::Custom {
+                    nearest: Some(closest),
+                } if index == closest => "closest",
+                _ => "",
+            };
+            c.put(self.x + 7 + width(&choice.label) as i32, row, tag, St::D);
+            draw_choice_line(
+                c,
+                self.x,
+                row,
+                LEVEL_WIDTH,
+                &choice.label,
+                index == selected,
+                true,
+            );
+        }
+
+        let choice = &question.choices[selected];
+        let x = self.x + LEVEL_WIDTH + PANE_GAP;
+        let right = x + self.right_width - 2;
+        c.boxed(x, self.top, self.right_width, self.height, &choice.label);
+        let recommendation = if choice.recommended {
+            " recommended "
+        } else {
+            ""
+        };
+        c.right(right, self.top, recommendation, St::D);
+        let offset = question.preview_offset.min(self.last_offset());
+        if offset > 0 {
+            c.right(
+                right - width(recommendation) as i32,
+                self.top,
+                " ↑ more ",
+                St::D,
+            );
+        }
+        if offset + self.room() < self.lines.len() {
+            c.right(right, self.top + self.height - 1, " ↓ more ", St::D);
+        }
+        for (index, (line, style)) in self.lines.iter().skip(offset).take(self.room()).enumerate() {
+            c.put(x + 2, self.top + 1 + index as i32, line.trim_end(), *style);
+        }
+    }
+}
+
+pub(crate) fn page_safety(
+    question: &mut SafetyQuestion,
+    selected: usize,
+    columns: i32,
+    rows: i32,
+    down: bool,
+) -> KeyOutcome {
+    let Some(preview) = question
+        .choices
+        .get(selected)
+        .and_then(|choice| SafetyPreview::new(question, choice, columns, rows))
+    else {
+        return KeyOutcome::Ignored;
+    };
+    let previous = question.preview_offset.min(preview.last_offset());
+    let next = if down {
+        (previous + preview.room()).min(preview.last_offset())
+    } else {
+        previous.saturating_sub(preview.room())
+    };
+    question.preview_offset = next;
+    if next == previous {
+        KeyOutcome::Ignored
+    } else {
+        KeyOutcome::Moved
+    }
 }
 
 /// The panel that shows now: a question first, then the approval notice,
@@ -220,7 +450,10 @@ fn panel(view: &SetupView, inner: usize) -> Option<Panel> {
         return Some(Panel {
             title: title.clone(),
             lines: body.iter().flat_map(|l| wrapped(l, St::NONE)).collect(),
-            choices: Some((choices.clone(), *selected)),
+            choices: Some((
+                choices.iter().map(|choice| vec![choice.clone()]).collect(),
+                *selected,
+            )),
         });
     }
     if let Some(sentence) = &view.prompt {
@@ -308,20 +541,34 @@ fn draw_panel(c: &mut Canvas, x: i32, y: i32, w: i32, panel: &Panel) {
         if !panel.lines.is_empty() {
             row += 1;
         }
-        for (i, choice) in choices.iter().enumerate() {
-            if i == *selected {
-                c.put(x + 3, row, "❯", St::A.bold());
-                c.put(x + 5, row, &trunc(choice, (w - 8).max(0) as usize), St::B);
-                c.paint(x + 1, row, w - 2, St::bg(Bg::Sel));
-            } else {
-                c.put(
-                    x + 5,
-                    row,
-                    &trunc(choice, (w - 8).max(0) as usize),
-                    St::NONE,
-                );
+        for (i, lines) in choices.iter().enumerate() {
+            for (index, line) in lines.iter().enumerate() {
+                draw_choice_line(c, x, row, w, line, i == *selected, index == 0);
+                row += 1;
             }
-            row += 1;
         }
+    }
+}
+
+fn draw_choice_line(
+    c: &mut Canvas,
+    x: i32,
+    row: i32,
+    w: i32,
+    line: &str,
+    selected: bool,
+    first: bool,
+) {
+    if selected && first {
+        c.put(x + 3, row, "❯", St::A.bold());
+    }
+    c.put(
+        x + 5,
+        row,
+        &trunc(line.trim_end(), (w - 8).max(0) as usize),
+        if selected { St::B } else { St::NONE },
+    );
+    if selected {
+        c.paint(x + 1, row, w - 2, St::bg(Bg::Sel));
     }
 }

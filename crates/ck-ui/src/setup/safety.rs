@@ -6,6 +6,22 @@ use super::KeyOutcome;
 
 pub(crate) const SAFETY_QUESTION: &str = "How careful should CortexKit be on this computer?";
 pub(crate) const SENTENCE_COLUMN: usize = 16;
+pub(crate) const PREVIEW_LIMIT: usize = 6;
+
+/// A marked setting's preview line and the module it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SafetyHighlight {
+    pub module_id: String,
+    pub heading: String,
+    pub line: String,
+}
+
+/// The current settings, expressed using indices into the level list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SafetyStatus {
+    Current(usize),
+    Custom { nearest: Option<usize> },
+}
 
 /// Safe, single-line display text supplied by the settings client.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,12 +29,27 @@ pub struct SafetyChoice {
     pub label: String,
     pub sentence: String,
     pub recommended: bool,
-    pub highlights: Vec<String>,
-    pub more_highlights: usize,
+    pub highlights: Vec<SafetyHighlight>,
+    pub changed_settings: usize,
     pub details: Vec<String>,
 }
 
 impl SafetyChoice {
+    pub(crate) fn highlight_groups(&self, limit: usize) -> impl Iterator<Item = (&str, Vec<&str>)> {
+        let mut groups: Vec<(&str, &str, Vec<&str>)> = Vec::new();
+        for item in self.highlights.iter().take(limit) {
+            if let Some((_, _, lines)) = groups.iter_mut().find(|(id, _, _)| *id == item.module_id)
+            {
+                lines.push(&item.line);
+            } else {
+                groups.push((&item.module_id, &item.heading, vec![&item.line]));
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(_, heading, lines)| (heading, lines))
+    }
+
     pub(crate) fn sentence_lines(&self, width: usize) -> Vec<String> {
         let mut sentence = self.sentence.clone();
         if self.recommended {
@@ -34,6 +65,8 @@ impl SafetyChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SafetyQuestion {
     pub(crate) choices: Vec<SafetyChoice>,
+    pub(crate) status: SafetyStatus,
+    pub(crate) preview_offset: usize,
     pub(crate) detail_offset: Option<usize>,
 }
 
@@ -52,7 +85,10 @@ impl SafetyQuestion {
                 };
                 let last = choice.details.len().saturating_sub(1);
                 Some(match key {
-                    KeyCode::Esc => KeyOutcome::Dismissed,
+                    KeyCode::Esc => {
+                        self.detail_offset = None;
+                        KeyOutcome::Moved
+                    }
                     KeyCode::Enter => KeyOutcome::Answer(selected),
                     KeyCode::Up | KeyCode::Char('k') => {
                         *offset = offset.saturating_sub(1);
@@ -70,8 +106,8 @@ impl SafetyQuestion {
     }
 }
 
-/// The numbered equivalent of the full-screen chooser. Empty input and EOF
-/// leave the question open rather than accepting the highlighted level.
+/// The numbered equivalent of the full-screen chooser. A blank answer keeps
+/// current settings, while EOF means the terminal closed without an answer.
 pub fn ask_safety_on_terminal(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -79,7 +115,10 @@ pub fn ask_safety_on_terminal(
     mut selected: usize,
 ) -> io::Result<Option<usize>> {
     let Some(initial) = choices.get(selected) else {
-        return Ok(None);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no safety choice at the selected index",
+        ));
     };
     let columns = crossterm::terminal::size().map_or(80, |(width, _)| width.min(80));
     let sentence_width = (columns as usize).saturating_sub(SENTENCE_COLUMN);
@@ -94,23 +133,32 @@ pub fn ask_safety_on_terminal(
         }
     }
     writeln!(output, "\n{}:", initial.label)?;
-    for line in &initial.highlights {
-        writeln!(output, "  {line}")?;
+    for (heading, lines) in initial.highlight_groups(PREVIEW_LIMIT) {
+        writeln!(output, "  {heading}")?;
+        for line in lines {
+            writeln!(output, "    {line}")?;
+        }
     }
-    if initial.more_highlights > 0 {
-        writeln!(output, "  + {} more (press ?)", initial.more_highlights)?;
+    let more = initial.highlights.len().saturating_sub(PREVIEW_LIMIT);
+    if more > 0 {
+        writeln!(output, "  + {more} more (press ?)")?;
     }
     loop {
         write!(
             output,
-            "Choose a level [1-{}], ? <number> for details, or Enter to skip: ",
+            "Choose a level [1-{}], ? <number> for details, or Enter to keep current settings: ",
             choices.len()
         )?;
         output.flush()?;
         let mut line = String::new();
-        input.read_line(&mut line)?;
+        if input.read_line(&mut line)? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "no safety answer",
+            ));
+        }
         let answer = line.trim();
-        if answer.is_empty() || answer == "q" {
+        if matches!(answer, "" | "q" | "\x1b") {
             return Ok(None);
         }
         let number = |text: &str| {

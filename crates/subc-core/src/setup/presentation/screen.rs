@@ -543,6 +543,11 @@ impl ScreenSession {
         self.shared.screen.ask(question)
     }
 
+    /// Asks on the screen, reporting a closed screen separately from dismissal.
+    pub fn try_ask(&self, question: Question) -> io::Result<Option<usize>> {
+        self.shared.screen.try_ask(question)
+    }
+
     pub fn check(&self) -> Result<(), String> {
         lock(&self.shared.renderer).check()
     }

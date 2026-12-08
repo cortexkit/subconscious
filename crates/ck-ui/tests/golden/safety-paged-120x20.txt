@@ -1,0 +1,20 @@
+ ◆ Safety level
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   How careful should CortexKit be on this computer?
+   Now: Custom, closest to Careful. You can change this later with ck safety.
+
+   ╭─ Level ──────────────╮  ╭─ Balanced ───────────────────────────────────────────────────── ↑ more  recommended ─╮
+   │                      │  │   · Automations that report only to their creator can start without asking you       │
+   │    Open              │  │   · External destinations require your approval                                      │
+   │  ❯ Balanced          │  │ Voice and Media                                                                      │
+   │    Careful  closest  │  │   · Agent names go with the audio for better transcripts                             │
+   │    Locked            │  │   · Voice messages and dictation use cloud speech engines                            │
+   │                      │  │   · Transcripts can be edited before sending                                         │
+   │                      │  │   · Microphone access uses your system permission                                    │
+   │                      │  │   · Local voice output stays on this computer                                        │
+   │                      │  │                                                                                      │
+   │                      │  │ Applying Balanced changes 6 settings here.                                           │
+   │                      │  │                                                                                      │
+   ╰──────────────────────╯  ╰──────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    PgUp/PgDn  scroll    ?  every setting    ⏎  apply    esc/q  keep current settings

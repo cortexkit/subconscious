@@ -1,0 +1,30 @@
+ ◆ Safety level
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+   Careful — all settings
+
+   Settings\u202E /key\u202E: "a\u000A\u202E" → "b" — Text setting
+   Files /allow: ["b","a"] → ["a","b"] (unchanged) — Files allowed
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  scroll    ?/esc  levels    ⏎  apply    q  keep current settings

@@ -4,6 +4,10 @@ set -euo pipefail
 mode=${1:?usage: ci-cache-target.sh pack|restore ARCHIVE}
 archive=${2:?usage: ci-cache-target.sh pack|restore ARCHIVE}
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
+# Git Bash on Windows hands tar `C:\Users\...`, which GNU tar can't `-C` into.
+if command -v cygpath >/dev/null 2>&1; then
+  cargo_home=$(cygpath -u "$cargo_home")
+fi
 
 pack() {
   local result

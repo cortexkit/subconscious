@@ -199,8 +199,9 @@ that has not picked a level.
   the confirmation shortcut. `prompt` lets them ask from any permitted route.
   `refuse` blocks them from `ck` and module-opened routes, returning
   `operator_presence_unavailable` with reason `app_only` without showing a
-  prompt. Use the desktop app or a trusted phone route instead. Enrollment
-  requests still prompt, including when started from the terminal.
+  prompt. Use the desktop app or a trusted phone route instead. This includes
+  enrollment: pairing a computer or phone from the terminal is refused at
+  Locked.
 
 Approving a project folder or installing from the catalog through `ck` still
 requires the computer's check at every level. So does `ck app trust`; device

@@ -49,7 +49,7 @@ The Locked [safety preset](./settings.md#safety-levels) requires the computer's 
 
 If the installation is stopped, setup or upgrade may need to start the daemon and the modules it normally runs before it can ask. If it cannot start the installed daemon early, it asks after installation steps and before requesting module control. Neither a terminal `Continue?` nor `--yes` answers the computer's prompt.
 
-Locked also blocks actions that haven't been declared eligible for the confirmation shortcut when they come from the terminal or a module-opened route. For those actions, use the desktop app or a trusted phone route. Enrollment still asks rather than being blocked. Folder approvals and catalog installs from `ck` do not become prompt-free at any level.
+Locked also blocks actions that haven't been declared eligible for the confirmation shortcut when they come from the terminal or a module-opened route. For those actions, use the desktop app or a trusted phone route. That includes pairing a computer or phone, which at Locked works only from the desktop app or a phone. Folder approvals and catalog installs from `ck` do not become prompt-free at any level.
 
 For daemon actions governed by the legacy prompt policy, the default is to record that a prompt would have been shown and go ahead. To turn on that policy's prompts, set this in the daemon configuration file, `subc.jsonc`:
 

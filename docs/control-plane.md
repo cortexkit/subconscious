@@ -1269,7 +1269,8 @@ With `dangerous_from_terminal: "refuse"`, an undeclared operation on a Direct
 or module-opened route is refused with `operator_presence_unavailable` and
 `detail.reason: "app_only"`, without a prompt. An absent or unknown `kind`, an
 absent operation name or a name outside `confirm_operations` counts as
-undeclared, except that `kind: "enrollment"` keeps the prompt on every route.
+undeclared. `kind: "enrollment"` never takes a shortcut, so under `refuse` it
+is refused on these routes too.
 
 Refusals:
 

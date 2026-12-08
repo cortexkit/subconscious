@@ -44,7 +44,7 @@ struct Client {
 }
 
 enum RpcError {
-    Refusal(Option<ErrorBody>, String),
+    Refusal(Option<Box<ErrorBody>>, String),
     Timeout(Duration),
     Other(String),
 }
@@ -52,7 +52,7 @@ enum RpcError {
 impl RpcError {
     fn text(self) -> String {
         match self {
-            Self::Refusal(Some(error), _) => rejection(error),
+            Self::Refusal(Some(error), _) => rejection(*error),
             Self::Refusal(None, text) | Self::Other(text) => text,
             Self::Timeout(timeout) => format!("timed out after {timeout:?} waiting for a frame"),
         }
@@ -158,7 +158,7 @@ impl Client {
                     }
                     FrameType::Error => {
                         return Err(RpcError::Refusal(
-                            serde_json::from_slice(&reply.body).ok(),
+                            serde_json::from_slice(&reply.body).ok().map(Box::new),
                             String::from_utf8_lossy(&reply.body).into_owned(),
                         ))
                     }

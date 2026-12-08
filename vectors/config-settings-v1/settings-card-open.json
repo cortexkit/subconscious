@@ -310,7 +310,7 @@
       ],
       "approved_but_inactive": [
         {
-          "digest": "sha256:80c824644ce413289996d125aca59a89bd5b548579821240691453eee9d8362d",
+          "digest": "sha256:c614eaa2ba8a3dab4b4aaaa472e94b9f6f6f695b957a2d80f7bafbc1f403b2ae",
           "generation": 1,
           "module_id": "demo",
           "project_id": null,

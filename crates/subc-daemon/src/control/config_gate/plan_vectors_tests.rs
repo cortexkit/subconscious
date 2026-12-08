@@ -743,8 +743,10 @@ async fn tightening_edits() -> [(&'static str, Value); 2] {
     ]
 }
 
+/// Samples this test writes. `plan-level-*` samples share the prefix but are
+/// written and checked by the safety-level tests in `settings_safety_tests.rs`.
 fn plan_vector(name: &str) -> bool {
-    name.starts_with("plan-")
+    (name.starts_with("plan-") && !name.starts_with("plan-level-"))
         || name.starts_with("apply-")
         || name.starts_with("revert-")
         || name.starts_with("settings-card-")

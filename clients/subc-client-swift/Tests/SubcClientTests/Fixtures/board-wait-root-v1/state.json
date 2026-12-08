@@ -1,0 +1,125 @@
+{
+  "agentId": "ag_root_waiter",
+  "blocks": [],
+  "health": {
+    "kind": "health",
+    "props": {
+      "rung2Counters": {
+        "turnFinalQuestionsWithoutAsk": 0
+      },
+      "rung3Counters": {
+        "nudges": 0,
+        "staleChipShown": false
+      },
+      "statusTruncations": 0
+    }
+  },
+  "laneBlocks": [
+    {
+      "id": "ln_0000000000000001",
+      "items": [
+        {
+          "changed_at_ms": 1700000000000,
+          "content_changed_at_ms": 1700000000000,
+          "eta_ms": 1700010795000,
+          "eta_source": "wait",
+          "id": "it_0000000000000001",
+          "state": "blocked",
+          "text": "Publish release notes",
+          "wait": {
+            "agent_id": "ag_root_bridge",
+            "on": "ag_root_bridge",
+            "ref": "item:ag_root_bridge/it_0000000000000006",
+            "ref_state": "pending",
+            "root": {
+              "agent_id": "ag_root_leaf",
+              "ask": {
+                "asked_at_ms": 1699999995000,
+                "id": "ask_board_root_sample",
+                "question": "Which release window works for you?"
+              },
+              "kind": "ask",
+              "ref": "ask:ask_board_root_sample",
+              "since_ms": 1699999997000
+            },
+            "since_ms": 1700000000000
+          }
+        },
+        {
+          "changed_at_ms": 1700000000000,
+          "content_changed_at_ms": 1700000000000,
+          "eta_ms": 1700021598000,
+          "eta_source": "wait",
+          "id": "it_0000000000000002",
+          "state": "blocked",
+          "text": "Ship announcement",
+          "wait": {
+            "agent_id": "ag_root_bridge",
+            "on": "ag_root_bridge",
+            "ref": "item:ag_root_bridge/it_0000000000000007",
+            "ref_state": "pending",
+            "root": {
+              "agent_id": "ag_root_leaf",
+              "kind": "peer",
+              "ref": "peer:ag_root_leaf",
+              "since_ms": 1699999998000
+            },
+            "since_ms": 1700000000000
+          }
+        },
+        {
+          "changed_at_ms": 1700000000000,
+          "content_changed_at_ms": 1700000000000,
+          "id": "it_0000000000000003",
+          "state": "blocked",
+          "text": "Prepare old calendar",
+          "wait": {
+            "agent_id": "ag_root_leaf",
+            "on": "ag_root_leaf",
+            "ref": "item:ag_root_leaf/it_0000000000000008",
+            "ref_end": "removed",
+            "ref_state": "terminal",
+            "ref_terminal_at_ms": 1700000000025,
+            "since_ms": 1700000000000
+          }
+        },
+        {
+          "changed_at_ms": 1700000000000,
+          "content_changed_at_ms": 1700000000000,
+          "eta_ms": 1700021600000,
+          "eta_source": "wait_unresolved",
+          "id": "it_0000000000000004",
+          "state": "blocked",
+          "text": "Verify missing checklist",
+          "wait": {
+            "on": "ag_root_leaf",
+            "ref": "item:ag_root_leaf/it_0000000000000099",
+            "ref_state": "unknown",
+            "since_ms": 1700000000000
+          }
+        },
+        {
+          "changed_at_ms": 1700000000000,
+          "content_changed_at_ms": 1700000000000,
+          "id": "it_0000000000000005",
+          "state": "blocked",
+          "text": "Watch the status page",
+          "wait": {
+            "on": "external",
+            "ref": "external:Public status page",
+            "ref_state": "pending",
+            "since_ms": 1700000000000
+          }
+        }
+      ],
+      "status": "Waiting",
+      "title": "Release dependencies",
+      "updated_at_ms": 1700000000000
+    }
+  ],
+  "servedBlocks": 0,
+  "servedSeq": 1,
+  "totalBlocks": 0,
+  "version": "bv2-4985cb10cce84b6d06cbc2cc4c42fc11",
+  "vocabulary": "board-wire-v1"
+}

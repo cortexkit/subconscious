@@ -1,0 +1,19 @@
+{
+  "frame": "error",
+  "reply": {
+    "code": "ask_not_open",
+    "message": "This question is already answered or closed, so it can't be kept for later."
+  },
+  "request": {
+    "method": "ask.keep_for_later",
+    "params": {
+      "id": "ask-keep-example"
+    }
+  },
+  "route": {
+    "harness": "ck-desktop",
+    "principal": "direct",
+    "scope": null,
+    "session": "ckdesk-install"
+  }
+}

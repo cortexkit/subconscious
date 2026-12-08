@@ -196,6 +196,18 @@ public struct AskFormRevision: Codable, Equatable, Sendable {
     }
 }
 
+/// A person's mark to revisit an open ask, with an optional note.
+public struct AskKeptForLater: Codable, Equatable {
+    /// When the mark was set, in Unix milliseconds.
+    public var atMs: Int64
+    public var note: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case note
+    }
+}
+
 /// A pending user ask from prefrontal-core. Only the identity, question, and timestamp
 /// are required by the wire contract; all other fields may be absent for older or
 /// purpose-specific asks.
@@ -236,6 +248,8 @@ public struct AskRequest: Codable, Equatable, Identifiable {
     public var blocking: Bool?
     public var askedAt: Int64
     public var silencePolicy: AskSilencePolicy?
+    /// Absent when the person has not marked the ask to revisit later.
+    public var keptForLater: AskKeptForLater?
 
     // Resolved records are returned by action replies. These optional fields let the
     // detail pane show the server's recorded state rather than guessing from the UI.
@@ -323,6 +337,7 @@ public struct AskRequest: Codable, Equatable, Identifiable {
         case blocking
         case askedAt
         case silencePolicy
+        case keptForLater = "kept_for_later"
         case state
         case answer
         case resolution
@@ -397,6 +412,7 @@ extension AskRequest {
         blocking = try container.decodeIfPresent(Bool.self, forKey: .blocking)
         askedAt = try container.decode(Int64.self, forKey: .askedAt)
         silencePolicy = try container.decodeIfPresent(AskSilencePolicy.self, forKey: .silencePolicy)
+        keptForLater = try container.decodeIfPresent(AskKeptForLater.self, forKey: .keptForLater)
         state = try container.decodeIfPresent(String.self, forKey: .state)
         answer = try container.decodeIfPresent(String.self, forKey: .answer)
         resolution = try container.decodeIfPresent(String.self, forKey: .resolution)

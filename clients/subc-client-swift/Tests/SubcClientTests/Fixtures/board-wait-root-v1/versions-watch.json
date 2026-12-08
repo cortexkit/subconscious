@@ -1,0 +1,14 @@
+{
+  "boards": [
+    {
+      "agentId": "ag_root_waiter",
+      "version": "bv2-4985cb10cce84b6d06cbc2cc4c42fc11"
+    }
+  ],
+  "cursor": {
+    "incarnation": "00000000000000000000000000000000",
+    "scope": "8d3cae59196c37127835460f49dcafed43f2cde9bdddad2d7363784f20f55d3f",
+    "seq": 7
+  },
+  "kind": "changes"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "it_future",
+  "text": "Wait for an external service",
+  "state": "blocked",
+  "wait": {
+    "on": "ag_future",
+    "since_ms": 1700000000000,
+    "root": {
+      "kind": "external_service",
+      "since_ms": 1699999997000
+    }
+  }
+}

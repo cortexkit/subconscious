@@ -1,0 +1,19 @@
+{
+  "frame": "error",
+  "reply": {
+    "code": "ask_not_user_ask",
+    "message": "Only a question to the person can be kept for later."
+  },
+  "request": {
+    "method": "ask.keep_for_later",
+    "params": {
+      "id": "ask-keep-parent"
+    }
+  },
+  "route": {
+    "harness": "ck-desktop",
+    "principal": "direct",
+    "scope": null,
+    "session": "ckdesk-install"
+  }
+}

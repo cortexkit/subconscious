@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Decode optional `kept_for_later` marks on ask rows and `root` details on board lane waits in `SubcChatAskSupport`. New root kinds are preserved as strings.
+
 - Read optional lifecycle `state` and expose `isRunning` on `CatalogEntry`
   and `FedCatalogModule`. Unknown states are retained and are not running;
   older peers omit `state` and list only connected modules, including those still warming.

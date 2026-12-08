@@ -1,0 +1,36 @@
+{
+  "frame": "response",
+  "reply": {
+    "result": {
+      "answerKind": "free_form",
+      "answerPhotos": true,
+      "askedAt": 1000,
+      "askerSessionID": "ses_head",
+      "blocking": false,
+      "deliver": "phone",
+      "kept_for_later": {
+        "at_ms": "<served-at>",
+        "note": "Waits on the pricing decision."
+      },
+      "materialDamage": false,
+      "purpose": "general",
+      "question": "Which name should the settings screen use?",
+      "recipientKind": "user",
+      "renudgeAttempts": 0,
+      "requestID": "ask-keep-example",
+      "urgency": "normal"
+    }
+  },
+  "request": {
+    "method": "ask.get",
+    "params": {
+      "requestID": "ask-keep-example"
+    }
+  },
+  "route": {
+    "harness": "ck-desktop",
+    "principal": "direct",
+    "scope": null,
+    "session": "ckdesk-install"
+  }
+}

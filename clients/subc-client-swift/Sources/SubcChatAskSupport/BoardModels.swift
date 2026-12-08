@@ -617,12 +617,14 @@ public struct BoardLaneWait: Codable, Equatable {
     public var displayName: String?
     public var sender: String?
     public var excerpt: String?
+    /// The far end of a chain of waits, when the producer can resolve it.
+    public var root: BoardLaneWaitRoot?
 
     public init(
         on: String, ref: String? = nil, refState: String? = nil, refTerminalAtMs: Int64? = nil,
         lastIdleTransitionMs: Int64? = nil, rotten: Bool? = nil, sinceMs: Int64,
         agentId: String? = nil, displayName: String? = nil, sender: String? = nil,
-        excerpt: String? = nil
+        excerpt: String? = nil, root: BoardLaneWaitRoot? = nil
     ) {
         self.on = on
         self.ref = ref
@@ -635,6 +637,7 @@ public struct BoardLaneWait: Codable, Equatable {
         self.displayName = displayName
         self.sender = sender
         self.excerpt = excerpt
+        self.root = root
     }
 
     public init(from decoder: Decoder) throws {
@@ -650,6 +653,7 @@ public struct BoardLaneWait: Codable, Equatable {
         displayName = try c.eitherIfPresent("displayName")
         sender = try c.eitherIfPresent("sender")
         excerpt = try c.eitherIfPresent("excerpt")
+        root = try c.eitherIfPresent("root")
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -665,6 +669,53 @@ public struct BoardLaneWait: Codable, Equatable {
         try c.encodeIfPresent(displayName, forKey: .named("displayName"))
         try c.encodeIfPresent(sender, forKey: .named("sender"))
         try c.encodeIfPresent(excerpt, forKey: .named("excerpt"))
+        try c.encodeIfPresent(root, forKey: .named("root"))
+    }
+}
+
+public struct BoardLaneWaitRoot: Codable, Equatable {
+    /// `ask` or `peer` today; keep new values as sent so the lane still decodes.
+    public var kind: String
+    /// When the wait at the far end began, in Unix milliseconds.
+    public var sinceMs: Int64
+    public var ref: String?
+    public var agentId: String?
+    public var ask: Ask?
+
+    public init(kind: String, sinceMs: Int64, ref: String? = nil, agentId: String? = nil, ask: Ask? = nil) {
+        self.kind = kind
+        self.sinceMs = sinceMs
+        self.ref = ref
+        self.agentId = agentId
+        self.ask = ask
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyCodingKey.self)
+        kind = try c.either("kind")
+        sinceMs = try c.either("sinceMs")
+        ref = try c.eitherIfPresent("ref")
+        agentId = try c.eitherIfPresent("agentId")
+        ask = try c.eitherIfPresent("ask")
+    }
+
+    public struct Ask: Codable, Equatable {
+        public var id: String
+        public var question: String
+        public var askedAtMs: Int64
+
+        public init(id: String, question: String, askedAtMs: Int64) {
+            self.id = id
+            self.question = question
+            self.askedAtMs = askedAtMs
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: AnyCodingKey.self)
+            id = try c.either("id")
+            question = try c.either("question")
+            askedAtMs = try c.either("askedAtMs")
+        }
     }
 }
 

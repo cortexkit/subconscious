@@ -59,6 +59,9 @@ let package = Package(
                 .copy("Fixtures/ask-form-v1"),
                 .copy("Fixtures/ask-attachments-v1"),
                 .copy("Fixtures/ask-thread-delivered-v1"),
+                .copy("Fixtures/ask-keep-for-later-v1"),
+                .copy("Fixtures/board-wait-root-v1"),
+                .copy("board-wait-root-unknown-kind.json"),
             ]
         ),
     ]

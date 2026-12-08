@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.104
+
+- Give each test kit a random short socket directory, so two test processes never pick the same
+  `/tmp/ckk-*` name.
+
 ## 0.24.103
 
 - Add `ck safety` to show and change the daemon safety level and report whether

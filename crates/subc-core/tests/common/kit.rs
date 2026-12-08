@@ -91,16 +91,28 @@ pub(crate) struct ShortRoot(PathBuf);
 
 impl ShortRoot {
     pub(crate) fn create_short_socket_root() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let name = format!(
-            "{:08x}",
-            std::process::id() as u64 ^ NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = std::env::temp_dir().join(format!("ckk-{name}"));
-        fs::create_dir(&path).expect("create the kit's short directory");
-        make_private(&path);
-        Self(path)
+        // Each test can run in its own process, so a name built from the PID
+        // and a per-process counter collides across processes (and with a
+        // directory a killed run left behind). A random name, retried on a
+        // collision, cannot. `RandomState` draws its keys from the OS, which
+        // keeps this file free of a random-number dependency (other crates'
+        // tests include it by path).
+        use std::hash::{BuildHasher, Hasher};
+        loop {
+            let random = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish();
+            let name = format!("{:08x}", random as u32);
+            let path = std::env::temp_dir().join(format!("ckk-{name}"));
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    make_private(&path);
+                    return Self(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create the kit's short directory: {error}"),
+            }
+        }
     }
 
     pub(crate) fn path(&self) -> &Path {

@@ -1,0 +1,14 @@
+{"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":"0.17.9"}
+{"parts":[{"action":"configure","component":"core","download_bytes":0,"from_version":null,"limit":null,"name":"Daemon (subconscious)","planned":"would configure","version":null},{"action":"keep","component":"claustrum","download_bytes":0,"from_version":null,"limit":null,"name":"Credential Vault (claustrum)","planned":"already current","version":null}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":0,"type":"plan"}
+{"body":[],"choices":[{"detail":[],"label":"Install","tone":null},{"detail":[],"label":"Cancel","tone":null}],"id":1,"kind":"confirm_plan","leave":"Cancel setup","schema":"ck.setup.event/v1","selected":0,"seq":3,"title":"Install CortexKit?","type":"question"}
+{"body":["Enter the 24 recovery words from your other computer."],"id":2,"kind":"recovery_words","schema":"ck.setup.event/v1","seq":4,"title":"Recovery words","type":"secret_needed","word_count":24}
+{"schema":"ck.setup.event/v1","seq":5,"text":"That recovery key does not match the key your other computer keeps. Nothing was imported.","type":"notice"}
+{"body":["The recovery words couldn't be imported. Check them and try again, or skip this step."],"id":3,"kind":"recovery_words","schema":"ck.setup.event/v1","seq":6,"title":"Recovery words","type":"secret_needed","word_count":24}
+{"kind":"text","schema":"ck.setup.event/v1","seq":7,"text":"Recovery key: imported","type":"summary_note"}
+{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":8,"state":"working","text":"checking","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"checking","total_bytes":null,"type":"part"}
+{"component":"core","schema":"ck.setup.event/v1","seq":10,"state":"done","text":"already current","type":"part"}
+{"component":"claustrum","schema":"ck.setup.event/v1","seq":11,"state":"done","text":"already current","type":"part"}
+{"kind":"join_computers","schema":"ck.setup.event/v1","seq":12,"text":"Join your other computers in the app.","type":"summary_note"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":13,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
+{"exit_code":0,"schema":"ck.setup.event/v1","seq":14,"type":"end"}

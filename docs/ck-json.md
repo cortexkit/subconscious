@@ -756,6 +756,96 @@ Fix and issue `confirm_wait.prompt` text matches the OS prompt. Long names
 are shortened with an ellipsis to fit the prompt; `plan` and the issue
 preview retain their full values.
 
+### `ck.setup.event/v1`
+
+```text
+ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
+         [--first-computer | --add-computer] [--safety-level open|balanced|careful|locked]
+         [--key-path <file>] [--parent-window <handle>]
+ck setup --uninstall --stream [--dry-run] [--parent-window <handle>]
+```
+
+Run the installed `ck` from [the fixed paths listed for the doctor stream](#ckdoctoreventv1),
+not one found on `PATH`. On Windows, start it without a console window. The decimal
+`--parent-window` handle is for Windows prompts raised by `ck` itself. Prompts
+raised by the daemon or a child program are not parented in v1. Other systems
+ignore the handle. A system prompt raised by the daemon (such as a settings
+approval) or by a child program can appear without a `prompt` line. A reader
+must not wait for one before showing progress. The stream refuses `--yes`
+(including `-y`), `--verbose`, `--convert`, `share-keys`, `join` and
+`operator-prompt`, and cannot run as
+`ckni` (the non-interactive name above). A safety level can only be chosen for an applying install.
+
+Stdout is UTF-8 JSON Lines: one flushed object with sorted keys and a trailing
+LF per event. Each object has `schema: "ck.setup.event/v1"`, `seq` (starting at
+1 and increasing by one per line), and `type`. Ignore unknown types and fields.
+Stderr is not part of this contract. The first event is `start` and the last is
+`end`. If `end` is missing, the outcome is unknown. A refusal before setup starts
+writes only `start`, `error` and `end`. Exit 2 with empty stdout indicates an
+older `ck` without the stream.
+
+| Type | Fields and meaning |
+|---|---|
+| `start` | `mode` (`install` or `remove`), `dry_run`, `log_path`, and `version` (the CortexKit release from the signed index, or null until known). A refusal may have no log path. |
+| `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the display label), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent once, before any question. |
+| `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `skipped`, `limited` or `failed`) and `text`. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. The exact cause of a failure is in the log, not the stream. |
+| `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the recommended choice's zero-based index), and `leave` (the label for leaving, or null if not allowed). |
+| `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. |
+| `prompt_end` | The last announced prompt was answered or is gone. |
+| `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
+| `notice` | `text`, a notice to keep visible. |
+| `summary_note` | `kind` and `text`. Kinds are `recovery_key` (create the key in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). Show unknown kinds as text. |
+| `nothing_changed` | The person declined the plan. |
+| `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
+| `summary` | `settings_path` and `log_path`. |
+| `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). |
+| `end` | `exit_code`, the process exit code. |
+
+The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
+`search_models` and `search_unavailable`. Draw an unrecognized question using
+its title, body and choices. A kind helps a reader choose how to draw the
+question; only the choice index says which answer was picked. Titles and choice
+labels are at most 80 characters. Sentences are plain text, at most 500
+characters; truncation ends in `…`.
+
+The v1 error codes are `bad_args`, `ckni`, `setup_running` (another installer
+holds the install lock; retry), `plan_changed` (the installation changed while
+the question was open; nothing was applied; retry with a new plan),
+`bad_command` (a rejected input line; setup continues), and
+`vault_restart_failed` (setup could not restart the Credential Vault after
+an interrupted recovery-word import). Show unknown codes using
+their `sentence` and `retry` fields. Setup keeps the same install lock behavior
+as terminal setup, including releasing it while waiting for confirmation and
+checking the plan again before applying the answer.
+
+Send one JSON object per stdin line, at most 64 KiB. Malformed, oversized,
+unknown and out-of-state lines produce `bad_command` without changing the open
+question or setup state. On Unix, a run that could not isolate its process
+group also rejects `stop` with `bad_command` rather than signalling its launcher.
+
+| Command | Meaning |
+|---|---|
+| `{"type":"answer","id":1,"choice":0}` | Answer the open question with choice index 0. |
+| `{"type":"answer","id":1,"choice":null}` | Leave the question as Escape would. |
+| `{"type":"secret","id":2,"words":"…"}` | Supply recovery words for the open request. The import receives them on stdin, not on the command line. A wrong entry opens a new request with a new ID. |
+| `{"type":"secret","id":2,"words":null}` | Skip the import; setup says how to do it later. |
+| `{"type":"stop"}` | Interrupt setup as Ctrl+C would. During recovery-word import, setup interrupts the import and waits for the vault restart before ending. |
+
+Only one question or secret can be open at a time. Closing stdin leaves the
+open question or secret and any later ones. If the reader closes stdout and a
+write fails, `ck` stops writing and takes the same leave paths. After changes
+start, closing a pipe does not interrupt work: setup finishes its current step
+and any later step that needs no answer.
+
+Secrets are never written to stdout or the log. Detailed diagnostics and
+non-secret child output go to the log. A first computer creates its recovery
+key in the app, not through the stream. Choosing to add a computer to the
+others leaves sign-in and pairing to the app.
+
+Exit codes: 0 finished or declined the plan; 1 a part failed or setup stopped
+part-way; 2 refused before applying changes; 130 interrupted. Recorded samples
+are in [`vectors/ck-setup-stream-v1/`](../vectors/ck-setup-stream-v1/).
+
 ### `ck.doctor.from/v1`
 
 `--from <file>` accepts one object:

@@ -1,0 +1,7 @@
+{"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":"0.17.9"}
+{"parts":[{"action":"configure","component":"core","download_bytes":0,"from_version":null,"limit":null,"name":"Daemon (subconscious)","planned":"would configure","version":null},{"action":"install","component":"mc","download_bytes":252,"from_version":null,"limit":null,"name":"Context and Memory Manager (magic-context)","planned":"would install","version":null},{"action":"keep","component":"claustrum","download_bytes":0,"from_version":null,"limit":null,"name":"Credential Vault (claustrum)","planned":"already current","version":null}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":252,"type":"plan"}
+{"body":[],"choices":[{"detail":[],"label":"Install","tone":null},{"detail":[],"label":"Cancel","tone":null}],"id":1,"kind":"confirm_plan","leave":"Cancel setup","schema":"ck.setup.event/v1","selected":0,"seq":3,"title":"Install CortexKit?","type":"question"}
+{"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":4,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"mc","done_bytes":0,"schema":"ck.setup.event/v1","seq":5,"state":"working","text":"downloading","total_bytes":252,"type":"part"}
+{"schema":"ck.setup.event/v1","seq":6,"type":"stopping"}
+{"exit_code":130,"schema":"ck.setup.event/v1","seq":7,"type":"end"}

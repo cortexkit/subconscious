@@ -211,13 +211,20 @@ impl ScreenRenderer {
                     self.parts.len()
                 ))
             }
-            SetupEvent::Part { component, state } => {
+            SetupEvent::Part { component, state }
+            | SetupEvent::DownloadProgress {
+                component,
+                state,
+                redraw_terminal: true,
+                ..
+            } => {
                 if self.started && !self.dry_run && self.states.contains_key(&component) {
                     self.live = true;
                     self.states.insert(component, state);
                 }
                 Ok(())
             }
+            SetupEvent::DownloadProgress { .. } => Ok(()),
             SetupEvent::Prompt { sentence } => {
                 self.log.line(&sentence)?;
                 self.prompt = Some(sentence);
@@ -235,7 +242,7 @@ impl ScreenRenderer {
                 self.messages.push(line);
                 Ok(())
             }
-            SetupEvent::SummaryNote { line } => {
+            SetupEvent::SummaryNote { line } | SetupEvent::StreamNote { line, .. } => {
                 self.log.line(&line)?;
                 self.summary_notes.push(line);
                 Ok(())
@@ -576,7 +583,7 @@ fn interrupted(renderer: Option<&Mutex<ScreenRenderer>>) {
     }
     #[cfg(unix)]
     {
-        let _ = rustix::process::kill_current_process_group(rustix::process::Signal::INT);
+        signal_setup_group();
         std::process::exit(130);
     }
     #[cfg(windows)]
@@ -588,10 +595,17 @@ fn interrupted(renderer: Option<&Mutex<ScreenRenderer>>) {
     std::process::exit(130);
 }
 
+/// Interrupt setup and its foreground child programs together.
+#[cfg(unix)]
+pub fn signal_setup_group() {
+    let _ = rustix::process::kill_current_process_group(rustix::process::Signal::INT);
+}
+
 /// The renderer `ck setup` uses for one run.
 pub enum SetupSession {
     Plain(TerminalSession),
     Screen(ScreenSession),
+    Stream(super::SetupStream),
 }
 
 impl SetupSession {
@@ -617,6 +631,7 @@ impl SetupSession {
         match self {
             Self::Plain(session) => session.event_scope(),
             Self::Screen(session) => session.event_scope(),
+            Self::Stream(session) => session.event_scope(),
         }
     }
 
@@ -624,6 +639,7 @@ impl SetupSession {
         match self {
             Self::Plain(session) => session.important(line),
             Self::Screen(session) => session.important(line),
+            Self::Stream(session) => session.important(line),
         }
     }
 
@@ -631,6 +647,7 @@ impl SetupSession {
         match self {
             Self::Plain(session) => session.check(),
             Self::Screen(session) => session.check(),
+            Self::Stream(_) => Ok(()),
         }
     }
 
@@ -651,8 +668,15 @@ impl SetupSession {
 
     pub fn screen(&self) -> Option<&ScreenSession> {
         match self {
-            Self::Plain(_) => None,
             Self::Screen(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    pub fn stream(&self) -> Option<&super::SetupStream> {
+        match self {
+            Self::Stream(session) => Some(session),
+            _ => None,
         }
     }
 
@@ -664,6 +688,7 @@ impl SetupSession {
                 Ok(run())
             }
             Self::Screen(session) => session.shared.screen.with_terminal(run),
+            Self::Stream(_) => Err(io::Error::other("setup stream has no terminal")),
         }
     }
 

@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::process;
 
-use super::super::{dispatch_external, doctor_cli, inline_actions, setup};
+use super::super::{ck_setup_cli, dispatch_external, doctor_cli, inline_actions, setup};
 use super::schema::{CommandSpec, OptionSpec, COMMANDS, GLOBALS, HELP, ROOT, VERSION};
 use super::{discover_external_domains, is_builtin_domain, topic_help};
 
@@ -374,7 +374,12 @@ fn operator_request(argv: &[OsString]) -> Early {
     Early::Run
 }
 
-pub(in super::super) fn dispatch_early(argv: &[OsString], ckni: bool) {
+pub(in super::super) async fn dispatch_early(argv: &[OsString], ckni: bool) {
+    // Route setup streams before printing help or errors so even bad
+    // arguments receive JSON lines.
+    if let Some(code) = ck_setup_cli::stream_invocation(argv, ckni).await {
+        process::exit(code);
+    }
     let early = if ckni {
         Early::Run
     } else {

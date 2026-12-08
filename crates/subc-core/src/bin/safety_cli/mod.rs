@@ -334,6 +334,19 @@ pub(super) async fn after_setup(
         request.yes,
         interactive,
         |choices, selected| {
+            if let Some(stream) = session.stream() {
+                let details = choices
+                    .iter()
+                    .map(|choice| {
+                        std::iter::once(choice.sentence.clone())
+                            .chain(choice.details.iter().cloned())
+                            .collect()
+                    })
+                    .collect::<Vec<_>>();
+                let mut meta = setup::presentation::StreamQuestion::new("safety_level", "Not now");
+                meta.details = &details;
+                return stream.ask(Question::safety(choices, selected), meta);
+            }
             if let Some(screen) = session.screen() {
                 screen.ask(Question::safety(choices, selected))
             } else {

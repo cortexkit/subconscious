@@ -471,6 +471,40 @@ impl SetupBackend {
         observed.components = components;
         observed.releases = releases;
         observed.unowned_binaries = unowned_binaries;
+        observed.release_versions = Component::ALL
+            .into_iter()
+            .filter_map(|component| {
+                let entry = release_index.components.get(component.label())?;
+                Some((component, entry.version.clone()?))
+            })
+            .collect();
+        if let PlatformObservation::Supported(target) = observed.platform {
+            for component in Component::ALL {
+                let Some(binary) =
+                    components::component_binaries_for_target(component, target).first()
+                else {
+                    continue;
+                };
+                let path = components::installed_binary_path(&self.paths.binary_home, binary);
+                if path.is_file() {
+                    if let Some(version) = components::OWNED_BINARY_KINDS.iter().find_map(|kind| {
+                        self.inventory
+                            .entry_for_path(kind, &path)?
+                            .get("version")?
+                            .as_str()
+                    }) {
+                        observed
+                            .installed_versions
+                            .insert(component, version.to_owned());
+                    }
+                }
+            }
+        }
+        for (&component, binaries) in &observed.unowned_binaries {
+            if let Some(version) = binaries.iter().find_map(|binary| binary.version.clone()) {
+                observed.installed_versions.insert(component, version);
+            }
+        }
         observed.available_core_version = release_index
             .components
             .get("core")
@@ -502,6 +536,9 @@ impl SetupBackend {
             self.paths.runtime_paths.daemon.is_file() || self.runtime_status.live;
         if observed.core_binary_present && !request.uninstall {
             observed.installed_core_version = self.observed_core_version();
+            if let Some(version) = observed.installed_core_version.clone() {
+                observed.installed_versions.insert(Component::Core, version);
+            }
         }
         observed.runtime = runtime::definition_state(
             self.platform,

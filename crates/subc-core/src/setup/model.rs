@@ -395,6 +395,8 @@ pub struct SetupObserved {
     /// require a byte comparison during apply before ownership can be adopted.
     pub unowned_binaries: BTreeMap<Component, Vec<UnownedBinary>>,
     pub available_core_version: Option<String>,
+    pub(super) release_versions: BTreeMap<Component, String>,
+    pub(super) installed_versions: BTreeMap<Component, String>,
     /// The index's Claustrum release tag and parsed version, if listed.
     pub(crate) claustrum_release: Option<(String, Option<CoreVersion>)>,
     /// Whether both vault binaries are already present and owned.
@@ -460,6 +462,8 @@ impl SetupObserved {
             releases,
             unowned_binaries: BTreeMap::new(),
             available_core_version: None,
+            release_versions: BTreeMap::new(),
+            installed_versions: BTreeMap::new(),
             claustrum_release: None,
             claustrum_binaries_owned: false,
             owned_auth_version: None,

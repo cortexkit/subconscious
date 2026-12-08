@@ -16,9 +16,11 @@ use super::{
 };
 
 pub(super) mod interaction;
+mod invocation;
 mod recovery;
 mod synapse;
 use interaction::{ckni_refuses_to_ask, confirm_setup, setup_would_ask};
+pub(super) use invocation::stream_invocation;
 
 pub(super) const SETUP_HELP: &str = "ck setup — plan managed CortexKit installation
 
@@ -28,6 +30,8 @@ usage:
   ck setup [<component> | --with <component>,<component>] --key-path <file>
   ck setup aft --convert [--confirm]
   ck setup --uninstall [--dry-run]
+  ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
+  ck setup --uninstall --stream [--dry-run]
   ck setup operator-prompt [--uninstall]
   ck setup share-keys --with <paired-computer>
   ck setup join
@@ -144,12 +148,18 @@ async fn run_setup(
     use subc_core::setup::presentation::{self, PartState, SetupEvent};
 
     let settings_path = subc_daemon::daemon_config::default_config_path();
+    let stream = session.stream();
     let mut backend = setup::SetupBackend::current_for_request(program, request, connection)
-        .map_err(CkError::Message)?;
+        .map_err(|error| setup_preflight_error(stream, error))?;
     backend.set_rescan_preview(preview_rescan_restart_required);
-    backend.set_rescan_renderer(super::ck_rescan_text::print_rescan_table);
+    if stream.is_none() {
+        backend.set_rescan_renderer(super::ck_rescan_text::print_rescan_table);
+    }
     let observed = backend.observe(request).map_err(CkError::Message)?;
     let plan = setup::plan_setup(&observed, request);
+    if let Some(stream) = stream {
+        stream.start(observed.available_core_version.as_deref());
+    }
 
     if let Some(message) = setup_unavailable_message(&plan, &observed) {
         session.important(&message);
@@ -172,7 +182,10 @@ async fn run_setup(
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
 
-    let (stdin_terminal, stdout_terminal) = (io::stdin().is_terminal(), io::stdout().is_terminal());
+    let (stdin_terminal, stdout_terminal) = (
+        stream.is_some() || io::stdin().is_terminal(),
+        stream.is_some() || io::stdout().is_terminal(),
+    );
     let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
     let mut recovery = recovery::Offer::new(
         session,
@@ -185,6 +198,9 @@ async fn run_setup(
         observed.component_state(setup::Component::Claustrum) != setup::ComponentState::Missing;
 
     if plan.mutation_count() == 0 && request.uninstall {
+        if stream.is_some() {
+            presentation::emit(backend.presentation_start(&observed, &plan, request));
+        }
         recovery.note_on_no_changes(vault_installed);
         for line in setup_no_change_summary(&observed, request) {
             session.important(&line);
@@ -193,6 +209,9 @@ async fn run_setup(
             session.important(&line);
         }
         log_setup_outcomes(&plan);
+        if stream.is_some() {
+            presentation::emit(SetupEvent::Summary { settings_path });
+        }
         return session
             .check()
             .map(|()| SetupCompletion::Skipped)
@@ -216,7 +235,7 @@ async fn run_setup(
         .any(|part| part.component == setup::Component::Claustrum);
     let may_offer_model = may_ask && !json;
     let may_join = may_ask && !json;
-    let safety_interactive = safety_cli::interactive(ckni, json);
+    let safety_interactive = stream.is_some() || safety_cli::interactive(ckni, json);
     if request.dry_run && (has_vault || request.uninstall) {
         recovery.note_only(vault_installed);
     }
@@ -289,6 +308,13 @@ async fn run_setup(
         stdin_terminal,
         stdout_terminal,
         || {
+            if let Some(stream) = stream {
+                let mut meta = presentation::StreamQuestion::new("confirm_plan", "Cancel setup");
+                meta.danger = request.uninstall.then_some(0);
+                return Ok(
+                    stream.ask(presentation::confirm_question(request.uninstall), meta) == Some(0),
+                );
+            }
             if let Some(screen) = session.screen() {
                 let question = presentation::confirm_question(request.uninstall);
                 return Ok(screen.ask(question) == Some(0));
@@ -315,7 +341,7 @@ async fn run_setup(
     if let Some(paused) = paused {
         backend
             .resume_confirmation(paused, request, &observed, &plan)
-            .map_err(CkError::Message)?;
+            .map_err(|error| setup_preflight_error(stream, error))?;
     }
     let joining = computer == Some(setup::SetupComputer::Additional);
     if request.uninstall {
@@ -367,6 +393,29 @@ async fn run_setup(
         .map_err(CkError::Message)
 }
 
+fn setup_preflight_error(
+    stream: Option<&setup::presentation::SetupStream>,
+    error: String,
+) -> CkError {
+    if let Some(stream) = stream {
+        let refusal = if error.starts_with("refusal: another installer command") {
+            Some(("setup_running", "Another installer is changing this installation. Wait for it to finish, then try again."))
+        } else if error.starts_with("refusal:")
+            && error.contains("changed while waiting for confirmation;")
+        {
+            Some(("plan_changed", "The installation changed while the question was open. Run setup again to review the new plan."))
+        } else {
+            None
+        };
+        if let Some((code, sentence)) = refusal {
+            setup::presentation::log(error);
+            stream.error(code, sentence, true);
+            return CkError::RenderedExit { exit_code: 2 };
+        }
+    }
+    CkError::Message(error)
+}
+
 fn ask_computer(
     session: &setup::presentation::SetupSession,
     may_ask: bool,
@@ -375,14 +424,21 @@ fn ask_computer(
         return None;
     }
     session.freeze();
+    let question = ck_ui::setup::Question::new(
+        "Your computers",
+        &[ck_hub_setup::HUB_QUESTION],
+        &ck_hub_setup::HUB_CHOICES,
+    );
+    if let Some(stream) = session.stream() {
+        return stream
+            .ask(
+                question,
+                setup::presentation::StreamQuestion::new("computer", "Skip"),
+            )
+            .and_then(ck_hub_setup::hub_choice);
+    }
     match session.screen() {
-        Some(screen) => screen
-            .ask(ck_ui::setup::Question::new(
-                "Your computers",
-                &[ck_hub_setup::HUB_QUESTION],
-                &ck_hub_setup::HUB_CHOICES,
-            ))
-            .and_then(ck_hub_setup::hub_choice),
+        Some(screen) => screen.ask(question).and_then(ck_hub_setup::hub_choice),
         None => ck_hub_setup::ask_on_terminal(),
     }
 }
@@ -400,6 +456,13 @@ async fn join_summary(
     program: &Path,
     interactive: bool,
 ) {
+    if session.stream().is_some() {
+        setup::presentation::emit(setup::presentation::SetupEvent::StreamNote {
+            kind: "join_computers",
+            line: "Join your other computers in the app.".into(),
+        });
+        return;
+    }
     let line = if interactive {
         ck_hub_setup::join_other_computers(session, program, None).await
     } else {

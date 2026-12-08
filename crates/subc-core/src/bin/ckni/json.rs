@@ -580,12 +580,14 @@ mod tests {
         // the report but are not `ck --json` forms: apps read them from
         // `ck doctor --json --stream` and its modes, so no command case above
         // names them. The upgrade schemas apply to `ck --json upgrade`, not ckni.
+        // The setup stream is read the same way, from `ck setup --stream`.
         for schema in [
             "ck.doctor.event/v1",
             "ck.doctor.from/v1",
             "ck.doctor.issue_preview/v1",
             "ck.upgrade/v1",
             "ck.upgrade.undo/v1",
+            "ck.setup.event/v1",
         ] {
             assert_eq!(
                 docs.matches(&format!("### `{schema}`")).count(),

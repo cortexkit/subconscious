@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.59.0
+
+- Add built-in daemon safety settings and APIs to read and plan safety levels.
+- Enforce safety settings for routine actions, terminal requests, and module
+  control. Production phone routes still ask the phone for approval.
+- Record when settings approval was skipped by policy and prevent undo to a
+  daemon too old to read those history records.
+
 ## 0.58.6
 
 - Test only: use a fixture process that is not a group leader for the stale-PID adoption assertion.

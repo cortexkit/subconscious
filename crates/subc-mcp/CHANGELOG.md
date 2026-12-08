@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.34
+
+- Update the daemon client and control dependencies to the versions that support
+  daemon safety levels.
+
 ## 0.2.33
 
 - Build against subc-control and subc-client-rs 0.48.

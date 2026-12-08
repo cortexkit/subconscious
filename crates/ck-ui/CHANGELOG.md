@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.29
+
+- Let people choose a daemon safety level in setup and show when it will take
+  effect or needs approval.
+
 ## 0.9.28
 
 - Build against subc-control and subc-client-rs 0.48.

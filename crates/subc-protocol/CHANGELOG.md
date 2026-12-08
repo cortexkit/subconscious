@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.40.0
+
+- Declare which operations are routine without changing the encoding for
+  manifests that omit the list. Use the new `subc-config` release line for schema
+  hints that tell settings editors whether a change tightens or loosens safety.
+
 ## 0.39.10
 
 - Add optional manifest `routine_operations` and its builder method. Decoding

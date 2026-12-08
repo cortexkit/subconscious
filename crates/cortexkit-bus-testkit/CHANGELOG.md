@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0
+
+- Update the test helpers to use the client, control, protocol, and transport
+  release lines that support daemon safety levels.
+
 ## 0.12.0
 
 - Build against subc-control and subc-client-rs 0.48.

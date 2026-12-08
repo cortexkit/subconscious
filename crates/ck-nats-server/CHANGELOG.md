@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15
+
+- Update the client, protocol, and transport versions used to connect to the daemon.
+
 ## 0.1.14
 
 - Build against subc-control and subc-client-rs 0.48.

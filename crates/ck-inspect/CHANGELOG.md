@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.23
+
+- Use the client, control, and protocol versions that support daemon safety levels.
+
 ## 0.5.22
 
 - Build against subc-control and subc-client-rs 0.48.

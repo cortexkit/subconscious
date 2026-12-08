@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.0
+
+- Use the `subc-protocol` 0.40 release line for the frames passed by transport.
+
 ## 0.19.1
 
 - Tests: Require short-key errors at both handshake peers and a fresh client nonce for each handshake.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.103
+
+- Add `ck safety` to show and change the daemon safety level and report whether
+  settings approvals are protected by a key. Let setup choose a level.
+- Request module control approval in setup and upgrade when required. Report the
+  daemon version and block undo to versions that cannot read newer approval records.
+
 ## 0.24.102
 
 - Keep `ck health` text metric ordering stable across builds with different JSON map features.

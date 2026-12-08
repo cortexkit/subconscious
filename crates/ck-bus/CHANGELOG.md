@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.45
+
+- Use the control, client, and protocol versions that support daemon safety
+  levels. Update the daemon and bus test fixtures to match.
+
 ## 0.13.44
 
 - Run the supervised activity-reader test with its prebuilt fixture in CI, while retaining the local Cargo build fallback.

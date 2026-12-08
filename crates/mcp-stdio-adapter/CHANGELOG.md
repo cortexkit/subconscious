@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.22
+
+- Update the adapter's client and protocol dependencies and the daemon used by
+  its integration tests.
+
 ## 0.8.21
 
 - Build against subc-control and subc-client-rs 0.48.

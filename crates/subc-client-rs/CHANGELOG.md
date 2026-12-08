@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.49.0
+
+- Read and plan daemon safety levels and authorize module control on the current
+  connection. Use the new configuration, control, protocol, and transport
+  release lines.
+
 ## 0.48.7
 
 - Add typed `SubcConsumer` methods to read and plan safety presets and request

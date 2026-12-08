@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Validate and preserve `x-ck-safety` hints for user-layer safety presets.
+- `ApprovalChannel` is now non-exhaustive. It can record a settings change
+  that skipped the check by policy and decode unknown channels as `Unrecognized`.
+
 ## 0.1.24
 
 - Validate and preserve `x-ck-needs-fleet: true` on named settings and groups

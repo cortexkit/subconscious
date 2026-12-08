@@ -315,10 +315,11 @@ pub enum GenerationState {
     Failed,
 }
 
-/// The review surface actually checked for an approval, not a claim supplied by
-/// its requester. Development desktop review never implies app attestation.
+/// How an approval was recorded, not a claim supplied by its requester.
+/// A development desktop approval does not verify the desktop app's identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ApprovalChannel {
     OsPrompt,
     PhoneCard,
@@ -327,6 +328,11 @@ pub enum ApprovalChannel {
     /// A development placement under the compiled switch committed without
     /// any approval surface.
     DevelopmentPlacement,
+    /// The active settings policy allowed the commit without a check.
+    NoCheckBySetting,
+    /// A channel from a newer writer. This is not a valid channel for new approvals.
+    #[serde(other)]
+    Unrecognized,
 }
 
 impl ApprovalChannel {
@@ -337,6 +343,8 @@ impl ApprovalChannel {
             Self::AttestedDesktop => "attested desktop",
             Self::UnverifiedDevelopmentDesktop => "development desktop (unverified)",
             Self::DevelopmentPlacement => "development placement (no approval)",
+            Self::NoCheckBySetting => "no check by setting",
+            Self::Unrecognized => "unrecognized",
         }
     }
 }
@@ -387,7 +395,7 @@ mod approval_channel_tests {
     use super::*;
 
     #[test]
-    fn approval_channel_is_required_closed_and_preserves_unverified_wording() {
+    fn approval_channel_is_required_and_preserves_known_wording() {
         for (channel, wire, words) in [
             (
                 ApprovalChannel::DevelopmentPlacement,
@@ -406,8 +414,17 @@ mod approval_channel_tests {
                 "unverified_development_desktop",
                 "development desktop (unverified)",
             ),
+            (
+                ApprovalChannel::NoCheckBySetting,
+                "no_check_by_setting",
+                "no check by setting",
+            ),
         ] {
             assert_eq!(serde_json::to_value(channel).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<ApprovalChannel>(serde_json::json!(wire)).unwrap(),
+                channel
+            );
             assert_eq!(channel.description(), words);
             let generation = Generation::new(
                 1,
@@ -424,8 +441,30 @@ mod approval_channel_tests {
             encoded.as_object_mut().unwrap().remove("approval_channel");
             assert!(serde_json::from_value::<Generation>(encoded).is_err());
         }
-        assert!(
-            serde_json::from_str::<ApprovalChannel>("\"verified_development_desktop\"").is_err()
+    }
+
+    #[test]
+    fn approval_channel_unrecognized_string_does_not_imply_attestation() {
+        let wire = serde_json::json!("verified_development_desktop");
+        let channel = serde_json::from_value::<ApprovalChannel>(wire.clone()).unwrap();
+        assert_eq!(channel, ApprovalChannel::Unrecognized);
+        assert_eq!(serde_json::to_value(channel).unwrap(), "unrecognized");
+        assert!(serde_json::from_value::<ApprovalChannel>(serde_json::json!(42)).is_err());
+
+        let mut generation = serde_json::to_value(Generation::new(
+            1,
+            ApprovalChannel::AttestedDesktop,
+            crate::raw_digest(b"plan"),
+            InputVector::default(),
+            Changeset::new(),
+        ))
+        .unwrap();
+        generation["approval_channel"] = wire;
+        let decoded = serde_json::from_value::<Generation>(generation).unwrap();
+        assert_eq!(decoded.approval_channel, ApprovalChannel::Unrecognized);
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["approval_channel"],
+            "unrecognized"
         );
     }
 }

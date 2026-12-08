@@ -8,6 +8,20 @@
     "x-ck-apply": { "enum": ["live", "module_restart", "daemon_restart", "next_supervision", "route_rebind", "new_sessions"] },
     "x-ck-layers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["user", "workspace", "project"] } },
     "x-ck-bound": { "enum": ["raise_only", "lower_only", "subset_only"] },
+    "x-ck-safety": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "enum": ["open", "balanced", "careful", "locked"] },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["value", "line"],
+        "properties": {
+          "value": { "type": ["string", "number", "boolean", "array"], "items": { "type": ["string", "number", "boolean"] } },
+          "line": { "type": "string", "minLength": 1, "maxLength": 80 }
+        },
+        "additionalProperties": false
+      }
+    },
     "x-ck-kind": { "enum": ["credential_ref", "model_ref", "project_ref", "path", "duration", "bytes", "percent", "json"] },
     "x-ck-table": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$" },
     "x-ck-key-kind": { "enum": ["model_ref"] },

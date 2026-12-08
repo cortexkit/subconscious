@@ -9,7 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
 mod opaque;
+mod safety;
 mod titled_values;
+
+pub use safety::safety_line_forbidden;
 
 fn schema_regex(pattern: &str) -> Option<Arc<Regex>> {
     const CACHE_LIMIT: usize = 256;
@@ -111,7 +114,14 @@ impl Schema {
         {
             return Err(schema_error(""));
         }
-        validate_setting_hints(&normalized, &normalized, "", HintLocation::Other, None)?;
+        validate_setting_hints(
+            &normalized,
+            &normalized,
+            "",
+            HintLocation::Other,
+            None,
+            false,
+        )?;
         validate_table_groups(&normalized, "", &mut BTreeMap::new())?;
         let result = Self { normalized };
         // A malformed or out-of-picker default is a declaration error, not a late
@@ -655,8 +665,16 @@ fn validate_setting_hints(
     path: &str,
     location: HintLocation,
     inherited: Option<u8>,
+    ancestor_hidden: bool,
 ) -> Result<(), Refusal> {
     let setting = location == HintLocation::Setting;
+    let hidden = ancestor_hidden || node.get("x-ck-hidden").is_some();
+    if let Some(mark) = node.get("x-ck-safety") {
+        if !setting || hidden {
+            return Err(schema_error(path));
+        }
+        safety::validate_mark(node, mark, path)?;
+    }
     // Compare levels after resolving local references and applying their overrides.
     // Keep undeclared levels out of the schema; readers apply the fallback.
     let mut level = inherited;
@@ -736,7 +754,7 @@ fn validate_setting_hints(
                 } else {
                     HintLocation::Other
                 };
-                validate_setting_hints(root, child, &path, location, level)?;
+                validate_setting_hints(root, child, &path, location, level, hidden)?;
             }
         }
     }
@@ -756,6 +774,7 @@ fn validate_setting_hints(
                     &pointer(&path, &i.to_string()),
                     location,
                     level,
+                    hidden,
                 )?;
             }
         }
@@ -780,6 +799,7 @@ fn validate_setting_hints(
                 &pointer(path, keyword),
                 HintLocation::Other,
                 level,
+                hidden,
             )?;
         }
     }

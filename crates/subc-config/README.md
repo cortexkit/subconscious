@@ -177,6 +177,19 @@ Bounds refuse instead of clamping. Default 5, user 10, project 15 is valid under
 changing user to 20 refuses project 15 with `bound_violated` and the project id until the project
 override is removed or corrected.
 
+`x-ck-safety` gives safety presets for a named setting, for example
+`"x-ck-safety": {"locked": {"value": true, "line": "Restarting a module asks you"}}`.
+It may give any nonempty subset of `open`, `balanced`, `careful`, and `locked`. Omitted levels
+do not set the field. A marked setting declares `type`, allows the `user` layer, and has
+`x-ck-bound`. Only scalars and arrays of scalars qualify: no `null`, no `x-ck-kind`, no
+`prefixItems`. Array `items` must declare a scalar `type`. Neither the setting nor an enclosing
+group may declare `x-ck-hidden`.
+
+Each preset has exactly `value` and `line`. The value must pass the setting schema. The line
+has 1–80 Unicode scalar values and cannot contain control characters or the invisible and
+format characters forbidden in privileged prompts. In the order `open`, `balanced`, `careful`,
+`locked`, each preset present must be at least as tight as the earlier ones under `x-ck-bound`.
+
 Static enum pickers and closed `x-ck-options` sets reject out-of-set values with `value_invalid`.
 Closed dynamic sets are caller-supplied pinned local evidence in `ValidationContext::closed_options`;
 missing evidence refuses validation. The daemon remains responsible for dispatching options/actions only through operations declared

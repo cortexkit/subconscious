@@ -284,7 +284,7 @@ async fn operator_confirm_daemon_presence_reasons_map_to_variants() {
         (presence, Some("no_presence"), PresenceUnavailable),
         (presence, Some("root_user"), PresenceUnavailable),
         (presence, Some("queue_wait"), PresenceUnavailable),
-        (presence, Some("app_only"), PresenceUnavailable),
+        (presence, Some("app_only"), PresenceAppOnly),
         (presence, Some("new_reason"), PresenceUnavailable),
         (presence, None, PresenceUnavailable),
         ("some_new_code", Some("timeout"), PresenceUnavailable),
@@ -299,6 +299,7 @@ async fn operator_confirm_daemon_presence_reasons_map_to_variants() {
             PresenceUnavailable,
         ),
         ("some_new_code", Some("module_limit"), PresenceUnavailable),
+        ("some_new_code", Some("app_only"), PresenceUnavailable),
     ];
     for (code, reason, expected) in cases {
         let mut body = serde_json::json!({"code": code, "message": "refused"});
@@ -325,6 +326,10 @@ fn operator_confirm_error_displays_distinct_next_steps() {
     assert_eq!(
         OperatorConfirmError::PresenceBusy.to_string(),
         "another confirmation is waiting; try again after it is answered"
+    );
+    assert_eq!(
+        OperatorConfirmError::PresenceAppOnly.to_string(),
+        "this computer's safety level allows this action only from the Alfonso app"
     );
     assert_eq!(
         OperatorConfirmError::ConnectionLost.to_string(),

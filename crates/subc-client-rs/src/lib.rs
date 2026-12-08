@@ -1489,6 +1489,7 @@ impl ModuleHandle {
                         Some("module_limit" | "queue_full" | "provider_stuck") => {
                             OperatorConfirmError::PresenceBusy
                         }
+                        Some("app_only") => OperatorConfirmError::PresenceAppOnly,
                         _ => OperatorConfirmError::PresenceUnavailable,
                     },
                     error_codes::OPERATOR_SUMMARY_INVALID => OperatorConfirmError::SummaryInvalid,
@@ -1992,6 +1993,13 @@ pub enum OperatorConfirmError {
     /// the request could not be sent, the transport closed, or the reply
     /// could not be read or decoded.
     ConnectionLost,
+    /// The daemon answered `operator_presence_unavailable` with `detail.reason`
+    /// `app_only`: the computer's safety level lets this action be approved only
+    /// from the Alfonso app, so it showed no prompt for a request from anywhere
+    /// else. The write is refused like every other variant; the separate variant
+    /// lets a module tell the person to use the app. It comes last so the
+    /// variants before it keep their discriminants.
+    PresenceAppOnly,
 }
 
 impl fmt::Display for OperatorConfirmError {
@@ -2010,6 +2018,9 @@ impl fmt::Display for OperatorConfirmError {
                 "the computer's check isn't set up on this computer; run `ck setup operator-prompt`"
             }
             Self::PresenceBusy => "another confirmation is waiting; try again after it is answered",
+            Self::PresenceAppOnly => {
+                "this computer's safety level allows this action only from the Alfonso app"
+            }
             Self::ConnectionLost => "lost the connection to the daemon before it answered",
             Self::SummaryInvalid => "operator confirmation summary is invalid",
             Self::OperationInvalid => "operator confirmation operation is invalid",

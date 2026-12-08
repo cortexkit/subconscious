@@ -182,6 +182,7 @@ fn answer(result: Result<(), OperatorConfirmError>) -> HandlerOutcome {
         Err(OperatorConfirmError::PresenceUnsupportedPlatform) => "unsupported_platform",
         Err(OperatorConfirmError::PresenceSetupRequired) => "setup_required",
         Err(OperatorConfirmError::PresenceBusy) => "busy",
+        Err(OperatorConfirmError::PresenceAppOnly) => "app_only",
         Err(OperatorConfirmError::ConnectionLost) => "connection_lost",
         Err(OperatorConfirmError::SummaryInvalid) => "summary_invalid",
         Err(OperatorConfirmError::NotPermitted) => "not_permitted",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.49.1
+
+- Add `OperatorConfirmError::PresenceAppOnly` for `operator_presence_unavailable` with
+  reason `app_only`: the safety level allows the action only from the Alfonso app.
+
 ## 0.49.0
 
 - Read and plan daemon safety levels and authorize module control on the current

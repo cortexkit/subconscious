@@ -48,6 +48,21 @@ enum FedShareFiles {
         return try encoder.encode(value)
     }
 
+    /// Removes files (or the payload directory) under their existing lock and
+    /// flushes the parent directories so a successful erase survives a restart.
+    static func remove(_ urls: [URL]) throws {
+        for url in urls {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                // A reset can be retried after some of these entries are gone.
+            }
+        }
+        for parent in Set(urls.map({ $0.deletingLastPathComponent() })) {
+            try syncDirectory(parent)
+        }
+    }
+
     // Rename publishes one complete snapshot; syncing both the file and its
     // parent makes a committed mark survive a crash before the network write.
     static func replace(_ data: Data, at url: URL) throws {
@@ -67,7 +82,11 @@ enum FedShareFiles {
             }
         }
         guard fsync(fd) == 0, rename(temporary.path, url.path) == 0 else { throw FedShareError.storage }
-        let directory = open(parent.path, O_RDONLY | O_CLOEXEC)
+        try syncDirectory(parent)
+    }
+
+    private static func syncDirectory(_ url: URL) throws {
+        let directory = open(url.path, O_RDONLY | O_CLOEXEC)
         guard directory >= 0 else { throw FedShareError.storage }
         defer { _ = close(directory) }
         guard fsync(directory) == 0 else { throw FedShareError.storage }

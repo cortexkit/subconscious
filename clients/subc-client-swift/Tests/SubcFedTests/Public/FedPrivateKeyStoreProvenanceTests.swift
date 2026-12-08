@@ -58,4 +58,9 @@ private actor TestKeychainBacking: FedKeychainBacking {
         item = data
         return true
     }
+
+    func updateItem(_ data: Data, service: String, account: String, accessGroup: String?) async throws {
+        XCTFail("Unexpected Keychain update")
+        throw FedFailure.storeUnavailable
+    }
 }

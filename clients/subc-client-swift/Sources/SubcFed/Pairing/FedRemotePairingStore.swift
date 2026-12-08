@@ -12,11 +12,14 @@ protocol FedRemotePairingStore: Sendable {
 
 /// Default remote pairing storage. Records do not migrate to another device.
 struct FedKeychainRemotePairingStore: FedRemotePairingStore {
-    private func query(_ scope: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "io.cortexkit.subcfed.remote-pairing.v1",
-         kSecAttrAccount as String: scope,
-         kSecUseDataProtectionKeychain as String: true]
+    private func query(_ scope: String? = nil) -> [String: Any] {
+        var attributes: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "io.cortexkit.subcfed.remote-pairing.v1",
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        attributes[kSecAttrAccount as String] = scope
+        return attributes
     }
 
     func load(scope: String) throws -> Data? {
@@ -48,6 +51,31 @@ struct FedKeychainRemotePairingStore: FedRemotePairingStore {
         }
         guard status == errSecSuccess else { throw FedRemotePairingError.storageUnavailable }
     }
+
+    func eraseReceipts(for publicKey: Data) throws {
+        var lookup = query()
+        lookup[kSecReturnAttributes as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitAll
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        if status == errSecItemNotFound { return }
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else {
+            throw FedRemotePairingError.storageUnavailable
+        }
+        let keyHex = publicKey.lowercaseHex
+        for item in items {
+            guard let scope = item[kSecAttrAccount as String] as? String else {
+                throw FedRemotePairingError.storageUnavailable
+            }
+            guard FedRemotePairReceipt.scope(scope, namesIdentity: keyHex) else { continue }
+            var removal = query(scope)
+            removal[kSecAttrAccessGroup as String] = item[kSecAttrAccessGroup as String]
+            let status = SecItemDelete(removal as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw FedRemotePairingError.storageUnavailable
+            }
+        }
+    }
 }
 
 struct FedRemotePairReceipt: Codable, Equatable, Sendable {
@@ -64,6 +92,17 @@ struct FedRemotePairReceipt: Codable, Equatable, Sendable {
     // always end in a hex key), even if an account ID contains a colon.
     static func batchScope(_ scope: String, target: Data) -> String {
         "\(scope):\(target.lowercaseHex):batch"
+    }
+
+    static func scope(_ scope: String, namesIdentity keyHex: String) -> Bool {
+        // Account IDs can contain colons, so examine the key components from
+        // the end; the batch target may name a different device's Noise key.
+        if scope.hasSuffix(":\(keyHex)") { return true }
+        let components = scope.split(separator: ":", omittingEmptySubsequences: false)
+        guard components.count >= 4, components.last == "batch",
+              components[components.count - 3] == keyHex else { return false }
+        let target = components[components.count - 2].utf8
+        return target.count == 64 && target.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
     static func load(_ record: Data?) throws -> Self? {

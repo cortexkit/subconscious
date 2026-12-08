@@ -112,6 +112,11 @@ private actor RacyFirstLoadBacking: FedKeychainBacking {
     func persistedItem(account: String) -> Data? {
         persisted[account]
     }
+
+    func updateItem(_ data: Data, service: String, account: String, accessGroup: String?) async throws {
+        XCTFail("Unexpected Keychain update")
+        throw FedFailure.storeUnavailable
+    }
 }
 
 /// Countdown barrier: the first `count` callers block until the last one arrives,

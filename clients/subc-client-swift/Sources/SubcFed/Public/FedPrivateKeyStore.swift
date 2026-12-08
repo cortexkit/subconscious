@@ -84,6 +84,7 @@ public struct FedMemoryPrivateKeyStore: FedPrivateKeyStore, Sendable {
 protocol FedKeychainBacking: Sendable {
     func readItem(service: String, account: String, accessGroup: String?) async throws -> Data?
     func addItemIfAbsent(_ data: Data, service: String, account: String, accessGroup: String?) async throws -> Bool
+    func updateItem(_ data: Data, service: String, account: String, accessGroup: String?) async throws
 }
 
 /// Tracks only first-load provenance. Key reads remain concurrent so the
@@ -161,6 +162,35 @@ struct SecurityFrameworkKeychainBacking: FedKeychainBacking {
             throw FedFailure.storeUnavailable
         }
         return true
+    }
+
+    func updateItem(_ data: Data, service: String, account: String, accessGroup: String?) async throws {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        if let accessGroup {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        } else {
+            // A nil group searches all entitled groups on read. Resolve one
+            // item as the read does, rather than updating every matching group.
+            var lookup = query
+            lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+            lookup[kSecReturnAttributes as String] = true
+            var item: CFTypeRef?
+            guard SecItemCopyMatching(lookup as CFDictionary, &item) == errSecSuccess,
+                  let attributes = item as? [String: Any],
+                  let group = attributes[kSecAttrAccessGroup as String] as? String else {
+                throw FedFailure.storeUnavailable
+            }
+            query[kSecAttrAccessGroup as String] = group
+        }
+        let changes = [kSecValueData as String: data]
+        guard SecItemUpdate(query as CFDictionary, changes as CFDictionary) == errSecSuccess else {
+            throw FedFailure.storeUnavailable
+        }
     }
 }
 
@@ -261,6 +291,26 @@ public struct FedKeychainPrivateKeyStore: FedPrivateKeyStore, Sendable {
 
     public func noiseKeyProvenance() async -> FedKeyProvenance {
         await noiseKeyLoadState.currentProvenance()
+    }
+
+    /// Looks up the old identity without triggering the create-on-first-load path.
+    func existingNoisePublicKey() async throws -> Data? {
+        // Never rotate a configuration in which the Noise query could select
+        // the companion item.
+        if noiseAccount == companionAccount,
+           noiseAccessGroup == nil || companionAccessGroup == nil || noiseAccessGroup == companionAccessGroup {
+            throw FedIdentityResetError.overlappingKeychainItems
+        }
+        guard let existing = try await backing.readItem(
+            service: service, account: noiseAccount, accessGroup: noiseAccessGroup
+        ) else { return nil }
+        return try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: existing).publicKey.rawRepresentation
+    }
+
+    func updateNoisePrivateKey(_ key: Curve25519.KeyAgreement.PrivateKey) async throws {
+        try await backing.updateItem(
+            key.rawRepresentation, service: service, account: noiseAccount, accessGroup: noiseAccessGroup
+        )
     }
 
     private func loadNoisePrivateKey() async throws -> Curve25519.KeyAgreement.PrivateKey {

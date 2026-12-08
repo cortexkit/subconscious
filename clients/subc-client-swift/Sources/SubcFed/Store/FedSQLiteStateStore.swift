@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OSLog
 import SQLite3
@@ -238,6 +239,87 @@ public actor FedSQLiteStateStore: FedDeviceApprovalNoticeStore {
         FedOutcomeSettlementSignal.shared.notify()
     }
 
+    func replaceIdentity(
+        keyStore: FedKeychainPrivateKeyStore, eraseReceipts: @Sendable (Data) throws -> Void
+    ) async throws -> Data {
+        guard !isClosed else { throw FedIdentityResetError.stateStoreClosed }
+        guard storeLock == nil else { throw FedIdentityResetError.stateStoreInUse }
+        let resetLock: FedSQLiteStoreLock
+        do {
+            try ensureDirectory()
+            resetLock = try FedSQLiteStoreLock(url: lockURL)
+        } catch is FedStateStoreInUse {
+            throw FedIdentityResetError.stateStoreInUse
+        } catch {
+            throw FedIdentityResetError.stateStoreUnavailable
+        }
+        defer {
+            removeBuildingFiles()
+            // Hold the flock across Keychain awaits. A reentrant open on this
+            // actor must also acquire its own flock, so it cannot join the reset.
+            withExtendedLifetime(resetLock) {}
+        }
+
+        let oldKey: Data?
+        let replacement: Curve25519.KeyAgreement.PrivateKey?
+        let publicKey: Data
+        do {
+            oldKey = try await keyStore.existingNoisePublicKey()
+            if oldKey != nil {
+                let generated = Curve25519.KeyAgreement.PrivateKey()
+                replacement = generated
+                publicKey = generated.publicKey.rawRepresentation
+            } else {
+                replacement = nil
+                publicKey = try await keyStore.staticPublicKey()
+            }
+        } catch let error as FedIdentityResetError {
+            throw error
+        } catch {
+            throw FedIdentityResetError.keychainUnavailable
+        }
+
+        do {
+            try prepareDatabase(from: Self.freshDocument(localPublicKey: publicKey))
+            // Unlike best-effort cleanup at open, a successful reset promises
+            // that obsolete state in these files is no longer present.
+            try unlinkStateFile(documentURL.path)
+            try unlinkStateFile(migratedDocumentURL.path)
+        } catch {
+            throw FedIdentityResetError.stateStoreUnavailable
+        }
+        if let oldKey, let replacement {
+            do {
+                // Erase before rotation so a failed attempt can still find the
+                // receipts by the old key on retry.
+                try eraseReceipts(oldKey)
+            } catch {
+                throw FedIdentityResetError.pairingReceiptsUnavailable
+            }
+            do {
+                try await keyStore.updateNoisePrivateKey(replacement)
+            } catch {
+                throw FedIdentityResetError.keychainUnavailable
+            }
+        }
+
+        do {
+            // Write-ahead log (WAL) or rollback files for the old database must not be replayed
+            // into the replacement. No SQLite connection holds them under this lock.
+            for suffix in ["-wal", "-shm", "-journal"] {
+                try unlinkStateFile(databaseURL.path + suffix)
+            }
+            // A missing database with an existing key blocks dialing until
+            // reenrollment is acknowledged. Install an empty database for the
+            // new key so the client never has to create it on first open.
+            try publishPreparedDatabase()
+            try applyBackupExclusion()
+        } catch {
+            throw FedIdentityResetError.stateStoreUnavailable
+        }
+        return publicKey
+    }
+
     /// A non-opening lifetime check for clients with cached session state.
     func checkNotClosed() throws {
         if isClosed { throw FedStateStoreClosed() }
@@ -250,49 +332,63 @@ public actor FedSQLiteStateStore: FedDeviceApprovalNoticeStore {
     }
 
     private func createDatabase(localPublicKey: Data) throws {
-        let document = FedStateDocument(
+        try buildDatabase(from: Self.freshDocument(localPublicKey: localPublicKey))
+    }
+
+    private static func freshDocument(localPublicKey: Data) -> FedStateDocument {
+        FedStateDocument(
             localIdentityDigest: FedStateDocument.identityDigest(forPublicKey: localPublicKey),
             localPublicKey: localPublicKey,
             revision: 1,
             global: .mintFresh()
         )
-        try buildDatabase(from: document)
     }
 
     /// Builds a complete database holding `document` under a temporary name,
     /// then renames it into place and flushes the directory. A crash at any
     /// point leaves either no database or a complete one.
     private func buildDatabase(from document: FedStateDocument) throws {
-        removeBuildingFiles()
         do {
-            let builder = try FedSQLiteConnection.open(
-                path: buildingURL.path,
-                flags: Self.openFlags | SQLITE_OPEN_CREATE
-            )
-            // auto_vacuum can only be chosen before the first table exists.
-            // INCREMENTAL keeps freed pages on a list that `prune` hands back
-            // to the file system, so the file shrinks once pruning deletes
-            // records (see `prune`).
-            try builder.execute("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;")
-            try builder.execute("BEGIN IMMEDIATE")
-            do {
-                try builder.execute(FedSQLiteStoreRows.schema)
-                try FedSQLiteStoreRows.insert(document, into: builder)
-                try builder.execute("COMMIT")
-            } catch {
-                try? builder.execute("ROLLBACK")
-                throw error
-            }
-            try builder.close()
-
-            guard Darwin.rename(buildingURL.path, databaseURL.path) == 0 else {
-                throw FedFailure.storeUnavailable
-            }
-            try fsyncDirectory()
+            try prepareDatabase(from: document)
+            try publishPreparedDatabase()
         } catch {
             removeBuildingFiles()
             throw Self.buildFailure(error)
         }
+    }
+
+    private func prepareDatabase(from document: FedStateDocument) throws {
+        removeBuildingFiles()
+        let builder = try FedSQLiteConnection.open(
+            path: buildingURL.path,
+            flags: Self.openFlags | SQLITE_OPEN_CREATE
+        )
+        // auto_vacuum can only be chosen before the first table exists.
+        // INCREMENTAL keeps freed pages on a list that `prune` hands back
+        // to the file system, so the file shrinks once pruning deletes
+        // records (see `prune`).
+        try builder.execute("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;")
+        try builder.execute("BEGIN IMMEDIATE")
+        do {
+            try builder.execute(FedSQLiteStoreRows.schema)
+            try FedSQLiteStoreRows.insert(document, into: builder)
+            try builder.execute("COMMIT")
+        } catch {
+            try? builder.execute("ROLLBACK")
+            throw error
+        }
+        try builder.close()
+    }
+
+    private func publishPreparedDatabase() throws {
+        guard Darwin.rename(buildingURL.path, databaseURL.path) == 0 else {
+            throw FedFailure.storeUnavailable
+        }
+        try fsyncDirectory()
+    }
+
+    private func unlinkStateFile(_ path: String) throws {
+        guard Darwin.unlink(path) == 0 || errno == ENOENT else { throw FedFailure.storeUnavailable }
     }
 
     private func openExistingDatabase() throws -> FedSQLiteConnection {

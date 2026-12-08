@@ -716,6 +716,33 @@ by `noticeID`, and throw if it cannot accept the notice. SubcFed sends only a
 receipt, not approval of any action. Read the current view before drawing a card;
 the pending notice contains the original view, not necessarily the latest one.
 
+#### Replace the device Noise identity before enrolling again
+
+Account deletion does not silently rotate keys or erase the phone's local
+stores. To enroll into a new account without reusing the old Noise identity:
+
+1. Stop and discard the old `SubcFedClient` and `FedRendezvousClient` instances
+   and close their SQLite store. Keep clients and share operations stopped
+   until the reset and new enrollment are complete.
+2. Before enrolling again, call
+   `try await FedIdentityReset.replaceNoiseKey(keyStore: keyStore, stateStore: freshStore)`.
+   Pass a new, unopened `FedSQLiteStateStore` for the same directory. Reset
+   takes the store's exclusive lock itself; do not hold it around the call.
+   The return value is the new X25519 public key. Reset updates the Noise
+   Keychain item in place, clears the SQLite recovery store and old remote-pair
+   receipts, and does not touch the app's Ed25519 companion key.
+3. Clear app-owned paired-computer pins and rendezvous credentials (including
+   old device passes and the signing-key pin). For an App Group share setup,
+   pass its `FedShareDirectory` and `FedShareLedger` to
+   `try await FedIdentityReset.eraseShareState(directory: shareDirectory, ledger: shareLedger)`
+   to remove the old snapshot, ledger and staged payloads before enrolling again.
+
+Use the reset store directory for the new client; its empty database is already
+bound to the new key. The client does not require the reenrollment
+acknowledgment it would normally require if its database went missing. If
+reset throws or is interrupted, keep the old clients stopped and retry before
+enrolling: Keychain and disk do not share a transaction.
+
 ### Signed approval control notices and opt-in
 
 Approvals are off by default. First open the identity-bound `FedSQLiteStateStore`

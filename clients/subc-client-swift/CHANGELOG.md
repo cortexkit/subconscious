@@ -24,6 +24,11 @@
 - Replay the recorded rendezvous deletion replies, signed notices and receipt
   against SubcFed, and verify that the contract's `4011` close signs out without
   clearing local data.
+- Add `FedIdentityReset.replaceNoiseKey` for explicit post-deletion Noise
+  rotation. It replaces the Keychain item in place, resets the SQLite state
+  store and removes old remote-pair receipts without touching the companion key.
+  `FedIdentityReset.eraseShareState` clears separately configured App Group
+  share files before a new enrollment.
 
 - Read the App Attest session assertion outcome on
   `FedSessionEstablishmentTimings.appAttest`. Provider failures leave the

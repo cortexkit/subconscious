@@ -133,4 +133,9 @@ private actor RecordingKeychainBacking: FedKeychainBacking {
     }
 
     func recordedOperations() -> [Operation] { operations }
+
+    func updateItem(_ data: Data, service: String, account: String, accessGroup: String?) async throws {
+        XCTFail("Unexpected Keychain update")
+        throw FedFailure.storeUnavailable
+    }
 }

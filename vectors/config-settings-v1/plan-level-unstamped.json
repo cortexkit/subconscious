@@ -4,7 +4,7 @@
     "plans": [
       {
         "base_revision": 0,
-        "digest": "sha256:3cf0ae853b3149af33853f8611431f09b408d965197d9aa0cd7d4bbbdd51dd2c",
+        "digest": "sha256:9192cbfb9bd117cc109586b99d9dfd7f4d0e856ac7c5a472f9d310ff83e76ee3",
         "plan": {
           "active_generations": {},
           "base_generation": 0,
@@ -16,7 +16,7 @@
                 "unstamped": true,
                 "write_back": [
                   {
-                    "candidate_digest": "sha256:48b473837cdfe50a669a47e31fecd501c2fff90a44cf414a4e72961db4cd072b",
+                    "candidate_digest": "sha256:ed03de96b2bfcae4c40aa5b0e868cbd2bf5bf13a730dfb1dc5bb264b964f04d7",
                     "expected": {
                       "state": "absent"
                     },
@@ -78,6 +78,7 @@
                       "kind": "value",
                       "value": {
                         "confirm_module_control": true,
+                        "confirm_update_undo": true,
                         "dangerous_from_terminal": "refuse",
                         "routine_actions": "prompt",
                         "settings_changes": "prompt_always"
@@ -102,6 +103,23 @@
                 },
                 "old_source": "default",
                 "path": "/confirm_module_control",
+                "project_id": null,
+                "reasons": []
+              },
+              {
+                "apply": "live",
+                "module_id": "daemon",
+                "new": {
+                  "kind": "value",
+                  "value": true
+                },
+                "new_source": "user",
+                "old": {
+                  "kind": "value",
+                  "value": false
+                },
+                "old_source": "default",
+                "path": "/confirm_update_undo",
                 "project_id": null,
                 "reasons": []
               },

@@ -38,7 +38,7 @@
         }
       },
       "confirm_update_undo": {
-        "default": true,
+        "default": false,
         "description": "Ask before undoing an update.",
         "title": "Ask before undoing an update",
         "type": "boolean",
@@ -144,12 +144,12 @@
         ],
         "x-ck-safety": {
           "balanced": {
-            "line": "Routine actions like renaming an agent don't ask",
-            "value": "no_prompt"
+            "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+            "value": "app_only"
           },
           "careful": {
-            "line": "Routine actions like renaming an agent don't ask",
-            "value": "no_prompt"
+            "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+            "value": "app_only"
           },
           "locked": {
             "line": "Routine actions like renaming an agent ask you, even in the app",
@@ -218,5 +218,5 @@
       "user"
     ]
   },
-  "schema_digest": "sha256:b4ea851ba83fb4e6961ec4eaeb1c570529173d6fb1d91a5522cb3fa6736ac6d9"
+  "schema_digest": "sha256:46a64f37b5bfd3899e22665997df318d99c146c370950d347ea0a5954330db32"
 }

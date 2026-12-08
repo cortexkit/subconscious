@@ -4,6 +4,9 @@
 
 - Serve the safety preset card text and headline order from the daemon. A
   local owner can read and record the per-user answer state without a prompt.
+- Match Balanced on a fresh install: undoing an update does not ask by
+  default, and Balanced and Careful ask about routine actions only outside the
+  Alfonso app.
 
 ## 0.59.2
 

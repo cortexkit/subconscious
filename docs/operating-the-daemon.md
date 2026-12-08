@@ -156,15 +156,14 @@ in both authority lists; config load refuses an overlap and names the module.
 The five live approval settings belong to the built-in settings id `daemon`,
 not to `subc.jsonc`. Their user file is `<config home>/cortexkit/daemon.jsonc`.
 Workspace and project files cannot set them. Inspect the active settings with
-`ck config show daemon`. The defaults preserve the behavior of an installation
-that has not picked a level.
+`ck config show daemon`. The defaults match Balanced.
 
 | Setting | Default | Open | Balanced | Careful | Locked |
 | --- | --- | --- | --- | --- | --- |
 | `settings_changes` | `prompt_loosening` | `no_prompt` | `prompt_loosening` | `prompt_always` | `prompt_always` |
-| `confirm_update_undo` | `true` | `false` | `false` | `true` | `true` |
+| `confirm_update_undo` | `false` | `false` | `false` | `true` | `true` |
 | `confirm_module_control` | `false` | `false` | `false` | `false` | `true` |
-| `routine_actions` | `app_only` | `no_prompt` | `no_prompt` | `no_prompt` | `prompt` |
+| `routine_actions` | `app_only` | `no_prompt` | `app_only` | `app_only` | `prompt` |
 | `dangerous_from_terminal` | `prompt` | `prompt` | `prompt` | `prompt` | `refuse` |
 
 - **`settings_changes`** governs explicit settings edit plans on a stamped

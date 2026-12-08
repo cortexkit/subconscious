@@ -266,7 +266,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
     assert_eq!(
         rig.show()["effective"],
         json!({
-            "settings_changes":"prompt_loosening", "confirm_update_undo":true, "confirm_module_control":false,
+            "settings_changes":"prompt_loosening", "confirm_update_undo":false, "confirm_module_control":false,
             "routine_actions":"app_only", "dangerous_from_terminal":"prompt",
         })
     );
@@ -364,13 +364,30 @@ fn daemon_settings_startup_poll_and_stamp_refusal() {
 }
 
 #[tokio::test]
+async fn daemon_settings_defaults_match_balanced_without_a_plan() {
+    let schema = daemon_settings::schema();
+    let defaults = schema.defaults();
+    for (name, setting) in schema.normalized()["properties"].as_object().unwrap() {
+        if let Some(levels) = setting.get("x-ck-safety") {
+            let balanced = levels["balanced"]
+                .get("value")
+                .unwrap_or_else(|| panic!("missing Balanced mark for {name}"));
+            assert_eq!(defaults.get(name), Some(balanced), "default for {name}");
+        }
+    }
+    let rig = Rig::new(None);
+    assert_eq!(rig.levels()["matches"], "balanced");
+    assert!(rig.level(SafetyLevel::Balanced).await.is_empty());
+}
+
+#[tokio::test]
 async fn daemon_settings_level_plan_uses_one_layer_and_live_fields() {
     let rig = Rig::new(None);
     rig.stamp();
-    let mut plans = rig.level(SafetyLevel::Balanced).await;
+    let mut plans = rig.level(SafetyLevel::Open).await;
     assert_eq!(plans.len(), 1);
     let level = plans.pop().unwrap();
-    assert_eq!(level.plan.changeset.apply_plan["level_plan"], "balanced");
+    assert_eq!(level.plan.changeset.apply_plan["level_plan"], "open");
     assert_eq!(level.plan.changeset.fields.len(), 2);
     assert!(level
         .plan
@@ -489,11 +506,11 @@ async fn daemon_settings_level_plan_refuses_unapproved_or_changed_file() {
     let rig = Rig::new(None);
     rig.stamp();
     rig.write(r#"{"confirm_module_control":true}"#);
-    let dirty = rig.level(SafetyLevel::Balanced).await.pop().unwrap();
+    let dirty = rig.level(SafetyLevel::Locked).await.pop().unwrap();
     assert_eq!(dirty.refusals[0].code, "file_has_unapplied_edits");
     assert_eq!(rig.show()["effective"]["confirm_module_control"], false);
     std::fs::remove_file(rig.root.join("cortexkit/daemon.jsonc")).unwrap();
-    let clean = rig.level(SafetyLevel::Balanced).await.pop().unwrap();
+    let clean = rig.level(SafetyLevel::Locked).await.pop().unwrap();
     assert!(clean.refusals.is_empty());
     rig.write(r#"{"confirm_module_control":true}"#);
     assert_eq!(
@@ -707,7 +724,7 @@ fn daemon_settings_safety_line_filter_matches_operator_text_filter() {
 async fn daemon_settings_prompt_always_distinguishes_identical_level_edits() {
     for level_first in [false, true] {
         let rig = Rig::new(Some(
-            r#"{"settings_changes":"prompt_always","routine_actions":"no_prompt","confirm_update_undo":false}"#,
+            r#"{"settings_changes":"prompt_always","routine_actions":"app_only","confirm_update_undo":false}"#,
         ));
         rig.stamp();
         let (level, ordinary) = if level_first {

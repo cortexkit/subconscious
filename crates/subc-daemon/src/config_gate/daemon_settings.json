@@ -29,7 +29,7 @@
       "type": "boolean",
       "title": "Ask before undoing an update",
       "description": "Ask before undoing an update.",
-      "default": true,
+      "default": false,
       "x-ck-bound": "raise_only",
       "x-ck-ordering": [false, true],
       "x-ck-safety": {
@@ -67,8 +67,8 @@
       "x-ck-ordering": ["no_prompt", "app_only", "prompt"],
       "x-ck-safety": {
         "open": {"value": "no_prompt", "line": "Routine actions like renaming an agent don't ask"},
-        "balanced": {"value": "no_prompt", "line": "Routine actions like renaming an agent don't ask"},
-        "careful": {"value": "no_prompt", "line": "Routine actions like renaming an agent don't ask"},
+        "balanced": {"value": "app_only", "line": "Routine actions like renaming an agent ask only outside the Alfonso app"},
+        "careful": {"value": "app_only", "line": "Routine actions like renaming an agent ask only outside the Alfonso app"},
         "locked": {"value": "prompt", "line": "Routine actions like renaming an agent ask you, even in the app"}
       }
     },

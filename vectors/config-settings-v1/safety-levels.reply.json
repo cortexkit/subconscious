@@ -1,14 +1,5 @@
 {
-  "differs": [
-    {
-      "module_id": "daemon",
-      "path": "/routine_actions"
-    },
-    {
-      "module_id": "daemon",
-      "path": "/settings_changes"
-    }
-  ],
+  "differs": [],
   "entries": [
     {
       "current": false,
@@ -40,7 +31,7 @@
       "path": "/confirm_module_control"
     },
     {
-      "current": true,
+      "current": false,
       "display_name": "Daemon",
       "levels": {
         "balanced": {
@@ -61,8 +52,8 @@
         }
       },
       "matched_levels": [
-        "careful",
-        "locked"
+        "open",
+        "balanced"
       ],
       "module_id": "daemon",
       "path": "/confirm_update_undo"
@@ -101,12 +92,12 @@
       "display_name": "Daemon",
       "levels": {
         "balanced": {
-          "line": "Routine actions like renaming an agent don't ask",
-          "value": "no_prompt"
+          "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+          "value": "app_only"
         },
         "careful": {
-          "line": "Routine actions like renaming an agent don't ask",
-          "value": "no_prompt"
+          "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+          "value": "app_only"
         },
         "locked": {
           "line": "Routine actions like renaming an agent ask you, even in the app",
@@ -117,7 +108,10 @@
           "value": "no_prompt"
         }
       },
-      "matched_levels": [],
+      "matched_levels": [
+        "balanced",
+        "careful"
+      ],
       "module_id": "daemon",
       "path": "/routine_actions"
     },
@@ -177,8 +171,8 @@
       "path": "/confirm"
     }
   ],
-  "matches": null,
-  "nearest": "careful",
+  "matches": "balanced",
+  "nearest": null,
   "op": "config.safety_levels",
   "stamped": true
 }

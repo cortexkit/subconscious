@@ -146,8 +146,8 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     let read = json!({"op":"config.safety_levels"});
     let reply = call(&stamped, ctx, read.clone(), FrameType::Response).await;
     assert_eq!(reply["stamped"], true);
-    assert_eq!(reply["matches"], Value::Null);
-    assert_eq!(reply["nearest"], "careful");
+    assert_eq!(reply["matches"], "balanced");
+    assert_eq!(reply["nearest"], Value::Null);
     assert_eq!(reply["entries"][0]["module_id"], "daemon");
     assert_eq!(
         reply["entries"][0]["matched_levels"],
@@ -182,7 +182,7 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     let [plan]: [ConfigPlanView; 1] = views(&reply).try_into().unwrap();
     assert!(plan.refusals.is_empty());
     assert!(!plan.unstamped);
-    assert_eq!(plan.plan.changeset.fields.len(), 6);
+    assert_eq!(plan.plan.changeset.fields.len(), 7);
     assert_eq!(plan.plan.changeset.apply_plan["level_plan"], "locked");
     let get = json!({"op":"config.plan_get","digest":plan.digest});
     assert_eq!(
@@ -203,7 +203,7 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     for (plan, (module, count)) in
         plans
             .iter()
-            .zip([("daemon", 4), (MODULES[0], 1), (MODULES[1], 1)])
+            .zip([("daemon", 5), (MODULES[0], 1), (MODULES[1], 1)])
     {
         assert!(plan.unstamped);
         assert!(plan.refusals.is_empty());

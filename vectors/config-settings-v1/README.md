@@ -53,7 +53,7 @@ invented. The credential reference is a reference, never a secret.
 | File | Body |
 | --- | --- |
 | `safety-levels.request.json` | Read the computed levels for the daemon and two modules |
-| `safety-levels.reply.json` | Stamped settings with no exact match, the nearest level and its differences, and per-entry `matched_levels` |
+| `safety-levels.reply.json` | Stamped settings that match Balanced, with per-entry `matched_levels` |
 | `safety-question.request.json` | Read the safety question |
 | `safety-question.reply.json` | The unanswered safety question and card copy with ordered headline keys |
 | `safety-asked.request.json` | Record that the safety question has been answered |

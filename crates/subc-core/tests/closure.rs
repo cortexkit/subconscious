@@ -779,6 +779,8 @@ fn thin_core_ops() -> BTreeSet<&'static str> {
         "policy_root.set",
         "policy_root.recover",
         "config.revert",
+        "config.safety_question",
+        "config.safety_asked",
         ops::DAEMON_SHUTDOWN_INTENT,
         ops::DAEMON_UPGRADE_IN_PLACE,
         ops::SERVER_DESCRIBE,

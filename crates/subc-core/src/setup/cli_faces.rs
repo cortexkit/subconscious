@@ -247,6 +247,7 @@ mod tests {
         assert_eq!(fs::read_link(&link).unwrap(), binary);
         inventory
             .undo_transaction(&mut SystemRecovery {
+                module_control: None,
                 executable: &binary,
                 connection: None,
                 platform: RuntimePlatform::current(),

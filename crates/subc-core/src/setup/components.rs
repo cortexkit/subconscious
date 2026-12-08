@@ -2052,6 +2052,7 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         let mut runner = runtime::SystemCommandRunner;
         let mut recovery = SystemRecovery {
+            module_control: None,
             executable: Path::new("ck"),
             connection: None,
             platform,

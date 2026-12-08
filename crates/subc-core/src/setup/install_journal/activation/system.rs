@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::path::Path;
 
 pub(in crate::setup) struct SystemControl<'a, R> {
+    pub module_control: Option<crate::setup::ModuleControl>,
     pub executable: &'a Path,
     pub connection: Option<&'a Path>,
     pub platform: runtime::RuntimePlatform,
@@ -25,7 +26,7 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
     }
     fn ck(&mut self, args: &[&str]) -> Result<String, String> {
         let mut argv = Vec::new();
-        if let Some(connection) = self.connection {
+        if let Some(connection) = self.connection_path() {
             argv.push("--subc".into());
             argv.push(connection.to_string_lossy().into_owned());
         }
@@ -39,6 +40,13 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
             ));
         }
         Ok(result.stdout)
+    }
+
+    fn connection_path(&self) -> Option<std::path::PathBuf> {
+        self.module_control
+            .as_ref()
+            .and_then(crate::setup::ModuleControl::connection)
+            .or_else(|| self.connection.map(Path::to_owned))
     }
 
     fn module_enabled(&mut self, module: &str) -> Result<Option<bool>, String> {
@@ -97,7 +105,8 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
         // Pin the chosen path and check it again after the authenticated
         // request. A publication racing the dial must not lend its daemon id
         // to the answer from an older process.
-        let selected = subc_transport::connection_file::discover_reachable(self.connection)
+        let connection = self.connection_path();
+        let selected = subc_transport::connection_file::discover_reachable(connection.as_deref())
             .map_err(|error| error.to_string())?
             .discovered;
         let executable = self.executable.to_string_lossy();
@@ -277,6 +286,11 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
 
     fn stop(&mut self, module: Option<&str>) -> Result<(), String> {
         if let Some(module) = module {
+            if let Some(control) = &self.module_control {
+                return control
+                    .set_enabled(module, false)
+                    .map_err(|error| error.failed(&format!("module stop {module}")));
+            }
             return self.ck(&["module", "stop", module]).map(|_| ());
         }
         let unit = self.platform.identifier().to_owned();
@@ -325,6 +339,11 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
 
     fn start(&mut self, module: Option<&str>) -> Result<(), String> {
         if let Some(module) = module {
+            if let Some(control) = &self.module_control {
+                return control
+                    .set_enabled(module, true)
+                    .map_err(|error| error.failed(&format!("module start {module}")));
+            }
             return self.ck(&["module", "start", module]).map(|_| ());
         }
         if self.platform == runtime::RuntimePlatform::Macos
@@ -337,6 +356,11 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
 
     fn restart(&mut self, module: Option<&str>) -> Result<(), String> {
         if let Some(module) = module {
+            if let Some(control) = &self.module_control {
+                return control
+                    .restart(module, None)
+                    .map_err(|error| error.failed(&format!("module restart {module}")));
+            }
             return self.ck(&["module", "restart", module]).map(|_| ());
         }
         let old = if self.platform == runtime::RuntimePlatform::Linux {
@@ -405,6 +429,7 @@ mod tests {
         registration::refuse_stopped_launch_agent(platform, preflight).unwrap();
         let mut journal = Journal::create(&root.join("manifest")).unwrap();
         let mut control = SystemControl {
+            module_control: None,
             executable: Path::new("ck"),
             connection: None,
             platform,
@@ -441,6 +466,7 @@ mod tests {
             live_prints: 0,
         };
         let mut control = SystemControl {
+            module_control: None,
             executable: Path::new("ck"),
             connection: None,
             platform,
@@ -494,6 +520,7 @@ mod tests {
         let paths = runtime::runtime_paths(platform, &fixture.join("bin"), fixture.path());
         let path = fixture.join("module");
         let mut control = SystemControl {
+            module_control: None,
             executable: Path::new("ck"),
             connection: None,
             platform,
@@ -582,6 +609,7 @@ mod tests {
         );
         let mut manager = Manager::default();
         let mut control = SystemControl {
+            module_control: None,
             executable: Path::new("ck"),
             connection: None,
             platform: runtime::RuntimePlatform::current(),
@@ -642,6 +670,7 @@ mod tests {
             config_store_root: fixture.path().to_owned(),
         };
         let mut system = SystemControl {
+            module_control: None,
             executable: Path::new("ck-probe"),
             connection: Some(Path::new("selected.json")),
             platform: runtime::RuntimePlatform::current(),

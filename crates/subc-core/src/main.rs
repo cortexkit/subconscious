@@ -43,15 +43,24 @@ fn main() {
 }
 
 fn print_build_info() {
-    println!(
-        "{}",
-        serde_json::json!({
-            "core_version": env!("CARGO_PKG_VERSION"),
-            "build_git_sha": embedded_build_identity(option_env!("SUBC_BUILD_GIT_SHA"), 40),
-            "build_lock_digest": embedded_build_identity(option_env!("SUBC_BUILD_LOCK_DIGEST"), 64),
-            "handover_versions": subc_daemon::bootstrap::HANDOVER_VERSIONS,
-        })
-    );
+    println!("{}", build_info());
+}
+
+fn build_info() -> serde_json::Value {
+    serde_json::json!({
+        "core_version": env!("CARGO_PKG_VERSION"),
+        "daemon_version": subc_daemon::VERSION,
+        "build_git_sha": embedded_build_identity(option_env!("SUBC_BUILD_GIT_SHA"), 40),
+        "build_lock_digest": embedded_build_identity(option_env!("SUBC_BUILD_LOCK_DIGEST"), 64),
+        "handover_versions": subc_daemon::bootstrap::HANDOVER_VERSIONS,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn offline_build_info_reports_daemon_library_version() {
+    assert_eq!(build_info()["daemon_version"], subc_daemon::VERSION);
+    assert!(semver::Version::parse(subc_daemon::VERSION).is_ok());
 }
 
 #[cfg(all(

@@ -106,7 +106,17 @@ impl Windows {
         if let Some(update) = update {
             update.require_idle(|owner| env.liveness(owner))?;
             require_installer_idle(&self.root)?;
-            env.confirm_undo(&update.prompt(platform == RuntimePlatform::Windows))?;
+            let dir = journal::dir(&self.root, &plan.id)?;
+            floors::check_daemon_version(
+                &self.root,
+                &dir,
+                plan,
+                update.metadata.as_ref(),
+                platform,
+            )?;
+            if env.undo_needs_confirmation() {
+                env.confirm_undo(&update.prompt(platform == RuntimePlatform::Windows))?;
+            }
         } else {
             env.confirm(&prompt(plan, platform))?;
         }
@@ -193,6 +203,9 @@ impl Windows {
                     return Err(result.stack_message("could not stop the stack"));
                 }
                 floors::check(&data, &dir, &current, metadata)?;
+                if update.is_some() {
+                    floors::check_daemon_version(&self.root, &dir, &current, metadata, platform)?;
+                }
                 if let Some(native) = &mut native {
                     native.restore(&mut locked, env, result)?;
                 } else {
@@ -391,6 +404,9 @@ trait Environment {
     fn confirm_undo(&self, text: &str) -> Result<(), String> {
         self.confirm(text)
     }
+    fn undo_needs_confirmation(&self) -> bool {
+        true
+    }
     fn definition_path(&self) -> Option<&Path> {
         None
     }
@@ -453,6 +469,11 @@ impl Environment for System<'_> {
             return Ok(());
         }
         self.confirm(text)
+    }
+    fn undo_needs_confirmation(&self) -> bool {
+        crate::setup::owner_control::update_undo_needs_confirmation(
+            self.windows.connection.as_deref(),
+        )
     }
     fn owner(&self) -> Result<Owner, String> {
         Owner::current()

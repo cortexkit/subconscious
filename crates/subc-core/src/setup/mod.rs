@@ -22,6 +22,7 @@ mod mc_detection;
 mod message_plane;
 mod model;
 mod nats_migration;
+pub(crate) mod owner_control;
 mod planner;
 mod plexus_catalog;
 pub mod presentation;
@@ -84,14 +85,16 @@ pub use update_check::{
     UpdateCheckError, BARE_REFRESH_BUDGET, TARGET_CHECK_BUDGET,
 };
 pub use upgrade::{
-    dashboard_installed_binaries, discover_current_upgrade_targets,
-    lock_and_discover_upgrade_targets, lock_and_discover_upgrade_targets_with_catalog,
-    observed_upgrade_targets, render_execution_report, upgrade_ownership_outcomes,
-    DaemonCatalogBuild, ManagedUpgradeTarget, SystemUpgradeBackend, UpgradeDiscovery,
-    UpgradeOutput,
+    authorize_cli_upgrade, dashboard_installed_binaries, discover_cli_upgrade,
+    discover_current_upgrade_targets, lock_and_discover_upgrade_targets,
+    lock_and_discover_upgrade_targets_with_catalog, observed_upgrade_targets,
+    render_execution_report, upgrade_ownership_outcomes, DaemonCatalogBuild, ManagedUpgradeTarget,
+    SystemUpgradeBackend, UpgradeDiscovery, UpgradeOutput,
 };
 // Production announces completion from inside the executor after verification;
 // only the fixture CLI's simulated apply renders the completion line directly.
+#[doc(hidden)]
+pub use owner_control::ModuleControl;
 #[cfg(feature = "test-support")]
 pub use upgrade::upgraded_line;
 pub use upgrade_executor::{
@@ -107,24 +110,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 fn bus_control(executable: &Path) -> Box<dyn bus::BusControl> {
-    bus_control_at(executable, &subc_daemon::bootstrap::connection_file_path())
+    bus_control_for_setup(executable, None, None)
 }
 
-fn bus_control_at(executable: &Path, connection: &Path) -> Box<dyn bus::BusControl> {
+fn bus_control_for_setup(
+    executable: &Path,
+    connection: Option<&Path>,
+    module_control: Option<ModuleControl>,
+) -> Box<dyn bus::BusControl> {
+    let connection = module_control
+        .as_ref()
+        .and_then(ModuleControl::connection)
+        .or_else(|| connection.map(Path::to_owned))
+        .unwrap_or_else(subc_daemon::bootstrap::connection_file_path);
     #[cfg(feature = "test-support")]
     if std::env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
         return Box::new(StubBusControl::default());
     }
     Box::new(SystemBusControl {
         executable: executable.to_owned(),
-        connection: connection.to_owned(),
+        connection,
+        module_control,
     })
 }
 
 struct SystemBusControl {
     executable: PathBuf,
     connection: PathBuf,
+    module_control: Option<ModuleControl>,
 }
 
 impl SystemBusControl {
@@ -192,10 +207,21 @@ impl bus::BusControl for SystemBusControl {
     }
 
     fn rescan(&mut self) -> Result<bus::BusRescan, String> {
+        if let Some(control) = &self.module_control {
+            return parse_rescan(control.rescan().map_err(|error| error.text)?);
+        }
         parse_rescan(Self::json(self.run(&["--json", "module", "rescan"])?)?)
     }
 
     fn restart(&mut self, module: &str, drain: Duration) -> Result<(), String> {
+        if let Some(control) = &self.module_control {
+            return control
+                .restart(
+                    module,
+                    Some(u64::try_from(drain.as_millis()).map_err(|error| error.to_string())?),
+                )
+                .map_err(|error| error.text);
+        }
         let output = self.run(&[
             "module",
             "restart",
@@ -307,6 +333,7 @@ mod bus_control_tests {
         let control = SystemBusControl {
             executable,
             connection: connection.clone(),
+            module_control: None,
         };
         for args in [
             &["--json", "module", "status", "ckbus"][..],

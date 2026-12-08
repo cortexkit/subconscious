@@ -71,6 +71,7 @@ impl CommandRunner for Supervisor {
 
 fn undo_transaction(backend: &mut SetupBackend) {
     let mut recovery = SystemRecovery {
+        module_control: None,
         executable: &backend.executable,
         connection: None,
         platform: backend.platform,
@@ -202,6 +203,7 @@ fn setup_rollback_restarts_the_old_build_of_a_previously_enabled_module() {
     backend.inventory.start_transaction().unwrap();
     let transaction = backend.inventory.transaction().unwrap();
     let mut recovery = SystemRecovery {
+        module_control: None,
         executable: &backend.executable,
         connection: None,
         platform: backend.platform,

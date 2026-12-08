@@ -133,6 +133,7 @@ pub(super) fn place(
         );
         let mut runner = crate::setup::runtime::SystemCommandRunner;
         let mut recovery = super::system::SystemRecovery {
+            module_control: None,
             executable: source,
             connection: None,
             platform,

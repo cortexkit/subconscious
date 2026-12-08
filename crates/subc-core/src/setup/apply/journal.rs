@@ -182,6 +182,7 @@ impl SetupBackend {
                 Ok::<_, String>(None)
             })();
             let mut recovery = SystemRecovery {
+                module_control: self.module_control.clone(),
                 executable: &self.executable,
                 connection: None,
                 platform: self.platform,
@@ -310,6 +311,7 @@ impl SetupBackend {
         }
         let target = &paths.daemon;
         let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: None,
             platform: self.platform,
@@ -425,6 +427,7 @@ impl SetupBackend {
         let paths = &self.paths.runtime_paths;
         let target = &paths.daemon;
         let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: None,
             platform: self.platform,
@@ -461,7 +464,11 @@ impl SetupBackend {
             }
         }
         activation::wait_verified(step, &mut control)?;
-        transaction.journal().done(index)
+        transaction.journal().done(index)?;
+        if let Some(module_control) = &self.module_control {
+            module_control.authorize_after_first_start()?;
+        }
+        Ok(())
     }
 
     pub(super) fn rescan_transactional_component(
@@ -500,7 +507,7 @@ impl SetupBackend {
                     .rescan_activation = Some(index);
             }
         }
-        self.run_ck(&["module", "rescan"])
+        self.apply_rescan()
     }
 
     pub(super) fn enable_transactional_module(
@@ -517,6 +524,7 @@ impl SetupBackend {
         let target = self.module_target(component, module)?;
         let paths = &self.paths.runtime_paths;
         let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: None,
             platform: self.platform,

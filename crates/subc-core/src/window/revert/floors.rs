@@ -6,6 +6,10 @@ use std::{
 use serde_json::Value;
 
 use crate::setup::install_journal::is_reparse_point;
+use crate::setup::{
+    owner_control,
+    runtime::{self, RuntimePlatform},
+};
 use crate::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 
 use super::{
@@ -20,6 +24,120 @@ use super::{
 
 const FLOOR_NAME: &str = "format-floor.json";
 const MAX_DEPTH: usize = 4;
+
+pub(super) fn check_daemon_version(
+    root: &Path,
+    dir: &Path,
+    snapshot: &Snapshot,
+    metadata: Option<&UpdateMetadata>,
+    platform: RuntimePlatform,
+) -> Result<(), String> {
+    const UNREADABLE: &str =
+        "Can't read the settings store to check which daemon versions can read it";
+    let home = root.join("bin");
+    let paths = runtime::runtime_paths(platform, &home, root);
+    let body = owner_control::read_store_body(&paths.config_store_root).map_err(|_| UNREADABLE)?;
+    let Some(floor) = body
+        .as_ref()
+        .and_then(|body| body.get("min_daemon_version"))
+    else {
+        return Ok(());
+    };
+    let floor = floor.as_str().ok_or(UNREADABLE)?;
+    let minimum = semver::Version::parse(floor).map_err(|_| UNREADABLE)?;
+    let target = restored_daemon_version(dir, snapshot, metadata, platform, &home, &paths.daemon);
+    if target.is_none_or(|target| target.cmp_precedence(&minimum).is_lt()) {
+        return Err(format!("Settings were changed at the Open level; this computer can't go back to a daemon older than {floor}"));
+    }
+    Ok(())
+}
+
+fn restored_daemon_version(
+    dir: &Path,
+    snapshot: &Snapshot,
+    metadata: Option<&UpdateMetadata>,
+    platform: RuntimePlatform,
+    home: &Path,
+    daemon: &Path,
+) -> Option<semver::Version> {
+    let bundle = (platform == RuntimePlatform::Macos)
+        .then(|| daemon.ancestors().nth(3))
+        .flatten();
+    let legacy = home.join("ck-subc");
+    let mut removes_daemon = false;
+    // Undo runs newest to oldest, so the first still-applicable step for the
+    // installed daemon names the final prior image, not an intermediate one.
+    for (i, entry) in snapshot.steps.iter().enumerate() {
+        if entry.undone || !applies(metadata, i + 1) {
+            continue;
+        }
+        let target = &entry.step.target;
+        let is_bundle = bundle.is_some_and(|bundle| paths::same_path(bundle, target));
+        if !is_bundle
+            && !paths::same_path(daemon, target)
+            && !(platform == RuntimePlatform::Macos && paths::same_path(&legacy, target))
+        {
+            continue;
+        }
+        let Some((kind, prior, _)) = placement::placement(&entry.step) else {
+            continue;
+        };
+        if prior.digest.is_none() {
+            removes_daemon = true;
+            continue;
+        }
+        placement::verify_copy(dir, i + 1, kind, &prior).ok()?;
+        let saved = placement::saved(dir, i + 1);
+        return if is_bundle {
+            owner_control::installed_image_daemon_version(
+                &saved.join(daemon.strip_prefix(bundle?).ok()?),
+            )
+        } else {
+            probe_saved_file(&saved, prior.digest.as_deref()?)
+        };
+    }
+    if removes_daemon {
+        return None;
+    }
+    owner_control::installed_image_daemon_version(daemon)
+}
+
+fn probe_saved_file(saved: &Path, digest: &str) -> Option<semver::Version> {
+    use std::fs;
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    // Journal file copies are deliberately not executable and have numeric
+    // names. Probe a verified, private copy without changing the saved image.
+    let nonce = getrandom::u64().ok()?;
+    let dir = std::env::temp_dir().join(format!("ck-undo-build-{nonce:016x}"));
+    let create = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let create = {
+        let mut create = create;
+        std::os::unix::fs::DirBuilderExt::mode(&mut create, 0o700);
+        create
+    };
+    create.create(&dir).ok()?;
+    let scratch = Scratch(dir);
+    let image = scratch.0.join(if cfg!(windows) {
+        "ck-subc.exe"
+    } else {
+        "ck-subc"
+    });
+    if journal::content::copy_checked(saved, &image).ok()? != digest {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o500)).ok()?;
+    }
+    owner_control::installed_image_daemon_version(&image)
+}
 
 pub(super) fn check(
     data: &Path,

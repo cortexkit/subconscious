@@ -37,6 +37,130 @@ fn inventory_rows(rig: &Rig, rows: &[Value]) {
     .unwrap();
 }
 
+#[cfg(unix)]
+fn daemon_update(rig: &Rig, saved_version: Option<&str>) -> (PathBuf, PathBuf) {
+    fn build_info(daemon_version: Option<&str>) -> String {
+        let body = daemon_version.map_or(
+            json!({"core_version":"0.24.99"}),
+            |version| json!({"daemon_version":version}),
+        );
+        format!("#!/bin/sh\n[ \"$1\" = --build-info ] || exit 1\nprintf '%s\\n' '{body}'\n")
+    }
+    let daemon = rig.windows.root().join("bin/ck-subc");
+    fs::create_dir(daemon.parent().unwrap()).unwrap();
+    let saved = build_info(saved_version);
+    let installed = build_info(Some("0.60.0"));
+    let step = rig.file(
+        &daemon,
+        Some(saved.as_bytes()),
+        Some(installed.as_bytes()),
+        None,
+        None,
+    );
+    update(rig, vec![journaled(step, ChangeState::Done)]);
+    let store = rig.windows.root().join("config-store/approved.json");
+    fs::create_dir(store.parent().unwrap()).unwrap();
+    (daemon, store)
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_undo_version_floor_uses_the_saved_daemon_and_needs_no_store_key() {
+    for (prior, allowed) in [
+        (None, false),
+        (Some("0.58.9"), false),
+        (Some("0.59.0"), true),
+        (Some("0.60.1"), true),
+    ] {
+        let rig = Rig::new();
+        let (daemon, store) = daemon_update(&rig, prior);
+        let installed = fs::read(&daemon).unwrap();
+        fs::write(
+            store,
+            json!({"integrity":"sealed","mac":[0],"body":{"min_daemon_version":"0.59.0"}})
+                .to_string(),
+        )
+        .unwrap();
+        rig.env.skip_undo_prompt.set(!allowed);
+        let result = run(&rig);
+        if allowed {
+            assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+            assert!(rig.env.happened("prompt"));
+            assert_ne!(fs::read(daemon).unwrap(), installed);
+        } else {
+            assert_eq!(
+                result.outcome,
+                Outcome::RefusedBeforeChange,
+                "{}",
+                result.human()
+            );
+            assert_eq!(result.report.message.as_deref(), Some("Settings were changed at the Open level; this computer can't go back to a daemon older than 0.59.0"));
+            assert_eq!(fs::read(daemon).unwrap(), installed);
+            assert!(!rig.env.happened("prompt"));
+            assert!(!rig.env.happened("lock"));
+            assert!(!rig.env.happened("stop/restart"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_undo_rechecks_a_new_version_floor_after_the_stack_stops() {
+    let rig = Rig::new();
+    let (daemon, store) = daemon_update(&rig, Some("0.58.9"));
+    let installed = fs::read(&daemon).unwrap();
+    rig.env.change_on_stop.replace(Some(Box::new(move || {
+        fs::write(
+            store,
+            json!({"body":{"min_daemon_version":"0.59.0"}}).to_string(),
+        )
+        .unwrap();
+    })));
+    rig.env.skip_undo_prompt.set(true);
+    let result = run(&rig);
+    assert_eq!(
+        result.outcome,
+        Outcome::StoppedPartWay,
+        "{}",
+        result.human()
+    );
+    assert!(result
+        .human()
+        .contains("can't go back to a daemon older than 0.59.0"));
+    assert!(!rig.env.happened("prompt"));
+    assert!(rig.env.happened("stop/restart"));
+    assert!(!rig.env.happened("start"));
+    assert_eq!(fs::read(daemon).unwrap(), installed);
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_undo_refuses_an_unreadable_settings_store_but_not_an_absent_floor() {
+    for (contents, allowed) in [
+        (None, true),
+        (Some("{\"body\":{}}"), true),
+        (Some("[]"), false),
+        (Some("truncated"), false),
+    ] {
+        let rig = Rig::new();
+        let (_, store) = daemon_update(&rig, None);
+        if let Some(contents) = contents {
+            fs::write(store, contents).unwrap();
+        }
+        let result = run(&rig);
+        if allowed {
+            assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+        } else {
+            assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
+            assert_eq!(
+                result.report.message.as_deref(),
+                Some("Can't read the settings store to check which daemon versions can read it")
+            );
+            assert!(!rig.env.happened("prompt"));
+        }
+    }
+}
+
 #[test]
 fn upgrade_undo_retry_checks_the_running_daemon_without_stopping_it() {
     for platform in [

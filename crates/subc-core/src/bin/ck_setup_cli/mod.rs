@@ -11,7 +11,7 @@ use subc_core::setup::{self, CommandResult, CommandRunner, SystemCommandRunner};
 use super::{
     ck_hub_setup, ck_startup, ckni_refuses_to_ask, confirm_setup, confirm_setup_if_interactive,
     discover_connection_file, policy_root_cli, preview_rescan_restart_required, running_executable,
-    setup_no_change_summary, setup_unavailable_message, setup_would_ask, CkClient, CkError,
+    setup_no_change_summary, setup_unavailable_message, setup_would_ask, CkArgs, CkClient, CkError,
     Command,
 };
 
@@ -73,6 +73,25 @@ pub(super) async fn setup_command(
     ckni: bool,
     json: bool,
 ) -> Result<SetupCompletion, CkError> {
+    setup_command_inner(program, request, ckni, json, None).await
+}
+
+pub(super) async fn setup_command_at(
+    program: &Path,
+    request: &setup::SetupRequest,
+    ckni: bool,
+    args: &CkArgs,
+) -> Result<SetupCompletion, CkError> {
+    setup_command_inner(program, request, ckni, args.json, args.subc.as_deref()).await
+}
+
+async fn setup_command_inner(
+    program: &Path,
+    request: &setup::SetupRequest,
+    ckni: bool,
+    json: bool,
+    connection: Option<&Path>,
+) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation;
 
     let term = std::env::var("TERM").ok();
@@ -87,7 +106,7 @@ pub(super) async fn setup_command(
         .map_err(CkError::Message)?;
     let result = {
         let _events = session.event_scope();
-        run_setup(program, request, ckni, json, &session).await
+        run_setup(program, request, ckni, json, &session, connection).await
     };
     // The screen shows an error until it closes; ck prints it afterwards.
     let error = match &result {
@@ -104,13 +123,15 @@ async fn run_setup(
     ckni: bool,
     json: bool,
     session: &subc_core::setup::presentation::SetupSession,
+    connection: Option<&Path>,
 ) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation::{self, PartState, SetupEvent};
 
     let settings_path = subc_daemon::daemon_config::default_config_path();
-    let mut backend =
-        setup::SetupBackend::current_for_request(program, request).map_err(CkError::Message)?;
+    let mut backend = setup::SetupBackend::current_for_request(program, request, connection)
+        .map_err(CkError::Message)?;
     backend.set_rescan_preview(preview_rescan_restart_required);
+    backend.set_rescan_renderer(super::ck_rescan_text::print_rescan_table);
     let observed = backend.observe(request).map_err(CkError::Message)?;
     let plan = setup::plan_setup(&observed, request);
 

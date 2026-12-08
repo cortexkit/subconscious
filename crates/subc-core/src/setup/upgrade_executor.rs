@@ -52,6 +52,10 @@ pub enum RollbackDecision {
 }
 
 pub trait UpgradeExecutionBackend {
+    fn module_control_stopped(&self) -> bool {
+        false
+    }
+
     fn abort_before_activation(&mut self) -> Result<bool, String> {
         Ok(false)
     }
@@ -304,6 +308,14 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                     target,
                     stage,
                     detail,
+                });
+            }
+            Err(reason) if backend.module_control_stopped() => {
+                return Err(UpgradeExecutionFailure {
+                    target,
+                    stage,
+                    reason: include_deferred_bus_failure(reason, deferred_bus),
+                    report,
                 });
             }
             Err(reason) if stage == MESSAGE_BUS_STAGE => {

@@ -6,6 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+/// Version of the daemon library linked into the executable.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 mod activity;
 /// `app.open` starts a known operator app from its installed location. See
 /// the module for the ordered decision, the launch table, and the platform

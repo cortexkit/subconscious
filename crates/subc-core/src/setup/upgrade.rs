@@ -173,6 +173,41 @@ pub fn lock_and_discover_upgrade_targets_with_catalog(
     catalog: &[CatalogEntry],
     diagnostics: &mut Vec<String>,
 ) -> Result<UpgradeDiscovery, String> {
+    discover_cli_upgrade(
+        executable,
+        subc,
+        check_only,
+        json,
+        catalog,
+        diagnostics,
+        None,
+    )
+}
+
+#[doc(hidden)]
+pub fn authorize_cli_upgrade(connection: Option<&Path>) -> Result<super::ModuleControl, String> {
+    let root = load_current_inventory_root()?;
+    let platform = super::runtime::RuntimePlatform::current();
+    let paths = super::runtime::session_runtime_paths(
+        platform,
+        &root.join("bin"),
+        &super::apply::user_home()?,
+    );
+    let control = super::ModuleControl::new(connection, "ck upgrade")?;
+    control.preflight(&paths, platform)?;
+    Ok(control)
+}
+
+#[doc(hidden)]
+pub fn discover_cli_upgrade(
+    executable: &Path,
+    subc: Option<&Path>,
+    check_only: bool,
+    json: bool,
+    catalog: &[CatalogEntry],
+    diagnostics: &mut Vec<String>,
+    module_control: Option<super::ModuleControl>,
+) -> Result<UpgradeDiscovery, String> {
     let hold = if check_only {
         None
     } else {
@@ -182,7 +217,11 @@ pub fn lock_and_discover_upgrade_targets_with_catalog(
         let root = load_current_inventory_root()?;
         let manifest = root.join("installer-manifest.json");
         if super::install_journal::Journal::exists(&manifest)? {
-            if let Some(finished) = recover_upgrade(executable, || subc.map(Path::to_owned))? {
+            if let Some(finished) = recover_upgrade_with_control(
+                executable,
+                || subc.map(Path::to_owned),
+                module_control,
+            )? {
                 return Ok(UpgradeDiscovery::Recovered(finished));
             }
         } else {
@@ -228,6 +267,14 @@ pub(super) fn recover_upgrade(
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<Option<Option<u64>>, String> {
+    recover_upgrade_with_control(executable, connection, None)
+}
+
+fn recover_upgrade_with_control(
+    executable: &Path,
+    connection: impl FnOnce() -> Option<PathBuf>,
+    module_control: Option<super::ModuleControl>,
+) -> Result<Option<Option<u64>>, String> {
     let root = load_current_inventory_root()?;
     let platform = super::runtime::RuntimePlatform::current();
     let paths = super::runtime::session_runtime_paths(
@@ -237,12 +284,13 @@ pub(super) fn recover_upgrade(
     );
     let manifest = root.join("installer-manifest.json");
     let finished = super::upgrade_backup::recover(&root, || {
-        super::install_journal::system::recover_locked(
+        super::install_journal::system::recover_with_module_control(
             &manifest,
             executable,
             connection,
             &paths,
             &mut super::runtime::SystemCommandRunner,
+            module_control,
         )
     })?;
     let inventory = Inventory::read(
@@ -904,6 +952,7 @@ pub fn observed_upgrade_targets(
 /// surface. Daemon activation deliberately uses the OS service manager rather
 /// than a supervisor restart request.
 pub struct SystemUpgradeBackend {
+    module_control: Option<super::ModuleControl>,
     app_hold: Option<InstallHold>,
     rollback_prompt: Option<journal::RollbackPrompt>,
     runner: Box<dyn super::runtime::CommandRunner>,
@@ -1020,6 +1069,11 @@ impl Lines {
 }
 
 impl SystemUpgradeBackend {
+    #[doc(hidden)]
+    pub fn set_module_control(&mut self, control: Option<super::ModuleControl>) {
+        self.module_control = control;
+    }
+
     pub(super) fn retain_app_hold(&mut self, hold: InstallHold) {
         self.app_hold = Some(hold);
     }
@@ -1138,6 +1192,7 @@ impl SystemUpgradeBackend {
             .collect();
         Self {
             platform,
+            module_control: None,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),
             plexus_admin_verified: false,
@@ -1529,6 +1584,12 @@ impl SystemUpgradeBackend {
 }
 
 impl UpgradeExecutionBackend for SystemUpgradeBackend {
+    fn module_control_stopped(&self) -> bool {
+        self.module_control
+            .as_ref()
+            .is_some_and(super::ModuleControl::stopped)
+    }
+
     fn pause_rollback_prompt(&mut self) -> Result<(), String> {
         self.pause_app_rollback()
     }
@@ -1655,7 +1716,11 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .subc
             .clone()
             .unwrap_or_else(subc_daemon::bootstrap::connection_file_path);
-        let mut control = super::bus_control_at(&self.executable, &connection);
+        let mut control = super::bus_control_for_setup(
+            &self.executable,
+            Some(&connection),
+            self.module_control.clone(),
+        );
         self.configure_bus_with_control(target, &connection, &mut *control)
     }
 
@@ -1785,11 +1850,22 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let module_id = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
-        let output = self.run_ck(&["module", "restart", module_id, "--drain-ms", &drain])?;
-        if !output.contains("restart") {
-            return Err(format!(
-                "restart command returned no initiation acknowledgement for {target}"
-            ));
+        if let Some(control) = &self.module_control {
+            control
+                .restart(
+                    module_id,
+                    Some(drain.parse::<u64>().map_err(|error| error.to_string())?),
+                )
+                .map_err(|error| {
+                    error.exited(&format!("module restart {module_id} --drain-ms {drain}"))
+                })?;
+        } else {
+            let output = self.run_ck(&["module", "restart", module_id, "--drain-ms", &drain])?;
+            if !output.contains("restart") {
+                return Err(format!(
+                    "restart command returned no initiation acknowledgement for {target}"
+                ));
+            }
         }
         Ok(format!(
             "initiation acknowledged; drain={}s",
@@ -1823,6 +1899,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let paths = self.runtime_paths()?;
         let platform = super::runtime::RuntimePlatform::current();
         let mut recovery = super::install_journal::system::SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform,
@@ -1857,6 +1934,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             completion_timeout,
             || self.daemon_ready(),
         )?;
+        if let Some(module_control) = &self.module_control {
+            module_control.authorize_after_first_start()?;
+        }
         Ok(format!(
             "daemon service is live and healthy {:.0}s after restart (budget {}s)",
             started.elapsed().as_secs_f64(),
@@ -2656,6 +2736,7 @@ pub(super) mod tests {
     #[cfg(unix)]
     fn isolated_backend(root: &Path, target: UpgradeTarget) -> SystemUpgradeBackend {
         SystemUpgradeBackend {
+            module_control: None,
             platform: AlphaTarget::LinuxX64,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),
@@ -2904,6 +2985,7 @@ pub(super) mod tests {
         inventory.record("managed-binary", destination, Map::new());
         inventory.save().unwrap();
         SystemUpgradeBackend {
+            module_control: None,
             platform: AlphaTarget::LinuxX64,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),
@@ -3333,6 +3415,7 @@ exit 1
         inventory.record("managed-binary", &aft_path, Map::new());
 
         let mut backend = SystemUpgradeBackend {
+            module_control: None,
             platform: AlphaTarget::LinuxX64,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),
@@ -3391,6 +3474,7 @@ exit 1
         let inventory =
             Inventory::load(root.join("installer-manifest.json"), "linux-x64").expect("inventory");
         let mut backend = SystemUpgradeBackend {
+            module_control: None,
             platform: AlphaTarget::LinuxX64,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),

@@ -3,6 +3,7 @@ use crate::setup::runtime::{CommandRunner, RuntimePaths, RuntimePlatform};
 use std::path::{Path, PathBuf};
 
 pub(in crate::setup) struct SystemRecovery<'a, R> {
+    pub module_control: Option<crate::setup::ModuleControl>,
     pub executable: &'a Path,
     pub connection: Option<&'a Path>,
     pub platform: RuntimePlatform,
@@ -25,6 +26,7 @@ impl<R: CommandRunner> SystemRecovery<'_, R> {
         declaration: Option<&'a Build>,
     ) -> activation::system::SystemControl<'a, R> {
         activation::system::SystemControl {
+            module_control: self.module_control.clone(),
             executable: self.executable,
             connection: self.connection,
             platform: self.platform,
@@ -105,12 +107,13 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
     }
 }
 
-pub(in crate::setup) fn recover_locked(
+pub(in crate::setup) fn recover_with_module_control(
     manifest: &Path,
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
     paths: &RuntimePaths,
     runner: &mut impl CommandRunner,
+    module_control: Option<crate::setup::ModuleControl>,
 ) -> Result<(), String> {
     super::retired::sweep(manifest)?;
     if let Some(journal) = Journal::open(manifest)? {
@@ -128,6 +131,7 @@ pub(in crate::setup) fn recover_locked(
             None
         };
         let mut recovery = SystemRecovery {
+            module_control,
             executable,
             connection: connection.as_deref(),
             platform: RuntimePlatform::current(),

@@ -80,6 +80,7 @@ fn interrupted_directory_placement_restores_the_whole_previous_tree() {
         let _lock = InstallHold::take(&manifest, "test recovery", Duration::ZERO).unwrap();
         let platform = RuntimePlatform::current();
         let mut recovery = SystemRecovery {
+            module_control: None,
             executable: &root.join("no-executable-needed"),
             connection: None,
             platform,

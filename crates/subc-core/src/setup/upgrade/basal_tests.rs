@@ -443,12 +443,13 @@ fn basal_interrupted_cut_recovers_old_pair_then_starts_it() {
     let _lock =
         InstallLock::acquire_within(&manifest, "basal test recovery", install_lock::WAIT).unwrap();
     fixture.runner.expect_new_on_start = false;
-    crate::setup::install_journal::system::recover_locked(
+    crate::setup::install_journal::system::recover_with_module_control(
         &manifest,
         &ck,
         || None,
         &paths,
         &mut fixture.runner,
+        None,
     )
     .unwrap();
     fixture.runner.assert_pair(false);

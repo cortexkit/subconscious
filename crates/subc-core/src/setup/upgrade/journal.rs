@@ -91,6 +91,7 @@ impl SystemUpgradeBackend {
         paths: &super::super::runtime::RuntimePaths,
     ) -> BTreeMap<String, Result<Option<Live>, String>> {
         let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform: super::super::runtime::RuntimePlatform::current(),
@@ -154,6 +155,7 @@ impl SystemUpgradeBackend {
             }
         };
         let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform,
@@ -188,6 +190,7 @@ impl SystemUpgradeBackend {
         let paths = self.runtime_paths()?;
         let platform = super::super::runtime::RuntimePlatform::current();
         let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform,
@@ -344,6 +347,7 @@ impl SystemUpgradeBackend {
         };
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform: super::super::runtime::RuntimePlatform::current(),
@@ -406,6 +410,7 @@ impl SystemUpgradeBackend {
         let destination = self.target(target)?.destination.clone();
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform: super::super::runtime::RuntimePlatform::current(),
@@ -419,6 +424,7 @@ impl SystemUpgradeBackend {
     pub(super) fn close_upgrade_journal(&mut self, commit: bool) -> Result<(), String> {
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform: super::super::runtime::RuntimePlatform::current(),

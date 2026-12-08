@@ -213,19 +213,26 @@ async fn apply_command(
             Vec::new()
         });
     let discovery = setup::with_upgrade_output(json, || {
-        setup::lock_and_discover_upgrade_targets_with_catalog(
+        let module_control = if check || dry_run {
+            None
+        } else {
+            Some(setup::authorize_cli_upgrade(connection_path.as_deref())?)
+        };
+        let discovery = setup::discover_cli_upgrade(
             executable,
-            subc,
+            connection_path.as_deref(),
             check || dry_run,
             json,
             &catalog,
             &mut diagnostics,
-        )
+            module_control.clone(),
+        )?;
+        Ok::<_, String>((discovery, module_control))
     });
     for detail in diagnostics {
         tracing::debug!(%detail, "Installed version discovery");
     }
-    let discovery = discovery.map_err(CkError::rejected)?;
+    let (discovery, module_control) = discovery.map_err(CkError::rejected)?;
     let (install_hold, discovered) = match discovery {
         setup::UpgradeDiscovery::Ready(hold, discovered) => (hold, discovered),
         setup::UpgradeDiscovery::Recovered(finished) => {
@@ -427,6 +434,7 @@ async fn apply_command(
                 },
             )
             .map_err(CkError::rejected)?;
+            backend.set_module_control(module_control);
             backend.set_supervised_modules(observed.supervised_modules.clone());
             for &target in &observed.roster {
                 if let setup::UpgradeState::UpdateAvailable { from, to, .. } =

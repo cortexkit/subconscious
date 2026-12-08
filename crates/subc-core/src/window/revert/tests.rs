@@ -31,6 +31,7 @@ struct Rig {
 #[derive(Default)]
 struct Fake {
     events: RefCell<Vec<String>>,
+    skip_undo_prompt: Cell<bool>,
     prompt: RefCell<Option<String>>,
     platform: Cell<Option<RuntimePlatform>>,
     refusal: Cell<Option<&'static str>>,
@@ -88,6 +89,9 @@ impl Environment for Fake {
             change();
         }
         self.refusal.get().map_or(Ok(()), |error| Err(error.into()))
+    }
+    fn undo_needs_confirmation(&self) -> bool {
+        !self.skip_undo_prompt.get()
     }
     fn lock(&self) -> Result<Box<dyn StackOps + '_>, String> {
         self.event("lock");

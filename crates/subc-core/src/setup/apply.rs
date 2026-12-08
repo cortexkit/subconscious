@@ -48,6 +48,7 @@ pub struct SetupBackend {
     inventory: Inventory,
     runner: Box<dyn CommandRunner>,
     bus_control: Box<dyn bus::BusControl>,
+    module_control: Option<super::ModuleControl>,
     artifacts: ReleaseArtifactSource,
     runtime_status: RuntimeStatus,
     uninstall_report: Option<uninstall::UninstallReport>,
@@ -55,6 +56,7 @@ pub struct SetupBackend {
     /// module never rewinds another module or the daemon runtime.
     component_steps: BTreeMap<Component, ComponentSteps>,
     rescan_preview: Option<RescanPreview>,
+    render_rescan: Option<fn(&Value)>,
     presentation_parts: BTreeMap<Component, super::presentation::SetupPart>,
     active_part: Option<Component>,
 }
@@ -132,6 +134,7 @@ impl SetupBackend {
     pub fn current_for_request(
         executable: impl Into<PathBuf>,
         request: &SetupRequest,
+        connection: Option<&Path>,
     ) -> Result<Self, String> {
         // Opening the inventory can create lock files or recover an install.
         // Check the desktop session before either can happen.
@@ -141,7 +144,7 @@ impl SetupBackend {
         {
             runtime::preflight_macos(&mut SystemCommandRunner)?;
         }
-        Self::current_with_preview(executable, request.dry_run)
+        Self::current_with_connection(executable, request.dry_run, !request.uninstall, connection)
     }
 
     #[doc(hidden)]
@@ -149,12 +152,28 @@ impl SetupBackend {
         executable: impl Into<PathBuf>,
         preview: bool,
     ) -> Result<Self, String> {
+        Self::current_with_connection(executable, preview, true, None)
+    }
+
+    fn current_with_connection(
+        executable: impl Into<PathBuf>,
+        preview: bool,
+        authorize: bool,
+        connection: Option<&Path>,
+    ) -> Result<Self, String> {
         let executable = executable.into();
         let platform = RuntimePlatform::current();
         let data_dir = data_directory()?;
         let binary_home = data_dir.join("bin");
         let runtime_home = user_home()?;
         let runtime_paths = runtime::session_runtime_paths(platform, &binary_home, &runtime_home);
+        let module_control = if !preview && authorize {
+            let control = super::ModuleControl::new(connection, "ck setup")?;
+            control.preflight(&runtime_paths, platform)?;
+            Some(control)
+        } else {
+            None
+        };
         // Loads during recovery share this process's lock instead of waiting
         // on it. The inventory then keeps it held through planning.
         let manifest = data_dir.join("installer-manifest.json");
@@ -192,12 +211,17 @@ impl SetupBackend {
                 .parent()
                 .ok_or("installer manifest has no parent")?;
             super::upgrade_backup::recover(root, || {
-                super::install_journal::system::recover_locked(
+                super::install_journal::system::recover_with_module_control(
                     &manifest,
                     &executable,
-                    || None,
+                    || {
+                        module_control
+                            .as_ref()
+                            .and_then(super::ModuleControl::connection)
+                    },
                     &runtime_paths,
                     &mut SystemCommandRunner,
+                    module_control.clone(),
                 )
             })?;
             let current = Inventory::read(manifest.clone(), &platform_label)?;
@@ -214,7 +238,12 @@ impl SetupBackend {
             )?
         };
         Ok(Self {
-            bus_control: super::bus_control(&executable),
+            bus_control: super::bus_control_for_setup(
+                &executable,
+                connection,
+                module_control.clone(),
+            ),
+            module_control,
             executable,
             paths: SetupPaths {
                 data_dir: data_dir.clone(),
@@ -233,6 +262,7 @@ impl SetupBackend {
             uninstall_report: None,
             component_steps: BTreeMap::new(),
             rescan_preview: None,
+            render_rescan: None,
             presentation_parts: BTreeMap::new(),
             active_part: None,
         })
@@ -242,6 +272,11 @@ impl SetupBackend {
     /// second CLI process that could connect to a different daemon.
     pub fn set_rescan_preview(&mut self, preview: RescanPreview) {
         self.rescan_preview = Some(preview);
+    }
+
+    #[doc(hidden)]
+    pub fn set_rescan_renderer(&mut self, render: fn(&Value)) {
+        self.render_rescan = Some(render);
     }
 
     pub fn observe(&mut self, request: &SetupRequest) -> Result<SetupObserved, String> {
@@ -898,11 +933,37 @@ impl SetupBackend {
             .unwrap_or_else(|| super::synapse::check_backend(&self.paths.binary_home))
     }
 
-    fn run_ck(&self, args: &[&str]) -> Result<(), String> {
+    fn apply_rescan(&self) -> Result<(), String> {
         #[cfg(feature = "test-support")]
         if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
             return Ok(());
         }
+        if let Some(control) = &self.module_control {
+            let result = control.rescan();
+            if super::presentation::is_listening() {
+                super::presentation::log(format!("$ {} module rescan", self.executable.display()));
+                match &result {
+                    Ok(reply) => {
+                        if let Some(render) = self.render_rescan {
+                            render(reply);
+                        }
+                    }
+                    Err(error) => super::presentation::log(&error.text),
+                }
+            }
+            return result
+                .map(|_| ())
+                .map_err(|error| error.failed("module rescan"));
+        }
+        #[cfg(not(test))]
+        return Err("setup has no module-control session".into());
+        #[cfg(test)]
+        self.fixture_rescan()
+    }
+
+    #[cfg(test)]
+    fn fixture_rescan(&self) -> Result<(), String> {
+        let args = ["module", "rescan"];
         let output = Command::new(&self.executable)
             .args(args)
             .output()
@@ -2028,6 +2089,7 @@ mod tests {
         let inventory = Inventory::load(&inventory_path, "linux-x64").unwrap();
         SetupBackend {
             bus_control: crate::setup::bus_control(&binary_home.join("ck")),
+            module_control: None,
             executable: binary_home.join("ck"),
             paths: SetupPaths {
                 data_dir: root.join("data"),
@@ -2052,6 +2114,7 @@ mod tests {
             uninstall_report: None,
             component_steps: BTreeMap::new(),
             rescan_preview: None,
+            render_rescan: None,
             presentation_parts: BTreeMap::new(),
             active_part: None,
         }
@@ -2143,6 +2206,7 @@ mod adoption_tests {
         inventory.record("binary-placement", &executable, Map::new());
         let mut backend = SetupBackend {
             bus_control: crate::setup::bus_control(&executable),
+            module_control: None,
             executable: executable.clone(),
             paths: SetupPaths {
                 data_dir: root.join("data"),
@@ -2167,6 +2231,7 @@ mod adoption_tests {
             uninstall_report: None,
             component_steps: BTreeMap::new(),
             rescan_preview: None,
+            render_rescan: None,
             presentation_parts: BTreeMap::new(),
             active_part: None,
         };
@@ -2215,6 +2280,7 @@ mod adoption_tests {
         inventory.record("binary-placement", &executable, bootstrap);
         let mut backend = SetupBackend {
             bus_control: crate::setup::bus_control(&executable),
+            module_control: None,
             executable: executable.clone(),
             paths: SetupPaths {
                 data_dir: root.join("data"),
@@ -2239,6 +2305,7 @@ mod adoption_tests {
             uninstall_report: None,
             component_steps: BTreeMap::new(),
             rescan_preview: None,
+            render_rescan: None,
             presentation_parts: BTreeMap::new(),
             active_part: None,
         };

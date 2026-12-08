@@ -13,6 +13,8 @@ use subc_transport::{
     connection_file::{ConnectionInfo, Endpoint, LocalEndpoint, SCHEMA_VERSION},
 };
 
+/// Tests keep scratch and socket names short: a macOS Unix socket path must be
+/// shorter than 104 bytes, and CI scratch roots already use most of that.
 fn script(
     connection: &Path,
     socket: &Path,
@@ -159,9 +161,9 @@ fn preflight(control: &ModuleControl, root: &Path) -> Result<(), String> {
 
 #[test]
 fn defaults_keep_the_existing_module_control_sequence_on_one_socket() {
-    let root = ScratchDir::new("owner-control-default");
+    let root = ScratchDir::new("oc-default");
     let conn = root.join("connection.json");
-    let worker = script(&conn, &root.join("local.sock"), |mut stream| {
+    let worker = script(&conn, &root.join("s.sock"), |mut stream| {
         Box::pin(async move {
             auth(&mut stream, false, 0).await;
             restart(&mut stream, "first").await;
@@ -214,9 +216,9 @@ fn defaults_keep_the_existing_module_control_sequence_on_one_socket() {
 fn module_control_grant_expiry_is_measured_from_reply_receipt() {
     static CLOCK: AtomicU64 = AtomicU64::new(0);
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-    let root = ScratchDir::new("owner-control-expiry");
+    let root = ScratchDir::new("oc-expiry");
     let conn = root.join("connection.json");
-    let worker = script(&conn, &root.join("local.sock"), |mut stream| {
+    let worker = script(&conn, &root.join("s.sock"), |mut stream| {
         Box::pin(async move {
             // Simulate two minutes passing between request and approval.
             exchange_before_reply(
@@ -246,9 +248,9 @@ fn module_control_grant_expiry_is_measured_from_reply_receipt() {
 
 #[test]
 fn new_connection_must_authorize_and_a_decline_sends_no_module_request() {
-    let root = ScratchDir::new("owner-control-reconnect");
+    let root = ScratchDir::new("oc-reconnect");
     let conn = root.join("connection.json");
-    let first = script(&conn, &root.join("first.sock"), |mut stream| {
+    let first = script(&conn, &root.join("s1.sock"), |mut stream| {
         Box::pin(async move {
             auth(&mut stream, true, 900_000).await;
             restart(&mut stream, "first").await;
@@ -258,7 +260,7 @@ fn new_connection_must_authorize_and_a_decline_sends_no_module_request() {
     preflight(&control, &root).unwrap();
     assert!(control.restart("first", Some(30000)).is_ok());
     first.join().unwrap();
-    let second = script(&conn, &root.join("second.sock"), |mut stream| {
+    let second = script(&conn, &root.join("s2.sock"), |mut stream| {
         Box::pin(async move {
             exchange(
                 &mut stream,
@@ -282,7 +284,7 @@ fn new_connection_must_authorize_and_a_decline_sends_no_module_request() {
 
 #[test]
 fn stopped_stack_uses_disk_and_denial_reports_only_the_early_start() {
-    let root = ScratchDir::new("owner-control-start");
+    let root = ScratchDir::new("oc-start");
     let conn = root.join("connection.json");
     let daemon = root.join("ck-subc");
     let settings = root.join("daemon.jsonc");
@@ -299,7 +301,7 @@ fn stopped_stack_uses_disk_and_denial_reports_only_the_early_start() {
     let mut server = None;
     let error = control
         .preflight_with(&daemon, &store, &settings, || {
-            server = Some(script(&conn, &root.join("local.sock"), |mut stream| {
+            server = Some(script(&conn, &root.join("s.sock"), |mut stream| {
                 Box::pin(async move {
                     exchange(
                         &mut stream,
@@ -324,7 +326,7 @@ fn stopped_stack_uses_disk_and_denial_reports_only_the_early_start() {
 
 #[test]
 fn failed_early_start_falls_back_to_first_connection_and_old_daemon_proceeds() {
-    let root = ScratchDir::new("owner-control-fallback");
+    let root = ScratchDir::new("oc-fallback");
     let conn = root.join("connection.json");
     let daemon = root.join("ck-subc");
     let settings = root.join("daemon.jsonc");
@@ -339,7 +341,7 @@ fn failed_early_start_falls_back_to_first_connection_and_old_daemon_proceeds() {
         })
         .unwrap();
     assert!(attempted);
-    let server = script(&conn, &root.join("local.sock"), |mut stream| {
+    let server = script(&conn, &root.join("s.sock"), |mut stream| {
         Box::pin(async move {
             exchange(
                 &mut stream,
@@ -364,7 +366,7 @@ fn failed_early_start_falls_back_to_first_connection_and_old_daemon_proceeds() {
 
 #[test]
 fn stamped_store_without_daemon_layer_ignores_pending_file() {
-    let root = ScratchDir::new("owner-control-stamped");
+    let root = ScratchDir::new("oc-stamped");
     let settings = root.join("daemon.jsonc");
     let mut body = subc_daemon::config_store::StoreBody::default();
     fs::write(&settings, "{\"confirm_module_control\":true}").unwrap();
@@ -388,7 +390,7 @@ fn stamped_store_without_daemon_layer_ignores_pending_file() {
 
 #[test]
 fn undo_skips_only_for_an_active_false_from_the_owner_local_daemon() {
-    let root = ScratchDir::new("owner-control-undo");
+    let root = ScratchDir::new("oc-undo");
     let conn = root.join("connection.json");
     assert!(update_undo_needs_confirmation(Some(&conn)));
     for (index, setting, must_confirm) in [
@@ -398,7 +400,7 @@ fn undo_skips_only_for_an_active_false_from_the_owner_local_daemon() {
     ] {
         let worker = script(
             &conn,
-            &root.join(format!("local-{index}.sock")),
+            &root.join(format!("s{index}.sock")),
             move |mut stream| {
                 Box::pin(async move {
                     exchange(&mut stream, json!({"op":"config.show","module_id":"daemon","through":"user"}), FrameType::Response, json!({

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.58.6
+
+- Test only: use a fixture process that is not a group leader for the stale-PID adoption assertion.
+
 ## 0.58.5
 
 - On macOS, declared operations requested through the trusted Alfonso Desktop

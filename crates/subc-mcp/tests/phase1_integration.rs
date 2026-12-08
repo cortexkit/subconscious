@@ -5425,6 +5425,18 @@ fn mcp_module_spec(
 }
 
 fn fake_aft_stub_command() -> (PathBuf, Vec<String>) {
+    // Archive timestamps can predate the shard's fresh checkout; use its staged fixture directly.
+    if let Some(root) = env::var_os("SUBC_TEST_FIXTURE_ROOT") {
+        let candidate = PathBuf::from(root)
+            .join("default")
+            .join(format!("fake-aft-stub{}", env::consts::EXE_SUFFIX));
+        assert!(
+            candidate.is_file(),
+            "missing archived fixture: {}",
+            candidate.display()
+        );
+        return (candidate, Vec::new());
+    }
     if let Some(path) = option_env!("CARGO_BIN_EXE_fake-aft-stub") {
         return (PathBuf::from(path), Vec::new());
     }

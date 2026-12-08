@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.102
+
+- Keep `ck health` text metric ordering stable across builds with different JSON map features.
+
 ## 0.24.101
 
 - `ck setup` grants AFT and Magic Context `list` and `read` on the vault's `embedding-provider`

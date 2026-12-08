@@ -3653,6 +3653,31 @@ fn fixture_build_holds_the_cross_process_lock() {
         .unwrap();
 }
 
+fn archived_fixture(root: PathBuf, cargo_args: &[&str]) -> Result<PathBuf, String> {
+    // Archive runners have the fixture executables, not Cargo's build cache.
+    // Keep each feature variant separate: e.g. the config gate needs desktop
+    // approval, but tests asking for the plain daemon must not get that build.
+    let variant = match cargo_args.windows(2).find(|pair| pair[0] == "--features") {
+        None => "default",
+        Some([_, "test-support"]) => "test-support",
+        Some(
+            [_, "subc-core/test-support,subc-daemon/test-support,subc-daemon/dev-desktop-approval"],
+        ) => "desktop-approval",
+        Some(pair) => return Err(format!("no archived fixture variant for {pair:?}")),
+    };
+    let target = cargo_args
+        .windows(2)
+        .find(|pair| pair[0] == "--bin" || pair[0] == "--example")
+        .ok_or("fixture Cargo command must name a binary or example")?[1];
+    let artifact = root
+        .join(variant)
+        .join(format!("{target}{}", std::env::consts::EXE_SUFFIX));
+    if !artifact.is_file() {
+        return Err(format!("missing archived fixture: {}", artifact.display()));
+    }
+    Ok(artifact)
+}
+
 fn ensure_binary(workspace: &Path, cargo_args: &[&str]) -> PathBuf {
     type BuildResults = HashMap<Vec<String>, Result<BinaryFixture, String>>;
     static BUILD_RESULTS: OnceLock<Mutex<BuildResults>> = OnceLock::new();
@@ -3664,6 +3689,9 @@ fn ensure_binary(workspace: &Path, cargo_args: &[&str]) -> PathBuf {
     let result = results
         .entry(key)
         .or_insert_with(|| build_binary_fixture(workspace, || {
+            if let Some(root) = std::env::var_os("SUBC_TEST_FIXTURE_ROOT") {
+                return archived_fixture(root.into(), cargo_args);
+            }
             let output = Command::new("cargo")
             .args(cargo_args)
             .current_dir(workspace)

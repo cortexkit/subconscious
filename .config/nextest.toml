@@ -1,0 +1,80 @@
+nextest-version = "0.9.152"
+
+# These files are looked up beside the test binaries, not through Cargo's
+# integration-test metadata. The archive job builds them before archiving.
+[profile.ci]
+archive.include = [
+    { path = "ci-test-fixtures", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/ck-subc-under-test", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/ck-subc-under-test.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/doctor-module-fixture", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/doctor-module-fixture.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/config-gate-fixture", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/config-gate-fixture.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/ckdev-resource-helper", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/ckdev-resource-helper.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/fake-aft-stub", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/fake-aft-stub.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/script-runner-fixture", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/script-runner-fixture.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/script-runner-python-fixture", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/script-runner-python-fixture.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/subc-os-admission-fixture", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/ckdev-os-keychain", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/ckdev-os-keychain.exe", relative-to = "target", on-missing = "ignore" },
+]
+
+# Locks that only guard process-local environment, descriptors, or tracing
+# subscribers need no group: each nextest test already has a fresh process.
+[test-groups]
+bus-fixtures = { max-threads = 1 }
+operator-confirm = { max-threads = 1 }
+daemon-recovery = { max-threads = 1 }
+run-dir-ownership = { max-threads = 1 }
+machine-id = { max-threads = 1 }
+daemon-shutdown = { max-threads = 1 }
+ck-activity = { max-threads = 1 }
+durable-terminals = { max-threads = 1 }
+
+[[profile.default.overrides]]
+# The acceptance gates and federation rig lock limit the number of real
+# brokers and daemons competing with the tests' latency bounds on one host.
+filter = 'package(ck-bus) & binary(/^(account_identity|census|credential_delivery|dead_letter|grant_conformance|hub_module_issuance|install_bootstrap|membership|module_declaration|module_health|nats_federation_rig|revocation|sentinel|signer_outage|signer_shape|spawn_reconcile|spawn_stream|startup_retry|stream_upgrade|supervised_server|supervised_server_argv|user_jwt|vault_authorization)$/)'
+test-group = "bus-fixtures"
+
+[[profile.default.overrides]]
+# Keep the operator harness's serial limit for its six-module daemon fixture.
+filter = 'package(subc-client-rs) & binary(=real_daemon) & test(/^operator_confirm::/)'
+test-group = "operator-confirm"
+
+[[profile.default.overrides]]
+# Each recovery test can start several copies of the daemon and kill or
+# restart them mid-operation. Keep the rig mutex's host concurrency limit.
+filter = 'package(subc-daemon) & test(/^bootstrap::recovery_tests::/)'
+test-group = "daemon-recovery"
+
+[[profile.default.overrides]]
+# Preserve the fixture's daemon gate for the run-directory claims.
+filter = 'package(subc-core) & binary(=run_dir_ownership)'
+test-group = "run-dir-ownership"
+
+[[profile.default.overrides]]
+# Preserve the fixture's daemon gate for the live machine-ID checks.
+filter = 'package(subc-core) & binary(=machine_id)'
+test-group = "machine-id"
+
+[[profile.default.overrides]]
+# Keep the live shutdown and route-drain fixtures from competing with one another.
+filter = 'package(subc-core) & binary(=daemon_shutdown)'
+test-group = "daemon-shutdown"
+
+[[profile.default.overrides]]
+# Keep the activity CLI's real daemon fixtures serialized as under libtest.
+filter = 'package(subc-core) & binary(=ck_activity)'
+test-group = "ck-activity"
+
+[[profile.default.overrides]]
+# Concurrent terminal daemons can starve catalog registration in neighboring
+# tests. Limit them here because the libtest permit is process-local.
+filter = 'package(subc-core) & binary(=durable_terminals)'
+test-group = "durable-terminals"

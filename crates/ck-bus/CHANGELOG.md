@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.44
+
+- Run the supervised activity-reader test with its prebuilt fixture in CI, while retaining the local Cargo build fallback.
+
 ## 0.13.43
 
 - Declare `message-bus/v1`, so other modules' settings can say they need the local message bus.

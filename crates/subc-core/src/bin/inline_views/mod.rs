@@ -116,6 +116,20 @@ pub(super) fn health(modules: &[Value], verbose: bool) {
     }
 }
 
+pub(super) fn print_probe_metrics(metrics: Option<&mut Value>, verbose: bool) {
+    let Some(metrics) = metrics.filter(|metrics| !metrics.is_null()) else {
+        println!("  metrics: none");
+        return;
+    };
+    // Keep the text order stable even if serde_json preserves insertion order.
+    metrics.sort_all_objects();
+    if verbose {
+        super::print_metrics_tree(metrics, 1);
+    } else {
+        super::print_headline_metrics(metrics, 1);
+    }
+}
+
 /// The human-readable health line for a health-list entry or a probe reply:
 /// the module's `summary` when it sent one, otherwise the fixed line for its
 /// status. Never the module's operator `detail`.

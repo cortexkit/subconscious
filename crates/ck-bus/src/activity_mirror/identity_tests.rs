@@ -169,6 +169,18 @@ fn artifact(args: &[&str], name: &str) -> PathBuf {
 fn reader_fixture() -> &'static std::path::Path {
     static EXE: OnceLock<PathBuf> = OnceLock::new();
     EXE.get_or_init(|| {
+        if let Some(root) = std::env::var_os("SUBC_TEST_FIXTURE_ROOT") {
+            let fixture = PathBuf::from(root)
+                .join("default")
+                .join("activity-reader")
+                .with_extension(std::env::consts::EXE_EXTENSION);
+            assert!(
+                fixture.is_file(),
+                "missing archived fixture: {}",
+                fixture.display()
+            );
+            return cortexkit_test_support::ckdev_binary(fixture);
+        }
         cortexkit_test_support::ckdev_binary(artifact(
             &["build", "-p", "ck-bus", "--example", "activity-reader"],
             "activity-reader",

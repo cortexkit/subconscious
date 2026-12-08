@@ -1,0 +1,33 @@
+name: Prune nextest build caches
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+
+concurrency:
+  group: prune-nextest-cache
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    # This job only operates on cache metadata. Do not check out or execute
+    # code from the triggering run with the cache-deletion token.
+    if: ${{ github.event.workflow_run.event == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Keep the newest master cache for each test build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for lane in Linux-workspace-without-daemon Linux-daemon Windows-workspace-without-daemon Windows-daemon; do
+            ids=$(gh cache list --ref refs/heads/master --key "nextest-target-v2-$lane-" \
+              --limit 100 --sort created_at --order desc --json id --jq '.[1:] | .[].id')
+            for id in $ids; do gh cache delete "$id"; done
+          done

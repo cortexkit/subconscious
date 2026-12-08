@@ -174,6 +174,8 @@ mod tests {
             // Ignored benchmark inputs, not startup overrides.
             ("resource_totals/latency_bench.rs", 2),
             ("run_dir_lock.rs", 2),
+            // The stale-PID adoption probe reads its sibling PID only in tests.
+            ("supervise/live_upgrade.rs", 1),
             // Executable path resolution uses PATH and Windows SystemRoot.
             ("supervise/spawn.rs", 4),
             ("systemd_kill_mode.rs", 1),

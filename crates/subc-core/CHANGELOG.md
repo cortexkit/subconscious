@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.109
+
+- `ck setup` on a fresh computer grants AFT and Magic Context their vault access right after the Credential Vault is installed, not while placing them, when `ck auth` does not exist yet. Before this, a fresh install stopped at AFT. Without a vault, no part asks for grants.
+
 ## 0.24.108
 
 - Add `ck setup --stream` for interactive setup over JSON Lines, including

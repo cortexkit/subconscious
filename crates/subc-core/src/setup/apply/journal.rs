@@ -4,6 +4,47 @@ use crate::setup::install_journal::{
 };
 use crate::setup::planner::{execute_setup_with_prepare, ExecutionMode};
 
+/// Whether an operation waits until the vault's transaction is committed
+/// instead of running inside its own part's transaction. The message-plane
+/// steps need the live vault; so do the grants of parts placed before the
+/// vault (AFT, Magic Context), because grants run `ck auth`, which the vault
+/// installs.
+fn runs_after_vault(operation: &SetupOperation, uninstall: bool) -> bool {
+    match operation {
+        SetupOperation::GrantMessageKeys
+        | SetupOperation::ConfigureMessageHub
+        | SetupOperation::ConfigureMessageBus => true,
+        SetupOperation::GrantComponentVault { component } => {
+            !uninstall && *component < Component::Claustrum
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn grants_of_parts_placed_before_the_vault_run_after_its_transaction() {
+    for component in [Component::Aft, Component::Mc] {
+        let grant = SetupOperation::GrantComponentVault { component };
+        assert!(runs_after_vault(&grant, false), "{component}");
+        assert!(!runs_after_vault(&grant, true), "{component} on uninstall");
+    }
+    // Parts placed after the vault grant inside their own transaction.
+    assert!(!runs_after_vault(
+        &SetupOperation::GrantComponentVault {
+            component: Component::Thalamus
+        },
+        false
+    ));
+    assert!(runs_after_vault(&SetupOperation::GrantMessageKeys, false));
+    assert!(!runs_after_vault(
+        &SetupOperation::InstallComponent {
+            component: Component::Aft
+        },
+        false
+    ));
+}
+
 impl SetupBackend {
     #[doc(hidden)]
     pub fn pause_confirmation(
@@ -76,12 +117,7 @@ impl SetupBackend {
             .iter()
             .filter(|operation| operation.mutates())
         {
-            if matches!(
-                operation,
-                SetupOperation::GrantMessageKeys
-                    | SetupOperation::ConfigureMessageHub
-                    | SetupOperation::ConfigureMessageBus
-            ) {
+            if runs_after_vault(operation, uninstall) {
                 message_plane.push(operation);
                 continue;
             }
@@ -111,6 +147,9 @@ impl SetupBackend {
                 // The vault owns the keys and grants. Commit the vault before
                 // touching them or starting the bus, even when it had no writes.
                 for operation in std::mem::take(&mut message_plane) {
+                    if let SetupOperation::GrantComponentVault { component } = operation {
+                        self.active_part = Some(*component);
+                    }
                     self.apply_message_plane_step(operation)?;
                 }
             }

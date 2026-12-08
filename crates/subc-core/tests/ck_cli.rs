@@ -4317,8 +4317,10 @@ fn setup_mc_dry_run_has_future_steps_and_the_config_diff() {
             platform_binary("ck-mc")
         ),
         "  4. would configure magic-context in ~/.config/cortexkit/subc.jsonc".to_string(),
-        "  5. would ensure mc vault grants".to_string(),
-        "  6. would register magic-context with the daemon and check its health".to_string(),
+        // Magic Context is placed before the vault, so its grants follow the
+        // vault's place in the plan, after its own registration.
+        "  5. would register magic-context with the daemon and check its health".to_string(),
+        "  6. would ensure mc vault grants".to_string(),
         "  7. would Let the message module use this computer's message-plane keys".to_string(),
         "  8. would Install an idle message hub entry".to_string(),
         "proposed configuration diff:".to_string(),

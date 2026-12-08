@@ -315,7 +315,19 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
     let vault_available = !omitted.contains_key(&Component::Claustrum)
         && (observed.component_state(Component::Claustrum) != ComponentState::Missing
             || plan.validation.contains(&Component::Claustrum));
-    let mut message_plane = Vec::new();
+    // Grants run `ck auth`, which exists only once the vault is in place. Parts
+    // installed before the vault (AFT, Magic Context) take theirs right after
+    // it, with the message keys; without a vault there is nothing to grant to.
+    let mut early_grants = Vec::new();
+    plan.operations.retain(|op| match op {
+        SetupOperation::GrantComponentVault { .. } if !vault_available => false,
+        SetupOperation::GrantComponentVault { component } if *component < Component::Claustrum => {
+            early_grants.push(op.clone());
+            false
+        }
+        _ => true,
+    });
+    let mut message_plane = early_grants;
     if vault_available {
         message_plane.push(SetupOperation::GrantMessageKeys);
     }
@@ -1401,6 +1413,72 @@ mod message_plane_tests {
         assert!(plan
             .render()
             .contains(super::super::message_plane::HUB_STEP));
+    }
+
+    #[test]
+    fn grants_of_parts_installed_before_the_vault_wait_for_the_vault() {
+        let mut observed = SetupObserved::unconfigured_current_host();
+        observed.claustrum_release = Some((
+            format!("claustrum-v{BUS_VAULT_FLOOR}"),
+            BUS_VAULT_FLOOR.parse().ok(),
+        ));
+        for component in [Component::Aft, Component::Mc] {
+            observed.module_steps.insert(
+                component,
+                vec![SetupOperation::GrantComponentVault { component }],
+            );
+        }
+        let plan = plan_setup(
+            &observed,
+            &SetupRequest::install(vec![Component::Aft, Component::Mc]),
+        );
+        let position = |wanted: &SetupOperation| {
+            plan.operations
+                .iter()
+                .position(|op| op == wanted)
+                .unwrap_or_else(|| panic!("{wanted:?} missing from {:?}", plan.operations))
+        };
+        let vault_enabled = position(&SetupOperation::EnableComponent {
+            component: Component::Claustrum,
+        });
+        // `ck auth` exists only once the vault is placed, so a fresh install
+        // that grants as it places AFT fails before the vault arrives. Magic
+        // Context is not installed on every system (Windows leaves it out).
+        let planned = [Component::Aft, Component::Mc]
+            .into_iter()
+            .filter(|&component| {
+                plan.operations
+                    .contains(&SetupOperation::InstallComponent { component })
+            })
+            .collect::<Vec<_>>();
+        assert!(planned.contains(&Component::Aft), "{:?}", plan.operations);
+        for &component in &planned {
+            let grant = position(&SetupOperation::GrantComponentVault { component });
+            assert!(grant > vault_enabled, "{component} grant at {grant}");
+            assert!(position(&SetupOperation::InstallComponent { component }) < vault_enabled);
+        }
+        let last = *planned.last().unwrap();
+        assert!(
+            position(&SetupOperation::GrantComponentVault { component: last })
+                < position(&SetupOperation::GrantMessageKeys)
+        );
+
+        // A vault this run cannot install (no release here) leaves nothing to
+        // grant to, so no part tries.
+        observed.claustrum_release = None;
+        let plan = plan_setup(
+            &observed,
+            &SetupRequest::install(vec![Component::Aft, Component::Mc]),
+        );
+        assert!(
+            !plan.validation.contains(&Component::Claustrum),
+            "{:?}",
+            plan.outcomes
+        );
+        assert!(!plan
+            .operations
+            .iter()
+            .any(|op| matches!(op, SetupOperation::GrantComponentVault { .. })));
     }
 
     #[test]

@@ -133,8 +133,38 @@ fn members_using(
             }
         }
     }
+    #[cfg(test)]
+    if let Some(pid) = delayed_member::pid(record.pgid).filter(|pid| !members.live.contains(pid)) {
+        members.live.push(pid);
+    }
     members.live.sort_unstable();
     Ok(members)
+}
+
+#[cfg(test)]
+pub(crate) mod delayed_member {
+    use std::{collections::BTreeMap, sync::Mutex};
+
+    static LIVE: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
+
+    /// Simulate a member that has not acted on the group's kill signal yet,
+    /// without delaying the real process's exit or bypassing the sweep decision.
+    pub(crate) struct Observation(u32);
+
+    pub(crate) fn hold(pgid: u32, pid: u32) -> Observation {
+        assert!(LIVE.lock().unwrap().insert(pgid, pid).is_none());
+        Observation(pgid)
+    }
+
+    impl Drop for Observation {
+        fn drop(&mut self) {
+            LIVE.lock().unwrap().remove(&self.0);
+        }
+    }
+
+    pub(super) fn pid(pgid: u32) -> Option<u32> {
+        LIVE.lock().unwrap().get(&pgid).copied()
+    }
 }
 
 fn gone(error: &io::Error) -> bool {

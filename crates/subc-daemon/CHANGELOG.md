@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.59.4
+
+- Test only: the carried-stop containment test waits for the roster to remove a
+  retained group record after stop, instead of expecting it gone at once.
+
 ## 0.59.3
 
 - Serve the safety preset card text and headline order from the daemon. A

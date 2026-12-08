@@ -297,11 +297,50 @@ async fn carried_crash_restart_keeps_holder() {
 async fn carried_stop_terminates_holder() {
     let (logs, _guard) = crate::router::test_log::log_capture(tracing::Level::INFO);
     let fixture = Fixture::new("carried-stop", 3, Duration::ZERO).await;
+    let pgid = fixture.first_leader.process.pid();
+    let holder = fixture.holder.process.pid();
+    let observation = crate::group_recovery::delayed_member::hold(pgid, holder);
     fixture.module.stop().await.unwrap();
     fixture.holder.gone().await;
-    assert!(crate::live_children::read_record(&fixture.record)
-        .unwrap()
-        .is_empty());
+
+    let (rows, reasons) = crate::live_children::read_record_with_reasons(&fixture.record).unwrap();
+    let [row] = rows.as_slice() else {
+        panic!("stop must remove the module process row and retain only the group: {rows:?}");
+    };
+    assert!(row.is_group_container());
+    assert_eq!(row.pid, pgid);
+    assert!(matches!(
+        reasons.get(&pgid),
+        Some(crate::live_children::RetainedReason::ContainerUnverifiable(reason))
+            if reason.contains(&format!("pid {holder} ("))
+    ));
+    assert_eq!(
+        fixture.module.status().unwrap().waiting_for_previous_pid,
+        Some(pgid)
+    );
+    drop(observation);
+
+    // The roster rechecks a retained group after stop returns. Status shows
+    // when it is no longer blocking, and the record must also show the removal.
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if fixture
+                .module
+                .status()
+                .unwrap()
+                .waiting_for_previous_pid
+                .is_none()
+                && crate::live_children::read_record(&fixture.record)
+                    .unwrap()
+                    .is_empty()
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the roster must remove the settled carried group");
     assert_carried_end_log(
         &crate::router::test_log::captured_logs(&logs),
         "carried-stop",

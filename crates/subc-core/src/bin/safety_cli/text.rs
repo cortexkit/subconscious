@@ -142,9 +142,9 @@ pub(super) fn status(status: &Levels, print: &dyn Fn(&str)) {
         print("Safety level: Custom");
     }
     print(if status.stamped {
-        "Settings store: stamped"
+        "Settings approvals: sealed on this computer"
     } else {
-        "Settings store: unstamped"
+        "Settings approvals: not sealed on this computer"
     });
     for entry in &status.entries {
         let name = inline(&entry.display_name);

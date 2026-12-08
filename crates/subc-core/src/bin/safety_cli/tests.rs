@@ -110,7 +110,7 @@ fn safety_display_uses_matched_levels_and_escapes_all_untrusted_text() {
     let shown = std::cell::RefCell::new(Vec::new());
     text::status(&status, &|line| shown.borrow_mut().push(line.to_owned()));
     let shown = shown.into_inner().join("\n");
-    assert!(shown.contains("Settings store: stamped"));
+    assert!(shown.contains("Settings approvals: sealed on this computer"));
     assert!(shown.contains("still runs the previous value"));
     assert!(shown.contains(r"invalid_file: bad\u202E\u000Akey"));
     assert!(!shown.contains('\u{202e}'));

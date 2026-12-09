@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.121
+
+- `ck hub status` identifies the selected hub and shows which computers are on it instead of reporting a move when none is in progress. If Connected Devices has no name for this computer, the settled view uses its system name when available.
+
 ## 0.24.120
 
 - `ck setup` on a first computer explains the Credential Vault and the recovery key on two screens before the 24 words, with "Show my recovery key" and "Skip for now". The words start on an empty terminal screen and end with "Press Enter when you've written them down." The password-protected file option is no longer offered during setup; the Alfonso app keeps the recovery key as a passkey file instead.

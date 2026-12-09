@@ -536,7 +536,10 @@ async fn move_timeout_reports_fenced_computers_with_a_distinct_exit() {
             .await;
         assert_eq!(result.unwrap_err().exit_code(), 2);
         assert_eq!(started.elapsed().as_secs(), 1);
-        assert_eq!(err, "Stopped waiting. The move carries on by itself; run `ck hub status` to see its progress.\n");
+        assert_eq!(
+            err,
+            "Stopped waiting. The move carries on by itself; run `ck hub status` to see its progress.\n"
+        );
         if json {
             assert_eq!(
                 serde_json::from_str::<Value>(&out).unwrap(),
@@ -549,7 +552,10 @@ async fn move_timeout_reports_fenced_computers_with_a_distinct_exit() {
                 })
             );
         } else {
-            assert_eq!(out, "Desk (this computer): done\nStudio: needs attention: fenced\nComputer | State\nDesk (this computer) | done\nStudio | needs attention: fenced\n");
+            assert_eq!(
+                out,
+                "Desk (this computer): done\nStudio: needs attention: fenced\nComputer | State\nDesk (this computer) | done\nStudio | needs attention: fenced\n"
+            );
         }
     }
 }
@@ -612,6 +618,86 @@ async fn status_without_a_selected_hub_keeps_the_link_without_marking_a_move_don
 }
 
 #[tokio::test(start_paused = true)]
+async fn status_shows_a_fresh_single_computer_as_the_hub_without_a_bus_id() {
+    for json in [true, false] {
+        let mut calls = Calls::default();
+        calls.expect(
+            "callosum",
+            "callosum.devices_read",
+            json!({}),
+            Ok(json!({
+                "hub":{"source":"self","fingerprint":LOCAL,"generation":"1","candidates":[]},
+                "self":{"fingerprint":LOCAL,"account_name":"Desk"},
+                "devices":[]
+            })),
+        );
+        calls.expect("ckbus", "ckbus.hub_status", json!({}), Ok(bus(None, "ok")));
+        calls.expect(
+            "entorhinal",
+            "hub.move_status",
+            json!({}),
+            Err(CallFailure::NoReply),
+        );
+
+        let (result, out, err) = calls.run(Action::Status, json).await;
+        result.unwrap();
+        assert!(err.is_empty());
+        if json {
+            assert_eq!(
+                serde_json::from_str::<Value>(&out).unwrap(),
+                json!({
+                    "computers":[
+                        {"name":"Desk","fingerprint":LOCAL,"this_computer":true,"state":"is_the_hub","hub_id":null,"entorhinal_state":null}
+                    ],
+                    "hub_fingerprint":LOCAL,
+                    "new_hub_id":null
+                })
+            );
+        } else {
+            assert_eq!(out, "Computer | State\nDesk (this computer) | is the hub\n");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_shows_a_settled_peer_hub_without_a_move_target_id() {
+    for (json, registry_state) in [
+        (true, "installed"),
+        (false, "installed"),
+        (true, "backfill_incomplete"),
+    ] {
+        let mut calls = Calls::default();
+        calls.roster(peer_hub(), "established");
+        let mut local = registry(Some(NEW), registry_state);
+        local["result"]["moves_held"] = json!(false);
+        calls.sample(false, bus(Some(NEW), "ok"), local);
+        calls.sample(true, bus(Some(NEW), "ok"), registry(Some(NEW), "installed"));
+
+        let (result, out, err) = calls.run(Action::Status, json).await;
+        result.unwrap();
+        assert!(err.is_empty());
+        if json {
+            assert_eq!(
+                serde_json::from_str::<Value>(&out).unwrap(),
+                json!({
+                    "computers":[
+                        {"name":"Desk","fingerprint":LOCAL,"this_computer":true,"state":"on_hub","hub_id":NEW,"entorhinal_state":registry_state},
+                        {"name":"Studio","fingerprint":PEER,"this_computer":false,"state":"is_the_hub","hub_id":NEW,"entorhinal_state":"installed"}
+                    ],
+                    "hub_fingerprint":PEER,
+                    "new_hub_id":null
+                })
+            );
+        } else {
+            assert_eq!(
+                out,
+                "Computer | State\nDesk (this computer) | on the hub\nStudio | is the hub\n"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn status_shows_linked_installed_computers_on_a_hub_without_a_generation() {
     for json in [true, false] {
         let mut calls = Calls::default();
@@ -629,16 +715,17 @@ async fn status_shows_linked_installed_computers_on_a_hub_without_a_generation()
                 serde_json::from_str::<Value>(&out).unwrap(),
                 json!({
                     "computers":[
-                        {"name":"Desk","fingerprint":LOCAL,"this_computer":true,"state":"on_hub","hub_id":null,"entorhinal_state":"installed"},
+                        {"name":"Desk","fingerprint":LOCAL,"this_computer":true,"state":"is_the_hub","hub_id":null,"entorhinal_state":"installed"},
                         {"name":"Studio","fingerprint":PEER,"this_computer":false,"state":"on_hub","hub_id":null,"entorhinal_state":"installed"}
                     ],
+                    "hub_fingerprint":LOCAL,
                     "new_hub_id":null
                 })
             );
         } else {
             assert_eq!(
                 out,
-                "Computer | State\nDesk (this computer) | on the hub\nStudio | on the hub\n"
+                "Computer | State\nDesk (this computer) | is the hub\nStudio | on the hub\n"
             );
         }
     }
@@ -906,11 +993,11 @@ async fn entorhinal_vectors_move_status_states_map_to_row_states() {
             .expect("recorded status carries its installed hub id");
         let mut calls = Calls::default();
         calls.roster(peer_hub(), "established");
-        calls.sample(
-            false,
-            bus(Some(hub_id), "ok"),
-            registry(Some(hub_id), "installed"),
-        );
+        // The local computer has installed the registry but still reports a
+        // move hold while the target reports each recorded state.
+        let mut local = registry(Some(hub_id), "installed");
+        local["result"]["moves_held"] = json!(true);
+        calls.sample(false, bus(Some(hub_id), "ok"), local);
         calls.sample(
             true,
             bus(Some(hub_id), "ok"),

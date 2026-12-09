@@ -204,15 +204,18 @@ it does not invent PID, uptime or build fields from other sources.
 
 ```text
 {computers:[{name:string, fingerprint:string, this_computer:boolean,
-            state:string, hub_id:string|null, entorhinal_state:string|null}],
- new_hub_id:string|null}
+             state:string, hub_id:string|null, entorhinal_state:string|null}],
+ new_hub_id:string|null, hub_fingerprint?:string}
 ```
 
 `ckni --json` adds `schema:"ck.hub.status/v1"`; `ck --json` does not add a
 schema field. The local computer comes first, followed by peers in fingerprint
 order. A row's `hub_id` is the ID its ck-bus reported, which may still be the
-old hub. `new_hub_id` is null until the chosen hub computer reports a live link
-to the new hub; a live link without a reported hub ID leaves it null.
+old hub. In a move view, `new_hub_id` is null until the chosen hub computer
+reports a live link with a hub ID. When a hub computer is selected and no
+move is reported, `hub status` leaves `new_hub_id` null and includes
+`hub_fingerprint` to identify the selected computer, even if its bus hub ID
+is unavailable. Move output does not include `hub_fingerprint`.
 `entorhinal_state` is `installed` after the registry has been verified on the
 hub, `seeding` while replay and verification are underway, `fenced` when writes
 are blocked and need operator attention, or `backfill_incomplete` when the
@@ -224,11 +227,13 @@ local registry copy has not caught up.
 | --- | --- |
 | `connecting` | The paired computer's tunnel is coming up. |
 | `waiting_for_new_hub` | A link to the selected hub hasn't been confirmed. |
-| `on_hub` | In a status snapshot with no identified new hub, ck-bus reports a live link and Entorhinal is installed. `hub_id` can be null. No in-repo TypeScript or Swift client reads this status. |
+| `is_the_hub` | This computer is the selected hub in a settled status snapshot. |
+| `on_hub` | A live bus link to the settled hub was reported. Without an identified hub computer, this state also covers a live link with Entorhinal installed. `hub_id` can be null. |
+| `unknown` | A link to the settled hub could not be confirmed. |
 | `sending_data` | Linked to the selected hub; Entorhinal hasn't reported it installed there yet. |
 | `join_pending` | Waiting for join confirmation on that computer. |
 | `done` | Linked to the selected hub, with Entorhinal installed on that hub. |
-| `offline` | Not reachable; it finishes when it reconnects. |
+| `offline` | Not reachable. During a move, it finishes when it reconnects. |
 | `needs_attention` | Entorhinal is fenced and needs operator attention. |
 
 ### `ck.hub.join/v1`

@@ -311,7 +311,7 @@ async fn run_with(
                 current_hub,
                 None,
                 None,
-                status::ProgressContext::Status,
+                status::ProgressContext::AlreadySelectedMove,
             )
             .await;
             return progress.render(json_output, out);

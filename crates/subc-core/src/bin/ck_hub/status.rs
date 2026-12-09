@@ -111,6 +111,18 @@ impl Computer {
     }
 }
 
+fn local_computer_name() -> Option<String> {
+    #[cfg(unix)]
+    let name = nix::unistd::gethostname()
+        .ok()
+        .map(|name| name.to_string_lossy().into_owned());
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").ok();
+    #[cfg(not(any(unix, windows)))]
+    let name: Option<String> = None;
+    name.filter(|name| !name.trim().is_empty())
+}
+
 pub(super) struct Roster {
     hub: Option<Hub>,
     computers: Vec<Computer>,
@@ -380,6 +392,14 @@ impl BusStatus {
 struct RegistryStatus {
     installed_hub_id: Option<String>,
     state: RegistryState,
+    #[serde(default)]
+    moves_held: bool,
+}
+
+impl RegistryStatus {
+    fn shows_move(&self) -> bool {
+        self.moves_held || matches!(self.state, RegistryState::Seeding | RegistryState::Fenced)
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -456,6 +476,8 @@ enum State {
     Connecting,
     WaitingForNewHub,
     OnHub,
+    IsTheHub,
+    Unknown,
     SendingData,
     JoinPending,
     Done,
@@ -469,6 +491,8 @@ impl State {
             Self::Connecting => "connecting",
             Self::WaitingForNewHub => "waiting for the new hub",
             Self::OnHub => "on the hub",
+            Self::IsTheHub => "is the hub",
+            Self::Unknown => "hub link unknown",
             Self::SendingData => "linked, sending its data",
             Self::JoinPending => "waiting for join confirmation",
             Self::Done => "done",
@@ -518,6 +542,8 @@ impl ComputerProgress {
 pub(super) struct Progress {
     computers: Vec<ComputerProgress>,
     pub(super) new_hub_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hub_fingerprint: Option<String>,
 }
 
 impl Progress {
@@ -529,6 +555,7 @@ impl Progress {
                 .map(ComputerProgress::unknown)
                 .collect(),
             new_hub_id: None,
+            hub_fingerprint: None,
         }
     }
 
@@ -578,7 +605,19 @@ impl Progress {
         } else {
             output_line(out, format_args!("Computer | State"))?;
             for row in &self.computers {
-                output_line(out, format_args!("{} | {}", row.label(), row.state.text()))?;
+                let state = if self.hub_fingerprint.is_some() && row.state == State::Offline {
+                    "offline"
+                } else {
+                    row.state.text()
+                };
+                let role = if self.hub_fingerprint.as_deref() == Some(&row.fingerprint)
+                    && row.state != State::IsTheHub
+                {
+                    "is the hub, "
+                } else {
+                    ""
+                };
+                output_line(out, format_args!("{} | {role}{state}", row.label()))?;
             }
             Ok(())
         }
@@ -589,6 +628,19 @@ impl Progress {
 pub(super) enum ProgressContext {
     Status,
     Move,
+    AlreadySelectedMove,
+}
+
+#[derive(Clone, Copy)]
+enum SampleView<'a> {
+    Settled {
+        hub_fingerprint: &'a str,
+        hub_id: Option<&'a str>,
+    },
+    Progress {
+        new_hub_id: Option<&'a str>,
+        context: ProgressContext,
+    },
 }
 
 pub(super) async fn read_progress(
@@ -600,15 +652,15 @@ pub(super) async fn read_progress(
     context: ProgressContext,
 ) -> Progress {
     let mut progress = Progress::unknown(roster);
-    progress.new_hub_id = known_new_hub_id.map(str::to_owned);
+    let mut target_hub_id = known_new_hub_id.map(str::to_owned);
     let mut samples = Vec::with_capacity(roster.computers.len());
     for computer in &roster.computers {
         let sample = if matches!(computer.tunnel, Tunnel::Established) {
             let peer = (!computer.this_computer).then_some(computer.fingerprint.as_str());
             let bus = read_bus(calls, peer).await;
             let registry = read_registry(calls, peer).await;
-            if target == Some(&computer.fingerprint) && progress.new_hub_id.is_none() {
-                progress.new_hub_id = bus
+            if target == Some(&computer.fingerprint) && target_hub_id.is_none() {
+                target_hub_id = bus
                     .as_ref()
                     .ok()
                     .and_then(|bus| bus.linked_id_if_changed(old_hub_id))
@@ -620,9 +672,41 @@ pub(super) async fn read_progress(
         };
         samples.push(sample);
     }
+
+    // The roster selects the hub computer even when the bus cannot report a
+    // listener ID. Only a move signal makes that selection a move target.
+    let settled_hub = target.filter(|_| {
+        context == ProgressContext::Status
+            && !samples.iter().flatten().any(|(bus, registry)| {
+                bus.as_ref().is_ok_and(|bus| bus.state == BusState::Moving)
+                    || registry.as_ref().is_ok_and(RegistryStatus::shows_move)
+            })
+    });
+    let view = if let Some(hub_fingerprint) = settled_hub {
+        progress.hub_fingerprint = Some(hub_fingerprint.to_owned());
+        if roster.computers[0]
+            .name
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+        {
+            if let Some(name) = local_computer_name() {
+                progress.computers[0].name = name;
+            }
+        }
+        SampleView::Settled {
+            hub_fingerprint,
+            hub_id: target_hub_id.as_deref(),
+        }
+    } else {
+        progress.new_hub_id = target_hub_id;
+        SampleView::Progress {
+            new_hub_id: progress.new_hub_id.as_deref(),
+            context,
+        }
+    };
     for (row, sample) in progress.computers.iter_mut().zip(samples) {
         if let Some((bus, registry)) = sample {
-            apply_sample(row, progress.new_hub_id.as_deref(), bus, registry, context);
+            apply_sample(row, view, bus, registry);
         }
     }
     progress
@@ -630,10 +714,9 @@ pub(super) async fn read_progress(
 
 fn apply_sample(
     row: &mut ComputerProgress,
-    new_hub_id: Option<&str>,
+    view: SampleView<'_>,
     bus: Result<BusStatus, CallFailure>,
     registry: Result<RegistryStatus, CallFailure>,
-    context: ProgressContext,
 ) {
     if !row.this_computer
         && bus.as_ref().is_err_and(CallFailure::route_unavailable)
@@ -648,9 +731,34 @@ fn apply_sample(
     row.entorhinal_state = registry.as_ref().map(|status| status.state);
     if row.entorhinal_state == Some(RegistryState::Fenced) {
         row.state = State::NeedsAttention;
-    } else if row.entorhinal_state == Some(RegistryState::JoinPending) {
+        return;
+    }
+    if row.entorhinal_state == Some(RegistryState::JoinPending) {
         row.state = State::JoinPending;
-    } else if new_hub_id.is_some() && bus.as_ref().and_then(BusStatus::linked_id) == new_hub_id {
+        return;
+    }
+    let (new_hub_id, context) = match view {
+        SampleView::Settled {
+            hub_fingerprint,
+            hub_id,
+        } => {
+            row.state = if row.fingerprint == hub_fingerprint {
+                State::IsTheHub
+            } else if bus.as_ref().is_some_and(|bus| {
+                bus.is_linked() && bus.id().zip(hub_id).is_none_or(|(id, hub_id)| id == hub_id)
+            }) {
+                State::OnHub
+            } else {
+                State::Unknown
+            };
+            return;
+        }
+        SampleView::Progress {
+            new_hub_id,
+            context,
+        } => (new_hub_id, context),
+    };
+    if new_hub_id.is_some() && bus.as_ref().and_then(BusStatus::linked_id) == new_hub_id {
         row.state = if registry.is_some_and(|status| {
             status.state == RegistryState::Installed
                 && status.installed_hub_id.as_deref() == new_hub_id
@@ -659,7 +767,7 @@ fn apply_sample(
         } else {
             State::SendingData
         };
-    } else if context == ProgressContext::Status
+    } else if context != ProgressContext::Move
         && new_hub_id.is_none()
         && bus.as_ref().is_some_and(BusStatus::is_linked)
         && row.entorhinal_state == Some(RegistryState::Installed)

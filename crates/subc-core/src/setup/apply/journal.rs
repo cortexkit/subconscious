@@ -1,8 +1,45 @@
 use super::*;
 use crate::setup::install_journal::{
-    activation, bootstrap::FileRecovery, files, system::SystemRecovery, Build,
+    activation, bootstrap::FileRecovery, files, system::SystemRecovery, Build, JournalKind,
 };
-use crate::setup::planner::{execute_setup_with_prepare, ExecutionMode};
+use crate::setup::planner::{execute_setup_with_prepare, ExecutionMode, SetupChecklist};
+
+/// A stop seen before entering the durable commit sends the transaction through
+/// undo. A transaction already committing finishes, then the run stops.
+fn check_stop(stopping: &dyn Fn() -> bool) -> Result<(), String> {
+    if stopping() {
+        Err("setup was stopped".into())
+    } else {
+        Ok(())
+    }
+}
+
+struct StoppableExecutor<'a> {
+    backend: &'a mut SetupBackend,
+    stopping: &'a dyn Fn() -> bool,
+}
+
+impl SetupExecutor for StoppableExecutor<'_> {
+    type Error = String;
+
+    fn apply(&mut self, operation: &SetupOperation) -> Result<(), String> {
+        check_stop(self.stopping)?;
+        self.backend.apply(operation)
+    }
+
+    fn runtime_was_live(&self) -> bool {
+        self.backend.runtime_was_live()
+    }
+
+    fn rollback_component(&mut self, component: Component) -> Result<(), String> {
+        self.backend.rollback_component(component)
+    }
+
+    fn preview_restart_required(&mut self) -> Result<Vec<String>, String> {
+        check_stop(self.stopping)?;
+        self.backend.preview_restart_required()
+    }
+}
 
 /// Whether an operation waits until the vault's transaction is committed
 /// instead of running inside its own part's transaction. The message-plane
@@ -73,13 +110,80 @@ impl SetupBackend {
         observed: &SetupObserved,
         plan: &SetupPlan,
     ) -> Result<(), String> {
+        self.resume_confirmation_with(snapshot, request, observed, plan, |current| {
+            Some(crate::setup::plan_setup(current, request))
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn pause_checklist(&mut self) {
+        self.inventory.release_lock();
+    }
+
+    #[doc(hidden)]
+    pub fn resume_checklist(&mut self, request: &SetupRequest) -> Result<SetupObserved, String> {
+        self.retake_confirmation_lock(None)?;
+        self.observe_choice_request(request)
+    }
+
+    #[doc(hidden)]
+    pub fn resume_choice_confirmation(
+        &mut self,
+        snapshot: crate::setup::prompt::PromptSnapshot,
+        request: &SetupRequest,
+        observed: &SetupObserved,
+        plan: &SetupPlan,
+        checklist: &SetupChecklist,
+        chosen: &BTreeSet<Component>,
+    ) -> Result<(), String> {
+        self.resume_confirmation_with(snapshot, request, observed, plan, |current| {
+            checklist.plan(current, chosen).ok()
+        })
+    }
+
+    fn resume_confirmation_with(
+        &mut self,
+        snapshot: crate::setup::prompt::PromptSnapshot,
+        request: &SetupRequest,
+        observed: &SetupObserved,
+        plan: &SetupPlan,
+        replan: impl FnOnce(&SetupObserved) -> Option<SetupPlan>,
+    ) -> Result<(), String> {
+        self.retake_confirmation_lock(Some(snapshot))?;
+        let current = if request.choose {
+            self.observe_choice_request(request)?
+        } else {
+            self.observe(request)?
+        };
+        if !replan(&current)
+            .is_some_and(|proposed| matches_confirmed_setup(observed, &current, &proposed, plan))
+        {
+            return Err("refusal: the setup plan changed while waiting for confirmation; rerun ck setup to review the new plan".into());
+        }
+        Ok(())
+    }
+
+    fn observe_choice_request(&mut self, request: &SetupRequest) -> Result<SetupObserved, String> {
+        if request.optional_components.is_empty() {
+            self.observe_checklist()
+        } else {
+            self.observe(request)
+        }
+    }
+
+    fn retake_confirmation_lock(
+        &mut self,
+        snapshot: Option<crate::setup::prompt::PromptSnapshot>,
+    ) -> Result<(), String> {
         let manifest = self.inventory.manifest().to_owned();
         let _hold = crate::setup::install_lock::InstallHold::take(
             &manifest,
             "ck setup",
             crate::setup::install_lock::WAIT,
         )?;
-        snapshot.check()?;
+        if let Some(snapshot) = snapshot {
+            snapshot.check()?;
+        }
         self.inventory = Inventory::load_locked(
             manifest,
             &PlatformObservation::current().to_string(),
@@ -87,9 +191,55 @@ impl SetupBackend {
             crate::setup::install_lock::WAIT,
         )?;
         self.artifacts = ReleaseArtifactSource::current();
-        let current = self.observe(request)?;
-        if !matches_confirmed_setup(observed, &current, request, plan) {
-            return Err("refusal: the setup plan changed while waiting for confirmation; rerun ck setup to review the new plan".into());
+        Ok(())
+    }
+
+    /// Check a confirmed plan under the installer lock, before any downloads,
+    /// module stops, or journal writes.
+    #[doc(hidden)]
+    pub fn removal_preflight(&mut self, plan: &SetupPlan) -> Option<PlanOutcome> {
+        let removals = plan
+            .operations
+            .iter()
+            .filter_map(|operation| match operation {
+                SetupOperation::RemoveComponent { component } => Some(*component),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        if removals.is_empty() {
+            return None;
+        }
+        self.check_removal_binaries(&removals)
+            .and_then(|()| self.preview_removal_rescan(&removals))
+            .err()
+            .map(|reason| PlanOutcome::Refusal { reason })
+    }
+
+    fn check_removal_binaries(&self, removals: &BTreeSet<Component>) -> Result<(), String> {
+        for &component in removals {
+            for path in components::installation_binary_paths(component, &self.paths.binary_home) {
+                let mut entries = components::OWNED_BINARY_KINDS
+                    .iter()
+                    .filter_map(|kind| self.inventory.entry_for_path(kind, &path))
+                    .peekable();
+                if entries.peek().is_none() {
+                    continue;
+                }
+                if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                    return Err(text::removal_binary_refusal(
+                        &path,
+                        "it is missing or is not a regular file",
+                    ));
+                }
+                let digest = components::digest_file(&path)
+                    .map_err(|_| text::removal_binary_refusal(&path, "it could not be read"))?;
+                if !entries.all(|entry| entry["sha256"].as_str() == Some(digest.as_str())) {
+                    return Err(text::removal_binary_refusal(
+                        &path,
+                        "it does not match the recorded program file",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -100,16 +250,31 @@ impl SetupBackend {
         plan: &SetupPlan,
         uninstall: bool,
     ) -> Result<(), String> {
-        self.execute_transactions_with_vault_ready(plan, uninstall, || Ok(()))
+        self.execute_transactions_with_vault_ready(
+            plan,
+            uninstall,
+            &mut Vec::new(),
+            || Ok(()),
+            None,
+        )
     }
 
+    /// Mixed plans stage verified downloads first so nothing is removed until
+    /// every addition is downloaded and verified. Removal then commits as a
+    /// group before the ordinary per-part install transactions begin.
     pub(super) fn execute_transactions_with_vault_ready(
         &mut self,
         plan: &SetupPlan,
         uninstall: bool,
+        removal_notes: &mut Vec<String>,
         mut vault_ready: impl FnMut() -> Result<(), String>,
+        mut choice: Option<&mut ChoiceApply<'_>>,
     ) -> Result<(), String> {
+        let stopping: &dyn Fn() -> bool =
+            choice.as_ref().map_or(&|| false, |choice| choice.stopping);
+        check_stop(stopping)?;
         let mut groups = BTreeMap::<Component, Vec<SetupOperation>>::new();
+        let mut removals = BTreeSet::new();
         let mut message_plane = Vec::new();
         let mut monitor = None;
         for operation in plan
@@ -117,6 +282,13 @@ impl SetupBackend {
             .iter()
             .filter(|operation| operation.mutates())
         {
+            if let SetupOperation::RemoveComponent { component } = operation {
+                if uninstall || matches!(component, Component::Core | Component::Claustrum) {
+                    return Err(format!("refusal: cannot remove {component} separately"));
+                }
+                removals.insert(*component);
+                continue;
+            }
             if runs_after_vault(operation, uninstall) {
                 message_plane.push(operation);
                 continue;
@@ -132,10 +304,30 @@ impl SetupBackend {
             };
             groups.entry(component).or_default().push(operation.clone());
         }
-        self.prepare_apply(plan)?;
+        if removals.is_empty() {
+            self.prepare_apply(plan)?;
+        } else {
+            self.prefetch_install_transactions(&groups, stopping)?;
+            self.execute_component_removals(
+                &removals,
+                super::super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
+                removal_notes,
+                stopping,
+            )?;
+            if let Some(choice) = &mut choice {
+                choice
+                    .installed
+                    .retain(|component| !removals.contains(component));
+            }
+            check_stop(stopping)?;
+            if !groups.is_empty() || !message_plane.is_empty() || monitor.is_some() {
+                self.prepare_install_apply(plan)?;
+            }
+        }
         let mut unchanged = Vec::new();
         let mut offer_recovery = !uninstall && plan.validation.contains(&Component::Claustrum);
         for component in Component::ALL {
+            check_stop(stopping)?;
             if component > Component::Claustrum {
                 if std::mem::take(&mut offer_recovery) {
                     // The vault owns recovery key changes; its install journal must already be closed.
@@ -147,10 +339,11 @@ impl SetupBackend {
                 // The vault owns the keys and grants. Commit the vault before
                 // touching them or starting the bus, even when it had no writes.
                 for operation in std::mem::take(&mut message_plane) {
+                    check_stop(stopping)?;
                     if let SetupOperation::GrantComponentVault { component } = operation {
                         self.active_part = Some(*component);
                     }
-                    self.apply_message_plane_step(operation)?;
+                    self.apply_message_plane_step(operation, stopping)?;
                 }
             }
             let Some(operations) = groups.remove(&component) else {
@@ -164,6 +357,24 @@ impl SetupBackend {
                 component,
                 super::super::presentation::working_phrase(&operations),
             );
+            let installs_program = operations
+                .iter()
+                .any(|operation| matches!(operation, SetupOperation::InstallComponent { .. }));
+            if let Some(choice) = &choice {
+                if installs_program && !choice.installed.contains(&component) {
+                    if let Some(need) = components::component_needs(component)
+                        .iter()
+                        .find(|need| !choice.installed.contains(need))
+                    {
+                        use super::super::presentation::part_name;
+                        return Err(format!(
+                            "{} cannot be installed without {}.",
+                            part_name(component),
+                            part_name(*need)
+                        ));
+                    }
+                }
+            }
             let fusiform_is_starting = component == Component::Fusiform
                 && operations.iter().any(|operation| {
                     matches!(
@@ -195,6 +406,7 @@ impl SetupBackend {
                 validation: Vec::new(),
                 permission_repair: false,
             };
+            check_stop(stopping)?;
             self.inventory.start_transaction()?;
             // Vault credential initialization is idempotent vault-owned data.
             // A fresh vault must initialize before it can start; the journal
@@ -213,6 +425,7 @@ impl SetupBackend {
                     })
                 ) {
                     self.apply(&subplan.operations[0])?;
+                    check_stop(stopping)?;
                     let check = super::super::synapse::check_backend(&self.paths.binary_home);
                     self.component_steps
                         .entry(component)
@@ -229,13 +442,24 @@ impl SetupBackend {
                 } else {
                     &subplan
                 };
-                execute_setup_with_prepare(plan_to_apply, ExecutionMode::Apply, self, false)?;
+                let mut executor = StoppableExecutor {
+                    backend: self,
+                    stopping,
+                };
+                execute_setup_with_prepare(
+                    plan_to_apply,
+                    ExecutionMode::Apply,
+                    &mut executor,
+                    false,
+                )?;
+                check_stop(stopping)?;
                 self.verify_transaction(
                     component,
                     uninstall,
                     plan.validation.contains(&component),
                     fusiform_is_starting,
                 )?;
+                check_stop(stopping)?;
                 Ok::<_, String>(None)
             })();
             let mut recovery = SystemRecovery {
@@ -257,12 +481,17 @@ impl SetupBackend {
                     })?;
                 super::super::presentation::log("Local AI Engine: rolled back staged files");
                 self.active_part = None;
+                check_stop(stopping)?;
                 super::super::presentation::skipped(component, *reason);
                 continue;
             }
             if let Err(error) = applied {
                 if let Err(undo) = self.inventory.undo_transaction(&mut recovery) {
                     return Err(format!("{error}; install recovery stopped: {undo}"));
+                }
+                if choice.is_some() {
+                    self.retire_rolled_back_module(component)
+                        .map_err(|undo| format!("{error}; install recovery stopped: {undo}"))?;
                 }
                 let steps = self.component_steps.entry(component).or_default();
                 if let Some(directory) = steps.failed_bootstrap_directory.take() {
@@ -274,8 +503,14 @@ impl SetupBackend {
                 return Err(error);
             }
             self.inventory.commit_transaction(&mut recovery)?;
+            if let Some(choice) = &mut choice {
+                if installs_program {
+                    choice.installed.insert(component);
+                }
+            }
             self.complete_part(component, &subplan.operations);
         }
+        check_stop(stopping)?;
         if let Some(target) = monitor {
             check_monitor_ownership(&self.inventory, target)?;
             #[cfg(feature = "test-support")]
@@ -311,14 +546,176 @@ impl SetupBackend {
         Ok(())
     }
 
-    fn apply_message_plane_step(&mut self, operation: &SetupOperation) -> Result<(), String> {
+    fn prefetch_install_transactions(
+        &mut self,
+        groups: &BTreeMap<Component, Vec<SetupOperation>>,
+        stopping: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        for component in Component::ALL {
+            if groups.get(&component).is_some_and(|operations| {
+                operations
+                    .iter()
+                    .any(|op| matches!(op, SetupOperation::InstallComponent { .. }))
+            }) {
+                self.active_part = Some(component);
+                check_stop(stopping)?;
+                super::super::presentation::working(component, "downloading");
+                self.artifacts.prefetch_install(
+                    component,
+                    &self.paths.binary_home,
+                    &self.inventory,
+                )?;
+            }
+        }
+        self.active_part = None;
+        check_stop(stopping)
+    }
+
+    fn execute_component_removals(
+        &mut self,
+        removals: &BTreeSet<Component>,
+        stop_timeout: std::time::Duration,
+        notes: &mut Vec<String>,
+        stopping: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        check_stop(stopping)?;
+        self.active_part = removals.first().copied();
+        self.inventory
+            .start_transaction_with_kind(JournalKind::Removal)?;
+        let applied = (|| {
+            for &component in removals {
+                check_stop(stopping)?;
+                self.active_part = Some(component);
+                super::super::presentation::working(component, "stopping");
+                self.stop_removed_module(component, stop_timeout)?;
+                check_stop(stopping)?;
+                super::super::presentation::working(component, "removing program files");
+                let change = config::plan_component_removal(
+                    &self.paths.config_path,
+                    component,
+                    &self.paths.binary_home,
+                    self.paths.claustrum_key_path.as_deref(),
+                )?;
+                config::apply_recorded(&change, &mut self.inventory)?;
+                self.remove_component_binaries(component)?;
+            }
+            check_stop(stopping)?;
+            self.apply_rescan()?;
+            #[cfg(feature = "test-support")]
+            crate::setup::install_journal::crash_hook("removal-rescanned");
+            check_stop(stopping)
+        })();
+        let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
+            executable: &self.executable,
+            connection: None,
+            platform: self.platform,
+            paths: &self.paths.runtime_paths,
+            runner: &mut self.runner,
+        };
+        if let Err(error) = applied {
+            if let Err(undo) = self.inventory.undo_transaction(&mut recovery) {
+                return Err(format!("{error}; install recovery stopped: {undo}"));
+            }
+            return Err(error);
+        }
+        self.inventory
+            .commit_transaction(&mut recovery)
+            .map_err(|error| format!("{error}; rerun `ck setup` to finish or undo the removal"))?;
+        for &component in removals {
+            self.complete_part(component, &[SetupOperation::RemoveComponent { component }]);
+            let name = super::super::presentation::part_name(component);
+            notes.push(format!(
+                "Data and settings for {name} stay on this computer; adding it back picks them up."
+            ));
+            notes.extend(uninstall::component_retention_notes(
+                component,
+                self.platform,
+                &self.paths.binary_home,
+                &self.paths.data_dir,
+                &self.inventory,
+            ));
+        }
+        Ok(())
+    }
+
+    fn stop_removed_module(
+        &mut self,
+        component: Component,
+        timeout: std::time::Duration,
+    ) -> Result<(), String> {
+        let module = component
+            .module_id()
+            .ok_or("removal target is not a module")?;
+        let binary =
+            components::module_program(component).ok_or("removal target has no module program")?;
+        let image = components::desired_binary_path(&self.paths.binary_home, binary);
+        let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
+            executable: &self.executable,
+            connection: None,
+            platform: self.platform,
+            paths: &self.paths.runtime_paths,
+            runner: &mut self.runner,
+        };
+        let mut control = recovery.control(&image, None);
+        let journal = self
+            .inventory
+            .transaction()
+            .expect("open removal transaction")
+            .journal();
+        let step = activation::prepare(journal, &image, Some(module), None, &mut control)?;
+        super::super::upgrade::stop_module_and_wait(&mut control, module, timeout)?;
+        journal.done(step)
+    }
+
+    fn remove_component_binaries(&mut self, component: Component) -> Result<(), String> {
+        for path in components::installation_binary_paths(component, &self.paths.binary_home) {
+            debug_assert!(super::super::daemon_bundle::containing_bundle(&path).is_none());
+            let owned =
+                components::OWNED_BINARY_KINDS.map(|kind| self.inventory.owns_path(kind, &path));
+            if owned.iter().any(|&owned| owned) {
+                self.inventory
+                    .transaction()
+                    .expect("open removal transaction")
+                    .remove(&path)?;
+                #[cfg(feature = "test-support")]
+                crate::setup::install_journal::crash_hook("removal-file-removed");
+                for (kind, owned) in components::OWNED_BINARY_KINDS.into_iter().zip(owned) {
+                    if owned {
+                        self.inventory.remove_owned_path(kind, &path);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn retire_rolled_back_module(&mut self, component: Component) -> Result<(), String> {
+        let attempted_new_module_rescan = self
+            .component_steps
+            .get(&component)
+            .is_some_and(|steps| steps.added_module && steps.rescan_activation.is_some());
+        // The journal stops a staged module and restores its configuration. The
+        // daemon still needs to retire any entry the install's rescan registered.
+        if attempted_new_module_rescan && self.preview_removal_rescan(&[component].into())? {
+            self.apply_rescan()?;
+        }
+        Ok(())
+    }
+
+    fn apply_message_plane_step(
+        &mut self,
+        operation: &SetupOperation,
+        stopping: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
         if !matches!(operation, SetupOperation::ConfigureMessageHub) {
             return self.apply(operation);
         }
         // The idle hub entry is a setup-owned edit. The bus manages its own
         // journal and activation, so commit this edit before starting the bus.
         self.inventory.start_transaction()?;
-        if let Err(error) = self.apply(operation) {
+        if let Err(error) = self.apply(operation).and_then(|()| check_stop(stopping)) {
             self.inventory
                 .undo_transaction(&mut FileRecovery)
                 .map_err(|undo| format!("{error}; install recovery stopped: {undo}"))?;
@@ -635,10 +1032,9 @@ fn module_image_build(target: &Path) -> Result<Build, String> {
 fn matches_confirmed_setup(
     prior: &SetupObserved,
     current: &SetupObserved,
-    request: &SetupRequest,
+    proposed: &SetupPlan,
     plan: &SetupPlan,
 ) -> bool {
-    let proposed = crate::setup::plan_setup(current, request);
     stable_observation(prior.clone()) == stable_observation(current.clone())
         && proposed.is_authorized() == plan.is_authorized()
         && proposed.operations == plan.operations
@@ -668,6 +1064,1273 @@ fn stable_observation(mut observed: SetupObserved) -> SetupObserved {
 #[path = "journal_tests.rs"]
 mod tests;
 
+#[cfg(all(test, unix))]
+mod removal_tests {
+    use super::*;
+    use crate::setup::apply::tests::backend_without_user_manager;
+    use crate::setup::runtime::CommandResult;
+    use crate::setup::test_exec::write_executable;
+    use cortexkit_test_support::ScratchDir;
+    use serde_json::json;
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    struct RemovalSupervisor {
+        root: PathBuf,
+        commands: Rc<RefCell<Vec<String>>>,
+    }
+
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct SimulatedModule {
+        enabled: bool,
+        running_image: Option<Vec<u8>>,
+        polls_before_exit: usize,
+    }
+
+    type Roster = BTreeMap<String, SimulatedModule>;
+
+    fn read_roster(root: &Path) -> Roster {
+        let mut roster: Roster =
+            serde_json::from_slice(&fs::read(root.join("roster.json")).unwrap()).unwrap();
+        // The separate forward rescan process leaves its retirements here.
+        if let Ok(retired) = fs::read_to_string(root.join("retired")) {
+            for id in retired.lines() {
+                roster.remove(id);
+            }
+        }
+        if let Ok(staged) = fs::read_to_string(root.join("staged-module")) {
+            let id = staged.trim();
+            roster.entry(id.into()).or_insert_with(|| SimulatedModule {
+                enabled: true,
+                running_image: Some(fs::read(root.join(format!("bin/ck-{id}"))).unwrap()),
+                polls_before_exit: 0,
+            });
+        }
+        roster
+    }
+
+    fn write_roster(root: &Path, roster: &Roster) {
+        fs::write(
+            root.join("roster.json"),
+            serde_json::to_vec(roster).unwrap(),
+        )
+        .unwrap();
+        let _ = fs::remove_file(root.join("retired"));
+    }
+
+    impl CommandRunner for RemovalSupervisor {
+        fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+            let mut roster = read_roster(&self.root);
+            let stdout = match (program, args.as_slice()) {
+                ("systemctl", ["--user", "is-enabled" | "is-active", _]) => String::new(),
+                ("launchctl", ["print", _]) => "state = running".into(),
+                (_, ["grant", "--principal", "reserved:engram", ..]) => {
+                    fs::write(self.root.join("engram-grant"), b"granted").unwrap();
+                    return Ok(CommandResult {
+                        success: true,
+                        exit_code: Some(0),
+                        stdout: "granted".into(),
+                        ..Default::default()
+                    });
+                }
+                (_, ["--json", "module", "rescan", flags @ ..]) => {
+                    let preview = flags == ["--dry-run"];
+                    self.commands.borrow_mut().push(if preview {
+                        "preview module rescan".into()
+                    } else {
+                        "apply undo module rescan".into()
+                    });
+                    let (_, config) =
+                        subc_jsonc::read_document(&self.root.join("subc.jsonc")).unwrap();
+                    let configured = config["modules"].as_object().unwrap();
+                    let added = configured
+                        .keys()
+                        .filter(|id| !roster.contains_key(id.as_str()))
+                        .collect::<Vec<_>>();
+                    let removed = roster
+                        .keys()
+                        .filter(|id| !configured.contains_key(id.as_str()))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let enabled = |id: &str| configured[id]["enabled"].as_bool().unwrap_or(true);
+                    let enabled_changes = configured
+                        .keys()
+                        .filter(|id| {
+                            roster
+                                .get(*id)
+                                .is_some_and(|module| module.enabled != enabled(id))
+                        })
+                        .collect::<Vec<_>>();
+                    if !preview {
+                        assert!(flags.is_empty());
+                        assert!(removed.is_empty());
+                        for &id in &added {
+                            roster.insert(
+                                id.clone(),
+                                SimulatedModule {
+                                    enabled: enabled(id),
+                                    running_image: enabled(id).then(|| self.image(id)),
+                                    polls_before_exit: 1,
+                                },
+                            );
+                        }
+                        for &id in &enabled_changes {
+                            self.set_enabled(&mut roster, id, enabled(id));
+                        }
+                    }
+                    json!({
+                        "preview": preview,
+                        "added": added,
+                        "removed": removed,
+                        "changed_pending_reload": [],
+                        "enabled_changes": enabled_changes,
+                        "unchanged": configured.len() - added.len(),
+                    })
+                    .to_string()
+                }
+                (_, ["--json", "module", "list"]) => {
+                    let modules = roster
+                        .iter()
+                        .map(|(id, module)| json!({"module_id": id, "enabled": module.enabled}))
+                        .collect::<Vec<_>>();
+                    json!({"modules": modules}).to_string()
+                }
+                (_, ["--json", "provenance", id]) => {
+                    let Some(module) = roster.get_mut(*id) else {
+                        return Ok(CommandResult {
+                            success: true,
+                            stdout: "{\"modules\":[]}".into(),
+                            ..Default::default()
+                        });
+                    };
+                    if module.running_image.is_some() && !module.enabled {
+                        assert!(self.root.join("bin").join(format!("ck-{id}")).is_file());
+                        let (_, config) =
+                            subc_jsonc::read_document(&self.root.join("subc.jsonc")).unwrap();
+                        assert!(config["modules"].get(id).is_some());
+                        if module.polls_before_exit == 0 {
+                            module.running_image = None;
+                            fs::write(self.root.join(format!("stopped-{id}")), b"").unwrap();
+                            self.commands.borrow_mut().push(format!("stopped {id}"));
+                        } else {
+                            module.polls_before_exit -= 1;
+                        }
+                    }
+                    let observed = if let Some(image) = &module.running_image {
+                        let status = if self.image(id) == *image {
+                            "match"
+                        } else {
+                            "mismatch"
+                        };
+                        json!({"pid": 1164, "spawned_at_ms": 1, "running_image": {"status": status}})
+                    } else {
+                        json!({"running_image": {"reason": "not_running"}})
+                    };
+                    json!({"modules": [{"module_id": id, "daemon_observed": observed}]}).to_string()
+                }
+                (_, ["module", action @ ("stop" | "start"), id]) => {
+                    if *action == "stop" && self.root.join(format!("fail-stop-{id}")).exists() {
+                        fs::remove_file(self.root.join(format!("fail-stop-{id}"))).unwrap();
+                        assert!(!self.root.join("bin/ck-cerebellum").exists());
+                        return Err(format!("injected stop failure for {id}"));
+                    }
+                    self.commands.borrow_mut().push(format!("{action} {id}"));
+                    self.set_enabled(&mut roster, id, *action == "start");
+                    String::new()
+                }
+                _ => panic!("unexpected command: {program} {args:?}"),
+            };
+            write_roster(&self.root, &roster);
+            Ok(CommandResult {
+                success: true,
+                stdout,
+                ..Default::default()
+            })
+        }
+    }
+
+    impl RemovalSupervisor {
+        fn image(&self, id: &str) -> Vec<u8> {
+            fs::read(self.root.join("bin").join(format!("ck-{id}"))).unwrap()
+        }
+
+        fn set_enabled(&self, roster: &mut Roster, id: &str, enabled: bool) {
+            let module = roster.get_mut(id).expect("known module");
+            module.enabled = enabled;
+            if enabled && module.running_image.is_none() {
+                module.running_image = Some(self.image(id));
+            }
+        }
+    }
+
+    fn seed_binary(backend: &mut SetupBackend, path: &Path, kind: &str, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+        let fields = json!({"sha256": components::digest_file(path).unwrap()});
+        backend
+            .inventory
+            .record(kind, path, fields.as_object().unwrap().clone());
+    }
+
+    fn removal_fixture(
+        root: &ScratchDir,
+        components: &[Component],
+        polls_before_exit: usize,
+    ) -> (SetupBackend, Rc<RefCell<Vec<String>>>) {
+        let mut backend = backend_without_user_manager(root);
+        fs::create_dir_all(&backend.paths.data_dir).unwrap();
+        let mut modules = BTreeMap::new();
+        let mut cases = String::new();
+        for &component in components {
+            let id = component.module_id().unwrap();
+            let paths =
+                components::installation_binary_paths(component, &backend.paths.binary_home);
+            for path in &paths {
+                let kind = if component == Component::Occipital {
+                    "binary-placement"
+                } else {
+                    "managed-binary"
+                };
+                seed_binary(&mut backend, path, kind, id.as_bytes());
+                cases.push_str(&format!(
+                    "test ! -e 'bin/{}' || exit 3\n",
+                    path.file_name().unwrap().to_string_lossy()
+                ));
+            }
+            cases.push_str(&format!("test -f stopped-{id} || exit 4\n"));
+            modules.insert(
+                id.to_owned(),
+                SimulatedModule {
+                    enabled: true,
+                    running_image: Some(id.as_bytes().to_vec()),
+                    polls_before_exit,
+                },
+            );
+        }
+        write_executable(&backend.executable, format!(
+            "#!/bin/sh\n[ \"$*\" = 'module rescan' ] || exit 2\ncd -- \"$(dirname -- \"$0\")/..\" || exit 2\n{cases}echo rescan >> rescans\n"
+        ).as_bytes());
+        write_roster(root.path(), &modules);
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        backend.runner = Box::new(RemovalSupervisor {
+            root: root.path().into(),
+            commands: commands.clone(),
+        });
+        (backend, commands)
+    }
+
+    fn removal_plan(components: &[Component]) -> SetupPlan {
+        SetupPlan {
+            operations: components
+                .iter()
+                .map(|&component| SetupOperation::RemoveComponent { component })
+                .collect(),
+            outcomes: Vec::new(),
+            validation: Vec::new(),
+            permission_repair: false,
+        }
+    }
+
+    const UNRELATED_ENTRY: &str =
+        "    \"insula\": {\"program\": \"retained\", /* keep this too */ \"extra\": true}";
+    fn config_fixture() -> String {
+        format!(
+            r#"{{
+  "version": 1,
+  "modules": {{
+    "cerebellum": {{"program": "ck-cerebellum", "registration_channel": true}},
+    "occipital": {{"program": "ck-occipital", "reserved": true}},
+{UNRELATED_ENTRY}
+  }},
+  "reserved_capabilities": {{"app-server/v1": "occipital", "tool-display/v1": "occipital"}},
+  "other": {{"keep": true}}
+}}
+"#
+        )
+    }
+
+    fn assert_removal_refusal(
+        backend: &mut SetupBackend,
+        root: &ScratchDir,
+        removals: &[Component],
+    ) -> String {
+        let config = fs::read(&backend.paths.config_path).unwrap();
+        let manifest = fs::read(backend.inventory.manifest()).unwrap();
+        let binaries = removals
+            .iter()
+            .flat_map(|&component| {
+                components::installation_binary_paths(component, &backend.paths.binary_home)
+            })
+            .map(|path| {
+                let bytes = fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect::<Vec<_>>();
+        let mut plan = removal_plan(removals);
+        let result =
+            backend.apply_plan_with_vault_ready(&plan, &SetupRequest::install(vec![]), || {
+                panic!("a blocked removal must not reach the vault callback")
+            });
+        let Err(SetupApplyError::Blocked(outcome @ PlanOutcome::Refusal { .. })) = result else {
+            panic!("expected a blocking removal refusal, got {result:?}");
+        };
+        plan.outcomes.push(outcome);
+        assert!(!plan.is_authorized());
+        assert_eq!(fs::read(&backend.paths.config_path).unwrap(), config);
+        assert_eq!(fs::read(backend.inventory.manifest()).unwrap(), manifest);
+        for (path, bytes) in binaries {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        assert!(!backend.inventory.transaction_is_open());
+        assert!(!root.join("rescans").exists());
+        text::human_blocking_outcome(plan.blocking_outcome().unwrap())
+    }
+
+    #[test]
+    fn setup_removal_refuses_symlink_even_with_the_recorded_digest() {
+        let root = ScratchDir::new("setup-remove-symlink");
+        let removals = [Component::Cerebellum, Component::Occipital];
+        let (mut backend, commands) = removal_fixture(&root, &removals, 0);
+        fs::write(&backend.paths.config_path, config_fixture()).unwrap();
+        backend.inventory.save().unwrap();
+        let path = root.join("bin/ck-occipital");
+        let target = root.join("unchanged-image");
+        fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        let message = assert_removal_refusal(&mut backend, &root, &removals);
+
+        assert!(
+            message.contains(&components::display_home_path(&path)),
+            "{message}"
+        );
+        assert!(message.ends_with("Move the file aside, then try again."));
+        assert_eq!(fs::read_link(&path).unwrap(), target);
+        assert!(commands.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_removal_refuses_a_changed_binary_digest() {
+        let root = ScratchDir::new("setup-remove-changed-digest");
+        let removals = [Component::Cerebellum, Component::Occipital];
+        let (mut backend, commands) = removal_fixture(&root, &removals, 0);
+        fs::write(&backend.paths.config_path, config_fixture()).unwrap();
+        backend.inventory.save().unwrap();
+        let path = root.join("bin/ck-occipital");
+        fs::write(&path, b"different bytes").unwrap();
+
+        let message = assert_removal_refusal(&mut backend, &root, &removals);
+
+        assert!(
+            message.contains(&components::display_home_path(&path)),
+            "{message}"
+        );
+        assert!(message.ends_with("Move the file aside, then try again."));
+        assert!(commands.borrow().is_empty());
+    }
+
+    #[test]
+    fn setup_removal_refuses_an_unrelated_module_configured_but_not_loaded() {
+        let root = ScratchDir::new("setup-remove-pending-module");
+        let removals = [Component::Cerebellum, Component::Occipital];
+        let (mut backend, commands) = removal_fixture(&root, &removals, 0);
+        // Insula is in the config, but the supervisor only has the two selected modules.
+        fs::write(&backend.paths.config_path, config_fixture()).unwrap();
+        backend.inventory.save().unwrap();
+
+        let message = assert_removal_refusal(&mut backend, &root, &removals);
+
+        assert_eq!(
+            message,
+            "Other module changes are waiting for the daemon. Run ck setup first, then try again."
+        );
+        assert_eq!(*commands.borrow(), ["preview module rescan"]);
+    }
+
+    #[test]
+    fn setup_removal_commits_two_parts_without_touching_other_paths_or_keys() {
+        let root = ScratchDir::new("setup-remove-two-modules");
+        let removals = [Component::Occipital, Component::Cerebellum];
+        let (mut backend, commands) = removal_fixture(&root, &removals, 0);
+        let bundle = super::super::super::daemon_bundle::executable(&backend.paths.binary_home);
+        let keep = [
+            (root.join("bin/ck-insula"), "managed-binary"),
+            (root.join("bin/ck-other"), "binary-placement"),
+            (bundle, "managed-binary"),
+            (root.join("cmd/ck-occipital"), "managed-link"),
+            (
+                backend.paths.data_dir.join("stores/occipital.sqlite"),
+                "data",
+            ),
+            (
+                backend.paths.data_dir.join("occipital.jsonc"),
+                "settings-receipt",
+            ),
+            (
+                extension::Paths::new(&backend.paths.data_dir)
+                    .live
+                    .join("manifest.json"),
+                extension::KIND,
+            ),
+        ];
+        for (path, kind) in &keep {
+            seed_binary(&mut backend, path, kind, b"retained bytes");
+        }
+        fs::write(&backend.paths.config_path, config_fixture()).unwrap();
+        backend.inventory.save().unwrap();
+        let manifest = backend.inventory.manifest().to_owned();
+        let mut expected_inventory: Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let removed = removals
+            .into_iter()
+            .flat_map(|component| {
+                components::installation_binary_paths(component, &backend.paths.binary_home)
+            })
+            .collect::<BTreeSet<_>>();
+        expected_inventory["mutations"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| !removed.contains(Path::new(row["path"].as_str().unwrap())));
+
+        let mut notes = Vec::new();
+        backend
+            .execute_transactions_with_vault_ready(
+                &removal_plan(&removals),
+                false,
+                &mut notes,
+                || Ok(()),
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(
+            *commands.borrow(),
+            [
+                "stop cerebellum",
+                "stopped cerebellum",
+                "stop occipital",
+                "stopped occipital"
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("rescans")).unwrap(),
+            "rescan\n"
+        );
+        assert!(removed.iter().all(|path| !path.exists()));
+        for (path, _) in &keep {
+            assert_eq!(
+                fs::read(path).unwrap(),
+                b"retained bytes",
+                "{}",
+                path.display()
+            );
+        }
+        let actual_inventory: Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(actual_inventory, expected_inventory);
+        let (text, document) = subc_jsonc::read_document(&backend.paths.config_path).unwrap();
+        assert!(text.contains(UNRELATED_ENTRY));
+        assert_eq!(
+            document,
+            json!({"version": 1, "modules": {"insula": {"program": "retained", "extra": true}}, "reserved_capabilities": {}, "other": {"keep": true}})
+        );
+        assert_eq!(notes.len(), 3);
+        for component in removals {
+            let name = super::super::super::presentation::part_name(component);
+            assert!(notes.contains(&format!(
+                "Data and settings for {name} stay on this computer; adding it back picks them up."
+            )));
+        }
+        assert!(notes.iter().any(|note| note.contains(
+            &extension::Paths::new(&backend.paths.data_dir)
+                .live
+                .display()
+                .to_string()
+        )));
+    }
+
+    #[test]
+    fn setup_removal_times_out_and_rolls_back_without_deleting() {
+        let root = ScratchDir::new("setup-remove-stop-timeout");
+        let removals = [Component::Occipital];
+        let (mut backend, commands) = removal_fixture(&root, &removals, usize::MAX);
+        let config = config_fixture();
+        fs::write(&backend.paths.config_path, &config).unwrap();
+        backend.inventory.save().unwrap();
+        let manifest = fs::read(backend.inventory.manifest()).unwrap();
+        let mut notes = Vec::new();
+
+        let error = backend
+            .execute_component_removals(&removals.into(), Duration::ZERO, &mut notes, &|| false)
+            .unwrap_err();
+
+        assert_eq!(error, "occipital did not stop within 0 seconds");
+        assert_eq!(*commands.borrow(), ["stop occipital", "start occipital"]);
+        assert!(!root.join("rescans").exists());
+        assert_eq!(
+            fs::read(root.join("bin/ck-occipital")).unwrap(),
+            b"occipital"
+        );
+        assert_eq!(
+            fs::read_to_string(&backend.paths.config_path).unwrap(),
+            config
+        );
+        assert_eq!(fs::read(backend.inventory.manifest()).unwrap(), manifest);
+        assert!(!backend.inventory.transaction_is_open());
+        assert!(notes.is_empty());
+    }
+
+    const UNDO_PARTS: [Component; 2] = [Component::Cerebellum, Component::Occipital];
+
+    fn removal_undo_fixture(root: &ScratchDir) -> (SetupBackend, Rc<RefCell<Vec<String>>>) {
+        let (mut backend, commands) = removal_fixture(root, &UNDO_PARTS, 0);
+        fs::write(&backend.paths.config_path, config_fixture()).unwrap();
+        backend.inventory.save().unwrap();
+        fs::copy(backend.inventory.manifest(), root.join("original-manifest")).unwrap();
+        let mut roster = read_roster(root.path());
+        let stopped = roster.get_mut("occipital").unwrap();
+        stopped.enabled = false;
+        stopped.running_image = None;
+        roster.insert(
+            "insula".into(),
+            SimulatedModule {
+                enabled: true,
+                running_image: None,
+                polls_before_exit: 0,
+            },
+        );
+        write_roster(root.path(), &roster);
+        fs::write(root.join("stopped-occipital"), b"").unwrap();
+        (backend, commands)
+    }
+
+    fn forward_rescan_retires(backend: &SetupBackend, modules: &[&str], success: bool) {
+        use std::io::Write;
+
+        let mut script = fs::OpenOptions::new()
+            .append(true)
+            .open(&backend.executable)
+            .unwrap();
+        writeln!(script, "printf '%s\\n' {} > retired", modules.join(" ")).unwrap();
+        if !success {
+            writeln!(script, "echo 'injected forward rescan failure' >&2\nexit 1").unwrap();
+        }
+    }
+
+    fn assert_restored_removal_files(root: &Path) {
+        for component in UNDO_PARTS {
+            let module = component.module_id().unwrap();
+            for path in components::installation_binary_paths(component, &root.join("bin")) {
+                assert_eq!(fs::read(path).unwrap(), module.as_bytes());
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("subc.jsonc")).unwrap(),
+            config_fixture()
+        );
+        assert_eq!(
+            fs::read(root.join("installer-manifest.json")).unwrap(),
+            fs::read(root.join("original-manifest")).unwrap()
+        );
+    }
+
+    fn assert_restored_removal_state(root: &Path) {
+        assert_restored_removal_files(root);
+        let roster = read_roster(root);
+        assert_eq!(
+            roster.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["cerebellum", "insula", "occipital"]
+        );
+        assert!(roster["cerebellum"].enabled);
+        assert_eq!(
+            roster["cerebellum"].running_image.as_deref(),
+            Some(b"cerebellum".as_slice())
+        );
+        assert!(roster["insula"].enabled);
+        assert!(!roster["occipital"].enabled);
+        assert!(roster["occipital"].running_image.is_none());
+        assert!(!crate::setup::install_journal::Journal::exists(
+            &root.join("installer-manifest.json")
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn setup_removal_undo_restores_both_parts_after_second_stop_fails() {
+        let root = ScratchDir::new("setup-undo-second-stop");
+        let (mut backend, commands) = removal_undo_fixture(&root);
+        let original_inventory = backend.inventory.serialized();
+        fs::write(root.join("fail-stop-occipital"), b"").unwrap();
+
+        let mut notes = Vec::new();
+        let failure = backend
+            .execute_component_removals(
+                &UNDO_PARTS.into(),
+                Duration::from_secs(2),
+                &mut notes,
+                &|| false,
+            )
+            .unwrap_err();
+
+        assert_eq!(failure, "injected stop failure for occipital");
+        assert_restored_removal_state(root.path());
+        assert_eq!(backend.inventory.serialized(), original_inventory);
+        assert!(!backend.inventory.transaction_is_open());
+        assert!(!root.join("rescans").exists());
+        assert!(commands
+            .borrow()
+            .iter()
+            .all(|command| !command.contains("rescan") && command != "start occipital"));
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn setup_removal_undo_restores_supervision_after_partial_retirement() {
+        let root = ScratchDir::new("setup-undo-partial");
+        let (mut backend, commands) = removal_undo_fixture(&root);
+        forward_rescan_retires(&backend, &["cerebellum"], false);
+
+        let mut notes = Vec::new();
+        let failure = backend
+            .execute_component_removals(
+                &UNDO_PARTS.into(),
+                Duration::from_secs(2),
+                &mut notes,
+                &|| false,
+            )
+            .unwrap_err();
+
+        assert!(
+            failure.contains("injected forward rescan failure"),
+            "{failure}"
+        );
+        assert!(!failure.contains("install recovery stopped"), "{failure}");
+        assert_restored_removal_state(root.path());
+        let commands = commands.borrow();
+        assert!(commands
+            .windows(2)
+            .any(|pair| pair == ["preview module rescan", "apply undo module rescan"]));
+        assert_eq!(commands.last().unwrap(), "stopped occipital");
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn setup_removal_undo_refuses_to_rescan_an_unrelated_change() {
+        let root = ScratchDir::new("setup-undo-unrelated");
+        let (mut backend, commands) = removal_undo_fixture(&root);
+        forward_rescan_retires(&backend, &["cerebellum"], false);
+        let mut roster = read_roster(root.path());
+        roster.get_mut("insula").unwrap().enabled = false;
+        write_roster(root.path(), &roster);
+
+        let failure = backend
+            .execute_component_removals(
+                &UNDO_PARTS.into(),
+                Duration::from_secs(2),
+                &mut Vec::new(),
+                &|| false,
+            )
+            .unwrap_err();
+
+        assert!(
+            failure.contains("Other module changes are waiting for the daemon"),
+            "{failure}"
+        );
+        assert_restored_removal_files(root.path());
+        let roster = read_roster(root.path());
+        assert!(!roster.contains_key("cerebellum"));
+        assert!(!roster["insula"].enabled);
+        assert!(
+            crate::setup::install_journal::Journal::exists(backend.inventory.manifest()).unwrap()
+        );
+        assert_eq!(commands.borrow().last().unwrap(), "preview module rescan");
+    }
+
+    #[test]
+    fn setup_removal_undo_recovers_after_commit_write_error() {
+        use crate::setup::install_journal::{Journal, FAIL_REMOVAL_CLOSE};
+
+        let root = ScratchDir::new("setup-undo-commit-error");
+        let (mut backend, _) = removal_undo_fixture(&root);
+        forward_rescan_retires(&backend, &["cerebellum", "occipital"], true);
+        FAIL_REMOVAL_CLOSE.set(true);
+
+        let failure = backend
+            .execute_component_removals(
+                &UNDO_PARTS.into(),
+                Duration::from_secs(2),
+                &mut Vec::new(),
+                &|| false,
+            )
+            .unwrap_err();
+
+        assert!(
+            failure.contains("injected removal commit write failure"),
+            "{failure}"
+        );
+        assert!(failure.ends_with("rerun `ck setup` to finish or undo the removal"));
+        assert!(Journal::exists(backend.inventory.manifest()).unwrap());
+        assert_ne!(
+            fs::read(backend.inventory.manifest()).unwrap(),
+            fs::read(root.join("original-manifest")).unwrap()
+        );
+        drop(backend);
+        recover_removal_fixture(root.path());
+        assert_restored_removal_state(root.path());
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    #[ignore = "child process for the removal journal crash tests"]
+    fn setup_removal_crash_child() {
+        let parent = PathBuf::from(env::var_os("CK_TEST_REMOVAL_PARENT").unwrap());
+        let root = ScratchDir::new("removal-child");
+        assert!(root.path().starts_with(&parent));
+        let (mut backend, _) = removal_undo_fixture(&root);
+        forward_rescan_retires(&backend, &["cerebellum", "occipital"], true);
+        fs::write(
+            parent.join("fixture"),
+            root.path().as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        backend
+            .execute_component_removals(
+                &UNDO_PARTS.into(),
+                Duration::from_secs(2),
+                &mut Vec::new(),
+                &|| false,
+            )
+            .unwrap();
+        panic!("removal did not pause at the requested crash point");
+    }
+
+    #[cfg(feature = "test-support")]
+    fn setup_removal_kill_and_recover(point: &str, retired: bool, published: bool) {
+        use std::{process::Stdio, time::Instant};
+
+        let parent = ScratchDir::new("removal-kill");
+        let marker = parent.join("at-crash-point");
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "setup::apply::journal::removal_tests::setup_removal_crash_child",
+            ])
+            .env("TMPDIR", parent.path())
+            .env("CK_TEST_REMOVAL_PARENT", parent.path())
+            .env("CK_TEST_INSTALL_CRASH_POINT", point)
+            .env("CK_TEST_INSTALL_CRASH_MARKER", &marker)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() && Instant::now() < deadline {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child failed before {point}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert_eq!(fs::read_to_string(marker).unwrap(), point);
+        let root = PathBuf::from(fs::read_to_string(parent.join("fixture")).unwrap());
+        let manifest = root.join("installer-manifest.json");
+        assert!(!root.join("bin/ck-cerebellum").exists());
+        assert_eq!(root.join("bin/ck-occipital").exists(), !retired);
+        let roster = read_roster(&root);
+        assert_eq!(roster.contains_key("cerebellum"), !retired);
+        assert_eq!(roster.contains_key("occipital"), !retired);
+        assert_eq!(
+            fs::read(&manifest).unwrap() != fs::read(root.join("original-manifest")).unwrap(),
+            published
+        );
+
+        let commands = recover_removal_fixture(&root);
+        assert_restored_removal_state(&root);
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| command.as_str() == "apply undo module rescan")
+                .count(),
+            usize::from(retired)
+        );
+        assert!(!commands.iter().any(|command| command == "start occipital"));
+    }
+
+    fn recover_removal_fixture(root: &Path) -> Vec<String> {
+        use crate::setup::install_journal::system::recover_with_module_control;
+
+        let manifest = root.join("installer-manifest.json");
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let mut runner = RemovalSupervisor {
+            root: root.to_owned(),
+            commands: commands.clone(),
+        };
+        let _hold = crate::setup::install_lock::InstallHold::take(
+            &manifest,
+            "ck setup recovery test",
+            Duration::ZERO,
+        )
+        .unwrap();
+        let paths = runtime::runtime_paths(RuntimePlatform::current(), &root.join("bin"), root);
+        recover_with_module_control(
+            &manifest,
+            &root.join("bin/ck"),
+            || None,
+            &paths,
+            &mut runner,
+            None,
+        )
+        .unwrap();
+
+        commands.take()
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn setup_removal_undo_recovers_after_first_binary_removal() {
+        setup_removal_kill_and_recover("removal-file-removed", false, false);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn setup_removal_undo_recovers_after_forward_rescan() {
+        setup_removal_kill_and_recover("removal-rescanned", true, false);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn setup_removal_undo_recovers_after_inventory_publish() {
+        setup_removal_kill_and_recover("removal-inventory-published", true, true);
+    }
+
+    #[test]
+    fn setup_removal_prefetches_additions_without_placing_them_before_rescan() {
+        use std::io::Write;
+
+        let root = ScratchDir::new("setup-remove-then-add");
+        let removals = [Component::Occipital];
+        let (mut backend, _) = removal_fixture(&root, &removals, 0);
+        fs::write(&backend.paths.config_path, config_fixture()).unwrap();
+        backend.inventory.save().unwrap();
+
+        let archive = root.join("insula.zip");
+        let candidate = b"#!/bin/sh\necho 'ck-insula fixture-version'\n";
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        zip.start_file("ck-insula", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(candidate).unwrap();
+        zip.finish().unwrap();
+        let target = components::host_alpha_target();
+        backend.artifacts = ReleaseArtifactSource::from_index(
+            serde_json::from_value(json!({
+                "schema": 1,
+                "channel": "alpha",
+                "generated_at_ms": 0,
+                "components": {"insula": {"release": "fixture", "assets": {
+                    target.label(): {"ck-insula": {
+                        "url": format!("file://{}", archive.display()),
+                        "sha256": components::digest_file(&archive).unwrap(),
+                        "bytes": fs::metadata(&archive).unwrap().len(),
+                        "reports": "fixture-version"
+                    }}
+                }}}
+            }))
+            .unwrap(),
+            target,
+        );
+
+        let mut rescan = fs::OpenOptions::new()
+            .append(true)
+            .open(&backend.executable)
+            .unwrap();
+        // After the removal the only remaining copy of this archive's binary
+        // must be the fetched candidate, not an already installed file.
+        writeln!(rescan, "test ! -e bin/ck-insula || exit 5\nrm insula.zip").unwrap();
+        drop(rescan);
+        let mut plan = removal_plan(&removals);
+        plan.operations.insert(
+            0,
+            SetupOperation::InstallComponent {
+                component: Component::Insula,
+            },
+        );
+
+        backend.execute_transactions(&plan, false).unwrap();
+
+        assert!(!archive.exists());
+        assert!(!root.join("bin/ck-occipital").exists());
+        assert_eq!(fs::read(root.join("bin/ck-insula")).unwrap(), candidate);
+    }
+
+    fn choice_observation(installed: &[Component]) -> SetupObserved {
+        let mut observed = SetupObserved::unconfigured_current_host();
+        for component in [Component::Core, Component::Claustrum]
+            .into_iter()
+            .chain(installed.iter().copied())
+        {
+            observed
+                .components
+                .insert(component, ComponentState::Correct);
+        }
+        observed
+    }
+
+    fn add_choice_installs(
+        root: &ScratchDir,
+        backend: &mut SetupBackend,
+        plan: &mut SetupPlan,
+        additions: &[Component],
+    ) {
+        use std::io::Write;
+
+        let target = components::host_alpha_target();
+        let mut releases = Map::new();
+        for &component in additions {
+            let id = component.module_id().unwrap();
+            let binary = components::module_program(component).unwrap();
+            let archive = root.join(format!("{id}.zip"));
+            let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            zip.start_file(binary, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writeln!(zip, "#!/bin/sh\necho '{binary} fixture-version'").unwrap();
+            zip.finish().unwrap();
+            releases.insert(
+                component.label().into(),
+                json!({
+                    "release": "fixture", "assets": {target.label(): {binary: {
+                        "url": format!("file://{}", archive.display()),
+                        "sha256": components::digest_file(&archive).unwrap(),
+                        "bytes": fs::metadata(&archive).unwrap().len(),
+                        "reports": "fixture-version"
+                    }}}
+                }),
+            );
+            plan.operations.extend([
+                SetupOperation::InstallComponent { component },
+                SetupOperation::ConfigureComponent { component },
+            ]);
+            if component == Component::Engram {
+                plan.operations
+                    .push(SetupOperation::GrantComponentVault { component });
+            }
+            plan.operations
+                .push(SetupOperation::RescanComponent { component });
+        }
+        backend.artifacts = ReleaseArtifactSource::from_index(
+            serde_json::from_value(json!({
+                "schema": 1, "channel": "alpha", "generated_at_ms": 0, "components": releases
+            }))
+            .unwrap(),
+            target,
+        );
+    }
+
+    fn stage_choice_install_on_rescan(backend: &SetupBackend, installing: Component, fails: bool) {
+        use std::io::Write;
+
+        let id = installing.module_id().unwrap();
+        let mut script = fs::OpenOptions::new()
+            .append(true)
+            .open(&backend.executable)
+            .unwrap();
+        // Model the daemon loading the new entry even when the rescan reports an error.
+        writeln!(
+            script,
+            "\
+if [ -f bin/ck-{id} ]; then
+  printf '%s\\n' {id} > staged-module
+  cp staged-module staged-once
+  {}
+elif [ -f staged-module ]; then
+  mv staged-module retired
+else
+  printf '%s\\n' occipital > retired
+fi",
+            if fails {
+                "echo 'injected install rescan failure' >&2; exit 1"
+            } else {
+                ":"
+            }
+        )
+        .unwrap();
+    }
+
+    fn choice_stream(root: &ScratchDir) -> crate::setup::presentation::SetupStream {
+        let out = fs::File::create(root.join("stream.jsonl")).unwrap();
+        let stream = crate::setup::presentation::SetupStream::new(out, None, false, false);
+        stream.defer_stop_for_choice();
+        stream.start(None);
+        stream
+    }
+
+    fn wire_events(root: &ScratchDir) -> Vec<Value> {
+        fs::read_to_string(root.join("stream.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn assert_choice_module_absent(backend: &SetupBackend, component: Component) {
+        for path in components::installation_binary_paths(component, &backend.paths.binary_home) {
+            assert!(!path.exists(), "{} still exists", path.display());
+            for kind in components::OWNED_BINARY_KINDS {
+                assert!(!backend.inventory.owns_path(kind, &path));
+            }
+        }
+        let (_, config) = subc_jsonc::read_document(&backend.paths.config_path).unwrap();
+        let id = component.module_id().unwrap();
+        assert!(config["modules"].get(id).is_none());
+        assert!(!read_roster(backend.paths.config_path.parent().unwrap()).contains_key(id));
+        assert!(
+            !crate::setup::install_journal::Journal::exists(backend.inventory.manifest()).unwrap()
+        );
+    }
+
+    fn choice_fixture(root: &ScratchDir, installed: &[Component]) -> SetupBackend {
+        let (mut backend, _) = removal_fixture(root, &[Component::Occipital], 0);
+        let mut roster = read_roster(root.path());
+        let modules = installed
+            .iter()
+            .map(|&component| {
+                let id = component.module_id().unwrap();
+                roster.entry(id.into()).or_insert_with(|| {
+                    for path in
+                        components::installation_binary_paths(component, &backend.paths.binary_home)
+                    {
+                        seed_binary(&mut backend, &path, "managed-binary", id.as_bytes());
+                    }
+                    SimulatedModule {
+                        enabled: true,
+                        running_image: Some(id.as_bytes().to_vec()),
+                        polls_before_exit: 0,
+                    }
+                });
+                (
+                    id.into(),
+                    json!({"program": format!("ck-{id}"), "registration_channel": true}),
+                )
+            })
+            .collect::<Map<_, _>>();
+        write_roster(root.path(), &roster);
+        fs::write(
+            &backend.paths.config_path,
+            json!({"version": 1, "modules": modules}).to_string(),
+        )
+        .unwrap();
+        backend.inventory.save().unwrap();
+        backend
+    }
+
+    fn fail_choice_install(
+        root: &ScratchDir,
+        installed: &[Component],
+        installing: Component,
+    ) -> SetupBackend {
+        use crate::setup::presentation::{emit, SetupEvent};
+
+        let mut backend = choice_fixture(root, installed);
+        let mut plan = removal_plan(&[Component::Occipital]);
+        add_choice_installs(root, &mut backend, &mut plan, &[installing]);
+        stage_choice_install_on_rescan(&backend, installing, true);
+        let request = SetupRequest::install(vec![installing]);
+        let stream = choice_stream(root);
+        stream.with_test_events(|| {
+            let result = backend.apply_choice_plan(&plan, &request, &choice_observation(installed), &|| stream.stopping());
+            assert!(matches!(result, Err(SetupApplyError::Step(ref error)) if error.ends_with("injected install rescan failure")), "{result:?}");
+            emit(SetupEvent::Summary { settings_path: backend.paths.config_path.clone() });
+        });
+        assert_eq!(stream.finish(1), 1);
+        assert_choice_module_absent(&backend, Component::Occipital);
+        assert_choice_module_absent(&backend, installing);
+        assert_eq!(
+            fs::read_to_string(root.join("staged-once")).unwrap().trim(),
+            installing.module_id().unwrap()
+        );
+        backend
+    }
+
+    #[test]
+    fn setup_removal_keeps_removal_and_grant_when_install_fails() {
+        let root = ScratchDir::new("choose-mixed-failure");
+        fail_choice_install(&root, &[Component::Occipital], Component::Engram);
+
+        assert_eq!(fs::read(root.join("engram-grant")).unwrap(), b"granted");
+        let events = wire_events(&root);
+        let tail = &events[events.len() - 4..];
+        assert_eq!(tail[0]["type"], "part");
+        assert_eq!(tail[0]["component"], "engram");
+        assert_eq!(tail[0]["state"], "failed");
+        assert_eq!(tail[1]["type"], "summary_note");
+        assert_eq!(tail[1]["kind"], "text");
+        assert!(tail[1]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Data and settings for Chat Views (occipital) stay"));
+        assert_eq!(tail[2]["type"], "summary");
+        assert_eq!(tail[3]["type"], "end");
+        assert_eq!(tail[3]["exit_code"], 1);
+        assert!(events[..events.len() - 4]
+            .iter()
+            .any(|event| event["type"] == "part"
+                && event["component"] == "occipital"
+                && event["state"] == "done"));
+    }
+
+    #[test]
+    fn setup_removal_reports_the_original_gap_when_repair_fails() {
+        let root = ScratchDir::new("choose-gap-repair-failure");
+        let backend = fail_choice_install(
+            &root,
+            &[Component::Occipital, Component::Plexus],
+            Component::Entorhinal,
+        );
+        let roster = read_roster(root.path());
+        assert_eq!(
+            roster.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["plexus"]
+        );
+        assert!(roster["plexus"].enabled);
+        assert_eq!(
+            roster["plexus"].running_image.as_deref(),
+            Some(b"plexus".as_slice())
+        );
+        let (_, config) = subc_jsonc::read_document(&backend.paths.config_path).unwrap();
+        assert_eq!(
+            config["modules"],
+            json!({"plexus": {"program": "ck-plexus", "registration_channel": true}})
+        );
+        for path in
+            components::installation_binary_paths(Component::Plexus, &backend.paths.binary_home)
+        {
+            assert_eq!(fs::read(&path).unwrap(), b"plexus");
+            assert!(backend.inventory.owns_path("managed-binary", &path));
+        }
+        let events = wire_events(&root);
+        let notes: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "summary_note")
+            .collect();
+        assert_eq!(notes.len(), 2);
+        let gap_note = notes[1]["text"].as_str().unwrap();
+        assert!(gap_note.contains("(plexus) still needs "));
+        assert!(gap_note.contains("(entorhinal), which isn't installed."));
+        assert_eq!(events[events.len() - 2]["type"], "summary");
+    }
+
+    #[test]
+    fn setup_removal_stop_undoes_the_staged_install_but_keeps_the_removal() {
+        let root = ScratchDir::new("choose-stop-staged-install");
+        let installed = [Component::Occipital];
+        let additions = [Component::Entorhinal, Component::Engram];
+        let mut backend = choice_fixture(&root, &installed);
+        let mut plan = removal_plan(&installed);
+        add_choice_installs(&root, &mut backend, &mut plan, &additions);
+        stage_choice_install_on_rescan(&backend, additions[0], false);
+        let stream = choice_stream(&root);
+        let stopping = || {
+            if !stream.stopping() && root.join("staged-module").is_file() {
+                assert!(root.join("bin/ck-entorhinal").is_file());
+                assert!(!root.join("bin/ck-occipital").exists());
+                stream.read_commands(b"{\"type\":\"stop\"}\n".as_slice(), true, |defer| {
+                    assert!(defer)
+                });
+            }
+            stream.stopping()
+        };
+
+        let result = stream.with_test_events(|| {
+            backend.apply_choice_plan(
+                &plan,
+                &SetupRequest::install(additions.to_vec()),
+                &choice_observation(&installed),
+                &stopping,
+            )
+        });
+
+        assert!(
+            matches!(result, Err(SetupApplyError::Interrupted)),
+            "{result:?}"
+        );
+        for component in installed.into_iter().chain(additions) {
+            assert_choice_module_absent(&backend, component);
+        }
+        assert!(!root.join("engram-grant").exists());
+        let events = wire_events(&root);
+        assert_eq!(events.last().unwrap()["type"], "stopping");
+        assert!(events
+            .iter()
+            .any(|event| event["component"] == "occipital" && event["state"] == "done"));
+        assert_eq!(stream.finish(130), 130);
+        let events = wire_events(&root);
+        assert_eq!(events[events.len() - 2]["type"], "stopping");
+        assert_eq!(events.last().unwrap()["type"], "end");
+        assert_eq!(events.last().unwrap()["exit_code"], 130);
+    }
+
+    #[test]
+    fn setup_removal_stop_after_rescan_still_undoes_the_removal() {
+        let root = ScratchDir::new("choose-stop-after-removal-rescan");
+        let (mut backend, _) = removal_undo_fixture(&root);
+        forward_rescan_retires(&backend, &["cerebellum", "occipital"], true);
+        let stream = choice_stream(&root);
+        let stopping = || {
+            if root.join("retired").is_file() {
+                stream.stop_choice();
+            }
+            stream.stopping()
+        };
+
+        let result = stream.with_test_events(|| {
+            backend.apply_choice_plan(
+                &removal_plan(&UNDO_PARTS),
+                &SetupRequest::install(Vec::new()),
+                &choice_observation(&[
+                    Component::Core,
+                    Component::Claustrum,
+                    Component::Cingulate,
+                    Component::Entorhinal,
+                    Component::Cerebellum,
+                    Component::Occipital,
+                    Component::Insula,
+                ]),
+                &stopping,
+            )
+        });
+
+        assert!(
+            matches!(result, Err(SetupApplyError::Interrupted)),
+            "{result:?}"
+        );
+        assert_restored_removal_state(root.path());
+        assert_eq!(wire_events(&root).last().unwrap()["type"], "stopping");
+        assert_eq!(stream.finish(130), 130);
+    }
+
+    #[test]
+    fn setup_removal_on_windows_waits_for_exit_after_stop_acknowledgement() {
+        let root = ScratchDir::new("setup-remove-windows-stop");
+        let removals = [Component::Occipital];
+        let (mut backend, commands) = removal_fixture(&root, &removals, 1);
+        backend.platform = RuntimePlatform::Windows;
+        fs::write(&backend.paths.config_path, config_fixture()).unwrap();
+        backend.inventory.save().unwrap();
+
+        backend
+            .execute_transactions(&removal_plan(&removals), false)
+            .unwrap();
+
+        assert_eq!(*commands.borrow(), ["stop occipital", "stopped occipital"]);
+        assert!(!root.join("bin/ck-occipital").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("rescans")).unwrap(),
+            "rescan\n"
+        );
+    }
+}
+
 #[cfg(test)]
 mod prompt_tests {
     use super::*;
@@ -690,10 +2353,12 @@ mod prompt_tests {
                 reason: "request timed out".into(),
             },
         );
-        assert!(matches_confirmed_setup(&prior, &current, &request, &plan));
+        let proposed = crate::setup::plan_setup(&current, &request);
+        assert!(matches_confirmed_setup(&prior, &current, &proposed, &plan));
         current
             .components
             .insert(Component::Core, ComponentState::Correct);
-        assert!(!matches_confirmed_setup(&prior, &current, &request, &plan));
+        let proposed = crate::setup::plan_setup(&current, &request);
+        assert!(!matches_confirmed_setup(&prior, &current, &proposed, &plan));
     }
 }

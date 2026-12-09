@@ -1,0 +1,6 @@
+This adds 2 modules and removes 1 (download about 8 MB).
+This would add 2 modules and remove 1 (download about 8 MB).
+This removes 1 module.
+This would remove 1 module.
+This adds 2 modules (download about 8 MB).
+This would add 2 modules (download about 8 MB).

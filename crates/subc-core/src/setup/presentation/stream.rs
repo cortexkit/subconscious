@@ -1,17 +1,19 @@
 //! The setup JSON Lines presentation and its one-open-question input state.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, BufRead, Write},
     sync::{Arc, Condvar, Mutex, MutexGuard},
 };
 
 use ck_ui::setup::Question;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
-use super::{EventScope, PartState, SetupEvent, SetupLog};
-use crate::setup::Component;
+use super::{
+    listen_with_stream, part_name, EventScope, PartState, PresentationSink, SetupEvent, SetupLog,
+};
+use crate::setup::{Component, SetupChecklist, SetupChoiceError};
 
 const MAX_LINE: usize = 64 * 1024;
 const BAD_COMMAND: &str = "That command is not valid for the current setup step.";
@@ -54,6 +56,7 @@ struct State {
     started: bool,
     ended: bool,
     stopping: bool,
+    choosing: bool,
     recovering: bool,
     closed: bool,
     queued: Vec<(&'static str, Value)>,
@@ -69,11 +72,13 @@ struct Pending {
 
 enum Expected {
     Choice(usize),
+    Choices(usize),
     Secret,
 }
 
 enum Reply {
     Choice(usize),
+    Choices(BTreeSet<usize>),
     Secret(SecretWords),
     Leave,
 }
@@ -115,17 +120,32 @@ impl Drop for RecoveryStop<'_> {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
-    Answer { id: u64, choice: Nullable<usize> },
-    Secret { id: u64, words: Nullable<String> },
+    Answer {
+        id: u64,
+        #[serde(default, deserialize_with = "present")]
+        choice: Option<Nullable<usize>>,
+        #[serde(default, deserialize_with = "present")]
+        choices: Option<Nullable<Vec<usize>>>,
+    },
+    Secret {
+        id: u64,
+        words: Nullable<String>,
+    },
     Stop {},
 }
 
-// A required field that may be null. A missing field must not leave a question.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Nullable<T> {
     Value(T),
     Null,
+}
+
+// Keep explicit null distinct from a missing field: only null can leave a question.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<Nullable<T>>, D::Error> {
+    Nullable::deserialize(deserializer).map(Some)
 }
 
 impl SetupStream {
@@ -146,6 +166,7 @@ impl SetupStream {
                 started: false,
                 ended: false,
                 stopping: false,
+                choosing: false,
                 recovering: false,
                 closed: false,
                 queued: Vec::new(),
@@ -169,15 +190,37 @@ impl SetupStream {
     }
 
     pub fn end(&self, exit_code: i32) {
-        self.state().end(exit_code);
+        self.finish(exit_code);
+    }
+
+    /// End the stream and return the exit code to use for the process.
+    /// A deferred selection stop can override the tentative code until the stream ends.
+    pub fn finish(&self, exit_code: i32) -> i32 {
+        let mut state = self.state();
+        let exit_code = if state.choice_stopping() {
+            130
+        } else {
+            exit_code
+        };
+        state.end(exit_code);
+        exit_code
     }
 
     pub fn event_scope(&self) -> EventScope {
+        listen_with_stream(self.event_sink())
+    }
+
+    fn event_sink(&self) -> PresentationSink {
         let stream = self.clone();
-        super::listen_with_stream(Arc::new(move |event, display| {
+        Arc::new(move |event, display| {
             stream.state().handle(event, display);
             stream.0.input.notify_all();
-        }))
+        })
+    }
+
+    #[cfg(test)]
+    pub(in crate::setup) fn with_test_events<T>(&self, run: impl FnOnce() -> T) -> T {
+        super::with_test_sink(self.event_sink(), run)
     }
 
     pub fn important(&self, line: &str) {
@@ -211,6 +254,59 @@ impl SetupStream {
         }
     }
 
+    /// Ask for the complete set of parts, retrying a refused set with the original ticks.
+    /// `download_bytes` is called once per uninstalled row; `None` means the size is unknown.
+    /// Returns `None` when the question is left, or a set that passed `SetupChecklist::validate`.
+    pub fn ask_components(
+        &self,
+        checklist: &SetupChecklist,
+        mut download_bytes: impl FnMut(Component) -> Option<u64>,
+    ) -> Option<BTreeSet<Component>> {
+        let rows = checklist.rows();
+        let selected = rows.iter().position(|row| !row.locked).unwrap_or(0);
+        let choices = rows
+            .iter()
+            .map(|row| {
+                let bytes = if row.installed {
+                    None
+                } else {
+                    download_bytes(row.component)
+                };
+                json!({
+                    "label": plain(&part_name(row.component), 80), "detail": [], "tone": null,
+                    "component": row.component.label(), "installed": row.installed,
+                    "ticked": row.ticked, "locked": row.locked, "requires": row.requires,
+                    "download_bytes": bytes,
+                })
+            })
+            .collect::<Vec<_>>();
+        let question = json!({
+            "kind": "components", "select": "many", "title": "Choose modules",
+            "body": sentences(checklist.body()), "choices": choices, "selected": selected,
+            "leave": "Cancel setup",
+        });
+        loop {
+            let Some(Reply::Choices(indexes)) =
+                self.wait("question", Expected::Choices(rows.len()), question.clone())
+            else {
+                return None;
+            };
+            let chosen = indexes
+                .into_iter()
+                .map(|index| rows[index].component)
+                .collect();
+            match checklist.validate(&chosen) {
+                Ok(()) => return Some(chosen),
+                Err(SetupChoiceError::Refused(sentence)) => {
+                    self.error("choice_refused", &sentence, false);
+                }
+                Err(SetupChoiceError::PlanChanged) => {
+                    unreachable!("checklist validation does not compare observations")
+                }
+            }
+        }
+    }
+
     pub fn recovery_words(&self, body: &str) -> Option<SecretWords> {
         match self.wait("secret_needed", Expected::Secret, json!({
             "kind": "recovery_words", "title": "Recovery words", "body": [plain(body, 500)], "word_count": 24,
@@ -223,6 +319,21 @@ impl SetupStream {
     pub fn defer_stop_for_recovery(&self) -> RecoveryStop<'_> {
         self.state().recovering = true;
         RecoveryStop(Some(self))
+    }
+
+    /// Arm deferred stopping before reading any commands in a module selection run.
+    /// The caller ends the stream only once the work in flight has finished or undone itself.
+    pub fn defer_stop_for_choice(&self) {
+        self.state().choosing = true;
+    }
+
+    /// Treat a local interrupt in a module selection run like an input `stop`.
+    pub fn stop_choice(&self) {
+        let mut state = self.state();
+        if state.choosing && !state.ended && !state.stopping {
+            state.begin_stop();
+            self.0.input.notify_all();
+        }
     }
 
     pub fn stopping(&self) -> bool {
@@ -260,11 +371,17 @@ impl SetupStream {
             .input
             .wait_while(state, |state| {
                 !state.closed
+                    && !state.choice_stopping()
                     && state.out.is_some()
                     && state.pending.as_ref().is_some_and(|p| p.reply.is_none())
             })
             .expect("setup stream lock poisoned");
-        state.pending.take().and_then(|pending| pending.reply)
+        let pending = state.pending.take();
+        if state.choice_stopping() {
+            Some(Reply::Leave)
+        } else {
+            pending.and_then(|pending| pending.reply)
+        }
     }
 
     /// Runs on a separate thread so stop works even during a blocking install step.
@@ -289,21 +406,20 @@ impl SetupStream {
             line.fill(0);
             line.clear();
             let mut state = self.state();
-            if state.ended {
+            if state.ended || state.stopping {
                 break;
             }
             let invalid = match parsed {
                 Some(Command::Stop {}) if stop_allowed => {
-                    state.start(None);
-                    state.event("stopping", json!({}));
-                    state.stopping = true;
-                    let defer_exit = state.recovering;
+                    state.begin_stop();
+                    let defer_exit = state.recovering || state.choosing;
                     if !defer_exit {
                         state.end(130);
                     }
                     // Keep the lock until the interrupt exits so setup cannot
                     // write after end or spawn a child just after the signal.
                     stop(defer_exit);
+                    self.0.input.notify_all();
                     break;
                 }
                 Some(Command::Stop {}) => Some(1),
@@ -326,18 +442,46 @@ impl SetupStream {
 }
 
 impl State {
+    fn choice_stopping(&self) -> bool {
+        self.choosing && self.stopping
+    }
+
+    fn begin_stop(&mut self) {
+        self.start(None);
+        self.event("stopping", json!({}));
+        self.stopping = true;
+    }
+
     fn answer(&mut self, command: Command) -> bool {
         let Some(pending) = self.pending.as_mut().filter(|p| p.reply.is_none()) else {
             return false;
         };
         let reply = match (command, &pending.expected) {
-            (Command::Answer { id, choice }, Expected::Choice(count)) if id == pending.id => {
-                match choice {
-                    Nullable::Value(index) if index < *count => Reply::Choice(index),
-                    Nullable::Value(_) => return false,
-                    Nullable::Null => Reply::Leave,
+            (
+                Command::Answer {
+                    id,
+                    choice,
+                    choices,
+                },
+                expected,
+            ) if id == pending.id => match (expected, choice, choices) {
+                (Expected::Choice(count), Some(Nullable::Value(index)), None) if index < *count => {
+                    Reply::Choice(index)
                 }
-            }
+                (Expected::Choice(_) | Expected::Choices(_), Some(Nullable::Null), None)
+                | (Expected::Choices(_), None, Some(Nullable::Null)) => Reply::Leave,
+                (Expected::Choices(count), None, Some(Nullable::Value(indexes))) => {
+                    let mut chosen = BTreeSet::new();
+                    if indexes
+                        .into_iter()
+                        .any(|index| index >= *count || !chosen.insert(index))
+                    {
+                        return false;
+                    }
+                    Reply::Choices(chosen)
+                }
+                _ => return false,
+            },
             (Command::Secret { id, words }, Expected::Secret) if id == pending.id => match words {
                 Nullable::Value(words) => Reply::Secret(SecretWords(words.into_bytes())),
                 Nullable::Null => Reply::Leave,
@@ -387,7 +531,7 @@ impl State {
     }
 
     fn event(&mut self, kind: &'static str, fields: Value) {
-        if self.stopping && kind != "error" {
+        if self.stopping && (self.choosing || kind != "error") {
             return;
         }
         if self.started {
@@ -568,6 +712,10 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::setup::{
+        model::ReleaseAvailability, AlphaTarget, ComponentState, PlatformObservation, SetupObserved,
+    };
+    use std::{sync::mpsc, thread, time::Duration};
 
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -580,6 +728,248 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    fn read_answer(expected: Expected, command: &str) -> (Option<Reply>, Vec<Value>) {
+        let out = Capture::default();
+        let stream = SetupStream::new(out.clone(), None, false, false);
+        stream.start(None);
+        stream.state().pending = Some(Pending {
+            id: 1,
+            expected,
+            reply: None,
+        });
+        stream.read_commands(format!("{command}\n").as_bytes(), false, |_| unreachable!());
+        let pending = stream
+            .state()
+            .pending
+            .take()
+            .expect("question remains open");
+        assert_eq!(pending.id, 1);
+        let events = out
+            .0
+            .lock()
+            .unwrap()
+            .as_slice()
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        (pending.reply, events)
+    }
+
+    #[test]
+    fn setup_stream_accepts_complete_ticked_sets_and_either_null_to_leave() {
+        for (fields, indexes) in [
+            (r#""choices":[2,0]"#, vec![0, 2]),
+            (r#""choices":[]"#, vec![]),
+        ] {
+            let (reply, events) = read_answer(
+                Expected::Choices(3),
+                &format!(r#"{{"type":"answer","id":1,{fields}}}"#),
+            );
+            assert!(
+                matches!(reply, Some(Reply::Choices(chosen)) if chosen.iter().copied().eq(indexes))
+            );
+            assert_eq!(events.len(), 1, "{events:?}");
+        }
+        for field in ["choice", "choices"] {
+            let (reply, events) = read_answer(
+                Expected::Choices(3),
+                &format!(r#"{{"type":"answer","id":1,"{field}":null}}"#),
+            );
+            assert!(matches!(reply, Some(Reply::Leave)));
+            assert_eq!(events.len(), 1, "{events:?}");
+        }
+        let (reply, events) = read_answer(
+            Expected::Choice(3),
+            r#"{"type":"answer","id":1,"choice":2}"#,
+        );
+        assert!(matches!(reply, Some(Reply::Choice(2))));
+        assert_eq!(events.len(), 1, "{events:?}");
+        let (reply, events) = read_answer(
+            Expected::Choice(3),
+            r#"{"type":"answer","id":1,"choice":null}"#,
+        );
+        assert!(matches!(reply, Some(Reply::Leave)));
+        assert_eq!(events.len(), 1, "{events:?}");
+    }
+
+    #[test]
+    fn setup_stream_bad_answers_leave_the_question_open() {
+        for (expected, fields) in [
+            (Expected::Choices(3), r#""choice":null,"choices":[0]"#),
+            (Expected::Choices(3), r#""choice":null,"choices":null"#),
+            (Expected::Choices(3), r#""choice":0,"choices":null"#),
+            (Expected::Choices(3), r#""choice":0"#),
+            (Expected::Choices(3), r#""choices":[0,3]"#),
+            (Expected::Choices(3), r#""choices":[0,2,0]"#),
+            (Expected::Choices(3), r#""choices":[0,-1]"#),
+            (Expected::Choices(3), r#""choices":[0,1.0]"#),
+            (Expected::Choices(3), r#""choices":[0,1.5]"#),
+            (Expected::Choices(3), r#""choices":[0,"1"]"#),
+            (Expected::Choices(3), r#""choices":0"#),
+            (Expected::Choice(3), r#""choice":null,"choices":null"#),
+            (Expected::Choice(3), r#""choices":null"#),
+            (Expected::Choice(3), r#""choices":[0]"#),
+            (Expected::Choice(3), r#""choice":3"#),
+            (Expected::Choice(3), r#""choice":1.0"#),
+            (Expected::Choices(3), ""),
+            (Expected::Choice(3), ""),
+        ] {
+            let comma = if fields.is_empty() { "" } else { "," };
+            let command = format!(r#"{{"type":"answer","id":1{comma}{fields}}}"#);
+            let (reply, events) = read_answer(expected, &command);
+            assert!(reply.is_none(), "{command} answered the question");
+            assert_eq!(events.len(), 2, "{command}: {events:?}");
+            assert_eq!(events[1]["type"], "error", "{command}");
+            assert_eq!(events[1]["code"], "bad_command", "{command}");
+        }
+    }
+
+    fn installed_base() -> SetupObserved {
+        let mut observed = SetupObserved::unconfigured_current_host();
+        observed.platform = PlatformObservation::Supported(AlphaTarget::DarwinArm64);
+        observed
+            .releases
+            .values_mut()
+            .for_each(|release| *release = ReleaseAvailability::NotRequired);
+        observed
+            .components
+            .insert(Component::Core, ComponentState::Correct);
+        observed
+            .components
+            .insert(Component::Claustrum, ComponentState::Correct);
+        observed
+    }
+
+    #[test]
+    fn setup_stream_components_cursor_starts_at_zero_when_all_rows_are_locked() {
+        let out = Capture::default();
+        let stream = SetupStream::new(out.clone(), None, false, false);
+        stream.start(None);
+        stream.read_commands(io::empty(), false, |_| unreachable!());
+        let checklist = SetupChecklist::from_observed(&installed_base());
+        assert!(stream
+            .ask_components(&checklist, |_| panic!("installed part size requested"))
+            .is_none());
+        assert!(stream
+            .ask(
+                Question::new("Install?", &[], &["Install"]),
+                StreamQuestion::new("confirm_plan", "Cancel setup")
+            )
+            .is_none());
+        let out = out.0.lock().unwrap();
+        let events: Vec<Value> = out
+            .as_slice()
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(events[1]["kind"], "components");
+        assert_eq!(events[1]["selected"], 0);
+        assert_eq!(events[2]["kind"], "confirm_plan");
+        assert!(events[2].get("select").is_none());
+    }
+
+    #[test]
+    fn setup_stream_components_reasks_a_refused_set_with_the_original_ticks() {
+        struct SendEvents(Vec<u8>, mpsc::Sender<Value>);
+
+        impl Write for SendEvents {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0.write(data)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                let event = serde_json::from_slice(&std::mem::take(&mut self.0))?;
+                self.1
+                    .send(event)
+                    .map_err(|_| io::ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        let mut observed = installed_base();
+        observed
+            .components
+            .insert(Component::Plexus, ComponentState::Correct);
+        observed
+            .releases
+            .insert(Component::Entorhinal, ReleaseAvailability::Available);
+        let checklist = SetupChecklist::from_observed(&observed);
+        thread::scope(|scope| {
+            let (input, mut commands) = io::pipe().unwrap();
+            let (out, events) = mpsc::channel();
+            let stream = SetupStream::new(SendEvents(Vec::new(), out), None, false, false);
+            stream.start(None);
+            let reader = stream.clone();
+            scope.spawn(move || {
+                reader.read_commands(io::BufReader::new(input), false, |_| unreachable!())
+            });
+            let answer = scope.spawn(move || {
+                let mut estimated = Vec::new();
+                let chosen = stream.ask_components(&checklist, |component| {
+                    estimated.push(component);
+                    Some(42)
+                });
+                (chosen, estimated)
+            });
+            let event = || events.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(event()["type"], "start");
+            let mut first = event();
+            assert_eq!(
+                first,
+                json!({
+                    "type": "question", "schema": "ck.setup.event/v1", "seq": 2, "id": 1,
+                    "kind": "components", "select": "many", "title": "Choose modules", "body": [],
+                    "selected": 2, "leave": "Cancel setup", "choices": [
+                        {"label": part_name(Component::Core), "component": "core", "detail": [], "tone": null,
+                         "installed": true, "ticked": true, "locked": true, "requires": [], "download_bytes": null},
+                        {"label": part_name(Component::Claustrum), "component": "claustrum", "detail": [], "tone": null,
+                         "installed": true, "ticked": true, "locked": true, "requires": [0], "download_bytes": null},
+                        {"label": part_name(Component::Entorhinal), "component": "entorhinal", "detail": [], "tone": null,
+                         "installed": false, "ticked": true, "locked": false, "requires": [0,1], "download_bytes": 42},
+                        {"label": part_name(Component::Plexus), "component": "plexus", "detail": [], "tone": null,
+                         "installed": true, "ticked": true, "locked": false, "requires": [1,2], "download_bytes": null},
+                    ],
+                })
+            );
+
+            writeln!(
+                commands,
+                "{}",
+                json!({"type":"answer", "id":1, "choices":[0,1,3]})
+            )
+            .unwrap();
+            let refusal = event();
+            assert_eq!(refusal["type"], "error");
+            assert_eq!(refusal["code"], "choice_refused");
+            assert_eq!(refusal["retry"], false);
+            assert!(refusal["sentence"]
+                .as_str()
+                .unwrap()
+                .contains(&part_name(Component::Entorhinal)));
+            first["id"] = json!(2);
+            first["seq"] = json!(4);
+            assert_eq!(event(), first);
+
+            writeln!(
+                commands,
+                "{}",
+                json!({"type":"answer", "id":2, "choices":[3,2,1,0]})
+            )
+            .unwrap();
+            drop(commands);
+            let (chosen, estimated) = answer.join().unwrap();
+            assert_eq!(
+                chosen,
+                Some(BTreeSet::from([
+                    Component::Core,
+                    Component::Claustrum,
+                    Component::Entorhinal,
+                    Component::Plexus
+                ]))
+            );
+            assert_eq!(estimated, [Component::Entorhinal]);
+        });
     }
 
     #[test]
@@ -599,6 +989,47 @@ mod tests {
             sorted(json!({"b":[{"c":2,"a":1}],"a":0})).to_string(),
             r#"{"a":0,"b":[{"a":1,"c":2}]}"#
         );
+    }
+
+    #[test]
+    fn setup_stream_choice_stop_defers_end_and_suppresses_every_later_event() {
+        let out = Capture::default();
+        let stream = SetupStream::new(out.clone(), None, false, false);
+        stream.defer_stop_for_choice();
+        stream.read_commands(b"{\"type\":\"stop\"}\n".as_slice(), true, |defer| {
+            assert!(defer)
+        });
+        stream.stop_choice();
+        stream.error("plan_changed", "That plan changed.", false);
+        stream.with_test_events(|| {
+            super::super::failed(Component::Occipital, "injected error");
+            super::super::summary_note("Retained data".into());
+            super::super::emit(SetupEvent::Summary {
+                settings_path: "subc.jsonc".into(),
+            });
+        });
+        let types = || -> Vec<Value> {
+            out.0
+                .lock()
+                .unwrap()
+                .as_slice()
+                .lines()
+                .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+                .collect()
+        };
+        let events = types();
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event["type"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["start", "stopping"]
+        );
+        assert_eq!(stream.finish(1), 130);
+        let events = types();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2]["type"], "end");
+        assert_eq!(events[2]["exit_code"], 130);
     }
 
     #[test]

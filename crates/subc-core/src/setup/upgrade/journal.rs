@@ -1,5 +1,33 @@
 use super::*;
-use crate::setup::install_journal::{activation, files, system::SystemRecovery, Build, Live};
+use crate::setup::install_journal::{
+    activation::{self, Control, Intent},
+    files,
+    system::SystemRecovery,
+    Build, Live,
+};
+
+pub(in crate::setup) fn stop_module_and_wait(
+    control: &mut impl Control,
+    module: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    control.stop(Some(module))?;
+    loop {
+        if control.same_process(Some(module), None)?
+            && control.intent(Some(module))? == Some(Intent::Module { enabled: false })
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{module} did not stop within {} seconds",
+                timeout.as_secs()
+            ));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct RollbackPrompt {
@@ -309,8 +337,6 @@ impl SystemUpgradeBackend {
         target: UpgradeTarget,
         timeout: Duration,
     ) -> Result<String, String> {
-        use activation::{Control, Intent};
-
         let module = target
             .module_id()
             .ok_or("placement target is not a module")?;
@@ -379,22 +405,8 @@ impl SystemUpgradeBackend {
         )?;
         self.journal_activations
             .insert(target.label().into(), index);
-        let deadline = Instant::now() + timeout;
-        control.stop(Some(module))?;
-        loop {
-            if control.same_process(Some(module), None)?
-                && control.intent(Some(module))? == Some(Intent::Module { enabled: false })
-            {
-                return Ok("module disabled and no longer live".into());
-            }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "{module} did not stop within {} seconds; no binaries were replaced",
-                    timeout.as_secs()
-                ));
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
+        stop_module_and_wait(&mut control, module, timeout)?;
+        Ok("module disabled and no longer live".into())
     }
 
     pub(super) fn start_after_placement(

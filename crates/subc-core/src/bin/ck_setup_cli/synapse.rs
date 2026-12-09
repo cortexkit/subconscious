@@ -1,4 +1,4 @@
-use std::{io, time::Duration};
+use std::time::Duration;
 
 use ck_ui::setup::Question;
 use serde_json::{json, Value};
@@ -129,16 +129,12 @@ fn ask(session: &SetupSession, question: Question, meta: StreamQuestion<'_>) -> 
     if let Some(screen) = session.screen() {
         return screen.ask(question);
     }
-    let answer = presentation::ask_model_download(
-        &question,
-        &mut io::stdin().lock(),
-        &mut io::stdout().lock(),
-    );
-    session.account_for_answer_line();
-    answer.unwrap_or_else(|error| {
-        presentation::log(format!("could not ask about the local AI model: {error}"));
-        None
-    })
+    session
+        .ask_model_download_on_terminal(&question)
+        .unwrap_or_else(|error| {
+            presentation::log(format!("could not ask about the local AI model: {error}"));
+            None
+        })
 }
 
 fn deferred_download_lines(offer: &Offer) -> impl Iterator<Item = (String, String)> + '_ {

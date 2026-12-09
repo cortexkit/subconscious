@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs,
+    env, fmt, fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -18,12 +18,12 @@ use super::{
     file_modes,
     inventory::Inventory,
     model::{
-        Component, ComponentState, CoreVersion, PartialInstall, PlatformObservation,
+        Component, ComponentState, CoreVersion, PartialInstall, PlanOutcome, PlatformObservation,
         ReleaseAvailability, SetupObserved, SetupOperation, SetupRequest,
     },
     planner::{SetupExecutor, SetupPlan},
     runtime::{self, CommandRunner, RuntimePlatform, RuntimeStatus, SystemCommandRunner},
-    uninstall,
+    text, uninstall,
     validation::{self, Validator},
 };
 
@@ -59,6 +59,46 @@ pub struct SetupBackend {
     render_rescan: Option<fn(&Value)>,
     presentation_limits: BTreeMap<Component, (String, Option<&'static str>)>,
     active_part: Option<Component>,
+}
+
+#[derive(Debug)]
+pub enum SetupApplyError {
+    Blocked(PlanOutcome),
+    Step(String),
+    Interrupted,
+}
+
+impl fmt::Display for SetupApplyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Blocked(outcome) => f.write_str(&text::human_blocking_outcome(outcome)),
+            Self::Step(error) => f.write_str(error),
+            Self::Interrupted => f.write_str("setup was stopped"),
+        }
+    }
+}
+
+struct ChoiceApply<'a> {
+    stopping: &'a dyn Fn() -> bool,
+    installed: BTreeSet<Component>,
+}
+
+impl ChoiceApply<'_> {
+    fn note_remaining_gaps(&self) {
+        use super::presentation::{part_name, summary_note};
+
+        for &component in &self.installed {
+            for &need in components::component_needs(component) {
+                if !self.installed.contains(&need) {
+                    summary_note(format!(
+                        "{} still needs {}, which isn't installed.",
+                        part_name(component),
+                        part_name(need),
+                    ));
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -125,7 +165,53 @@ struct SetupPaths {
     runtime_paths: runtime::RuntimePaths,
 }
 
+fn check_choice_prerequisites(
+    paths: &SetupPaths,
+    inventory: &Inventory,
+    daemon_live: impl FnOnce() -> Result<bool, String>,
+) -> Result<(), String> {
+    let required = [Component::Core, Component::Claustrum];
+    if required
+        .iter()
+        .any(|&component| !components::is_installed(component, &paths.binary_home, inventory))
+    {
+        return Err(SetupBackend::CHOICE_NOT_INSTALLED.into());
+    }
+    if !daemon_live()? {
+        return Err(SetupBackend::CHOICE_DAEMON_DOWN.into());
+    }
+    if required.iter().any(|&component| {
+        !config::pending_dotted_keys(
+            &paths.config_path,
+            component,
+            &paths.binary_home,
+            paths.claustrum_key_path.as_deref(),
+        )
+        .is_ok_and(|keys| configuration_matches(&keys))
+    }) || legacy_nats_migration(paths, inventory)?
+        .is_some_and(|migration| migration.needs_rewrite())
+    {
+        return Err(SetupBackend::CHOICE_NEEDS_REPAIR.into());
+    }
+    Ok(())
+}
+
+fn configuration_matches(pending_keys: &[String]) -> bool {
+    // A legacy registration channel describes how setup registered the
+    // module, not user settings that must match before it can be removed.
+    pending_keys
+        .iter()
+        .all(|key| key.ends_with(".registration_channel"))
+}
+
 impl SetupBackend {
+    #[doc(hidden)]
+    pub const CHOICE_NOT_INSTALLED: &str = "Run ck setup first.";
+    #[doc(hidden)]
+    pub const CHOICE_DAEMON_DOWN: &str = "The daemon isn't running. Run ck doctor for help.";
+    #[doc(hidden)]
+    pub const CHOICE_NEEDS_REPAIR: &str = "Run ck setup to repair CortexKit, then try again.";
+
     pub fn current(executable: impl Into<PathBuf>) -> Result<Self, String> {
         Self::current_with_preview(executable, false)
     }
@@ -140,11 +226,18 @@ impl SetupBackend {
         // Check the desktop session before either can happen.
         if RuntimePlatform::current() == RuntimePlatform::Macos
             && !request.uninstall
+            && !request.choose
             && !stubbed_runtime_preflight()
         {
             runtime::preflight_macos(&mut SystemCommandRunner)?;
         }
-        Self::current_with_connection(executable, request.dry_run, !request.uninstall, connection)
+        Self::current_with_connection(
+            executable,
+            request.dry_run,
+            !request.uninstall,
+            request.choose,
+            connection,
+        )
     }
 
     #[doc(hidden)]
@@ -152,13 +245,14 @@ impl SetupBackend {
         executable: impl Into<PathBuf>,
         preview: bool,
     ) -> Result<Self, String> {
-        Self::current_with_connection(executable, preview, true, None)
+        Self::current_with_connection(executable, preview, true, false, None)
     }
 
     fn current_with_connection(
         executable: impl Into<PathBuf>,
         preview: bool,
         authorize: bool,
+        choose: bool,
         connection: Option<&Path>,
     ) -> Result<Self, String> {
         let executable = executable.into();
@@ -167,17 +261,44 @@ impl SetupBackend {
         let binary_home = data_dir.join("bin");
         let runtime_home = user_home()?;
         let runtime_paths = runtime::session_runtime_paths(platform, &binary_home, &runtime_home);
+        let manifest = data_dir.join("installer-manifest.json");
+        let platform_label = PlatformObservation::current().to_string();
+        let paths = SetupPaths {
+            data_dir,
+            binary_home,
+            config_path: subc_daemon::daemon_config::default_config_path(),
+            // The vault chooses its own OS key store and refuses a key file
+            // inside its data folder. Only an operator may select a file.
+            claustrum_key_path: default_claustrum_key_path()?,
+            runtime_paths,
+        };
+        // Check the installed files under the same lock used for observation,
+        // before opening module control or probing releases.
+        let _choice_hold = if choose {
+            let hold = super::install_lock::InstallHold::take(
+                &manifest,
+                "ck setup",
+                super::install_lock::WAIT,
+            )?;
+            let inventory = Inventory::load_snapshot(&manifest, &platform_label)?;
+            check_choice_prerequisites(&paths, &inventory, || {
+                observe_runtime_status(platform, &mut SystemCommandRunner).map(|status| status.live)
+            })?;
+            Some(hold)
+        } else {
+            None
+        };
         let module_control = if !preview && authorize {
             let control = super::ModuleControl::new(connection, "ck setup")?;
-            control.preflight(&runtime_paths, platform)?;
+            if !choose {
+                control.preflight(&paths.runtime_paths, platform)?;
+            }
             Some(control)
         } else {
             None
         };
         // Loads during recovery share this process's lock instead of waiting
         // on it. The inventory then keeps it held through planning.
-        let manifest = data_dir.join("installer-manifest.json");
-        let platform_label = PlatformObservation::current().to_string();
         let inventory = if preview {
             match super::install_journal::Journal::status(&manifest)? {
                 Some(super::install_journal::Status::Open) => {
@@ -200,7 +321,16 @@ impl SetupBackend {
                 }
                 None => {}
             }
-            Inventory::load_snapshot(manifest, &platform_label)?
+            if choose {
+                Inventory::load_locked(
+                    manifest,
+                    &platform_label,
+                    "ck setup",
+                    super::install_lock::WAIT,
+                )?
+            } else {
+                Inventory::load_snapshot(manifest, &platform_label)?
+            }
         } else {
             let _hold = super::install_lock::InstallHold::take(
                 &manifest,
@@ -219,7 +349,7 @@ impl SetupBackend {
                             .as_ref()
                             .and_then(super::ModuleControl::connection)
                     },
-                    &runtime_paths,
+                    &paths.runtime_paths,
                     &mut SystemCommandRunner,
                     module_control.clone(),
                 )
@@ -245,15 +375,7 @@ impl SetupBackend {
             ),
             module_control,
             executable,
-            paths: SetupPaths {
-                data_dir: data_dir.clone(),
-                binary_home,
-                config_path: subc_daemon::daemon_config::default_config_path(),
-                // The vault chooses its own OS key store and refuses a key file
-                // inside its data folder. Only an operator may select a file.
-                claustrum_key_path: default_claustrum_key_path()?,
-                runtime_paths,
-            },
+            paths,
             platform,
             inventory,
             runner: Box::new(SystemCommandRunner),
@@ -280,35 +402,26 @@ impl SetupBackend {
     }
 
     pub fn observe(&mut self, request: &SetupRequest) -> Result<SetupObserved, String> {
+        self.observe_with_selection(request, selected_components(request))
+    }
+
+    /// Gather installed state and release availability without probing optional
+    /// binaries, partial installations, vault access, or module-specific setup
+    /// steps. An ordinary empty request would probe for a bare setup run.
+    pub fn observe_checklist(&mut self) -> Result<SetupObserved, String> {
+        self.observe_with_selection(&SetupRequest::install(Vec::new()), BTreeSet::new())
+    }
+
+    fn observe_with_selection(
+        &mut self,
+        request: &SetupRequest,
+        selected: BTreeSet<Component>,
+    ) -> Result<SetupObserved, String> {
         if !request.uninstall && !stubbed_runtime_preflight() {
             runtime::preflight(self.platform, &mut self.runner)?;
         }
 
-        #[cfg(feature = "test-support")]
-        if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
-            // `CK_TEST_SETUP_CONTROL_OK` is the test-support control that stubs
-            // out setup's calls to the real platform. Here it replaces observing
-            // the daemon's service registration: the runtime is reported
-            // registered and live, or, with `CK_TEST_SETUP_RUNTIME_MISSING`, not
-            // registered at all. The second state lets a test run fresh setup that
-            // registers the runtime and then validates it, without the stub
-            // claiming the runtime was registered before setup began.
-            self.runtime_status = if env::var_os("CK_TEST_SETUP_RUNTIME_MISSING").is_some() {
-                RuntimeStatus::default()
-            } else {
-                RuntimeStatus {
-                    registered: true,
-                    live: true,
-                }
-            };
-        } else {
-            self.runtime_status = runtime::observe(self.platform, &mut self.runner)?;
-        }
-        #[cfg(not(feature = "test-support"))]
-        {
-            self.runtime_status = runtime::observe(self.platform, &mut self.runner)?;
-        }
-        let selected = selected_components(request);
+        self.runtime_status = observe_runtime_status(self.platform, &mut self.runner)?;
         self.artifacts.set_download_context(
             request
                 .optional_components
@@ -366,11 +479,7 @@ impl SetupBackend {
                 &self.paths.binary_home,
                 claustrum_key_path,
             ) {
-                // Upgrade repairs existing declarations. A missing declaration
-                // alone does not make setup reinstall an otherwise configured component.
-                Ok(keys) => keys
-                    .iter()
-                    .all(|key| key.ends_with(".registration_channel")),
+                Ok(keys) => configuration_matches(&keys),
                 Err(conflict) => {
                     if selected.contains(&component) {
                         configuration_refusals.insert(
@@ -590,7 +699,7 @@ impl SetupBackend {
         .sum::<usize>()
             + super::callosum::owned_profiles(&self.inventory).count();
         observed.permissions_need_tightening = self.permissions_need_tightening()?;
-        if !request.uninstall {
+        if !selected.is_empty() {
             self.observe_module_steps(request, &release_index, &mut observed);
         }
         Ok(observed)
@@ -607,25 +716,8 @@ impl SetupBackend {
         for operation in &plan.operations {
             match operation {
                 SetupOperation::InstallComponent { component } => {
-                    match self.artifacts.release_summary(*component) {
-                        Ok(release) => {
-                            for (binary, bytes) in release.assets {
-                                let destination = self
-                                    .paths
-                                    .binary_home
-                                    .join(components::platform_binary(binary));
-                                if components::is_new_component_module(*component, binary)
-                                    && destination.is_file()
-                                    && components::OWNED_BINARY_KINDS
-                                        .iter()
-                                        .any(|kind| self.inventory.owns_path(kind, &destination))
-                                {
-                                    continue;
-                                }
-                                *downloads.entry(*component).or_default() += bytes;
-                            }
-                        }
-                        Err(error) => super::presentation::log(error),
+                    if let Some(bytes) = self.install_download_bytes(*component) {
+                        *downloads.entry(*component).or_default() += bytes;
                     }
                 }
                 SetupOperation::EnsureCerebellumExtension { url, .. }
@@ -643,7 +735,11 @@ impl SetupBackend {
             }
         }
         let parts = super::presentation::parts(observed, plan, request, &downloads);
-        let total_download_bytes = parts.iter().map(|part| part.download_bytes).sum();
+        let total_download_bytes = parts
+            .iter()
+            .filter(|part| part.action != "remove")
+            .map(|part| part.download_bytes)
+            .sum();
         self.presentation_limits = parts
             .iter()
             .filter_map(|part| {
@@ -657,6 +753,35 @@ impl SetupBackend {
             dry_run: request.dry_run,
             removing: request.uninstall,
         }
+    }
+
+    /// Estimate the binary downloads for a part before running the selected
+    /// install probes that determine any auxiliary downloads.
+    #[doc(hidden)]
+    pub fn install_download_bytes(&mut self, component: Component) -> Option<u64> {
+        let release = match self.artifacts.release_summary(component) {
+            Ok(release) => release,
+            Err(error) => {
+                super::presentation::log(error);
+                return None;
+            }
+        };
+        Some(
+            release
+                .assets
+                .into_iter()
+                .filter_map(|(binary, bytes)| {
+                    let destination = self
+                        .paths
+                        .binary_home
+                        .join(components::platform_binary(binary));
+                    let kept = components::is_new_component_module(component, binary)
+                        && destination.is_file()
+                        && owns_binary(&self.inventory, &destination);
+                    (!kept).then_some(bytes)
+                })
+                .sum(),
+        )
     }
 
     #[doc(hidden)]
@@ -815,6 +940,9 @@ impl SetupBackend {
                 SetupOperation::DeregisterRuntime => {
                     steps.push("would stop and deregister the daemon".to_string())
                 }
+                operation @ SetupOperation::RemoveComponent { .. } => {
+                    steps.push(format!("would {operation}"));
+                }
                 SetupOperation::RemoveManagedComponent { component } => steps.push(format!(
                     "would remove managed {component} binaries and links"
                 )),
@@ -879,6 +1007,7 @@ impl SetupBackend {
 
     pub fn apply_plan(&mut self, plan: &SetupPlan, request: &SetupRequest) -> Result<(), String> {
         self.apply_plan_with_vault_ready(plan, request, || Ok(()))
+            .map_err(|error| error.to_string())
     }
 
     #[doc(hidden)]
@@ -887,21 +1016,111 @@ impl SetupBackend {
         plan: &SetupPlan,
         request: &SetupRequest,
         vault_ready: impl FnMut() -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SetupApplyError> {
+        if let Some(outcome) = self.removal_preflight(plan) {
+            return Err(SetupApplyError::Blocked(outcome));
+        }
+        self.apply_authorized_plan(plan, request, vault_ready, None)?;
+        self.finish_apply(plan, request)
+            .map_err(SetupApplyError::Step)
+    }
+
+    /// Apply a confirmed module selection against the observation that produced the plan.
+    /// `stopping` must stay true once a stop is requested. The caller must wait for
+    /// this method to return before exiting, and must not show a summary on `Interrupted`.
+    #[doc(hidden)]
+    pub fn apply_choice_plan(
+        &mut self,
+        plan: &SetupPlan,
+        request: &SetupRequest,
+        observed: &SetupObserved,
+        stopping: &dyn Fn() -> bool,
+    ) -> Result<(), SetupApplyError> {
+        if stopping() {
+            return Err(SetupApplyError::Interrupted);
+        }
+        let blocked = plan
+            .blocking_outcome()
+            .cloned()
+            .or_else(|| self.removal_preflight(plan));
+        if stopping() {
+            return Err(SetupApplyError::Interrupted);
+        }
+        if let Some(outcome) = blocked {
+            return Err(SetupApplyError::Blocked(outcome));
+        }
+        if let Some(control) = &self.module_control {
+            // Unlike ordinary setup, a selection run must not start a daemon
+            // to get authorization. Ask the running daemon before any changes.
+            if !(cfg!(feature = "test-support")
+                && env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some())
+            {
+                let result = control.authorize_after_first_start();
+                if stopping() {
+                    return Err(SetupApplyError::Interrupted);
+                }
+                result
+                    .map_err(|reason| SetupApplyError::Blocked(PlanOutcome::Refusal { reason }))?;
+            }
+        }
+        let installed = Component::ALL
+            .into_iter()
+            .filter(|&component| observed.component_state(component) != ComponentState::Missing)
+            .collect();
+        self.apply_authorized_plan(
+            plan,
+            request,
+            || Ok(()),
+            Some(ChoiceApply {
+                stopping,
+                installed,
+            }),
+        )
+    }
+
+    fn apply_authorized_plan(
+        &mut self,
+        plan: &SetupPlan,
+        request: &SetupRequest,
+        vault_ready: impl FnMut() -> Result<(), String>,
+        mut choice: Option<ChoiceApply<'_>>,
+    ) -> Result<(), SetupApplyError> {
         if let Some(key_path) = &request.claustrum_key_path {
             self.paths.claustrum_key_path = Some(key_path.clone());
         }
-        if let Err(error) =
-            self.execute_transactions_with_vault_ready(plan, request.uninstall, vault_ready)
-        {
+        let mut removal_notes = Vec::new();
+        let applied = self.execute_transactions_with_vault_ready(
+            plan,
+            request.uninstall,
+            &mut removal_notes,
+            vault_ready,
+            choice.as_mut(),
+        );
+        if choice.as_ref().is_some_and(|choice| (choice.stopping)()) {
+            if let Err(error) = &applied {
+                super::presentation::log(error);
+            }
+            self.active_part = None;
+            return Err(SetupApplyError::Interrupted);
+        }
+        if let Err(error) = &applied {
             let active = self.active_part.take();
             let component = active.unwrap_or(Component::Core);
             if active.is_none() {
                 super::presentation::working(component, "finishing");
             }
-            super::presentation::failed(component, &error);
-            return Err(error);
+            super::presentation::failed(component, error);
         }
+        removal_notes
+            .into_iter()
+            .for_each(super::presentation::summary_note);
+        if let Some(choice) = &choice {
+            choice.note_remaining_gaps();
+        }
+        applied.map_err(SetupApplyError::Step)
+    }
+
+    fn finish_apply(&mut self, plan: &SetupPlan, request: &SetupRequest) -> Result<(), String> {
         if request.uninstall {
             let report = match self.uninstall_report.take() {
                 Some(report) => report,
@@ -972,6 +1191,18 @@ impl SetupBackend {
                 "Done."
             }
         );
+        let removal_only = plan
+            .operations
+            .iter()
+            .any(|op| matches!(op, SetupOperation::RemoveComponent { .. }))
+            && plan
+                .operations
+                .iter()
+                .filter(|op| op.mutates())
+                .all(|op| matches!(op, SetupOperation::RemoveComponent { .. }));
+        if removal_only {
+            return Ok(());
+        }
         if let Some(hint) = runtime::linger_hint(self.platform, &mut self.runner) {
             println!("{hint}");
             super::presentation::limited(
@@ -1028,6 +1259,38 @@ impl SetupBackend {
         self.fixture_rescan()
     }
 
+    fn preview_removal_rescan(&mut self, removals: &BTreeSet<Component>) -> Result<bool, String> {
+        #[cfg(feature = "test-support")]
+        if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
+            return Ok(false);
+        }
+        let preview = if let Some(control) = &self.module_control {
+            control.preview_rescan()?
+        } else {
+            #[cfg(not(test))]
+            return Err("setup has no module-control session".into());
+            #[cfg(test)]
+            self.fixture_rescan_preview()?
+        };
+        let retires_modules = preview["removed"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty());
+        super::check_removal_rescan_preview(preview, removals)?;
+        Ok(retires_modules)
+    }
+
+    #[cfg(test)]
+    fn fixture_rescan_preview(&mut self) -> Result<Value, String> {
+        let result = self.runner.run(
+            &self.executable.to_string_lossy(),
+            &["--json", "module", "rescan", "--dry-run"].map(str::to_owned),
+        )?;
+        if !result.success {
+            return Err(result.stderr);
+        }
+        serde_json::from_str(&result.stdout).map_err(|error| error.to_string())
+    }
+
     #[cfg(test)]
     fn fixture_rescan(&self) -> Result<(), String> {
         let args = ["module", "rescan"];
@@ -1066,16 +1329,7 @@ impl SetupBackend {
     }
 
     fn legacy_nats_migration(&self) -> Result<Option<super::nats_migration::Migration>, String> {
-        // The message-bus step repairs and verifies the managed wrapper after Core commits.
-        if self.has_bus_trust() {
-            return Ok(None);
-        }
-        super::nats_migration::Migration::capture(
-            &self.paths.config_path,
-            &self.paths.binary_home,
-            &subc_daemon::bootstrap::connection_file_path(),
-            &self.inventory,
-        )
+        legacy_nats_migration(&self.paths, &self.inventory)
     }
 
     fn configure_message_bus(&mut self) -> Result<(), String> {
@@ -1518,10 +1772,11 @@ fn auth_key_path_hint(data_dir: &Path) -> String {
     }
 }
 
-impl SetupExecutor for SetupBackend {
-    type Error = String;
+const COMPONENT_REMOVAL_REQUIRES_TRANSACTION: &str =
+    "Module removal must use the shared removal transaction.";
 
-    fn prepare_apply(&mut self, plan: &SetupPlan) -> Result<(), Self::Error> {
+impl SetupBackend {
+    fn prepare_install_apply(&self, plan: &SetupPlan) -> Result<(), String> {
         if plan
             .operations
             .iter()
@@ -1543,6 +1798,21 @@ impl SetupExecutor for SetupBackend {
             println!("  tightened permissions on existing CortexKit paths");
         }
         Ok(())
+    }
+}
+
+impl SetupExecutor for SetupBackend {
+    type Error = String;
+
+    fn prepare_apply(&mut self, plan: &SetupPlan) -> Result<(), Self::Error> {
+        if plan
+            .operations
+            .iter()
+            .any(|op| matches!(op, SetupOperation::RemoveComponent { .. }))
+        {
+            return Err(COMPONENT_REMOVAL_REQUIRES_TRANSACTION.into());
+        }
+        self.prepare_install_apply(plan)
     }
 
     fn apply(&mut self, operation: &SetupOperation) -> Result<(), Self::Error> {
@@ -1698,6 +1968,9 @@ impl SetupExecutor for SetupBackend {
             SetupOperation::StartRuntime => Ok(()),
             SetupOperation::MonitorNatsServer { .. } => Ok(()),
             SetupOperation::DeregisterRuntime => Ok(()),
+            SetupOperation::RemoveComponent { .. } => {
+                Err(COMPONENT_REMOVAL_REQUIRES_TRANSACTION.into())
+            }
             SetupOperation::RemoveManagedComponent { .. } if self.uninstall_report.is_none() => {
                 // The daemon's own connection file names the pid to stop on a
                 // platform whose task deletion does not stop it; absent or
@@ -1803,6 +2076,41 @@ fn observed_component_state(
     // A daemon that is not live cannot report its in-memory module registry.
     // Starting it will reconcile the already-correct file.
     ComponentState::Correct
+}
+
+fn legacy_nats_migration(
+    paths: &SetupPaths,
+    inventory: &Inventory,
+) -> Result<Option<super::nats_migration::Migration>, String> {
+    // The message-bus step repairs and verifies the managed wrapper after Core commits.
+    if !inventory.paths_for_kind(bus::BUS_TRUST).is_empty() {
+        return Ok(None);
+    }
+    super::nats_migration::Migration::capture(
+        &paths.config_path,
+        &paths.binary_home,
+        &subc_daemon::bootstrap::connection_file_path(),
+        inventory,
+    )
+}
+
+fn observe_runtime_status(
+    platform: RuntimePlatform,
+    runner: &mut impl CommandRunner,
+) -> Result<RuntimeStatus, String> {
+    // Tests can supply the service state without calling the real platform.
+    #[cfg(feature = "test-support")]
+    if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
+        return Ok(if env::var_os("CK_TEST_SETUP_RUNTIME_MISSING").is_some() {
+            RuntimeStatus::default()
+        } else {
+            RuntimeStatus {
+                registered: true,
+                live: true,
+            }
+        });
+    }
+    runtime::observe(platform, runner)
 }
 
 struct CkValidator<'a> {
@@ -2103,6 +2411,253 @@ mod tests {
             ComponentState::Correct,
             "a stopped daemon cannot expose its registry"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_checklist_observes_installed_state_without_bare_setup_probes() {
+        use crate::setup::{
+            release_index::{IndexAsset, IndexComponent, ReleaseIndex},
+            test_exec::write_executable,
+            SetupChecklist,
+        };
+
+        struct StoppedRuntime;
+        impl CommandRunner for StoppedRuntime {
+            fn run(
+                &mut self,
+                program: &str,
+                args: &[String],
+            ) -> Result<runtime::CommandResult, String> {
+                assert_eq!(program, "systemctl");
+                let success = args == ["--user", "show-environment"];
+                Ok(runtime::CommandResult {
+                    success,
+                    exit_code: Some(i32::from(!success)),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+        }
+
+        let root = ScratchDir::new("setup-checklist-observe");
+        let mut backend = backend_without_user_manager(&root);
+        backend.runner = Box::new(StoppedRuntime);
+        let target = components::host_alpha_target();
+        let releases = [Component::Cingulate, Component::Engram].map(|component| {
+            let assets = components::component_binaries_for_target(component, target)
+                .iter()
+                .map(|name| {
+                    (
+                        name.to_string(),
+                        IndexAsset {
+                            url: "file:///unused".into(),
+                            sha256: "0".repeat(64),
+                            bytes: 42,
+                            reports: None,
+                        },
+                    )
+                })
+                .collect();
+            (
+                component.label().into(),
+                IndexComponent {
+                    release: "v1.0.0".into(),
+                    version: Some("1.0.0".into()),
+                    requires_core: None,
+                    stores: None,
+                    assets: BTreeMap::from([(target.label().into(), assets)]),
+                },
+            )
+        });
+        backend.artifacts = ReleaseArtifactSource::from_index(
+            ReleaseIndex {
+                schema: 1,
+                channel: "alpha".into(),
+                generated_at_ms: 0,
+                components: BTreeMap::from(releases),
+            },
+            target,
+        );
+
+        for component in [
+            Component::Core,
+            Component::Claustrum,
+            Component::Aft,
+            Component::Cingulate,
+        ] {
+            let change = config::plan_component(
+                &backend.paths.config_path,
+                component,
+                &backend.paths.binary_home,
+            )
+            .unwrap()
+            .unwrap();
+            fs::write(&change.path, change.after).unwrap();
+            for path in components::installation_binary_paths(component, &backend.paths.binary_home)
+            {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                write_executable(&path, b"#!/bin/sh\nprintf 'v99.0.0\\n'\n");
+                backend
+                    .inventory
+                    .record("managed-binary", &path, Map::new());
+            }
+        }
+        let contents = fs::read_to_string(&backend.paths.config_path).unwrap();
+        let mut config: Value =
+            serde_json::from_str(&subc_jsonc::jsonc_to_json(&contents).unwrap()).unwrap();
+        config["modules"]["aft"]
+            .as_object_mut()
+            .unwrap()
+            .remove("registration_channel");
+        config["modules"]["cingulate"]["env"] = serde_json::json!({"CUSTOM_SETTING": "keep"});
+        fs::write(&backend.paths.config_path, config.to_string()).unwrap();
+
+        let observed = backend.observe_checklist().unwrap();
+        assert!(observed.unowned_binaries.is_empty());
+        assert!(observed.partial_installs.is_empty());
+        assert!(observed.module_steps.is_empty());
+        assert!(observed.configuration_refusals.is_empty());
+        let checklist = SetupChecklist::from_observed(&observed);
+        let row = |part| {
+            checklist
+                .rows()
+                .iter()
+                .find(|row| row.component == part)
+                .unwrap()
+        };
+        assert!(row(Component::Aft).installed && row(Component::Aft).ticked);
+        assert!(!row(Component::Cingulate).installed && !row(Component::Cingulate).ticked);
+
+        let bare = backend.observe(&SetupRequest::install(Vec::new())).unwrap();
+        assert!(bare.unowned_binaries.contains_key(&Component::Engram));
+        assert_eq!(
+            bare.module_steps.get(&Component::Engram).map(Vec::as_slice),
+            Some(
+                &[SetupOperation::GrantComponentVault {
+                    component: Component::Engram
+                }][..]
+            )
+        );
+
+        let locked = BTreeSet::from([Component::Core, Component::Claustrum]);
+        assert_eq!(
+            checklist.plan(&observed, &locked).unwrap().operations,
+            [SetupOperation::RemoveComponent {
+                component: Component::Aft
+            }]
+        );
+        let mut chosen = locked;
+        chosen.insert(Component::Cingulate);
+        let request = checklist.request(&chosen);
+        let after = backend.observe(&request).unwrap();
+        let ordinary = crate::setup::plan_setup(&after, &request);
+        let reason = "user-owned configuration conflicts at key 'modules.cingulate'";
+        let plan = checklist.plan(&after, &chosen).unwrap();
+        assert_eq!(ordinary.blocking_outcome(), plan.blocking_outcome());
+        assert_eq!(
+            plan.blocking_outcome(),
+            Some(&super::super::PlanOutcome::Refusal {
+                reason: reason.into()
+            })
+        );
+        assert!(!plan
+            .operations
+            .iter()
+            .any(|op| matches!(op, SetupOperation::RemoveComponent { .. })));
+        let config_before = fs::read(&backend.paths.config_path).unwrap();
+        assert!(
+            matches!(backend.apply_choice_plan(&plan, &request, &after, &|| false),
+            Err(SetupApplyError::Blocked(outcome)) if Some(&outcome) == ordinary.blocking_outcome())
+        );
+        assert_eq!(fs::read(&backend.paths.config_path).unwrap(), config_before);
+        assert!(components::is_installed(
+            Component::Aft,
+            &backend.paths.binary_home,
+            &backend.inventory
+        ));
+    }
+
+    #[test]
+    fn setup_choose_prechecks_owned_parts_then_daemon_then_configuration() {
+        let root = ScratchDir::new("setup-choose-prechecks");
+        let mut backend = backend_without_user_manager(&root);
+        let parts = [Component::Core, Component::Claustrum];
+        for part in parts {
+            for path in components::installation_binary_paths(part, &backend.paths.binary_home) {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, "fixture").unwrap();
+                if part == Component::Core {
+                    backend
+                        .inventory
+                        .record("managed-binary", &path, Map::new());
+                }
+            }
+        }
+        let check = |backend: &SetupBackend, running| {
+            check_choice_prerequisites(&backend.paths, &backend.inventory, || Ok(running))
+        };
+        assert_eq!(
+            check_choice_prerequisites(&backend.paths, &backend.inventory, || {
+                panic!("the daemon must not be queried until both parts are installed")
+            })
+            .unwrap_err(),
+            SetupBackend::CHOICE_NOT_INSTALLED
+        );
+        for path in
+            components::installation_binary_paths(Component::Claustrum, &backend.paths.binary_home)
+        {
+            backend
+                .inventory
+                .record("managed-binary", &path, Map::new());
+        }
+        assert_eq!(
+            check(&backend, false).unwrap_err(),
+            SetupBackend::CHOICE_DAEMON_DOWN
+        );
+        assert_eq!(
+            check(&backend, true).unwrap_err(),
+            SetupBackend::CHOICE_NEEDS_REPAIR
+        );
+        for part in parts {
+            let change = config::plan_component(
+                &backend.paths.config_path,
+                part,
+                &backend.paths.binary_home,
+            )
+            .unwrap()
+            .unwrap();
+            fs::write(&change.path, change.after).unwrap();
+        }
+        assert_eq!(check(&backend, true), Ok(()));
+    }
+
+    #[test]
+    fn setup_checklist_backend_refuses_removal_outside_the_shared_transaction() {
+        let root = ScratchDir::new("setup-checklist-removal-needs-transaction");
+        let mut backend = backend_without_user_manager(&root);
+        let remove = SetupOperation::RemoveComponent {
+            component: Component::Insula,
+        };
+        let plan = SetupPlan {
+            operations: vec![
+                SetupOperation::InstallComponent {
+                    component: Component::Aft,
+                },
+                remove.clone(),
+            ],
+            outcomes: Vec::new(),
+            validation: Vec::new(),
+            permission_repair: false,
+        };
+        let reason = COMPONENT_REMOVAL_REQUIRES_TRANSACTION;
+        assert_eq!(backend.prepare_apply(&plan).unwrap_err(), reason);
+        assert_eq!(
+            SetupExecutor::apply(&mut backend, &remove).unwrap_err(),
+            reason
+        );
+        assert!(!backend.paths.binary_home.exists());
+        assert!(!backend.paths.config_path.exists());
     }
 
     #[test]

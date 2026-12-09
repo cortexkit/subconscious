@@ -213,6 +213,57 @@ fn defaults_keep_the_existing_module_control_sequence_on_one_socket() {
 }
 
 #[test]
+fn setup_removal_preview_requires_capability_on_the_authorized_socket() {
+    for supports_preview in [false, true] {
+        let root = ScratchDir::new("oc-preview");
+        let conn = root.join("connection.json");
+        let worker = script(&conn, &root.join("s.sock"), move |mut stream| {
+            Box::pin(async move {
+                auth(&mut stream, false, 0).await;
+                let capabilities = if supports_preview {
+                    vec![subc_control::RESCAN_CANDIDATE_PREVIEW_CAPABILITY]
+                } else {
+                    Vec::new()
+                };
+                exchange(
+                    &mut stream,
+                    json!({"op":"server.describe"}),
+                    FrameType::Response,
+                    json!({"op":"server.describe", "capabilities": capabilities}),
+                )
+                .await;
+                if supports_preview {
+                    exchange(
+                        &mut stream,
+                        json!({"op":"supervisor.rescan", "preview":true}),
+                        FrameType::Response,
+                        json!({"op":"supervisor.rescan", "preview":true}),
+                    )
+                    .await;
+                }
+                assert!(
+                    read_frame(&mut stream).await.unwrap().is_none(),
+                    "unexpected request after checking preview support"
+                );
+            })
+        });
+        let control = ModuleControl::new(Some(&conn), "ck setup").unwrap();
+        preflight(&control, &root).unwrap();
+        let result = control.preview_rescan();
+        drop(control);
+        worker.join().unwrap();
+        if supports_preview {
+            assert_eq!(result.unwrap()["preview"], true);
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                "The daemon cannot safely preview module changes. Upgrade it, then try again."
+            );
+        }
+    }
+}
+
+#[test]
 fn module_control_grant_expiry_is_measured_from_reply_receipt() {
     static CLOCK: AtomicU64 = AtomicU64::new(0);
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);

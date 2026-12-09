@@ -25,6 +25,7 @@ const MODULE: OptionSpec = value("--module", "id", "associate the step with a mo
 pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("setup", "[<component>]", "plan and apply the managed CortexKit installation", false, [
         value("--with", "component,...", "choose components by name instead of a positional component"),
+        flag("--choose", "choose which modules to add or remove"),
         value("--key-path", "file", "use this key when installing the authentication component"),
         DRY_RUN, VERBOSE,
         flag("--yes|-y", "skip the confirmation prompt"),

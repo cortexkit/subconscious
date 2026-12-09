@@ -7,9 +7,11 @@
 //! question and the summary. [`SetupScreen`] owns the terminal from the
 //! moment setup starts until the person closes the summary.
 
+mod checklist;
 mod run;
 mod safety;
 
+pub use checklist::{Checklist, ChecklistRow};
 pub use run::{Input, SetupScreen, TerminalInput};
 pub use safety::{ask_safety_on_terminal, SafetyChoice, SafetyHighlight, SafetyStatus};
 pub(crate) use safety::{SafetyQuestion, PREVIEW_LIMIT, SAFETY_QUESTION, SENTENCE_COLUMN};
@@ -139,6 +141,8 @@ pub struct SetupView {
     pub prompt: Option<String>,
     /// The question waiting for an answer.
     pub question: Option<Question>,
+    /// The multi-select question waiting for an answer.
+    pub checklist: Option<Checklist>,
     /// The panel at the end, once setup has finished.
     pub summary: Option<Vec<(String, Tone)>>,
     /// Ten a second; drives the spinner of a working part.
@@ -154,6 +158,8 @@ pub enum KeyOutcome {
     Moved,
     /// The open question's choice at this index was picked.
     Answer(usize),
+    /// The checklist's ticks were accepted.
+    AcceptChecklist,
     /// The open question was dismissed without a choice (esc).
     Dismissed,
     /// The summary was closed.
@@ -176,6 +182,31 @@ impl SetupView {
         }
         let ctrl_c =
             key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+        if let Some(checklist) = &mut self.checklist {
+            return match key.code {
+                _ if ctrl_c => KeyOutcome::Interrupt,
+                KeyCode::Up | KeyCode::Left => {
+                    checklist.selected = checklist.selected.saturating_sub(1);
+                    checklist.status.clear();
+                    KeyOutcome::Moved
+                }
+                KeyCode::Down | KeyCode::Right => {
+                    let last = checklist.rows().len().saturating_sub(1);
+                    checklist.selected = (checklist.selected + 1).min(last);
+                    checklist.status.clear();
+                    KeyOutcome::Moved
+                }
+                KeyCode::Char(' ') => {
+                    checklist.status = match checklist.toggle(&[checklist.selected]) {
+                        Ok(status) | Err(status) => status,
+                    };
+                    KeyOutcome::Moved
+                }
+                KeyCode::Enter => KeyOutcome::AcceptChecklist,
+                KeyCode::Esc => KeyOutcome::Dismissed,
+                _ => KeyOutcome::Ignored,
+            };
+        }
         if let Some(question) = &mut self.question {
             if ctrl_c {
                 return KeyOutcome::Interrupt;
@@ -260,6 +291,51 @@ mod tests {
         assert_eq!(view.key(release), KeyOutcome::Ignored);
         assert_eq!(view.key(press(KeyCode::Char('x'))), KeyOutcome::Ignored);
         assert_eq!(view.key(press(KeyCode::Enter)), KeyOutcome::Answer(1));
+        assert_eq!(view.key(press(KeyCode::Esc)), KeyOutcome::Dismissed);
+    }
+
+    #[test]
+    fn setup_checklist_cascades_through_indirect_needs_and_answers_with_all_ticks() {
+        let rows = [
+            ("Locked", true, vec![]),
+            ("Need", false, vec![0]),
+            ("Dependent", false, vec![1]),
+            ("Indirect dependent", false, vec![2]),
+        ]
+        .into_iter()
+        .map(|(name, locked, requires)| ChecklistRow {
+            name: name.into(),
+            detail: "installed".into(),
+            ticked: locked,
+            locked,
+            requires,
+        })
+        .collect();
+        let mut view = SetupView {
+            checklist: Some(Checklist::new("Choose modules", vec![], rows)),
+            ..SetupView::default()
+        };
+        assert_eq!(view.checklist.as_ref().unwrap().selected(), 1);
+        view.key(press(KeyCode::Down));
+        view.key(press(KeyCode::Down));
+        view.key(press(KeyCode::Char(' ')));
+        let checklist = view.checklist.as_ref().unwrap();
+        assert_eq!(checklist.ticked(), [0, 1, 2, 3]);
+        assert_eq!(checklist.needed_by(0), None);
+        assert_eq!(
+            checklist.needed_by(1).as_deref(),
+            Some("needed by Dependent")
+        );
+        assert_eq!(view.key(press(KeyCode::Enter)), KeyOutcome::AcceptChecklist);
+        view.key(press(KeyCode::Up));
+        view.key(press(KeyCode::Up));
+        view.key(press(KeyCode::Char(' ')));
+        let checklist = view.checklist.as_ref().unwrap();
+        assert_eq!(checklist.ticked(), [0]);
+        assert_eq!(
+            checklist.status,
+            "Unticked: Need, Dependent, Indirect dependent."
+        );
         assert_eq!(view.key(press(KeyCode::Esc)), KeyOutcome::Dismissed);
     }
 

@@ -7,7 +7,7 @@ use std::{
 use serde_json::{json, Map, Value};
 
 use super::file_modes;
-use super::install_journal::{transaction::Transaction, Recovery};
+use super::install_journal::{transaction::Transaction, JournalKind, Recovery};
 use super::{components::OWNED_BINARY_KINDS, install_lock::InstallLock};
 
 const SCHEMA_VERSION: u64 = 1;
@@ -414,13 +414,20 @@ impl Inventory {
     }
 
     pub(super) fn start_transaction(&mut self) -> Result<(), String> {
+        self.start_transaction_with_kind(JournalKind::Install)
+    }
+
+    pub(super) fn start_transaction_with_kind(&mut self, kind: JournalKind) -> Result<(), String> {
         if self.snapshot || self.active.is_some() {
             return Err(format!(
                 "refusal: cannot start a new install transaction for {}",
                 self.path.display()
             ));
         }
-        self.active = Some((Transaction::begin(&self.path)?, self.document.clone()));
+        self.active = Some((
+            Transaction::begin_with_kind(&self.path, kind)?,
+            self.document.clone(),
+        ));
         #[cfg(test)]
         {
             self.opened_transaction = true;

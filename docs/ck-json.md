@@ -767,6 +767,7 @@ preview retain their full values.
 ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
          [--first-computer | --add-computer] [--safety-level open|balanced|careful|locked]
          [--key-path <file>] [--parent-window <handle>]
+ck setup --choose --stream [--dry-run] [--parent-window <handle>]
 ck setup --uninstall --stream [--dry-run] [--parent-window <handle>]
 ```
 
@@ -792,36 +793,53 @@ older `ck` without the stream.
 | Type | Fields and meaning |
 |---|---|
 | `start` | `mode` (`install` or `remove`), `dry_run`, `log_path`, and `version` (the CortexKit release from the signed index, or null until known). A refusal may have no log path. |
-| `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent once, before any question. |
+| `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent at most once, before `confirm_plan`; in a `--choose` run the `components` question comes first. |
 | `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `skipped`, `limited` or `failed`) and `text`. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. The exact cause of a failure is in the log, not the stream. |
-| `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the recommended choice's zero-based index), and `leave` (the label for leaving, or null if not allowed). |
+| `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the recommended choice's zero-based index, or the starting cursor index for `components`), and `leave` (the label for leaving, or null if not allowed). Only `components` has `select: "many"`; without `select` the question is single choice. |
 | `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. |
 | `prompt_end` | The last announced prompt was answered or is gone. |
 | `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
 | `notice` | `text`, a notice to keep visible. |
 | `summary_note` | `kind` and `text`. Kinds are `recovery_key` (create the key in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). Show unknown kinds as text. |
-| `nothing_changed` | The person declined the plan. |
+| `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
 | `summary` | `settings_path` and `log_path`. |
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). |
 | `end` | `exit_code`, the process exit code. |
 
 The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
-`search_models` and `search_unavailable`. Draw an unrecognized question using
+`search_models`, `search_unavailable` and `components`. Draw an unrecognized question using
 its title, body and choices. A kind helps a reader choose how to draw the
-question; only the choice index says which answer was picked. Titles and choice
+question; only choice indexes say which answers were picked. Titles and choice
 labels are at most 80 characters. Sentences are plain text, at most 500
 characters; truncation ends in `…`.
+
+The `components` question is a checklist. Each choice has `component` (the part
+identifier), `installed` (whether the part is installed), `ticked` (the starting
+checkbox state), `locked` (whether the part must stay ticked), `requires` (the
+zero-based indexes of its offered direct dependencies), and `download_bytes`
+(null if installed or the size is unknown). The starting ticks include all
+installed parts and every offered dependency they need, directly or indirectly.
+`selected` is where the cursor starts: the first unlocked row, or 0 when all
+rows are locked. It does not indicate which rows are ticked.
+
+Adding a removed part back installs and starts it again.
 
 The v1 error codes are `bad_args`, `ckni`, `setup_running` (another installer
 holds the install lock; retry), `plan_changed` (the installation changed while
 the question was open; nothing was applied; retry with a new plan),
-`bad_command` (a rejected input line; setup continues), and
+`bad_command` (a rejected input line; setup continues),
+`choice_refused` (a checklist answer omitted a locked or required part; the
+sentence names the parts, `retry` is false, and setup asks again with a new `id`
+and the original starting ticks),
+`not_installed` (run `ck setup` first; `retry` is false),
+`daemon_not_running` (start the daemon and try again; `retry` is true),
+`needs_repair` (run `ck setup` to repair the installation; `retry` is false), and
 `vault_restart_failed` (setup could not restart the Credential Vault after
 an interrupted recovery-word import). Show unknown codes using
 their `sentence` and `retry` fields. Setup keeps the same install lock behavior
-as terminal setup, including releasing it while waiting for confirmation and
-checking the plan again before applying the answer.
+as terminal setup, including releasing it while waiting for a checklist answer
+or confirmation and checking for changes when it takes the lock again.
 
 Send one JSON object per stdin line, at most 64 KiB. Malformed, oversized,
 unknown and out-of-state lines produce `bad_command` without changing the open
@@ -830,11 +848,18 @@ group also rejects `stop` with `bad_command` rather than signalling its launcher
 
 | Command | Meaning |
 |---|---|
-| `{"type":"answer","id":1,"choice":0}` | Answer the open question with choice index 0. |
+| `{"type":"answer","id":1,"choice":0}` | Answer the open single-choice question with choice index 0. |
 | `{"type":"answer","id":1,"choice":null}` | Leave the question as Escape would. |
+| `{"type":"answer","id":1,"choices":[0,1]}` | Answer the open checklist with the complete ticked set, not just the changed rows. |
+| `{"type":"answer","id":1,"choices":null}` | Leave the checklist as Escape would. |
 | `{"type":"secret","id":2,"words":"…"}` | Supply recovery words for the open request. The import receives them on stdin, not on the command line. A wrong entry opens a new request with a new ID. |
 | `{"type":"secret","id":2,"words":null}` | Skip the import; setup says how to do it later. |
 | `{"type":"stop"}` | Interrupt setup as Ctrl+C would. During recovery-word import, setup interrupts the import and waits for the vault restart before ending. |
+
+An answer must contain exactly one of `choice` and `choices`. On the checklist,
+`choice` is accepted only with null; on a single-choice question, `choices` is
+never accepted. Indexes must be integers in range, without repetitions.
+Violating any of these rules produces `bad_command` and keeps the question open.
 
 Only one question or secret can be open at a time. Closing stdin leaves the
 open question or secret and any later ones. If the reader closes stdout and a
@@ -849,8 +874,9 @@ the log or trying again. When setup cannot continue, the final notice says
 its recovery key in the app, not through the stream. Choosing to add a computer
 to the others leaves sign-in and pairing to the app.
 
-Exit codes: 0 finished or declined the plan; 1 a part failed or setup stopped
-part-way; 2 refused before applying changes; 130 interrupted. Recorded samples
+Exit codes: 0 finished or nothing changed; 1 a part failed, setup stopped
+part-way, or `--choose` requires an installed, running setup in working order;
+2 refused before applying changes; 130 interrupted. Recorded samples
 are in [`vectors/ck-setup-stream-v1/`](../vectors/ck-setup-stream-v1/).
 
 ### `ck.doctor.from/v1`

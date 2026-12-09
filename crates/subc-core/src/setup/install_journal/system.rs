@@ -1,5 +1,7 @@
 use super::{activation, bootstrap, registration, Action, Build, Journal, Recovery, Step, Undo};
 use crate::setup::runtime::{CommandRunner, RuntimePaths, RuntimePlatform};
+use activation::Control;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub(in crate::setup) struct SystemRecovery<'a, R> {
@@ -42,6 +44,37 @@ impl<R: CommandRunner> SystemRecovery<'_, R> {
         // daemon build. For installed modules the release index specifies the
         // downloaded image, not a separate declaration to compare.
         self.control(&step.target, None)
+    }
+
+    fn removal_rescan(&mut self, preview: bool) -> Result<serde_json::Value, String> {
+        if let Some(control) = &self.module_control {
+            return if preview {
+                control.preview_rescan()
+            } else {
+                control
+                    .rescan()
+                    .map_err(|error| error.failed("module rescan"))
+            };
+        }
+        #[cfg(not(test))]
+        return Err(
+            "refusal: module control is required to undo setup removals; rerun ck setup".into(),
+        );
+        #[cfg(test)]
+        {
+            let mut args = vec!["--json", "module", "rescan"];
+            if preview {
+                args.push("--dry-run");
+            }
+            let result = self.runner.run(
+                &self.executable.to_string_lossy(),
+                &args.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+            )?;
+            if !result.success {
+                return Err(result.explanation());
+            }
+            serde_json::from_str(&result.stdout).map_err(|error| error.to_string())
+        }
     }
 }
 
@@ -105,6 +138,58 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
             _ => bootstrap::FileRecovery.undo(id, phase, step),
         }
     }
+
+    fn restore_removed_modules(&mut self, steps: &[Step]) -> Result<(), String> {
+        let mut removed = BTreeSet::new();
+        let mut missing = Vec::new();
+        for step in steps {
+            if let Some(module) = activation::previously_supervised_removal(step) {
+                if removed.insert(module) && !self.step_control(step).module_supervised(module)? {
+                    missing.push((step, module));
+                }
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let preview = self.removal_rescan(true)?;
+        check_removal_undo_preview(preview, &removed)?;
+        self.removal_rescan(false)?;
+        for (step, module) in missing {
+            if !self.step_control(step).module_supervised(module)? {
+                return Err(format!(
+                    "refusal: the daemon did not restore supervision of {module}; rerun ck setup"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_removal_undo_preview(
+    value: serde_json::Value,
+    removals: &BTreeSet<&str>,
+) -> Result<(), String> {
+    let preview: subc_control::SupervisorRescanResult = serde_json::from_value(value)
+        .map_err(|error| format!("Invalid daemon rescan preview: {error}"))?;
+    if !preview.preview {
+        return Err("The daemon did not confirm the module rescan was a preview.".into());
+    }
+    // A partially applied rescan can leave some removal targets supervised
+    // but disabled by setup's stop. Reactivation restores their recorded intent.
+    if !preview.removed.is_empty()
+        || !preview.changed_pending_reload.is_empty()
+        || !preview.changed_pending.is_empty()
+        || !preview.changed_live.is_empty()
+        || preview
+            .added
+            .iter()
+            .chain(&preview.enabled_changes)
+            .any(|id| !removals.contains(id.as_str()))
+    {
+        return Err("Other module changes are waiting for the daemon. Resolve them, then rerun ck setup to undo the removals.".into());
+    }
+    Ok(())
 }
 
 pub(in crate::setup) fn recover_with_module_control(

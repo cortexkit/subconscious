@@ -1,0 +1,26 @@
+Choose modules
+  1. [x] Daemon (subconscious) — installed (locked)
+  2. [x] Credential Vault (claustrum) — installed (locked)
+  3. [x] Search Index (entorhinal) — 8 MB
+  4. [x] Service Connections (plexus) — installed
+  5. [ ] Local AI Engine (synapse) — 1.2 GB
+  6. [ ] Model Runner (broca) — 12 MB
+Enter numbers to toggle, Enter to continue, or q to leave.
+Ticked: Local AI Engine (synapse), Model Runner (broca).
+  1. [x] Daemon (subconscious) — installed (locked)
+  2. [x] Credential Vault (claustrum) — installed (locked)
+  3. [x] Search Index (entorhinal) — 8 MB
+  4. [x] Service Connections (plexus) — installed
+  5. [x] Local AI Engine (synapse) — 1.2 GB
+  6. [x] Model Runner (broca) — 12 MB
+Enter numbers to toggle, Enter to continue, or q to leave.
+Daemon (subconscious) is always installed.
+Enter a number from 1 to 6.
+Unticked: Search Index (entorhinal), Service Connections (plexus).
+  1. [x] Daemon (subconscious) — installed (locked)
+  2. [x] Credential Vault (claustrum) — installed (locked)
+  3. [ ] Search Index (entorhinal) — 8 MB
+  4. [ ] Service Connections (plexus) — installed
+  5. [x] Local AI Engine (synapse) — 1.2 GB
+  6. [x] Model Runner (broca) — 12 MB
+Enter numbers to toggle, Enter to continue, or q to leave.

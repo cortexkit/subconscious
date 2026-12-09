@@ -17,7 +17,7 @@ use crossterm::event::Event;
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::Terminal;
 
-use super::{KeyOutcome, Question, SetupView};
+use super::{Checklist, KeyOutcome, Question, SetupView};
 use crate::app::{
     install_panic_hook, restore_panic_hook, CrosstermRawMode, PanicHook, RawMode, TerminalGuard,
 };
@@ -50,7 +50,8 @@ impl Input for TerminalInput {
 pub type Interrupt = Box<dyn FnOnce() + Send + 'static>;
 
 enum Command {
-    Ask(Question, Sender<Option<usize>>),
+    Ask(Question, Reply),
+    AskChecklist(Checklist, Reply),
     /// The summary shows; answer once the person closes it.
     Close(Sender<()>),
     /// Clear the terminal and draw every cell again, over anything a child
@@ -58,6 +59,11 @@ enum Command {
     Repaint,
     Suspend(Sender<io::Result<()>>, Receiver<Sender<io::Result<()>>>),
     Stop,
+}
+
+enum Reply {
+    Choice(Sender<Option<usize>>),
+    Checklist(Sender<Option<Vec<usize>>>),
 }
 
 /// The setup screen while it is on the terminal.
@@ -180,9 +186,18 @@ impl SetupScreen {
         let closed = || io::Error::other("the setup screen closed before receiving an answer");
         let (answer, answered) = mpsc::channel();
         self.commands
-            .send(Command::Ask(question, answer))
+            .send(Command::Ask(question, Reply::Choice(answer)))
             .map_err(|_| closed())?;
         answered.recv().map_err(|_| closed())
+    }
+
+    /// Asks for all ticked row indexes, or returns `None` when left.
+    pub fn ask_checklist(&self, checklist: Checklist) -> Option<Vec<usize>> {
+        let (answer, answered) = mpsc::channel();
+        self.commands
+            .send(Command::AskChecklist(checklist, Reply::Checklist(answer)))
+            .ok()?;
+        answered.recv().ok().flatten()
     }
 
     /// Draws every cell again on the next frame.
@@ -260,7 +275,7 @@ struct Loop<B: Backend, W: Write, R: RawMode, I: Input> {
     view: Arc<Mutex<SetupView>>,
     commands: Receiver<Command>,
     interrupt: Option<Interrupt>,
-    asked: Option<Sender<Option<usize>>>,
+    asked: Option<Reply>,
     closing: Option<Sender<()>>,
 }
 
@@ -296,6 +311,11 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                 Ok(Command::Ask(question, answer)) => {
                     self.discard_pending_input();
                     lock(&self.view).question = Some(question);
+                    self.asked = Some(answer);
+                }
+                Ok(Command::AskChecklist(checklist, answer)) => {
+                    self.discard_pending_input();
+                    lock(&self.view).checklist = Some(checklist);
                     self.asked = Some(answer);
                 }
                 Ok(Command::Close(closed)) => {
@@ -339,8 +359,9 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
     /// Carries out a key press. Returns false to stop.
     fn act(&mut self, outcome: KeyOutcome) -> bool {
         match outcome {
-            KeyOutcome::Answer(choice) => self.answer(Some(choice)),
-            KeyOutcome::Dismissed => self.answer(None),
+            KeyOutcome::Answer(_) | KeyOutcome::AcceptChecklist | KeyOutcome::Dismissed => {
+                self.answer(outcome);
+            }
             KeyOutcome::Close => {
                 if let Some(closed) = self.closing.take() {
                     let _ = self.guard.restore();
@@ -352,7 +373,6 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                 // Put the terminal back before whatever the interrupt does,
                 // since it usually ends the process.
                 let _ = self.guard.restore();
-                self.asked = None;
                 if let Some(interrupt) = self.interrupt.take() {
                     interrupt();
                 }
@@ -363,10 +383,25 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
         true
     }
 
-    fn answer(&mut self, choice: Option<usize>) {
-        lock(&self.view).question = None;
-        if let Some(answer) = self.asked.take() {
-            let _ = answer.send(choice);
+    fn answer(&mut self, outcome: KeyOutcome) {
+        let mut view = lock(&self.view);
+        view.question = None;
+        let checklist = view.checklist.take();
+        match self.asked.take() {
+            Some(Reply::Choice(answer)) => {
+                let choice = match outcome {
+                    KeyOutcome::Answer(index) => Some(index),
+                    _ => None,
+                };
+                let _ = answer.send(choice);
+            }
+            Some(Reply::Checklist(answer)) => {
+                let ticks = checklist
+                    .filter(|_| outcome == KeyOutcome::AcceptChecklist)
+                    .map(|question| question.ticked());
+                let _ = answer.send(ticks);
+            }
+            None => {}
         }
     }
 

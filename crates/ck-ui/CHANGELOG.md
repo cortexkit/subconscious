@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.33
+
+- Show a full-screen module checklist in `ck setup --choose`. Required rows are locked, and toggling a module updates the rows it depends on or that depend on it.
+
 ## 0.9.32
 
 - Show setup question descriptions as separate paragraphs, wrapping them to fit the terminal.

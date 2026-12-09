@@ -2,7 +2,7 @@
 //! setter takes the transaction explicitly so ordinary observations and caches
 //! cannot start an install transaction as a side effect.
 
-use super::{files, Journal, Outcome, Recovery};
+use super::{files, Journal, JournalKind, Outcome, Recovery};
 use crate::setup::inventory::Inventory;
 use std::path::{Path, PathBuf};
 
@@ -17,9 +17,13 @@ impl Transaction {
         self.journal.id()
     }
     pub fn begin(manifest: &Path) -> Result<Self, String> {
+        Self::begin_with_kind(manifest, JournalKind::Install)
+    }
+
+    pub fn begin_with_kind(manifest: &Path, kind: JournalKind) -> Result<Self, String> {
         Ok(Self {
             manifest: manifest.to_owned(),
-            journal: Journal::create(manifest)?,
+            journal: Journal::create_with_kind(manifest, kind)?,
         })
     }
 
@@ -107,6 +111,10 @@ impl Transaction {
             files::Kind::Inventory,
             files::Content::Bytes(bytes.as_bytes(), 0o644),
         )?;
+        #[cfg(feature = "test-support")]
+        if self.journal.state.kind == JournalKind::Removal {
+            super::crash_hook("removal-inventory-published");
+        }
         self.journal.commit(recovery)
     }
 

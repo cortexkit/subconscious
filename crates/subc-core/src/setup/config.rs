@@ -7,7 +7,9 @@ use std::{
 use serde_json::{Map, Value};
 #[cfg(test)]
 use subc_jsonc::jsonc_member_span;
-use subc_jsonc::{insert_member_with, jsonc_to_json, read_document, to_string_pretty_sorted};
+use subc_jsonc::{
+    insert_member_with, jsonc_to_json, read_document, remove_member, to_string_pretty_sorted,
+};
 
 use super::{file_modes, model::Component};
 
@@ -427,6 +429,27 @@ pub(super) fn apply_recorded(
         return transaction.write(&change.path, change.after.as_bytes(), 0o600);
     }
     apply(change)
+}
+
+pub(super) fn plan_component_removal(
+    path: &Path,
+    component: Component,
+    binary_home: &Path,
+    claustrum_key_path: Option<&Path>,
+) -> Result<ConfigChange, String> {
+    let before = fs::read_to_string(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut after = before.clone();
+    for key in desired_values_with_key(component, binary_home, claustrum_key_path).keys() {
+        remove_member(&mut after, &key.split('.').collect::<Vec<_>>()).map_err(|error| {
+            format!("could not remove '{key}' from {}: {error}", path.display())
+        })?;
+    }
+    Ok(ConfigChange {
+        path: path.to_owned(),
+        before,
+        after,
+    })
 }
 
 /// Removes only a component's values when setup must unwind a later failure.

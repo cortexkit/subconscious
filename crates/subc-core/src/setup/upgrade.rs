@@ -38,6 +38,7 @@ use super::{
 #[path = "upgrade/basal_tests.rs"]
 mod basal_tests;
 mod journal;
+pub(super) use journal::stop_module_and_wait;
 #[cfg(test)]
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;

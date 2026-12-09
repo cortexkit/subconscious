@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -9,10 +10,50 @@ use super::{
     components::digest_file,
     install_journal,
     inventory::Inventory,
+    model::Component,
     runtime::{self, CommandRunner, RuntimePaths, RuntimePlatform},
 };
 
 const CHROME_MANIFEST_NOTE: &str = "Chrome native-messaging manifest left in place: ~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.cortexkit.cerebellum.json";
+const CHROME_MANIFEST: &str =
+    "Library/Application Support/Google/Chrome/NativeMessagingHosts/com.cortexkit.cerebellum.json";
+
+pub(super) fn component_retention_notes(
+    component: Component,
+    platform: RuntimePlatform,
+    binary_home: &Path,
+    data_dir: &Path,
+    inventory: &Inventory,
+) -> Vec<String> {
+    let paths = match component {
+        Component::Callosum => callosum::owned_profiles(inventory)
+            .chain(std::iter::once(callosum::profile_path(binary_home)))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|path| ("Connected Devices profile", path))
+            .collect(),
+        Component::Cerebellum => {
+            let extension = extension::Paths::new(data_dir);
+            let mut paths = vec![("Chrome extension", extension.live)];
+            if platform == RuntimePlatform::Macos {
+                if let Ok(home) = super::apply::user_home() {
+                    paths.push((
+                        "Chrome native-messaging manifest",
+                        home.join(CHROME_MANIFEST),
+                    ));
+                }
+            }
+            paths
+        }
+        Component::Plexus => vec![("Plexus catalog", super::plexus_catalog::path(data_dir))],
+        _ => Vec::new(),
+    };
+    paths
+        .into_iter()
+        .filter(|(_, path)| fs::symlink_metadata(path).is_ok())
+        .map(|(name, path)| format!("{name} left in place: {}", path.display()))
+        .collect()
+}
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UninstallReport {

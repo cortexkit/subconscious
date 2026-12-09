@@ -230,6 +230,10 @@ impl ModuleHandler for Module {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("channel-module-rs 1.0.0");
+        return;
+    }
     // The control deliberately models an older SDK that registers with its
     // nonce even though the daemon also supplied a registration channel. The
     // nonce-consumer upgrade fixture registers the same way, so its consumers

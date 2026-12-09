@@ -61,6 +61,27 @@ pub enum PartState {
     Failed { reason: String },
 }
 
+fn summary_count(
+    parts: &[SetupPart],
+    states: &BTreeMap<Component, PartState>,
+    choosing: bool,
+) -> (usize, usize) {
+    if !choosing {
+        let healthy = states
+            .values()
+            .filter(|state| matches!(state, PartState::Done { .. }))
+            .count();
+        return (healthy, parts.len());
+    }
+    parts
+        .iter()
+        .filter(|part| matches!(part.action, "install" | "update" | "remove"))
+        .fold((0, 0), |(healthy, total), part| {
+            let done = matches!(states.get(&part.component), Some(PartState::Done { .. }));
+            (healthy + usize::from(done), total + 1)
+        })
+}
+
 /// Events emitted by the setup engine. The terminal renderer is one consumer;
 /// a later desktop renderer can consume these events without engine changes.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,11 +122,104 @@ pub enum SetupEvent {
     Summary { settings_path: PathBuf },
 }
 
+#[cfg(test)]
+fn choice_test_part(component: Component, action: &'static str) -> SetupPart {
+    SetupPart {
+        component,
+        name: part_name(component),
+        download_bytes: if action == "install" { 4_000_000 } else { 0 },
+        planned: action.into(),
+        action,
+        limit: None,
+        version: None,
+        from_version: None,
+    }
+}
+
+#[cfg(test)]
+fn choice_heading_events() -> impl Iterator<Item = SetupEvent> {
+    [(2, 1), (0, 1), (2, 0)]
+        .into_iter()
+        .flat_map(|(added, removed)| {
+            [false, true].into_iter().map(move |dry_run| {
+                let parts: Vec<_> = [Component::Broca, Component::Entorhinal]
+                    .into_iter()
+                    .take(added)
+                    .map(|component| choice_test_part(component, "install"))
+                    .chain((removed > 0).then(|| choice_test_part(Component::Plexus, "remove")))
+                    .collect();
+                SetupEvent::Started {
+                    total_download_bytes: parts.iter().map(|part| part.download_bytes).sum(),
+                    parts,
+                    dry_run,
+                    removing: false,
+                }
+            })
+        })
+}
+
+#[cfg(test)]
+fn choice_summary_events() -> Vec<SetupEvent> {
+    let rows = [
+        (Component::Core, "keep"),
+        (Component::Claustrum, "configure"),
+        (Component::Broca, "install"),
+        (Component::Cerebellum, "update"),
+        (Component::Plexus, "remove"),
+    ];
+    let parts = rows
+        .iter()
+        .map(|&(component, action)| choice_test_part(component, action))
+        .collect();
+    let mut events = vec![SetupEvent::Started {
+        parts,
+        total_download_bytes: 0,
+        dry_run: false,
+        removing: false,
+    }];
+    events.extend(
+        rows.into_iter()
+            .map(|(component, action)| SetupEvent::Part {
+                component,
+                state: if action == "update" {
+                    PartState::Failed {
+                        reason: "Update failed.".into(),
+                    }
+                } else {
+                    PartState::Done {
+                        result: "Finished.".into(),
+                    }
+                },
+            }),
+    );
+    events.push(SetupEvent::Summary {
+        settings_path: PathBuf::from("subc.jsonc"),
+    });
+    events
+}
+
 pub type SetupEventSink = Arc<dyn Fn(SetupEvent) + Send + Sync + 'static>;
 
 type PresentationSink = Arc<dyn Fn(SetupEvent, Option<SetupEvent>) + Send + Sync + 'static>;
 
 static SINK: RwLock<Option<PresentationSink>> = RwLock::new(None);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SINK: std::cell::RefCell<Option<PresentationSink>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn with_test_sink<T>(sink: PresentationSink, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<PresentationSink>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_SINK.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(TEST_SINK.with(|slot| slot.replace(Some(sink))));
+    run()
+}
 
 /// Installs an event consumer for one setup invocation. The guard restores the
 /// previous consumer, which keeps nested engine uses and tests independent.
@@ -131,6 +245,14 @@ fn listen_with_stream(sink: PresentationSink) -> EventScope {
     EventScope { previous }
 }
 
+fn active_sink() -> Option<PresentationSink> {
+    #[cfg(test)]
+    if let Some(sink) = TEST_SINK.with(|slot| slot.borrow().clone()) {
+        return Some(sink);
+    }
+    SINK.read().expect("setup event lock poisoned").clone()
+}
+
 pub fn emit(event: SetupEvent) {
     emit_to_sink(event, None);
 }
@@ -143,14 +265,13 @@ pub fn emit_with_stream(event: SetupEvent, stream: SetupEvent) {
 }
 
 fn emit_to_sink(event: SetupEvent, stream: Option<SetupEvent>) {
-    let sink = SINK.read().expect("setup event lock poisoned").clone();
-    if let Some(sink) = sink {
+    if let Some(sink) = active_sink() {
         sink(event, stream);
     }
 }
 
 pub fn is_listening() -> bool {
-    SINK.read().expect("setup event lock poisoned").is_some()
+    active_sink().is_some()
 }
 
 /// Send one detailed line to the active renderer's log.
@@ -185,6 +306,14 @@ pub fn important(line: impl Into<String>) {
     let line = line.into();
     if is_listening() {
         emit(SetupEvent::Notice { line });
+    } else {
+        crate::cli_output::println!("{line}");
+    }
+}
+
+pub(super) fn summary_note(line: String) {
+    if is_listening() {
+        emit(SetupEvent::SummaryNote { line });
     } else {
         crate::cli_output::println!("{line}");
     }
@@ -277,6 +406,7 @@ pub fn parts(
     for operation in &plan.operations {
         match operation {
             SetupOperation::InstallComponent { component }
+            | SetupOperation::RemoveComponent { component }
             | SetupOperation::RemoveManagedComponent { component } => {
                 included.insert(*component);
             }
@@ -315,7 +445,11 @@ pub fn parts(
                 component,
                 name: part_name(component),
                 planned,
-                download_bytes: downloads.get(&component).copied().unwrap_or(0),
+                download_bytes: if action == "remove" {
+                    0
+                } else {
+                    downloads.get(&component).copied().unwrap_or(0)
+                },
                 limit: limitation(observed, component).map(|(terminal, _)| terminal),
                 action,
                 version: version.map(str::to_owned),
@@ -369,7 +503,9 @@ fn planned_action<'a>(
         || plan.operations.iter().any(|operation| {
             matches!(
                 operation,
-                SetupOperation::RemoveManagedComponent { component: found } if *found == component
+                SetupOperation::RemoveComponent { component: found }
+                    | SetupOperation::RemoveManagedComponent { component: found }
+                    if *found == component
             )
         })
     {
@@ -447,10 +583,12 @@ pub fn working_phrase(operations: &[SetupOperation]) -> String {
     {
         return "downloading".into();
     }
-    if operations
-        .iter()
-        .any(|operation| matches!(operation, SetupOperation::RemoveManagedComponent { .. }))
-    {
+    if operations.iter().any(|operation| {
+        matches!(
+            operation,
+            SetupOperation::RemoveComponent { .. } | SetupOperation::RemoveManagedComponent { .. }
+        )
+    }) {
         return "removing".into();
     }
     if operations
@@ -493,10 +631,12 @@ pub fn working_phrase(operations: &[SetupOperation]) -> String {
 }
 
 pub fn done_phrase(component: Component, operations: &[SetupOperation]) -> String {
-    if operations
-        .iter()
-        .any(|operation| matches!(operation, SetupOperation::RemoveManagedComponent { .. }))
-    {
+    if operations.iter().any(|operation| {
+        matches!(
+            operation,
+            SetupOperation::RemoveComponent { .. } | SetupOperation::RemoveManagedComponent { .. }
+        )
+    }) {
         return "removed".into();
     }
     if operations

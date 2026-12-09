@@ -7,24 +7,27 @@
 //! engine never learns which renderer listens.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
 };
 
-use ck_ui::setup::{Mark, Question, Row, SetupScreen, SetupView, Tone};
+use ck_ui::setup::{Checklist, ChecklistRow, Mark, Question, Row, SetupScreen, SetupView, Tone};
 
 use super::{
-    listen,
+    listen, part_name,
     render::{
-        details_line, done_line, header_line, plain_part_line, rough_size, settings_line,
-        unicode_supported, working_text, NOTHING_CHANGED,
+        ask_checklist, details_line, header_line, plain_part_line, rough_size, settings_line,
+        summary_done_line, unicode_supported, working_text, NOTHING_CHANGED,
     },
-    EventScope, PartState, SetupEvent, SetupEventSink, SetupLog, SetupPart, TerminalSession,
-    MODEL_DOWNLOAD_CONTINUES,
+    summary_count, EventScope, PartState, SetupEvent, SetupEventSink, SetupLog, SetupPart,
+    TerminalSession, MODEL_DOWNLOAD_CONTINUES,
 };
-use crate::setup::model::Component;
+use crate::setup::{model::Component, SetupChecklist, SetupChoiceError};
 
 /// Whether `ck setup` shows the full screen: only when a person can both
 /// see it and answer it (stdin and stdout are terminals), nobody asked for
@@ -47,6 +50,29 @@ pub fn confirm_question(removing: bool) -> Question {
     } else {
         Question::new("Install CortexKit?", &[], &["Install", "Cancel"])
     }
+}
+
+fn confirm_choice_question(parts: &[SetupPart]) -> (Question, bool) {
+    let removing = parts.iter().any(|part| part.action == "remove");
+    let mut question = Question::new("Change modules?", &[], &["Apply", "Cancel"]);
+    for (action, verb) in [
+        ("install", "Add"),
+        ("update", "Update"),
+        ("remove", "Remove"),
+    ] {
+        question.body.extend(
+            parts
+                .iter()
+                .filter(|part| part.action == action)
+                .map(|part| format!("{verb} {}.", super::part_name(part.component))),
+        );
+    }
+    if removing {
+        question
+            .body
+            .push("Data and settings of removed parts stay on this computer.".into());
+    }
+    (question, removing)
 }
 
 const SEARCH_BY_MEANING: &str = "Search by meaning";
@@ -114,6 +140,7 @@ pub struct ScreenRenderer {
     verbose: bool,
     dry_run: bool,
     removing: bool,
+    choosing: bool,
     started: bool,
     /// A part has changed state, so the confirmation is behind us: rows
     /// not yet started read "waiting" rather than what the plan would do.
@@ -142,6 +169,7 @@ impl ScreenRenderer {
             verbose,
             dry_run: false,
             removing: false,
+            choosing: false,
             started: false,
             live: false,
             parts: Vec::new(),
@@ -294,6 +322,7 @@ impl ScreenRenderer {
                 self.removing,
                 self.dry_run,
                 self.total_download_bytes,
+                self.choosing,
             )
         } else {
             String::new()
@@ -333,11 +362,8 @@ impl ScreenRenderer {
         }
     }
 
-    fn healthy(&self) -> usize {
-        self.states
-            .values()
-            .filter(|state| matches!(state, PartState::Done { .. }))
-            .count()
+    fn summary_count(&self) -> (usize, usize) {
+        summary_count(&self.parts, &self.states, self.choosing)
     }
 
     /// The summary panel's lines: how many parts are healthy, each limited
@@ -348,19 +374,22 @@ impl ScreenRenderer {
             Finished::NothingChanged => vec![(NOTHING_CHANGED.to_string(), Tone::Plain), details],
             Finished::Stopped => vec![details],
             Finished::Summary { settings_path } => {
-                let healthy = self.healthy();
+                let (healthy, total) = self.summary_count();
                 let failed = self
                     .states
                     .values()
                     .any(|state| matches!(state, PartState::Failed { .. }));
                 let tone = if failed {
                     Tone::Bad
-                } else if healthy == self.parts.len() {
+                } else if healthy == total {
                     Tone::Good
                 } else {
                     Tone::Plain
                 };
-                let mut lines = vec![(done_line(healthy, self.parts.len(), self.removing), tone)];
+                let mut lines = vec![(
+                    summary_done_line(healthy, total, self.removing, self.choosing),
+                    tone,
+                )];
                 for part in &self.parts {
                     match self.states.get(&part.component) {
                         Some(PartState::Skipped { reason }) => {
@@ -402,7 +431,13 @@ impl ScreenRenderer {
         let summary = match &self.finished {
             Some(Finished::NothingChanged) => vec![NOTHING_CHANGED.to_string()],
             Some(Finished::Summary { settings_path }) => {
-                let mut summary = vec![done_line(self.healthy(), self.parts.len(), self.removing)];
+                let (healthy, total) = self.summary_count();
+                let mut summary = vec![summary_done_line(
+                    healthy,
+                    total,
+                    self.removing,
+                    self.choosing,
+                )];
                 for part in &self.parts {
                     if matches!(
                         self.states.get(&part.component),
@@ -498,20 +533,32 @@ impl Shared {
 /// The setup screen on this process's terminal, fed by setup events.
 pub struct ScreenSession {
     shared: Arc<Shared>,
+    choice_stopped: Option<Arc<AtomicBool>>,
 }
 
 impl ScreenSession {
     /// Takes over the terminal. Fails, leaving the terminal as it was, when
     /// the screen can't start.
     pub fn start(verbose: bool) -> Result<Self, String> {
-        Self::start_with_log(verbose, SetupLog::create()?).map_err(|(error, _)| error)
+        Self::start_with_log(verbose, SetupLog::create()?, false).map_err(|(error, _)| error)
     }
 
-    fn start_with_log(verbose: bool, log: SetupLog) -> Result<Self, (String, SetupLog)> {
+    fn start_with_log(
+        verbose: bool,
+        log: SetupLog,
+        choosing: bool,
+    ) -> Result<Self, (String, SetupLog)> {
         let slot: Arc<Mutex<Option<Arc<Mutex<ScreenRenderer>>>>> = Arc::new(Mutex::new(None));
+        let choice_stopped = choosing.then(|| Arc::new(AtomicBool::new(false)));
         let interrupt = {
             let slot = Arc::clone(&slot);
+            let choice_stopped = choice_stopped.clone();
             Box::new(move || {
+                if let Some(stopped) = choice_stopped {
+                    // The run must finish undoing any in-flight changes before it exits.
+                    stopped.store(true, Ordering::Relaxed);
+                    return;
+                }
                 let renderer = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 interrupted(renderer.as_deref());
             })
@@ -520,10 +567,13 @@ impl ScreenSession {
             Ok(screen) => screen,
             Err(error) => return Err((format!("could not open the setup screen: {error}"), log)),
         };
-        let renderer = Arc::new(Mutex::new(ScreenRenderer::new(log, verbose)));
+        let mut renderer = ScreenRenderer::new(log, verbose);
+        renderer.choosing = choosing;
+        let renderer = Arc::new(Mutex::new(renderer));
         *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&renderer));
         Ok(Self {
             shared: Arc::new(Shared { renderer, screen }),
+            choice_stopped,
         })
     }
 
@@ -564,8 +614,20 @@ impl ScreenSession {
             r.ensure_finished();
         });
         self.shared.screen.close();
-        let lines = lock(&self.shared.renderer).closing_lines(unicode_supported());
+        let mut renderer = lock(&self.shared.renderer);
+        let lines = if self.choice_stopping() {
+            renderer.note_interrupted();
+            renderer.interrupted_lines(unicode_supported())
+        } else {
+            renderer.closing_lines(unicode_supported())
+        };
         print_lines(&lines);
+    }
+
+    fn choice_stopping(&self) -> bool {
+        self.choice_stopped
+            .as_ref()
+            .is_some_and(|stopped| stopped.load(Ordering::Relaxed))
     }
 }
 
@@ -614,20 +676,134 @@ pub enum SetupSession {
 }
 
 impl SetupSession {
+    #[doc(hidden)]
+    pub fn start_choice_terminal(verbose: bool, full_screen: bool) -> Result<Self, String> {
+        Self::start_terminal(verbose, full_screen, true)
+    }
+
+    /// Ask for the complete, validated set of modules, or return `None` when left.
+    #[doc(hidden)]
+    pub fn ask_components(
+        &self,
+        checklist: &SetupChecklist,
+        mut download_bytes: impl FnMut(Component) -> Option<u64>,
+    ) -> Result<Option<BTreeSet<Component>>, String> {
+        if let Self::Stream(stream) = self {
+            return Ok(stream.ask_components(checklist, download_bytes));
+        }
+        let rows = checklist.rows();
+        let mut question = Checklist::new(
+            "Choose modules",
+            checklist.body().to_vec(),
+            rows.iter()
+                .map(|row| ChecklistRow {
+                    name: part_name(row.component),
+                    detail: if row.installed {
+                        "installed".into()
+                    } else {
+                        download_bytes(row.component)
+                            .map_or_else(|| "size unknown".into(), rough_size)
+                    },
+                    ticked: row.ticked,
+                    locked: row.locked,
+                    requires: row.requires.clone(),
+                })
+                .collect(),
+        );
+        while !self.choice_stopping() {
+            let answer = match self {
+                Self::Screen(screen) => screen.shared.screen.ask_checklist(question.clone()),
+                Self::Plain(plain) => ask_checklist(
+                    question.clone(),
+                    |line| plain.read_choice_line(line),
+                    &mut io::stdout().lock(),
+                )
+                .map_err(|error| format!("could not ask which modules to install: {error}"))?,
+                Self::Stream(_) => unreachable!("stream renders its own checklist"),
+            };
+            let Some(answer) = answer else {
+                return Ok(None);
+            };
+            let chosen = answer
+                .into_iter()
+                .map(|index| rows[index].component)
+                .collect();
+            match checklist.validate(&chosen) {
+                Ok(()) => return Ok(Some(chosen)),
+                Err(SetupChoiceError::Refused(message)) => {
+                    question.body = std::iter::once(message)
+                        .chain(checklist.body().iter().cloned())
+                        .collect();
+                }
+                Err(SetupChoiceError::PlanChanged) => {
+                    unreachable!("validation does not observe the installation")
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    #[doc(hidden)]
+    pub fn confirm_choices(&self, parts: &[SetupPart]) -> Result<bool, String> {
+        let (question, removing) = confirm_choice_question(parts);
+        match self {
+            Self::Stream(stream) => {
+                let mut meta = super::StreamQuestion::new("confirm_plan", "Cancel setup");
+                meta.danger = removing.then_some(0);
+                Ok(stream.ask(question, meta) == Some(0))
+            }
+            Self::Screen(screen) => Ok(screen.ask(question) == Some(0)),
+            Self::Plain(plain) => plain
+                .confirm_choice(&question)
+                .map_err(|error| format!("could not confirm module changes: {error}")),
+        }
+    }
+
+    /// Ask the plain-terminal model question, retaining the choose run's stop handling.
+    #[doc(hidden)]
+    pub fn ask_model_download_on_terminal(&self, question: &Question) -> io::Result<Option<usize>> {
+        match self {
+            Self::Plain(plain) => plain.ask_model_download(question),
+            _ => Err(io::Error::other("setup run has no plain terminal renderer")),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn choice_stopping(&self) -> bool {
+        match self {
+            Self::Plain(plain) => plain.choice_stopping(),
+            Self::Screen(screen) => screen.choice_stopping(),
+            Self::Stream(stream) => stream.stopping(),
+        }
+    }
+
     /// The full screen when `full_screen` (see [`full_screen_wanted`]) and
     /// it can start; the plain renderer otherwise.
     pub fn start(verbose: bool, full_screen: bool) -> Result<Self, String> {
+        Self::start_terminal(verbose, full_screen, false)
+    }
+
+    fn start_terminal(verbose: bool, full_screen: bool, choosing: bool) -> Result<Self, String> {
+        let plain = |log| {
+            let terminal = TerminalSession::stdout_with_log(verbose, log);
+            if choosing {
+                terminal.choosing().map(Self::Plain)
+            } else {
+                Ok(Self::Plain(terminal))
+            }
+        };
+        let log = SetupLog::create()?;
         if !full_screen {
-            return TerminalSession::stdout(verbose).map(Self::Plain);
+            return plain(log);
         }
-        match ScreenSession::start_with_log(verbose, SetupLog::create()?) {
+        match ScreenSession::start_with_log(verbose, log, choosing) {
             Ok(screen) => Ok(Self::Screen(screen)),
             Err((error, mut log)) => {
                 log.line(&format!("{error}; using the plain setup renderer"))
                     .map_err(|write| {
                         format!("could not write {}: {write}", log.path().display())
                     })?;
-                Ok(Self::Plain(TerminalSession::stdout_with_log(verbose, log)))
+                plain(log)
             }
         }
     }
@@ -708,3 +884,105 @@ impl SetupSession {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+
+    #[test]
+    fn setup_choose_screen_headings_match_plan_golden() {
+        use cortexkit_test_support::ScratchDir;
+
+        let scratch = ScratchDir::new("setup-choose-screen-heading");
+        let log = SetupLog::at(scratch.path().join("setup.log")).unwrap();
+        let mut renderer = ScreenRenderer::new(log, false);
+        renderer.choosing = true;
+        let headings: Vec<_> = super::super::choice_heading_events()
+            .map(|event| {
+                renderer.handle(event);
+                let mut view = SetupView::default();
+                renderer.fill(&mut view);
+                view.header
+            })
+            .collect();
+        renderer.check().unwrap();
+        assert_eq!(
+            headings,
+            include_str!("../../../tests/golden/setup/choose-plan-headings.txt")
+                .lines()
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    #[test]
+    fn setup_choose_screen_summary_counts_only_finished_plan_changes() {
+        use cortexkit_test_support::ScratchDir;
+
+        let scratch = ScratchDir::new("setup-choose-screen-summary");
+        let log = SetupLog::at(scratch.path().join("setup.log")).unwrap();
+        let mut renderer = ScreenRenderer::new(log, false);
+        renderer.choosing = true;
+        for event in super::super::choice_summary_events() {
+            renderer.handle(event);
+        }
+        renderer.check().unwrap();
+        let mut view = SetupView::default();
+        renderer.fill(&mut view);
+        let line = "Done. 2 of 3 changes finished.";
+        assert_eq!(view.summary.unwrap()[0], (line.into(), Tone::Bad));
+        assert!(renderer.closing_lines(true).iter().any(|text| text == line));
+    }
+    use crate::setup::{
+        component_binaries_for_target, AlphaTarget, ComponentState, PlatformObservation,
+        SetupObserved,
+    };
+
+    #[test]
+    fn setup_choose_darwin_arm64_remove_all_names_each_part_in_a_bounded_sentence() {
+        let target = AlphaTarget::DarwinArm64;
+        let mut observed = SetupObserved::unconfigured_current_host();
+        observed.platform = PlatformObservation::Supported(target);
+        let installed = Component::ALL
+            .into_iter()
+            .filter(|&part| !component_binaries_for_target(part, target).is_empty());
+        observed
+            .components
+            .extend(installed.map(|part| (part, ComponentState::Correct)));
+        let checklist = SetupChecklist::from_observed(&observed);
+        let chosen = checklist
+            .rows()
+            .iter()
+            .filter(|row| row.locked)
+            .map(|row| row.component)
+            .collect();
+        let plan = checklist.plan(&observed, &chosen).unwrap();
+        let parts = super::super::parts(
+            &observed,
+            &plan,
+            &checklist.request(&chosen),
+            &BTreeMap::new(),
+        );
+        let removed = checklist
+            .rows()
+            .iter()
+            .filter(|row| row.installed && !row.locked)
+            .collect::<Vec<_>>();
+        assert!(removed.len() > 5);
+        let (question, danger) = confirm_choice_question(&parts);
+        assert!(danger);
+        assert_eq!(question.title, "Change modules?");
+        assert_eq!(question.choices, ["Apply", "Cancel"]);
+        assert_eq!(question.body.len(), removed.len() + 1);
+        for (line, row) in question.body.iter().zip(removed) {
+            assert_eq!(
+                line,
+                &format!("Remove {}.", super::super::part_name(row.component))
+            );
+        }
+        assert_eq!(
+            question.body.last().unwrap(),
+            "Data and settings of removed parts stay on this computer."
+        );
+        assert!(question.body.iter().all(|line| line.chars().count() <= 500));
+    }
+}

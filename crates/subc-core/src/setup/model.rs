@@ -504,6 +504,7 @@ impl SetupObserved {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SetupRequest {
     pub optional_components: Vec<Component>,
+    pub choose: bool,
     pub uninstall: bool,
     pub dry_run: bool,
     pub verbose: bool,
@@ -526,6 +527,7 @@ impl SetupRequest {
     pub fn install(optional_components: Vec<Component>) -> Self {
         Self {
             optional_components,
+            choose: false,
             uninstall: false,
             dry_run: false,
             verbose: false,
@@ -752,6 +754,9 @@ pub enum SetupOperation {
         instrument: &'static str,
     },
     DeregisterRuntime,
+    RemoveComponent {
+        component: Component,
+    },
     RemoveManagedComponent {
         component: Component,
     },
@@ -796,6 +801,7 @@ impl SetupOperation {
                     | Self::UpdateRuntimeDefinition { .. }
                     | Self::StartRuntime
                     | Self::DeregisterRuntime
+                    | Self::RemoveComponent { .. }
                     | Self::RemoveManagedComponent { .. }
                     | Self::MonitorNatsServer { .. }
             )
@@ -810,7 +816,8 @@ impl SetupOperation {
             | Self::RescanComponent { component }
             | Self::WriteModuleSettings { component, .. }
             | Self::GrantComponentVault { component }
-            | Self::EnableComponent { component } => Some(*component),
+            | Self::EnableComponent { component }
+            | Self::RemoveComponent { component } => Some(*component),
             Self::EnsureBrocaKey { .. } => Some(Component::Broca),
             Self::RegisterCerebellumNativeHost | Self::EnsureCerebellumExtension { .. } => {
                 Some(Component::Cerebellum)
@@ -913,6 +920,7 @@ impl fmt::Display for SetupOperation {
             Self::DeregisterRuntime => {
                 formatter.write_str("deregister the managed per-user runtime")
             }
+            Self::RemoveComponent { component } => write!(formatter, "remove {}", super::presentation::part_name(*component)),
             Self::RemoveManagedComponent { component } => {
                 write!(
                     formatter,

@@ -64,6 +64,8 @@ pub use apply::share_keys::share_keys;
 pub(crate) use apply::user_home;
 #[doc(hidden)]
 pub use apply::vault::read_managed_vault_public_key;
+#[doc(hidden)]
+pub use apply::SetupApplyError;
 pub use apply::{
     default_claustrum_key_path, installed_service_facts, start_installed_service, SetupBackend,
 };
@@ -72,11 +74,15 @@ pub use components::{component_binaries_for_target, module_program, supervised_m
 pub use install_journal::bootstrap_entry;
 pub use model::{
     version_transition, AlphaTarget, Component, ComponentState, PlanOutcome, PlatformObservation,
-    SetupComputer, SetupObserved, SetupRequest, UpgradeOperation, UpgradeState, UpgradeTarget,
+    SetupComputer, SetupObserved, SetupOperation, SetupRequest, UpgradeOperation, UpgradeState,
+    UpgradeTarget,
 };
 #[doc(hidden)]
 pub use planner::plan_setup_for_stream;
-pub use planner::{plan_setup, plan_upgrade, SetupPlan, UpgradePlan};
+pub use planner::{
+    plan_setup, plan_upgrade, SetupChecklist, SetupChecklistRow, SetupChoiceError, SetupPlan,
+    UpgradePlan,
+};
 #[doc(hidden)]
 pub use runtime::{CommandResult, CommandRunner, SystemCommandRunner};
 pub use update_cache::{cache_directory, UpdateCache};
@@ -104,6 +110,7 @@ pub use upgrade_executor::{
 pub mod operator_prompt;
 
 use std::{
+    collections::BTreeSet,
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -274,9 +281,50 @@ fn parse_rescan(mut value: serde_json::Value) -> Result<bus::BusRescan, String> 
     })
 }
 
+fn check_removal_rescan_preview(
+    value: serde_json::Value,
+    removals: &BTreeSet<Component>,
+) -> Result<(), String> {
+    let preview: subc_control::SupervisorRescanResult = serde_json::from_value(value)
+        .map_err(|error| format!("Invalid daemon rescan preview: {error}"))?;
+    if !preview.preview {
+        return Err("The daemon did not confirm the module rescan was a preview.".into());
+    }
+    // The preview reads the config before setup edits it. Changes to entries
+    // that setup is about to delete won't be applied by the forward rescan.
+    let mut changed = preview
+        .removed
+        .iter()
+        .chain(&preview.changed_pending_reload)
+        .chain(&preview.enabled_changes)
+        .map(String::as_str)
+        .chain(
+            preview
+                .changed_pending
+                .iter()
+                .map(|row| row.module_id.as_str()),
+        )
+        .chain(
+            preview
+                .changed_live
+                .iter()
+                .map(|row| row.module_id.as_str()),
+        );
+    if !preview.added.is_empty()
+        || changed.any(|id| {
+            !removals
+                .iter()
+                .any(|component| component.module_id() == Some(id))
+        })
+    {
+        return Err(text::PENDING_MODULE_CHANGES.into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod rescan_tests {
-    use super::parse_rescan;
+    use super::{check_removal_rescan_preview, parse_rescan, text, Component};
     use serde_json::json;
 
     #[test]
@@ -290,6 +338,64 @@ mod rescan_tests {
         let rescan = parse_rescan(json!({"added": [], "enabled_changes": ["basal"]})).unwrap();
         assert_eq!(rescan.enabled_changes, ["basal"]);
         assert!(parse_rescan(json!({"enabled_changes": []})).is_err());
+    }
+
+    fn no_module_changes() -> serde_json::Value {
+        json!({
+            "preview": true,
+            "added": [],
+            "removed": [],
+            "changed_pending_reload": [],
+            "unchanged": 2,
+        })
+    }
+
+    #[test]
+    fn setup_removal_preview_accepts_no_module_changes_or_changes_only_to_deleted_entries() {
+        let removals = [Component::Occipital, Component::Engram].into();
+        let mut preview = no_module_changes();
+        check_removal_rescan_preview(preview.clone(), &removals).unwrap();
+        preview["removed"] = json!(["engram"]);
+        preview["enabled_changes"] = json!(["occipital"]);
+        preview["changed_pending_reload"] = json!(["occipital"]);
+        preview["changed_live"] = json!([{"module_id": "occipital", "fields": ["health"]}]);
+        preview["restart_required"] = json!(["port"]);
+        check_removal_rescan_preview(preview, &removals).unwrap();
+    }
+
+    #[test]
+    fn setup_removal_preview_refuses_changes_to_any_other_module() {
+        let removals = [Component::Occipital].into();
+        for (field, rows) in [
+            ("added", json!(["occipital"])),
+            ("removed", json!(["insula"])),
+            ("enabled_changes", json!(["insula"])),
+            ("changed_pending_reload", json!(["insula"])),
+            (
+                "changed_pending",
+                json!([{"module_id": "insula", "fields": []}]),
+            ),
+            (
+                "changed_live",
+                json!([{"module_id": "insula", "fields": ["health"]}]),
+            ),
+        ] {
+            let mut preview = no_module_changes();
+            preview[field] = rows;
+            assert_eq!(
+                check_removal_rescan_preview(preview, &removals).unwrap_err(),
+                text::PENDING_MODULE_CHANGES,
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn setup_removal_preview_requires_the_daemon_to_confirm_preview() {
+        let removals = [Component::Occipital].into();
+        let mut preview = no_module_changes();
+        preview.as_object_mut().unwrap().remove("preview");
+        assert!(check_removal_rescan_preview(preview, &removals).is_err());
     }
 }
 

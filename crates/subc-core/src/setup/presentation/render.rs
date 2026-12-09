@@ -12,9 +12,11 @@ use std::{
 };
 
 use super::{
-    is_listening, listen, log, EventScope, PartState, SetupEvent, SetupEventSink, SetupPart,
+    is_listening, listen, log, summary_count, EventScope, PartState, SetupEvent, SetupEventSink,
+    SetupPart,
 };
 use crate::setup::{model::Component, runtime::MACOS_DESKTOP_SIGN_IN};
+use ck_ui::setup::{Checklist, Question};
 
 #[cfg(unix)]
 use std::fs::OpenOptions;
@@ -102,6 +104,7 @@ pub struct TerminalRenderer<W: Write> {
     live: bool,
     dry_run: bool,
     removing: bool,
+    choosing: bool,
     started: bool,
     parts: Vec<SetupPart>,
     states: BTreeMap<Component, PartState>,
@@ -128,6 +131,7 @@ impl<W: Write> TerminalRenderer<W> {
             live: false,
             dry_run: false,
             removing: false,
+            choosing: false,
             started: false,
             parts: Vec::new(),
             states: BTreeMap::new(),
@@ -259,6 +263,7 @@ impl<W: Write> TerminalRenderer<W> {
             self.removing,
             self.dry_run,
             self.total_download_bytes,
+            self.choosing,
         )
     }
 
@@ -351,12 +356,8 @@ impl<W: Write> TerminalRenderer<W> {
             return self.nothing_changed();
         }
         self.freeze();
-        let healthy = self
-            .states
-            .values()
-            .filter(|state| matches!(state, PartState::Done { .. }))
-            .count();
-        let line = done_line(healthy, self.parts.len(), self.removing);
+        let (healthy, total) = summary_count(&self.parts, &self.states, self.choosing);
+        let line = summary_done_line(healthy, total, self.removing, self.choosing);
         write!(self.out, "\n{line}\n")?;
         self.epilogue.push(String::new());
         self.epilogue.push(line);
@@ -526,15 +527,23 @@ pub fn model_download_progress_text(done: u64, total: u64) -> String {
 }
 
 pub fn ask_model_download(
-    question: &ck_ui::setup::Question,
+    question: &Question,
     input: &mut impl io::BufRead,
+    output: &mut impl Write,
+) -> io::Result<Option<usize>> {
+    ask_model_download_with(question, |line| input.read_line(line), output)
+}
+
+fn ask_model_download_with(
+    question: &Question,
+    read_line: impl FnMut(&mut String) -> io::Result<usize>,
     output: &mut impl Write,
 ) -> io::Result<Option<usize>> {
     writeln!(output, "{}.", question.title)?;
     for line in &question.body {
         writeln!(output, "{line}")?;
     }
-    ask_numbered_answer(question, input, output)
+    ask_numbered_answer(question, read_line, output)
 }
 
 /// Asks a question with a heading and prose, wrapped to the terminal width.
@@ -553,12 +562,12 @@ pub fn ask_paragraph_question(
         }
     }
     writeln!(output)?;
-    ask_numbered_answer(question, input, output)
+    ask_numbered_answer(question, |line| input.read_line(line), output)
 }
 
 fn ask_numbered_answer(
     question: &ck_ui::setup::Question,
-    input: &mut impl io::BufRead,
+    mut read_line: impl FnMut(&mut String) -> io::Result<usize>,
     output: &mut impl Write,
 ) -> io::Result<Option<usize>> {
     for (index, choice) in question.choices.iter().enumerate() {
@@ -568,7 +577,7 @@ fn ask_numbered_answer(
         write!(output, "Choose an answer [{}]: ", question.selected + 1)?;
         output.flush()?;
         let mut answer = String::new();
-        if input.read_line(&mut answer)? == 0 {
+        if read_line(&mut answer)? == 0 {
             return Ok(None);
         }
         let answer = answer.trim();
@@ -584,6 +593,79 @@ fn ask_numbered_answer(
     }
 }
 
+fn print_checklist(checklist: &Checklist, output: &mut impl Write) -> io::Result<()> {
+    for (index, row) in checklist.rows().iter().enumerate() {
+        let mark = if row.ticked { 'x' } else { ' ' };
+        let lock = if row.locked { " (locked)" } else { "" };
+        writeln!(
+            output,
+            "  {}. [{mark}] {} — {}{lock}",
+            index + 1,
+            row.name,
+            row.detail
+        )?;
+    }
+    writeln!(
+        output,
+        "Enter numbers to toggle, Enter to continue, or q to leave."
+    )
+}
+
+pub(super) fn ask_checklist(
+    mut checklist: Checklist,
+    mut read_line: impl FnMut(&mut String) -> io::Result<usize>,
+    output: &mut impl Write,
+) -> io::Result<Option<Vec<usize>>> {
+    writeln!(output, "{}", checklist.title)?;
+    for line in &checklist.body {
+        writeln!(output, "{line}")?;
+    }
+    print_checklist(&checklist, output)?;
+    loop {
+        output.flush()?;
+        let mut line = String::new();
+        if read_line(&mut line)? == 0 || line.trim() == "q" {
+            return Ok(None);
+        }
+        if line.trim().is_empty() {
+            return Ok(Some(checklist.ticked()));
+        }
+        let indexes: Option<Vec<_>> = line
+            .split_whitespace()
+            .map(|number| number.parse::<usize>().ok()?.checked_sub(1))
+            .collect();
+        match indexes
+            .ok_or_else(|| checklist.number_hint())
+            .and_then(|indexes| checklist.toggle(&indexes))
+        {
+            Ok(status) => {
+                writeln!(output, "{status}")?;
+                print_checklist(&checklist, output)?;
+            }
+            Err(error) => writeln!(output, "{error}")?,
+        }
+    }
+}
+
+fn confirm_choice(
+    question: &Question,
+    read_line: impl FnOnce(&mut String) -> io::Result<usize>,
+    output: &mut impl Write,
+) -> io::Result<bool> {
+    writeln!(output, "{}", question.title)?;
+    for line in &question.body {
+        writeln!(output, "{line}")?;
+    }
+    write!(output, "Apply changes? [y/N] ")?;
+    output.flush()?;
+    let mut line = String::new();
+    read_line(&mut line)?;
+    Ok(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
 /// The last line of a dry run, and of a run the person declined.
 pub(super) const NOTHING_CHANGED: &str = "Nothing was changed.";
 
@@ -593,7 +675,11 @@ pub(super) fn header_line(
     removing: bool,
     dry_run: bool,
     total_download_bytes: u64,
+    choosing: bool,
 ) -> String {
+    if choosing {
+        return choice_header(parts, dry_run, total_download_bytes);
+    }
     let modules = parts
         .iter()
         .filter(|part| part.component != Component::Core)
@@ -615,12 +701,54 @@ pub(super) fn header_line(
     }
 }
 
+fn choice_header(parts: &[SetupPart], dry_run: bool, download_bytes: u64) -> String {
+    let added = parts.iter().filter(|part| part.action == "install").count();
+    let removed = parts.iter().filter(|part| part.action == "remove").count();
+    let (add, remove, change) = if dry_run {
+        ("would add", "would remove", "would change")
+    } else {
+        ("adds", "removes", "changes")
+    };
+    let modules = |count| if count == 1 { "module" } else { "modules" };
+    let action = match (added, removed) {
+        (0, 0) => format!("{change} CortexKit modules"),
+        (0, removed) => format!("{remove} {removed} {}", modules(removed)),
+        (added, 0) => format!("{add} {added} {}", modules(added)),
+        (added, removed) => format!(
+            "{add} {added} {} and {} {removed}",
+            modules(added),
+            if dry_run { "remove" } else { "removes" },
+        ),
+    };
+    if download_bytes == 0 {
+        format!("This {action}.")
+    } else {
+        format!(
+            "This {action} (download about {} MB).",
+            megabytes(download_bytes)
+        )
+    }
+}
+
 /// The summary's count of healthy parts.
 pub(super) fn done_line(healthy: usize, total: usize, removing: bool) -> String {
     if removing {
         format!("Done. {healthy} of {total} parts were removed.")
     } else {
         format!("Done. {healthy} of {total} parts are installed and healthy.")
+    }
+}
+
+pub(super) fn summary_done_line(
+    healthy: usize,
+    total: usize,
+    removing: bool,
+    choosing: bool,
+) -> String {
+    if choosing {
+        format!("Done. {healthy} of {total} changes finished.")
+    } else {
+        done_line(healthy, total, removing)
     }
 }
 
@@ -699,6 +827,7 @@ pub struct TerminalSession {
     renderer: Arc<Mutex<TerminalRenderer<io::Stdout>>>,
     stop: Arc<AtomicBool>,
     spinner: Option<thread::JoinHandle<()>>,
+    choice_input: Option<ChoiceInput>,
 }
 
 impl TerminalSession {
@@ -740,7 +869,56 @@ impl TerminalSession {
             renderer,
             stop,
             spinner,
+            choice_input: None,
         }
+    }
+
+    pub(super) fn choosing(mut self) -> Result<Self, String> {
+        self.choice_input = Some(
+            ChoiceInput::start()
+                .map_err(|error| format!("could not watch for Ctrl-C during setup: {error}"))?,
+        );
+        self.renderer
+            .lock()
+            .expect("setup renderer lock poisoned")
+            .choosing = true;
+        Ok(self)
+    }
+
+    pub(super) fn choice_stopping(&self) -> bool {
+        self.choice_input
+            .as_ref()
+            .is_some_and(ChoiceInput::stopping)
+    }
+
+    pub(super) fn read_choice_line(&self, line: &mut String) -> io::Result<usize> {
+        self.choice_input
+            .as_ref()
+            .expect("choice input for --choose")
+            .read_line(line)
+    }
+
+    pub(super) fn confirm_choice(&self, question: &Question) -> io::Result<bool> {
+        self.freeze();
+        confirm_choice(
+            question,
+            |line| self.read_choice_line(line),
+            &mut io::stdout().lock(),
+        )
+    }
+
+    pub(super) fn ask_model_download(&self, question: &Question) -> io::Result<Option<usize>> {
+        let answer = if self.choice_input.is_some() {
+            ask_model_download_with(
+                question,
+                |line| self.read_choice_line(line),
+                &mut io::stdout().lock(),
+            )
+        } else {
+            ask_model_download(question, &mut io::stdin().lock(), &mut io::stdout().lock())
+        };
+        self.account_for_answer_line();
+        answer
     }
 
     pub fn event_scope(&self) -> EventScope {
@@ -780,6 +958,70 @@ impl TerminalSession {
             .lock()
             .expect("setup renderer lock poisoned")
             .check()
+    }
+}
+
+struct ChoiceInput {
+    stopped: Arc<AtomicBool>,
+    listener: tokio::task::JoinHandle<()>,
+}
+
+impl ChoiceInput {
+    fn start() -> io::Result<Self> {
+        let stopped = Arc::new(AtomicBool::new(false));
+        #[cfg(unix)]
+        let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+        #[cfg(windows)]
+        let mut signal = tokio::signal::windows::ctrl_c()?;
+        let flag = Arc::clone(&stopped);
+        let listener = tokio::spawn(async move {
+            if signal.recv().await.is_some() {
+                flag.store(true, Ordering::Relaxed);
+            }
+        });
+        Ok(Self { stopped, listener })
+    }
+
+    fn stopping(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    fn read_line(&self, line: &mut String) -> io::Result<usize> {
+        if self.stopping() {
+            return Ok(0);
+        }
+        // A cooked terminal read can stay blocked after Ctrl-C. Wait for the
+        // reader or for the stop flag; a stopped run never asks for input again.
+        let (send, receive) = std::sync::mpsc::channel();
+        thread::Builder::new()
+            .name("ck-setup-answer".into())
+            .spawn(move || {
+                let mut answer = String::new();
+                let result = io::stdin()
+                    .read_line(&mut answer)
+                    .map(|size| (size, answer));
+                let _ = send.send(result);
+            })?;
+        while !self.stopping() {
+            match receive.recv_timeout(Duration::from_millis(100)) {
+                Ok(result) => {
+                    let (size, answer) = result?;
+                    line.push_str(&answer);
+                    return Ok(size);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("the setup input reader closed"));
+                }
+            }
+        }
+        Ok(0)
+    }
+}
+
+impl Drop for ChoiceInput {
+    fn drop(&mut self) {
+        self.listener.abort();
     }
 }
 
@@ -914,6 +1156,112 @@ mod tests {
                 &crate::setup::components::display_home_path(renderer.log.path()),
                 "~/.local/state/cortexkit/setup/setup-20261204T171500Z.log",
             )
+    }
+
+    fn choose_checklist_fixture() -> Checklist {
+        use ck_ui::setup::ChecklistRow;
+
+        let rows = [
+            ("Daemon (subconscious)", "installed", true, true, vec![]),
+            (
+                "Credential Vault (claustrum)",
+                "installed",
+                true,
+                true,
+                vec![],
+            ),
+            ("Search Index (entorhinal)", "8 MB", true, false, vec![]),
+            (
+                "Service Connections (plexus)",
+                "installed",
+                true,
+                false,
+                vec![2],
+            ),
+            ("Local AI Engine (synapse)", "1.2 GB", false, false, vec![]),
+            ("Model Runner (broca)", "12 MB", false, false, vec![]),
+        ]
+        .into_iter()
+        .map(|(name, detail, ticked, locked, requires)| ChecklistRow {
+            name: name.into(),
+            detail: detail.into(),
+            ticked,
+            locked,
+            requires,
+        })
+        .collect();
+        Checklist::new("Choose modules", vec![], rows)
+    }
+
+    #[test]
+    fn setup_choose_plain_checklist_matches_toggle_and_error_transcript() {
+        use std::io::BufRead;
+
+        let mut out = Vec::new();
+        let mut input = "5 6\n5 1\n6 99\n3\n\n".as_bytes();
+        let answer = ask_checklist(
+            choose_checklist_fixture(),
+            |line| input.read_line(line),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(answer, Some(vec![0, 1, 4, 5]));
+        assert_eq!(
+            out,
+            include_bytes!("../../../tests/golden/setup/choose-checklist.txt")
+        );
+    }
+
+    #[test]
+    fn setup_choose_plain_checklist_matches_leave_transcript() {
+        use std::io::BufRead;
+
+        for mut input in ["q\n".as_bytes(), "".as_bytes()] {
+            let mut out = Vec::new();
+            let answer = ask_checklist(
+                choose_checklist_fixture(),
+                |line| input.read_line(line),
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(answer, None);
+            assert_eq!(
+                out,
+                include_bytes!("../../../tests/golden/setup/choose-leave.txt")
+            );
+        }
+    }
+
+    #[test]
+    fn setup_choose_plain_summary_counts_only_finished_plan_changes() {
+        let scratch = ScratchDir::new("setup-choose-plain-summary");
+        let mut renderer = renderer(&scratch, false);
+        renderer.choosing = true;
+        for event in super::super::choice_summary_events() {
+            renderer.handle(event);
+        }
+        renderer.check().unwrap();
+        assert!(normalized(&renderer).contains("\nDone. 2 of 3 changes finished.\n"));
+    }
+
+    #[test]
+    fn setup_choose_plain_headings_match_plan_golden() {
+        let scratch = ScratchDir::new("setup-choose-plain-heading");
+        let mut renderer = renderer(&scratch, false);
+        renderer.choosing = true;
+        for event in super::super::choice_heading_events() {
+            renderer.handle(event);
+        }
+        renderer.check().unwrap();
+        assert_eq!(
+            normalized(&renderer)
+                .lines()
+                .filter(|line| line.starts_with("This "))
+                .collect::<Vec<_>>(),
+            include_str!("../../../tests/golden/setup/choose-plan-headings.txt")
+                .lines()
+                .collect::<Vec<_>>(),
+        );
     }
 
     #[test]

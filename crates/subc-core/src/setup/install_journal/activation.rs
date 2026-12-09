@@ -302,7 +302,7 @@ pub(in crate::setup) fn undo(
     phase: Undo,
     control: &mut impl Control,
 ) -> Result<(), String> {
-    let (module, before, _) = facts(step);
+    let (module, before, after) = facts(step);
     let Action::Activation { before_intent, .. } = &step.action else {
         unreachable!()
     };
@@ -363,6 +363,17 @@ pub(in crate::setup) fn undo(
                                 control.stop(Some(module))?;
                             }
                         }
+                        if after.is_none() && expected.is_none() && !enabled {
+                            // Restoring supervision can briefly spawn a module
+                            // that was stopped before removal. Wait for its exit.
+                            wait_for_build(
+                                step,
+                                control,
+                                Some(module),
+                                None,
+                                "the restored module did not stop",
+                            )?;
+                        }
                         // An enabled module in backoff may have no process to verify yet.
                         return Ok(());
                     }
@@ -414,6 +425,20 @@ pub(in crate::setup) fn undo(
         }
     }
     Ok(())
+}
+
+pub(super) fn previously_supervised_removal(step: &Step) -> Option<&str> {
+    match &step.action {
+        Action::Activation {
+            module: Some(module),
+            before,
+            after: None,
+            before_intent,
+        } if before.is_some() || matches!(before_intent, Some(Intent::Module { .. })) => {
+            Some(module)
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn undo_with_store_fallback(

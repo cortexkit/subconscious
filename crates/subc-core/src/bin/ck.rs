@@ -10169,6 +10169,54 @@ mod tests {
     }
 
     #[test]
+    fn setup_choose_is_an_interactive_setup_command_not_a_json_variant() {
+        let parse = |tail: &[&str]| {
+            let args = tail.iter().map(OsString::from).collect::<Vec<_>>();
+            parse_command("setup", &args)
+        };
+        let command = parse(&["--choose", "--dry-run"]).unwrap();
+        assert!(matches!(
+            &command,
+            Command::Setup(
+                setup::SetupRequest {
+                    choose: true,
+                    dry_run: true,
+                    uninstall: false,
+                    yes: false,
+                    ..
+                },
+                None
+            )
+        ));
+        assert!(matches!(JsonOutput::for_command(&command, true, true),
+            Err(CkError::Usage(message)) if message == "setup has no JSON form"));
+        assert!(SETUP_HELP.contains("ck setup --choose"));
+
+        for extra in [
+            &["aft"][..],
+            &["--uninstall"],
+            &["--yes"],
+            &["-y"],
+            &["--verbose"],
+            &["--with", "aft"],
+            &["--key-path", "some.key"],
+            &["--first-computer"],
+            &["--add-computer"],
+            &["--safety-level", "open"],
+            &["--convert"],
+            &["--confirm"],
+            &["--json"],
+            &["--subc", "connection.json"],
+            &["--help"],
+            &["--parent-window", "42"],
+            &["--choose"],
+        ] {
+            let tail = [extra, &["--choose"]].concat();
+            assert!(matches!(parse(&tail), Err(CkError::Usage(_))), "{tail:?}");
+        }
+    }
+
+    #[test]
     fn setup_claustrum_key_path_is_only_selected_by_the_operator() {
         let default = parse_setup_command(&[OsString::from("claustrum")]).unwrap();
         assert_eq!(default.claustrum_key_path, None);

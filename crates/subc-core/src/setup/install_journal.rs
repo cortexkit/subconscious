@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 const NAME: &str = "installer.journal";
 pub(crate) const VERSION: u32 = 1;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_REMOVAL_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Step {
@@ -112,6 +117,20 @@ pub(super) enum Outcome {
     Undone,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum JournalKind {
+    #[default]
+    Install,
+    Removal,
+}
+
+impl JournalKind {
+    fn is_install(&self) -> bool {
+        *self == Self::Install
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Seal {
@@ -125,6 +144,8 @@ enum Record {
     Begin {
         version: u32,
         id: String,
+        #[serde(default, skip_serializing_if = "JournalKind::is_install")]
+        kind: JournalKind,
     },
     Step {
         step: Step,
@@ -175,6 +196,7 @@ pub(super) enum Status {
 #[derive(Clone, Debug)]
 struct State {
     id: Option<String>,
+    kind: JournalKind,
     steps: Vec<Step>,
     done: Vec<bool>,
     end: End,
@@ -189,6 +211,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             id: None,
+            kind: JournalKind::Install,
             steps: Vec::new(),
             done: Vec::new(),
             end: End::Open,
@@ -232,8 +255,9 @@ impl State {
                     "unsupported journal format {version}; this ck supports format {VERSION}"
                 ));
             }
-            Record::Begin { id, .. } if self.id.is_none() && valid_id(&id) => {
+            Record::Begin { id, kind, .. } if self.id.is_none() && valid_id(&id) => {
                 self.id = Some(id);
+                self.kind = kind;
             }
             Record::Step { step }
                 if self.end == End::Open
@@ -434,6 +458,10 @@ impl Journal {
     }
 
     pub fn create(manifest: &Path) -> Result<Self, String> {
+        Self::create_with_kind(manifest, JournalKind::Install)
+    }
+
+    fn create_with_kind(manifest: &Path, kind: JournalKind) -> Result<Self, String> {
         let path = Self::path(manifest);
         let file = open_journal(&path, true).map_err(|error| journal_error(&path, error))?;
         file.sync_all()
@@ -452,6 +480,7 @@ impl Journal {
         journal.append(Record::Begin {
             version: VERSION,
             id: format!("{:x}-{timestamp:x}", std::process::id()),
+            kind,
         })?;
         crate::window::upgrade_recording::record(|recording| {
             recording.begin_transaction(journal.id())
@@ -624,7 +653,10 @@ impl Journal {
         if let Some(outcome) = self.state.outcome {
             return self.discard(backend, outcome).map_err(String::from);
         }
-        if self.state.end == End::Sealed
+        // A removal can be sealed while publishing its inventory. Until Close
+        // records the commit, an interruption must still restore the modules.
+        if self.state.kind != JournalKind::Removal
+            && self.state.end == End::Sealed
             && self.state.undo.is_none()
             && self.finish_forward(backend)?
         {
@@ -633,6 +665,11 @@ impl Journal {
         let mut phase = self.state.undo.or(Some(Undo::Quiesce));
         while let Some(current) = phase {
             if self.state.undo != Some(current) {
+                if current == Undo::Reactivate && self.state.kind == JournalKind::Removal {
+                    // The preceding phase put the config and images back. An
+                    // interrupted rescan is retried only for missing modules.
+                    backend.restore_removed_modules(&self.state.steps)?;
+                }
                 self.append(Record::Undo { phase: current })?;
             }
             let mut indices = (0..self.state.steps.len()).collect::<Vec<_>>();
@@ -722,9 +759,18 @@ impl Journal {
     }
 
     pub(super) fn commit(mut self, backend: &mut impl Recovery) -> Result<Outcome, String> {
-        self.append(Record::Close {
+        let close = Record::Close {
             outcome: Outcome::Committed,
-        })?;
+        };
+        #[cfg(test)]
+        if self.state.kind == JournalKind::Removal && FAIL_REMOVAL_CLOSE.replace(false) {
+            self.append_with(close, |file, bytes| {
+                file.write_all(&bytes[..3])?;
+                Err(io::Error::other("injected removal commit write failure"))
+            })?;
+            unreachable!("injected write failure must be returned");
+        }
+        self.append(close)?;
         self.discard(backend, Outcome::Committed)
             .map_err(CleanupRefusal::after_commit)
     }
@@ -846,6 +892,9 @@ pub(super) trait Recovery {
     fn can_replay(&mut self, id: &str, step: &Step) -> Result<bool, String>;
     fn replay(&mut self, id: &str, step: &Step) -> Result<(), String>;
     fn undo(&mut self, id: &str, phase: Undo, step: &Step) -> Result<(), String>;
+    fn restore_removed_modules(&mut self, _steps: &[Step]) -> Result<(), String> {
+        Err("refusal: module control is required to undo setup removals; rerun ck setup".into())
+    }
     fn prepare_discard(
         &mut self,
         id: &str,

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process,
@@ -95,6 +95,7 @@ pub struct ReleaseArtifactSource {
     target: AlphaTarget,
     index_url: String,
     index: Option<Result<ReleaseIndex, IndexRefusal>>,
+    prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
     retry_component: Component,
     verbose: bool,
 }
@@ -112,6 +113,7 @@ impl ReleaseArtifactSource {
             target: host_alpha_target(),
             index_url: release_index::index_url(),
             index: None,
+            prefetched: BTreeMap::new(),
             retry_component: Component::Core,
             verbose: false,
         }
@@ -124,6 +126,7 @@ impl ReleaseArtifactSource {
             target,
             index_url: String::new(),
             index: Some(Ok(index)),
+            prefetched: BTreeMap::new(),
             retry_component: Component::Core,
             verbose: false,
         }
@@ -317,6 +320,45 @@ impl Drop for FetchedCandidate {
 }
 
 impl ReleaseArtifactSource {
+    pub(super) fn prefetch_install(
+        &mut self,
+        component: Component,
+        binary_home: &Path,
+        inventory: &Inventory,
+    ) -> Result<(), String> {
+        for &binary in component_binaries(component) {
+            let destination = desired_binary_path(binary_home, binary);
+            if destination.is_file()
+                && OWNED_BINARY_KINDS
+                    .iter()
+                    .any(|kind| inventory.owns_path(kind, &destination))
+            {
+                continue;
+            }
+            let candidate = self.fetch_candidate(component, binary)?;
+            self.prefetched
+                .entry(component)
+                .or_default()
+                .insert(binary, candidate);
+        }
+        Ok(())
+    }
+
+    fn take_candidate(
+        &mut self,
+        component: Component,
+        binary: &str,
+    ) -> Result<FetchedCandidate, String> {
+        let prefetched = self
+            .prefetched
+            .get_mut(&component)
+            .and_then(|binaries| binaries.remove(binary));
+        match prefetched {
+            Some(candidate) => Ok(candidate),
+            None => self.fetch_candidate(component, binary),
+        }
+    }
+
     fn fetch_candidate(
         &mut self,
         component: Component,
@@ -430,7 +472,7 @@ impl ArtifactSource for ReleaseArtifactSource {
         if self.target == AlphaTarget::DarwinArm64 && binary == "ck-subc" {
             return Err("internal: the macOS daemon bundle is placed with install_recorded".into());
         }
-        let fetched = self.fetch_candidate(component, binary)?;
+        let fetched = self.take_candidate(component, binary)?;
         let candidate = fetched.candidate.clone();
         let parent = destination.parent().ok_or_else(|| {
             format!(
@@ -470,7 +512,7 @@ impl ArtifactSource for ReleaseArtifactSource {
         binary: &str,
         destination: &Path,
     ) -> Result<Option<PlacementDigests>, String> {
-        let fetched = self.fetch_candidate(component, binary)?;
+        let fetched = self.take_candidate(component, binary)?;
         let on_disk = digest_file(destination)?;
         if digest_file(&fetched.candidate)? != on_disk {
             return Ok(None);
@@ -506,7 +548,7 @@ impl ArtifactSource for ReleaseArtifactSource {
         inventory: &mut Inventory,
     ) -> Result<PlacementDigests, String> {
         if let Some(transaction) = inventory.transaction() {
-            let fetched = self.fetch_candidate(component, binary)?;
+            let fetched = self.take_candidate(component, binary)?;
             #[cfg(unix)]
             if self.target == AlphaTarget::DarwinArm64 && binary == "ck-subc" {
                 let staged = super::daemon_bundle::containing_bundle(&fetched.candidate)
@@ -640,6 +682,13 @@ pub(super) fn needs_closure(picks: impl IntoIterator<Item = Component>) -> BTree
         }
     }
     selected
+}
+
+pub(super) fn has_checklist_build(component: Component, target: AlphaTarget) -> bool {
+    !component_binaries_for_target(component, target).is_empty()
+        && component.unavailable_message(target).is_none()
+        && !(component == Component::Synapse
+            && matches!(target, AlphaTarget::LinuxArm64 | AlphaTarget::WindowsArm64))
 }
 
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";

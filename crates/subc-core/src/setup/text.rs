@@ -1,7 +1,23 @@
-//! Text shared by the CLI and terminal upgrade views. Rendering here never
+//! Text shared by setup and upgrade views. Rendering here never
 //! writes to stdout, so each caller controls where the same words appear.
 
-use super::{ManagedUpgradeTarget, PlanOutcome, UpgradePlan};
+use std::collections::BTreeSet;
+
+use super::{presentation::part_name, Component, ManagedUpgradeTarget, PlanOutcome, UpgradePlan};
+
+pub(super) fn checklist_part_names(components: &BTreeSet<Component>) -> String {
+    const LIMIT: usize = 5;
+    let mut names = Component::ALL
+        .into_iter()
+        .filter(|component| components.contains(component))
+        .take(LIMIT)
+        .map(part_name)
+        .collect::<Vec<_>>();
+    if components.len() > LIMIT {
+        names.push(format!("and {} more", components.len() - LIMIT));
+    }
+    names.join(", ")
+}
 
 pub(super) const MC_UNPUBLISHED_NOTE: &str = concat!(
     "Magic Context's module (ck-mc) isn't published for public installs yet. Magic Context runs fully inside its OpenCode and Pi plugin, so you don't need the module. Install the plugin with:\n",
@@ -26,6 +42,16 @@ pub(super) fn unowned_binary_refusal_with_text(path: &std::path::Path, stream: b
         format!("ck setup did not install {path}, so it won't replace it. Move it aside and run ck setup again. Nothing was changed.")
     }
 }
+
+pub(super) fn removal_binary_refusal(path: &std::path::Path, detail: &str) -> String {
+    format!(
+        "Setup can't remove {}: {detail}. Move the file aside, then try again.",
+        super::components::display_home_path(path)
+    )
+}
+
+pub(super) const PENDING_MODULE_CHANGES: &str =
+    "Other module changes are waiting for the daemon. Run ck setup first, then try again.";
 
 /// Group paths so the explanation and next step appear only once.
 pub fn upgrade_unowned_binaries_refusal(paths: &[std::path::PathBuf]) -> String {
@@ -123,6 +149,30 @@ pub fn upgrade_current_summary(discovered: &[ManagedUpgradeTarget]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_checklist_refusal_caps_the_list_of_part_names() {
+        let names = checklist_part_names(&BTreeSet::from([
+            Component::Cingulate,
+            Component::Core,
+            Component::Broca,
+            Component::Insula,
+            Component::Aft,
+            Component::Claustrum,
+            Component::Mc,
+        ]));
+        assert_eq!(
+            names,
+            format!(
+                "{}, {}, {}, {}, {}, and 2 more",
+                part_name(Component::Core),
+                part_name(Component::Aft),
+                part_name(Component::Mc),
+                part_name(Component::Insula),
+                part_name(Component::Claustrum)
+            )
+        );
+    }
 
     #[test]
     fn upgrade_ownership_refusal_ignores_setup_notes() {

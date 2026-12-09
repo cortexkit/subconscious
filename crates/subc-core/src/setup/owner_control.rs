@@ -334,6 +334,11 @@ impl ModuleControl {
         self.step(Request::SupervisorRescan { preview: false }, "rescan", None)
     }
 
+    pub(super) fn preview_rescan(&self) -> Result<Value, String> {
+        let mut session = self.session.lock().expect("module control state");
+        self.block(session.preview_rescan(self.rerun))
+    }
+
     pub(super) fn restart(
         &self,
         module: &str,
@@ -523,6 +528,36 @@ impl Session {
             .expect("connected")
             .request(Request::SupervisorList {}, CONTROL_RESPONSE_TIMEOUT)
             .await
+    }
+
+    async fn preview_rescan(&mut self, rerun: &str) -> Result<Value, String> {
+        self.ensure_current(rerun)
+            .await
+            .map_err(|error| error.text)?;
+        let client = self.client.as_mut().expect("connected");
+        let description = client
+            .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+            .await
+            .map_err(RpcError::text)?;
+        // Older daemons can ignore `preview: true` and apply the rescan. The
+        // candidate-preview capability only exists on daemons that also honor
+        // plain rescan previews. Check and preview on the same connection.
+        if !description["capabilities"].as_array().is_some_and(|caps| {
+            caps.iter()
+                .any(|cap| cap.as_str() == Some(subc_control::RESCAN_CANDIDATE_PREVIEW_CAPABILITY))
+        }) {
+            return Err(
+                "The daemon cannot safely preview module changes. Upgrade it, then try again."
+                    .into(),
+            );
+        }
+        client
+            .request(
+                Request::SupervisorRescan { preview: true },
+                CONTROL_RESPONSE_TIMEOUT,
+            )
+            .await
+            .map_err(RpcError::text)
     }
 
     async fn step(

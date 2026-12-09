@@ -1,10 +1,11 @@
 //! The setup screen's golden frames: one view per frame, as the setup
 //! command fills it from the engine's events.
 
-use ck_ui::setup::{Mark, Question, Row, SetupView, Tone};
+use ck_ui::setup::{Checklist, ChecklistRow, Mark, Question, Row, SetupView, Tone};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 13] = [
+pub const FRAMES: [&str; 19] = [
     "setup-confirm-120x36",
     "setup-working-120x36",
     "setup-question-120x36",
@@ -18,6 +19,12 @@ pub const FRAMES: [&str; 13] = [
     "setup-join-pair-120x36",
     "setup-join-choose-hub-120x36",
     "setup-join-hub-120x36",
+    "setup-checklist-tick-100x30",
+    "setup-checklist-untick-100x30",
+    "setup-checklist-locked-100x30",
+    "setup-checklist-tick-160x40",
+    "setup-checklist-untick-160x40",
+    "setup-checklist-locked-160x40",
 ];
 
 const NAMES: [&str; 6] = [
@@ -69,6 +76,9 @@ pub fn view(name: &str) -> SetupView {
     let done = (Done, "installed");
     let running = (Done, "installed, running");
     let mut view = base();
+    if let Some(scenario) = name.strip_prefix("setup-checklist-") {
+        return checklist_view(scenario.split_once('-').unwrap().0);
+    }
     match name {
         "setup-confirm-120x36" => {
             view.rows = rows([
@@ -183,6 +193,43 @@ pub fn view(name: &str) -> SetupView {
             }
         }
         other => panic!("no setup frame named {other}"),
+    }
+    view
+}
+
+fn checklist_view(scenario: &str) -> SetupView {
+    let rows = [
+        (NAMES[0], "installed", true, vec![]),
+        (NAMES[1], "installed", true, vec![]),
+        ("Memory Search (entorhinal)", "12 MB", false, vec![]),
+        (NAMES[5], "8 MB", false, vec![2]),
+    ]
+    .into_iter()
+    .map(|(name, detail, locked, requires)| ChecklistRow {
+        name: name.into(),
+        detail: detail.into(),
+        locked,
+        ticked: locked,
+        requires,
+    })
+    .collect();
+    let mut view = SetupView {
+        checklist: Some(Checklist::new("Choose modules", vec![], rows)),
+        ..SetupView::default()
+    };
+    let keys: &[KeyCode] = match scenario {
+        "tick" => &[KeyCode::Down, KeyCode::Char(' ')],
+        "untick" => &[
+            KeyCode::Down,
+            KeyCode::Char(' '),
+            KeyCode::Up,
+            KeyCode::Char(' '),
+        ],
+        "locked" => &[KeyCode::Up, KeyCode::Char(' ')],
+        _ => panic!("unknown checklist scenario {scenario}"),
+    };
+    for &key in keys {
+        view.key(KeyEvent::new(key, KeyModifiers::NONE));
     }
     view
 }

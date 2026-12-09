@@ -30,6 +30,7 @@ usage:
   ck setup [<component> | --with <component>,<component>] --key-path <file>
   ck setup aft --convert [--confirm]
   ck setup --uninstall [--dry-run]
+  ck setup --choose [--dry-run] [--stream [--parent-window <handle>]]
   ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
   ck setup --uninstall --stream [--dry-run]
   ck setup operator-prompt [--uninstall]
@@ -113,16 +114,25 @@ async fn setup_command_inner(
 ) -> Result<SetupCompletion, CkError> {
     use subc_core::setup::presentation;
 
+    let stdin_terminal = io::stdin().is_terminal();
+    let stdout_terminal = io::stdout().is_terminal();
+    if request.choose {
+        interaction::check_choice_terminal(ckni, stdin_terminal, stdout_terminal)?;
+    }
     let term = std::env::var("TERM").ok();
     let full_screen = presentation::full_screen_wanted(
-        io::stdin().is_terminal(),
-        io::stdout().is_terminal(),
+        stdin_terminal,
+        stdout_terminal,
         json,
         ckni,
         term.as_deref(),
     );
-    let session = presentation::SetupSession::start(request.verbose, full_screen)
-        .map_err(CkError::Message)?;
+    let session = if request.choose {
+        presentation::SetupSession::start_choice_terminal(request.verbose, full_screen)
+    } else {
+        presentation::SetupSession::start(request.verbose, full_screen)
+    }
+    .map_err(CkError::Message)?;
     let result = {
         let _events = session.event_scope();
         run_setup(program, request, ckni, json, &session, connection, level).await
@@ -150,10 +160,19 @@ async fn run_setup(
     let settings_path = subc_daemon::daemon_config::default_config_path();
     let stream = session.stream();
     let mut backend = setup::SetupBackend::current_for_request(program, request, connection)
-        .map_err(|error| setup_preflight_error(stream, error))?;
+        .map_err(|error| {
+            if request.choose {
+                choice_preflight_error(stream, error)
+            } else {
+                setup_preflight_error(stream, error)
+            }
+        })?;
     backend.set_rescan_preview(preview_rescan_restart_required);
     if stream.is_none() {
         backend.set_rescan_renderer(super::ck_rescan_text::print_rescan_table);
+    }
+    if request.choose {
+        return run_choice_setup(backend, request, session).await;
     }
     let observed = backend.observe(request).map_err(CkError::Message)?;
     let plan = setup::plan_setup(&observed, request);
@@ -161,27 +180,8 @@ async fn run_setup(
         stream.start(observed.available_core_version.as_deref());
     }
 
-    let unavailable = setup_unavailable_message(&plan, &observed);
-    if let Some(message) = unavailable.or_else(|| setup_blocking_notice(&plan)) {
-        if stream.is_some() {
-            let app_plan = setup::plan_setup_for_stream(&observed, request);
-            let app = setup_unavailable_message(&app_plan, &observed)
-                .or_else(|| setup_blocking_notice(&app_plan))
-                .unwrap_or_else(|| message.clone());
-            presentation::emit_with_stream(
-                SetupEvent::Notice { line: message },
-                SetupEvent::Notice { line: app },
-            );
-        } else {
-            session.important(&message);
-        }
-        log_setup_outcomes(&plan);
-        session.check().map_err(CkError::Message)?;
-        return if plan.is_authorized() {
-            Ok(SetupCompletion::Skipped)
-        } else {
-            Err(CkError::RenderedExit { exit_code: 1 })
-        };
+    if let Some(refusal) = setup_plan_refusal(session, &observed, &plan, request) {
+        return refusal;
     }
 
     let (stdin_terminal, stdout_terminal) = (
@@ -397,6 +397,211 @@ fn setup_blocking_notice(plan: &setup::SetupPlan) -> Option<String> {
     })
 }
 
+async fn run_choice_setup(
+    mut backend: setup::SetupBackend,
+    initial_request: &setup::SetupRequest,
+    session: &setup::presentation::SetupSession,
+) -> Result<SetupCompletion, CkError> {
+    use setup::presentation::{self, SetupEvent};
+    use setup::{SetupApplyError, SetupChoiceError};
+
+    let stream = session.stream();
+    let stopping = || session.choice_stopping();
+    let skipped = || {
+        presentation::emit(SetupEvent::NothingChanged);
+        session.check().map_err(CkError::Message)?;
+        Ok(SetupCompletion::Skipped)
+    };
+    let stopped = || CkError::RenderedExit { exit_code: 130 };
+    if stopping() {
+        return Err(stopped());
+    }
+    let initial = backend.observe_checklist().map_err(CkError::Message)?;
+    if let Some(stream) = stream {
+        stream.start(initial.available_core_version.as_deref());
+    }
+    let checklist = setup::SetupChecklist::from_observed(&initial);
+    let sizes: std::collections::BTreeMap<_, _> = checklist
+        .rows()
+        .iter()
+        .filter(|row| !row.installed)
+        .filter_map(|row| {
+            backend
+                .install_download_bytes(row.component)
+                .map(|size| (row.component, size))
+        })
+        .collect();
+    backend.pause_checklist();
+    let Some(chosen) = session
+        .ask_components(&checklist, |part| sizes.get(&part).copied())
+        .map_err(CkError::Message)?
+    else {
+        return if stopping() {
+            Err(stopped())
+        } else {
+            skipped()
+        };
+    };
+    if stopping() {
+        return Err(stopped());
+    }
+
+    let mut request = checklist.request(&chosen);
+    request.choose = true;
+    request.dry_run = initial_request.dry_run;
+    let observed = backend
+        .resume_checklist(&request)
+        .map_err(|error| setup_preflight_error(stream, error))?;
+    let plan = checklist.plan(&observed, &chosen).map_err(|error| match error {
+        SetupChoiceError::PlanChanged => setup_preflight_error(
+            stream,
+            "refusal: the installed modules changed while waiting for confirmation; rerun ck setup to review the new plan".into(),
+        ),
+        SetupChoiceError::Refused(message) => CkError::Message(message),
+    })?;
+    if checklist
+        .rows()
+        .iter()
+        .all(|row| row.installed == chosen.contains(&row.component))
+    {
+        return skipped();
+    }
+    if let Some(refusal) = setup_plan_refusal(session, &observed, &plan, &request) {
+        return refusal;
+    }
+
+    let started = backend.presentation_start(&observed, &plan, &request);
+    let SetupEvent::Started { parts, .. } = &started else {
+        unreachable!("presentation_start always returns Started");
+    };
+    let parts = parts.clone();
+    backend.show_plan(started);
+    log_setup_outcomes(&plan);
+    let settings_path = subc_daemon::daemon_config::default_config_path();
+    if request.dry_run {
+        backend.print_dry_run(&plan).map_err(CkError::Message)?;
+        backend
+            .print_proposed_diffs(&plan, &request)
+            .map_err(CkError::Message)?;
+        presentation::emit(SetupEvent::Summary { settings_path });
+        session.check().map_err(CkError::Message)?;
+        return Ok(SetupCompletion::Skipped);
+    }
+    let paused = backend
+        .pause_confirmation(&plan, &request)
+        .map_err(CkError::Message)?;
+    if !session.confirm_choices(&parts).map_err(CkError::Message)? {
+        return if stopping() {
+            Err(stopped())
+        } else {
+            skipped()
+        };
+    }
+    if stopping() {
+        return Err(stopped());
+    }
+    backend
+        .resume_choice_confirmation(paused, &request, &observed, &plan, &checklist, &chosen)
+        .map_err(|error| setup_preflight_error(stream, error))?;
+
+    match backend.apply_choice_plan(&plan, &request, &observed, &stopping) {
+        Ok(()) => {}
+        Err(SetupApplyError::Interrupted) => return Err(stopped()),
+        Err(SetupApplyError::Blocked(outcome)) => {
+            session.important(&human_blocking_outcome(&outcome));
+            session.check().map_err(CkError::Message)?;
+            return Err(CkError::RenderedExit { exit_code: 1 });
+        }
+        Err(SetupApplyError::Step(error)) => {
+            presentation::log(format!("setup stopped: {error}"));
+            presentation::emit(SetupEvent::Summary { settings_path });
+            session.check().map_err(CkError::Message)?;
+            return Err(CkError::RenderedExit { exit_code: 1 });
+        }
+    }
+    let synapse = request
+        .optional_components
+        .contains(&setup::Component::Synapse)
+        .then(|| backend.synapse_backend_check());
+    // Install changes are committed. A model question must not hold the lock.
+    drop(backend);
+    if stopping() {
+        return Err(stopped());
+    }
+    if let Some(check) = synapse {
+        // A model download may keep running in the daemon, but setup must
+        // stop waiting for it once its own changes have committed.
+        tokio::select! {
+            result = synapse::offer(session, true, check) => result?,
+            () = async {
+                while !stopping() {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            } => return Err(stopped()),
+        }
+    }
+    if stopping() {
+        return Err(stopped());
+    }
+    presentation::emit(SetupEvent::Summary { settings_path });
+    session.check().map_err(CkError::Message)?;
+    Ok(SetupCompletion::Completed)
+}
+
+fn setup_plan_refusal(
+    session: &setup::presentation::SetupSession,
+    observed: &setup::SetupObserved,
+    plan: &setup::SetupPlan,
+    request: &setup::SetupRequest,
+) -> Option<Result<SetupCompletion, CkError>> {
+    use setup::presentation::{self, SetupEvent};
+
+    let message =
+        setup_unavailable_message(plan, observed).or_else(|| setup_blocking_notice(plan))?;
+    if session.stream().is_some() {
+        let app_plan = setup::plan_setup_for_stream(observed, request);
+        let app = setup_unavailable_message(&app_plan, observed)
+            .or_else(|| setup_blocking_notice(&app_plan))
+            .unwrap_or_else(|| message.clone());
+        presentation::emit_with_stream(
+            SetupEvent::Notice { line: message },
+            SetupEvent::Notice { line: app },
+        );
+    } else {
+        session.important(&message);
+    }
+    log_setup_outcomes(plan);
+    Some(session.check().map_err(CkError::Message).and_then(|()| {
+        if plan.is_authorized() {
+            Ok(SetupCompletion::Skipped)
+        } else {
+            Err(CkError::RenderedExit { exit_code: 1 })
+        }
+    }))
+}
+
+fn choice_preflight_error(
+    stream: Option<&setup::presentation::SetupStream>,
+    error: String,
+) -> CkError {
+    use setup::SetupBackend;
+    if let Some((code, retry)) = match error.as_str() {
+        SetupBackend::CHOICE_NOT_INSTALLED => Some(("not_installed", false)),
+        SetupBackend::CHOICE_DAEMON_DOWN => Some(("daemon_not_running", true)),
+        SetupBackend::CHOICE_NEEDS_REPAIR => Some(("needs_repair", false)),
+        _ => None,
+    } {
+        if let Some(stream) = stream {
+            stream.start(None);
+            stream.error(code, &error, retry);
+        } else {
+            return CkError::Message(error);
+        }
+        return CkError::RenderedExit { exit_code: 1 };
+    }
+    setup_preflight_error(stream, error)
+}
+
 fn setup_preflight_error(
     stream: Option<&setup::presentation::SetupStream>,
     error: String,
@@ -482,6 +687,10 @@ fn log_setup_outcomes(plan: &setup::SetupPlan) {
 }
 
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
+    if tail.iter().any(|arg| arg == "--choose") {
+        let request = parse_choice_options(tail)?;
+        return Ok(Command::Setup(request, None));
+    }
     if let Some((verb, rest)) = tail.split_first() {
         if verb == "join" {
             return match rest {
@@ -648,6 +857,9 @@ pub(super) fn parse_setup_command(tail: &[OsString]) -> Result<setup::SetupReque
 fn parse_setup_options(
     tail: &[OsString],
 ) -> Result<(setup::SetupRequest, Option<SafetyLevel>), CkError> {
+    if tail.iter().any(|arg| arg == "--choose") {
+        return parse_choice_options(tail).map(|request| (request, None));
+    }
     let mut optional = BTreeSet::new();
     let mut explicit_component = None;
     let mut used_with = false;
@@ -811,6 +1023,23 @@ fn parse_setup_options(
         )));
     }
     Ok((request, level))
+}
+
+const CHOICE_OPTIONS: &str =
+    "ck setup --choose accepts only --dry-run, plus --stream and --parent-window in stream mode";
+
+fn parse_choice_options(tail: &[OsString]) -> Result<setup::SetupRequest, CkError> {
+    if tail.iter().filter(|arg| *arg == "--choose").count() != 1
+        || tail
+            .iter()
+            .any(|arg| arg != "--choose" && arg != "--dry-run")
+    {
+        return Err(CkError::Usage(CHOICE_OPTIONS.into()));
+    }
+    let mut request = setup::SetupRequest::install(Vec::new());
+    request.choose = true;
+    request.dry_run = tail.iter().any(|arg| arg == "--dry-run");
+    Ok(request)
 }
 
 pub(super) fn parse_setup_component(value: &str) -> Result<setup::Component, CkError> {

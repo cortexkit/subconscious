@@ -64,16 +64,20 @@ pub fn render(buf: &mut Buffer, view: &SetupView, theme: Theme) {
 struct Panel {
     title: String,
     lines: Vec<(String, St)>,
-    choices: Option<(Vec<Vec<String>>, usize)>,
+    choices: Option<(Vec<PanelChoice>, usize)>,
+}
+
+struct PanelChoice {
+    lines: Vec<String>,
+    note: Option<String>,
 }
 
 impl Panel {
     /// The compact panel leaves out the padding just inside the borders.
     fn height(&self, compact: bool) -> usize {
-        let choices = self
-            .choices
-            .as_ref()
-            .map_or(0, |(choices, _)| choices.iter().map(Vec::len).sum());
+        let choices = self.choices.as_ref().map_or(0, |(choices, _)| {
+            choices.iter().map(|choice| choice.lines.len()).sum()
+        });
         let gap = usize::from(!self.lines.is_empty() && choices > 0);
         self.lines.len() + gap + choices + 2 + 2 * usize::from(!compact)
     }
@@ -91,8 +95,8 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     c.hline(0, 1, c.w);
     let x = PANEL_X;
     let w = panel_width(c.w);
-    let panel = panel(view, panel_inner_width(w));
     let room = (c.h - FOOTER_ROWS - LIST_Y).max(0) as usize;
+    let panel = panel(view, panel_inner_width(w), room);
     if let Some(panel) = &panel {
         let parts_rows = view.rows.len() + usize::from(!view.rows.is_empty());
         if panel.height(false) + parts_rows > room
@@ -107,7 +111,9 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
             return;
         }
     }
-    if view.header.is_empty() {
+    if let Some(checklist) = &view.checklist {
+        c.put(x, 3, &trunc(&checklist.status, w as usize), St::D);
+    } else if view.header.is_empty() {
         // A run that ended before it planned anything has nothing to say here.
         if view.summary.is_none() {
             c.put(x, 3, &trunc(LOOKING, w as usize), St::D);
@@ -159,7 +165,14 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
 }
 
 fn draw_footer(c: &mut Canvas, view: &SetupView) {
-    let hints: &[(&str, &str)] = if view.question.is_some() {
+    let hints: &[(&str, &str)] = if view.checklist.is_some() {
+        &[
+            ("↑↓", "move"),
+            ("space", "toggle"),
+            ("⏎", "continue"),
+            ("esc", "leave"),
+        ]
+    } else if view.question.is_some() {
         &[("↑↓", "choose"), ("⏎", "select")]
     } else if view.summary.is_some() {
         &[("⏎", "close")]
@@ -259,7 +272,7 @@ fn draw_safety(c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
                 for line in &mut lines[1..] {
                     line.insert_str(0, &indent);
                 }
-                lines
+                PanelChoice { lines, note: None }
             })
             .collect();
         let panel = Panel {
@@ -472,13 +485,53 @@ pub(crate) fn page_safety(
 
 /// The panel that shows now: a question first, then the approval notice,
 /// then the summary.
-fn panel(view: &SetupView, inner: usize) -> Option<Panel> {
+fn panel(view: &SetupView, inner: usize, room: usize) -> Option<Panel> {
     let wrapped = |text: &str, st: St| -> Vec<(String, St)> {
         wrap_verbatim(text, inner)
             .into_iter()
             .map(|line| (line, st))
             .collect()
     };
+    if let Some(checklist) = &view.checklist {
+        let rows = checklist.rows();
+        let lines: Vec<_> = checklist
+            .body
+            .iter()
+            .flat_map(|line| wrapped(line, St::NONE))
+            .take(room.saturating_sub(6))
+            .collect();
+        let room = room.saturating_sub(4 + lines.len() + usize::from(!lines.is_empty()));
+        let keep = if rows.len() > room && room > 1 {
+            room - 1
+        } else {
+            room
+        };
+        let window = list_window(rows.len(), checklist.selected(), keep);
+        let mut choices: Vec<_> = window
+            .clone()
+            .map(|index| {
+                let row = &rows[index];
+                let tick = if row.ticked { 'x' } else { ' ' };
+                let lock = if row.locked { " 🔒" } else { "" };
+                PanelChoice {
+                    lines: vec![format!("[{tick}] {} — {}{lock}", row.name, row.detail)],
+                    note: checklist.needed_by(index),
+                }
+            })
+            .collect();
+        let hidden = rows.len() - window.len();
+        if hidden > 0 && window.len() < room {
+            choices.push(PanelChoice {
+                lines: vec![String::new()],
+                note: Some(format!("+{hidden} more")),
+            });
+        }
+        return Some(Panel {
+            title: checklist.title.clone(),
+            lines,
+            choices: Some((choices, checklist.selected().saturating_sub(window.start))),
+        });
+    }
     if let Some(question) = &view.question {
         return Some(question_panel(question, inner));
     }
@@ -516,7 +569,10 @@ fn question_panel(question: &Question, inner: usize) -> Panel {
             question
                 .choices
                 .iter()
-                .map(|choice| vec![choice.clone()])
+                .map(|choice| PanelChoice {
+                    lines: vec![choice.clone()],
+                    note: None,
+                })
                 .collect(),
             question.selected,
         )),
@@ -555,8 +611,14 @@ fn fit(rows: &[Row], messages: usize, room: usize) -> (std::ops::Range<usize>, u
         .position(|r| r.mark == Mark::Working)
         .or_else(|| rows.iter().position(|r| r.mark == Mark::Waiting))
         .unwrap_or(0);
+    (list_window(n, current, keep), 0)
+}
+
+fn list_window(n: usize, current: usize, keep: usize) -> std::ops::Range<usize> {
+    let keep = keep.min(n);
     let start = current.saturating_sub(1).min(n - keep);
-    (start..start + keep, 0)
+    let start = start.max((current + 1).saturating_sub(keep).min(n - keep));
+    start..start + keep
 }
 
 fn draw_row(c: &mut Canvas, x: i32, y: i32, w: i32, name_w: i32, row: &Row, tick: u64) {
@@ -587,9 +649,17 @@ fn draw_panel(c: &mut Canvas, x: i32, y: i32, w: i32, panel: &Panel, compact: bo
         if !panel.lines.is_empty() {
             row += 1;
         }
-        for (i, lines) in choices.iter().enumerate() {
-            for (index, line) in lines.iter().enumerate() {
-                draw_choice_line(c, x, row, w, line, i == *selected, index == 0);
+        for (i, choice) in choices.iter().enumerate() {
+            for (index, line) in choice.lines.iter().enumerate() {
+                let end = draw_choice_line(c, x, row, w, line, i == *selected, index == 0);
+                if let Some(note) = choice.note.as_ref().filter(|_| index == 0) {
+                    let start = end + if line.is_empty() { 0 } else { 2 };
+                    let available = (x + 5 + (w - 8).max(0) - start).max(0) as usize;
+                    c.put(start, row, &trunc(note, available), St::D);
+                    if i == *selected {
+                        c.paint(x + 1, row, w - 2, St::bg(Bg::Sel));
+                    }
+                }
                 row += 1;
             }
         }
@@ -604,11 +674,11 @@ fn draw_choice_line(
     line: &str,
     selected: bool,
     first: bool,
-) {
+) -> i32 {
     if selected && first {
         c.put(x + 3, row, "❯", St::A.bold());
     }
-    c.put(
+    let end = c.put(
         x + 5,
         row,
         &trunc(line.trim_end(), (w - 8).max(0) as usize),
@@ -617,4 +687,5 @@ fn draw_choice_line(
     if selected {
         c.paint(x + 1, row, w - 2, St::bg(Bg::Sel));
     }
+    end
 }

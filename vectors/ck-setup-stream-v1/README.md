@@ -1,6 +1,6 @@
 # Setup stream v1 samples
 
-These are stdout recordings of `ck setup --stream`. See the
+These are stdout recordings of `ck setup --stream` and `ck setup --stream --choose`. See the
 [wire contract](../../docs/ck-json.md#cksetupeventv1). The test CLI runs
 the setup engine against a signed fixture index, scripted daemon responses,
 and a fake recovery import command. Only fixture paths and the time-based
@@ -21,8 +21,30 @@ log filename are replaced. Recovery words appear on stdin only.
 | `recovery-words.jsonl` | Ask for recovery words, retry after a refused entry, and import the next entry. |
 | `stopped-recovery.jsonl` | Interrupt a recovery-word import and end after the vault restarts. |
 | `dry-run.jsonl` | Show the plan without asking questions or applying changes. |
+| `choose-add.jsonl` | Tick Magic Context and install it. |
+| `choose-remove.jsonl` | Untick AFT; confirm the removal and report that its data and settings stay. |
+| `choose-remove-all.jsonl` | Untick every unlocked part; list each removal in its own confirmation sentence. |
+| `choose-mixed.jsonl` | Install Magic Context and remove AFT in the same run. |
+| `choose-needs-missing.jsonl` | Show an installed part with a missing dependency; the missing dependency starts ticked. |
+| `choose-leave.jsonl` | Leave the checklist with `choices:null` without planning. |
+| `choose-leave-choice-null.jsonl` | Leave the checklist the same way using the single-choice `choice:null` form. |
+| `choose-unchanged.jsonl` | Submit the installed set; report no change without planning or confirming. |
+| `choose-refused.jsonl` | Choose a part without its dependency; refuse the set and ask again with a new question ID. |
+| `choose-bad-answer.jsonl` | Reject an integer `choice`; accept a corrected answer to the same question. |
+| `choose-stop-during-remove.jsonl` | Stop during the second removal, undo the first removal, and exit 130. |
+| `choose-stop-during-add.jsonl` | Stop during an install after a removal commits; undo only the install and exit 130. |
+| `choose-not-installed.jsonl` | Refuse before observation because the vault is not installed. |
+| `choose-needs-repair.jsonl` | Refuse before observation because Core's NATS migration is pending. |
 
-To record again from the repository root on Linux:
+On x86-64 Linux, compare the `choose-*` recordings byte for byte from the repository root:
+
+```sh
+cargo test -p subc-core --test ck_cli setup_stream::choose::
+```
+
+To record those samples again, run the same filter with
+`CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1"`, then regenerate `SHA256SUMS`
+as shown below. To record all samples again on x86-64 Linux:
 
 ```sh
 CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
@@ -30,4 +52,4 @@ CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
 (cd vectors/ck-setup-stream-v1 && sha256sum README.md *.jsonl > SHA256SUMS)
 ```
 
-Asset byte counts can vary with the build of the fixture executables.
+In recordings outside `choose-*`, asset byte counts can vary with the build of the fixture executables.

@@ -3,13 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     bus_monitoring::BusMonitoring,
     ckni::CkniState,
-    components::{component_needs, needs_closure},
+    components::{component_needs, has_checklist_build, needs_closure},
     conversion::{explicit_conversion_requires_confirmation, is_bare_setup, selected_components},
     model::{
         Component, ComponentState, CoreVersion, PlanOutcome, PlatformObservation,
         ReleaseAvailability, RuntimeState, SetupObserved, SetupOperation, SetupRequest,
         UpgradeObserved, UpgradeOperation, UpgradeState, UpgradeTarget,
     },
+    presentation::part_name,
+    text::checklist_part_names,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,6 +64,187 @@ impl SetupPlan {
         }
         rendered
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetupChecklistRow {
+    pub component: Component,
+    pub installed: bool,
+    pub ticked: bool,
+    pub locked: bool,
+    /// Indexes of this part's direct needs among the offered rows.
+    pub requires: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetupChecklist {
+    rows: Vec<SetupChecklistRow>,
+    body: Vec<String>,
+    installed: BTreeSet<Component>,
+    offered: BTreeSet<Component>,
+    locked: BTreeSet<Component>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SetupChoiceError {
+    Refused(String),
+    PlanChanged,
+}
+
+impl SetupChecklist {
+    /// Build the question from an observation taken before any parts are selected.
+    /// The caller checks that Core and Claustrum are installed before asking it.
+    pub fn from_observed(observed: &SetupObserved) -> Self {
+        let installed = checklist_installed(observed);
+        let candidates: BTreeSet<_> = Component::ALL
+            .into_iter()
+            .filter(|&component| {
+                installed.contains(&component)
+                    || (matches!(observed.platform, PlatformObservation::Supported(target)
+                        if component == Component::Core || has_checklist_build(component, target))
+                        && observed.release(component) == ReleaseAvailability::Available)
+            })
+            .collect();
+        // Check the whole closure, even when an intermediate need is installed:
+        // keeping a part from that chain may still require repairing a gap.
+        let offered: BTreeSet<_> = candidates
+            .iter()
+            .copied()
+            .filter(|&component| {
+                installed.contains(&component) || needs_closure([component]).is_subset(&candidates)
+            })
+            .collect();
+        let locked = needs_closure([Component::Core, Component::Claustrum]);
+        let mut ticked = BTreeSet::new();
+        let mut pending: Vec<_> = installed.iter().copied().collect();
+        while let Some(component) = pending.pop() {
+            if offered.contains(&component) && ticked.insert(component) {
+                pending.extend_from_slice(component_needs(component));
+            }
+        }
+
+        let components: Vec<_> = Component::ALL
+            .into_iter()
+            .filter(|component| offered.contains(component))
+            .collect();
+        let mut body = Vec::new();
+        let rows = components
+            .iter()
+            .map(|&component| {
+                let mut requires = Vec::new();
+                for need in component_needs(component) {
+                    if let Some(index) = components.iter().position(|row| row == need) {
+                        requires.push(index);
+                    } else if installed.contains(&component) {
+                        body.push(format!(
+                            "{} needs {}, which isn't installed and can't be installed now.",
+                            part_name(component),
+                            part_name(*need)
+                        ));
+                    }
+                }
+                requires.sort_unstable();
+                SetupChecklistRow {
+                    component,
+                    installed: installed.contains(&component),
+                    ticked: ticked.contains(&component),
+                    locked: locked.contains(&component),
+                    requires,
+                }
+            })
+            .collect();
+        Self {
+            rows,
+            body,
+            installed,
+            offered,
+            locked,
+        }
+    }
+
+    pub fn rows(&self) -> &[SetupChecklistRow] {
+        &self.rows
+    }
+
+    pub fn body(&self) -> &[String] {
+        &self.body
+    }
+
+    pub fn validate(&self, chosen: &BTreeSet<Component>) -> Result<(), SetupChoiceError> {
+        if !self.locked.is_subset(chosen) {
+            let unlocked = self.locked.difference(chosen).copied().collect();
+            return Err(SetupChoiceError::Refused(format!(
+                "These parts are always installed: {}",
+                checklist_part_names(&unlocked)
+            )));
+        }
+        if !chosen.is_subset(&self.offered) {
+            let unavailable = chosen.difference(&self.offered).copied().collect();
+            return Err(SetupChoiceError::Refused(format!(
+                "These parts can't be chosen now: {}",
+                checklist_part_names(&unavailable)
+            )));
+        }
+        let missing: BTreeSet<_> = chosen
+            .iter()
+            .flat_map(|&component| component_needs(component))
+            .copied()
+            .filter(|need| !chosen.contains(need))
+            .collect();
+        if !missing.is_empty() {
+            return Err(SetupChoiceError::Refused(format!(
+                "Your selection is missing required parts: {}",
+                checklist_part_names(&missing)
+            )));
+        }
+        Ok(())
+    }
+
+    /// After validation, observe again for just the added parts. An empty request
+    /// means there are no additions; use `SetupBackend::observe_checklist` for
+    /// that observation since an ordinary empty install request selects all parts.
+    pub fn request(&self, chosen: &BTreeSet<Component>) -> SetupRequest {
+        SetupRequest::install(chosen.difference(&self.installed).copied().collect())
+    }
+
+    /// Plan against the fresh observation, without widening the answer to any
+    /// optional part the person did not choose.
+    pub fn plan(
+        &self,
+        observed: &SetupObserved,
+        chosen: &BTreeSet<Component>,
+    ) -> Result<SetupPlan, SetupChoiceError> {
+        self.validate(chosen)?;
+        if self.installed != checklist_installed(observed) {
+            return Err(SetupChoiceError::PlanChanged);
+        }
+        let request = self.request(chosen);
+        let mut plan = if request.optional_components.is_empty() {
+            SetupPlan {
+                operations: Vec::new(),
+                outcomes: Vec::new(),
+                validation: Vec::new(),
+                permission_repair: false,
+            }
+        } else {
+            plan_setup(observed, &request)
+        };
+        if plan.is_authorized() {
+            plan.operations.extend(
+                self.installed
+                    .difference(chosen)
+                    .map(|&component| SetupOperation::RemoveComponent { component }),
+            );
+        }
+        Ok(plan)
+    }
+}
+
+fn checklist_installed(observed: &SetupObserved) -> BTreeSet<Component> {
+    Component::ALL
+        .into_iter()
+        .filter(|&component| observed.component_state(component) != ComponentState::Missing)
+        .collect()
 }
 
 /// Plans setup only from observations. The dry-run bit belongs to execution,
@@ -1684,6 +1867,371 @@ mod tests {
             has_bus_trust: false,
             bus_monitoring: BusMonitoring::NotDeclared,
         }
+    }
+
+    const CHECKLIST_LOCKED: [Component; 2] = [Component::Core, Component::Claustrum];
+
+    fn observed_checklist(installed: &[Component]) -> SetupObserved {
+        let mut observed = observed_setup();
+        observed.platform = PlatformObservation::Supported(AlphaTarget::DarwinArm64);
+        observed.components = CHECKLIST_LOCKED
+            .into_iter()
+            .chain(installed.iter().copied())
+            .map(|component| (component, ComponentState::Correct))
+            .collect();
+        observed.runtime = RuntimeState::Correct;
+        observed
+    }
+
+    fn checklist_selection(parts: impl IntoIterator<Item = Component>) -> BTreeSet<Component> {
+        CHECKLIST_LOCKED.into_iter().chain(parts).collect()
+    }
+
+    fn checklist_ticks(checklist: &SetupChecklist) -> BTreeSet<Component> {
+        checklist
+            .rows()
+            .iter()
+            .filter(|row| row.ticked)
+            .map(|row| row.component)
+            .collect()
+    }
+
+    #[test]
+    fn setup_checklist_offers_parseable_builds_in_component_order() {
+        for (target, omitted) in [
+            (AlphaTarget::DarwinArm64, &[][..]),
+            (AlphaTarget::LinuxX64, &[][..]),
+            (AlphaTarget::LinuxArm64, &[Component::Synapse][..]),
+            (
+                AlphaTarget::WindowsX64,
+                &[Component::Mc, Component::Cerebellum, Component::Prefrontal][..],
+            ),
+            (
+                AlphaTarget::WindowsArm64,
+                &[
+                    Component::Mc,
+                    Component::Cerebellum,
+                    Component::Prefrontal,
+                    Component::Synapse,
+                ][..],
+            ),
+        ] {
+            let mut observed = observed_checklist(&[]);
+            observed.platform = PlatformObservation::Supported(target);
+            let checklist = SetupChecklist::from_observed(&observed);
+            let offered: Vec<_> = checklist.rows().iter().map(|row| row.component).collect();
+            assert_eq!(
+                offered,
+                Component::ALL
+                    .into_iter()
+                    .filter(|part| !omitted.contains(part))
+                    .collect::<Vec<_>>(),
+                "{target}"
+            );
+            assert_eq!(checklist_ticks(&checklist), checklist_selection([]));
+            assert_eq!(
+                checklist
+                    .rows()
+                    .iter()
+                    .filter(|row| row.locked)
+                    .map(|row| row.component)
+                    .collect::<Vec<_>>(),
+                CHECKLIST_LOCKED
+            );
+            for component in omitted {
+                // Installed parts aren't hidden by a platform or release filter.
+                observed
+                    .components
+                    .insert(*component, ComponentState::Configured);
+                observed
+                    .releases
+                    .insert(*component, ReleaseAvailability::NotRequired);
+            }
+            let checklist = SetupChecklist::from_observed(&observed);
+            assert_eq!(
+                checklist
+                    .rows()
+                    .iter()
+                    .map(|row| row.component)
+                    .collect::<Vec<_>>(),
+                Component::ALL
+            );
+        }
+    }
+
+    #[test]
+    fn setup_checklist_keeps_installed_parts_without_a_release() {
+        let mut observed = observed_checklist(&[Component::Aft]);
+        observed.releases.extend([
+            (
+                Component::Aft,
+                ReleaseAvailability::NotYetPublished {
+                    release_tag: "latest".into(),
+                    missing_asset: "ck-aft".into(),
+                },
+            ),
+            (
+                Component::Entorhinal,
+                ReleaseAvailability::Incomplete {
+                    missing_asset: "ck-entorhinal".into(),
+                },
+            ),
+            (
+                Component::Insula,
+                ReleaseAvailability::Unresolvable {
+                    reason: "offline".into(),
+                },
+            ),
+        ]);
+        let checklist = SetupChecklist::from_observed(&observed);
+        let offered: BTreeSet<_> = checklist.rows().iter().map(|row| row.component).collect();
+        assert!(offered.contains(&Component::Aft));
+        for component in [
+            Component::Entorhinal,
+            Component::Plexus,
+            Component::Cerebellum,
+            Component::Basal,
+            Component::Insula,
+        ] {
+            assert!(!offered.contains(&component), "offered {component}");
+        }
+        let plan = checklist.plan(&observed, &checklist_selection([])).unwrap();
+        assert_eq!(
+            plan.operations,
+            [SetupOperation::RemoveComponent {
+                component: Component::Aft
+            }]
+        );
+    }
+
+    #[test]
+    fn setup_checklist_names_locked_parts_and_missing_needs() {
+        let observed = observed_checklist(&[Component::Entorhinal, Component::Plexus]);
+        let checklist = SetupChecklist::from_observed(&observed);
+        for component in CHECKLIST_LOCKED {
+            let mut answer = checklist_ticks(&checklist);
+            answer.remove(&component);
+            assert_eq!(
+                checklist.validate(&answer),
+                Err(SetupChoiceError::Refused(format!(
+                    "These parts are always installed: {}",
+                    part_name(component)
+                )))
+            );
+        }
+        assert_eq!(
+            checklist.validate(&checklist_selection([Component::Plexus])),
+            Err(SetupChoiceError::Refused(format!(
+                "Your selection is missing required parts: {}",
+                part_name(Component::Entorhinal)
+            )))
+        );
+        assert!(checklist.validate(&checklist_ticks(&checklist)).is_ok());
+    }
+
+    #[test]
+    fn setup_checklist_starting_ticks_repair_a_missing_need() {
+        let observed = observed_checklist(&[Component::Plexus]);
+        let checklist = SetupChecklist::from_observed(&observed);
+        let plexus = checklist
+            .rows()
+            .iter()
+            .find(|row| row.component == Component::Plexus)
+            .unwrap();
+        assert_eq!(
+            plexus
+                .requires
+                .iter()
+                .map(|&index| checklist.rows()[index].component)
+                .collect::<Vec<_>>(),
+            [Component::Claustrum, Component::Entorhinal]
+        );
+        let entorhinal = checklist
+            .rows()
+            .iter()
+            .find(|row| row.component == Component::Entorhinal)
+            .unwrap();
+        assert!(entorhinal.ticked && !entorhinal.installed && !entorhinal.locked);
+        let starting = checklist_ticks(&checklist);
+        assert_eq!(
+            starting,
+            checklist_selection([Component::Plexus, Component::Entorhinal])
+        );
+        assert_eq!(
+            checklist.request(&starting).optional_components,
+            [Component::Entorhinal]
+        );
+        let plan = checklist.plan(&observed, &starting).unwrap();
+        assert!(plan.is_authorized(), "{}", plan.render());
+        assert_eq!(
+            plan.operations
+                .iter()
+                .filter_map(|op| match op {
+                    SetupOperation::InstallComponent { component } => Some(*component),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [Component::Entorhinal]
+        );
+        assert!(!plan.validation.contains(&Component::Plexus));
+    }
+
+    #[test]
+    fn setup_checklist_can_remove_an_installed_part_with_an_unavailable_need() {
+        let mut observed = observed_checklist(&[Component::Plexus]);
+        observed
+            .releases
+            .insert(Component::Entorhinal, ReleaseAvailability::NotRequired);
+        let checklist = SetupChecklist::from_observed(&observed);
+        let starting = checklist_ticks(&checklist);
+        assert_eq!(starting, checklist_selection([Component::Plexus]));
+        assert!(!checklist
+            .rows()
+            .iter()
+            .any(|row| row.component == Component::Entorhinal));
+        assert_eq!(
+            checklist.body(),
+            [format!(
+                "{} needs {}, which isn't installed and can't be installed now.",
+                part_name(Component::Plexus),
+                part_name(Component::Entorhinal)
+            )]
+        );
+        assert_eq!(
+            checklist.plan(&observed, &starting),
+            Err(SetupChoiceError::Refused(format!(
+                "Your selection is missing required parts: {}",
+                part_name(Component::Entorhinal)
+            )))
+        );
+        let plan = checklist.plan(&observed, &checklist_selection([])).unwrap();
+        assert_eq!(
+            plan.operations,
+            [SetupOperation::RemoveComponent {
+                component: Component::Plexus
+            }]
+        );
+    }
+
+    #[test]
+    fn setup_checklist_mixed_plan_uses_the_named_install_plan_and_one_remove_operation() {
+        use super::super::presentation::{done_phrase, parts, working_phrase};
+
+        let observed = observed_checklist(&[Component::Aft]);
+        let checklist = SetupChecklist::from_observed(&observed);
+        let chosen = checklist_selection([Component::Cingulate]);
+        let request = checklist.request(&chosen);
+        let mut ordinary = plan_setup(
+            &observed,
+            &SetupRequest::install(vec![Component::Cingulate]),
+        );
+        let plan = checklist.plan(&observed, &chosen).unwrap();
+        let remove = SetupOperation::RemoveComponent {
+            component: Component::Aft,
+        };
+        ordinary.operations.push(remove.clone());
+        assert_eq!(plan, ordinary);
+        assert!(plan.is_authorized());
+        let rows = parts(
+            &observed,
+            &plan,
+            &request,
+            &BTreeMap::from([(Component::Aft, 123), (Component::Cingulate, 456)]),
+        );
+        let removed = rows
+            .iter()
+            .find(|row| row.component == Component::Aft)
+            .unwrap();
+        assert_eq!(removed.action, "remove");
+        assert_eq!(removed.planned, "would remove");
+        assert_eq!(removed.download_bytes, 0);
+        let added = rows
+            .iter()
+            .find(|row| row.component == Component::Cingulate)
+            .unwrap();
+        assert_eq!(added.action, "install");
+        assert_eq!(added.download_bytes, 456);
+        assert_eq!(working_phrase(std::slice::from_ref(&remove)), "removing");
+        assert_eq!(done_phrase(Component::Aft, &[remove]), "removed");
+    }
+
+    #[test]
+    fn setup_checklist_pure_removal_and_unchanged_plans_do_not_repair_or_install() {
+        let mut observed = observed_checklist(&[Component::Aft, Component::Insula]);
+        observed.permissions_need_tightening = true;
+        observed.runtime = RuntimeState::Missing;
+        let checklist = SetupChecklist::from_observed(&observed);
+        let chosen = checklist_selection([]);
+        let request = checklist.request(&chosen);
+        assert!(request.optional_components.is_empty());
+        let plan = checklist.plan(&observed, &chosen).unwrap();
+        assert_eq!(
+            plan.operations,
+            [Component::Aft, Component::Insula]
+                .map(|component| SetupOperation::RemoveComponent { component })
+        );
+        assert_eq!(plan.mutation_count(), 2);
+        let rows = super::super::presentation::parts(&observed, &plan, &request, &BTreeMap::new());
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.component, row.action))
+                .collect::<Vec<_>>(),
+            [(Component::Aft, "remove"), (Component::Insula, "remove")]
+        );
+
+        let unchanged = checklist
+            .plan(&observed, &checklist_ticks(&checklist))
+            .unwrap();
+        assert!(unchanged.operations.is_empty());
+        assert_eq!(unchanged.mutation_count(), 0);
+        assert!(super::super::presentation::parts(
+            &observed,
+            &unchanged,
+            &request,
+            &BTreeMap::new()
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn setup_checklist_rejects_an_answer_if_the_installed_set_changed() {
+        let first = observed_checklist(&[Component::Aft]);
+        let checklist = SetupChecklist::from_observed(&first);
+        let mut next = first.clone();
+        next.components
+            .insert(Component::Insula, ComponentState::Configured);
+        assert_eq!(
+            checklist.plan(&next, &checklist_selection([])),
+            Err(SetupChoiceError::PlanChanged)
+        );
+        next.components.remove(&Component::Insula);
+        next.components
+            .insert(Component::Aft, ComponentState::Configured);
+        assert!(checklist.plan(&next, &checklist_selection([])).is_ok());
+    }
+
+    #[test]
+    fn setup_checklist_preserves_the_named_installs_selected_only_refusal() {
+        let first = observed_checklist(&[Component::Aft]);
+        let checklist = SetupChecklist::from_observed(&first);
+        let chosen = checklist_selection([Component::Cingulate]);
+        let mut next = first.clone();
+        next.unowned_binaries.insert(
+            Component::Cingulate,
+            vec![UnownedBinary {
+                path: "test/bin/ck-cingulate".into(),
+                version: None,
+                release_version: None,
+            }],
+        );
+        let ordinary = plan_setup(&next, &SetupRequest::install(vec![Component::Cingulate]));
+        let plan = checklist.plan(&next, &chosen).unwrap();
+        assert_eq!(plan, ordinary);
+        let refusal = plan.blocking_outcome().unwrap().to_string();
+        assert!(refusal.contains("test/bin/ck-cingulate"), "{refusal}");
+        let mut executor = RecordingExecutor::default();
+        execute_setup(&plan, ExecutionMode::Apply, &mut executor).unwrap();
+        assert!(executor.applied.is_empty());
     }
 
     #[test]

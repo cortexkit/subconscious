@@ -7,6 +7,10 @@ use std::{
     time::Duration,
 };
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "setup_stream/choose.rs"]
+mod choose;
+
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 struct SetupRun {
@@ -98,7 +102,11 @@ impl SetupRun {
         question
     }
 
-    fn finish(mut self, code: i32, sample: Option<&str>) -> Vec<Value> {
+    fn finish(self, code: i32, sample: Option<&str>) -> Vec<Value> {
+        self.finish_recording(code, sample, false)
+    }
+
+    fn finish_recording(mut self, code: i32, sample: Option<&str>, compare: bool) -> Vec<Value> {
         let end = self.event("end");
         if end["exit_code"] != code {
             let start: Value = serde_json::from_str(&self.captured[0]).unwrap();
@@ -122,8 +130,8 @@ impl SetupRun {
             .iter()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect::<Vec<Value>>();
-        if let (Some(name), Some(directory)) = (sample, std::env::var_os("CK_RECORD_SETUP_STREAM"))
-        {
+        let directory = std::env::var_os("CK_RECORD_SETUP_STREAM");
+        if let Some(name) = sample.filter(|_| compare || directory.is_some()) {
             let mut recorded = self.captured.concat();
             // Fixture directories and the log's timestamp change each run.
             // Every other byte is the CLI's actual flushed output.
@@ -135,11 +143,17 @@ impl SetupRun {
                     recorded = recorded.replace(settings, "/example/config/cortexkit/subc.jsonc");
                 }
             }
-            fs::write(
-                PathBuf::from(directory).join(format!("{name}.jsonl")),
-                recorded,
-            )
-            .unwrap();
+            let filename = format!("{name}.jsonl");
+            if let Some(directory) = directory {
+                fs::write(PathBuf::from(directory).join(filename), recorded).unwrap();
+            } else {
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../vectors/ck-setup-stream-v1")
+                    .join(&filename);
+                let expected = fs::read_to_string(&path)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                assert_eq!(recorded, expected, "{filename}");
+            }
         }
         values
     }
@@ -447,6 +461,108 @@ fn synapse_index(
     document["components"]["synapse"] =
         index_component("synapse-v0.1.0", Some("0.1.0"), &host_target(), synapse);
     (document, assets)
+}
+
+#[cfg(all(unix, any(target_os = "macos", target_arch = "x86_64")))]
+#[test]
+fn setup_choose_plain_ctrl_c_at_search_followup_exits_130_after_cleanup() {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::{io::Read, time::Instant};
+
+    let fixture = installed("setup-choose-search-stop");
+    let index = serve_signed_index(|base| synapse_index(base, &fixture, false));
+    // Reuse the isolated environment without the fixture's default --first-computer.
+    let command = stream_command(&fixture, &index, &[]);
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 30,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut builder = CommandBuilder::new(command.get_program());
+    builder.args(["setup", "--choose"]);
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            builder.env(name, value);
+        } else {
+            builder.env_remove(name);
+        }
+    }
+    builder.env("TERM", "dumb");
+    let mut child = pair.slave.spawn_command(builder).unwrap();
+    drop(pair.slave);
+    let mut input = pair.master.take_writer().unwrap();
+    let mut output = pair.master.try_clone_reader().unwrap();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = [0; 4096];
+        while let Ok(n @ 1..) = output.read(&mut bytes) {
+            if send.send(bytes[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + TIMEOUT;
+    let binary = fixture.data_home.join("cortexkit/bin/ck-synapse");
+    let config = fixture.config_home.join("cortexkit/subc.jsonc");
+    let cleaned_up =
+        || !binary.exists() && !fs::read_to_string(&config).unwrap().contains("\"synapse\"");
+    let mut transcript = Vec::new();
+    let mut step = 0;
+    let mut cleaned_up_before_stop = false;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status.exit_code());
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break None;
+        }
+        if let Ok(bytes) = receive.recv_timeout(Duration::from_millis(20)) {
+            transcript.extend(bytes);
+        }
+        let text = String::from_utf8_lossy(&transcript);
+        let answer = match step {
+            0 if text.contains("Enter numbers to toggle") => text.lines().find_map(|line| {
+                let (number, _) = line.trim().split_once(". [ ] Local AI Engine (synapse)")?;
+                Some(format!("{number}\n\n"))
+            }),
+            1 if text.contains("Apply changes? [y/N]") => Some("y\n".into()),
+            2 if text.contains("Choose an answer [1]:") => {
+                cleaned_up_before_stop = cleaned_up();
+                Some("\x03".into())
+            }
+            _ => None,
+        };
+        if let Some(answer) = answer {
+            if input
+                .write_all(answer.as_bytes())
+                .and_then(|()| input.flush())
+                .is_err()
+            {
+                let _ = child.kill();
+                break None;
+            }
+            step += 1;
+        }
+    };
+    assert_eq!(
+        (status, step),
+        (Some(130), 3),
+        "{}",
+        String::from_utf8_lossy(&transcript)
+    );
+    assert!(
+        cleaned_up_before_stop,
+        "the unsupported engine was still staged at the follow-up"
+    );
+    assert!(
+        cleaned_up(),
+        "the unsupported engine was left installed after Ctrl-C"
+    );
 }
 
 fn health_ok(module: &str) -> ScriptedControlStep {

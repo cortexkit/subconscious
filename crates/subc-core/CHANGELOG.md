@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.122
+
+- `ck setup --choose` lets you add and remove modules from an installed stack through a checklist in either terminal renderer or `ck setup --stream`. Required modules stay selected. Setup previews the changes, preserves settings and data when removing a module so you can re-add it, and rolls back unfinished work if you stop setup. The setup stream includes recordings for the checklist, confirmation, refusal, and stop paths.
+
 ## 0.24.121
 
 - `ck hub status` identifies the selected hub and shows which computers are on it instead of reporting a move when none is in progress. If Connected Devices has no name for this computer, the settled view uses its system name when available.

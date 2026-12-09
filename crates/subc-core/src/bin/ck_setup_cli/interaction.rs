@@ -3,6 +3,26 @@ use subc_core::setup;
 
 use super::super::{CkError, CKNI_SETUP_WOULD_ASK};
 
+pub(super) const CKNI_CHOOSE: &str =
+    "ckni can't choose modules; run ck setup --choose in a terminal";
+
+pub(super) fn check_choice_terminal(
+    ckni: bool,
+    stdin_terminal: bool,
+    stdout_terminal: bool,
+) -> Result<(), CkError> {
+    if ckni {
+        Err(CkError::Usage(CKNI_CHOOSE.into()))
+    } else if !(stdin_terminal && stdout_terminal) {
+        Err(CkError::Usage(
+            "ck setup --choose needs stdin and stdout to be terminals; use --stream for JSON lines"
+                .into(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 pub(in super::super) fn confirm_setup_if_interactive(
     request: &setup::SetupRequest,
     stdin_terminal: bool,
@@ -47,4 +67,22 @@ pub(in super::super) fn confirm_setup(
     let mut answer = String::new();
     input.read_line(&mut answer)?;
     Ok(matches!(answer.trim(), "y" | "yes"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_choose_requires_two_terminals_and_ckni_never_asks() {
+        for (stdin, stdout) in [(true, false), (false, true), (false, false), (true, true)] {
+            assert_eq!(
+                check_choice_terminal(false, stdin, stdout).is_ok(),
+                stdin && stdout
+            );
+            assert!(matches!(check_choice_terminal(true, stdin, stdout),
+                Err(CkError::Usage(message)) if message ==
+                    "ckni can't choose modules; run ck setup --choose in a terminal"));
+        }
+    }
 }

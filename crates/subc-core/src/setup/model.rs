@@ -117,11 +117,6 @@ impl Component {
         }
     }
 
-    pub const fn is_windows_preview(self, target: AlphaTarget) -> bool {
-        matches!(target, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64)
-            && matches!(self, Self::Fusiform | Self::Striatum | Self::Broca)
-    }
-
     /// A named module whose owned executable is enough for setup to upgrade it.
     pub const fn plain_name(self) -> Option<&'static str> {
         match self {
@@ -572,9 +567,6 @@ pub enum PlanOutcome {
         component: Component,
         reason: String,
     },
-    WindowsPreview {
-        component: Component,
-    },
     SetupNote {
         message: String,
     },
@@ -613,10 +605,7 @@ pub enum PlanOutcome {
 
 impl PlanOutcome {
     pub fn is_default_setup_note(&self) -> bool {
-        matches!(
-            self,
-            Self::LeftOut { .. } | Self::WindowsPreview { .. } | Self::SetupNote { .. }
-        )
+        matches!(self, Self::LeftOut { .. } | Self::SetupNote { .. })
     }
 
     pub fn blocks_execution(&self) -> bool {
@@ -660,11 +649,6 @@ impl fmt::Display for PlanOutcome {
             Self::LeftOut { component, reason } => {
                 write!(formatter, "{}: left out — {reason}", component.plan_name())
             }
-            Self::WindowsPreview { component } => write!(
-                formatter,
-                "{}: offered on Windows before its own tests run natively there",
-                component.plan_name()
-            ),
             Self::SetupNote { message } => formatter.write_str(message),
             Self::Refusal { reason } | Self::TargetRefused { reason, .. } => {
                 write!(formatter, "refusal: {reason}")

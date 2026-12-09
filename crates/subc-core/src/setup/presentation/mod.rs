@@ -291,7 +291,7 @@ pub fn parts(
                 name: part_name(component),
                 planned,
                 download_bytes: downloads.get(&component).copied().unwrap_or(0),
-                limit: limitation(observed, plan, component),
+                limit: limitation(observed, component),
                 action,
                 version: version.map(str::to_owned),
                 from_version: from_version.map(str::to_owned),
@@ -380,15 +380,7 @@ fn planned_action<'a>(
     ("configure", "would configure".into(), None)
 }
 
-fn limitation(observed: &SetupObserved, plan: &SetupPlan, component: Component) -> Option<String> {
-    if plan.outcomes.iter().any(|outcome| {
-        matches!(
-            outcome,
-            PlanOutcome::WindowsPreview { component: found } if *found == component
-        )
-    }) {
-        return Some("installed; this module is still being tested on Windows.".into());
-    }
+fn limitation(observed: &SetupObserved, component: Component) -> Option<String> {
     let notes = observed.module_notes.get(&component)?;
     if notes.is_empty() {
         return None;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.117
+
+- `ck setup` no longer labels Model Catalog, AI Model Routing and Model Runner "still being tested on Windows"; they install on Windows like every other module.
+
 ## 0.24.116
 
 - `ck setup` on Windows suppresses PowerShell download progress so it no longer writes over the setup screen.

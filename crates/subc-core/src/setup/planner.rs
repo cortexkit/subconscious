@@ -219,10 +219,6 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
             continue;
         }
 
-        if component.is_windows_preview(*target) {
-            plan.outcomes
-                .push(PlanOutcome::WindowsPreview { component });
-        }
         if let Some(partial) = partial.filter(|partial| !partial.module_matches_release) {
             for binary in &partial.missing_commands {
                 plan.outcomes.push(PlanOutcome::SetupNote {
@@ -1849,7 +1845,7 @@ mod tests {
         for (target, expected) in [
             (AlphaTarget::DarwinArm64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}")),
             (AlphaTarget::LinuxX64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): agent browser only on Linux")),
-            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{APPS}\nmc: left out — Context and Memory Manager is not available on this platform yet\nfusiform (Model Catalog): offered on Windows before its own tests run natively there\n{CATALOG}\nstriatum (AI Model Routing): offered on Windows before its own tests run natively there\nbroca (Model Runner): offered on Windows before its own tests run natively there\ncerebellum (Browser and Computer Use): left out — Browser and Computer Use is not offered on Windows\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet\nprefrontal (Agent Coordination): left out — Agent Coordination is not offered on Windows yet")),
+            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{APPS}\nmc: left out — Context and Memory Manager is not available on this platform yet\n{CATALOG}\ncerebellum (Browser and Computer Use): left out — Browser and Computer Use is not offered on Windows\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet\nprefrontal (Agent Coordination): left out — Agent Coordination is not offered on Windows yet")),
         ] {
             let mut observed = observed_setup();
             observed.components.clear();

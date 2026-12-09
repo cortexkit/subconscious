@@ -5,7 +5,8 @@ use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt::Debug, fs, path::PathBuf};
 use subc_control::{
-    ops, AppTrustReply, AppTrustRequest, ConnectionDescribeReply, ConnectionDevBuild,
+    ops, AppLaunchCheck, AppTrustReply, AppTrustRequest, AppTrustedReply, AppTrustedRequest,
+    AppUntrustSelectorRequest, ChecksumAppBuild, ConnectionDescribeReply, ConnectionDevBuild,
     TrustedAppBuild,
 };
 use subc_protocol::{
@@ -16,6 +17,11 @@ const FIXTURE_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 const TRUST_OPS: [&str; 3] = [ops::APP_TRUST, ops::APP_TRUSTED, ops::APP_UNTRUST];
 
 fn sample_dir() -> PathBuf {
+    if let Some(directory) = std::env::var_os("UPDATE_GOLDEN_DIR")
+        .filter(|_| std::env::var_os("UPDATE_GOLDEN").is_some())
+    {
+        return directory.into();
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/app-trust-v1")
 }
 
@@ -216,6 +222,26 @@ fn app_trust_vectors_match_wire_bytes() {
     let mut samples = Samples::default();
     pin_describe_samples(&mut samples);
     pin_trust_samples(&mut samples);
+    let checksum =
+        ChecksumAppBuild::new("42".repeat(32), "/build/alfonso-desktop".into(), None, 123);
+    samples.pin(
+        "app-trust-checksum-added.json",
+        &AppTrustReply::checksums(checksum.clone()),
+    );
+    samples.pin(
+        "app-untrust-selector.json",
+        &AppUntrustSelectorRequest::new("424242".into()),
+    );
+    samples.pin(
+        "app-trusted-launch-check-request.json",
+        &AppTrustedRequest::new().with_launch_check(),
+    );
+    let mut list = AppTrustedReply::checksums(vec![checksum]);
+    list.launch_check = Some(AppLaunchCheck::new(
+        "digest_changed",
+        "digest_changed: the test executable changed since it was trusted",
+    ));
+    samples.pin("app-trusted-launch-check-reply.json", &list);
     samples.pin(
         "route-open-operator-carrier-required.json",
         &super::peer_identity::untrusted_desktop_route_body(),
@@ -225,7 +251,7 @@ fn app_trust_vectors_match_wire_bytes() {
     // client operations, before the module-only portion of the combined list.
     let native = hello_ack_ops();
     let mut alternate = native.clone();
-    let (macos, other) = if cfg!(target_os = "macos") {
+    let (supported, other) = if cfg!(any(target_os = "macos", windows, target_os = "linux")) {
         alternate.retain(|op| !TRUST_OPS.contains(&op.as_str()));
         (native, alternate)
     } else {
@@ -233,7 +259,7 @@ fn app_trust_vectors_match_wire_bytes() {
         alternate.splice(end..end, TRUST_OPS.map(str::to_owned));
         (alternate, native)
     };
-    samples.pin("hello-ack-subc-ops-macos.json", &macos);
+    samples.pin("hello-ack-subc-ops-macos.json", &supported);
     samples.pin("hello-ack-subc-ops-other.json", &other);
     samples.check_sums();
 }

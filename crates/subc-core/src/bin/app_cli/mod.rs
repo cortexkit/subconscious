@@ -1,10 +1,14 @@
 use super::*;
+#[cfg(not(any(windows, target_os = "linux")))]
+use subc_control::AppUntrustRequest;
+#[cfg(any(windows, target_os = "linux"))]
+use subc_control::AppUntrustSelectorRequest;
 use subc_control::{
-    AppOpenReply, AppOpenRequest, AppOpenStatus, AppTrustReply, AppTrustRequest, AppTrustedReply,
-    AppTrustedRequest, AppUntrustReply, AppUntrustRequest, TrustedAppBuild,
+    AppBuildEntry, AppOpenReply, AppOpenRequest, AppOpenStatus, AppTrustReply, AppTrustRequest,
+    AppTrustedReply, AppTrustedRequest, AppUntrustReply, TrustedAppBuild,
 };
 
-pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app trust <path to .app>\n  ck [--json] app trusted\n  ck [--json] app untrust <cdhash>\n\nTrust requires a macOS presence prompt for each new build.";
+pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app trust <path>\n  ck [--json] app list  (alias: trusted)\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrust requires a local presence prompt for each new build. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.";
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -29,21 +33,40 @@ pub(super) fn parse(args: &[OsString]) -> Result<Command, CkError> {
                 .into(),
         ),
         [verb, path] if verb == "trust" => Action::Trust(path.into()),
-        [verb] if verb == "trusted" => Action::Trusted,
-        [verb, hash] if verb == "untrust" => {
-            let hash = hash
-                .to_str()
-                .filter(|hash| {
-                    hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-                .ok_or_else(|| {
-                    CkError::Usage("cdhash must contain exactly 40 hexadecimal characters.".into())
-                })?;
-            Action::Untrust(hash.to_ascii_lowercase())
-        }
+        [verb] if verb == "trusted" || verb == "list" => Action::Trusted,
+        [verb, selector] if verb == "untrust" => Action::Untrust(untrust_selector(selector)?),
         _ => return Err(CkError::Usage(HELP.into())),
     };
     Ok(Command::App(action))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn untrust_selector(selector: &OsStr) -> Result<String, CkError> {
+    selector
+        .to_str()
+        .filter(|hash| hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| {
+            CkError::Usage("cdhash must contain exactly 40 hexadecimal characters.".into())
+        })
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn untrust_selector(selector: &OsStr) -> Result<String, CkError> {
+    let selector = selector
+        .to_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CkError::Usage("Use a SHA-256 digest prefix or a UTF-8 executable path.".into())
+        })?;
+    if selector.len() <= 64 && selector.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(selector.to_ascii_lowercase());
+    }
+    std::path::absolute(selector)
+        .map_err(|error| CkError::Message(format!("resolve app executable path: {error}")))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| CkError::Usage("The app executable path must be UTF-8.".into()))
 }
 
 pub(super) async fn run(
@@ -106,7 +129,7 @@ async fn run_on_client(
                 }
                 result => result?,
             };
-            let parsed: AppTrustReply = serde_json::from_value(reply.clone())?;
+            let parsed: AppTrustReply<AppBuildEntry> = serde_json::from_value(reply.clone())?;
             if output.enabled {
                 return print_json(&reply);
             }
@@ -117,7 +140,7 @@ async fn run_on_client(
             let reply = client
                 .rpc_value_with_timeout(AppTrustedRequest::new(), CONTROL_RESPONSE_TIMEOUT)
                 .await?;
-            let parsed: AppTrustedReply = serde_json::from_value(reply.clone())?;
+            let parsed: AppTrustedReply<AppBuildEntry> = serde_json::from_value(reply.clone())?;
             if output.enabled {
                 return print_json(&reply);
             }
@@ -130,11 +153,12 @@ async fn run_on_client(
             }
         }
         Action::Untrust(cdhash) => {
+            #[cfg(any(windows, target_os = "linux"))]
+            let request = AppUntrustSelectorRequest::new(cdhash.clone());
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let request = AppUntrustRequest::new(cdhash.clone());
             let reply = client
-                .rpc_value_with_timeout(
-                    AppUntrustRequest::new(cdhash.clone()),
-                    CONTROL_RESPONSE_TIMEOUT,
-                )
+                .rpc_value_with_timeout(request, CONTROL_RESPONSE_TIMEOUT)
                 .await?;
             let parsed: AppUntrustReply = serde_json::from_value(reply.clone())?;
             if output.enabled {
@@ -202,8 +226,25 @@ fn write_open_reply(reply: Frame, json: bool, out: &mut impl io::Write) -> Resul
 /// was built (from its own Info.plist) and when the operator trusted it here. The
 /// build time alone once read as the trust time and misled a check of whether a
 /// running build was trusted yet.
-fn print_entry(entry: &TrustedAppBuild) {
-    println!("{}", format_entry(entry));
+fn print_entry(entry: &AppBuildEntry) {
+    match entry {
+        AppBuildEntry::CodeDirectory(entry) => println!("{}", format_entry(entry)),
+        AppBuildEntry::Checksum(entry) => {
+            let trusted = super::utc_parts_from_epoch_secs(entry.trusted_at / 1000);
+            println!(
+                "{}  {}  {}  trusted {:04}-{:02}-{:02} {:02}:{:02} UTC",
+                entry.sha256,
+                entry.path.escape_debug(),
+                entry.version.as_deref().unwrap_or("unknown"),
+                trusted.year,
+                trusted.month,
+                trusted.day,
+                trusted.hour,
+                trusted.minute
+            );
+        }
+        _ => {}
+    }
 }
 
 fn format_entry(entry: &TrustedAppBuild) -> String {
@@ -380,12 +421,24 @@ mod tests {
         );
         let args = parse_args(["ck", "app", "trusted"].map(OsString::from)).unwrap();
         assert!(matches!(args.command, Command::App(Action::Trusted)));
+        let args = parse_args(["ck", "app", "list"].map(OsString::from)).unwrap();
+        assert!(matches!(args.command, Command::App(Action::Trusted)));
         let input = "AA0123456789abcdef0123456789abcdef012345";
         let args = parse_args(["ck", "app", "untrust", input].map(OsString::from)).unwrap();
         assert!(
             matches!(args.command, Command::App(Action::Untrust(hash)) if hash == input.to_ascii_lowercase())
         );
+        #[cfg(not(any(windows, target_os = "linux")))]
         assert!(parse_args(["ck", "app", "untrust", "not-a-hash"].map(OsString::from)).is_err());
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let args = parse_args(["ck", "app", "untrust", "A0b"].map(OsString::from)).unwrap();
+            assert!(matches!(args.command, Command::App(Action::Untrust(hash)) if hash == "a0b"));
+            let args =
+                parse_args(["ck", "app", "untrust", "./Alfonso.exe"].map(OsString::from)).unwrap();
+            assert!(matches!(args.command, Command::App(Action::Untrust(path))
+                if Path::new(&path).is_absolute() && Path::new(&path).ends_with("Alfonso.exe")));
+        }
         assert!(parse_args(["ck", "app", "trust"].map(OsString::from)).is_err());
     }
 }

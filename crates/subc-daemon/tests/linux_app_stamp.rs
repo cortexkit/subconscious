@@ -103,7 +103,35 @@ impl Rig {
         .unwrap();
     }
 
-    fn start(&self, yama: &str, probe: &str, key: &SigningKey) -> Daemon {
+    fn approve_test_image(&self, image: &[u8]) -> PathBuf {
+        let path = self.path("alfonso-desktop-test");
+        fs::write(&path, image).unwrap();
+        let store = self.path("data/cortexkit/app-trust");
+        fs::create_dir(&store).unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+        // Seed the digest-only store. This runner cannot answer an interactive
+        // polkit prompt; launch and untrust still go through the real daemon.
+        let records = vec![subc_control::ChecksumAppBuild::new(
+            format!("{:x}", Sha256::digest(image)),
+            path.to_str().unwrap().into(),
+            None,
+            1,
+        )];
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&records).unwrap())
+        );
+        let file = store.join("trusted-builds.json");
+        fs::write(
+            &file,
+            serde_json::to_vec(&json!({"digest":digest,"records":records})).unwrap(),
+        )
+        .unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    }
+
+    fn start(&self, yama: &str, probe: &str, key: &SigningKey, release: bool) -> Daemon {
         let log = File::create(self.path("daemon.log")).unwrap();
         Daemon(
             Command::new(std::env::current_exe().unwrap())
@@ -115,7 +143,10 @@ impl Rig {
                 .env("XDG_CONFIG_HOME", self.path("config"))
                 .env("SUBC_STAMP_TEST_ROOT", self.0.path())
                 .env("RUNE_LINUX_FRAME", probe)
-                .env("SUBC_TEST_LINUX_APP_ENABLED", "1")
+                .env(
+                    "SUBC_TEST_LINUX_APP_ENABLED",
+                    if release { "1" } else { "0" },
+                )
                 .env("SUBC_TEST_LINUX_APP_FLOOR", "2.0.0")
                 .env("SUBC_TEST_YAMA_PTRACE_SCOPE", yama)
                 .env(
@@ -345,6 +376,7 @@ async fn run_probe(dumpable: bool) {
                 set_dumpable_behavior(DumpableBehavior::Dumpable).unwrap();
                 describe(&mut daemon, corr).await
             }
+            b'd' => describe(&mut daemon, corr).await,
             command => panic!("unexpected probe command {command}"),
         };
     }
@@ -420,19 +452,37 @@ async fn stamp_real_daemon() {
         .unwrap();
     let key = SigningKey::from_bytes(&seed.try_into().unwrap());
     let image = fs::read(std::env::current_exe().unwrap()).unwrap();
-    for (yama, probe_mode, reason, withdraw_stamp) in [
-        ("0", PROBE_PROTECTED, Some("ptrace_unrestricted"), false),
-        ("1", PROBE_DUMPABLE, Some("dumpable"), false),
-        ("1", PROBE_PROTECTED, None, true),
+    for (yama, probe_mode, reason, withdraw_stamp, test_build) in [
+        (
+            "0",
+            PROBE_PROTECTED,
+            Some("ptrace_unrestricted"),
+            false,
+            false,
+        ),
+        ("1", PROBE_DUMPABLE, Some("dumpable"), false, false),
+        ("1", PROBE_PROTECTED, None, true, false),
+        (
+            "1",
+            PROBE_PROTECTED,
+            hidepid.as_ref().map(|_| "dumpable_unknown"),
+            true,
+            true,
+        ),
     ] {
-        if let (true, Some(hidepid)) = (withdraw_stamp, &hidepid) {
+        if let (true, Some(hidepid)) = (withdraw_stamp && !test_build, &hidepid) {
             eprintln!("skipping the protected app's positive stamp and bind withdrawal: /proc has hidepid={hidepid}");
             continue;
         }
         let rig = Rig::new();
-        rig.install(&image, &key);
+        let approved = if test_build {
+            Some(rig.approve_test_image(&image))
+        } else {
+            rig.install(&image, &key);
+            None
+        };
         let probe_server = UnixListener::bind(rig.path("run/probe.sock")).unwrap();
-        let _daemon = rig.start(yama, probe_mode, &key);
+        let _daemon = rig.start(yama, probe_mode, &key, !test_build);
         let info = connection_info(&rig.path("run")).await;
         let mut caller = local(&info).await;
         let reply = request(
@@ -479,6 +529,38 @@ async fn stamp_real_daemon() {
             let bind = relay_bind(&mut probe, &mut provider).await;
             assert_eq!(bind.get("operator_app"), expected_stamp, "{bind}");
             if !withdraw_stamp {
+                continue;
+            }
+            if let Some(path) = approved {
+                let reply = request(
+                    &mut caller,
+                    3,
+                    &subc_control::AppUntrustSelectorRequest::new(path.to_str().unwrap().into()),
+                )
+                .await;
+                assert_eq!(reply["removed"], true, "{reply}");
+                let reply = request(
+                    &mut caller,
+                    4,
+                    &subc_control::AppTrustedRequest::new().with_launch_check(),
+                )
+                .await;
+                assert_eq!(reply["entries"], json!([]), "{reply}");
+                assert_eq!(reply["launch_check"]["reason"], "not_trusted", "{reply}");
+                // Untrust closes every connection of the launch it revoked,
+                // which ends the route bound above: the app's next request
+                // finds its daemon connection gone.
+                probe.write_all(b"d").await.unwrap();
+                probe.flush().await.unwrap();
+                let mut line = String::new();
+                let bytes = timeout(BUDGET, probe.read_line(&mut line))
+                    .await
+                    .expect("app probe did not notice its closed connection")
+                    .unwrap();
+                assert_eq!(
+                    bytes, 0,
+                    "the untrusted app's connection stayed open: {line}"
+                );
                 continue;
             }
             probe.write_all(b"u").await.unwrap();

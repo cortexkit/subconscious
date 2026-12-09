@@ -2165,10 +2165,13 @@ impl ControlHandler {
             scope: scope_stamp,
             call_mode,
         };
-        // Check dev revocation at attachment as well as during verification.
-        // Closing the peer connection does not fence the module's egress queue,
-        // so revocation after attachment can still race with delivery.
-        let operator_app = operator_app.and_then(|candidate| candidate.into_current_stamp());
+        // Check revocation at attachment as well as during verification: a
+        // macOS dev-build untrust, or a Windows or Linux test-build untrust
+        // that ended the launch's approval. Untrust also closes the peer
+        // connection, but closing it does not fence the module's egress
+        // queue, so revocation after attachment can still race with delivery.
+        let operator_app =
+            operator_app.and_then(|candidate| candidate.into_current_stamp(&self.launch_table));
         if let Some(stamp) = &operator_app {
             if !self
                 .forwarding

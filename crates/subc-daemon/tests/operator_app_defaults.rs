@@ -21,14 +21,12 @@ fn operator_app_production_switches_and_identity_are_fail_closed() {
         ("Alfonso", "Alfonso.app")
     );
     assert_eq!(app.windows_executable, "Alfonso.exe");
-    assert_eq!(app.linux_executable, "alfonso");
-    // Windows and Linux cannot launch: their switches are off, and their
-    // publisher, install locations and Linux index identity remain unset.
-    // The reserved release floor still prevents every production stamp.
-    assert_eq!(app.windows_publisher, None);
+    assert_eq!(app.linux_executable, "alfonso-desktop");
+    // Released Windows and Linux apps cannot launch while their release
+    // switches and floors are closed. Test-build approval is separate.
     assert_eq!(app.windows_path, None);
     assert_eq!(app.linux_path, None);
-    assert_eq!(app.linux_release_index_identity, None);
+    assert_eq!(app.linux_release_index_identity, Some("alfonso-desktop"));
     assert!(MACOS_REQUIREMENT.contains("5R5846NBPW"));
     assert!(MACOS_REQUIREMENT.contains("io.cortexkit.alfonso.desktop"));
     for version in [

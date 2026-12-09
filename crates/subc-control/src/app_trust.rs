@@ -1,4 +1,4 @@
-//! Owner-local operations for trusting a specific signed desktop development build.
+//! Owner-local operations for trusting specific desktop development builds.
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,38 @@ impl TrustedAppBuild {
             added_ms,
         }
     }
+}
+
+/// A Windows or Linux executable pinned by SHA-256, with its approved launch path.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChecksumAppBuild {
+    pub sha256: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// UTC Unix epoch milliseconds at approval.
+    pub trusted_at: u64,
+}
+
+impl ChecksumAppBuild {
+    pub fn new(sha256: String, path: String, version: Option<String>, trusted_at: u64) -> Self {
+        Self {
+            sha256,
+            path,
+            version,
+            trusted_at,
+        }
+    }
+}
+
+/// The entry shape depends on the platform of the daemon reporting it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum AppBuildEntry {
+    CodeDirectory(TrustedAppBuild),
+    Checksum(ChecksumAppBuild),
 }
 
 macro_rules! app_op {
@@ -68,21 +100,158 @@ macro_rules! app_op {
     };
 }
 
-app_op!(
+macro_rules! app_build_op {
+    ($tag:ident, $op:literal, $request:ident { $($r:ident: $rt:ty),* },
+     $reply:ident<$T:ident>, $field:ident, $legacy:ty, $checksum:ty, $payload:ty) => {
+        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+        enum $tag {
+            #[serde(rename = $op)]
+            Op,
+        }
+
+        #[non_exhaustive]
+        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+        pub struct $request {
+            op: $tag,
+            $(pub $r: $rt,)*
+        }
+
+        impl $request {
+            pub fn new($($r: $rt),*) -> Self {
+                Self { op: $tag::Op, $($r,)* }
+            }
+        }
+
+        #[non_exhaustive]
+        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+        pub struct $reply<$T = TrustedAppBuild> {
+            op: $tag,
+            pub $field: $payload,
+        }
+
+        impl $reply {
+            pub fn new($field: $legacy) -> Self {
+                Self { op: $tag::Op, $field }
+            }
+
+            pub fn checksums($field: $checksum) -> $reply<ChecksumAppBuild> {
+                $reply { op: $tag::Op, $field }
+            }
+        }
+    }
+}
+
+app_build_op!(
     TrustOp,
     "app.trust",
     AppTrustRequest { path: String },
-    AppTrustReply {
-        entry: TrustedAppBuild
-    }
+    AppTrustReply<T>,
+    entry,
+    TrustedAppBuild,
+    ChecksumAppBuild,
+    T
 );
-app_op!(TrustedOp, "app.trusted", AppTrustedRequest {}, AppTrustedReply { entries: Vec<TrustedAppBuild> });
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+enum TrustedOp {
+    #[serde(rename = "app.trusted")]
+    Op,
+}
+
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppTrustedRequest {
+    op: TrustedOp,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub launch_check: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+impl AppTrustedRequest {
+    pub fn new() -> Self {
+        Self {
+            op: TrustedOp::Op,
+            launch_check: false,
+        }
+    }
+
+    /// Ask a Windows or Linux daemon to check launch eligibility without launching.
+    pub fn with_launch_check(mut self) -> Self {
+        self.launch_check = true;
+        self
+    }
+}
+
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppTrustedReply<T = TrustedAppBuild> {
+    op: TrustedOp,
+    pub entries: Vec<T>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_check: Option<AppLaunchCheck>,
+}
+
+impl AppTrustedReply {
+    pub fn new(entries: Vec<TrustedAppBuild>) -> Self {
+        Self {
+            op: TrustedOp::Op,
+            entries,
+            launch_check: None,
+        }
+    }
+
+    pub fn checksums(entries: Vec<ChecksumAppBuild>) -> AppTrustedReply<ChecksumAppBuild> {
+        AppTrustedReply {
+            op: TrustedOp::Op,
+            entries,
+            launch_check: None,
+        }
+    }
+}
+
+/// A read-only answer about eligibility; even a ready image must be checked
+/// again at launch and the connection still needs to satisfy platform checks.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppLaunchCheck {
+    pub reason: String,
+    pub message: String,
+}
+
+impl AppLaunchCheck {
+    pub fn new(reason: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            message: message.into(),
+        }
+    }
+}
 app_op!(
     UntrustOp,
     "app.untrust",
     AppUntrustRequest { cdhash: String },
     AppUntrustReply { removed: bool }
 );
+
+/// Windows/Linux form of `app.untrust`, accepting a digest prefix or a path.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppUntrustSelectorRequest {
+    op: UntrustOp,
+    pub selector: String,
+}
+
+impl AppUntrustSelectorRequest {
+    pub fn new(selector: String) -> Self {
+        Self {
+            op: UntrustOp::Op,
+            selector,
+        }
+    }
+}
 
 impl Default for AppTrustedRequest {
     fn default() -> Self {
@@ -134,5 +303,28 @@ mod tests {
         )
         .is_err());
         assert!(serde_json::from_value::<AppTrustedRequest>(json!({})).is_err());
+    }
+
+    #[test]
+    fn app_trusted_decodes_old_and_checksum_entries() {
+        let legacy = json!({"op":"app.trusted", "entries":[{"identifier":"dev.cortexkit.alfonso", "cdhash":"abc", "version":"1.0", "build_time":null, "added_ms":12}]});
+        let list: AppTrustedReply<AppBuildEntry> = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(matches!(
+            list.entries.as_slice(),
+            [AppBuildEntry::CodeDirectory(_)]
+        ));
+        assert_eq!(to_value(list).unwrap(), legacy);
+
+        let checksum = json!({"op":"app.trusted", "entries":[{"sha256":"abc", "path":"/build/alfonso-desktop", "trusted_at":34}]});
+        let list: AppTrustedReply<AppBuildEntry> =
+            serde_json::from_value(checksum.clone()).unwrap();
+        assert!(
+            matches!(list.entries.as_slice(), [AppBuildEntry::Checksum(entry)] if entry.trusted_at == 34 && entry.version.is_none())
+        );
+        assert_eq!(to_value(list).unwrap(), checksum);
+        assert_eq!(
+            to_value(AppUntrustSelectorRequest::new("abc".into())).unwrap(),
+            json!({"op":"app.untrust", "selector":"abc"})
+        );
     }
 }

@@ -10,7 +10,7 @@
 //! another well-formed store, while the daemon is stopped, and replaying an
 //! older store file, remain the documented digest-only limitation.
 
-mod disk;
+pub(crate) mod disk;
 mod writer_lock;
 pub use writer_lock::{StoreWriterLock, WriterLockError};
 mod records;

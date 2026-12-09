@@ -34,7 +34,9 @@ pub(super) enum StampRefusal {
     PtraceUnrestricted,
     Dumpable,
     DumpableUnknown,
+    Traced,
     LaunchExited,
+    NotTrusted,
 }
 
 impl StampRefusal {
@@ -45,7 +47,9 @@ impl StampRefusal {
             Self::PtraceUnrestricted => "ptrace_unrestricted",
             Self::Dumpable => "dumpable",
             Self::DumpableUnknown => "dumpable_unknown",
+            Self::Traced => "traced",
             Self::LaunchExited => "launch_exited",
+            Self::NotTrusted => "not_trusted",
         }
     }
 }
@@ -54,6 +58,7 @@ trait StampObservations: Sync {
     fn peer_pidfd_pid(&self) -> Option<i32>;
     fn ptrace_scope(&self) -> Option<u32>;
     fn status_owner(&self, pid: u32) -> std::io::Result<u32>;
+    fn tracer_pid(&self, pid: u32) -> Option<u32>;
     fn launch_still_live(&self, launch: LiveLaunch) -> bool;
 }
 
@@ -96,6 +101,18 @@ impl StampObservations for KernelObservations<'_> {
         std::fs::metadata(format!("/proc/{pid}/status")).map(|metadata| metadata.uid())
     }
 
+    fn tracer_pid(&self, pid: u32) -> Option<u32> {
+        // The status file stays world-readable for a non-dumpable process,
+        // unlike /proc/<pid>/exe and maps, which need ptrace access.
+        std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("TracerPid:"))?
+            .trim()
+            .parse()
+            .ok()
+    }
+
     fn launch_still_live(&self, launch: LiveLaunch) -> bool {
         self.launches
             .is_live_incarnation(self.app, launch.incarnation)
@@ -119,8 +136,15 @@ pub(super) async fn stamp_peer(
     match stamp_conditions(phase, peer.uid(), deadline, &observations).await {
         Ok(launch) => StampDecision::Stamped(OperatorAppStamp::linux_launch_stamp(
             OperatorApp::new(app, launch.pid),
-            launch.incarnation,
+            launch,
         )),
+        Err(StampRefusal::LaunchExited)
+            if launches
+                .live_entry(app)
+                .is_some_and(|launch| launch.pid == peer.pid() && launch.test_build) =>
+        {
+            StampDecision::Unstamped(StampRefusal::NotTrusted)
+        }
         Err(reason) => StampDecision::Unstamped(reason),
     }
 }
@@ -167,6 +191,11 @@ async fn stamp_conditions(
         Ok(0) => {}
         Ok(owner) if owner == peer_uid => return Err(StampRefusal::Dumpable),
         _ => return Err(StampRefusal::DumpableUnknown),
+    }
+    // A process that is already being traced (attached before Yama or the
+    // non-dumpable flag took effect) is controlled by its tracer.
+    if observations.tracer_pid(launch.pid) != Some(0) {
+        return Err(StampRefusal::Traced);
     }
     if !observations.launch_still_live(launch) {
         return Err(StampRefusal::LaunchExited);

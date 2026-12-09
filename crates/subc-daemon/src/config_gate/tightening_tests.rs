@@ -208,7 +208,6 @@ async fn large_attested_desktop_applies_tightening_without_prompt() {
             // Only the test signing requirement and release floor are substituted.
             requirement: "identifier \"io.cortexkit.alfonso.desktop\"",
             floor: semver::Version::new(1, 2, 10),
-            windows_publisher: None,
             windows_path: None,
             linux_path: None,
             windows_breakaway: true,

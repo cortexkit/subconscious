@@ -811,6 +811,13 @@ fn thin_core_ops() -> BTreeSet<&'static str> {
         ops::ACTIVITY_RECORD,
         ops::ACTIVITY_QUERY,
         ops::ACTIVITY_SUBSCRIBE,
+        // App trust is served on every platform with an operator app.
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        ops::APP_TRUST,
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        ops::APP_TRUSTED,
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        ops::APP_UNTRUST,
     ])
 }
 

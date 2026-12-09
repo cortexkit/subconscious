@@ -613,6 +613,8 @@ async fn launch_inherits_only_the_expected_environment_from_the_daemon() {
             .map(|pair| pair.as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         env.sort_unstable();
+        // The daemon adds its own Vulkan loader setting to every launch.
+        expected_env.push("VK_LOADER_LAYERS_DISABLE=~implicit~".into());
         expected_env.sort_unstable();
         assert_eq!(
             env, expected_env,

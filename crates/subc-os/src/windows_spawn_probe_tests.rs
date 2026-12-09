@@ -49,28 +49,59 @@ fn windows_spawn_probe_fixture() {
         return;
     };
     let (kind, id) = target.split_once(':').unwrap();
-    let id = id.parse().unwrap();
     let results = match kind {
-        "process" => format!("{:?}", process_probe(id)),
-        "thread" => format!("{:?}", thread_probe(id)),
+        "process" => format!("{:?}", process_probe(id.parse().unwrap())),
+        "thread" => format!("{:?}", thread_probe(id.parse().unwrap())),
+        "sealed-copy" => format!("{:?}", sealed_copy_probe(std::path::Path::new(id))),
         _ => panic!("unknown probe target {target}"),
     };
     let token = token_summary(&current_token(TOKEN_QUERY));
     fs::write(out, format!("{results}\n{token}")).unwrap();
 }
 
+/// Try to change a sealed launch copy and its folder: plant a file and a
+/// folder beside the copy, and open the copy for writing. Each entry is the
+/// Windows error code, or `None` if the change was allowed.
+fn sealed_copy_probe(copy: &std::path::Path) -> [(&'static str, Option<i32>); 3] {
+    let folder = copy.parent().unwrap();
+    let code =
+        |result: io::Result<()>| result.err().map(|error| error.raw_os_error().unwrap_or(-1));
+    [
+        (
+            "add file",
+            code(fs::write(folder.join("version.dll"), b"MZ")),
+        ),
+        ("add folder", code(fs::create_dir(folder.join("nested")))),
+        (
+            "write copy",
+            code(fs::OpenOptions::new().write(true).open(copy).map(drop)),
+        ),
+    ]
+}
+
 /// Open the process or thread `id` (`kind` is "process" or "thread") from a
 /// child of this test binary whose token is this process's token with every
 /// privilege but SeChangeNotify removed.
 pub(super) fn unprivileged_probe(kind: &str, id: u32) -> ProbeReport {
+    unprivileged_probe_target(&format!("{kind}:{id}"))
+}
+
+/// Try to change the sealed launch copy at `copy` and its folder from the
+/// same unprivileged child. Backup and restore privileges, which an elevated
+/// administrator may hold enabled, bypass a file DACL for opens with backup
+/// intent (directory creation uses it), so the probe must not hold them.
+pub(super) fn unprivileged_sealed_copy_probe(copy: &std::path::Path) -> ProbeReport {
+    unprivileged_probe_target(&format!("sealed-copy:{}", copy.display()))
+}
+
+fn unprivileged_probe_target(target: &str) -> ProbeReport {
     let dir = ScratchDir::new("windows-spawn-probe");
     let out = dir.join("result");
-    let target = format!("{kind}:{id}");
     let environment = Environment::from_entries(
         std::env::vars_os(),
         [
             (OsStr::new(PROBE_OUT), Some(out.as_os_str())),
-            (OsStr::new(PROBE_TARGET), Some(OsStr::new(&target))),
+            (OsStr::new(PROBE_TARGET), Some(OsStr::new(target))),
         ],
     )
     .unwrap();

@@ -76,7 +76,7 @@ pub(super) fn fingerprint(path: &Path) -> io::Result<Option<Fingerprint>> {
     }))
 }
 
-pub(super) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let mut file = match subc_os::open_regular_nofollow(path) {
         Ok(file) => file,
         Err(subc_os::OpenRegularError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
@@ -151,7 +151,7 @@ pub(super) fn private_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(super) fn publish(
+pub(crate) fn publish(
     path: &Path,
     bytes: &[u8],
     mut pause: impl FnMut(PausePoint) -> io::Result<()>,

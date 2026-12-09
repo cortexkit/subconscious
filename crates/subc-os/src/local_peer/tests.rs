@@ -624,6 +624,23 @@ mod windows {
     }
 
     #[test]
+    fn pipe_capture_records_the_openers_creation_time() {
+        // The launch match compares this with the launched process's
+        // creation time, so a process that reuses the opener's pid later
+        // cannot pass as the opener.
+        let connection = connect_fixture();
+        let (peer, pid) =
+            crate::local_peer::capture_pipe_client_with_diagnostic_pid(&connection.server).unwrap();
+        assert_eq!(pid, connection.child.0.id());
+        let expected = crate::Process::open(pid)
+            .unwrap()
+            .and_then(|process| process.observe())
+            .map(|observed| observed.start_time);
+        assert!(expected.is_some());
+        assert_eq!(peer.windows_start_time(), expected);
+    }
+
+    #[test]
     fn forced_exe_failure_omits_only_exe() {
         let connection = connect_fixture();
         let full = observation(observe_pipe_client(&connection.server));

@@ -1,7 +1,7 @@
-# macOS app trust v1 samples
+# App trust v1 samples
 
 These JSON samples show the channel-0 wire format for recognizing and trusting
-macOS development builds. The Rust test serializes the real wire types and
+macOS, Windows and Linux development builds. The Rust test serializes the real wire types and
 checks that every sample decodes with those same types. Frame headers are not
 included. The HELLO_ACK samples contain the `subc_ops` array, not the full
 acknowledgment. Build metadata, paths, and the pid are fixtures; the refusal
@@ -26,15 +26,19 @@ messages and details are those sent by the daemon.
 | `app-trust-timeout.json` | `operator_presence_unavailable` with `detail.reason: "timeout"`. |
 | `app-trust-caller-not-authorized.json` | `caller_not_authorized`: the caller did not meet the local owner requirement. |
 | `app-trust-store-unavailable.json` | `app_trust_store_unavailable`: the daemon could not use the trust store. |
-| `hello-ack-subc-ops-macos.json` | macOS advertises `app.trust`, `app.trusted`, and `app.untrust`. |
-| `hello-ack-subc-ops-other.json` | Other platforms advertise none of the three trust operations. |
+| `app-trust-checksum-added.json` | Windows/Linux reply with a checksum entry after approval. |
+| `app-untrust-selector.json` | Windows/Linux request to revoke a digest prefix. |
+| `app-trusted-launch-check-request.json` | Check whether a Windows/Linux app could launch without opening it. |
+| `app-trusted-launch-check-reply.json` | The trusted list with a daemon launch diagnostic. |
+| `hello-ack-subc-ops-macos.json` | macOS, Windows and Linux advertise `app.trust`, `app.trusted`, and `app.untrust`. |
+| `hello-ack-subc-ops-other.json` | Unsupported platforms advertise none of the three trust operations. |
 
 Do not offer the trust button if HELLO_ACK does not advertise `app.trust`.
 Treat any unknown `dev_build.status` as not trusted. The `detail.reason` lists
 are open: log unknown reasons and still handle the refusal by its code.
 
-After a successful `app.trust`, reconnect at once to get the `operator_app`
-stamp. The store write finishes before the reply, but an open connection does
+After a successful macOS `app.trust`, reconnect to get the `operator_app`
+stamp. On Windows and Linux, launch through `app.open` first. The store write finishes before the reply, but an open connection does
 not gain a stamp. `dev_build` is a `connection.describe` diagnostic and never
 appears on `route.bind`.
 
@@ -44,7 +48,7 @@ Regenerate from the repository root (then inspect the diff):
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --exact control::app_trust_vectors::app_trust_vectors_match_wire_bytes
 ```
 
-Without `UPDATE_GOLDEN`, the same test byte-compares all 19 JSON samples and
+Without `UPDATE_GOLDEN`, the same test byte-compares all 23 JSON samples and
 `SHA256SUMS`. On macOS, `app_trust_vectors_match_macos_daemon` also checks the
 refusals and the macOS operation list against the daemon's replies. The
 checksum file covers the samples in filename order. To check it independently,

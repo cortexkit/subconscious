@@ -2807,9 +2807,10 @@ async fn config_gate_queue_uses_strict_presence_provider_not_legacy_policy_grant
         }
         fn prompt_gate(
             &self,
-            _: &str,
+            reason: &str,
             _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
         ) -> ProviderResult {
+            assert_eq!(reason, "Set a /v from 10 to 11; live");
             ProviderResult::Unavailable
         }
     }
@@ -2817,7 +2818,7 @@ async fn config_gate_queue_uses_strict_presence_provider_not_legacy_policy_grant
     let (client, _rx) = ctx_fn(997);
     let challenge = crate::config_gate::ApprovalChallenge::OsPrompt {
         attempt: 1,
-        prompt: "Set a /v from 10 to 11; live".into(),
+        prompt: "Set a /v from 10 to 11; live.".into(),
     };
     assert_eq!(
         f.handler

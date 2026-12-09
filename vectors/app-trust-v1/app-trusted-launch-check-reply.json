@@ -1,0 +1,14 @@
+{
+  "op": "app.trusted",
+  "entries": [
+    {
+      "sha256": "4242424242424242424242424242424242424242424242424242424242424242",
+      "path": "/build/alfonso-desktop",
+      "trusted_at": 123
+    }
+  ],
+  "launch_check": {
+    "reason": "digest_changed",
+    "message": "digest_changed: the test executable changed since it was trusted"
+  }
+}

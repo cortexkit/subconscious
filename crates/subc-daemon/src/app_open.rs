@@ -1,8 +1,8 @@
-//! `app.open`: start a known operator app from its installed location.
+//! `app.open`: start a verified release or an explicitly approved test build.
 //!
 //! The decision order is fixed and checked top to bottom: `app_open_not_used`
 //! on macOS (which never launches through the daemon) and on platforms without
-//! a launcher, `app_open_disabled` when the platform switch is off,
+//! a launcher, `app_open_disabled` when release launch is off and no test build is approved,
 //! `app_unknown` for an app the compiled table does not name,
 //! `already_running` while a launch entry is live, `app_not_installed` when
 //! the installed file is missing, and only then verification and launch.
@@ -20,8 +20,8 @@
 //! for its own launch. Connections from such a process are plain `direct`.
 //!
 //! Starting the app grants nothing by itself: a shortcut still needs a
-//! stamped connection. (A Windows stamp records the live entry's incarnation
-//! at connection time; nothing revalidates it yet.) So `app.open` is classified
+//! stamped connection. A stamp must still name a live, approved incarnation.
+//! So `app.open` is classified
 //! `None` in the privileged-operation classifier and neither prompts in
 //! `enforce` mode nor logs in `log` mode.
 
@@ -39,8 +39,6 @@ use std::{
 #[cfg(any(windows, target_os = "linux"))]
 use std::path::Path;
 
-use semver::Version;
-
 use crate::{
     control::ControlHandler,
     operator_apps::{AppOpenPlatform, OperatorAppPolicy},
@@ -53,9 +51,37 @@ pub(crate) struct LaunchEntry {
     incarnation: u64,
     pid: u32,
     process: LaunchProcess,
+    trust: LaunchTrust,
+}
+
+/// Release launch and mark delivery use the platform's switches. For a test
+/// build, the person's explicit approval is the switch, and remains revocable.
+enum LaunchTrust {
+    Release,
+    #[cfg(any(windows, target_os = "linux"))]
+    Test(crate::operator_apps::checksum_builds::Approval),
+}
+
+impl LaunchTrust {
+    fn is_test(&self) -> bool {
+        match self {
+            Self::Release => false,
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::Test(_) => true,
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        match self {
+            Self::Release => true,
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::Test(approval) => approval.is_current(),
+        }
+    }
 }
 
 enum LaunchProcess {
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     Platform {
         start_time: Option<u64>,
         process: subc_os::Process,
@@ -124,23 +150,6 @@ impl LaunchEntry {
             }
         }
     }
-
-    /// Stop a launch that failed after the child existed but before it could
-    /// run: kill the process the daemon still holds, then release it. Used
-    /// only on paths that refuse the launch, never on a running app.
-    #[cfg(windows)]
-    fn stop_rejected(self) {
-        let LaunchProcess::Platform { child, .. } = self.process;
-        if let Some(mut child) = child {
-            let _ = child.kill();
-            while matches!(child.try_wait(), Ok(None)) {
-                std::thread::yield_now();
-            }
-        }
-        // Dropping `process` closes the retained handle; a suspended child
-        // killed above is already gone, and killing an exited child is a
-        // harmless error.
-    }
 }
 
 /// The pid and incarnation of a live launch entry, for replies and stamps.
@@ -148,6 +157,7 @@ impl LaunchEntry {
 pub(crate) struct LiveLaunch {
     pub incarnation: u64,
     pub pid: u32,
+    pub test_build: bool,
 }
 
 /// One launch table for the daemon, behind one leaf lock. No other lock is
@@ -196,6 +206,7 @@ impl LaunchTable {
         Some(LiveLaunch {
             incarnation: entry.incarnation,
             pid: entry.pid,
+            test_build: entry.trust.is_test(),
         })
     }
 
@@ -222,8 +233,46 @@ impl LaunchTable {
     /// The incarnation whose entry is live for `pid`: a pipe client is
     /// eligible only when its pid is that of a live launch entry.
     pub fn match_live_pid(&self, app: &str, pid: u32) -> Option<u64> {
-        let live = self.live_entry(app)?;
-        (live.pid == pid).then_some(live.incarnation)
+        self.match_verified_pid(app, pid)
+            .map(|launch| launch.incarnation)
+    }
+
+    pub fn match_verified_pid(&self, app: &str, pid: u32) -> Option<LiveLaunch> {
+        let mut inner = self.lock();
+        let entry = Self::current_live(&mut inner, app)?;
+        (entry.pid == pid && entry.trust.is_current()).then(|| LiveLaunch {
+            incarnation: entry.incarnation,
+            pid,
+            test_build: entry.trust.is_test(),
+        })
+    }
+
+    /// The live launch a Windows pipe client is, matched by pid and by the
+    /// process creation time captured when its connection was accepted. A
+    /// different process that reused the pid has a different creation time,
+    /// and an unknown creation time never matches.
+    #[cfg(windows)]
+    pub fn match_verified_launch(
+        &self,
+        app: &str,
+        pid: u32,
+        start_time: Option<u64>,
+    ) -> Option<LiveLaunch> {
+        let mut inner = self.lock();
+        let entry = Self::current_live(&mut inner, app)?;
+        let LaunchProcess::Platform {
+            start_time: launched,
+            ..
+        } = &entry.process;
+        (entry.pid == pid
+            && start_time.is_some()
+            && *launched == start_time
+            && entry.trust.is_current())
+        .then(|| LiveLaunch {
+            incarnation: entry.incarnation,
+            pid,
+            test_build: entry.trust.is_test(),
+        })
     }
 
     /// Whether `incarnation` is still the live entry for `app`. A later entry
@@ -243,18 +292,31 @@ impl LaunchTable {
     ) -> Option<T> {
         let mut inner = self.lock();
         let entry = Self::current_live(&mut inner, app)?;
-        (entry.incarnation == incarnation).then(commit)
+        (entry.incarnation == incarnation && entry.trust.is_current()).then(commit)
     }
 
     /// Publish a launch entry, replacing any entry for the app. Callers retire
     /// dead entries through the liveness check first, so a replaced entry was
     /// already retired and its handles are closed here.
+    #[cfg(test)]
     pub fn publish(
         &self,
         app: &str,
         pid: u32,
         process: subc_os::Process,
         child: Option<std::process::Child>,
+    ) -> u64 {
+        self.publish_verified(app, pid, process, child, LaunchTrust::Release)
+    }
+
+    #[cfg(any(windows, test))]
+    fn publish_verified(
+        &self,
+        app: &str,
+        pid: u32,
+        process: subc_os::Process,
+        child: Option<std::process::Child>,
+        trust: LaunchTrust,
     ) -> u64 {
         let incarnation = self.next_incarnation.fetch_add(1, Ordering::Relaxed);
         let start_time = process.observe().map(|observed| observed.start_time);
@@ -265,6 +327,7 @@ impl LaunchTable {
             LaunchSlot::Live(LaunchEntry {
                 incarnation,
                 pid,
+                trust,
                 process: LaunchProcess::Platform {
                     start_time,
                     process,
@@ -279,6 +342,39 @@ impl LaunchTable {
     /// survives a daemon or installed-service restart by design.
     pub fn retire(&self, app: &str) {
         Self::retire_locked(&mut self.lock(), app);
+    }
+
+    /// The pids of live launches whose test-build approval was withdrawn.
+    /// Taking the table lock also waits for any commit running inside
+    /// `with_live_incarnation`, so a decision made under the old approval
+    /// has finished before the caller acts on the revocation.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn revoked_test_pids(&self) -> Vec<u32> {
+        let inner = self.lock();
+        inner
+            .values()
+            .filter_map(|slot| match slot {
+                LaunchSlot::Live(entry)
+                    if entry.trust.is_test() && !entry.trust.is_current() && entry.is_live() =>
+                {
+                    Some(entry.pid)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Publish a live entry launched as an approved test build, for tests
+    /// that need a revocable launch without starting a process.
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    pub(crate) fn publish_test_build(
+        &self,
+        app: &str,
+        pid: u32,
+        process: subc_os::Process,
+        approval: crate::operator_apps::checksum_builds::Approval,
+    ) -> u64 {
+        self.publish_verified(app, pid, process, None, LaunchTrust::Test(approval))
     }
 
     /// Subscribe to this app/pid's launch phase, or return None for an
@@ -348,7 +444,7 @@ impl PendingLaunch<'_> {
         *candidate = Some(pid);
     }
 
-    fn publish(mut self, child: subc_os::linux_app_child::AppChild) -> u32 {
+    fn publish(mut self, child: subc_os::linux_app_child::AppChild, trust: LaunchTrust) -> u32 {
         let mut inner = self.table.lock();
         let slot = inner.get_mut(self.app).expect("launch reservation exists");
         let LaunchSlot::Pending { outcome, .. } = slot else {
@@ -356,10 +452,15 @@ impl PendingLaunch<'_> {
         };
         let pid = child.pid();
         let incarnation = self.table.next_incarnation.fetch_add(1, Ordering::Relaxed);
-        outcome.send_replace(LinuxLaunchPhase::Live(LiveLaunch { incarnation, pid }));
+        outcome.send_replace(LinuxLaunchPhase::Live(LiveLaunch {
+            incarnation,
+            pid,
+            test_build: trust.is_test(),
+        }));
         *slot = LaunchSlot::Live(LaunchEntry {
             incarnation,
             pid,
+            trust,
             process: LaunchProcess::Linux {
                 child,
                 outcome: outcome.clone(),
@@ -428,8 +529,14 @@ impl AppOpenRefusal {
 /// What the ordered checks decided, before any verification or process starts.
 pub(crate) enum AppOpenDecision {
     Refuse(AppOpenRefusal),
-    AlreadyRunning { pid: u32 },
-    Launch { path: PathBuf },
+    AlreadyRunning {
+        pid: u32,
+    },
+    Launch {
+        path: PathBuf,
+    },
+    #[cfg(any(windows, target_os = "linux"))]
+    LaunchTest,
 }
 
 /// The fixed order: `app_open_not_used` (macOS, or a platform without a
@@ -446,9 +553,21 @@ pub(crate) fn decide_app_open(
             "this platform never launches apps through the daemon",
         ));
     }
-    if !policy.switch_enabled(platform) {
+    let release_enabled = policy.switch_enabled(platform);
+    #[cfg(any(windows, target_os = "linux"))]
+    let has_test_builds = || {
+        platform == AppOpenPlatform::current()
+            && policy.app_id() == Some(app)
+            && policy
+                .checksum_builds
+                .candidates()
+                .is_ok_and(|list| !list.is_empty())
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let has_test_builds = || false;
+    if !release_enabled && !has_test_builds() {
         return AppOpenDecision::Refuse(AppOpenRefusal::disabled(
-            "app.open is switched off on this platform",
+            "app.open is switched off for releases on this platform; no test build is trusted",
         ));
     }
     if policy.app_id().is_none_or(|id| id != app) {
@@ -457,13 +576,27 @@ pub(crate) fn decide_app_open(
         )));
     }
     if let Some(live) = table.live_entry(app) {
+        if live.test_build && !table.is_live_incarnation(app, live.incarnation) {
+            #[cfg(any(windows, target_os = "linux"))]
+            return AppOpenDecision::Refuse(AppOpenRefusal::verification_failed(
+                "not_trusted: the running test build is no longer trusted; quit it before reopening the app",
+            ));
+        }
         // A live entry answers `already_running` even when the installed file
         // has since vanished: the running process is what the caller asked
         // about, and the next call after its exit relaunches and re-checks
         // the install. The daemon starts nothing and relays nothing here.
         return AppOpenDecision::AlreadyRunning { pid: live.pid };
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    if !release_enabled {
+        return AppOpenDecision::LaunchTest;
+    }
     let Some(path) = policy.installed_path(platform) else {
+        #[cfg(any(windows, target_os = "linux"))]
+        if has_test_builds() {
+            return AppOpenDecision::LaunchTest;
+        }
         return AppOpenDecision::Refuse(AppOpenRefusal::not_installed(format!(
             "no install location is compiled in for {app:?}"
         )));
@@ -477,6 +610,10 @@ pub(crate) fn decide_app_open(
         !path.exists()
     };
     if missing {
+        #[cfg(any(windows, target_os = "linux"))]
+        if has_test_builds() {
+            return AppOpenDecision::LaunchTest;
+        }
         return AppOpenDecision::Refuse(AppOpenRefusal::not_installed(format!(
             "{} is not installed at {}",
             app,
@@ -486,6 +623,40 @@ pub(crate) fn decide_app_open(
     AppOpenDecision::Launch { path }
 }
 impl ControlHandler {
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn app_launch_check(&self) -> subc_control::AppLaunchCheck {
+        use subc_control::AppLaunchCheck;
+        let platform = AppOpenPlatform::current();
+        let Some(app) = self.operator_app_policy.app_id() else {
+            return AppLaunchCheck::new("app_unknown", "This daemon has no compiled operator app.");
+        };
+        let path = match decide_app_open(&self.operator_app_policy, &self.launch_table, platform, app) {
+            AppOpenDecision::Refuse(refusal) => return launch_check_refusal(refusal),
+            AppOpenDecision::AlreadyRunning { .. } => return AppLaunchCheck::new(
+                "already_running", "The daemon has a verified live launch; the app connection must also pass the platform identity checks.",
+            ),
+            AppOpenDecision::Launch { path } => Some(path),
+            AppOpenDecision::LaunchTest => None,
+        };
+        #[cfg(windows)]
+        let open = windows_capture;
+        // A check only reads and hashes; it never makes the sealed copy a
+        // launch would, so it holds no copy of the executable in memory.
+        #[cfg(target_os = "linux")]
+        let open = linux::verify_digest;
+        match select_verified_image(&self.operator_app_policy, path.as_deref(), open) {
+            Ok(verified) if verified.trust.is_test() => AppLaunchCheck::new(
+                "ready_test_build",
+                "An approved test build is ready to be checked at launch.",
+            ),
+            Ok(_) => AppLaunchCheck::new(
+                "ready_release",
+                "The installed release is ready to be checked at launch.",
+            ),
+            Err(refusal) => launch_check_refusal(refusal),
+        }
+    }
+
     /// Serve one `app.open` call: run the ordered checks, then verify and
     /// launch, or report the already-running pid. Like `operator.confirm`
     /// this is probed before the module branch, so any connection can ask;
@@ -541,24 +712,20 @@ impl ControlHandler {
                 )?])
             }
             AppOpenDecision::Launch { path } => {
-                let outcome = self.launch_app(&app, &path).await;
-                match outcome {
-                    Ok(pid) => Ok(vec![crate::control::control_response_body_frame(
-                        &frame,
-                        &subc_control::AppOpenReply::launched(pid),
-                        "app.open",
-                    )?]),
-                    Err(refusal) => Ok(vec![crate::control::control_error_frame(
-                        &frame,
-                        refusal.code,
-                        refusal.message,
-                    )?]),
-                }
+                app_launch_reply(&frame, self.launch_app(&app, Some(&path)).await)
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            AppOpenDecision::LaunchTest => {
+                app_launch_reply(&frame, self.launch_app(&app, None).await)
             }
         }
     }
 
-    async fn launch_app(&self, app: &str, path: &std::path::Path) -> Result<u32, AppOpenRefusal> {
+    async fn launch_app(
+        &self,
+        app: &str,
+        path: Option<&std::path::Path>,
+    ) -> Result<u32, AppOpenRefusal> {
         #[cfg(test)]
         if let Some(launch) = self.app_open_test_launch {
             return launch();
@@ -582,9 +749,37 @@ impl ControlHandler {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux"))]
+fn launch_check_refusal(refusal: AppOpenRefusal) -> subc_control::AppLaunchCheck {
+    let reason = match refusal.code {
+        subc_control::APP_OPEN_DISABLED => "not_trusted",
+        subc_control::APP_VERIFICATION_FAILED => refusal
+            .message
+            .split_once(": ")
+            .map_or(refusal.code, |(reason, _)| reason),
+        code => code,
+    };
+    subc_control::AppLaunchCheck::new(reason.to_owned(), refusal.message)
+}
+
+fn app_launch_reply(
+    frame: &Frame,
+    launch: Result<u32, AppOpenRefusal>,
+) -> Result<Vec<Frame>, RouterError> {
+    let response = match launch {
+        Ok(pid) => crate::control::control_response_body_frame(
+            frame,
+            &subc_control::AppOpenReply::launched(pid),
+            "app.open",
+        ),
+        Err(refusal) => crate::control::control_error_frame(frame, refusal.code, refusal.message),
+    }?;
+    Ok(vec![response])
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
 #[derive(Clone, Copy, Debug)]
-enum LinuxLaunchRefusal {
+enum ImageRefusal {
     IndexMissing,
     IndexSignatureInvalid,
     AssetMissing,
@@ -592,11 +787,15 @@ enum LinuxLaunchRefusal {
     BelowFloor,
     InstallUnreadable,
     DigestMismatch,
+    TooLarge,
+    #[cfg(windows)]
+    CopyFailed,
+    #[cfg(any(target_os = "linux", test))]
     MemfdExecDenied,
 }
 
-#[cfg(any(target_os = "linux", test))]
-impl LinuxLaunchRefusal {
+#[cfg(any(windows, target_os = "linux", test))]
+impl ImageRefusal {
     fn refusal(self) -> AppOpenRefusal {
         let message = match self {
             Self::IndexMissing => "index_missing: no kept release index pair",
@@ -607,19 +806,121 @@ impl LinuxLaunchRefusal {
                 "asset_missing: kept release index has no app asset for this target"
             }
             Self::DigestMissing => "digest_missing: app asset has no executable digest",
-            Self::BelowFloor => "below_floor: app version does not meet the Linux release floor",
+            Self::BelowFloor => "below_floor: app version does not meet the release floor",
             Self::InstallUnreadable => {
                 "install_unreadable: installed app is not a readable regular file"
             }
             Self::DigestMismatch => {
                 "digest_mismatch: installed app does not match the signed executable digest"
             }
+            Self::TooLarge => "too_large: app executable is larger than the 1 GiB launch limit",
+            #[cfg(windows)]
+            Self::CopyFailed => {
+                "launch_copy_failed: could not make the daemon's private copy of the app"
+            }
+            #[cfg(any(target_os = "linux", test))]
             Self::MemfdExecDenied => {
                 "memfd_exec_denied: could not execute a sealed copy of the app"
             }
         };
         AppOpenRefusal::verification_failed(message)
     }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+mod release;
+
+#[cfg(any(windows, target_os = "linux"))]
+struct VerifiedImage<T> {
+    image: T,
+    path: PathBuf,
+    trust: LaunchTrust,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn select_verified_image<T>(
+    policy: &OperatorAppPolicy,
+    installed: Option<&Path>,
+    open: impl Fn(&Path, &str) -> Result<T, ImageRefusal>,
+) -> Result<VerifiedImage<T>, AppOpenRefusal> {
+    let release_error = if let Some(path) = installed {
+        match release::expected_digest(policy).and_then(|digest| open(path, &digest)) {
+            Ok(image) => {
+                return Ok(VerifiedImage {
+                    image,
+                    path: path.into(),
+                    trust: LaunchTrust::Release,
+                })
+            }
+            Err(error) => Some(error.refusal()),
+        }
+    } else {
+        None
+    };
+    let records = policy.checksum_builds.candidates();
+    let mut test_error = match &records {
+        Ok(_) => "not_trusted: no test build is trusted",
+        Err(reason) => *reason,
+    };
+    for candidate in records.unwrap_or_default() {
+        if !candidate.approval.is_current() {
+            continue;
+        }
+        let path = PathBuf::from(&candidate.record.path);
+        match open(&path, &candidate.record.sha256) {
+            Ok(image) => {
+                return Ok(VerifiedImage {
+                    image,
+                    path,
+                    trust: LaunchTrust::Test(candidate.approval),
+                });
+            }
+            Err(ImageRefusal::DigestMismatch) => {
+                test_error = "digest_changed: the test executable changed since it was trusted";
+            }
+            _ if test_error.starts_with("not_trusted:") => {
+                test_error = "test_build_unavailable: no trusted test executable could be opened";
+            }
+            _ => {}
+        }
+    }
+    Err(match release_error {
+        Some(mut error) => {
+            error.message.push_str("; ");
+            error.message.push_str(test_error);
+            error
+        }
+        None => AppOpenRefusal::verification_failed(test_error),
+    })
+}
+
+/// `select_verified_image` on a blocking thread: a capture reads, copies and
+/// hashes up to `MAX_APP_IMAGE_BYTES`, which must not stall the async
+/// executor.
+///
+/// Not yet built: a stored test-build approval lives in a file the same user
+/// can write, so a later change may ask the person to confirm (Touch ID,
+/// Windows Hello or polkit) before such an approval starts a process. That
+/// check would go right after this returns, while no process exists yet, and
+/// must not wait for the person while `app_open_launch_lock` is held, because
+/// untrust takes that lock too: run it before taking the lock, or release the
+/// lock for the prompt and re-check the approval after the answer, before
+/// spawning.
+#[cfg(any(windows, target_os = "linux"))]
+async fn select_verified_image_blocking<T: Send + 'static>(
+    policy: &OperatorAppPolicy,
+    installed: Option<&Path>,
+    open: impl Fn(&Path, &str) -> Result<T, ImageRefusal> + Send + 'static,
+) -> Result<VerifiedImage<T>, AppOpenRefusal> {
+    let policy = policy.clone();
+    let installed = installed.map(Path::to_path_buf);
+    tokio::task::spawn_blocking(move || select_verified_image(&policy, installed.as_deref(), open))
+        .await
+        .unwrap_or_else(|_| {
+            Err(AppOpenRefusal::verification_failed(
+                "verification_interrupted: the app check did not finish",
+            ))
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -639,16 +940,19 @@ mod linux {
         time::Duration,
     };
 
-    use cortexkit_release_index::{
-        linux::{meets_linux_release_floor, read_kept_pair},
-        verify_and_parse,
-    };
-    use rustix::fs::{fcntl_add_seals, memfd_create, open, MemfdFlags, Mode, OFlags, SealFlags};
-    use sha2::{Digest, Sha256};
+    use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+    #[cfg(feature = "test-support")]
+    use rustix::fs::{open, Mode, OFlags};
     use subc_os::linux_app_child::PendingAppChild;
 
-    use super::{AppOpenRefusal, ControlHandler, LinuxLaunchRefusal, OperatorAppPolicy, Path};
-    use LinuxLaunchRefusal::*;
+    #[cfg(any(test, feature = "test-support"))]
+    use super::OperatorAppPolicy;
+    use super::{
+        select_verified_image_blocking, AppOpenRefusal, ControlHandler, ImageRefusal, Path,
+        VerifiedImage,
+    };
+    use crate::operator_apps::checksum_builds::{hash_image, open_image, MAX_APP_IMAGE_BYTES};
+    use ImageRefusal::*;
 
     const SCOPE_BUDGET: Duration = Duration::from_secs(2);
     const EXEC_STATUS_BUDGET: Duration = Duration::from_secs(3);
@@ -657,10 +961,14 @@ mod linux {
         pub(super) async fn linux_launch_app(
             &self,
             app: &str,
-            path: &Path,
+            installed: Option<&Path>,
         ) -> Result<u32, AppOpenRefusal> {
             let policy = &self.operator_app_policy;
-            let image = verified_image(policy, path).map_err(LinuxLaunchRefusal::refusal)?;
+            let VerifiedImage {
+                image,
+                path: _path,
+                trust,
+            } = select_verified_image_blocking(policy, installed, sealed_copy).await?;
             #[cfg(feature = "test-support")]
             if std::env::var_os("SUBC_TEST_LINUX_WRITE_AFTER_SEAL")
                 .is_some_and(|value| value == "1")
@@ -670,7 +978,7 @@ mod linux {
                     | OFlags::NOFOLLOW
                     | OFlags::CLOEXEC
                     | OFlags::NONBLOCK;
-                let fd = open(path, flags, Mode::empty())
+                let fd = open(&_path, flags, Mode::empty())
                     .map_err(|error| handoff_error(error.into()))?;
                 File::from(fd).write_all(b"!").map_err(handoff_error)?;
             }
@@ -709,7 +1017,7 @@ mod linux {
             .map_err(handoff_error)?;
 
             let live = child.into_live().map_err(handoff_error)?;
-            Ok(reservation.publish(live))
+            Ok(reservation.publish(live, trust))
         }
     }
 
@@ -718,57 +1026,35 @@ mod linux {
         MemfdExecDenied.refusal()
     }
 
-    fn verified_image(policy: &OperatorAppPolicy, path: &Path) -> Result<File, LinuxLaunchRefusal> {
-        let root = policy
-            .linux_release_index_dir
-            .as_ref()
-            .ok_or(IndexMissing)?;
-        let pair = read_kept_pair(root).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => IndexMissing,
-            _ => IndexSignatureInvalid,
-        })?;
-        let verify = || {
-            #[cfg(test)]
-            if let Some(key) = &policy.linux_test_key {
-                return cortexkit_release_index::verify_and_parse_with_key(
-                    &pair.bytes,
-                    &pair.signature,
-                    key,
-                );
+    /// Check the digest of the file at `path` without copying it, for the
+    /// launch check.
+    pub(super) fn verify_digest(path: &Path, digest: &str) -> Result<(), ImageRefusal> {
+        let file = open_image(path).map_err(|_| InstallUnreadable)?;
+        let actual = hash_image(file).map_err(|error| {
+            if error.kind() == io::ErrorKind::FileTooLarge {
+                TooLarge
+            } else {
+                InstallUnreadable
             }
-            verify_and_parse(&pair.bytes, &pair.signature)
-        };
-        let index = verify().map_err(|_| IndexSignatureInvalid)?;
-        let id = policy.linux_release_index_identity().ok_or(AssetMissing)?;
-        let target = match std::env::consts::ARCH {
-            "x86_64" => "linux-x64",
-            "aarch64" => "linux-arm64",
-            _ => return Err(AssetMissing),
-        };
-        let component = index.components.get(id).ok_or(AssetMissing)?;
-        let asset = component
-            .assets
-            .get(target)
-            .and_then(|assets| assets.get(id))
-            .ok_or(AssetMissing)?;
-        let digest = asset.executable_sha256.as_deref().ok_or(DigestMissing)?;
-        if !meets_linux_release_floor(component.version.as_deref(), &policy.linux_floor) {
-            return Err(BelowFloor);
+        })?;
+        if !actual.eq_ignore_ascii_case(digest) {
+            return Err(DigestMismatch);
         }
-        sealed_copy(path, digest)
+        Ok(())
     }
 
-    fn sealed_copy(path: &Path, digest: &str) -> Result<File, LinuxLaunchRefusal> {
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let mut installed =
-            File::from(open(path, flags, Mode::empty()).map_err(|_| InstallUnreadable)?);
-        if !installed
-            .metadata()
-            .map_err(|_| InstallUnreadable)?
-            .is_file()
-        {
-            return Err(InstallUnreadable);
-        }
+    pub(super) fn sealed_copy(path: &Path, digest: &str) -> Result<File, ImageRefusal> {
+        sealed_copy_limited(path, digest, MAX_APP_IMAGE_BYTES)
+    }
+
+    /// Copy at most `limit` bytes into a sealed memfd; a longer file is
+    /// refused as soon as the copy passes the limit.
+    pub(super) fn sealed_copy_limited(
+        path: &Path,
+        digest: &str,
+        limit: u64,
+    ) -> Result<File, ImageRefusal> {
+        let mut installed = open_image(path).map_err(|_| InstallUnreadable)?;
 
         let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
         let fd = match memfd_create(c"alfonso-desktop", flags | MemfdFlags::EXEC) {
@@ -778,6 +1064,7 @@ mod linux {
         .map_err(|_| MemfdExecDenied)?;
         let mut image = File::from(fd);
         let mut buf = [0; 32 * 1024];
+        let mut copied = 0u64;
         loop {
             let len = match installed.read(&mut buf) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -785,6 +1072,10 @@ mod linux {
             };
             if len == 0 {
                 break;
+            }
+            copied += len as u64;
+            if copied > limit {
+                return Err(TooLarge);
             }
             image.write_all(&buf[..len]).map_err(|_| MemfdExecDenied)?;
         }
@@ -794,9 +1085,10 @@ mod linux {
         )
         .map_err(|_| MemfdExecDenied)?;
         image.rewind().map_err(|_| MemfdExecDenied)?;
-        let mut hash = Sha256::new();
-        io::copy(&mut image, &mut hash).map_err(|_| MemfdExecDenied)?;
-        if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest) {
+        if !hash_image(&mut image)
+            .map_err(|_| MemfdExecDenied)?
+            .eq_ignore_ascii_case(digest)
+        {
             return Err(DigestMismatch);
         }
         Ok(image)
@@ -838,6 +1130,10 @@ mod linux {
                     CString::new(assignment).map_err(io::Error::from)
                 })
             })
+            // Defense in depth: the app starts Vulkan without the loader's
+            // layers, but tell the loader not to load implicit layers from
+            // the user's home folder either, whatever any library asks for.
+            .chain([Ok(c"VK_LOADER_LAYERS_DISABLE=~implicit~".to_owned())])
             .collect()
     }
 
@@ -977,37 +1273,75 @@ mod linux {
     }
 }
 
-/// The request passed to the injected Windows check, beside the held
-/// capture: the publisher the file's signature must name, the floor its
-/// signed version must meet, and the installed path. The check receives the
-/// held capture and must read that, never reopen `path`, which is for
-/// messages only. Production carries no verifier yet and fails closed.
-///
-/// Public like `crate::operator_apps::TestOperatorAppPolicy`: it crosses
-/// the test-support boundary in `with_test_windows_verifier`.
-#[allow(dead_code)]
-#[derive(Clone, Debug)]
-pub struct WindowsVerifyRequest {
-    pub app: String,
-    pub publisher: Option<String>,
-    pub floor: Version,
-    pub path: PathBuf,
+#[cfg(windows)]
+fn verify_held_digest(reader: impl std::io::Read, expected: &str) -> Result<(), ImageRefusal> {
+    let digest = crate::operator_apps::checksum_builds::hash_image(reader).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::FileTooLarge {
+            ImageRefusal::TooLarge
+        } else {
+            ImageRefusal::InstallUnreadable
+        }
+    })?;
+    if !digest.eq_ignore_ascii_case(expected) {
+        return Err(ImageRefusal::DigestMismatch);
+    }
+    Ok(())
 }
 
-/// The Windows signature check, injected in tests. It answers the verified
-/// version string or the reason verification failed; the daemon enforces the
-/// floor itself on the returned version, so a below-floor binary is refused
-/// even when the checker passes it through. The check runs on the held
-/// capture; the test hook may ignore the handle. Production builds carry no
-/// checker: with the publisher unset, the production table never reaches
-/// verification, so an unverified binary never launches.
-#[allow(dead_code)]
+/// Open the executable at `path` the way a launch will (a local, regular,
+/// reparse-free file held against writes) and check its digest. The launch
+/// check reports from this without copying anything.
 #[cfg(windows)]
-pub type WindowsVerifyFn = std::sync::Arc<
-    dyn Fn(&subc_os::ExecutableCapture, &WindowsVerifyRequest) -> Result<String, String>
-        + Send
-        + Sync,
->;
+fn windows_capture(path: &Path, digest: &str) -> Result<subc_os::ExecutableCapture, ImageRefusal> {
+    let capture = subc_os::ExecutableCapture::open_local_immutable(path)
+        .map_err(|_| ImageRefusal::InstallUnreadable)?;
+    verify_held_digest(capture.file(), digest)?;
+    Ok(capture)
+}
+
+/// The Windows counterpart of the Linux sealed memfd: copy the held bytes of
+/// the file at `path` into a new daemon-made file under `folder` and check
+/// the digest of that copy while it is held against writes and deletion.
+/// The launch then runs the copy, so what runs is exactly what was hashed,
+/// whatever happens to the original path or any image cached for it.
+#[cfg(windows)]
+fn windows_private_copy(
+    folder: Option<PathBuf>,
+    anchor: Option<PathBuf>,
+) -> impl Fn(&Path, &str) -> Result<subc_os::PrivateExecutableCopy, ImageRefusal> + Send + 'static {
+    move |path, digest| {
+        let folder = folder.as_deref().ok_or(ImageRefusal::CopyFailed)?;
+        let anchor = anchor.as_deref().ok_or(ImageRefusal::CopyFailed)?;
+        subc_os::windows_acl::create_private_dir(folder).map_err(|error| {
+            tracing::debug!(%error, "app launch copy folder unavailable");
+            ImageRefusal::CopyFailed
+        })?;
+        subc_os::remove_stale_private_copies(folder, STALE_COPY_AGE);
+        let capture = subc_os::ExecutableCapture::open_local_immutable(path)
+            .map_err(|_| ImageRefusal::InstallUnreadable)?;
+        let copy = capture
+            .copy_private(
+                folder,
+                anchor,
+                crate::operator_apps::checksum_builds::MAX_APP_IMAGE_BYTES,
+            )
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::FileTooLarge {
+                    ImageRefusal::TooLarge
+                } else {
+                    tracing::debug!(%error, "app launch copy failed");
+                    ImageRefusal::CopyFailed
+                }
+            })?;
+        verify_held_digest(copy.file(), digest)?;
+        Ok(copy)
+    }
+}
+
+/// Copy folders younger than this are never cleaned up, so a launch still in
+/// progress (in this daemon or another sharing the data home) keeps its copy.
+#[cfg(windows)]
+const STALE_COPY_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// A test-only fault hook for opening the tracking handle on a launched pid.
 /// The daemon stops a launch it cannot track; the hook makes that open fail
@@ -1059,33 +1393,6 @@ impl ControlHandler {
         );
     }
 
-    /// Verify the held file's signature and floor. With no checker configured
-    /// verification fails closed: an unverified binary never launches, so a
-    /// substitution, a wrong publisher, an unsigned binary and a below-floor
-    /// binary are all refused with `app_verification_failed` and stamp
-    /// nothing. The check runs on the held capture; production carries no
-    /// checker and fails closed here.
-    fn verify_windows_image(
-        &self,
-        capture: &subc_os::ExecutableCapture,
-        request: WindowsVerifyRequest,
-    ) -> Result<String, AppOpenRefusal> {
-        #[cfg(windows)]
-        if let Some(verify) = self.windows_verify.as_ref() {
-            let version = verify(capture, &request).map_err(AppOpenRefusal::verification_failed)?;
-            if !crate::operator_apps::meets_release_floor(Some(&version), &request.floor) {
-                return Err(AppOpenRefusal::verification_failed(format!(
-                    "verified version {version} is below the release floor"
-                )));
-            }
-            return Ok(version);
-        }
-        Err(AppOpenRefusal::verification_failed(format!(
-            "this build carries no Authenticode verifier for {}",
-            request.app
-        )))
-    }
-
     /// Open a tracking handle on the launched pid. Tests can fail this step
     /// through `with_test_windows_track` to prove a launch that cannot be
     /// tracked is stopped, never left running.
@@ -1097,80 +1404,97 @@ impl ControlHandler {
         subc_os::Process::open(pid)
     }
 
-    /// Verify, launch suspended outside the daemon's root job, compare the image
-    /// identity, and resume or refuse. Every failure after the child exists
-    /// stops it and refuses, and a failure before that refuses with no child
-    /// to stop: no process is ever left running unverified, and
-    /// a substitution of the path or a parent directory between verification
-    /// and process creation fails the image comparison and stamps nothing.
-    async fn windows_launch_app(&self, app: &str, path: &Path) -> Result<u32, AppOpenRefusal> {
-        use std::os::windows::process::CommandExt as _;
+    /// Verify a private copy of the executable, create it suspended outside
+    /// the daemon's root job with protected process and thread DACLs, check
+    /// that protection and the child's mapped image, publish, and resume.
+    /// Every failure after the child exists stops it and refuses, and a
+    /// failure before that refuses with no child to stop: no process is ever
+    /// left running unverified.
+    async fn windows_launch_app(
+        &self,
+        app: &str,
+        installed: Option<&Path>,
+    ) -> Result<u32, AppOpenRefusal> {
+        let copies = self.operator_app_policy.windows_launch_copies.clone();
+        let anchor = self.operator_app_policy.windows_launch_anchor.clone();
+        let verified = select_verified_image_blocking(
+            &self.operator_app_policy,
+            installed,
+            windows_private_copy(copies, anchor),
+        )
+        .await?;
+        self.windows_start_copy(app, verified)
+    }
 
-        // Pin the installed file with read sharing only: no write or delete
-        // sharing, so the name cannot be renamed or replaced while held. The
-        // canonicalization plus double open inside rejects a swapped leaf
-        // before anything runs.
-        let capture = subc_os::ExecutableCapture::open(path).map_err(|error| {
-            AppOpenRefusal::not_installed(format!(
-                "installed file {} cannot be opened: {error}",
-                path.display()
-            ))
-        })?;
-        let request = WindowsVerifyRequest {
-            app: app.to_owned(),
-            publisher: self
-                .operator_app_policy
-                .windows_publisher()
-                .map(str::to_owned),
-            floor: self.operator_app_policy.release_floor().clone(),
-            path: path.to_path_buf(),
-        };
-        // The signature and floor are checked on the held capture, before
-        // any process exists.
-        let _verified_version = self.verify_windows_image(&capture, request)?;
-        let mut command = std::process::Command::new(capture.path());
-        command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        // `creation_flags` replaces the whole mask; the composition lives
-        // in `windows_creation_flags` so tests can pin every bit.
-        command.creation_flags(windows_creation_flags(
-            self.operator_app_policy.windows_breakaway,
-        ));
+    fn windows_start_copy(
+        &self,
+        app: &str,
+        verified: VerifiedImage<subc_os::PrivateExecutableCopy>,
+    ) -> Result<u32, AppOpenRefusal> {
+        let VerifiedImage {
+            image: copy,
+            path,
+            trust,
+        } = verified;
+        #[cfg(test)]
+        let extra = self
+            .windows_app_fixture
+            .iter()
+            .flat_map(|fixture| fixture.environment.clone())
+            .collect::<Vec<_>>();
+        #[cfg(not(test))]
+        let extra = Vec::new();
+        let environment = subc_os::windows_spawn::system_locations()
+            .and_then(|system| windows_app_environment(std::env::vars_os(), &system, &extra))
+            .map_err(|error| {
+                AppOpenRefusal::verification_failed(format!(
+                    "the app environment could not be prepared: {error}"
+                ))
+            })?;
         // `app.open` sends no launch arguments: the wire carries only the app id.
         #[cfg(test)]
         self.windows_spawn_attempts.fetch_add(1, Ordering::Relaxed);
-        let mut child = subc_os::child_spawn::spawn(&mut command).map_err(|error| {
+        #[cfg(test)]
+        let args = self
+            .windows_app_fixture
+            .iter()
+            .flat_map(|fixture| fixture.args.clone())
+            .collect::<Vec<_>>();
+        #[cfg(not(test))]
+        let args: [std::ffi::OsString; 0] = [];
+        let mut child = subc_os::windows_spawn::spawn_app(
+            copy.path(),
+            args.iter().map(std::ffi::OsString::as_os_str),
+            &environment,
+            copy.folder(),
+            windows_creation_flags(self.operator_app_policy.windows_breakaway),
+        )
+        .map_err(|error| {
             AppOpenRefusal::verification_failed(format!(
                 "installed file {} could not be started: {error}",
                 path.display()
             ))
         })?;
-        let pid = child.id();
-        // Bind the spawn handle while the child is still suspended: the file
-        // stays pinned across process creation, and the capture's identity is
-        // tied to the process handle returned by spawn, never a reopened pid.
-        let image = match capture.bind(&child) {
-            Ok(image) => image,
-            Err(error) => {
-                stop_rejected_child(&mut child);
-                return Err(AppOpenRefusal::verification_failed(format!(
-                    "launched process {pid} could not be bound to its image: {error}"
-                )));
-            }
+        let Some(pid) = child.id() else {
+            stop_rejected_app(&mut child);
+            return Err(AppOpenRefusal::verification_failed(
+                "the launched process has no id",
+            ));
         };
-        // Compare the new process's image with the held handle. The disk
-        // identity must still name the verified file object, checked while
-        // the child is suspended and pinned to its start time on both sides,
-        // so a pid reused after exit can never pass. A mismatch stops the
-        // child and refuses: the replacement is never resumed and never
-        // stamped.
-        if !matches!(
-            image.agreement(image.start_time()),
-            subc_os::ImageAgreement::Match(_)
-        ) {
-            stop_rejected_child(&mut child);
+        // While the child is suspended: its DACLs must deny same-user
+        // tampering, and the image the kernel mapped must be the held copy
+        // whose digest was checked. Either failure stops it unresumed.
+        if let Err(error) = child
+            .verify_protection()
+            .and_then(|()| child.verify_app_mitigations())
+        {
+            stop_rejected_app(&mut child);
+            return Err(AppOpenRefusal::verification_failed(format!(
+                "launched process {pid} is not protected from other programs: {error}"
+            )));
+        }
+        if !copy.is_image_of(&child).unwrap_or(false) {
+            stop_rejected_app(&mut child);
             return Err(AppOpenRefusal::verification_failed(format!(
                 "launched process {pid} does not match its verified image"
             )));
@@ -1178,13 +1502,13 @@ impl ControlHandler {
         let process = match self.track_launched_process(pid) {
             Ok(Some(process)) => process,
             Ok(None) => {
-                stop_rejected_child(&mut child);
+                stop_rejected_app(&mut child);
                 return Err(AppOpenRefusal::verification_failed(format!(
                     "launched process {pid} exited before it could be tracked"
                 )));
             }
             Err(error) => {
-                stop_rejected_child(&mut child);
+                stop_rejected_app(&mut child);
                 return Err(AppOpenRefusal::verification_failed(format!(
                     "launched process {pid} cannot be tracked: {error}"
                 )));
@@ -1192,18 +1516,21 @@ impl ControlHandler {
         };
         // Published before the image runs, so a child that connects at once
         // is matched against this entry.
-        self.launch_table.publish(app, pid, process, Some(child));
-        // Resume the verified child. A child that cannot resume is stopped and
-        // its published entry retired, so it never matches: nothing unverified
-        // ever runs.
-        if let Err(error) = subc_jobobject::resume_main_thread(pid) {
-            if let Some(entry) = self.launch_table.take(app) {
-                entry.stop_rejected();
-            }
+        self.launch_table
+            .publish_verified(app, pid, process, None, trust);
+        // Resume through the creation thread handle: the protected thread
+        // DACL denies reopening it by id. A child that cannot resume is
+        // stopped and its published entry retired, so it never matches.
+        if let Err(error) = child.resume() {
+            drop(self.launch_table.take(app));
+            stop_rejected_app(&mut child);
             return Err(AppOpenRefusal::verification_failed(format!(
                 "launched process {pid} could not be resumed and was stopped: {error}"
             )));
         }
+        // The running app outlives this handle; the launch table keeps its
+        // own tracking handle.
+        child.disarm_kill_on_drop();
         Ok(pid)
     }
 
@@ -1213,10 +1540,8 @@ impl ControlHandler {
         &self,
         peer: &subc_os::local_peer::CapturedPeer,
     ) -> Option<crate::operator_apps::OperatorAppStamp> {
-        if !self.operator_app_policy.windows_enabled {
-            return None;
-        }
         self.config_windows_launch_identity(peer)
+            .filter(|stamp| stamp.delivery_enabled(&self.operator_app_policy))
     }
 
     /// Review identity is independent of the shortcut-delivery switch. The
@@ -1231,24 +1556,123 @@ impl ControlHandler {
         let OsPeer::Observed(observation) = peer.observation() else {
             return None;
         };
-        let incarnation = self.launch_table.match_live_pid(app, observation.pid)?;
+        let launch = self.launch_table.match_verified_launch(
+            app,
+            observation.pid,
+            peer.windows_start_time(),
+        )?;
         Some(crate::operator_apps::OperatorAppStamp::launch_stamp(
             subc_protocol::peer::OperatorApp::new(app, observation.pid),
-            peer.clone(),
-            incarnation,
+            launch,
         ))
     }
 }
 
-/// Stop a rejected Windows child synchronously: a suspended or freshly bound
-/// child that failed verification must not run, and relying on drop to reap
-/// it would report a failure while the process still exists.
+/// Stop a rejected Windows child and wait, at most `STOP_WAIT`, for it to
+/// exit: a suspended child that failed verification must not run, and a
+/// refusal should not be reported while it still exists. The wait is bounded
+/// because the caller holds the launch lock, which untrust also needs.
 #[cfg(windows)]
-fn stop_rejected_child(child: &mut std::process::Child) {
-    let _ = child.kill();
+fn stop_rejected_app(child: &mut subc_os::windows_spawn::Child) {
+    const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let kill = child.start_kill();
+    let deadline = std::time::Instant::now() + STOP_WAIT;
     while matches!(child.try_wait(), Ok(None)) {
-        std::thread::yield_now();
+        if std::time::Instant::now() >= deadline {
+            tracing::warn!(
+                pid = child.id(),
+                kill = ?kill.err(),
+                "a refused app launch did not exit after it was stopped"
+            );
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
+}
+
+/// Test-only launch arguments and environment, added after the allowlist.
+#[cfg(all(test, windows))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WindowsAppFixture {
+    pub args: Vec<std::ffi::OsString>,
+    pub environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+}
+
+/// The environment the Windows app starts with, never the daemon's whole
+/// environment. From the daemon's environment it keeps only per-session and
+/// per-user values (user name and profile folders, temp folders, locale and
+/// processor facts). The system locations (`SystemRoot`, `windir`,
+/// `SystemDrive`, `ComSpec`, the program-files and common-files folders,
+/// `ProgramData`) come from `system`, which the caller reads from the system
+/// (`subc_os::windows_spawn::system_locations`), and PATH names only the
+/// Windows system folders under that `SystemRoot`. A per-user environment
+/// override therefore cannot redirect those locations. Variables that
+/// redirect code loading, such as the WebView2 browser folder, are dropped.
+/// The per-user folders are still this user's to change; the app must not
+/// load code from them.
+#[cfg(windows)]
+pub(crate) fn windows_app_environment(
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    system: &[(std::ffi::OsString, std::ffi::OsString)],
+    extra: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> std::io::Result<subc_os::windows_spawn::Environment> {
+    const FROM_SESSION: &[&str] = &[
+        "APPDATA",
+        "COMPUTERNAME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LANG",
+        "LOCALAPPDATA",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "TEMP",
+        "TMP",
+        "TZ",
+        "USERDOMAIN",
+        "USERNAME",
+        "USERPROFILE",
+    ];
+    let kept = vars
+        .into_iter()
+        .filter(|(name, _)| {
+            name.to_str().is_some_and(|name| {
+                FROM_SESSION
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(name))
+            })
+        })
+        .collect::<Vec<_>>();
+    let system_root = system
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("SystemRoot"))
+        .map(|(_, root)| PathBuf::from(root));
+    let path = system_root
+        .map(|root| {
+            std::env::join_paths([
+                root.join("System32"),
+                root.clone(),
+                root.join("System32").join("Wbem"),
+            ])
+            .map_err(std::io::Error::other)
+        })
+        .transpose()?;
+    subc_os::windows_spawn::Environment::from_entries(
+        kept,
+        system
+            .iter()
+            .map(|(name, value)| (name.as_os_str(), Some(value.as_os_str())))
+            .chain(
+                path.as_deref()
+                    .map(|path| (std::ffi::OsStr::new("PATH"), Some(path))),
+            )
+            .chain(
+                extra
+                    .iter()
+                    .map(|(name, value)| (name.as_os_str(), Some(value.as_os_str()))),
+            ),
+    )
 }
 
 #[cfg(test)]

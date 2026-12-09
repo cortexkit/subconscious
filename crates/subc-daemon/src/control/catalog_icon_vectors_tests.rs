@@ -66,11 +66,8 @@ async fn catalog_icon_v1_vectors() {
     assert_eq!(plain["display_name"], "Sample Plain");
     assert!(plain.get("icon").is_none(), "icon must be omitted, not null");
 
-    // The full Linux reply lacks the app-trust ops that macOS advertises.
-    if cfg!(target_os = "macos") {
-        return;
-    }
-
+    // macOS, Windows and Linux advertise the same daemon ops, so the recorded
+    // reply holds on all three.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/catalog-icon-v1");
     let update = std::env::var_os("UPDATE_CATALOG_ICON_VECTORS").is_some();
     let check_sample = |name: &str, bytes: &[u8]| {

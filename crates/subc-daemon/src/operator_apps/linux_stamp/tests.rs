@@ -4,6 +4,7 @@ use std::{io::ErrorKind, sync::Mutex, time::Duration};
 const APP: &str = "alfonso-desktop";
 const UID: u32 = 1000;
 const LAUNCH: LiveLaunch = LiveLaunch {
+    test_build: false,
     pid: 4242,
     incarnation: 7,
 };
@@ -12,6 +13,7 @@ struct Observations {
     pidfd: Option<i32>,
     yama: Option<u32>,
     owner: Result<u32, ErrorKind>,
+    tracer: Option<u32>,
     live: bool,
     reads: Mutex<Vec<&'static str>>,
 }
@@ -22,6 +24,7 @@ impl Default for Observations {
             pidfd: Some(LAUNCH.pid as i32),
             yama: Some(1),
             owner: Ok(0),
+            tracer: Some(0),
             live: true,
             reads: Mutex::default(),
         }
@@ -43,6 +46,12 @@ impl StampObservations for Observations {
         assert_eq!(pid, LAUNCH.pid);
         self.reads.lock().unwrap().push("status");
         self.owner.map_err(Into::into)
+    }
+
+    fn tracer_pid(&self, pid: u32) -> Option<u32> {
+        assert_eq!(pid, LAUNCH.pid);
+        self.reads.lock().unwrap().push("tracer");
+        self.tracer
     }
 
     fn launch_still_live(&self, launch: LiveLaunch) -> bool {
@@ -154,6 +163,26 @@ async fn stamp_rows_run_in_order_and_fail_closed() {
             3,
         ),
         (
+            "traced",
+            UID,
+            Observations {
+                tracer: Some(77),
+                ..Observations::default()
+            },
+            Err(Traced),
+            4,
+        ),
+        (
+            "tracer unreadable",
+            UID,
+            Observations {
+                tracer: None,
+                ..Observations::default()
+            },
+            Err(Traced),
+            4,
+        ),
+        (
             "launch exited after stat",
             UID,
             Observations {
@@ -161,7 +190,7 @@ async fn stamp_rows_run_in_order_and_fail_closed() {
                 ..Observations::default()
             },
             Err(LaunchExited),
-            4,
+            5,
         ),
         (
             "confirmed",
@@ -171,7 +200,7 @@ async fn stamp_rows_run_in_order_and_fail_closed() {
                 ..Observations::default()
             },
             Ok(LAUNCH),
-            4,
+            5,
         ),
     ] {
         let (_tx, rx) = watch::channel(LinuxLaunchPhase::Live(LAUNCH));
@@ -182,7 +211,7 @@ async fn stamp_rows_run_in_order_and_fail_closed() {
         );
         assert_eq!(
             *obs.reads.lock().unwrap(),
-            ["pidfd", "yama", "status", "live"][..reads],
+            ["pidfd", "yama", "status", "tracer", "live"][..reads],
             "{name}"
         );
     }
@@ -223,7 +252,7 @@ async fn pending_launch_waits_for_exec_but_never_past_the_callers_budget() {
         );
         assert_eq!(
             obs.reads.lock().unwrap().len(),
-            if expected.is_ok() { 4 } else { 0 }
+            if expected.is_ok() { 5 } else { 0 }
         );
     }
 }
@@ -231,8 +260,7 @@ async fn pending_launch_waits_for_exec_but_never_past_the_callers_budget() {
 #[test]
 fn linux_and_windows_launch_stamps_read_their_own_switch() {
     use crate::operator_apps::OperatorAppPolicy;
-    let linux =
-        OperatorAppStamp::linux_launch_stamp(OperatorApp::new(APP, LAUNCH.pid), LAUNCH.incarnation);
+    let linux = OperatorAppStamp::linux_launch_stamp(OperatorApp::new(APP, LAUNCH.pid), LAUNCH);
     let mut windows = OperatorAppStamp::fixture(APP, LAUNCH.pid);
     windows.launch_incarnation = Some(LAUNCH.incarnation);
     let mut policy = OperatorAppPolicy::default();
@@ -357,7 +385,7 @@ async fn linux_app_vectors_match_real_handler_bytes() {
                 match stamp_conditions(rx, UID, Instant::now(), &obs).await {
                     Ok(launch) => StampDecision::Stamped(OperatorAppStamp::linux_launch_stamp(
                         OperatorApp::new(APP, launch.pid),
-                        launch.incarnation,
+                        launch,
                     )),
                     Err(reason) => StampDecision::Unstamped(reason),
                 }

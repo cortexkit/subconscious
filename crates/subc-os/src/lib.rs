@@ -219,7 +219,8 @@ mod windows;
 mod windows_tests;
 #[cfg(windows)]
 pub use windows::{
-    ExecutableCapture, ImageAgreement, ImageUnavailable, SpawnedImage, WindowsFileIdentity,
+    remove_stale_private_copies, ExecutableCapture, ImageAgreement, ImageUnavailable,
+    PrivateExecutableCopy, SpawnedImage, WindowsFileIdentity,
 };
 
 #[cfg(target_os = "linux")]

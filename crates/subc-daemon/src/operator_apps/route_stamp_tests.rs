@@ -91,7 +91,6 @@ impl Fixture {
                 "identifier \"io.cortexkit.fixture.route-stamp\""
             },
             floor: semver::Version::new(1, 2, 10),
-            windows_publisher: None,
             windows_path: None,
             linux_path: None,
             windows_breakaway: true,
@@ -124,7 +123,7 @@ impl Fixture {
     async fn bind(&self) -> Option<OperatorAppStamp> {
         self.candidate()
             .await
-            .and_then(RouteOperatorApp::into_current_stamp)
+            .and_then(|candidate| candidate.into_current_stamp(&self.handler.launch_table))
     }
 
     async fn candidate(&self) -> Option<RouteOperatorApp> {
@@ -845,7 +844,9 @@ async fn revocation_after_verification_fences_the_stamp_at_attachment() {
         .trusted_builds
         .remove(&hash)
         .unwrap());
-    assert!(candidate.into_current_stamp().is_none());
+    assert!(candidate
+        .into_current_stamp(&fixture.handler.launch_table)
+        .is_none());
 }
 
 #[tokio::test]

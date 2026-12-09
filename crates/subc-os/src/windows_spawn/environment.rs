@@ -102,6 +102,133 @@ impl Environment {
     }
 }
 
+impl Environment {
+    /// The block's entries in order, for tests that check what a child gets.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entries(&self) -> Vec<(OsString, OsString)> {
+        use std::os::windows::ffi::OsStringExt as _;
+        self.0
+            .split(|unit| *unit == 0)
+            .filter(|entry| !entry.is_empty())
+            .filter_map(|entry| {
+                // Skip the first unit: names such as `=C:` start with '='.
+                let split = entry
+                    .iter()
+                    .skip(1)
+                    .position(|unit| *unit == u16::from(b'='))?
+                    + 1;
+                Some((
+                    OsString::from_wide(&entry[..split]),
+                    OsString::from_wide(&entry[split + 1..]),
+                ))
+            })
+            .collect()
+    }
+}
+
+/// The Windows system locations a desktop app's environment names, read from
+/// the system rather than inherited: `SystemRoot` and `windir` from
+/// `GetSystemWindowsDirectoryW`, `SystemDrive` and `ComSpec` from it, and the
+/// program-files, common-files and `ProgramData` folders from
+/// `HKEY_LOCAL_MACHINE`. A per-user environment override (for example in
+/// `HKCU\Environment`) changes none of them. Values that cannot be read are
+/// left out.
+pub fn system_locations() -> io::Result<Vec<(OsString, OsString)>> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buffer = vec![0u16; 1024];
+    // SAFETY: buffer is writable for its length in UTF-16 units.
+    let length = unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if length == 0 || length as usize >= buffer.len() {
+        return Err(io::Error::last_os_error());
+    }
+    let windows = OsString::from_wide(&buffer[..length as usize]);
+    let windows_path = std::path::PathBuf::from(&windows);
+    let drive = match windows_path.components().next() {
+        Some(std::path::Component::Prefix(prefix)) => prefix.as_os_str().to_owned(),
+        _ => return Err(io::Error::other("the Windows folder has no drive")),
+    };
+    let mut locations = vec![
+        ("SystemRoot".into(), windows.clone()),
+        ("windir".into(), windows),
+        ("SystemDrive".into(), drive.clone()),
+        (
+            "ComSpec".into(),
+            windows_path
+                .join("System32")
+                .join("cmd.exe")
+                .into_os_string(),
+        ),
+    ];
+    const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
+    for (name, value) in [
+        ("ProgramFiles", "ProgramFilesDir"),
+        ("ProgramFiles(x86)", "ProgramFilesDir (x86)"),
+        ("ProgramW6432", "ProgramW6432Dir"),
+        ("CommonProgramFiles", "CommonFilesDir"),
+        ("CommonProgramFiles(x86)", "CommonFilesDir (x86)"),
+        ("CommonProgramW6432", "CommonW6432Dir"),
+    ] {
+        if let Some(found) = machine_string(CURRENT_VERSION, value) {
+            locations.push((name.into(), found));
+        }
+    }
+    // Stored as `%SystemDrive%\ProgramData`; expand only that variable, from
+    // the system drive above, never from the environment.
+    if let Some(data) = machine_string(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList",
+        "ProgramData",
+    ) {
+        let data = data.to_string_lossy();
+        let expanded = match data.get(..13) {
+            Some(head) if head.eq_ignore_ascii_case("%SystemDrive%") => {
+                format!("{}{}", drive.to_string_lossy(), &data[13..])
+            }
+            _ => data.into_owned(),
+        };
+        if !expanded.contains('%') {
+            locations.push(("ProgramData".into(), expanded.clone().into()));
+            locations.push(("ALLUSERSPROFILE".into(), expanded.into()));
+        }
+    }
+    Ok(locations)
+}
+
+/// A `REG_SZ` or unexpanded `REG_EXPAND_SZ` value under `HKEY_LOCAL_MACHINE`.
+fn machine_string(key: &str, value: &str) -> Option<OsString> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
+    let key: Vec<u16> = OsStr::new(key).encode_wide().chain([0]).collect();
+    let value: Vec<u16> = OsStr::new(value).encode_wide().chain([0]).collect();
+    let mut buffer = vec![0u16; 1024];
+    let mut bytes = (buffer.len() * 2) as u32;
+    // SAFETY: key and value are NUL-terminated; buffer is writable for
+    // `bytes` bytes, which the call updates to the bytes written.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let units = (bytes as usize / 2).min(buffer.len());
+    let text = &buffer[..units];
+    let end = text
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(text.len());
+    (end > 0).then(|| OsString::from_wide(&text[..end]))
+}
+
 pub(super) fn wide_without_nul(value: &OsStr) -> io::Result<Vec<u16>> {
     let wide: Vec<_> = value.encode_wide().collect();
     if wide.contains(&0) {

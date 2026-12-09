@@ -85,6 +85,11 @@ pub struct CapturedPeer {
     token: Option<macos::AuditToken>,
     #[cfg(target_os = "linux")]
     linux_peer: Option<std::sync::Arc<LinuxSocketPeer>>,
+    /// The creation time of the process that opened the pipe, read at
+    /// accept through the handle used to observe it, and only when that
+    /// process already existed when the connection was accepted.
+    #[cfg(windows)]
+    windows_start_time: Option<u64>,
 }
 
 /// Linux socket credentials and the kernel handle for the process that connected.
@@ -129,6 +134,8 @@ impl From<ObservedPeer> for CapturedPeer {
             token: None,
             #[cfg(target_os = "linux")]
             linux_peer: None,
+            #[cfg(windows)]
+            windows_start_time: None,
         }
     }
 }
@@ -170,6 +177,22 @@ pub enum CodeVerificationError {
 impl CapturedPeer {
     pub fn observation(&self) -> &ObservedPeer {
         &self.observation
+    }
+
+    /// The pipe opener's process creation time captured at accept, if it
+    /// could be read and the process predates the connection. A later
+    /// process that reused the pid has a different creation time.
+    #[cfg(windows)]
+    pub fn windows_start_time(&self) -> Option<u64> {
+        self.windows_start_time
+    }
+
+    /// Set the captured creation time, for tests that build a capture from
+    /// an observation.
+    #[cfg(all(windows, feature = "test-support"))]
+    pub fn with_windows_start_time(mut self, start_time: Option<u64>) -> Self {
+        self.windows_start_time = start_time;
+        self
     }
 
     /// Kernel socket evidence, separate from the advisory observation. On an
@@ -476,11 +499,15 @@ pub fn observe_pipe_client(pipe: &impl std::os::windows::io::AsHandle) -> Observ
 pub fn capture_pipe_client_with_diagnostic_pid(
     pipe: &impl std::os::windows::io::AsRawHandle,
 ) -> std::io::Result<(CapturedPeer, u32)> {
+    // Taken before the pid is read: a process created after this moment
+    // cannot be the one that opened the pipe, only one that reused its pid.
+    let accepted = windows::now();
     let pid = crate::named_pipe::local_client_pid(pipe.as_raw_handle())?;
-    Ok((
-        windows::observe_local_process(pid, ForcedFailures::default()).into(),
-        pid,
-    ))
+    let (observed, started) =
+        windows::observe_local_process_started(pid, ForcedFailures::default());
+    let mut peer = CapturedPeer::from(observed);
+    peer.windows_start_time = started.filter(|started| *started <= accepted);
+    Ok((peer, pid))
 }
 
 /// [`observe_pipe_client`] with read failures forced, for tests.

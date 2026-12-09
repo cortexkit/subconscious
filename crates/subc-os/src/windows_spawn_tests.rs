@@ -29,7 +29,7 @@ const WAIT: Duration = Duration::from_secs(15);
 
 #[path = "windows_spawn_probe_tests.rs"]
 mod probe;
-use probe::{current_token, token_summary, unprivileged_probe};
+use probe::{current_token, token_summary, unprivileged_probe, unprivileged_sealed_copy_probe};
 
 #[test]
 fn windows_spawn_fixture() {
@@ -373,6 +373,42 @@ fn windows_spawn_denies_thread_access_before_and_after_resume() {
 }
 
 #[test]
+fn windows_spawn_app_denies_same_user_tampering_while_suspended() {
+    // The desktop app launch must get the same protection as a module: a
+    // same-user program may not open the suspended process to write memory,
+    // start a thread, duplicate handles or rewrite its DACL. The child is
+    // never resumed (it would run every test in this binary) and is
+    // terminated when dropped.
+    let dir = ScratchDir::new("windows-spawn-app");
+    let env = Environment::from_entries([], []).unwrap();
+    let child = spawn_app(&std::env::current_exe().unwrap(), [], &env, dir.path(), 0).unwrap();
+    child.verify_protection().unwrap();
+    child.verify_app_mitigations().unwrap();
+    assert_eq!(
+        fs::canonicalize(child.image_path().unwrap()).unwrap(),
+        fs::canonicalize(std::env::current_exe().unwrap()).unwrap()
+    );
+    let pid = child.id().unwrap();
+    let suspended = unprivileged_probe("process", pid);
+    let denied = Some(ERROR_ACCESS_DENIED as i32);
+    let expected = [
+        ("PROCESS_VM_READ", denied),
+        ("PROCESS_VM_WRITE", denied),
+        ("PROCESS_CREATE_THREAD", denied),
+        ("PROCESS_DUP_HANDLE", denied),
+        ("WRITE_DAC", denied),
+        ("daemon rights", None),
+    ];
+    assert_eq!(
+        suspended.results,
+        format!("{expected:?}"),
+        "suspended app opens by an unprivileged same-user program\nprobe token: {}",
+        suspended.token
+    );
+    drop(child);
+}
+
+#[test]
 fn windows_spawn_drop_terminates_a_suspended_child() {
     let helper = HoldingChild::new();
     let process = crate::Process::open(helper.child.id().unwrap())
@@ -402,4 +438,84 @@ fn windows_spawn_disarmed_child_survives_drop_after_resume() {
         stopped,
         "the alternative teardown owner could not terminate the child"
     );
+}
+
+#[test]
+fn windows_child_security_check_refuses_an_unprotected_child() {
+    // A child created without the protected DACLs (plain std spawn, default
+    // token DACL) must fail the same check the app launch relies on. The
+    // process DACL is checked first and already fails, so the process handle
+    // also stands in for the thread handle std does not expose here.
+    use std::os::windows::process::CommandExt as _;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let verdict =
+        crate::windows_acl::verify_child_security(child.as_raw_handle(), child.as_raw_handle());
+    let _ = child.kill();
+    let _ = child.wait();
+    let error = verdict.expect_err("an unprotected child passed");
+    assert!(error.to_string().starts_with("process DACL:"), "{error}");
+}
+
+#[test]
+fn windows_system_locations_come_from_the_system() {
+    let locations = system_locations().unwrap();
+    let value = |name: &str| {
+        locations
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| PathBuf::from(value))
+            .unwrap_or_else(|| panic!("{name} missing from {locations:?}"))
+    };
+    let windows = value("SystemRoot");
+    assert!(windows.join("System32").join("kernel32.dll").is_file());
+    assert_eq!(value("windir"), windows);
+    assert!(value("ComSpec").is_file());
+    assert!(value("ProgramFiles").is_dir());
+    assert!(value("ProgramData").is_dir());
+}
+
+#[test]
+fn windows_private_copy_seals_the_copy_and_its_folder_against_the_same_user() {
+    // The copy's folder is the app's DLL folder, and the copy is what runs.
+    // Once sealed, an ordinary same-user program can neither add a file or a
+    // folder beside the copy nor open the copy for writing, even after the
+    // daemon's own handles are gone. The daemon can still clean it up. The
+    // changes are tried from an unprivileged child: an elevated test process
+    // may hold restore privilege, which bypasses the DACL for folder creation.
+    let parent = std::env::temp_dir().join(format!("subc-os-sealed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&parent);
+    crate::windows_acl::create_private_dir(&parent).unwrap();
+    let source = parent.join("source.exe");
+    fs::copy(std::env::current_exe().unwrap(), &source).unwrap();
+    let capture = crate::ExecutableCapture::open_local_immutable(&source).unwrap();
+    let copy = capture.copy_private(&parent, &parent, u64::MAX).unwrap();
+    let folder = copy.folder().to_owned();
+    let path = copy.path().to_owned();
+    drop(copy);
+    drop(capture);
+    let probe = unprivileged_sealed_copy_probe(&path);
+    let denied = Some(ERROR_ACCESS_DENIED as i32);
+    assert_eq!(
+        probe.results,
+        format!(
+            "{:?}",
+            [
+                ("add file", denied),
+                ("add folder", denied),
+                ("write copy", denied)
+            ]
+        ),
+        "same-user changes to a sealed copy\nprobe token: {}",
+        probe.token
+    );
+    assert_eq!(fs::read(&path).unwrap(), fs::read(&source).unwrap());
+    crate::remove_stale_private_copies(&parent, Duration::ZERO);
+    assert!(!folder.exists(), "the daemon removes a sealed copy folder");
+    let _ = fs::remove_dir_all(&parent);
 }

@@ -943,7 +943,7 @@ impl OperatorConfirms {
         .await
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     pub(crate) async fn approve_app_trust(
         self: &Arc<Self>,
         ctx: &RouteCtx,
@@ -1430,7 +1430,11 @@ impl OperatorConfirms {
                         let result = tokio::task::spawn_blocking(move || {
                             let publish = Box::new(move |handle| publish_to.publish(id, handle));
                             if request.gate_presence {
-                                provider.prompt_gate(&request.text, publish)
+                                // macOS adds its own period to the presence reason.
+                                // Keep the full review text for audit and other surfaces.
+                                let reason =
+                                    request.text.strip_suffix('.').unwrap_or(&request.text);
+                                provider.prompt_gate(reason, publish)
                             } else {
                                 provider.prompt(&request.text, publish)
                             }

@@ -6,7 +6,7 @@
 mod environment;
 mod wait;
 
-pub use environment::Environment;
+pub use environment::{system_locations, Environment};
 
 use environment::wide_without_nul;
 use std::{
@@ -26,7 +26,7 @@ use std::{
 use wait::ProcessWait;
 use windows_sys::Win32::{
     Foundation::{
-        DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED, GENERIC_READ,
+        DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED, GENERIC_READ, GENERIC_WRITE,
         INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::SECURITY_ATTRIBUTES,
@@ -38,7 +38,8 @@ use windows_sys::Win32::{
             InitializeProcThreadAttributeList, ResumeThread, TerminateProcess,
             UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
             CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     },
 };
@@ -92,6 +93,92 @@ impl Child {
         }
         self.primary_thread = None;
         Ok(())
+    }
+
+    /// Check, while the child is still suspended, that its process and
+    /// primary-thread DACLs are the protected ones `spawn` requested: no
+    /// entry other than SYSTEM may grant more than querying, waiting and (for
+    /// the process) termination, and an OWNER RIGHTS entry must remove the
+    /// owner's implicit right to rewrite the DACL. Reads through the creation
+    /// handles, never a handle reopened by PID.
+    pub fn verify_protection(&self) -> io::Result<()> {
+        let thread = self
+            .primary_thread
+            .as_ref()
+            .ok_or_else(|| io::Error::other("child already resumed"))?;
+        crate::windows_acl::verify_child_security(
+            self.process.as_raw_handle(),
+            thread.as_raw_handle(),
+        )
+    }
+
+    /// Check, while the child is still suspended, that the kernel applied the
+    /// `APP_MITIGATIONS` policies `spawn_app` requested: extension points
+    /// disabled, and images preferred from System32, never loaded from a
+    /// remote share or with a low mandatory label.
+    pub fn verify_app_mitigations(&self) -> io::Result<()> {
+        use windows_sys::Win32::System::Threading::{
+            GetProcessMitigationPolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
+            PROCESS_MITIGATION_POLICY,
+        };
+        let read = |policy: PROCESS_MITIGATION_POLICY| -> io::Result<u32> {
+            let mut flags = 0u32;
+            // SAFETY: The creation handle has full access; flags is a
+            // writable DWORD, the size of both policy structures.
+            if unsafe {
+                GetProcessMitigationPolicy(
+                    self.process.as_raw_handle(),
+                    policy,
+                    std::ptr::from_mut(&mut flags).cast(),
+                    size_of::<u32>(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(flags)
+        };
+        // DisableExtensionPoints is bit 0. NoRemoteImages, NoLowMandatory-
+        // LabelImages and PreferSystem32Images are bits 0, 1 and 2.
+        if read(ProcessExtensionPointDisablePolicy)? & 1 == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "extension points are not disabled",
+            ));
+        }
+        if read(ProcessImageLoadPolicy)? & 0b111 != 0b111 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the image load policy is not applied",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The full path of the image the kernel mapped for this process, read
+    /// through the creation handle.
+    pub fn image_path(&self) -> io::Result<PathBuf> {
+        use std::os::windows::ffi::OsStringExt as _;
+        use windows_sys::Win32::System::Threading::{
+            QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        };
+        let mut buffer = vec![0u16; 32 * 1024];
+        let mut length = buffer.len() as u32;
+        // SAFETY: The process handle is live; buffer is writable for length
+        // UTF-16 units, and length is updated to the characters written.
+        if unsafe {
+            QueryFullProcessImageNameW(
+                self.process.as_raw_handle(),
+                PROCESS_NAME_WIN32,
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        buffer.truncate(length as usize);
+        Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer)))
     }
 
     /// Leave termination to another owner if this child is dropped after resume.
@@ -265,6 +352,104 @@ pub fn spawn<'a>(
     })
 }
 
+// Process creation mitigation flags (winbase.h). Not Microsoft-signed-only
+// image loading: GPU vendors' user-mode drivers are not Microsoft-signed.
+const EXTENSION_POINT_DISABLE_ALWAYS_ON: u64 = 1 << 32;
+const IMAGE_LOAD_NO_REMOTE_ALWAYS_ON: u64 = 1 << 52;
+const IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON: u64 = 1 << 56;
+const IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON: u64 = 1 << 60;
+
+/// The mitigation policies `spawn_app` sets at creation.
+pub const APP_MITIGATIONS: u64 = EXTENSION_POINT_DISABLE_ALWAYS_ON
+    | IMAGE_LOAD_NO_REMOTE_ALWAYS_ON
+    | IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON
+    | IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON;
+
+/// Create a desktop application suspended, with the same protected process
+/// and primary-thread DACLs as `spawn`: another program running as the same
+/// user cannot open the process to write its memory, start a thread in it,
+/// duplicate its handles, change its information or rewrite its DACL, and
+/// the caller keeps the original full-access creation handles. The child gets
+/// `args`, NUL for stdin, stdout and stderr, and exactly `environment`. It is
+/// created with `APP_MITIGATIONS`: no legacy extension points (AppInit DLLs,
+/// global window hooks, legacy IMEs, Winsock LSPs), and images load from
+/// System32 before the application folder, never from a remote share, and
+/// never with a low mandatory label.
+/// `creation_flags` adds to the suspended, no-window creation (for example
+/// breaking away from the caller's job).
+pub fn spawn_app<'a>(
+    program: &Path,
+    args: impl IntoIterator<Item = &'a OsStr>,
+    environment: &Environment,
+    current_dir: &Path,
+    creation_flags: u32,
+) -> io::Result<Child> {
+    let program = std::path::absolute(program)?;
+    let mut command_line = command_line(program.as_os_str(), args)?;
+    let mut application = wide_without_nul(program.as_os_str())?;
+    application.push(0);
+    let mut directory = wide_without_nul(std::path::absolute(current_dir)?.as_os_str())?;
+    directory.push(0);
+
+    let _inheritance = crate::child_spawn::windows_inheritance_lock();
+    let nul = null_device(GENERIC_READ | GENERIC_WRITE)?;
+    let handles = [nul.as_raw_handle()];
+    let mitigations = APP_MITIGATIONS;
+    let mut attributes = Attributes::with_mitigations(&handles, Some(&mitigations))?;
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = handles[0];
+    startup.StartupInfo.hStdOutput = handles[0];
+    startup.StartupInfo.hStdError = handles[0];
+    startup.lpAttributeList = attributes.as_mut_ptr();
+    let mut info = PROCESS_INFORMATION::default();
+
+    crate::windows_acl::with_child_security(|process, thread| {
+        // SAFETY: As in `spawn`: every pointer stays live through the call,
+        // and only the NUL handle on the explicit list is inherited.
+        if unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                process,
+                thread,
+                1,
+                creation_flags
+                    | CREATE_SUSPENDED
+                    | CREATE_NO_WINDOW
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT,
+                environment.0.as_ptr().cast(),
+                directory.as_ptr(),
+                &startup.StartupInfo,
+                &mut info,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })?;
+    // SAFETY: Successful CreateProcessW transfers both handles to the caller.
+    let (process, primary_thread) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(info.hProcess),
+            OwnedHandle::from_raw_handle(info.hThread),
+        )
+    };
+    Ok(Child {
+        wait: None,
+        process,
+        primary_thread: Some(primary_thread),
+        pid: info.dwProcessId,
+        exit: None,
+        kill_on_drop: true,
+        stdout: None,
+        stderr: None,
+    })
+}
+
 /// Accept an `.exe`, or a path with no extension resolved the way std's
 /// `Command` resolves it: `<path>.exe` when that file exists, otherwise the
 /// path itself. CreateProcessW hands only `.bat` and `.cmd` files to cmd.exe;
@@ -345,6 +530,10 @@ fn command_line<'a>(
 }
 
 fn null_input() -> io::Result<OwnedHandle> {
+    null_device(GENERIC_READ)
+}
+
+fn null_device(access: u32) -> io::Result<OwnedHandle> {
     let nul = [b'N' as u16, b'U' as u16, b'L' as u16, 0];
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -355,7 +544,7 @@ fn null_input() -> io::Result<OwnedHandle> {
     let handle = unsafe {
         CreateFileW(
             nul.as_ptr(),
-            GENERIC_READ,
+            access,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             &attributes,
             OPEN_EXISTING,
@@ -409,21 +598,32 @@ fn output_pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
 
 struct Attributes<'a> {
     storage: Vec<usize>,
-    _handles: &'a [RawHandle; 3],
+    _handles: &'a [RawHandle],
+    _mitigations: Option<&'a u64>,
 }
 
 impl<'a> Attributes<'a> {
-    fn new(handles: &'a [RawHandle; 3]) -> io::Result<Self> {
+    fn new(handles: &'a [RawHandle]) -> io::Result<Self> {
+        Self::with_mitigations(handles, None)
+    }
+
+    /// The explicit inherited-handle list and, when given, process creation
+    /// mitigation policy flags (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`).
+    fn with_mitigations(
+        handles: &'a [RawHandle],
+        mitigations: Option<&'a u64>,
+    ) -> io::Result<Self> {
+        let count = 1 + u32::from(mitigations.is_some());
         let mut bytes = 0;
         // SAFETY: A null list is the documented size query.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes) };
         if bytes == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
         // SAFETY: The buffer is pointer-aligned and at least the requested size.
         if unsafe {
-            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut bytes)
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), count, 0, &mut bytes)
         } == 0
         {
             return Err(io::Error::last_os_error());
@@ -431,8 +631,27 @@ impl<'a> Attributes<'a> {
         let mut list = Self {
             storage,
             _handles: handles,
+            _mitigations: mitigations,
         };
-        // SAFETY: The list is initialized and the fixed-size handle array stays
+        if let Some(policy) = mitigations {
+            // SAFETY: The list is initialized with room for this attribute,
+            // and the policy value lives as long as the list.
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    list.as_mut_ptr(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize,
+                    std::ptr::from_ref(policy).cast(),
+                    size_of::<u64>(),
+                    null_mut(),
+                    null(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        // SAFETY: The list is initialized and the handle slice stays
         // live through CreateProcessW and until the attribute list is deleted.
         if unsafe {
             UpdateProcThreadAttribute(

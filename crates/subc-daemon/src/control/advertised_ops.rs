@@ -39,11 +39,11 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     "config.revert",
     "config.safety_question",
     "config.safety_asked",
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     ops::APP_TRUST,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     ops::APP_TRUSTED,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     ops::APP_UNTRUST,
 ];
 

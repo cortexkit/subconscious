@@ -5,12 +5,13 @@ use crate::{
     registry::ConnectionId,
     router::{FrameSink, RouteCtx},
 };
+use semver::Version;
 use serde_json::{json, Value};
 use subc_protocol::{Flags, FrameType, Priority};
 
 const TEST_APP: &str = "test-app";
 
-fn test_policy() -> TestOperatorAppPolicy {
+pub(super) fn test_policy() -> TestOperatorAppPolicy {
     TestOperatorAppPolicy {
         macos_enabled: false,
         windows_enabled: true,
@@ -18,7 +19,6 @@ fn test_policy() -> TestOperatorAppPolicy {
         app: TEST_APP,
         requirement: "always",
         floor: Version::new(1, 2, 10),
-        windows_publisher: Some("test-publisher"),
         windows_path: None,
         linux_path: None,
         windows_breakaway: true,
@@ -100,7 +100,7 @@ async fn app_open_vectors_match_real_handler_bytes() {
         } else {
             AppOpenPlatform::Linux
         });
-        use LinuxLaunchRefusal::*;
+        use ImageRefusal::*;
         handler.app_open_test_launch = Some(match case {
             "app_verification_failed" => || {
                 Err(AppOpenRefusal::verification_failed(
@@ -261,6 +261,8 @@ fn decide_code(decision: AppOpenDecision) -> &'static str {
         AppOpenDecision::Refuse(refusal) => refusal.code,
         AppOpenDecision::AlreadyRunning { .. } => "already_running",
         AppOpenDecision::Launch { .. } => "launched",
+        #[cfg(any(windows, target_os = "linux"))]
+        AppOpenDecision::LaunchTest => "launched",
     }
 }
 
@@ -589,6 +591,7 @@ mod linux_tests {
         let pid = child.0.id();
         let process = subc_os::Process::open(pid).unwrap().unwrap();
         let entry = super::super::LaunchEntry {
+            trust: LaunchTrust::Release,
             incarnation: 1,
             pid,
             process: LaunchProcess::Platform {
@@ -624,7 +627,6 @@ mod linux_tests {
             app: TEST_APP,
             requirement: "always",
             floor: Version::new(1, 2, 10),
-            windows_publisher: None,
             windows_path: None,
             linux_path: Some(path),
             windows_breakaway: true,
@@ -703,7 +705,7 @@ mod linux_tests {
         let mut handler =
             ControlHandler::default().with_test_operator_app_policy(linux_policy(installed));
         handler.operator_app_policy.linux_release_index_dir = Some(root);
-        handler.operator_app_policy.linux_test_key = Some(key.verifying_key().to_bytes());
+        handler.operator_app_policy.release_index_test_key = Some(key.verifying_key().to_bytes());
         handler
     }
 
@@ -893,6 +895,23 @@ mod linux_tests {
     }
 
     #[test]
+    fn linux_sealed_copy_stops_at_the_size_limit() {
+        // A file longer than the limit is refused once the copy passes it,
+        // so an approved path that grows without end costs bounded memory.
+        let dir = ScratchDir::new("app-open-limit");
+        let path = dir.join("app");
+        fs::write(&path, vec![7u8; 4096]).unwrap();
+        let digest =
+            crate::operator_apps::checksum_builds::hash_image(&fs::read(&path).unwrap()[..])
+                .unwrap();
+        assert!(matches!(
+            linux::sealed_copy_limited(&path, &digest, 4095),
+            Err(ImageRefusal::TooLarge)
+        ));
+        assert!(linux::sealed_copy_limited(&path, &digest, 4096).is_ok());
+    }
+
+    #[test]
     fn linux_environment_passes_only_the_session_allowlist() {
         let keep = [
             "HOME",
@@ -933,6 +952,8 @@ mod linux_tests {
             "XDG_CONFIG_DIRS",
             "RUNE_OTHER",
             "LC",
+            "VK_LOADER_LAYERS_DISABLE",
+            "VK_LOADER_LAYERS_ENABLE",
         ];
         let vars = keep
             .into_iter()
@@ -943,7 +964,13 @@ mod linux_tests {
             .iter()
             .map(|assignment| assignment.to_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(got, keep.map(|name| format!("{name}=inherited")));
+        // The daemon's own Vulkan setting comes last and cannot be inherited.
+        let expected = keep
+            .map(|name| format!("{name}=inherited"))
+            .into_iter()
+            .chain(["VK_LOADER_LAYERS_DISABLE=~implicit~".to_owned()])
+            .collect::<Vec<_>>();
+        assert_eq!(got, expected);
     }
 
     #[test]
@@ -1108,7 +1135,6 @@ mod windows_tests {
             app: TEST_APP,
             requirement: "always",
             floor: Version::new(1, 2, 10),
-            windows_publisher: Some("test-publisher"),
             windows_path: Some(path),
             linux_path: None,
             windows_breakaway: false,
@@ -1142,25 +1168,47 @@ mod windows_tests {
         copy
     }
 
-    /// An accepting check that also proves what it ran on: the test publisher
-    /// and floor reach the check, and the installed file is still pinned
-    /// while held, because renaming it fails.
-    fn accept_verifier(
-        seen: std::sync::Arc<std::sync::Mutex<Vec<WindowsVerifyRequest>>>,
-        version: &'static str,
-    ) -> WindowsVerifyFn {
-        std::sync::Arc::new(
-            move |_: &subc_os::ExecutableCapture, request: &WindowsVerifyRequest| {
-                assert_eq!(request.publisher.as_deref(), Some("test-publisher"));
-                assert_eq!(request.floor, Version::new(1, 2, 10));
-                assert!(
-                    std::fs::rename(&request.path, request.path.with_extension("renamed")).is_err(),
-                    "the held handle must pin the installed file during verification"
-                );
-                seen.lock().unwrap().push(request.clone());
-                Ok(version.to_owned())
-            },
-        )
+    const APP_FIXTURE: &str = "app_open::tests::windows_tests::windows_app_fixture";
+    const APP_FIXTURE_PARK: &str = "SUBC_TEST_WINDOWS_APP_FIXTURE";
+
+    /// A long-lived app stand-in: this test binary, launched by the daemon
+    /// with arguments that select only this test, parks until stopped.
+    #[test]
+    fn windows_app_fixture() {
+        if std::env::var_os(APP_FIXTURE_PARK).is_some() {
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+
+    fn with_app_fixture(mut handler: ControlHandler) -> ControlHandler {
+        handler.windows_app_fixture = Some(WindowsAppFixture {
+            args: ["--exact", APP_FIXTURE].map(Into::into).to_vec(),
+            environment: vec![(APP_FIXTURE_PARK.into(), "1".into())],
+        });
+        handler
+    }
+
+    /// A pipe client capture for `pid`, with the creation time the accept
+    /// path records for a process that existed when it connected.
+    fn pipe_peer(pid: u32) -> subc_os::local_peer::CapturedPeer {
+        let started = subc_os::Process::open(pid)
+            .ok()
+            .flatten()
+            .and_then(|process| process.observe())
+            .map(|observed| observed.start_time);
+        pipe_peer_started(pid, started)
+    }
+
+    fn pipe_peer_started(pid: u32, started: Option<u64>) -> subc_os::local_peer::CapturedPeer {
+        subc_os::local_peer::CapturedPeer::from(OsPeer::Observed(PeerObservation {
+            user: PeerUser::Sid("S-1-5-21-1".to_string()),
+            pid,
+            exe: None,
+            signing_id: None,
+        }))
+        .with_windows_start_time(started)
     }
 
     fn spawn_attempts(handler: &ControlHandler) -> u64 {
@@ -1198,30 +1246,109 @@ mod windows_tests {
         body["pid"].as_u64().expect("launch pid") as u32
     }
 
+    #[test]
+    fn windows_environment_takes_system_locations_from_the_system() {
+        // Per-user values pass through from the daemon; the system locations
+        // and PATH come only from what the system reports, so a per-user
+        // override of SystemRoot or ProgramFiles never reaches the app, and
+        // code-loading variables are dropped.
+        let keep = [
+            "APPDATA",
+            "COMPUTERNAME",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "LANG",
+            "LOCALAPPDATA",
+            "NUMBER_OF_PROCESSORS",
+            "OS",
+            "PATHEXT",
+            "PROCESSOR_ARCHITECTURE",
+            "TEMP",
+            "TMP",
+            "TZ",
+            "USERDOMAIN",
+            "USERNAME",
+            "USERPROFILE",
+        ];
+        let scrub = [
+            "SystemRoot",
+            "windir",
+            "SystemDrive",
+            "ComSpec",
+            "ProgramFiles",
+            "ProgramData",
+            "CommonProgramFiles",
+            "ALLUSERSPROFILE",
+            "PUBLIC",
+            "PATH",
+            "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "__COMPAT_LAYER",
+            "COR_PROFILER",
+        ];
+        let vars = keep
+            .into_iter()
+            .chain(scrub)
+            .map(|name| (name.into(), r"C:\inherited".into()));
+        let system = [
+            ("SystemRoot", r"C:\Windows"),
+            ("windir", r"C:\Windows"),
+            ("ProgramFiles", r"C:\Program Files"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()));
+        let got = windows_app_environment(vars, &system, &[])
+            .unwrap()
+            .entries()
+            .into_iter()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().to_uppercase(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut expected = keep
+            .map(|name| (name.to_uppercase(), r"C:\inherited".to_owned()))
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        expected.insert("SYSTEMROOT".into(), r"C:\Windows".into());
+        expected.insert("WINDIR".into(), r"C:\Windows".into());
+        expected.insert("PROGRAMFILES".into(), r"C:\Program Files".into());
+        expected.insert(
+            "PATH".into(),
+            r"C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem".into(),
+        );
+        assert_eq!(got, expected);
+    }
+
     #[tokio::test]
     async fn windows_launch_verifies_resumes_tracks_flashes_and_relaunches() {
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let flashed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let flashed_hook = std::sync::Arc::clone(&flashed);
-        let handler = ControlHandler::default()
-            .with_test_operator_app_policy(windows_policy(notepad()))
-            .with_test_windows_verifier(accept_verifier(std::sync::Arc::clone(&seen), "1.2.10"))
-            .with_test_windows_flash(std::sync::Arc::new(move |pid| {
-                flashed_hook.lock().unwrap().push(pid);
-            }));
+        let path = copy_test_exe("relaunch");
+        let mut policy = windows_policy(path.clone());
+        policy.windows_enabled = false;
+        let handler = with_app_fixture(
+            ControlHandler::default()
+                .with_test_operator_app_policy(policy)
+                .with_test_checksum_build(&path)
+                .with_test_windows_flash(std::sync::Arc::new(move |pid| {
+                    flashed_hook.lock().unwrap().push(pid);
+                })),
+        );
 
-        // The test hook receives the held capture with the expected publisher
-        // and floor and returns a version; the child starts suspended outside
-        // the daemon's root job, its image compares, and it resumes: the entry
-        // is published before the image runs.
+        // The approved test digest lets the child launch with the release
+        // switch off. The child is bound before it resumes.
         let first = launched_pid_of(&call_app_open(&handler, TEST_APP).await[0]);
-        assert_eq!(seen.lock().unwrap().len(), 1);
         assert_eq!(spawn_attempts(&handler), 1);
         let live = handler
             .launch_table
             .live_entry(TEST_APP)
             .expect("the entry is published before the image runs");
         assert_eq!(live.pid, first);
+        assert!(live.test_build);
+        let peer = pipe_peer(first);
+        assert!(handler.stamp_windows_launch(&peer).unwrap().test_launch);
         let first_incarnation = live.incarnation;
 
         // While it lives, `app.open` starts nothing and only flashes: the
@@ -1244,55 +1371,40 @@ mod windows_tests {
         let live = handler.launch_table.live_entry(TEST_APP).unwrap();
         assert_eq!(live.pid, second);
         assert_ne!(live.incarnation, first_incarnation);
-        assert_eq!(seen.lock().unwrap().len(), 2);
         assert_eq!(spawn_attempts(&handler), 2);
         stop_windows_process(second);
         wait_for_retire(&handler).await;
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[tokio::test]
-    async fn windows_rejections_start_nothing_and_stamp_nothing() {
-        // Simulated verifier refusals: a wrong publisher, an unsigned binary,
-        // a correctly signed binary below the floor, and a malformed version
-        // are all refused with `app_verification_failed`. No process starts
-        // and nothing is stamped. The below-floor version is numerically
-        // lower but lexically higher than the floor, so the check is semver
-        // ordering, not string comparison.
-        let copy = copy_test_exe("reject");
-        for (label, answer) in [
-            ("wrong-publisher", Err("untrusted publisher".to_owned())),
-            ("unsigned", Err("no signature".to_owned())),
-            ("below-floor", Ok("1.2.9".to_owned())),
-            ("malformed", Ok("banana".to_owned())),
-        ] {
-            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let seen_hook = std::sync::Arc::clone(&seen);
-            let verify: WindowsVerifyFn = std::sync::Arc::new(
-                move |_: &subc_os::ExecutableCapture, request: &WindowsVerifyRequest| {
-                    assert_eq!(request.publisher.as_deref(), Some("test-publisher"));
-                    assert_eq!(request.floor, Version::new(1, 2, 10));
-                    seen_hook.lock().unwrap().push(request.clone());
-                    answer.clone()
-                },
-            );
-            let handler = ControlHandler::default()
-                .with_test_operator_app_policy(windows_policy(copy.clone()))
-                .with_test_windows_verifier(verify);
-            let replies = call_app_open(&handler, TEST_APP).await;
-            assert_eq!(replies.len(), 1);
-            let (code, _) = error_code(&replies[0]);
-            assert_eq!(code, subc_control::APP_VERIFICATION_FAILED, "{label}");
-            assert_eq!(seen.lock().unwrap().len(), 1, "{label}: verification ran");
-            assert_eq!(spawn_attempts(&handler), 0, "{label}: no process may start");
-            assert!(
-                handler.launch_table.live_entry(TEST_APP).is_none(),
-                "{label}: no entry is published"
-            );
-            assert!(
-                handler.operator_apps.lock().unwrap().is_empty(),
-                "{label}: nothing is stamped"
-            );
-        }
+    async fn windows_changed_file_refused() {
+        use std::io::Write as _;
+        let copy = swappable_tool("digest-changed");
+        let handler = ControlHandler::default()
+            .with_test_operator_app_policy(windows_policy(copy.clone()))
+            .with_test_checksum_build(&copy);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&copy)
+            .unwrap()
+            .write_all(b"changed")
+            .unwrap();
+        let replies = call_app_open(&handler, TEST_APP).await;
+        assert_eq!(
+            replies[0].header.ty,
+            FrameType::Error,
+            "a different digest must not start"
+        );
+        let body: serde_json::Value = serde_json::from_slice(&replies[0].body).unwrap();
+        assert_eq!(body["code"], subc_control::APP_VERIFICATION_FAILED);
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("digest_changed:"));
+        assert_eq!(spawn_attempts(&handler), 0);
+        assert!(handler.launch_table.live_entry(TEST_APP).is_none());
+        assert!(handler.operator_apps.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(copy.parent().unwrap());
     }
 
@@ -1312,10 +1424,7 @@ mod windows_tests {
         });
         let handler = ControlHandler::default()
             .with_test_operator_app_policy(windows_policy(copy.clone()))
-            .with_test_windows_verifier(accept_verifier(
-                std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-                "1.2.10",
-            ))
+            .with_test_checksum_build(&copy)
             .with_test_windows_track(track);
         let replies = call_app_open(&handler, TEST_APP).await;
         assert_eq!(replies.len(), 1);
@@ -1359,12 +1468,12 @@ mod windows_tests {
     /// A side-effect-free console tool copied to a temp dir, so the test can
     /// attempt a parent swap around it. It exits at once with no arguments,
     /// so a launch that proceeds on the original bytes ends by itself.
-    fn swappable_tool() -> PathBuf {
+    fn swappable_tool(name: &str) -> PathBuf {
         let tool = PathBuf::from(std::env::var("SystemRoot").expect("SystemRoot is always set"))
             .join("System32")
             .join("whoami.exe");
         assert!(tool.exists(), "whoami.exe must exist: {}", tool.display());
-        let dir = std::env::temp_dir().join(format!("subc-app-open-{}-subst", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("subc-app-open-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let copy = dir.join("app.exe");
@@ -1373,58 +1482,39 @@ mod windows_tests {
     }
 
     #[tokio::test]
-    async fn windows_parent_substitution_after_verification_is_refused() {
-        // A same-user attacker substitutes the parent directory between
-        // verification and process creation. The verifier hook runs exactly
-        // in that window, so the swap attempt lands there when the platform
-        // allows it. Either way the invariant holds: swapped bytes never
-        // run, and a refusal stamps nothing.
-        let copy = swappable_tool();
-        let swapped = std::sync::Arc::new(std::sync::Mutex::new(false));
-        let swapped_hook = std::sync::Arc::clone(&swapped);
-        let verify: WindowsVerifyFn = std::sync::Arc::new(
-            move |_: &subc_os::ExecutableCapture, request: &WindowsVerifyRequest| {
-                let parent = request
-                    .path
-                    .parent()
-                    .expect("the installed file has a parent")
-                    .to_path_buf();
-                // Best effort: the assertion below branches on whether the swap
-                // landed, so a filesystem that pins even the parent directory
-                // exercises the no-swap branch instead of failing.
-                if std::fs::rename(&parent, parent.with_extension("moved")).is_ok() {
-                    *swapped_hook.lock().unwrap() = true;
-                }
-                Ok("1.2.10".to_owned())
-            },
-        );
+    async fn windows_source_swap_after_verification_cannot_change_what_runs() {
+        // The launch runs the daemon's own verified copy. Moving the source's
+        // folder away and putting other bytes at the approved path after
+        // verification changes nothing: the verified copy still starts. A
+        // launch that reopened the original path would fail on these bytes.
+        let source = swappable_tool("subst");
         let handler = ControlHandler::default()
-            .with_test_operator_app_policy(windows_policy(copy.clone()))
-            .with_test_windows_verifier(verify);
-        let replies = call_app_open(&handler, TEST_APP).await;
-        let moved = copy.parent().unwrap().with_extension("moved");
-        if *swapped.lock().unwrap() {
-            // The canonicalized spawn path went stale between verification
-            // and process creation, so process creation fails: the launch
-            // is refused, the attempted spawn is the only one, and nothing
-            // is stamped.
-            let (code, _) = error_code(&replies[0]);
-            assert_eq!(code, subc_control::APP_VERIFICATION_FAILED);
-            assert_eq!(spawn_attempts(&handler), 1);
-            assert!(handler.launch_table.live_entry(TEST_APP).is_none());
-            assert!(handler.operator_apps.lock().unwrap().is_empty());
-        } else {
-            // The swap could not be staged here, so the launch proceeds on
-            // the original bytes: the tool runs and exits by itself, and no
-            // pipe connection means no stamp.
-            let body = response_body(&replies[0]);
-            assert_eq!(body["status"].as_str(), Some("launched"));
-            assert_eq!(spawn_attempts(&handler), 1);
-            assert!(handler.operator_apps.lock().unwrap().is_empty());
-            wait_for_retire(&handler).await;
-        }
+            .with_test_operator_app_policy(windows_policy(source.clone()))
+            .with_test_checksum_build(&source);
+        let copies = handler.operator_app_policy.windows_launch_copies.clone();
+        let verified = select_verified_image(
+            &handler.operator_app_policy,
+            None,
+            windows_private_copy(
+                copies,
+                handler.operator_app_policy.windows_launch_anchor.clone(),
+            ),
+        )
+        .unwrap();
+        let folder = source.parent().unwrap();
+        let moved = folder.with_extension("moved");
+        std::fs::rename(folder, &moved).expect("the source is no longer held after copying");
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(&source, b"not the verified program").unwrap();
+        handler
+            .windows_start_copy(TEST_APP, verified)
+            .expect("the verified copy starts");
+        assert_eq!(spawn_attempts(&handler), 1);
+        assert!(handler.operator_apps.lock().unwrap().is_empty());
+        // The tool runs and exits by itself.
+        wait_for_retire(&handler).await;
         let _ = std::fs::remove_dir_all(&moved);
-        let _ = std::fs::remove_dir_all(copy.parent().unwrap());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -1434,11 +1524,12 @@ mod windows_tests {
         // A suspended spawn then binds to the pinned bytes without resuming
         // the test binary: the image comparison passes on the original file.
         let copy = copy_test_exe("pin");
-        let capture = subc_os::ExecutableCapture::open(&copy).unwrap();
+        let capture = subc_os::ExecutableCapture::open_immutable(&copy).unwrap();
         assert!(
             std::fs::rename(&copy, copy.with_extension("moved")).is_err(),
             "the held handle must pin the installed file"
         );
+        assert!(std::fs::OpenOptions::new().write(true).open(&copy).is_err());
         let mut command = std::process::Command::new(capture.path());
         subc_jobobject::suspend_on_create(&mut command);
         command
@@ -1446,7 +1537,7 @@ mod windows_tests {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let mut child = command.spawn().unwrap();
-        let image = capture.bind(&child).unwrap();
+        let image = capture.bind_held(&child).unwrap();
         assert!(
             matches!(
                 image.agreement(image.start_time()),
@@ -1454,10 +1545,12 @@ mod windows_tests {
             ),
             "the bound image must match the pinned file"
         );
+        assert!(std::fs::OpenOptions::new().write(true).open(&copy).is_err());
         let _ = child.kill();
         while matches!(child.try_wait(), Ok(None)) {
             std::thread::yield_now();
         }
+        drop(capture);
         let _ = std::fs::remove_dir_all(copy.parent().unwrap());
     }
 
@@ -1470,15 +1563,7 @@ mod windows_tests {
             .launch_table
             .publish(TEST_APP, own_pid, live_process(), None);
         let (ctx, _rx) = route_ctx(31);
-        handler.record_captured_peer(
-            ctx.connection_id,
-            subc_os::local_peer::CapturedPeer::from(OsPeer::Observed(PeerObservation {
-                user: PeerUser::Sid("S-1-5-21-1".to_string()),
-                pid: own_pid,
-                exe: None,
-                signing_id: None,
-            })),
-        );
+        handler.record_captured_peer(ctx.connection_id, pipe_peer(own_pid));
         let stamp = handler
             .operator_apps
             .lock()
@@ -1492,17 +1577,24 @@ mod windows_tests {
             .launch_table
             .is_live_incarnation(TEST_APP, incarnation));
 
+        // The same pid with another creation time is a process that reused
+        // the pid (or opened the pipe and handed it on): never stamped. Nor
+        // is a capture whose creation time could not be read.
+        let started = live_process().observe().unwrap().start_time;
+        for (id, start) in [(41, Some(started + 1)), (43, None)] {
+            let (reused, _rx) = route_ctx(id);
+            handler.record_captured_peer(reused.connection_id, pipe_peer_started(own_pid, start));
+            assert!(handler
+                .operator_apps
+                .lock()
+                .unwrap()
+                .get(&reused.connection_id)
+                .is_none());
+        }
+
         // A pid that matches no live entry is observed but never stamped.
         let (other, _rx) = route_ctx(33);
-        handler.record_captured_peer(
-            other.connection_id,
-            subc_os::local_peer::CapturedPeer::from(OsPeer::Observed(PeerObservation {
-                user: PeerUser::Sid("S-1-5-21-1".to_string()),
-                pid: own_pid.wrapping_add(1),
-                exe: None,
-                signing_id: None,
-            })),
-        );
+        handler.record_captured_peer(other.connection_id, pipe_peer(own_pid.wrapping_add(1)));
         assert!(handler
             .operator_apps
             .lock()
@@ -1513,15 +1605,7 @@ mod windows_tests {
         // Retiring the entry unstamps future connects, even for the same pid.
         handler.launch_table.retire(TEST_APP);
         let (third, _rx) = route_ctx(35);
-        handler.record_captured_peer(
-            third.connection_id,
-            subc_os::local_peer::CapturedPeer::from(OsPeer::Observed(PeerObservation {
-                user: PeerUser::Sid("S-1-5-21-1".to_string()),
-                pid: own_pid,
-                exe: None,
-                signing_id: None,
-            })),
-        );
+        handler.record_captured_peer(third.connection_id, pipe_peer(own_pid));
         assert!(handler
             .operator_apps
             .lock()
@@ -1531,14 +1615,84 @@ mod windows_tests {
     }
 
     #[tokio::test]
+    async fn windows_test_build_client_gets_operator_app_but_no_config_review_identity() {
+        // A person-approved test build may receive operator_app, but only a
+        // release build may review daemon settings through the desktop
+        // channel, as on macOS. Releases are off here, so the only trust is
+        // the test approval.
+        let path = notepad();
+        let mut policy = windows_policy(path.clone());
+        policy.windows_enabled = false;
+        let handler = ControlHandler::default()
+            .with_test_operator_app_policy(policy)
+            .with_test_checksum_build(&path);
+        let approval = handler
+            .operator_app_policy
+            .checksum_builds
+            .candidates()
+            .unwrap()
+            .remove(0)
+            .approval;
+        let own_pid = std::process::id();
+        handler.launch_table.publish_verified(
+            TEST_APP,
+            own_pid,
+            live_process(),
+            None,
+            LaunchTrust::Test(approval),
+        );
+        let (ctx, _rx) = route_ctx(39);
+        handler.record_captured_peer(ctx.connection_id, pipe_peer(own_pid));
+        let stamp = handler
+            .operator_apps
+            .lock()
+            .unwrap()
+            .get(&ctx.connection_id)
+            .cloned()
+            .expect("the approved test build is stamped operator_app");
+        assert!(stamp.test_launch);
+        assert!(
+            !handler
+                .config_desktop_stamps
+                .lock()
+                .unwrap()
+                .contains_key(&ctx.connection_id),
+            "a test build must not become the settings reviewer"
+        );
+        // Builds with `dev-desktop-approval` review settings through another
+        // path, so this reader exists only in release builds.
+        #[cfg(not(feature = "dev-desktop-approval"))]
+        assert!(
+            !handler
+                .has_current_config_desktop_stamp(ctx.connection_id)
+                .await
+        );
+
+        // Even a test-build stamp that reached the map is not a reviewer.
+        handler
+            .config_desktop_stamps
+            .lock()
+            .unwrap()
+            .insert(ctx.connection_id, stamp);
+        #[cfg(not(feature = "dev-desktop-approval"))]
+        assert!(
+            !handler
+                .has_current_config_desktop_stamp(ctx.connection_id)
+                .await
+        );
+    }
+
+    #[tokio::test]
     async fn windows_restart_survives_and_reconnects_unstamped() {
         // Installed-service restart at the handler level: entries die with the
         // daemon because they are memory-only. The launched process survives
         // outside the module job, and its new connection is plain `direct`.
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let handler = ControlHandler::default()
-            .with_test_operator_app_policy(windows_policy(notepad()))
-            .with_test_windows_verifier(accept_verifier(std::sync::Arc::clone(&seen), "1.2.10"));
+        let path = copy_test_exe("restart");
+        let handler = with_app_fixture(
+            ControlHandler::default()
+                .with_test_operator_app_policy(windows_policy(path.clone()))
+                .with_test_checksum_build(&path),
+        );
         let pid = launched_pid_of(&call_app_open(&handler, TEST_APP).await[0]);
         drop(handler);
 
@@ -1575,5 +1729,6 @@ mod windows_tests {
             "a post-restart connection is unstamped"
         );
         stop_windows_process(pid);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

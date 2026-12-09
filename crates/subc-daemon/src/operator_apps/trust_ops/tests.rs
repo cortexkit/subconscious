@@ -206,7 +206,7 @@ async fn app_trust_recognizes_only_the_approved_build_and_revokes_new_stamps() {
     let bind_stamp = handler
         .route_operator_app(approved.connection_id, Some(&caps), "test", "test")
         .await
-        .and_then(|candidate| candidate.into_current_stamp())
+        .and_then(|candidate| candidate.into_current_stamp(&handler.launch_table))
         .unwrap();
     assert_eq!(
         serde_json::to_value(bind_stamp.app).unwrap(),
@@ -256,7 +256,7 @@ async fn app_trust_recognizes_only_the_approved_build_and_revokes_new_stamps() {
     assert!(handler
         .route_operator_app(approved.connection_id, Some(&caps), "test", "test")
         .await
-        .and_then(|candidate| candidate.into_current_stamp())
+        .and_then(|candidate| candidate.into_current_stamp(&handler.launch_table))
         .is_none());
     assert!(closed
         .try_recv()
@@ -298,7 +298,7 @@ async fn app_trust_recognizes_only_the_approved_build_and_revokes_new_stamps() {
     assert!(prompts[0].contains("Version: 1.2.3"));
     assert!(prompts[0].contains("Build time: 2026-11-29T12:00:00Z"));
     assert!(prompts[0].contains(&format!("Code hash: {}\n", &expected_hash[..16])));
-    assert!(prompts[0].contains("Only approve a build you just built or installed."));
+    assert!(prompts[0].ends_with("Only approve a build you just built or installed"));
 }
 
 #[test]

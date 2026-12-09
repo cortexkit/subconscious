@@ -150,7 +150,10 @@ mod tests {
         let mut found = BTreeMap::new();
         inventory(&root, &root, &mut found);
         let expected = BTreeMap::from([
-            ("app_open.rs", 2),
+            // Linux places the launched app in a systemd scope through the session bus
+            // (DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR); the other two are
+            // `test-support` fixtures that pause or rewrite a launch.
+            ("app_open.rs", 4),
             // Resource-accounting helper inputs, never daemon startup overrides.
             ("bin/ckdev-resource-helper.rs", 2),
             // The named operator-app harness is read only by a ckdev test daemon.
@@ -169,10 +172,14 @@ mod tests {
             ("control/supervisor_reads_vectors.rs", 2),
             ("daemon_config.rs", 4),
             ("live_children.rs", 1),
+            // `SUBC_TEST_LINUX_APP_ENABLED`, compiled only with `test-support`.
+            ("operator_apps.rs", 1),
+            // `SUBC_TEST_YAMA_PTRACE_SCOPE`, compiled only with `test-support`.
+            ("operator_apps/linux_stamp.rs", 1),
             // The trust prompt shows the home folder as `~`; display only.
             ("operator_apps/trust_ops.rs", 1),
             // `UPDATE_GOLDEN` rewrites the app-trust samples; test-only.
-            ("operator_apps/vectors.rs", 2),
+            ("operator_apps/vectors.rs", 4),
             ("privileged_prompt.rs", 1),
             // Ignored benchmark inputs, not startup overrides.
             ("resource_totals/latency_bench.rs", 2),

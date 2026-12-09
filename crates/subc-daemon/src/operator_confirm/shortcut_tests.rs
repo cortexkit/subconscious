@@ -1566,13 +1566,12 @@ async fn windows_app_open_replacement_while_paused_after_revalidation_never_gran
                     app: "app",
                     requirement: "always",
                     floor: semver::Version::new(1, 2, 10),
-                    windows_publisher: Some("test-publisher"),
-                    windows_path: Some(path),
+                    windows_path: Some(path.clone()),
                     linux_path: None,
                     windows_breakaway: false,
                     linux_force_direct: false,
                 })
-                .with_test_windows_verifier(Arc::new(|_, _| Ok("1.2.10".into()))),
+                .with_test_checksum_build(&path),
         );
         f.context.launches = f.f.handler.launch_table.clone();
         let (client, _rx) = ctx_fn(902);

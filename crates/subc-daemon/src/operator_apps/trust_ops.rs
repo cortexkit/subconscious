@@ -1,12 +1,15 @@
-//! Owner-local control operations for the macOS trusted-build list.
+//! Owner-local control operations for the trusted-build list.
 
 use super::*;
+#[cfg(target_os = "macos")]
 use crate::operator_apps::dev_builds::{self, IDENTIFIER};
 use crate::operator_confirm::DeclineKey;
 use subc_control::{
     AppTrustReply, AppTrustRequest, AppTrustedReply, AppTrustedRequest, AppUntrustReply,
-    AppUntrustRequest, TrustedAppBuild,
 };
+#[cfg(target_os = "macos")]
+use subc_control::{AppUntrustRequest, TrustedAppBuild};
+#[cfg(target_os = "macos")]
 use subc_os::local_peer::{check_dev_app_bundle, AppBundleError};
 
 const DENIED: &str = "Only an owner-local connection can manage trusted app builds.";
@@ -31,6 +34,7 @@ impl Refusal {
 }
 
 impl ControlHandler {
+    #[cfg(target_os = "macos")]
     pub(super) async fn handle_app_trust_ops(
         &self,
         ctx: &RouteCtx,
@@ -110,6 +114,7 @@ impl ControlHandler {
         local && self.config_owner_connection(connection)
     }
 
+    #[cfg(target_os = "macos")]
     async fn handle_app_trust(
         &self,
         ctx: &RouteCtx,
@@ -216,13 +221,20 @@ impl ControlHandler {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn trust_prompt(
     entry: &TrustedAppBuild,
     bundle: &std::path::Path,
     caller: &CallerIdentity,
     home: Option<&std::path::Path>,
 ) -> String {
-    let requester = caller.executable().map_or_else(
+    let requester = prompt_requester(caller, home);
+    format!("trust an Alfonso Desktop development build.\nApp: {}\nRequested by: {requester}\nVersion: {}\nBuild time: {}\nCode hash: {}\nOnly approve a build you just built or installed",
+        prompt_path(bundle, home), entry.version, entry.build_time.as_deref().unwrap_or("unknown"), &entry.cdhash[..16])
+}
+
+fn prompt_requester(caller: &CallerIdentity, home: Option<&std::path::Path>) -> String {
+    caller.executable().map_or_else(
         || "Unknown local program".into(),
         |path| {
             let name = path
@@ -231,9 +243,7 @@ fn trust_prompt(
                 .unwrap_or_else(|| "Unknown executable".into());
             format!("{name} ({})", prompt_path(path, home))
         },
-    );
-    format!("trust an Alfonso Desktop development build.\nApp: {}\nRequested by: {requester}\nVersion: {}\nBuild time: {}\nCode hash: {}\nOnly approve a build you just built or installed.",
-        prompt_path(bundle, home), entry.version, entry.build_time.as_deref().unwrap_or("unknown"), &entry.cdhash[..16])
+    )
 }
 
 fn prompt_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
@@ -280,12 +290,14 @@ fn refusal(frame: &Frame, error: Refusal) -> Result<Frame, RouterError> {
     control_error_frame(frame, error.code, error.message)
 }
 
+#[cfg(target_os = "macos")]
 fn scan_slots(store: &dev_builds::TrustedBuilds) -> &Arc<tokio::sync::Semaphore> {
     store
         .scan_slots
         .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
 }
 
+#[cfg(target_os = "macos")]
 async fn scan_bundle<T: Send + 'static>(
     store: &dev_builds::TrustedBuilds,
     work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
@@ -316,6 +328,10 @@ async fn keychain_work<T: Send + 'static>(
     })?
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 #[path = "trust_ops/tests.rs"]
 mod tests;
+
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "trust_ops/checksum.rs"]
+mod checksum;

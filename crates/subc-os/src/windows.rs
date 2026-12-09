@@ -19,7 +19,8 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     },
     System::{
         Diagnostics::ToolHelp::{
@@ -90,10 +91,14 @@ pub enum ImageAgreement {
 }
 
 fn open_image(path: &Path) -> io::Result<File> {
+    open_image_with_sharing(path, FILE_SHARE_READ | FILE_SHARE_WRITE)
+}
+
+fn open_image_with_sharing(path: &Path, share: u32) -> io::Result<File> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         // Omitting FILE_SHARE_DELETE pins the name across CreateProcessW.
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .share_mode(share)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let mut attributes: FILE_ATTRIBUTE_TAG_INFO = Default::default();
@@ -122,11 +127,23 @@ impl ExecutableCapture {
     /// Open the resolved spawn path before CreateProcessW. The caller must use
     /// `path()` for the suspended spawn, then bind before resuming the child.
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_with_sharing(path, FILE_SHARE_READ | FILE_SHARE_WRITE)
+    }
+
+    /// Pin the bytes as well as the file identity for a checksum-verified launch.
+    pub fn open_immutable(path: &Path) -> io::Result<Self> {
+        Self::open_with_sharing(path, FILE_SHARE_READ)
+    }
+
+    fn open_with_sharing(path: &Path, share: u32) -> io::Result<Self> {
         // Reject the supplied leaf before canonicalizing: canonicalize would hide
         // a symlink or other leaf reparse point by resolving its target.
-        let supplied = open_image(path)?;
+        let supplied = open_image_with_sharing(path, share)?;
         let path = std::fs::canonicalize(path)?;
-        let file = open_image(&path)?;
+        let file = open_image_with_sharing(&path, share)?;
+        if share == FILE_SHARE_READ && !file.metadata()?.is_file() {
+            return Err(io::Error::other("executable is not a regular file"));
+        }
         let identity = identity(&file)?;
         if identity != self::identity(&supplied)? {
             return Err(io::Error::other(
@@ -144,10 +161,71 @@ impl ExecutableCapture {
         &self.path
     }
 
+    /// Read the held file, not a fresh open of its path.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// Advisory version-resource metadata. Keep it separate from the digest:
+    /// executable metadata describes the build but cannot identify its bytes.
+    pub fn file_version(&self) -> Option<(String, Option<u64>)> {
+        use std::{os::windows::ffi::OsStrExt as _, ptr};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+        };
+
+        let path: Vec<u16> = self.path.as_os_str().encode_wide().chain([0]).collect();
+        let mut unused = 0;
+        // SAFETY: path includes a NUL terminator and unused is a valid out parameter.
+        let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), &mut unused) };
+        if size == 0 || size > 1024 * 1024 {
+            return None;
+        }
+        let mut bytes = vec![0_u8; size as usize];
+        // SAFETY: bytes is writable for exactly size bytes and path is NUL terminated.
+        if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, bytes.as_mut_ptr().cast()) } == 0 {
+            return None;
+        }
+        let mut data = ptr::null_mut();
+        let mut length = 0;
+        let root = [b'\\' as u16, 0];
+        // SAFETY: bytes holds the API's version resource, root is NUL terminated,
+        // and the two out parameters remain live for the call.
+        if unsafe { VerQueryValueW(bytes.as_ptr().cast(), root.as_ptr(), &mut data, &mut length) }
+            == 0
+            || data.is_null()
+            || (length as usize) < size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        // SAFETY: the successful query returns the fixed-version block within
+        // bytes. Read by value so neither alignment nor an escaping borrow is needed.
+        let info = unsafe { data.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
+        if info.dwSignature != 0xfeef_04bd {
+            return None;
+        }
+        let version = format!(
+            "{}.{}.{}.{}",
+            info.dwFileVersionMS >> 16,
+            info.dwFileVersionMS & 0xffff,
+            info.dwFileVersionLS >> 16,
+            info.dwFileVersionLS & 0xffff
+        );
+        let time = (u64::from(info.dwFileDateMS) << 32) | u64::from(info.dwFileDateLS);
+        let seconds = (time / 10_000_000).checked_sub(11_644_473_600);
+        Some((version, seconds))
+    }
+
     /// Bind while the child is suspended. `child` must be the handle returned by
     /// the spawn, not a process reopened by PID. The file lock is released only
     /// after the child's handle and creation time have been retained.
     pub fn bind(self, child: &std::process::Child) -> io::Result<SpawnedImage> {
+        self.bind_held(child)
+    }
+
+    /// Bind without releasing the capture, so the caller can compare the
+    /// suspended image while the file remains locked against writes.
+    pub fn bind_held(&self, child: &std::process::Child) -> io::Result<SpawnedImage> {
         let handle = child.as_raw_handle();
         // SAFETY: AsRawHandle borrows a live child process handle for this call.
         let borrowed = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(handle) };
@@ -179,20 +257,343 @@ impl ExecutableCapture {
         self.bind_owned(pid, handle.try_clone_to_owned()?)
     }
 
-    fn bind_owned(self, pid: u32, handle: OwnedHandle) -> io::Result<SpawnedImage> {
+    fn bind_owned(&self, pid: u32, handle: OwnedHandle) -> io::Result<SpawnedImage> {
         let process = Process { pid, handle };
         let start_time = observe(&process)
             .ok_or_else(|| io::Error::other("spawned process identity unavailable"))?
             .start_time;
-        // Keep the executable locked until the identity is bound to the process.
-        drop(self.file);
         Ok(SpawnedImage {
             process,
-            path: self.path,
+            path: self.path.clone(),
             start_time,
             identity: self.identity,
         })
     }
+}
+
+/// A daemon-made copy of a verified executable, held open for reading with
+/// neither write nor delete sharing, so its bytes and name cannot change
+/// while it is held. Launching the copy instead of the original means the
+/// process image comes from a file object nobody else ever had open for
+/// writing, rather than from a path or a cached image section another
+/// program could have prepared.
+#[derive(Debug)]
+pub struct PrivateExecutableCopy {
+    file: File,
+    path: PathBuf,
+    identity: WindowsFileIdentity,
+    // The copy's folder and each of its ancestors up to the caller's anchor,
+    // opened without delete sharing, so none of them can be renamed or
+    // removed while the copy is held: the path to the copy keeps naming it.
+    _folders: Vec<File>,
+}
+
+impl ExecutableCapture {
+    /// `open_immutable` for a file the daemon will copy and launch. Also
+    /// refuses a file that is not on a fixed local volume (a network share or
+    /// other remote file system may serve different bytes to different
+    /// reads) and a path with a reparse point (symbolic link, junction or
+    /// mount point) among its folders, before or after resolution.
+    pub fn open_local_immutable(path: &Path) -> io::Result<Self> {
+        refuse_reparse_ancestors(path)?;
+        let capture = Self::open_immutable(path)?;
+        refuse_reparse_ancestors(&capture.path)?;
+        require_fixed_volume(&capture.path)?;
+        Ok(capture)
+    }
+
+    /// Copy at most `limit` bytes of the held file into a new file in a new
+    /// owner-only subfolder of `parent`, which must already be a private
+    /// folder on a fixed local drive. A source longer than `limit` fails with
+    /// `ErrorKind::FileTooLarge` and leaves nothing behind.
+    ///
+    /// No other handle to the copy can exist while it is written: the writer
+    /// shares nothing. Before the writer closes, the copy's DACL is sealed so
+    /// that the same user may only read, run and delete it, never write it,
+    /// and the new folder's DACL is sealed so nothing can be added beside the
+    /// copy (it is the app's DLL folder). The copy is then reopened for
+    /// reading with read-only sharing and checked to be the same file.
+    ///
+    /// The returned copy also holds every folder from the copy's own up to
+    /// and including `hold_up_to` (an ancestor of `parent`) without delete
+    /// sharing, so none of them can be renamed while the copy is held.
+    pub fn copy_private(
+        &self,
+        parent: &Path,
+        hold_up_to: &Path,
+        limit: u64,
+    ) -> io::Result<PrivateExecutableCopy> {
+        use std::io::{Read as _, Seek as _, Write as _};
+        if !parent.starts_with(hold_up_to) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the held ancestor does not contain the copies folder",
+            ));
+        }
+        require_fixed_volume(parent)?;
+        crate::windows_acl::verify_private_dir(parent)?;
+        let folder = parent.join(unique_folder_name());
+        crate::windows_acl::create_private_directory_exclusive(&folder)?;
+        let name = self
+            .path
+            .file_name()
+            .ok_or_else(|| io::Error::other("executable path has no file name"))?;
+        let path = folder.join(name);
+        let copied = (|| {
+            let mut folders = vec![open_folder_pinned(&folder, true)?];
+            for ancestor in parent.ancestors() {
+                folders.push(open_folder_pinned(ancestor, false)?);
+                if ancestor == hold_up_to {
+                    break;
+                }
+            }
+            let mut writer = create_exclusive(&path)?;
+            let mut source = &self.file;
+            source.rewind()?;
+            let mut remaining = limit.saturating_add(1);
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let want = buffer
+                    .len()
+                    .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+                let read = match source.read(&mut buffer[..want]) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                };
+                remaining -= read as u64;
+                if remaining == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::FileTooLarge,
+                        "executable is larger than the launch limit",
+                    ));
+                }
+                writer.write_all(&buffer[..read])?;
+            }
+            writer.flush()?;
+            let written = identity(&writer)?;
+            crate::windows_acl::seal_handle_dacl(
+                writer.as_raw_handle(),
+                crate::windows_acl::SEALED_FILE_ACCESS,
+            )?;
+            crate::windows_acl::seal_handle_dacl(
+                folders[0].as_raw_handle(),
+                crate::windows_acl::SEALED_FOLDER_ACCESS,
+            )?;
+            drop(writer);
+            let file = open_image_with_sharing(&path, FILE_SHARE_READ)?;
+            if identity(&file)? != written {
+                return Err(io::Error::other("the executable copy was replaced"));
+            }
+            Ok(PrivateExecutableCopy {
+                file,
+                path: path.clone(),
+                identity: written,
+                _folders: folders,
+            })
+        })();
+        if copied.is_err() {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+        copied
+    }
+}
+
+impl PrivateExecutableCopy {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Read the held copy, not a fresh open of its path.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// The folder created for this copy; launch the copy with it as the
+    /// working folder so nothing else sits beside the image.
+    pub fn folder(&self) -> &Path {
+        self.path
+            .parent()
+            .expect("a copy always lives in its own folder")
+    }
+
+    /// Whether `child`'s mapped image is this held copy: the image path the
+    /// kernel reports for the suspended process must open to the same file.
+    /// The held handle denies renaming the copy and its folder, so that
+    /// name cannot have pointed at anything else since creation.
+    pub fn is_image_of(&self, child: &crate::windows_spawn::Child) -> io::Result<bool> {
+        let image = child.image_path()?;
+        let file = open_image_with_sharing(&image, FILE_SHARE_READ)?;
+        Ok(identity(&file)? == self.identity)
+    }
+}
+
+/// Remove copy folders under `parent` created at least `older_than` ago. A
+/// folder whose copy is still running cannot be removed and is kept for
+/// later; the age keeps a launch in progress (in this or another daemon)
+/// from losing its copy.
+pub fn remove_stale_private_copies(parent: &Path, older_than: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry.metadata().is_ok_and(|metadata| {
+            metadata.is_dir()
+                && metadata
+                    .created()
+                    .ok()
+                    .and_then(|created| created.elapsed().ok())
+                    .is_some_and(|age| age >= older_than)
+        });
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn unique_folder_name() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!(
+        "{}-{nanos}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Create `path` as a new owner-only file, open for writing (and for sealing
+/// its DACL) with no sharing, so no other handle to it can exist while the
+/// bytes are written.
+fn create_exclusive(path: &Path) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        WRITE_DAC,
+    };
+    let name = crate::windows_acl::wide(path)?;
+    crate::windows_acl::with_security(false, |attributes| {
+        // SAFETY: name is terminated and attributes reference live security
+        // storage. CREATE_NEW never opens an existing file or reparse point.
+        let raw = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC,
+                0,
+                attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateFileW returned a new owned handle; File takes ownership.
+        Ok(unsafe { File::from_raw_handle(raw) })
+    })
+}
+
+/// Open a folder for listing without delete sharing, which denies renaming
+/// or removing it while the handle is open. `rewrite_dacl` adds `WRITE_DAC`
+/// so the caller can seal the folder through this handle.
+fn open_folder_pinned(path: &Path, rewrite_dacl: bool) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ, WRITE_DAC,
+    };
+    let access = if rewrite_dacl {
+        FILE_GENERIC_READ | WRITE_DAC
+    } else {
+        FILE_GENERIC_READ
+    };
+    let folder = std::fs::OpenOptions::new()
+        .access_mode(access)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if attributes(&folder)? & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "folder is a reparse point",
+        ));
+    }
+    Ok(folder)
+}
+
+fn attributes(file: &File) -> io::Result<u32> {
+    let mut attributes: FILE_ATTRIBUTE_TAG_INFO = Default::default();
+    // SAFETY: file owns a live handle; the output buffer has the requested layout and size.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&mut attributes as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(attributes.FileAttributes)
+}
+
+/// Refuse a path whose folders include a reparse point. The volume root is
+/// not checked: it is where the path starts, not a redirection inside it.
+fn refuse_reparse_ancestors(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    for folder in path.ancestors().skip(1) {
+        if folder.as_os_str().is_empty() || folder.parent().is_none() {
+            continue;
+        }
+        let handle = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(folder)?;
+        if attributes(&handle)? & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is a reparse point", folder.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse anything but a drive-letter path on a fixed local disk.
+fn require_fixed_volume(path: &Path) -> io::Result<()> {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_FIXED: u32 = 3;
+    let letter = match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "executable is not on a local drive",
+                ))
+            }
+        },
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "executable path has no drive",
+            ))
+        }
+    };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: root is a NUL-terminated drive root.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "executable is not on a fixed local drive",
+        ));
+    }
+    Ok(())
 }
 
 impl SpawnedImage {
@@ -276,6 +677,12 @@ fn times(handle: HANDLE) -> Option<(u64, u64, u64)> {
     let ticks =
         |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
     Some((ticks(creation), ticks(kernel), ticks(user)))
+}
+
+/// The creation time of the process behind a live handle, in the units
+/// `observe` reports as `start_time`.
+pub(crate) fn creation_time(handle: HANDLE) -> Option<u64> {
+    times(handle).map(|(creation, _, _)| creation)
 }
 
 pub(crate) fn cumulative_cpu_ms(process: &Process) -> Option<u64> {

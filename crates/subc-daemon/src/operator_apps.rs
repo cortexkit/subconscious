@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", test))]
 use subc_os::local_peer::CapturedPeer;
 #[cfg(any(target_os = "macos", test))]
 use subc_os::local_peer::ObservedPeer;
@@ -23,6 +23,9 @@ use tokio::sync::watch;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod dev_builds;
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) mod checksum_builds;
 
 pub const MACOS_OPERATOR_APP_ENABLED: bool = true;
 pub const WINDOWS_OPERATOR_APP_ENABLED: bool = false;
@@ -75,7 +78,6 @@ pub struct CompiledApp {
     pub macos_bundle: &'static str,
     pub windows_executable: &'static str,
     pub linux_executable: &'static str,
-    pub windows_publisher: Option<&'static str>,
     pub windows_path: Option<&'static str>,
     pub linux_path: Option<&'static str>,
     pub linux_release_index_identity: Option<&'static str>,
@@ -88,7 +90,6 @@ pub const COMPILED_APP: CompiledApp = CompiledApp {
     macos_bundle: "Alfonso.app",
     windows_executable: "Alfonso.exe",
     linux_executable: "alfonso-desktop",
-    windows_publisher: None,
     windows_path: None,
     linux_path: None,
     linux_release_index_identity: Some("alfonso-desktop"),
@@ -144,6 +145,8 @@ pub(crate) struct OperatorAppStamp {
     /// stamps derived from a live Windows or Linux launch entry. macOS stamps carry
     /// `None` and check the captured audit token instead.
     pub(crate) launch_incarnation: Option<u64>,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) test_launch: bool,
     #[cfg(target_os = "linux")]
     linux_launch: bool,
 }
@@ -275,6 +278,8 @@ impl OperatorAppStamp {
             #[cfg(all(test, target_os = "macos"))]
             delivery_fixture: false,
             launch_incarnation: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            test_launch: false,
             #[cfg(target_os = "linux")]
             linux_launch: false,
         }
@@ -282,20 +287,25 @@ impl OperatorAppStamp {
 
     /// A stamp for a pipe client whose pid matches a live Windows launch entry.
     #[cfg(windows)]
-    pub(crate) fn launch_stamp(app: OperatorApp, _peer: CapturedPeer, incarnation: u64) -> Self {
+    pub(crate) fn launch_stamp(app: OperatorApp, launch: crate::app_open::LiveLaunch) -> Self {
         Self {
             app,
             generation: Default::default(),
-            launch_incarnation: Some(incarnation),
+            launch_incarnation: Some(launch.incarnation),
+            test_launch: launch.test_build,
         }
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn linux_launch_stamp(app: OperatorApp, incarnation: u64) -> Self {
+    pub(crate) fn linux_launch_stamp(
+        app: OperatorApp,
+        launch: crate::app_open::LiveLaunch,
+    ) -> Self {
         Self {
             app,
             generation: Default::default(),
-            launch_incarnation: Some(incarnation),
+            launch_incarnation: Some(launch.incarnation),
+            test_launch: launch.test_build,
             linux_launch: true,
         }
     }
@@ -303,6 +313,10 @@ impl OperatorAppStamp {
     /// Which platform switch gates delivering this stamp on `route.bind`.
     /// The switch is checked at delivery without dropping connections.
     pub(crate) fn delivery_enabled(&self, policy: &OperatorAppPolicy) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.test_launch {
+            return true;
+        }
         #[cfg(target_os = "linux")]
         if self.linux_launch {
             return policy.linux_enabled;
@@ -365,6 +379,19 @@ impl OperatorAppStamp {
 
     pub(crate) fn same_generation(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.generation, &other.generation)
+    }
+
+    /// Whether this stamp may act as the trusted desktop reviewer for daemon
+    /// settings. Only a release build may: a macOS development build or a
+    /// Windows or Linux test build carries operator_app at most.
+    #[cfg_attr(feature = "dev-desktop-approval", allow(dead_code))]
+    pub(crate) fn may_review_config(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return !self.is_dev_build();
+        #[cfg(any(windows, target_os = "linux"))]
+        return !self.test_launch;
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        return true;
     }
 
     #[cfg(target_os = "macos")]
@@ -628,6 +655,8 @@ pub(crate) struct OperatorAppPolicy {
     requirement: &'static str,
     #[cfg(target_os = "macos")]
     pub(crate) trusted_builds: std::sync::Arc<dev_builds::TrustedBuilds>,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) checksum_builds: std::sync::Arc<checksum_builds::ChecksumBuilds>,
     #[cfg(any(target_os = "macos", windows, test))]
     floor: Version,
     #[cfg(all(test, target_os = "macos"))]
@@ -640,10 +669,22 @@ pub(crate) struct OperatorAppPolicy {
     pub linux_path: Option<std::path::PathBuf>,
     #[cfg(target_os = "linux")]
     pub(crate) linux_release_index_dir: Option<std::path::PathBuf>,
+    #[cfg(windows)]
+    pub(crate) windows_release_index_dir: Option<std::path::PathBuf>,
+    /// The daemon-private folder that holds the copies Windows launches run
+    /// from. Each launch copies the verified executable into its own
+    /// owner-only subfolder here and starts that copy.
+    #[cfg(windows)]
+    pub(crate) windows_launch_copies: Option<std::path::PathBuf>,
+    /// The highest folder a launch holds against renaming while its copy is
+    /// in use: the data home (normally `AppData\Local`) that contains the
+    /// copies folder.
+    #[cfg(windows)]
+    pub(crate) windows_launch_anchor: Option<std::path::PathBuf>,
     #[cfg(target_os = "linux")]
     pub(crate) linux_floor: Version,
-    #[cfg(all(target_os = "linux", test))]
-    pub(crate) linux_test_key: Option<[u8; 32]>,
+    #[cfg(all(any(windows, target_os = "linux"), test))]
+    pub(crate) release_index_test_key: Option<[u8; 32]>,
     #[cfg(all(target_os = "linux", test))]
     pub(crate) linux_test_pause: Option<std::path::PathBuf>,
     /// Whether the Windows spawn sets `CREATE_BREAKAWAY_FROM_JOB`.
@@ -679,6 +720,8 @@ impl Default for OperatorAppPolicy {
             requirement: MACOS_REQUIREMENT,
             #[cfg(target_os = "macos")]
             trusted_builds: Default::default(),
+            #[cfg(any(windows, target_os = "linux"))]
+            checksum_builds: Default::default(),
             #[cfg(any(target_os = "macos", windows, test))]
             floor: effective_release_floor(),
             #[cfg(all(test, target_os = "macos"))]
@@ -692,10 +735,27 @@ impl Default for OperatorAppPolicy {
             linux_path: COMPILED_APP.linux_path.map(std::path::PathBuf::from),
             #[cfg(target_os = "linux")]
             linux_release_index_dir: paths.map(|paths| paths.release_index_dir()),
+            #[cfg(windows)]
+            windows_release_index_dir: {
+                let home = crate::daemon_config::default_data_home();
+                home.is_absolute()
+                    .then(|| home.join("cortexkit/release-index"))
+            },
+            #[cfg(windows)]
+            windows_launch_copies: {
+                let home = crate::daemon_config::default_data_home();
+                home.is_absolute()
+                    .then(|| home.join("cortexkit/app-launch"))
+            },
+            #[cfg(windows)]
+            windows_launch_anchor: {
+                let home = crate::daemon_config::default_data_home();
+                home.is_absolute().then_some(home)
+            },
             #[cfg(target_os = "linux")]
             linux_floor: cortexkit_release_index::linux::linux_release_floor(),
-            #[cfg(all(target_os = "linux", test))]
-            linux_test_key: None,
+            #[cfg(all(any(windows, target_os = "linux"), test))]
+            release_index_test_key: None,
             #[cfg(all(target_os = "linux", test))]
             linux_test_pause: None,
             windows_breakaway: true,
@@ -714,8 +774,8 @@ impl OperatorAppPolicy {
         self.app.id
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn linux_release_index_identity(&self) -> Option<&'static str> {
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn release_index_identity(&self) -> Option<&'static str> {
         self.app.linux_release_index_identity
     }
 
@@ -739,15 +799,6 @@ impl OperatorAppPolicy {
             AppOpenPlatform::Linux => self.linux_enabled,
             AppOpenPlatform::Other => false,
         }
-    }
-
-    /// The expected Authenticode publisher for the installed Windows binary.
-    /// `None` (the production value until a certificate exists) verifies
-    /// nothing: with a test table the tests supply it, with the production
-    /// table `app.open` never reaches verification.
-    #[cfg(windows)]
-    pub(crate) fn windows_publisher(&self) -> Option<&'static str> {
-        self.app.windows_publisher
     }
 
     #[cfg(test)]
@@ -949,7 +1000,6 @@ pub struct TestOperatorAppPolicy {
     pub app: &'static str,
     pub requirement: &'static str,
     pub floor: Version,
-    pub windows_publisher: Option<&'static str>,
     pub windows_path: Option<std::path::PathBuf>,
     pub linux_path: Option<std::path::PathBuf>,
     pub windows_breakaway: bool,
@@ -966,13 +1016,23 @@ impl From<TestOperatorAppPolicy> for OperatorAppPolicy {
             phone_enabled: PHONE_OPERATOR_ENABLED,
             app: CompiledApp {
                 id: Some(test.app),
-                windows_publisher: test.windows_publisher,
                 ..COMPILED_APP
             },
             #[cfg(target_os = "macos")]
             requirement: test.requirement,
             #[cfg(target_os = "macos")]
             trusted_builds: Default::default(),
+            #[cfg(any(windows, target_os = "linux"))]
+            checksum_builds: std::sync::Arc::new({
+                #[cfg(test)]
+                {
+                    checksum_builds::ChecksumBuilds::memory(Vec::new())
+                }
+                #[cfg(not(test))]
+                {
+                    checksum_builds::ChecksumBuilds::new(None)
+                }
+            }),
             #[cfg(target_os = "linux")]
             linux_floor: test.floor.clone(),
             #[cfg(any(target_os = "macos", windows, test))]
@@ -985,8 +1045,20 @@ impl From<TestOperatorAppPolicy> for OperatorAppPolicy {
             linux_path: test.linux_path,
             #[cfg(target_os = "linux")]
             linux_release_index_dir: None,
-            #[cfg(all(target_os = "linux", test))]
-            linux_test_key: None,
+            #[cfg(windows)]
+            windows_release_index_dir: None,
+            #[cfg(windows)]
+            windows_launch_copies: Some(
+                std::env::temp_dir()
+                    .join(format!("subc-app-launch-{}", std::process::id()))
+                    .join("cortexkit/app-launch"),
+            ),
+            #[cfg(windows)]
+            windows_launch_anchor: Some(
+                std::env::temp_dir().join(format!("subc-app-launch-{}", std::process::id())),
+            ),
+            #[cfg(all(any(windows, target_os = "linux"), test))]
+            release_index_test_key: None,
             #[cfg(all(target_os = "linux", test))]
             linux_test_pause: None,
             windows_breakaway: test.windows_breakaway,

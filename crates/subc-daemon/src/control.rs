@@ -152,7 +152,7 @@ use module_operations::parse_module_control_request_from_module;
 use module_operations::MODULE_TO_SUBC_UNADVERTISED_OPS;
 mod advertised_ops;
 use advertised_ops::*;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[path = "operator_apps/trust_ops.rs"]
 mod app_trust_ops;
 #[cfg(test)]
@@ -318,7 +318,7 @@ pub struct ControlHandler {
     build_class_warned: Arc<Mutex<HashSet<ConnectionId>>>,
     observed_peers: Arc<Mutex<HashMap<ConnectionId, ObservedPeer>>>,
     captured_peers: Arc<Mutex<HashMap<ConnectionId, Arc<peer_identity::PeerCapture>>>>,
-    config_desktop_stamps:
+    pub(crate) config_desktop_stamps:
         Arc<Mutex<HashMap<ConnectionId, crate::operator_apps::OperatorAppStamp>>>,
     local_connections: Arc<Mutex<HashSet<ConnectionId>>>,
     pub(crate) operator_app_policy: crate::operator_apps::OperatorAppPolicy,
@@ -372,12 +372,7 @@ pub struct ControlHandler {
     #[cfg(all(test, unix))]
     settings_poll_test_idle:
         Option<tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>>,
-    /// Test-only Windows signature and flash hooks. Production builds carry
-    /// neither: with the publisher unset, the production table never reaches
-    /// verification, and the default attention hook only logs.
-    #[allow(dead_code)]
-    #[cfg(windows)]
-    pub(crate) windows_verify: Option<crate::app_open::WindowsVerifyFn>,
+    /// Test-only attention hook. The default only logs.
     #[allow(dead_code)]
     #[cfg(windows)]
     pub(crate) windows_flash: Option<crate::app_open::WindowsFlashFn>,
@@ -391,6 +386,11 @@ pub struct ControlHandler {
     /// refused launch started no process. Unit tests only.
     #[cfg(all(test, windows))]
     pub(crate) windows_spawn_attempts: Arc<std::sync::atomic::AtomicU64>,
+    /// Test-only arguments and extra environment for the launched app, so a
+    /// test can run its own binary as a long-lived app fixture. Production
+    /// launches pass no arguments and only the allowlisted environment.
+    #[cfg(all(test, windows))]
+    pub(crate) windows_app_fixture: Option<crate::app_open::WindowsAppFixture>,
     #[cfg(test)]
     caller_lookup: Option<TestCallerLookup>,
     /// The launch nonce each module connection presented at HELLO, which is how
@@ -600,13 +600,13 @@ impl ControlHandler {
             #[cfg(all(test, unix))]
             settings_poll_test_idle: None,
             #[cfg(windows)]
-            windows_verify: None,
-            #[cfg(windows)]
             windows_flash: None,
             #[cfg(windows)]
             windows_track: None,
             #[cfg(all(test, windows))]
             windows_spawn_attempts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(all(test, windows))]
+            windows_app_fixture: None,
             #[cfg(test)]
             caller_lookup: None,
             hello_launch_nonces: Arc::new(Mutex::new(HelloLaunchNonces::default())),
@@ -852,12 +852,13 @@ impl ControlHandler {
         self
     }
 
-    /// Inject the Windows signature check for tests. The injected check
-    /// answers the verified version string or the rejection reason; the
-    /// daemon enforces the floor itself on the returned version.
-    #[cfg(all(windows, any(test, feature = "test-support")))]
-    pub fn with_test_windows_verifier(mut self, verify: crate::app_open::WindowsVerifyFn) -> Self {
-        self.windows_verify = Some(verify);
+    #[cfg(all(windows, test))]
+    pub(crate) fn with_test_checksum_build(mut self, path: &std::path::Path) -> Self {
+        use crate::operator_apps::checksum_builds::{hash_image, ChecksumBuilds};
+        let digest = hash_image(std::fs::File::open(path).unwrap()).unwrap();
+        let record =
+            subc_control::ChecksumAppBuild::new(digest, path.to_str().unwrap().into(), None, 1);
+        self.operator_app_policy.checksum_builds = Arc::new(ChecksumBuilds::memory(vec![record]));
         self
     }
 
@@ -903,6 +904,16 @@ impl ControlHandler {
     ) -> Option<subc_protocol::peer::OperatorApp> {
         stamp
             .filter(|stamp| stamp.delivery_enabled(&self.operator_app_policy))
+            .filter(|_stamp| {
+                #[cfg(any(windows, target_os = "linux"))]
+                if _stamp.test_launch {
+                    return _stamp.launch_incarnation.is_some_and(|incarnation| {
+                        self.launch_table
+                            .is_live_incarnation(&_stamp.app.app, incarnation)
+                    });
+                }
+                true
+            })
             .map(|stamp| stamp.app.clone())
     }
 
@@ -1338,7 +1349,7 @@ impl ControlHandler {
                         )
                         .await;
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
                 if let Some(probe) = op.as_ref().filter(|p| {
                     matches!(
                         p.op.as_str(),

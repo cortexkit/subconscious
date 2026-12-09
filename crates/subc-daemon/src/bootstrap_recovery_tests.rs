@@ -790,7 +790,6 @@ fn adapt_control(mut handler: ControlHandler) -> ControlHandler {
             app,
             requirement: "always",
             floor: semver::Version::new(0, 0, 0),
-            windows_publisher: None,
             windows_path: None,
             linux_path: Some(std::env::current_exe().unwrap()),
             windows_breakaway: false,

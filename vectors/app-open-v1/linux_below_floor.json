@@ -1,7 +1,7 @@
 {
   "error": {
     "code": "app_verification_failed",
-    "message": "below_floor: app version does not meet the Linux release floor"
+    "message": "below_floor: app version does not meet the release floor"
   },
   "request": {
     "app": "alfonso-desktop",

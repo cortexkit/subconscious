@@ -30,19 +30,44 @@ pub(super) fn observe(pipe: BorrowedHandle<'_>, forced: ForcedFailures) -> Obser
 }
 
 pub(super) fn observe_local_process(pid: u32, forced: ForcedFailures) -> ObservedPeer {
+    observe_local_process_started(pid, forced).0
+}
+
+/// Observe the process and read its creation time through the same handle,
+/// so the time belongs to the process observed, not to a later one that
+/// reused its pid.
+pub(super) fn observe_local_process_started(
+    pid: u32,
+    forced: ForcedFailures,
+) -> (ObservedPeer, Option<u64>) {
     let Some(process) = open_process(pid) else {
-        return ObservedPeer::Unobserved;
+        return (ObservedPeer::Unobserved, None);
     };
     let Some(sid) = user_sid(&process).filter(|_| !forced.user) else {
-        return ObservedPeer::Unobserved;
+        return (ObservedPeer::Unobserved, None);
     };
     let exe = (!forced.exe).then(|| executable(&process)).flatten();
-    ObservedPeer::Observed(PeerObservation {
-        user: PeerUser::Sid(sid),
-        pid,
-        exe,
-        signing_id: None,
-    })
+    let started = crate::windows::creation_time(process.as_raw_handle());
+    (
+        ObservedPeer::Observed(PeerObservation {
+            user: PeerUser::Sid(sid),
+            pid,
+            exe,
+            signing_id: None,
+        }),
+        started,
+    )
+}
+
+/// The current time in the units of a process creation time. The precise
+/// clock matters: the coarse one can lag a process created moments ago.
+pub(super) fn now() -> u64 {
+    let mut time = windows_sys::Win32::Foundation::FILETIME::default();
+    // SAFETY: time is a writable FILETIME.
+    unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime(&mut time)
+    };
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
 fn open_process(pid: u32) -> Option<OwnedHandle> {

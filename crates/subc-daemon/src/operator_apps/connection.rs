@@ -111,6 +111,18 @@ impl PeerCapture {
             executable: self.peer.running_executable()?,
         })
     }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) fn local_caller(&self) -> Option<subc_os::socket_peer::SocketPeer> {
+        use subc_os::local_peer::ObservedPeer;
+        let ObservedPeer::Observed(peer) = self.peer.observation() else {
+            return None;
+        };
+        Some(subc_os::socket_peer::SocketPeer {
+            pid: peer.pid,
+            executable: peer.exe.clone()?,
+        })
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -191,7 +203,13 @@ pub(super) struct RouteOperatorApp {
 }
 
 impl RouteOperatorApp {
-    pub(super) fn into_current_stamp(self) -> Option<OperatorAppStamp> {
+    /// The stamp to attach to a route, or `None` when the trust it was
+    /// verified under was withdrawn since. Call it right before attaching.
+    pub(super) fn into_current_stamp(
+        self,
+        #[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_variables))]
+        launches: &crate::app_open::LaunchTable,
+    ) -> Option<OperatorAppStamp> {
         #[cfg(target_os = "macos")]
         if self
             .stamp
@@ -200,7 +218,23 @@ impl RouteOperatorApp {
         {
             return None;
         }
+        // A Windows or Linux stamp names a launch incarnation. An untrust or
+        // exit between verification and attachment ends that incarnation's
+        // eligibility, so the route is bound without the stamp.
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(incarnation) = self.stamp.launch_incarnation {
+            if !launches.is_live_incarnation(&self.stamp.app.app, incarnation) {
+                return None;
+            }
+        }
         Some(self.stamp)
+    }
+
+    /// A route candidate as `route_operator_app` returns it after
+    /// verification, for tests that change trust before attachment.
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    pub(super) fn verified_for_test(stamp: OperatorAppStamp) -> Self {
+        Self { stamp }
     }
 }
 
@@ -235,7 +269,13 @@ impl ControlHandler {
         self.record_observed_peer(connection, peer.observation().clone());
         #[cfg(windows)]
         {
-            if let Some(identity) = self.config_windows_launch_identity(&peer) {
+            if let Some(identity) = self
+                .config_windows_launch_identity(&peer)
+                // Only a release build may review daemon settings through the
+                // trusted desktop approval channel, as on macOS: a test build
+                // the person approved for operator_app is not a reviewer.
+                .filter(|identity| !identity.test_launch)
+            {
                 // Keep the connect-time incarnation; looking it up later from
                 // a numeric pipe-client PID could match a replacement process.
                 self.config_desktop_stamps
@@ -551,6 +591,41 @@ impl ControlHandler {
         });
     }
 
+    /// Close every connection from a live launch whose test-build approval
+    /// was withdrawn, which also ends the routes bound on it, as macOS does
+    /// for a revoked development build. Matching is by the launch pid, so a
+    /// connection that was never stamped from that process closes too.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) fn close_untrusted_launch_connections(&self) {
+        let pids = self.launch_table.revoked_test_pids();
+        if pids.is_empty() {
+            return;
+        }
+        let captures = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut stamps = self.operator_apps.lock().unwrap_or_else(|p| p.into_inner());
+        let mut reviewers = self
+            .config_desktop_stamps
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for (connection, capture) in captures.iter() {
+            if !capture
+                .observed_pid()
+                .is_some_and(|pid| pids.contains(&pid))
+            {
+                continue;
+            }
+            stamps.remove(connection);
+            reviewers.remove(connection);
+            self.forwarding.request_connection_close(
+                *connection,
+                CloseReason::new("app_untrusted", "The desktop build's trust was removed."),
+            );
+        }
+    }
+
     async fn current_stamp(
         &self,
         stamps: &StampMap,
@@ -582,10 +657,12 @@ impl ControlHandler {
     }
 
     #[cfg(not(feature = "dev-desktop-approval"))]
-    pub(super) async fn has_current_config_desktop_stamp(&self, connection: ConnectionId) -> bool {
+    pub(crate) async fn has_current_config_desktop_stamp(&self, connection: ConnectionId) -> bool {
         self.current_stamp(&self.config_desktop_stamps, connection, false)
             .await
-            .is_some()
+            // Checked again at use, so a test-build stamp can never review
+            // settings even if one reached the map.
+            .is_some_and(|stamp| stamp.may_review_config())
     }
 
     pub(super) async fn operator_shortcut_stamp(

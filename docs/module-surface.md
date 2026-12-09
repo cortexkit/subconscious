@@ -353,15 +353,24 @@ non-empty); it can be one frame older than the true head between writes.
 
 ### Linux operator-app trust and limits
 
-When Linux launch is enabled, `operator_app` on a bind means the daemon
+On Linux, `operator_app` on a bind means the daemon
 identified the local socket peer as the `alfonso-desktop` process it launched
-from a sealed image matching the signed release index. The kernel must still
+from a sealed image matching either the signed release index or a local test
+build approved with `ck app trust`. The kernel must still
 identify that peer, restrict ptrace, and show that the non-root app made
 itself non-dumpable. A later bind on the same connection can lose the stamp
 if a condition no longer holds. The app can see why in `connection.describe`'s
 `linux_app` diagnostic; the module never receives that field. See the
 [Linux launch and stamp reason tables](control-plane.md#linux-operator-app).
-The Linux switch and release floor currently admit no app.
+The Linux release switch and floor currently admit no release. The person's
+explicit test-build approval is separate. Revoking it with `ck app untrust`
+closes every daemon connection of the launch it approved, which ends the
+routes bound on them, and a bind that was verified before the revocation does
+not attach the stamp. A `route.bind` already queued to the module when the
+revocation lands can still carry `operator_app`; the module then sees the
+connection close. Test approvals use digest-only storage, so a program that
+can rewrite the user's daemon data folder can insert a record without the
+prompt. The held-image check still applies to every launch.
 
 The stamp defends against a same-user program that tampers with the kept
 index pair or installed app, or connects to the daemon socket posing as the
@@ -377,22 +386,96 @@ The stamp does not defend against:
   accessibility bus, including on Wayland.
 - Same-user calls to actions the app exports on the session bus, such as
   GApplication's `org.gtk.Actions`.
-- Library configuration in the user's home that loads code without using an
-  environment variable. The session environment allowlist does not close
-  these paths. The qualifying app release must close Vulkan implicit layers
-  and drivers, GTK 3 `settings.ini` modules, and GStreamer user plugins. The
-  daemon relies on the Linux release floor for those protections.
+- Library configuration in the user's home that loads code into a helper
+  process. The daemon checks only the digest of the app's main executable.
+  The app itself starts Vulkan without consulting loader layers, and the
+  daemon also sets `VK_LOADER_LAYERS_DISABLE=~implicit~` on every launch,
+  release or test build. That variable covers implicit layers only, and
+  loaders older than 1.3.234 ignore it. Driver manifests are not covered; in
+  its loader-free mode the app reads only the root-owned system driver
+  manifests. GTK and GStreamer run only in the app's page-view
+  helper, which clears its environment to its own allowlist; hardening that
+  helper against GTK 3 `settings.ini` modules and GStreamer user plugins is
+  the app's job, not the daemon's.
 
-The app must not replace its own process image, and its daemon socket must
-be close-on-exec and never passed to another process. The kernel identifies
-the process that connected, not who uses the socket later. Without
-`SO_PEERPIDFD` (before Linux 6.5), the daemon never stamps the app.
+The daemon refuses the stamp while the app is being traced (`TracerPid` in
+`/proc/<pid>/status` must be 0). The stamp assumes the app never replaces its
+own process image; the desktop owner confirms it does not. `execve` resets the
+dumpable flag, so a new image is unstamped until it makes itself non-dumpable
+again. The daemon cannot compare `/proc/<pid>/exe` with the launched image:
+reading it for a non-dumpable process needs `CAP_SYS_PTRACE`. Only code
+already running in the app can make it `execve`, and an outside same-user
+program cannot get code in while ptrace is refused, so that comparison would
+add nothing here. The app's daemon socket must be close-on-exec and never
+passed to another process. The kernel identifies the process that connected,
+not who uses the socket later. Without `SO_PEERPIDFD` (before Linux 6.5), the
+daemon never stamps the app.
 
 Launch entries are kept only in daemon memory. On restart, service cleanup
 can stop an app launched directly. An app in its own scope can keep running,
 but it is never a candidate for the new daemon. With no entry for it,
 `app.open` can start a second instance. To regain the stamp, reopen through
 `ck app open alfonso-desktop`.
+
+### Windows operator-app trust and limits
+
+The Windows stamp also requires a daemon launch, not merely a process with a
+matching name. The daemon refuses an executable on a network or other
+non-fixed drive or under a reparse point. It copies the held executable into a
+new folder under `<data>/app-launch`, which must also be on a fixed drive.
+Nothing else can open the copy while it is written. Before the daemon lets go
+of the writing handle, it seals the copy so the same user can only read, run
+and delete it, and seals the folder so nothing can be added to it. The folder
+is the app's DLL folder. The daemon then holds the copy open against writes
+and deletion and checks its digest against the signed release index or an
+approved test digest. It also holds every folder from the copy's up to the
+data home (normally `AppData\Local`) against renaming, from before the process
+is created until the image check.
+
+The daemon starts that copy suspended outside its job. Process and thread
+DACLs let another program running as the same user only query, wait for and
+terminate the app. That program cannot write the app's memory, start a thread
+in it, duplicate its handles, change its information or rewrite its DACL.
+Creation-time mitigation policies disable legacy extension points (AppInit
+DLLs, legacy global window hooks, legacy IMEs and Winsock LSPs). They also
+make the loader prefer System32 over the application folder and refuse images
+from remote shares or with a low mandatory label. Before resuming, the daemon
+checks the DACLs and the policies. It also checks that the image path the
+kernel reports for the process opens to the held copy. Because the copy is
+sealed and held, and the folders above it cannot be renamed, that path names
+the hashed bytes.
+
+The app gets an environment allowlist, not the daemon's environment.
+`SystemRoot`, `windir`, the program-files and common-files folders and
+`ProgramData` come from the system, not the environment, and `PATH` names only
+the Windows system folders. Later local connections are matched to the live
+process incarnation, by pid and by the process creation time recorded when
+the pipe connection was accepted. The Windows release switch gates release
+launch and delivery, not explicitly approved test builds. A test build never
+becomes the trusted desktop reviewer for daemon settings; only a release build
+can. As on Linux, a program that can rewrite the daemon's data folder can
+insert a test approval; this cannot change the bytes the launch runs.
+Restarting the daemon forgets the launch entry. Revoking a test build closes
+the connections of its launch. See [the trust commands and storage rules](control-plane.md#apptrust-apptrusted-and-appuntrust).
+
+The Windows stamp does not defend against:
+
+- Root's equivalent: an administrator, or any process with `SeDebugPrivilege`
+  enabled, which bypasses the process DACL.
+- Per-user registrations the app's own code loads: text services (TSF) and
+  input methods registered for this user, and COM classes registered under
+  `HKEY_CURRENT_USER`. The extension-point policy covers AppInit DLLs, legacy
+  global hooks, legacy IMEs and Winsock LSPs, not these.
+- Threads the app creates after it resumes. They get the token's default
+  DACL, so another program running as the same user can open them, for
+  example to change a thread's context. Only the primary thread is created
+  and checked with the protected DACL.
+- Code the app loads from per-user folders it is pointed at. `APPDATA`,
+  `LOCALAPPDATA`, `TEMP` and the profile folders still come from the user's
+  environment.
+- A program that hands on a pipe it opened. The match binds the process that
+  opened the pipe, not who uses the handle later. The creation-time check
+  refuses a process that reused the opener's pid after the opener exited.
 
 ## 5. Health
 

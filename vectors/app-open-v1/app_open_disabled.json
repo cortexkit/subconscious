@@ -1,7 +1,7 @@
 {
   "error": {
     "code": "app_open_disabled",
-    "message": "app.open is switched off on this platform"
+    "message": "app.open is switched off for releases on this platform; no test build is trusted"
   },
   "request": {
     "app": "test-app",

@@ -87,7 +87,10 @@ exit: Some(0)
     "policy_root.recover",
     "config.revert",
     "config.safety_question",
-    "config.safety_asked"
+    "config.safety_asked",
+    "app.trust",
+    "app.trusted",
+    "app.untrust"
   ],
   "uptime_ms": "<uptimes>"
 }

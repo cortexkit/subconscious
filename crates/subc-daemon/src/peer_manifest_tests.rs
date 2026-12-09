@@ -185,7 +185,6 @@ fn operator_app_handler(macos_enabled: bool, windows_enabled: bool) -> ControlHa
             app: "alfonso-desktop",
             requirement: crate::operator_apps::MACOS_REQUIREMENT,
             floor: semver::Version::new(1, 2, 10),
-            windows_publisher: None,
             windows_path: None,
             linux_path: None,
             windows_breakaway: true,
@@ -372,7 +371,6 @@ async fn operator_app_bind_is_gated_independently_and_the_stamp_survives_route_c
                             app: "fixture",
                             requirement: "always",
                             floor: semver::Version::new(1, 2, 10),
-                            windows_publisher: None,
                             windows_path: None,
                             linux_path: None,
                             windows_breakaway: true,
@@ -528,7 +526,6 @@ async fn operator_app_bind_uses_the_relay_registration_and_revalidates_disk_seal
                 app: "fixture",
                 requirement: "identifier \"net.example.release-app-fixture\"",
                 floor: semver::Version::new(1, 0, 0),
-                windows_publisher: None,
                 windows_path: None,
                 linux_path: None,
                 windows_breakaway: true,
@@ -669,7 +666,6 @@ async fn operator_app_native_connection_is_stamped_again_by_a_restarted_daemon()
                 app: "fixture",
                 requirement: "identifier \"io.cortexkit.alfonso.fixture\"",
                 floor: semver::Version::new(1, 2, 10),
-                windows_publisher: None,
                 windows_path: None,
                 linux_path: None,
                 windows_breakaway: true,
@@ -1014,7 +1010,14 @@ fn record_windows_peer(handler: &ControlHandler, connection: ConnectionId, pid: 
             pid,
             exe: None,
             signing_id: None,
-        })),
+        }))
+        .with_windows_start_time(
+            subc_os::Process::open(pid)
+                .ok()
+                .flatten()
+                .and_then(|process| process.observe())
+                .map(|observed| observed.start_time),
+        ),
     );
 }
 
@@ -1075,7 +1078,6 @@ async fn windows_launch_stamp_is_relayed_only_with_the_windows_switch() {
                 app: "fixture",
                 requirement: "always",
                 floor: semver::Version::new(1, 2, 10),
-                windows_publisher: None,
                 windows_path: None,
                 linux_path: None,
                 windows_breakaway: true,

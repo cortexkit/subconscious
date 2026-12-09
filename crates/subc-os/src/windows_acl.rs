@@ -31,10 +31,12 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, GetFileInformationByHandle, GetFileType,
-        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+        FILE_GENERIC_READ, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_EA,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_TYPE_DISK,
+        OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
     },
     System::Threading::{
         GetCurrentProcess, GetCurrentThread, OpenProcessToken, PROCESS_ALL_ACCESS,
@@ -52,7 +54,7 @@ impl Drop for Handle {
     }
 }
 
-fn wide(path: &Path) -> io::Result<Vec<u16>> {
+pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
     // Verbatim Win32 paths bypass MAX_PATH and disable Windows normalization,
     // so resolve relative paths and normalize separators and dot components
     // before prefixing. std::path::absolute preserves already-verbatim inputs.
@@ -294,6 +296,129 @@ pub(crate) fn with_child_security<T>(
     with_descriptor(&user, &mut process_acl, |process| {
         with_descriptor(&user, &mut thread_acl, |thread| create(process, thread))
     })
+}
+
+/// What the user (and the owner, through OWNER RIGHTS) keeps on a sealed
+/// launch copy: read and run it, and delete it once it is no longer in use.
+pub(crate) const SEALED_FILE_ACCESS: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | DELETE;
+
+/// What the user keeps on a sealed launch folder: list, traverse and read it,
+/// and remove it and its entries. Not add a file or folder, or change its DACL.
+pub(crate) const SEALED_FOLDER_ACCESS: u32 = FILE_LIST_DIRECTORY
+    | FILE_TRAVERSE
+    | FILE_READ_ATTRIBUTES
+    | FILE_READ_EA
+    | READ_CONTROL
+    | SYNCHRONIZE
+    | DELETE
+    | FILE_DELETE_CHILD;
+
+/// Replace the DACL of an open file or folder, through that handle (opened
+/// with `WRITE_DAC`), with a protected one: SYSTEM full access, and only
+/// `user_access` for the token user and for OWNER RIGHTS. The OWNER RIGHTS
+/// entry removes the owner's implicit `WRITE_DAC`, so another program running
+/// as the same user cannot widen it again.
+pub(crate) fn seal_handle_dacl(handle: HANDLE, user_access: u32) -> io::Result<()> {
+    let user = User::current()?;
+    let mut acl = kernel_acl(&user, user_access, Some(FILE_ALL_ACCESS))?;
+    // SAFETY: handle is live with WRITE_DAC and the ACL stays live for the
+    // call; no owner, group or SACL pointers are passed.
+    let error = unsafe {
+        SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl.as_mut_ptr().cast(),
+            null(),
+        )
+    };
+    if error != 0 {
+        return Err(call_error(
+            "SetSecurityInfo(sealed DACL)",
+            io::Error::from_raw_os_error(error as i32),
+        ));
+    }
+    Ok(())
+}
+
+/// Check that a child created under `with_child_security` still carries
+/// those DACLs: only SYSTEM may hold more than the narrow user rights, and an
+/// OWNER RIGHTS entry must be present so the owner cannot regain `WRITE_DAC`.
+/// Denials are accepted; unknown entry types and a null DACL are refused.
+pub(crate) fn verify_child_security(process: HANDLE, thread: HANDLE) -> io::Result<()> {
+    verify_kernel_dacl(process, PROCESS_USER_ACCESS)
+        .map_err(|error| call_error("process DACL", error))?;
+    verify_kernel_dacl(thread, SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION)
+        .map_err(|error| call_error("thread DACL", error))
+}
+
+fn verify_kernel_dacl(handle: HANDLE, user_access: u32) -> io::Result<()> {
+    let mut security = Security {
+        descriptor: null_mut(),
+        owner: null_mut(),
+        dacl: null_mut(),
+    };
+    // SAFETY: The handle is a live creation handle with READ_CONTROL; the
+    // output pointers are writable and the descriptor retains the DACL.
+    let error = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut security.dacl,
+            null_mut(),
+            &mut security.descriptor,
+        )
+    };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    if security.dacl.is_null() {
+        return Err(insecure("null DACL grants unrestricted access"));
+    }
+    let mut owner_rights = false;
+    // SAFETY: GetSecurityInfo returned a valid ACL in the live descriptor.
+    let count = unsafe { (*security.dacl).AceCount };
+    for index in 0..u32::from(count) {
+        let mut raw = null_mut();
+        // SAFETY: index is within this live ACL's ACE count.
+        if unsafe { GetAce(security.dacl, index, &mut raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: GetAce returned a valid ACE header inside the descriptor.
+        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
+        match header.AceType {
+            1 => continue,
+            0 => {}
+            _ => return Err(insecure("unsupported DACL entry type")),
+        }
+        if usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
+            return Err(insecure("truncated DACL entry"));
+        }
+        // SAFETY: This is a validated access-allowed ACE whose SID lies
+        // inside the descriptor returned by Windows.
+        let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
+        let sid: PSID = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
+        // SAFETY: The SID stays live with the descriptor.
+        if unsafe { IsWellKnownSid(sid, WinLocalSystemSid) } != 0 {
+            continue;
+        }
+        // SAFETY: As above.
+        if unsafe { IsWellKnownSid(sid, WinCreatorOwnerRightsSid) } != 0 {
+            owner_rights = true;
+        }
+        if ace.Mask & !user_access != 0 {
+            return Err(insecure("DACL grants more than the protected rights"));
+        }
+    }
+    if !owner_rights {
+        return Err(insecure("DACL has no OWNER RIGHTS entry"));
+    }
+    Ok(())
 }
 
 struct OwnerAcl(Vec<u32>);

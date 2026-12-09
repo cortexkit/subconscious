@@ -63,7 +63,7 @@ so over a second, client connection. Test:
 | Op | Purpose | Notes |
 | --- | --- | --- |
 | `server.describe` | Protocol version, advertised ops and capabilities, connected client count, counters, build commit and lock digest, capability-requirement status, machine id, data-volume status (`disk`), and the answering daemon's `pid` and `uptime_ms` (including time spent asleep). | `build_git_sha`, `build_lock_digest`, `machine_id`, `disk`, `pid` and `uptime_ms` are absent from daemons that predate them. The daemon's version is in the connection file and the handshake, not here. |
-| `app.open` | Ask the daemon to start a known installed operator app. | Unprivileged; starting an app grants nothing. Standalone request/reply bodies, not variants of the exhaustive control enums. |
+| `app.open` | Ask the daemon to start a verified release or explicitly trusted development build. | Unprivileged; starting an app grants nothing. Standalone request/reply bodies, not variants of the exhaustive control enums. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `catalog.list` | Registered modules with their manifests' roles, capabilities, readiness, optional `display_name`, `operation_titles`, `operation_groups`, `operation_requires`, `rich_ui` and `hosts_third_party_code`. Optional `module_id` narrows the list. | An unregistered id gives an empty list, not an error. This is the wire registry, not the supervised roster. `display_name` is copied from the manifest and omitted when undeclared; apps fall back to the bare `module_id`. The `operation_titles`, `operation_groups`, and `operation_requires` maps are copied from the manifest and omitted when empty; apps fall back to an operation's name when it has no title. For the HELLO rules, see [The manifest](module-surface.md#31-the-manifest). `rich_ui` is opaque and fixed for the registration's lifetime. `nonce_verified: true` marks a HELLO bound to supervised code by a private registration channel, prefix claim, or launch nonce. Spawn-bound modules declaring `hosts_third_party_code: false` publish their requested declarations as effective; otherwise the approved set is effective. See [Provider declarations for paired devices](#provider-declarations-for-paired-devices). |
 | `catalog.watch` | Follow catalog generations on channel 0. | The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
@@ -775,7 +775,7 @@ daemon section is refused.
 `{"op":"app.open","status":"launched","pid":4242}` or
 `{"op":"app.open","status":"already_running","pid":4242}`.
 The refusal checks are, in order: `app_open_not_used` (macOS),
-`app_open_disabled`, `app_unknown`, `app_not_installed`, and
+`app_open_disabled` (release launch off and no applicable test approval), `app_unknown`, `app_not_installed`, and
 `app_verification_failed`. The already-running success check precedes the
 installation check. The Rust client's `SubcConsumer::app_open` returns the open
 `AppOpenReply` status, or `AppOpenError::Refused { code, message }` for any
@@ -793,8 +793,8 @@ same function as `route.bind`'s operator-app delivery decision; bind delivery
 additionally requires the target's `operator-app/v1` capability. The field is
 omitted when no app would be stamped. The shared release version floor
 currently admits no release build; a development build can be stamped after
-explicit approval on macOS. Linux has its own switch and release floor (see
-below).
+explicit approval on macOS, Windows and Linux. Linux has its own release floor
+and platform identity checks (see below).
 
 When an unstamped macOS connection identifies a development build with signing
 identifier `dev.cortexkit.alfonso`, it can also report one of these diagnostics:
@@ -822,14 +822,26 @@ Tests: `connection_describe_wire_shapes` (`crates/subc-control/src/connection_de
 `describe_connection_decodes_facts_and_only_unknown_control_op_is_older` (`crates/subc-client-rs/src/consumer/connection_ops_tests.rs`), and
 `describe_connection_reports_tcp_and_local_listener_on_real_daemon` (`crates/subc-client-rs/tests/real_daemon.rs`).
 
-#### Linux operator app
+#### Windows and Linux operator apps
 
-Linux `app.open` is disabled in this release, and the separate Linux release
-floor admits no version. The enabling release must set both. When enabled,
-the daemon stamps `alfonso-desktop` only for a local Unix socket peer that it
-started itself from bytes verified against the signed CortexKit release index.
-Starting an app grants no privilege to the caller of `app.open`, which supplies
-only the app id, not arguments or environment variables.
+Only a daemon-launched `alfonso-desktop` can receive a stamp. When the release
+switch is enabled, `app.open` prefers the installed release if its held bytes
+match `executable_sha256` for this platform in the kept signed release index,
+and the indexed version meets the release floor. Otherwise it tries approved
+test builds, newest first, until a recorded path still matches its digest.
+The compiled Windows and Linux release switches and floors admit no release
+yet. Explicit test approval does not depend on either release switch or floor.
+`app.open` takes only the app id, not a path, arguments or environment variables.
+Starting an app grants nothing to the caller.
+
+Windows checks the executable from a handle that denies writes and deletion.
+The daemon creates the process suspended outside its job object, compares its
+image with the held file, and only then resumes it. Local named-pipe clients
+are checked against the live process ID and start time. Windows release setup
+does not yet publish an installed app path or a kept index pair; test builds
+do not need either one.
+
+#### Linux operator app
 
 On Linux, `ck setup alfonso-desktop` is opt-in. It installs the per-user app
 and a desktop entry that reopens it through `ck app open alfonso-desktop`.
@@ -843,11 +855,9 @@ The index supplies an `executable_sha256` for a zip only when the zip contains
 exactly the one named executable. This does not cover system packages,
 AppImage, Flatpak or Snap.
 
-After the disabled, unknown, already-running and missing-install checks, the
-daemon verifies the index with its compiled-in release key and checks the
-version and the digest for this target. It hashes a sealed in-memory copy of
-the installed executable and runs only that copy. There is no fallback to
-executing the installed path. The app receives only allowlisted session
+The daemon hashes a sealed in-memory copy of the selected executable and runs
+only that copy. There is no fallback to executing the installed or approved
+path directly. The app receives only allowlisted session
 variables from the daemon. A systemd user scope, when available, provides
 containment but does not affect the stamp; otherwise the daemon launches the
 same verified image directly.
@@ -879,7 +889,8 @@ recognised.
 | The kernel's `SO_PEERPIDFD` for this connection identifies a live process with the entry's PID. | `peer_identity_unverified` |
 | `/proc/sys/kernel/yama/ptrace_scope` is readable and at least 1. | `ptrace_unrestricted` |
 | The peer is non-root and `/proc/<pid>/status` is owned by uid 0 because the app made itself non-dumpable. | `dumpable` if the non-root peer owns the file; `dumpable_unknown` if stat fails, the process has vanished, the peer is root, or another uid owns it. |
-| The launch entry is still live and its pidfd still refers to a live process. | `launch_exited` |
+| `/proc/<pid>/status` reports `TracerPid: 0`. | `traced` if another process traces the app or the field cannot be read. |
+| The launch entry is still live and its pidfd still refers to a live process; a test build still has its approval. | `launch_exited`, or `not_trusted` after revocation. |
 
 If `/proc` is mounted with `hidepid` and hides the app's status file from the daemon, the app stays unstamped (`dumpable_unknown`).
 
@@ -893,18 +904,23 @@ Replacing the kept index does not invalidate a live launch; the next launch
 verifies again. If the kept pair is missing or its signature fails, run
 `ck setup alfonso-desktop` to repair it when the index still advertises the
 installed version. If the digest differs, for example after `ck upgrade --undo`
-restores the binary but not the index, run `ck upgrade`. `ck doctor` checks
-what this CLI build can see locally; it does not query the daemon or diagnose
-another connection. A desktop-menu launch does not show `ck app open`'s error
+restores the binary but not the index, run `ck upgrade`. The Linux host line in
+`ck doctor` checks the local installation and kernel. The daemon launch check
+is separate and cannot diagnose another connection. A desktop-menu launch
+does not show `ck app open`'s error
 output. For the stamp's guarantees, kernel requirements and restart behaviour,
 see [Linux operator-app trust and limits](module-surface.md#linux-operator-app-trust-and-limits).
 
-### `app.trust`, `app.trusted`, and `app.untrust` (macOS)
+### `app.trust`, `app.trusted`, and `app.untrust`
 
-These channel-0 operations require a local Unix socket connection whose
-observed uid matches the daemon owner. They are advertised in `subc_ops` on
-macOS only. Use `ck app trust <path to .app>`, `ck app trusted`, and
-`ck app untrust <cdhash>`; add `--json` for the raw reply.
+These channel-0 operations require an owner-local connection (Unix socket or
+Windows named pipe). They are advertised in `subc_ops` on macOS, Windows and
+Linux. Use `ck app trust <path>`, `ck app list` (alias `ck app trusted`), and
+`ck app untrust <selector>`; add `--json` for the raw reply.
+
+#### macOS code signatures
+
+The path names an `.app`, and `ck app untrust` takes a full cdhash on macOS.
 
 | Request | Response |
 | --- | --- |
@@ -940,6 +956,53 @@ The daemon stores up to 64 builds in its own data-protection keychain access
 group. One entitled daemon per user writes the list. An unsigned daemon, or
 one without access to that group, cannot grant
 or recognize trusted dev builds. There is no file fallback.
+
+#### Windows and Linux executable checksums
+
+On Windows choose `Alfonso.exe`, not the launcher. On Linux choose the app
+executable. The daemon opens the file and hashes the held bytes. The local
+presence prompt (Windows Hello or polkit) names the path, requesting program,
+size, version and build time when available, and the first 16 hex characters
+of the SHA-256. It ends with `Only approve a build you just built or installed`.
+The size and digest come from the held bytes. The version and build time are
+what the file reports about itself, read from its path, so they describe the
+build without proving it.
+A changed file requires a new approval. New approvals do not
+mark a process that was started directly: reopen with `ck app open alfonso-desktop`.
+
+The same `app.trust` and `app.trusted` operations return checksum entries
+`{"sha256":"<64 hex>","path":"<absolute path>","version":"<optional>","trusted_at":123}`.
+`trusted_at` is Unix epoch milliseconds. Untrust uses
+`{"op":"app.untrust","selector":"<digest prefix or absolute path>"}` and
+returns the same `removed` reply as macOS. Ambiguous digest prefixes are
+refused. On Windows a path selector matches another spelling of the same
+file (case, or a different path to it that resolves the same way). Removal
+withdraws the approval at once, closes every daemon connection of a running
+launch it approved (reason `app_untrusted`, which ends the routes bound on
+them), and waits for an `app.open` already in
+progress to finish first. It does not stop the app. If the shorter list
+cannot be saved, the reply is `app_trust_store_unavailable`, but the
+withdrawal stands until the daemon restarts.
+
+The daemon reads, copies and hashes at most 1 GiB of an executable; a larger
+file is refused with `too_large`. On Windows a launch runs a private copy of
+the executable, and a failure to make it is reported as `launch_copy_failed`.
+
+The daemon stores up to 64 records in `<data>/app-trust/trusted-builds.json`.
+On Windows `<data>` defaults to `%LOCALAPPDATA%\cortexkit`; on Linux it is
+`$XDG_DATA_HOME/cortexkit` or `$HOME/.local/share/cortexkit`. These platforms
+have no sealing key for the settings approval store, so both stores use
+digest-only integrity. A program that can rewrite the same user's daemon
+data folder can insert a test approval without a prompt. It still cannot
+change the bytes of a running app through the trust record or forge a release
+signature.
+
+The human-readable `ck doctor` requests
+`{"op":"app.trusted","launch_check":true}` without starting the app. A supporting
+daemon adds `launch_check: {"reason":"…","message":"…"}` to the list. Possible
+reasons include `not_trusted`, `digest_changed`, `below_floor`,
+`index_missing` and `too_large`. At most two launch checks run at once. An older daemon may omit the field. Readiness does not mean
+that a connection has received a stamp.
 
 See [`app-trust-v1`](../vectors/app-trust-v1/README.md) for byte-checked
 samples of the `connection.describe` diagnostics, `app.trust` replies and

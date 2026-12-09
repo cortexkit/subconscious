@@ -561,7 +561,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         return daemon_triage(args.subc.as_deref(), json_output);
     }
     if let Command::Doctor(options) = args.command {
-        return doctor_cli::run(options, args.subc, json_output);
+        return doctor_cli::run(options, args.subc, json_output).await;
     }
     // Both machine verbs work without a daemon: the stored id is a file, and
     // adopting one is refused while a daemon IS reachable.

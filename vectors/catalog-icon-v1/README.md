@@ -10,8 +10,8 @@
 not declare an icon, so the daemon omits `icon` rather than sending `null`.
 Apps fall back to a generic mark when the field is absent.
 
-The reply's `subc_ops` list can differ by platform (macOS adds the app trust
-operations). Do not use this icon sample to pin the advertised operations.
+The reply's `subc_ops` list is the same on macOS, Windows and Linux today, but
+this sample exists for icons: do not use it to pin the advertised operations.
 
 Regenerate on Linux with `UPDATE_CATALOG_ICON_VECTORS=1 cargo test -p subc-daemon catalog_icon_v1_vectors`,
 then review the diff. Run without the environment variable to compare the

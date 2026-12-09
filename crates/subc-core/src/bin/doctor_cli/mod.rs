@@ -320,7 +320,7 @@ pub(crate) fn test_settings() -> (Option<OsString>, bool) {
     (None, false)
 }
 
-pub(super) fn run(
+pub(super) async fn run(
     options: Options,
     explicit_connection: Option<PathBuf>,
     output: JsonOutput,
@@ -361,6 +361,8 @@ pub(super) fn run(
             "doctor --fix cannot be used with --subc or SUBC_CONNECTION_FILE".into(),
         ));
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    let app_launch = (!output.enabled && !options.issue).then(|| connection_override.clone());
     let report = options
         .report
         .as_deref()
@@ -413,12 +415,51 @@ pub(super) fn run(
         &mut io::stderr().lock(),
         write_full_report,
     )?;
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(connection) = app_launch {
+        let line = app_launch_line(connection.as_deref()).await;
+        writeln!(io::stdout().lock(), "{line}").map_err(stdout_error)?;
+    }
     if exit_code == 0 {
         Ok(())
     } else {
         Err(CkError::StackWindowExit {
             exit_code: i32::from(exit_code),
         })
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+async fn app_launch_line(connection: Option<&Path>) -> String {
+    use super::{discover_connection_file, CkClient};
+    use subc_control::{AppBuildEntry, AppTrustedReply, AppTrustedRequest};
+
+    let check = tokio::time::timeout(Duration::from_secs(5), async {
+        let file = discover_connection_file(connection).ok()?;
+        let mut client = CkClient::connect_owner_local(file, "doctor.app")
+            .await
+            .ok()?;
+        let reply = client
+            .rpc_value_with_timeout(
+                AppTrustedRequest::new().with_launch_check(),
+                Duration::from_secs(5),
+            )
+            .await
+            .ok()?;
+        let reply: AppTrustedReply<AppBuildEntry> = serde_json::from_value(reply).ok()?;
+        reply.launch_check
+    })
+    .await
+    .ok()
+    .flatten();
+    match check {
+        Some(check) => format!(
+            "Alfonso Desktop (daemon): {} — {}",
+            check.reason.escape_debug(),
+            check.message.escape_debug()
+        ),
+        None => "Alfonso Desktop (daemon): could not determine app launch trust from this daemon."
+            .into(),
     }
 }
 

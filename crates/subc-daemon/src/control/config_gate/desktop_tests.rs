@@ -179,7 +179,6 @@ async fn config_desktop_windows_connection_keeps_its_launch_incarnation_without_
             app: "desktop-fixture",
             requirement: "always",
             floor: semver::Version::new(1, 2, 10),
-            windows_publisher: None,
             windows_path: None,
             linux_path: None,
             windows_breakaway: true,
@@ -196,7 +195,8 @@ async fn config_desktop_windows_connection_keeps_its_launch_incarnation_without_
         pid: own_pid,
         exe: None,
         signing_id: None,
-    }));
+    }))
+    .with_windows_start_time(process().observe().map(|observed| observed.start_time));
     let connection = ConnectionId::new(710);
     handler.record_captured_peer(connection, peer.clone());
     assert!(handler.operator_apps.lock().unwrap().is_empty());

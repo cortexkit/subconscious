@@ -295,6 +295,7 @@ impl BusControl for Control<'_> {
             return Err("fixture status error".into());
         }
         Ok(self.daemon.modules.get(id).map(|module| BusStatus {
+            enabled: module.enabled,
             live: module.pid.is_some(),
             healthy: module.healthy,
         }))
@@ -316,7 +317,10 @@ impl BusControl for Control<'_> {
         let config = self.files.config();
         let mut result = BusRescan::default();
         // The daemon compares the current supervisor roster with the committed entries.
-        for id in [BUS, NATS] {
+        for id in [BUS, NATS, "nats-hub"] {
+            if id == "nats-hub" && config["modules"][id]["enabled"] != true {
+                continue;
+            }
             if self.daemon.fail_after == Some(result.added.len() + result.enabled_changes.len()) {
                 return Err("fixture rescan error".into());
             }
@@ -563,6 +567,32 @@ fn missing_entries_and_unregistered_modules_are_repaired_without_restarting() {
         fixture.daemon.reports,
         [(vec![BUS.to_owned(), NATS.to_owned()], vec![])]
     );
+}
+
+#[test]
+fn a_recovery_rescan_starts_the_stopped_bus_and_hub() {
+    let mut fixture = Fixture::ready();
+    fixture.edit(|config| {
+        subc_jsonc::set_member(config, &["modules", "nats-hub"], &json!({"enabled": true}))
+            .unwrap();
+    });
+    for id in [BUS, "nats-hub"] {
+        fixture.daemon.modules.insert(
+            id.into(),
+            Module {
+                enabled: false,
+                pid: None,
+                healthy: false,
+            },
+        );
+    }
+    fixture.expect_repair(1, &[]);
+    assert_eq!(
+        fixture.daemon.reports,
+        [(vec![], vec![BUS.to_owned(), "nats-hub".to_owned()])]
+    );
+    assert!(fixture.daemon.modules[BUS].pid.is_some());
+    assert!(fixture.daemon.modules["nats-hub"].pid.is_some());
 }
 
 #[test]

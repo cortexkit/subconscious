@@ -27,7 +27,7 @@ use tokio::{
 
 use super::{
     cert::{certificate_public_key, self_issued_certificate, spki_sha256_hex},
-    conf::{url_port, HubConf, HUB_ADMIN_PORT, HUB_LEAF_PORT},
+    conf::{url_port, with_current_paths, HubConf, HUB_ADMIN_PORT, HUB_LEAF_PORT},
     devices::{machine_id_for, parse_devices, Devices},
     grant::leaf_permissions,
     issue_code,
@@ -106,6 +106,22 @@ impl HubFiles {
 
     pub fn js_dir(&self) -> PathBuf {
         self.hub_dir.join("js")
+    }
+
+    fn repair_config_paths(&self) -> Result<(), String> {
+        let path = self.server_conf();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let updated =
+            with_current_paths(&text, &self.js_dir(), &self.operator_jwt(), &self.jwt_dir())
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        if let Some(updated) = updated {
+            write_text(&path, &updated)?;
+        }
+        Ok(())
     }
 }
 
@@ -515,19 +531,24 @@ impl HubArea {
     }
 
     /// Reads `hub.json` once. A damaged record fails setup and is left as it is.
+    /// Repair moved config paths before the listener can make the engine read them.
     fn ensure_record_read(&self) -> bool {
         let mut inner = self.inner();
         if inner.record_read {
             return true;
         }
-        match record::read(&self.deps.files.store_root) {
-            RecordFile::Absent => {}
-            RecordFile::Present(record) => inner.record = Some(*record),
-            RecordFile::Damaged { path, reason } => {
-                let error = format!(
-                    "{} is damaged ({reason}); it is left as it is",
-                    path.display()
-                );
+        let files = &self.deps.files;
+        let record = match record::read(&files.store_root) {
+            RecordFile::Absent => Ok(None),
+            RecordFile::Present(record) => files.repair_config_paths().map(|()| Some(*record)),
+            RecordFile::Damaged { path, reason } => Err(format!(
+                "{} is damaged ({reason}); it is left as it is",
+                path.display()
+            )),
+        };
+        match record {
+            Ok(record) => inner.record = record,
+            Err(error) => {
                 if inner.last_error.as_deref() != Some(error.as_str()) {
                     log_event(
                         "ckbus.federation.hub_setup_failed",

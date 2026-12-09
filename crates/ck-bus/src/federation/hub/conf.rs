@@ -72,6 +72,61 @@ impl HubConf<'_> {
     }
 }
 
+/// A moved hub keeps its operator and preloaded account JWTs. Edit only the
+/// three path lines written by the hub renderer, leaving other files alone.
+pub(super) fn with_current_paths(
+    text: &str,
+    js_dir: &Path,
+    operator_jwt: &Path,
+    jwt_dir: &Path,
+) -> Result<Option<String>, String> {
+    if text.lines().next() != Some(HEADER.trim_end_matches('\n')) {
+        return Ok(None);
+    }
+
+    let mut fields = [
+        ("  store_dir: ", path_text(js_dir)?, false),
+        ("operator: ", path_text(operator_jwt)?, false),
+        ("  dir: ", path_text(jwt_dir)?, false),
+    ];
+    let mut updated = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        if let Some((prefix, path, seen)) = fields
+            .iter_mut()
+            .find(|(prefix, _, _)| body.starts_with(*prefix))
+        {
+            if *seen {
+                return Err(format!("more than one {} path", prefix.trim()));
+            }
+            *seen = true;
+            let value = &body[prefix.len()..];
+            let end = quoted_path_end(value)
+                .ok_or_else(|| format!("invalid quoted {} path", prefix.trim()))?;
+            updated.push_str(prefix);
+            updated.push_str(path);
+            updated.push_str(&line[prefix.len() + end..]);
+        } else {
+            updated.push_str(line);
+        }
+    }
+    if let Some((prefix, _, _)) = fields.iter().find(|(_, _, seen)| !seen) {
+        return Err(format!("missing {} path", prefix.trim()));
+    }
+    Ok((updated != text).then_some(updated))
+}
+
+fn quoted_path_end(value: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (index, byte) in value.strip_prefix('"')?.bytes().enumerate() {
+        if byte == b'"' && !escaped {
+            return Some(index + 2);
+        }
+        escaped = byte == b'\\' && !escaped;
+    }
+    None
+}
+
 /// The admin connection's URL.
 pub fn admin_url() -> String {
     format!("nats://{HUB_ADMIN_HOST}:{HUB_ADMIN_PORT}")

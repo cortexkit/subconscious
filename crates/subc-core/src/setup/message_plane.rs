@@ -149,26 +149,102 @@ pub(super) fn wait_for_vault(
 /// Keep the hub process enabled because supervisor.set_enabled does not persist
 /// across daemon restarts. It idles until ck-bus says this computer is the hub,
 /// so no module needs to edit the daemon configuration when the hub is chosen.
-/// The config and JetStream store share the nats-hub data root. An existing
-/// entry always belongs to the operator.
+/// A moved Windows store is the one case where setup repairs an existing entry.
 pub(super) fn plan_hub(
     config_path: &Path,
     binary_home: &Path,
     data_dir: &Path,
     connection: &Path,
 ) -> Result<Option<config::ConfigChange>, String> {
-    config::plan_missing_value(
+    #[cfg(windows)]
+    let roaming = roaming_hub_config(data_dir);
+    #[cfg(not(windows))]
+    let roaming: Option<std::path::PathBuf> = None;
+    plan_hub_with_roaming(
         config_path,
-        "modules.nats-hub",
-        json!({
+        binary_home,
+        data_dir,
+        connection,
+        roaming.as_deref(),
+    )
+}
+
+#[cfg(windows)]
+fn roaming_hub_config(data_dir: &Path) -> Option<std::path::PathBuf> {
+    use std::{env, path::PathBuf};
+
+    let env_path = |key| {
+        env::var_os(key)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let app_data = |key, tier| {
+        env_path(key)
+            .or_else(|| env_path("USERPROFILE").map(|home| home.join("AppData").join(tier)))
+    };
+    let local = app_data("LOCALAPPDATA", "Local")?.join("cortexkit");
+    if data_dir != local || env_path("XDG_DATA_HOME").is_some() {
+        return None;
+    }
+    let roaming = app_data("APPDATA", "Roaming")?;
+    roaming.is_absolute().then(|| {
+        roaming
+            .join("cortexkit")
+            .join("nats-hub")
+            .join("server.conf")
+    })
+}
+
+fn plan_hub_with_roaming(
+    config_path: &Path,
+    binary_home: &Path,
+    data_dir: &Path,
+    connection: &Path,
+    roaming: Option<&Path>,
+) -> Result<Option<config::ConfigChange>, String> {
+    const ENTRY: &[&str] = &["modules", "nats-hub"];
+    const ARGS: &[&str] = &["modules", "nats-hub", "args"];
+    let config_file = data_dir.join("nats-hub").join("server.conf");
+    let (before, document) = subc_jsonc::read_document(config_path)?;
+    let mut after = before.clone();
+    if let Some(entry) = config::existing_value(&document, "modules.nats-hub") {
+        let Some(roaming) = roaming.filter(|path| *path != config_file && config_file.is_file())
+        else {
+            return Ok(None);
+        };
+        let Some(args) = entry["args"].as_array() else {
+            return Ok(None);
+        };
+        let mut flags = args.iter().enumerate().filter(|(_, arg)| *arg == "-c");
+        let Some((flag, _)) = flags.next() else {
+            return Ok(None);
+        };
+        if flags.next().is_some()
+            || args
+                .get(flag + 1)
+                .and_then(serde_json::Value::as_str)
+                .map(Path::new)
+                != Some(roaming)
+        {
+            return Ok(None);
+        }
+        subc_jsonc::set_element(&mut after, ARGS, flag + 1, &json!(config_file))?;
+    } else {
+        let entry = json!({
             "program": binary_home.join(if cfg!(windows) { "ck-nats-server.exe" } else { "ck-nats-server" }),
-            "args": ["-c", data_dir.join("nats-hub").join("server.conf"), "--subc", connection],
+            "args": ["-c", config_file, "--subc", connection],
             "protocol": "subc",
             "registration_channel": true,
             "reserved": true,
             "enabled": true,
-        }),
-    )
+        });
+        subc_jsonc::insert_member(&mut after, ENTRY, &entry)?;
+    }
+    Ok(Some(config::ConfigChange {
+        path: config_path.to_path_buf(),
+        before,
+        after,
+    }))
 }
 
 #[cfg(test)]
@@ -367,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn message_plane_hub_is_added_once_and_existing_entry_is_never_changed() {
+    fn message_plane_hub_is_added_once_and_unrelated_entries_are_left_alone() {
         let root = ScratchDir::new("message-hub-add");
         let path = root.join("subc.jsonc");
         let before = "{\n  // operator comment\n  \"modules\": {}\n}\n";
@@ -398,6 +474,47 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    }
+
+    #[test]
+    fn message_plane_hub_updates_only_the_roaming_config_argument_after_the_move() {
+        let root = ScratchDir::new("message-hub-move");
+        let path = root.join("subc.jsonc");
+        let local = root.join("Local").join("cortexkit");
+        let config_file = local.join("nats-hub").join("server.conf");
+        let roaming = root
+            .join("Roaming")
+            .join("cortexkit")
+            .join("nats-hub")
+            .join("server.conf");
+        let before = format!(
+            "{{\n  \"modules\": {{\"nats-hub\": {{\n    \"enabled\": false,\n    \"args\": [\"-c\", /* keep this comment */ {}, \"--subc\", \"connection.json\",],\n  }}}}\n}}\n",
+            json!(roaming),
+        );
+        fs::write(&path, &before).unwrap();
+        let home = local.join("bin");
+        let connection = root.join("connection.json");
+        let plan = || plan_hub_with_roaming(&path, &home, &local, &connection, Some(&roaming));
+        assert!(
+            plan().unwrap().is_none(),
+            "do not change the path before the move"
+        );
+
+        fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+        fs::write(&config_file, "existing hub configuration").unwrap();
+        let change = plan().unwrap().unwrap();
+        assert_eq!(change.before, before);
+        assert_eq!(
+            change.after,
+            before.replace(&json!(roaming).to_string(), &json!(config_file).to_string())
+        );
+        config::apply(&change).unwrap();
+        assert!(
+            plan().unwrap().is_none(),
+            "a repaired entry is a no-op on retry"
+        );
+        rollback_hub(&change).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), before);
     }
 
     #[test]

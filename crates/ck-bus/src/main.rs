@@ -52,6 +52,9 @@ mod sentinel;
 #[allow(dead_code)]
 mod dead_letter;
 
+#[cfg(any(windows, test))]
+mod roaming;
+
 use std::{
     env,
     error::Error,
@@ -175,6 +178,24 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
     let module_id = env::var(SUBC_MODULE_ID_ENV)
         .map_err(|_| format!("{SUBC_MODULE_ID_ENV} is required; ck-bus only runs supervised"))?;
     let store_root = runtime::resolve_store_root()?;
+    let manifest = ModuleManifest::builder(&module_id, env!("CARGO_PKG_VERSION")).provenance(Some(
+        subc_protocol::manifest::build_provenance(
+            option_env!("CK_BUILD_REV"),
+            option_env!("CK_BUILD_LOCK_DIGEST"),
+            None,
+        )?,
+    ));
+    #[cfg(windows)]
+    if let Some(refusal) = roaming::windows_refusal(&store_root) {
+        // Keep the advertised routes and health probe available without starting
+        // bootstrap or any of the background tasks that use the store.
+        let manifest = federation::hub::handler::advertise(federation::leaf::handler::advertise(
+            issuance::handler::advertise(manifest),
+        ));
+        let connection_file = credentials::vault::subc_arg(env::args_os())
+            .ok_or(subc_client_rs::SubcModuleError::MissingSubcArg)?;
+        return Ok(subc_client_rs::serve_with(&connection_file, manifest, refusal).await?);
+    }
     let runtime =
         runtime::Runtime::refusing_defaults(store_root).with_grants(Arc::new(grants::GrantSeam));
 
@@ -224,13 +245,7 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
     );
 
     let wired = issuance::handler::wire(
-        ModuleManifest::builder(&module_id, env!("CARGO_PKG_VERSION")).provenance(Some(
-            subc_protocol::manifest::build_provenance(
-                option_env!("CK_BUILD_REV"),
-                option_env!("CK_BUILD_LOCK_DIGEST"),
-                None,
-            )?,
-        )),
+        manifest,
         BusHandler { runtime },
         credentials.clone(),
         &store_root,

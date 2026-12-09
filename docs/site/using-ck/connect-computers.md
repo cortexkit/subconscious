@@ -5,7 +5,7 @@ description: Checking hub status, joining a hub, and moving the hub with ck.
 
 The `ck hub` commands show and change which computer is your [hub](../how-it-works/message-bus.md#the-hub), the computer that holds the shared records for all your computers. To add a new computer from the start, follow [Add a second computer](../getting-started/second-computer.md) first: a computer must be paired before it can join.
 
-In every `ck hub` command, name a computer by its name or its fingerprint. Add `--json` to any of them for JSON output.
+When a `ck hub` command asks for a computer, use its name or its fingerprint. `status`, `join`, and `move` accept `--json`.
 
 ## ck hub status
 
@@ -66,5 +66,26 @@ ck hub move <computer>
 You can name this computer or a paired computer. Your computer asks you to approve the hub change. `ck` then prints each computer's progress as `<computer>: <state>`, using the states from `ck hub status`. If the computer is already the hub, `ck` prints `<computer> is already the hub.`
 
 `ck` waits up to 15 minutes for the move. To change that, add `--wait <minutes>`. If `ck` stops waiting, the move carries on by itself; run `ck hub status` to follow it. When the move is done, `ck` lists any computers that were offline. Those finish when they reconnect.
+
+## Windows: message hub still in the Roaming folder
+
+Older Windows releases kept the message bus store in Roaming. If it is still
+there and you don't already have a store in Local, the message bus stops short
+of opening a new store. Run `ck hub help windows-roaming` to see these steps
+with this computer's folder paths, even if the daemon isn't running.
+
+1. If your Credential Vault also needs to move, move it first. The vault holds
+   the hub's signing keys. See [Windows: vault still in the Roaming folder](https://github.com/cortexkit/claustrum/blob/HEAD/docs/operator-runbook.md#windows-vault-still-in-the-roaming-folder)
+   in the vault runbook.
+2. With the daemon running, stop the hub server and the message bus. Run
+   `ck module stop nats-hub --wait`, then `ck module stop ckbus --wait`.
+3. Move the entire `%APPDATA%\cortexkit\ckbus` folder to
+   `%LOCALAPPDATA%\cortexkit\ckbus`. If `%APPDATA%\cortexkit\nats-hub` exists,
+   move it to `%LOCALAPPDATA%\cortexkit\nats-hub` too. If the hub server folder
+   is already in Local, leave it there. Leave `nats` (the local broker) alone.
+   Replace only empty folders in Local; don't merge or overwrite two copies
+   that contain files.
+4. Run `ck setup` to repair the hub configuration and start both modules.
+5. Run `ck hub status` and check that this computer is linked to the same hub.
 
 The full usage is in the [`ck hub` reference](https://docs.cortexkit.io/using-ck/reference/hub).

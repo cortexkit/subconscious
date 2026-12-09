@@ -32,7 +32,9 @@ pub(super) fn activate(
     let rescan = prepared.prior
         || prepared.trust_changed
         || change.is_some()
-        || status.iter().any(Option::is_none);
+        // A manually stopped module is disabled in memory. Rescan starts it
+        // from the committed entry; restarting it while disabled is refused.
+        || status.iter().any(|status| status.is_none_or(|status| !status.enabled));
     let mut restart: [bool; 2] = std::array::from_fn(|i| {
         status[i].is_some_and(|status| {
             !status.live || prepared.prior || prepared.trust_changed || entry_changed[i]

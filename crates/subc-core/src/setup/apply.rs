@@ -1616,12 +1616,17 @@ impl SetupExecutor for SetupBackend {
                     &self.paths.data_dir,
                     &subc_daemon::bootstrap::connection_file_path(),
                 )? {
+                    let repaired = change.had_module("nats-hub")?;
                     config::apply_recorded(&change, &mut self.inventory)?;
                     self.component_steps
                         .entry(Component::Core)
                         .or_default()
                         .message_hub_change = Some(change);
-                    println!("  added idle nats-hub entry");
+                    if repaired {
+                        println!("  updated the hub server to use its configuration in Local");
+                    } else {
+                        println!("  added idle nats-hub entry");
+                    }
                 } else {
                     println!("  Message hub entry: nothing changed (existing entry kept)");
                 }

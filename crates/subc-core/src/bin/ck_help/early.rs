@@ -295,7 +295,9 @@ fn operator_request(argv: &[OsString]) -> Early {
         return Early::Run;
     };
     if tail.iter().any(|arg| is_help(&arg.to_string_lossy()))
-        || (domain != "help" && tail.first().is_some_and(|arg| arg == "help"))
+        || (domain != "help"
+            && spec.path == domain
+            && tail.first().is_some_and(|arg| arg == "help"))
     {
         return Early::Print(render(spec));
     }

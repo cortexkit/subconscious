@@ -506,6 +506,47 @@ fn stack_help_explains_wait_without_running_a_command() {
 }
 
 #[test]
+fn windows_roaming_help_works_without_a_daemon() {
+    let profile = TempDir::new("ck-roaming-help");
+    let mut command = ck_command();
+    command
+        .arg("--subc")
+        .arg(profile.join("no-daemon.json"))
+        .args(["hub", "help", "windows-roaming"]);
+    let (roaming, local) = if cfg!(windows) {
+        let roaming = profile.join("Test Roaming");
+        let local = profile.join("Test Local");
+        command.env("APPDATA", &roaming).env("LOCALAPPDATA", &local);
+        (roaming.display().to_string(), local.display().to_string())
+    } else {
+        ("%APPDATA%".to_owned(), "%LOCALAPPDATA%".to_owned())
+    };
+    let output = command.output().unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty());
+    let stdout = text(&output.stdout);
+    assert!(stdout.starts_with("Windows: message hub still in the Roaming folder\n"));
+    for (number, fragment) in [
+        "1. If your Credential Vault also needs to move",
+        "2. Run `ck module stop nats-hub --wait`",
+        "3. Move the entire ckbus folder",
+        "4. Run `ck setup`",
+        "5. Run `ck hub status`",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            stdout.lines().any(|line| line.starts_with(fragment)),
+            "step {}: {stdout}",
+            number + 1
+        );
+    }
+    assert!(stdout.contains(&format!(r"{roaming}\cortexkit\ckbus")));
+    assert!(stdout.contains(&format!(r"{local}\cortexkit\ckbus")));
+}
+
+#[test]
 fn stack_json_completion_reports_preserve_the_refusal_exit_code() {
     let data = TempDir::new("ck-stack-window-missing-install");
     let missing = data.join("missing");

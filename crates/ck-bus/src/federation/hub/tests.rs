@@ -415,6 +415,69 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
 }
 
 #[tokio::test]
+async fn moved_hub_repairs_only_config_paths_before_publishing_its_listener() {
+    use std::fs;
+
+    let fixture = Fixture::new();
+    fixture.become_hub().await;
+    let record = fixture.record();
+    let operator = fs::read(fixture.files.operator_jwt()).unwrap();
+    let conf = fs::read_to_string(fixture.files.server_conf()).unwrap();
+    fs::write(
+        fixture.files.jwt_dir().join("account.jwt"),
+        b"resolver data",
+    )
+    .unwrap();
+    fs::write(fixture.files.js_dir().join("stream.dat"), b"stream data").unwrap();
+
+    let destination = tempfile::tempdir().unwrap();
+    let files = HubFiles {
+        store_root: destination.path().join("ckbus"),
+        hub_dir: destination.path().join("nats-hub"),
+    };
+    let quoted = |path: &std::path::Path| path.display().to_string().replace('\\', "\\\\");
+    let old = quoted(&fixture.files.hub_dir);
+    let new = quoted(&files.hub_dir);
+    let comment = format!("# Previously installed at {old}\n");
+    fs::write(fixture.files.server_conf(), format!("{conf}{comment}")).unwrap();
+    fs::rename(&fixture.files.store_root, &files.store_root).unwrap();
+    fs::rename(&fixture.files.hub_dir, &files.hub_dir).unwrap();
+
+    let restarted = HubArea::new(
+        HubDeps {
+            callosum: Arc::new(NoCallosum),
+            devices: fixture.devices.clone(),
+            vault: fixture.vault.clone(),
+            server: fixture.server.clone(),
+            own: Arc::new(FakeOwn),
+            files: files.clone(),
+            local_server_url: None,
+        },
+        HubTiming::default(),
+    );
+    restarted.apply_hub(HubView::SelfHub {
+        fingerprint: HUB_FP.to_string(),
+        generation: None,
+    });
+    restarted.step(Instant::now()).await;
+
+    assert_eq!(
+        fs::read_to_string(files.server_conf()).unwrap(),
+        format!("{}{comment}", conf.replace(&old, &new)),
+    );
+    assert_eq!(fs::read(files.operator_jwt()).unwrap(), operator);
+    assert_eq!(
+        fs::read(files.jwt_dir().join("account.jwt")).unwrap(),
+        b"resolver data"
+    );
+    assert_eq!(
+        fs::read(files.js_dir().join("stream.dat")).unwrap(),
+        b"stream data"
+    );
+    assert_eq!(restarted.current().listener, Some(record.cert_der));
+}
+
+#[tokio::test]
 async fn setup_stays_setting_up_until_the_instance_answers() {
     let fixture = Fixture::new();
     fixture.server.down.store(true, Ordering::SeqCst);

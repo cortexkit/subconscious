@@ -18,11 +18,12 @@ use super::{
 pub(super) use status::{setup_hub, SetupHub};
 
 mod join;
+mod roaming_help;
 mod status;
 #[cfg(test)]
 mod tests;
 
-pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub status [--json]\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
+pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
 
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY: &str = "entorhinal";
@@ -41,6 +42,11 @@ pub(super) enum Action {
 }
 
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
+    if let [verb, topic] = tail {
+        if verb == "help" && topic == "windows-roaming" {
+            return Ok(Command::Help(roaming_help::steps()));
+        }
+    }
     if tail.is_empty()
         || tail.first().is_some_and(|verb| verb == "help")
         || tail.iter().any(|arg| arg == "--help" || arg == "-h")

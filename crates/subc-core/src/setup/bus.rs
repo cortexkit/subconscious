@@ -43,6 +43,7 @@ const PORTS: [u16; 2] = [14222, 18222];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BusStatus {
+    pub enabled: bool,
     pub live: bool,
     pub healthy: bool,
 }

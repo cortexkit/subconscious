@@ -1648,6 +1648,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if let Some(change) =
             super::message_plane::plan_hub(&self.config_path, &home, data_dir, &connection)?
         {
+            let repaired = change.had_module("nats-hub")?;
             let independent = self.inventory.transaction().is_none()
                 && super::install_lock::InstallHold::is_held(self.inventory.manifest());
             if independent {
@@ -1657,7 +1658,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             if independent {
                 self.close_upgrade_journal(true)?;
             }
-            let detail = "Installed idle nats-hub entry".to_string();
+            let detail = if repaired {
+                "Updated the hub server to use its configuration in Local"
+            } else {
+                "Installed idle nats-hub entry"
+            }
+            .to_string();
             self.lines.completed(detail.clone());
             Ok((true, detail))
         } else {

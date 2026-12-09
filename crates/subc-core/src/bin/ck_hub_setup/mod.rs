@@ -288,22 +288,29 @@ async fn wait_for_hub(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
     // are in place. Hub credentials for modules are issued only after this
     // computer's own leaf has linked to it (`fed.hub_state=ok`), which can come
     // tens of seconds later, so the registry step waits for both.
-    if time::timeout(HUB_READY_WINDOW, async {
+    let result = time::timeout(HUB_READY_WINDOW, async {
         loop {
             if let Ok(mut health) = calls.hub_health().await {
                 let metrics = health["metrics"].take();
+                if metrics["startup_refusal"] == "bus_in_roaming_folder" {
+                    return Err(NotDone {
+                        step: Step::Hub,
+                        reason: "the message bus store is still in the Windows Roaming folder"
+                            .into(),
+                        remedy: "Run `ck hub help windows-roaming`.",
+                    });
+                }
                 if metrics["fed.hub_setup"] == "ready" && metrics["fed.hub_state"] == "ok" {
-                    return;
+                    return Ok(());
                 }
                 last_metrics = metrics;
             }
             time::sleep(HEALTH_INTERVAL).await;
         }
     })
-    .await
-    .is_ok()
-    {
-        return Ok(());
+    .await;
+    if let Ok(result) = result {
+        return result;
     }
     presentation::log(format!(
         "Message hub readiness timed out (fed.hub_setup={}, fed.hub_setup_error={}, fed.hub_state={})",
@@ -491,6 +498,11 @@ mod tests {
         async fn hub_health(&mut self) -> Result<Value, CallFailure> {
             self.requests.push("ckbus/health".into());
             let state = self.health_states.pop_front().unwrap_or("ready");
+            if state == "roaming" {
+                return Ok(
+                    json!({"status":"failing","metrics":{"startup_refusal":"bus_in_roaming_folder"}}),
+                );
+            }
             // A ready hub server with this computer's leaf linked, as ck-bus reports it;
             // "ready_unlinked" is a ready server whose leaf hasn't linked yet.
             let (setup, linked) = match state {
@@ -596,6 +608,23 @@ mod tests {
                 "ckbus/health",
                 "entorhinal/identity_log.enable"
             ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn windows_roaming_refusal_stops_waiting_for_the_hub() {
+        let mut calls = FakeModules {
+            hub: json!({"source": "self"}),
+            health_states: VecDeque::from(["roaming"]),
+            ..FakeModules::default()
+        };
+        let started = Instant::now();
+        let error = first_computer(&mut calls).await.unwrap_err();
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(error.summary().contains("`ck hub help windows-roaming`"));
+        assert_eq!(
+            calls.requests,
+            ["callosum/callosum.devices_read", "ckbus/health"]
         );
     }
 

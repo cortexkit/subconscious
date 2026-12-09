@@ -145,7 +145,7 @@ fn core_repair_leaves_a_stopped_managed_nats_wrapper_to_the_bus_step() {
 
         fn status(&mut self, module: &str) -> Result<Option<bus::BusStatus>, String> {
             let live = module == "ckbus" || self.restarted.get();
-            Ok(Some(bus::BusStatus { live, healthy: live }))
+            Ok(Some(bus::BusStatus { enabled: true, live, healthy: live }))
         }
 
         fn provenance(&mut self, module: &str) -> Result<Option<u32>, String> {

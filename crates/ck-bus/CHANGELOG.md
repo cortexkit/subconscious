@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.49
+
+- On Windows, report an existing message hub store in Roaming instead of starting a fresh hub in Local. The module stays running to report the recovery command.
+- After a message hub folder is moved, repair the paths in its generated `server.conf` without recreating the hub or changing its keys or data.
+
 ## 0.13.48
 
 - cortexkit-bus-naming 0.5.15: the `m_prefrontal` durable also reads

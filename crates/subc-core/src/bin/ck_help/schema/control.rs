@@ -50,6 +50,8 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     ], detail = "Use a computer name or fingerprint. Review the report before confirming."),
     command!("hub join --cancel", "", "cancel a pending hub join", true, [VERBOSE]),
     command!("hub status", "", "show which computer is the hub", true, []),
+    command!("hub help", "[windows-roaming]", "show hub help or Windows recovery steps", false, []),
+    command!("hub help windows-roaming", "", "recover a message hub store from the Windows Roaming folder", false, []),
 
     command!("machine", "<command>", "show or restore this machine's ID", false, [VERBOSE]),
     command!("machine show", "", "compare the stored machine ID with the running daemon's ID", true, [VERBOSE]),

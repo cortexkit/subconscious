@@ -188,11 +188,23 @@ impl bus::BusControl for SystemBusControl {
             return Ok(None);
         }
         let value = Self::json(output)?;
+        let health = &value["health"];
+        let live = value["module"]["live"]
+            .as_bool()
+            .ok_or("status omitted module.live")?;
+        if live
+            && module == bus_monitoring::CKBUS_MODULE
+            && health["metrics"]["startup_refusal"] == "bus_in_roaming_folder"
+        {
+            return Err(health["summary"]
+                .as_str()
+                .unwrap_or("The message bus store is still in the Windows Roaming folder. Run `ck hub help windows-roaming`")
+                .into());
+        }
         Ok(Some(bus::BusStatus {
-            live: value["module"]["live"]
-                .as_bool()
-                .ok_or("status omitted module.live")?,
-            healthy: matches!(value["health"]["status"].as_str(), Some("ok" | "healthy")),
+            enabled: value["module"]["enabled"].as_bool().unwrap_or(true),
+            live,
+            healthy: matches!(health["status"].as_str(), Some("ok" | "healthy")),
         }))
     }
 
@@ -291,6 +303,7 @@ impl bus::BusControl for StubBusControl {
 
     fn status(&mut self, _module: &str) -> Result<Option<bus::BusStatus>, String> {
         Ok(Some(bus::BusStatus {
+            enabled: true,
             live: true,
             healthy: true,
         }))

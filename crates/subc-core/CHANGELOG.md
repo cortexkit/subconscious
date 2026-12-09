@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.115
+
+- `ck setup` on Windows no longer tells people to start Agent Coordination for the shared agents and projects registry: setup doesn't offer it on Windows yet, so the summary says so.
+
 ## 0.24.114
 
 - `ck setup --stream`: a `plan` row's `name` is the part's plain name ("Credential Vault"), and the new `module_id` member carries the id (`claustrum`, `subconscious` for the daemon). The terminal keeps its "Name (id)" labels.

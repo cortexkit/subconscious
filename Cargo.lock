@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "cortexkit-store-types",
@@ -3370,7 +3370,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.115"
+version = "0.24.116"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

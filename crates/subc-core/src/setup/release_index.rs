@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
-use super::{file_modes, model::Component, release_stores};
+use super::{file_modes, model::Component, release_stores, runtime::powershell_command};
 
 /// Generation 1 verifying key for the CortexKit release index.
 ///
@@ -287,10 +287,9 @@ fn index_download_command(url: &str, body: &str, headers: &str, deadline: Durati
 /// (a user named `O'Neil` puts one in every temp path) would otherwise end
 /// a `'...'` segment early, and a value containing `'; ...` would run as
 /// PowerShell.
-const INDEX_DOWNLOAD_SCRIPT: &str = "$r = Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS); $lines = @(); foreach ($key in $r.Headers.Keys) { $lines += \"${key}: $($r.Headers[$key])\" }; Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join \"`n\")";
+const INDEX_DOWNLOAD_SCRIPT: &str = "$ProgressPreference = 'SilentlyContinue'; $r = Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS); $lines = @(); foreach ($key in $r.Headers.Keys) { $lines += \"${key}: $($r.Headers[$key])\" }; Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join \"`n\")";
 
-const ASSET_DOWNLOAD_SCRIPT: &str =
-    "Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_OUT -UseBasicParsing";
+const ASSET_DOWNLOAD_SCRIPT: &str = "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_OUT -UseBasicParsing";
 
 fn windows_index_download_command(
     url: &str,
@@ -301,7 +300,7 @@ fn windows_index_download_command(
     // Invoke-WebRequest takes whole seconds and treats 0 as infinite, so the
     // floor is one second.
     let timeout_seconds = deadline.as_secs().max(1).to_string();
-    let mut command = Command::new("powershell.exe");
+    let mut command = powershell_command();
     command
         .args([
             "-NoProfile",
@@ -429,7 +428,7 @@ fn download_command(url: &str, destination: &str) -> Command {
 }
 
 fn windows_download_command(url: &str, destination: &str) -> Command {
-    let mut command = Command::new("powershell.exe");
+    let mut command = powershell_command();
     command
         .args([
             "-NoProfile",
@@ -951,14 +950,9 @@ mod tests {
     /// The `-Command` argument of a Windows download command, with the
     /// command's environment as name/value pairs.
     fn script_and_env(command: &Command) -> (String, BTreeMap<String, String>) {
-        let args: Vec<String> = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        let position = args
-            .iter()
-            .position(|arg| arg == "-Command")
-            .expect("a powershell command carries -Command");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args.len(), 4);
+        assert_eq!(args[..3], ["-NoProfile", "-NonInteractive", "-Command"]);
         let env = command
             .get_envs()
             .map(|(key, value)| {
@@ -970,7 +964,40 @@ mod tests {
                 )
             })
             .collect();
-        (args[position + 1].clone(), env)
+        (args[3].to_string_lossy().into_owned(), env)
+    }
+
+    #[test]
+    fn windows_downloads_disable_powershell_progress() {
+        for command in [
+            windows_index_download_command("url", "body", "headers", Duration::from_secs(30)),
+            windows_download_command("url", "asset"),
+        ] {
+            let (script, _) = script_and_env(&command);
+            assert!(
+                script.starts_with("$ProgressPreference = 'SilentlyContinue'; "),
+                "the script must suppress progress before Invoke-WebRequest: {script}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_download_powershell_has_no_console_window() {
+        // std::process::Command has no readback for creation flags; check
+        // the console window from inside the PowerShell child instead.
+        let output = powershell_command()
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference = 'Stop'; Add-Type -Namespace Setup -Name Console -MemberDefinition $env:CK_CONSOLE_PROBE; [Setup.Console]::GetConsoleWindow() -eq [IntPtr]::Zero",
+            ])
+            .env("CK_CONSOLE_PROBE", r#"[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();"#)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "True");
     }
 
     /// A Windows profile can put an apostrophe in every path `ck` hands to
@@ -999,6 +1026,7 @@ mod tests {
         assert_eq!(env.get("CK_URL").map(String::as_str), Some(url));
         assert_eq!(env.get("CK_BODY").map(String::as_str), Some(body));
         assert_eq!(env.get("CK_HEADERS").map(String::as_str), Some(headers));
+        assert_eq!(env.get("CK_TIMEOUT_SECS").map(String::as_str), Some("30"));
     }
 
     #[test]

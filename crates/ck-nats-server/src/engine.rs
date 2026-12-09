@@ -32,8 +32,24 @@ pub(crate) struct Engine {
     done: watch::Receiver<bool>,
 }
 
-fn spawn_child(executable: &Path, config: &Path, hub: bool) -> Result<Child, String> {
+fn engine_command(executable: &Path) -> Command {
     let mut command = Command::new(executable);
+    #[cfg(windows)]
+    {
+        // The Go engine would otherwise allocate a console when the supervised
+        // wrapper has none, including when the engine restarts.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    command
+}
+
+fn spawn_child(executable: &Path, config: &Path, hub: bool) -> Result<Child, String> {
+    let mut command = engine_command(executable);
     if hub {
         command.arg("--hub");
     }
@@ -45,11 +61,29 @@ fn spawn_child(executable: &Path, config: &Path, hub: bool) -> Result<Child, Str
     command
         .arg("-c")
         .arg(config)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
         .spawn()
         .map_err(|e| format!("start engine: {e}"))
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn windows_engine_command_creates_no_console_window() {
+    // Rust exposes no getter for creation flags; ask a console-subsystem
+    // executable launched by the engine's Command builder what it received.
+    let output = engine_command(Path::new("powershell.exe"))
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference = 'Stop'; Add-Type -Namespace Engine -Name Console -MemberDefinition $env:CK_CONSOLE_PROBE; [Engine.Console]::GetConsoleWindow() -eq [IntPtr]::Zero",
+        ])
+        .env("CK_CONSOLE_PROBE", r#"[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();"#)
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "True");
 }
 
 async fn stop_child(

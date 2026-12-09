@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.17
+
+- Start the NATS engine without allocating a console window on Windows, including when the hub restarts it.
+
 ## 0.1.16
 
 - On Windows, store data under `%LOCALAPPDATA%\cortexkit`, like the daemon (cortexkit-store-types 0.2.3). Before this it went under `%APPDATA%` (Roaming), so files the daemon or setup pointed at in `AppData\Local` weren't there.

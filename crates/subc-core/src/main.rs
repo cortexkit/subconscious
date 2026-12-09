@@ -1,4 +1,5 @@
 #![deny(unsafe_code)]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::{ffi::OsString, path::PathBuf, process};
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.116
+
+- `ck setup` on Windows suppresses PowerShell download progress so it no longer writes over the setup screen.
+- The Windows daemon starts without opening a console window at logon or when started by Task Scheduler.
+
 ## 0.24.115
 
 - `ck setup` on Windows no longer tells people to start Agent Coordination for the shared agents and projects registry: setup doesn't offer it on Windows yet, so the summary says so.

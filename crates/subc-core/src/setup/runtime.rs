@@ -1,7 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -244,12 +244,31 @@ pub fn linger_hint<R: CommandRunner>(
 
 pub struct SystemCommandRunner;
 
+pub(super) fn powershell_command() -> Command {
+    let mut command = Command::new("powershell.exe");
+    command.stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        // PowerShell can write to the console host even with captured output.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 impl CommandRunner for SystemCommandRunner {
     fn announce_restart(&mut self, connection: Option<&Path>) -> Result<(), String> {
         lifecycle::announce_restart(connection)
     }
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
-        let output = Command::new(program)
+        let mut command = if program == "powershell.exe" {
+            powershell_command()
+        } else {
+            Command::new(program)
+        };
+        let output = command
             .args(args)
             .output()
             .map_err(|error| format!("could not run {program}: {error}"))?;

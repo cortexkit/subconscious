@@ -151,13 +151,13 @@ const SYSTEMD_UNAVAILABLE: &str = "refusal: systemd-unavailable: Linux setup is 
 const LAUNCHCTL_DOMAIN_UNAVAILABLE: &str = "125: Domain does not support specified action";
 pub(super) const MACOS_DESKTOP_SIGN_IN: &str = "Sign in to this Mac's desktop";
 
-fn macos_desktop_sign_in_hint() -> String {
+fn macos_desktop_sign_in_hint(retry: &str) -> String {
     let account = std::env::var("USER")
         .ok()
         .filter(|user| !user.trim().is_empty())
         .map_or_else(|| "using this account".into(), |user| format!("as {user}"));
     format!(
-        "{MACOS_DESKTOP_SIGN_IN} {account}, then run ck setup again. CortexKit runs in your desktop session, but no desktop session is available for this account now."
+        "{MACOS_DESKTOP_SIGN_IN} {account}, then {retry}. CortexKit runs in your desktop session, but no desktop session is available for this account now."
     )
 }
 
@@ -173,7 +173,7 @@ pub(super) fn preflight_macos(runner: &mut impl CommandRunner) -> Result<(), Str
     if result.exit_code == Some(125) || explanation.contains(LAUNCHCTL_DOMAIN_UNAVAILABLE) {
         return Err(format!(
             "{} Nothing was changed.",
-            macos_desktop_sign_in_hint()
+            macos_desktop_sign_in_hint("run ck setup again")
         ));
     }
     Err(format!(
@@ -181,15 +181,18 @@ pub(super) fn preflight_macos(runner: &mut impl CommandRunner) -> Result<(), Str
     ))
 }
 
-pub(super) fn macos_bootstrap_hint(detail: &str) -> Option<String> {
+pub(super) fn macos_bootstrap_hint(detail: &str) -> Option<(String, String)> {
     // The session can disappear after preflight. Only translate a domain
     // failure from GUI registration, not other launchctl failures.
     let bootstrap =
         detail.strip_prefix("could not register cortexkit.subc: `launchctl bootstrap gui/")?;
     let (_, explanation) = bootstrap.split_once("` said: ")?;
-    explanation
-        .contains(LAUNCHCTL_DOMAIN_UNAVAILABLE)
-        .then(macos_desktop_sign_in_hint)
+    explanation.contains(LAUNCHCTL_DOMAIN_UNAVAILABLE).then(|| {
+        (
+            macos_desktop_sign_in_hint("run ck setup again"),
+            macos_desktop_sign_in_hint("try again"),
+        )
+    })
 }
 
 /// Check the Linux user manager before setup reads release metadata.

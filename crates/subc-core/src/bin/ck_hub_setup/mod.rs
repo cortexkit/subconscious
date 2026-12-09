@@ -25,8 +25,20 @@ const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-co
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY_ENABLE: &str = "identity_log.enable";
 const REGISTRY_MODULE: &str = "entorhinal";
-const HUB_REMEDY: &str = "Run `ck callosum hub set self` later.";
-const REGISTRY_REMEDY: &str = "Run `ck projects log enable` later.";
+const HUB_REMEDY: (&str, &str) = (
+    "Run `ck callosum hub set self` later.",
+    "Try setting up the message hub again later.",
+);
+// A Windows computer upgraded from a build that kept the bus store in Roaming
+// needs the folder moved by hand; the app points at the same steps in the docs.
+const ROAMING_REMEDY: (&str, &str) = (
+    "Run `ck hub help windows-roaming`.",
+    "Move it to the Local folder with the steps under \"Windows: message hub still in the Roaming folder\" in the CortexKit docs.",
+);
+const REGISTRY_REMEDY: (&str, &str) = (
+    "Run `ck projects log enable` later.",
+    "Try turning on the shared registry again later.",
+);
 
 const HUB_SET_WINDOW: Duration = Duration::from_secs(45);
 const HUB_READY_WINDOW: Duration = Duration::from_secs(120);
@@ -102,7 +114,7 @@ impl ModuleCalls for CkClient {
 struct NotDone {
     step: Step,
     reason: String,
-    remedy: &'static str,
+    remedy: (&'static str, &'static str),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,12 +124,13 @@ enum Step {
 }
 
 impl NotDone {
-    fn summary(&self) -> String {
+    fn summary(&self, app: bool) -> String {
         let unfinished = match self.step {
             Step::Hub => "the message hub isn't ready yet",
             Step::Registry => "the shared agents and projects registry isn't on yet",
         };
-        format!("installed; {unfinished}: {}. {}", self.reason, self.remedy)
+        let remedy = if app { self.remedy.1 } else { self.remedy.0 };
+        format!("installed; {unfinished}: {}. {remedy}", self.reason)
     }
 }
 
@@ -126,7 +139,7 @@ impl std::fmt::Display for NotDone {
         write!(
             f,
             "Message-bus hub: not done — {}. {}",
-            self.reason, self.remedy
+            self.reason, self.remedy.0
         )
     }
 }
@@ -259,9 +272,15 @@ fn registry_failure(error: CallFailure) -> NotDone {
                     "Agent Coordination has not started yet".into()
                 },
                 remedy: if cfg!(windows) {
-                    "Run `ck projects log enable` once Agent Coordination is installed."
+                    (
+                        "Run `ck projects log enable` once Agent Coordination is installed.",
+                        "You can turn on the shared registry once Agent Coordination is available.",
+                    )
                 } else {
-                    "Start Agent Coordination once, then run `ck projects log enable`."
+                    (
+                        "Start Agent Coordination once, then run `ck projects log enable`.",
+                        "Start Agent Coordination, then turn on the shared registry.",
+                    )
                 },
             };
         }
@@ -297,7 +316,7 @@ async fn wait_for_hub(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
                         step: Step::Hub,
                         reason: "the message bus store is still in the Windows Roaming folder"
                             .into(),
-                        remedy: "Run `ck hub help windows-roaming`.",
+                        remedy: ROAMING_REMEDY,
                     });
                 }
                 if metrics["fed.hub_setup"] == "ready" && metrics["fed.hub_state"] == "ok" {
@@ -379,7 +398,16 @@ async fn connect(subc: Option<&Path>) -> Result<CkClient, CkError> {
 fn report(result: Result<(), NotDone>, json: bool) {
     match &result {
         Ok(()) => presentation::done(Component::Core, "installed, running"),
-        Err(error) => presentation::limited(Component::Core, error.summary()),
+        Err(error) => {
+            use presentation::{PartState, SetupEvent};
+            let event = |app| SetupEvent::Part {
+                component: Component::Core,
+                state: PartState::Limited {
+                    reason: error.summary(app),
+                },
+            };
+            presentation::emit_with_stream(event(false), event(true));
+        }
     }
     let message = match result {
         Ok(()) => {
@@ -621,7 +649,10 @@ mod tests {
         let started = Instant::now();
         let error = first_computer(&mut calls).await.unwrap_err();
         assert_eq!(started.elapsed(), Duration::ZERO);
-        assert!(error.summary().contains("`ck hub help windows-roaming`"));
+        assert!(error
+            .summary(false)
+            .contains("`ck hub help windows-roaming`"));
+        assert!(!error.summary(true).contains("ck hub"));
         assert_eq!(
             calls.requests,
             ["callosum/callosum.devices_read", "ckbus/health"]
@@ -638,7 +669,7 @@ mod tests {
         let error = first_computer(&mut calls).await.unwrap_err();
         assert_eq!(started.elapsed(), HUB_READY_WINDOW);
         assert!(error
-            .summary()
+            .summary(false)
             .contains("the message hub did not finish starting"));
         assert!(!calls
             .requests
@@ -656,7 +687,9 @@ mod tests {
         let started = Instant::now();
         let error = first_computer(&mut calls).await.unwrap_err();
         assert_eq!(started.elapsed(), REGISTRY_WINDOW);
-        assert!(error.summary().contains("could not reach the message hub"));
+        assert!(error
+            .summary(false)
+            .contains("could not reach the message hub"));
     }
 
     #[tokio::test]
@@ -675,7 +708,8 @@ mod tests {
             "epoch_key_unavailable",
             "the vault has no fleet epoch key",
         )));
-        assert_eq!(error.summary(), "installed; the shared agents and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later.");
+        assert_eq!(error.summary(false), "installed; the shared agents and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later.");
+        assert_eq!(error.summary(true), "installed; the shared agents and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Try turning on the shared registry again later.");
     }
 
     #[test]

@@ -1,3 +1,3 @@
 {"dry_run":false,"log_path":null,"mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":null}
-{"code":"bad_args","retry":false,"schema":"ck.setup.event/v1","sentence":"Those arguments aren't supported by ck setup --stream.","seq":2,"type":"error"}
+{"code":"bad_args","retry":false,"schema":"ck.setup.event/v1","sentence":"Those arguments aren't supported by the setup stream.","seq":2,"type":"error"}
 {"exit_code":2,"schema":"ck.setup.event/v1","seq":3,"type":"end"}

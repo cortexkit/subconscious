@@ -68,6 +68,19 @@ impl SetupPlan {
 /// not planning, which keeps a preview and an authorized execution equivalent
 /// when they begin with the same observed state.
 pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan {
+    plan_setup_with_text(observed, request, false)
+}
+
+/// Build the same plan with notices phrased for an app instead of a terminal.
+pub fn plan_setup_for_stream(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan {
+    plan_setup_with_text(observed, request, true)
+}
+
+fn plan_setup_with_text(
+    observed: &SetupObserved,
+    request: &SetupRequest,
+    stream: bool,
+) -> SetupPlan {
     let mut plan = SetupPlan {
         operations: vec![SetupOperation::ObservePlatform],
         outcomes: Vec::new(),
@@ -121,7 +134,7 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
         }
     }
 
-    if let Some(reason) = unowned_binary_refusal(observed, Component::Core) {
+    if let Some(reason) = unowned_binary_refusal(observed, Component::Core, stream) {
         plan.outcomes.push(PlanOutcome::Refusal { reason });
     }
     // A `ckni` setup didn't install is refused like any other binary it
@@ -132,7 +145,7 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
         .filter(|ckni| ckni.state == CkniState::Unowned)
     {
         plan.outcomes.push(PlanOutcome::Refusal {
-            reason: super::text::unowned_binary_refusal(&ckni.link),
+            reason: super::text::unowned_binary_refusal_with_text(&ckni.link, stream),
         });
     }
     if !plan.is_authorized() {
@@ -170,7 +183,7 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
 
     let mut core_is_being_installed = false;
     let mut omitted = BTreeMap::new();
-    let (mut runtime_operations, runtime_outcomes) = runtime_steps(observed);
+    let (mut runtime_operations, runtime_outcomes) = runtime_steps(observed, stream);
     for component in selected {
         let partial = observed.partial_installs.get(&component);
         let state = partial.map_or_else(
@@ -194,6 +207,7 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
                 *target,
                 needs_placement,
                 core_is_being_installed,
+                stream,
             )
         } else {
             unavailable_need
@@ -384,7 +398,10 @@ pub fn plan_setup(observed: &SetupObserved, request: &SetupRequest) -> SetupPlan
     plan
 }
 
-fn runtime_steps(observed: &SetupObserved) -> (Vec<SetupOperation>, Vec<PlanOutcome>) {
+fn runtime_steps(
+    observed: &SetupObserved,
+    stream: bool,
+) -> (Vec<SetupOperation>, Vec<PlanOutcome>) {
     let mut operations = Vec::new();
     let mut outcomes = Vec::new();
     match &observed.runtime {
@@ -396,7 +413,11 @@ fn runtime_steps(observed: &SetupObserved) -> (Vec<SetupOperation>, Vec<PlanOutc
             operations.push(SetupOperation::UpdateRuntimeDefinition { restart: *restart });
         }
         RuntimeState::Unowned { reason } => outcomes.push(PlanOutcome::Refusal {
-            reason: reason.clone(),
+            reason: if stream {
+                "Setup can't use the existing daemon service definition. See the log, then try again.".into()
+            } else {
+                reason.clone()
+            },
         }),
         RuntimeState::Correct => outcomes.push(PlanOutcome::Noop {
             scope: "per-user runtime is already registered and live".to_string(),
@@ -422,9 +443,10 @@ fn component_refusal(
     target: super::model::AlphaTarget,
     needs_placement: bool,
     core_is_being_installed: bool,
+    stream: bool,
 ) -> Option<PlanOutcome> {
     if component == Component::Claustrum {
-        if let Some(reason) = vault_floor_refusal(observed, needs_placement) {
+        if let Some(reason) = vault_floor_refusal(observed, needs_placement, stream) {
             return Some(PlanOutcome::Refusal { reason });
         }
     }
@@ -435,7 +457,11 @@ fn component_refusal(
         if let Some(ReleaseAvailability::DeclaredUnavailable { message }) = &release {
             return Some(PlanOutcome::DeclaredUnavailable {
                 component,
-                message: message.clone(),
+                message: if stream {
+                    super::text::MC_UNPUBLISHED_APP_NOTE.into()
+                } else {
+                    message.clone()
+                },
             });
         }
     }
@@ -493,14 +519,15 @@ fn component_refusal(
     if release_block.is_some() {
         return release_block;
     }
-    if let Some(reason) = unowned_binary_refusal(observed, component) {
+    if let Some(reason) = unowned_binary_refusal(observed, component, stream) {
         return Some(PlanOutcome::Refusal { reason });
     }
     if needs_placement
         && component.module_id().is_some()
         && !observed.partial_installs.contains_key(&component)
     {
-        if let Some(reason) = setup_core_floor_refusal(observed, component, core_is_being_installed)
+        if let Some(reason) =
+            setup_core_floor_refusal(observed, component, core_is_being_installed, stream)
         {
             return Some(PlanOutcome::TargetRefused { component, reason });
         }
@@ -516,7 +543,11 @@ fn component_refusal(
 // First Claustrum release with `ck auth public-key`.
 pub(super) const BUS_VAULT_FLOOR: &str = "0.4.0";
 
-fn vault_floor_refusal(observed: &SetupObserved, needs_placement: bool) -> Option<String> {
+fn vault_floor_refusal(
+    observed: &SetupObserved,
+    needs_placement: bool,
+    stream: bool,
+) -> Option<String> {
     let floor = BUS_VAULT_FLOOR
         .parse::<CoreVersion>()
         .expect("valid vault floor");
@@ -544,14 +575,20 @@ fn vault_floor_refusal(observed: &SetupObserved, needs_placement: bool) -> Optio
         .owned_auth_version
         .is_some_and(|version| !matches!(version, Ok(version) if version >= floor))
     {
-        return Some(
-            "the vault is older than this setup needs; run ck upgrade, then ck setup".into(),
-        );
+        return Some(if stream {
+            "The Credential Vault is older than this setup needs. Update CortexKit, then try setup again."
+        } else {
+            "the vault is older than this setup needs; run ck upgrade, then ck setup"
+        }.into());
     }
     None
 }
 
-fn unowned_binary_refusal(observed: &SetupObserved, component: Component) -> Option<String> {
+fn unowned_binary_refusal(
+    observed: &SetupObserved,
+    component: Component,
+    stream: bool,
+) -> Option<String> {
     observed
         .unowned_binaries
         .get(&component)?
@@ -565,7 +602,10 @@ fn unowned_binary_refusal(observed: &SetupObserved, component: Component) -> Opt
                 ))
             }
             (Some(installed), Some(release)) if installed == release => None,
-            _ => Some(super::text::unowned_binary_refusal(&binary.path)),
+            _ => Some(super::text::unowned_binary_refusal_with_text(
+                &binary.path,
+                stream,
+            )),
         })
 }
 
@@ -646,6 +686,7 @@ fn setup_core_floor_refusal(
     observed: &SetupObserved,
     component: Component,
     core_is_being_installed: bool,
+    stream: bool,
 ) -> Option<String> {
     let name = component.display_name().unwrap_or(component.label());
     let floor = observed.requires_core.get(&component)?;
@@ -671,9 +712,8 @@ fn setup_core_floor_refusal(
         ));
     };
     (installed < required).then(|| {
-        format!(
-            "{name} needs CortexKit {floor} or later; CortexKit {installed_text} is installed. Run `ck upgrade` first."
-        )
+        let next = if stream { "Update CortexKit first." } else { "Run `ck upgrade` first." };
+        format!("{name} needs CortexKit {floor} or later; CortexKit {installed_text} is installed. {next}")
     })
 }
 
@@ -2454,7 +2494,7 @@ mod tests {
             .insert(Component::Basal, "0.24.70".into());
 
         assert_eq!(
-            setup_core_floor_refusal(&observed, Component::Basal, false).as_deref(),
+            setup_core_floor_refusal(&observed, Component::Basal, false, false).as_deref(),
             Some(
                 "Automations needs CortexKit 0.24.70 or later; CortexKit 0.24.60 is installed. Run `ck upgrade` first."
             )

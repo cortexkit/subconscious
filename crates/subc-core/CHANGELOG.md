@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.119
+
+- `ck setup --stream` gives next steps in plain language for apps instead of asking people to run terminal commands. Interactive terminal setup keeps its command advice.
+
 ## 0.24.118
 
 - `ck hub help windows-roaming` shows how to move an existing Windows message hub from the Roaming folder to Local, even when the daemon is down. After the move, `ck setup` points the hub entry at the Local configuration and starts the bus and hub again, and setup reports the move instead of waiting when ck-bus refuses to start.

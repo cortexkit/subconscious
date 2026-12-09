@@ -11,13 +11,20 @@ pub(super) const MC_UNPUBLISHED_NOTE: &str = concat!(
     "The module will install through `ck setup mc` once a release is published.",
 );
 
+pub(super) const MC_UNPUBLISHED_APP_NOTE: &str = "The Magic Context module isn't available for public installs yet. You can use Magic Context by installing its plugin for OpenCode, Pi, or Oh My Pi.";
+
 /// Setup leaves unfamiliar programs in place and names the safe next step.
 pub fn unowned_binary_refusal(path: &std::path::Path) -> String {
-    format!(
-        "ck setup did not install {}, so it won't replace it. \
-         Move it aside and run ck setup again. Nothing was changed.",
-        super::components::display_home_path(path)
-    )
+    unowned_binary_refusal_with_text(path, false)
+}
+
+pub(super) fn unowned_binary_refusal_with_text(path: &std::path::Path, stream: bool) -> String {
+    let path = super::components::display_home_path(path);
+    if stream {
+        format!("Setup did not install {path}, so it won't replace it. Move it aside, then try again. Nothing was changed.")
+    } else {
+        format!("ck setup did not install {path}, so it won't replace it. Move it aside and run ck setup again. Nothing was changed.")
+    }
 }
 
 /// Group paths so the explanation and next step appear only once.

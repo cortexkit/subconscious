@@ -838,9 +838,11 @@ start, closing a pipe does not interrupt work: setup finishes its current step
 and any later step that needs no answer.
 
 Secrets are never written to stdout or the log. Detailed diagnostics and
-non-secret child output go to the log. A first computer creates its recovery
-key in the app, not through the stream. Choosing to add a computer to the
-others leaves sign-in and pairing to the app.
+non-secret child output go to the log. The app can offer actions such as opening
+the log or trying again. When setup cannot continue, the final notice says
+“Setup could not continue. See the log, then try again.” A first computer creates
+its recovery key in the app, not through the stream. Choosing to add a computer
+to the others leaves sign-in and pairing to the app.
 
 Exit codes: 0 finished or declined the plan; 1 a part failed or setup stopped
 part-way; 2 refused before applying changes; 130 interrupted. Recorded samples

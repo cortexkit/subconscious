@@ -74,6 +74,8 @@ pub use model::{
     version_transition, AlphaTarget, Component, ComponentState, PlanOutcome, PlatformObservation,
     SetupComputer, SetupObserved, SetupRequest, UpgradeOperation, UpgradeState, UpgradeTarget,
 };
+#[doc(hidden)]
+pub use planner::plan_setup_for_stream;
 pub use planner::{plan_setup, plan_upgrade, SetupPlan, UpgradePlan};
 #[doc(hidden)]
 pub use runtime::{CommandResult, CommandRunner, SystemCommandRunner};

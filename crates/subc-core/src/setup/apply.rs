@@ -57,7 +57,7 @@ pub struct SetupBackend {
     component_steps: BTreeMap<Component, ComponentSteps>,
     rescan_preview: Option<RescanPreview>,
     render_rescan: Option<fn(&Value)>,
-    presentation_parts: BTreeMap<Component, super::presentation::SetupPart>,
+    presentation_limits: BTreeMap<Component, (String, Option<&'static str>)>,
     active_part: Option<Component>,
 }
 
@@ -263,7 +263,7 @@ impl SetupBackend {
             component_steps: BTreeMap::new(),
             rescan_preview: None,
             render_rescan: None,
-            presentation_parts: BTreeMap::new(),
+            presentation_limits: BTreeMap::new(),
             active_part: None,
         })
     }
@@ -644,10 +644,12 @@ impl SetupBackend {
         }
         let parts = super::presentation::parts(observed, plan, request, &downloads);
         let total_download_bytes = parts.iter().map(|part| part.download_bytes).sum();
-        self.presentation_parts = parts
+        self.presentation_limits = parts
             .iter()
-            .cloned()
-            .map(|part| (part.component, part))
+            .filter_map(|part| {
+                super::presentation::limitation(observed, part.component)
+                    .map(|limit| (part.component, limit))
+            })
             .collect();
         super::presentation::SetupEvent::Started {
             parts,
@@ -657,14 +659,39 @@ impl SetupBackend {
         }
     }
 
-    fn complete_part(&mut self, component: Component, operations: &[SetupOperation]) {
-        let limit = self
-            .presentation_parts
-            .get(&component)
-            .and_then(|part| part.limit.clone());
-        if let Some(reason) = limit {
-            super::presentation::limited(component, reason);
+    #[doc(hidden)]
+    pub fn show_plan(&self, event: super::presentation::SetupEvent) {
+        use super::presentation::{emit_with_stream, SetupEvent};
+        let mut app = event.clone();
+        if let SetupEvent::Started { parts, .. } = &mut app {
+            for part in parts {
+                if let Some((_, Some(limit))) = self.presentation_limits.get(&part.component) {
+                    part.limit = Some((*limit).into());
+                }
+            }
+        }
+        emit_with_stream(event, app);
+    }
+
+    fn show_limit(&self, component: Component) -> bool {
+        use super::presentation::{self, PartState, SetupEvent};
+        let Some((terminal, app)) = self.presentation_limits.get(&component) else {
+            return false;
+        };
+        let event = |reason| SetupEvent::Part {
+            component,
+            state: PartState::Limited { reason },
+        };
+        if let Some(app) = app {
+            presentation::emit_with_stream(event(terminal.clone()), event((*app).into()));
         } else {
+            presentation::limited(component, terminal.clone());
+        }
+        true
+    }
+
+    fn complete_part(&mut self, component: Component, operations: &[SetupOperation]) {
+        if !self.show_limit(component) {
             super::presentation::done(
                 component,
                 super::presentation::done_phrase(component, operations),
@@ -673,14 +700,9 @@ impl SetupBackend {
         self.active_part = None;
     }
 
-    fn complete_unchanged_part(&mut self, component: Component) {
-        let limit = self
-            .presentation_parts
-            .get(&component)
-            .and_then(|part| part.limit.clone());
-        if let Some(reason) = limit {
-            super::presentation::limited(component, reason);
-        } else {
+    #[doc(hidden)]
+    pub fn complete_unchanged_part(&mut self, component: Component) {
+        if !self.show_limit(component) {
             super::presentation::done(component, "already current");
         }
         self.active_part = None;
@@ -2164,7 +2186,7 @@ mod tests {
             component_steps: BTreeMap::new(),
             rescan_preview: None,
             render_rescan: None,
-            presentation_parts: BTreeMap::new(),
+            presentation_limits: BTreeMap::new(),
             active_part: None,
         }
     }
@@ -2281,7 +2303,7 @@ mod adoption_tests {
             component_steps: BTreeMap::new(),
             rescan_preview: None,
             render_rescan: None,
-            presentation_parts: BTreeMap::new(),
+            presentation_limits: BTreeMap::new(),
             active_part: None,
         };
 
@@ -2355,7 +2377,7 @@ mod adoption_tests {
             component_steps: BTreeMap::new(),
             rescan_preview: None,
             render_rescan: None,
-            presentation_parts: BTreeMap::new(),
+            presentation_limits: BTreeMap::new(),
             active_part: None,
         };
 

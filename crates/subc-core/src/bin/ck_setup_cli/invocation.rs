@@ -1,6 +1,6 @@
 use std::{ffi::OsString, io};
 
-use subc_core::setup::presentation::{SetupLog, SetupSession, SetupStream};
+use subc_core::setup::presentation::{self, SetupEvent, SetupLog, SetupSession, SetupStream};
 
 use super::{parse_setup_options, run_setup};
 
@@ -38,12 +38,12 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         Some(2)
     };
     if ckni {
-        return refusal("ckni", "Run ck setup --stream instead of ckni.");
+        return refusal("ckni", "Setup needs the interactive CortexKit executable.");
     }
     let Some(options) = (domain == 0).then(|| options(tail, removing)).flatten() else {
         return refusal(
             "bad_args",
-            "Those arguments aren't supported by ck setup --stream.",
+            "Those arguments aren't supported by the setup stream.",
         );
     };
     // Setup's interrupt reaches its foreground children. Own the group here
@@ -59,7 +59,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         Err(_) => {
             return refusal(
                 "bad_args",
-                "Those arguments aren't supported by ck setup --stream.",
+                "Those arguments aren't supported by the setup stream.",
             )
         }
     };
@@ -91,8 +91,15 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         Ok(_) => 0,
         Err(super::CkError::RenderedExit { exit_code }) => exit_code,
         Err(error) => {
-            subc_core::setup::presentation::log(error.to_string());
-            stream.important("Setup could not continue. See the log, then run ck setup again.");
+            presentation::log(error.to_string());
+            presentation::emit_with_stream(
+                SetupEvent::Notice {
+                    line: "Setup could not continue. See the log, then run ck setup again.".into(),
+                },
+                SetupEvent::Notice {
+                    line: "Setup could not continue. See the log, then try again.".into(),
+                },
+            );
             1
         }
     };

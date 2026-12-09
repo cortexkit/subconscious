@@ -3,6 +3,6 @@
 {"body":[],"choices":[{"detail":[],"label":"Install","tone":null},{"detail":[],"label":"Cancel","tone":null}],"id":1,"kind":"confirm_plan","leave":"Cancel setup","schema":"ck.setup.event/v1","selected":0,"seq":3,"title":"Install CortexKit?","type":"question"}
 {"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":4,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
 {"component":"mc","done_bytes":0,"schema":"ck.setup.event/v1","seq":5,"state":"working","text":"downloading","total_bytes":252,"type":"part"}
-{"component":"mc","schema":"ck.setup.event/v1","seq":6,"state":"failed","text":"This part could not be installed. See the log, then run ck setup again.","type":"part"}
+{"component":"mc","schema":"ck.setup.event/v1","seq":6,"state":"failed","text":"This part could not be installed. See the log, then try again.","type":"part"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":7,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
 {"exit_code":1,"schema":"ck.setup.event/v1","seq":8,"type":"end"}

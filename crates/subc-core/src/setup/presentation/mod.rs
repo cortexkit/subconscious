@@ -103,12 +103,14 @@ pub enum SetupEvent {
 
 pub type SetupEventSink = Arc<dyn Fn(SetupEvent) + Send + Sync + 'static>;
 
-static SINK: RwLock<Option<SetupEventSink>> = RwLock::new(None);
+type PresentationSink = Arc<dyn Fn(SetupEvent, Option<SetupEvent>) + Send + Sync + 'static>;
+
+static SINK: RwLock<Option<PresentationSink>> = RwLock::new(None);
 
 /// Installs an event consumer for one setup invocation. The guard restores the
 /// previous consumer, which keeps nested engine uses and tests independent.
 pub struct EventScope {
-    previous: Option<SetupEventSink>,
+    previous: Option<PresentationSink>,
 }
 
 impl Drop for EventScope {
@@ -118,6 +120,10 @@ impl Drop for EventScope {
 }
 
 pub fn listen(sink: SetupEventSink) -> EventScope {
+    listen_with_stream(Arc::new(move |event, _| sink(event)))
+}
+
+fn listen_with_stream(sink: PresentationSink) -> EventScope {
     let previous = SINK
         .write()
         .expect("setup event lock poisoned")
@@ -126,9 +132,20 @@ pub fn listen(sink: SetupEventSink) -> EventScope {
 }
 
 pub fn emit(event: SetupEvent) {
+    emit_to_sink(event, None);
+}
+
+/// Show app-specific wording in the stream while keeping the original wording
+/// in the terminal and log.
+#[doc(hidden)]
+pub fn emit_with_stream(event: SetupEvent, stream: SetupEvent) {
+    emit_to_sink(event, Some(stream));
+}
+
+fn emit_to_sink(event: SetupEvent, stream: Option<SetupEvent>) {
     let sink = SINK.read().expect("setup event lock poisoned").clone();
     if let Some(sink) = sink {
-        sink(event);
+        sink(event, stream);
     }
 }
 
@@ -216,27 +233,35 @@ pub fn limited(component: Component, reason: impl Into<String>) {
 /// Log the engine's exact reason, then show a short reader-facing failure.
 pub fn failed(component: Component, detail: &str) {
     log(detail);
-    emit(SetupEvent::Part {
+    let (terminal, app) = plain_failure(detail);
+    let event = |reason| SetupEvent::Part {
         component,
-        state: PartState::Failed {
-            reason: plain_failure(detail),
-        },
-    });
+        state: PartState::Failed { reason },
+    };
+    emit_with_stream(event(terminal), event(app));
 }
 
-fn plain_failure(detail: &str) -> String {
+fn plain_failure(detail: &str) -> (String, String) {
     if let Some(hint) = super::runtime::macos_bootstrap_hint(detail) {
-        hint
-    } else if detail.contains("could not reach") || detail.contains("network error") {
-        "The download failed. Check the network connection, then run ck setup again.".into()
-    } else if detail.contains("conflicting user-owned configuration") {
-        "Existing settings need your review. See the log, then run ck setup again.".into()
-    } else if detail.contains("validation failed") || detail.contains("health") {
-        "The part installed, but its health check failed. See the log, then run ck setup again."
-            .into()
-    } else {
-        "This part could not be installed. See the log, then run ck setup again.".into()
+        return hint;
     }
+    let (problem, next_step) =
+        if detail.contains("could not reach") || detail.contains("network error") {
+            ("The download failed.", "Check the network connection")
+        } else if detail.contains("conflicting user-owned configuration") {
+            ("Existing settings need your review.", "See the log")
+        } else if detail.contains("validation failed") || detail.contains("health") {
+            (
+                "The part installed, but its health check failed.",
+                "See the log",
+            )
+        } else {
+            ("This part could not be installed.", "See the log")
+        };
+    (
+        format!("{problem} {next_step}, then run ck setup again."),
+        format!("{problem} {next_step}, then try again."),
+    )
 }
 
 /// Build display rows from the plan's existing validation roster and operations.
@@ -291,7 +316,7 @@ pub fn parts(
                 name: part_name(component),
                 planned,
                 download_bytes: downloads.get(&component).copied().unwrap_or(0),
-                limit: limitation(observed, component),
+                limit: limitation(observed, component).map(|(terminal, _)| terminal),
                 action,
                 version: version.map(str::to_owned),
                 from_version: from_version.map(str::to_owned),
@@ -380,24 +405,38 @@ fn planned_action<'a>(
     ("configure", "would configure".into(), None)
 }
 
-fn limitation(observed: &SetupObserved, component: Component) -> Option<String> {
+pub(super) fn limitation(
+    observed: &SetupObserved,
+    component: Component,
+) -> Option<(String, Option<&'static str>)> {
     let notes = observed.module_notes.get(&component)?;
     if notes.is_empty() {
         return None;
     }
     let note = notes.join("\n");
-    let reason = if component == Component::Cerebellum && note.contains("Google Chrome not found") {
-        "installed; the agent browser stays off until Google Chrome is installed.".to_string()
+    let (terminal, app) = if component == Component::Cerebellum
+        && note.contains("Google Chrome not found")
+    {
+        (
+            "installed; the agent browser stays off until Google Chrome is installed.",
+            None,
+        )
     } else if component == Component::Cerebellum && note.contains("refresh the Chrome extension") {
-        "installed; run ck upgrade, then ck setup, to refresh the Chrome extension.".to_string()
+        ("installed; run ck upgrade, then ck setup, to refresh the Chrome extension.", Some("Installed. Update CortexKit, then try setup again to refresh the Chrome extension."))
     } else if component == Component::Plexus && note.contains("refresh the Plexus catalog") {
-        "installed; run ck upgrade to refresh the service catalog and its programs.".to_string()
+        (
+            "installed; run ck upgrade to refresh the service catalog and its programs.",
+            Some("Installed. Update CortexKit to refresh the service catalog and its programs."),
+        )
     } else if note.contains("left as it is") {
-        "installed; existing settings were left unchanged.".to_string()
+        ("installed; existing settings were left unchanged.", None)
     } else {
-        "installed; this part needs another step. See the log for details.".to_string()
+        (
+            "installed; this part needs another step. See the log for details.",
+            None,
+        )
     };
-    Some(reason)
+    Some((terminal.into(), app))
 }
 
 /// Human-readable working text for a component transaction.

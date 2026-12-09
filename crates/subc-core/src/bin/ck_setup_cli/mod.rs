@@ -145,7 +145,7 @@ async fn run_setup(
     connection: Option<&Path>,
     level: Option<SafetyLevel>,
 ) -> Result<SetupCompletion, CkError> {
-    use subc_core::setup::presentation::{self, PartState, SetupEvent};
+    use subc_core::setup::presentation::{self, SetupEvent};
 
     let settings_path = subc_daemon::daemon_config::default_config_path();
     let stream = session.stream();
@@ -161,8 +161,20 @@ async fn run_setup(
         stream.start(observed.available_core_version.as_deref());
     }
 
-    if let Some(message) = setup_unavailable_message(&plan, &observed) {
-        session.important(&message);
+    let unavailable = setup_unavailable_message(&plan, &observed);
+    if let Some(message) = unavailable.or_else(|| setup_blocking_notice(&plan)) {
+        if stream.is_some() {
+            let app_plan = setup::plan_setup_for_stream(&observed, request);
+            let app = setup_unavailable_message(&app_plan, &observed)
+                .or_else(|| setup_blocking_notice(&app_plan))
+                .unwrap_or_else(|| message.clone());
+            presentation::emit_with_stream(
+                SetupEvent::Notice { line: message },
+                SetupEvent::Notice { line: app },
+            );
+        } else {
+            session.important(&message);
+        }
         log_setup_outcomes(&plan);
         session.check().map_err(CkError::Message)?;
         return if plan.is_authorized() {
@@ -170,16 +182,6 @@ async fn run_setup(
         } else {
             Err(CkError::RenderedExit { exit_code: 1 })
         };
-    }
-    if !plan.is_authorized() {
-        let message = plan
-            .blocking_outcome()
-            .map(human_blocking_outcome)
-            .unwrap_or_else(|| "setup could not continue; nothing was installed".to_string());
-        session.important(&message);
-        log_setup_outcomes(&plan);
-        session.check().map_err(CkError::Message)?;
-        return Err(CkError::RenderedExit { exit_code: 1 });
     }
 
     let (stdin_terminal, stdout_terminal) = (
@@ -199,7 +201,8 @@ async fn run_setup(
 
     if plan.mutation_count() == 0 && request.uninstall {
         if stream.is_some() {
-            presentation::emit(backend.presentation_start(&observed, &plan, request));
+            let started = backend.presentation_start(&observed, &plan, request);
+            backend.show_plan(started);
         }
         recovery.note_on_no_changes(vault_installed);
         for line in setup_no_change_summary(&observed, request) {
@@ -223,7 +226,7 @@ async fn run_setup(
         SetupEvent::Started { parts, .. } => parts.clone(),
         _ => unreachable!("presentation_start always returns Started"),
     };
-    presentation::emit(started);
+    backend.show_plan(started);
     log_setup_outcomes(&plan);
     let has_synapse = !request.uninstall
         && !request.dry_run
@@ -243,14 +246,7 @@ async fn run_setup(
     if plan.mutation_count() == 0 {
         for part in parts {
             presentation::working(part.component, "checking");
-            if let Some(reason) = part.limit {
-                presentation::emit(SetupEvent::Part {
-                    component: part.component,
-                    state: PartState::Limited { reason },
-                });
-            } else {
-                presentation::done(part.component, "already current");
-            }
+            backend.complete_unchanged_part(part.component);
         }
         let synapse = has_synapse.then(|| backend.synapse_backend_check());
         drop(backend);
@@ -391,6 +387,14 @@ async fn run_setup(
         .check()
         .map(|()| SetupCompletion::Completed)
         .map_err(CkError::Message)
+}
+
+fn setup_blocking_notice(plan: &setup::SetupPlan) -> Option<String> {
+    (!plan.is_authorized()).then(|| {
+        plan.blocking_outcome()
+            .map(human_blocking_outcome)
+            .unwrap_or_else(|| "setup could not continue; nothing was installed".to_string())
+    })
 }
 
 fn setup_preflight_error(

@@ -10,7 +10,7 @@ use ck_ui::setup::Question;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{listen, EventScope, PartState, SetupEvent, SetupLog};
+use super::{EventScope, PartState, SetupEvent, SetupLog};
 use crate::setup::Component;
 
 const MAX_LINE: usize = 64 * 1024;
@@ -174,15 +174,15 @@ impl SetupStream {
 
     pub fn event_scope(&self) -> EventScope {
         let stream = self.clone();
-        listen(Arc::new(move |event| {
-            stream.state().handle(event);
+        super::listen_with_stream(Arc::new(move |event, display| {
+            stream.state().handle(event, display);
             stream.0.input.notify_all();
         }))
     }
 
     pub fn important(&self, line: &str) {
         self.state()
-            .handle(SetupEvent::Notice { line: line.into() });
+            .handle(SetupEvent::Notice { line: line.into() }, None);
     }
 
     pub fn ask(&self, question: Question, meta: StreamQuestion<'_>) -> Option<usize> {
@@ -425,8 +425,21 @@ impl State {
         self.ended = true;
     }
 
-    fn handle(&mut self, event: SetupEvent) {
-        match event {
+    fn handle(&mut self, event: SetupEvent, display: Option<SetupEvent>) {
+        match &event {
+            SetupEvent::Notice { line }
+            | SetupEvent::SummaryNote { line }
+            | SetupEvent::StreamNote { line, .. }
+            | SetupEvent::Log { line } => self.log(line),
+            SetupEvent::Part { component, state }
+            | SetupEvent::DownloadProgress {
+                component, state, ..
+            } => {
+                self.log(&format!("{}: {}", component.label(), part_text(state).1));
+            }
+            _ => {}
+        }
+        match display.unwrap_or(event) {
             SetupEvent::Started { parts, total_download_bytes, .. } => {
                 let parts = parts.into_iter().map(|part| json!({
                     // The app shows `name` as given, so it is the plain name; the
@@ -445,13 +458,10 @@ impl State {
             SetupEvent::DownloadProgress { component, state, done_bytes, total_bytes, .. } => self.part(component, state, done_bytes, total_bytes),
             SetupEvent::Prompt { sentence } => self.event("prompt", json!({"sentence": plain(&sentence, 500)})),
             SetupEvent::PromptEnded => self.event("prompt_end", json!({})),
-            SetupEvent::Notice { line } => {
-                self.log(&line);
-                self.event("notice", json!({"text": plain(&line, 500)}));
-            }
+            SetupEvent::Notice { line } => self.event("notice", json!({"text": plain(&line, 500)})),
             SetupEvent::SummaryNote { line } => self.note("text", &line),
             SetupEvent::StreamNote { kind, line } => self.note(kind, &line),
-            SetupEvent::Log { line } => self.log(&line),
+            SetupEvent::Log { .. } => {},
             SetupEvent::NothingChanged => self.event("nothing_changed", json!({})),
             SetupEvent::Summary { settings_path } => self.event("summary", json!({
                 "settings_path": settings_path, "log_path": self.log.as_ref().map(SetupLog::path),
@@ -460,7 +470,6 @@ impl State {
     }
 
     fn note(&mut self, kind: &'static str, line: &str) {
-        self.log(line);
         self.event(
             "summary_note",
             json!({"kind": kind, "text": plain(line, 500)}),
@@ -474,23 +483,26 @@ impl State {
         done_bytes: Option<u64>,
         total_bytes: Option<u64>,
     ) {
-        let (state, text) = match state {
-            PartState::Waiting => ("waiting", "waiting".into()),
-            PartState::Working { phrase } => ("working", phrase),
-            PartState::ModelDownload { phrase } => ("model_download", phrase),
-            PartState::Done { result } => ("done", result),
-            PartState::Skipped { reason } => ("skipped", reason),
-            PartState::Limited { reason } => ("limited", reason),
-            PartState::Failed { reason } => ("failed", reason),
-        };
-        self.log(&format!("{}: {text}", component.label()));
+        let (state, text) = part_text(&state);
         let mut fields =
-            json!({"component": component.label(), "state": state, "text": plain(&text, 500)});
+            json!({"component": component.label(), "state": state, "text": plain(text, 500)});
         if matches!(state, "working" | "model_download") {
             fields["done_bytes"] = json!(done_bytes);
             fields["total_bytes"] = json!(total_bytes);
         }
         self.event("part", fields);
+    }
+}
+
+fn part_text(state: &PartState) -> (&'static str, &str) {
+    match state {
+        PartState::Waiting => ("waiting", "waiting"),
+        PartState::Working { phrase } => ("working", phrase),
+        PartState::ModelDownload { phrase } => ("model_download", phrase),
+        PartState::Done { result } => ("done", result),
+        PartState::Skipped { reason } => ("skipped", reason),
+        PartState::Limited { reason } => ("limited", reason),
+        PartState::Failed { reason } => ("failed", reason),
     }
 }
 

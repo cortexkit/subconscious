@@ -288,6 +288,33 @@ fn setup_stream_rejects_a_stale_plan() {
 }
 
 #[test]
+fn setup_stream_could_not_continue_uses_app_wording_but_terminal_keeps_the_retry_command() {
+    let fixture = installed("setup-stream-index-unreachable");
+    let index = mc_index(&fixture);
+    let index_url = "http://127.0.0.1:0/index.json";
+    let terminal_retry = "could not reach CortexKit to download the release index (network error); nothing was installed. Retry: ck setup core";
+    let mut command = stream_command(&fixture, &index, &["setup", "--stream"]);
+    command.env("CK_RELEASE_INDEX_URL", index_url);
+    let mut run = SetupRun::new(&mut command);
+    let start = run.event("start");
+    assert_eq!(
+        run.event("notice")["text"],
+        "Setup could not continue. See the log, then try again."
+    );
+    run.finish(1, Some("could-not-continue"));
+    let log = fs::read_to_string(start["log_path"].as_str().unwrap()).unwrap();
+    assert!(log.contains(terminal_retry), "{log}");
+
+    let terminal = stream_command(&fixture, &index, &["setup"])
+        .env("CK_RELEASE_INDEX_URL", index_url)
+        .output()
+        .unwrap();
+    assert_eq!(terminal.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&terminal.stderr);
+    assert!(stderr.contains(terminal_retry), "{stderr}");
+}
+
+#[test]
 fn setup_stream_failed_part_keeps_the_exact_cause_in_the_log() {
     let fixture = installed("setup-stream-part-failed");
     let archive = fixture_archive(fixture._root.path(), "ck-mc", "ck-mc-alpha.22464bf2", 0);
@@ -307,7 +334,10 @@ fn setup_stream_failed_part_keeps_the_exact_cause_in_the_log() {
     run.answer(&question, Some(0));
     let failed = run.until(|value| value["type"] == "part" && value["state"] == "failed");
     assert_eq!(failed["component"], "mc");
-    assert!(failed["text"].as_str().unwrap().contains("See the log"));
+    assert_eq!(
+        failed["text"],
+        "This part could not be installed. See the log, then try again."
+    );
     assert!(run
         .finish(1, Some("failed-part"))
         .iter()
@@ -534,6 +564,10 @@ async fn setup_stream_full_install_answers_search_and_safety() {
     assert!(lines
         .iter()
         .any(|value| value["kind"] == "recovery_key" && value["type"] == "summary_note"));
+    assert!(lines.iter().any(|value| value["state"] == "limited"
+        && value["text"]
+            .as_str()
+            .is_some_and(|text| text.ends_with("Try setting up the message hub again later."))));
     assert!(lines
         .iter()
         .any(|value| value["state"] == "model_download" && value["done_bytes"] == 600000000));

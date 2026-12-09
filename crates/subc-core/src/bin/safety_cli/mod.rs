@@ -149,6 +149,11 @@ impl Outcome {
     }
 
     fn finish(&self, print: &dyn Fn(&str)) {
+        self.finish_with_app_copy(&|line, _| print(line));
+    }
+
+    fn finish_with_app_copy(&self, show: &dyn Fn(&str, Option<&str>)) {
+        let print = |line: &str| show(line, None);
         let name = text::label(self.level);
         match self.reason {
             None if self.changed == Some(false) => print(&format!("Safety level: {name} (nothing changed)")),
@@ -158,10 +163,10 @@ impl Outcome {
             Some(Reason::Failed) => print(&format!("Safety level {name}: failed")),
         }
         if self.reason.is_some() {
-            print(&format!(
-                "To try again: ck safety set {}",
-                self.level.as_str()
-            ));
+            show(
+                &format!("To try again: ck safety set {}", self.level.as_str()),
+                Some("You can try setting the safety level again in the app."),
+            );
         }
     }
 }
@@ -366,7 +371,14 @@ pub(super) async fn after_setup(
     .await;
     if let Some(outcome) = outcome {
         use setup::presentation::{emit, SetupEvent};
-        outcome.finish(&|line| emit(SetupEvent::SummaryNote { line: line.into() }));
+        outcome.finish_with_app_copy(&|line, app| {
+            let note = |text: &str| SetupEvent::SummaryNote { line: text.into() };
+            if let Some(app) = app {
+                setup::presentation::emit_with_stream(note(line), note(app));
+            } else {
+                emit(note(line));
+            }
+        });
     }
 }
 

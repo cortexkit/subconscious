@@ -119,18 +119,29 @@ fn model_catalog_counts_only_missing_downloads_and_skips_a_complete_offer() {
 #[test]
 fn deferred_model_download_shows_one_plain_command_per_missing_model() {
     let offers = available(&catalog("not_installed", true, true), false);
+    let (terminal, app): (Vec<_>, Vec<_>) = deferred_download_lines(&offers[0]).unzip();
     assert_eq!(
-        deferred_download_lines(&offers[0]).collect::<Vec<_>>(),
+        terminal,
         [
             "To download local search models later, run:",
             "ck synapse models download qwen3-embedding-0.6b",
             "ck synapse models download qwen3-reranker-0.6b",
         ]
     );
+    assert_eq!(
+        app,
+        [
+            "You can download these local search models later:",
+            "Qwen3 Embedding 0.6B",
+            "Qwen3 Reranker 0.6B"
+        ]
+    );
 
     let offers = available(&catalog("installed", true, true), false);
     assert_eq!(
-        deferred_download_lines(&offers[0]).collect::<Vec<_>>(),
+        deferred_download_lines(&offers[0])
+            .map(|(terminal, _)| terminal)
+            .collect::<Vec<_>>(),
         [
             "To download local search models later, run:",
             "ck synapse models download qwen3-reranker-0.6b",

@@ -1077,7 +1077,7 @@ mod tests {
         renderer.handle(SetupEvent::Part {
             component: Component::Core,
             state: PartState::Failed {
-                reason: super::super::plain_failure(&detail),
+                reason: super::super::plain_failure(&detail).0,
             },
         });
         renderer.check().unwrap();

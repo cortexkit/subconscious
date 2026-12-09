@@ -67,8 +67,8 @@ pub(super) async fn offer(
         None
     };
     let Some(picked) = picked else {
-        for line in deferred_download_lines(&offers[0]) {
-            presentation::emit(SetupEvent::SummaryNote { line });
+        for (terminal, app) in deferred_download_lines(&offers[0]) {
+            summary_note(terminal, app);
         }
         return Ok(());
     };
@@ -141,9 +141,23 @@ fn ask(session: &SetupSession, question: Question, meta: StreamQuestion<'_>) -> 
     })
 }
 
-fn deferred_download_lines(offer: &Offer) -> impl Iterator<Item = String> + '_ {
-    std::iter::once("To download local search models later, run:".into())
-        .chain(offer.downloads().map(|model| later_command(model.id)))
+fn deferred_download_lines(offer: &Offer) -> impl Iterator<Item = (String, String)> + '_ {
+    std::iter::once((
+        "To download local search models later, run:".into(),
+        "You can download these local search models later:".into(),
+    ))
+    .chain(
+        offer
+            .downloads()
+            .map(|model| (later_command(model.id), model.name.clone())),
+    )
+}
+
+fn summary_note(terminal: String, app: String) {
+    presentation::emit_with_stream(
+        SetupEvent::SummaryNote { line: terminal },
+        SetupEvent::SummaryNote { line: app },
+    );
 }
 
 fn later_command(id: &str) -> String {
@@ -293,8 +307,11 @@ impl From<CkError> for DownloadError {
 }
 
 fn report_download(model: &Model, result: Result<(), DownloadError>) {
-    let reason = match result {
-        Ok(()) => "installed".into(),
+    let name = &model.name;
+    match result {
+        Ok(()) => presentation::emit(SetupEvent::SummaryNote {
+            line: format!("{name}: installed."),
+        }),
         Err(error) => {
             let reason = match error {
                 DownloadError::DiskFull => "download failed: not enough disk space",
@@ -310,12 +327,12 @@ fn report_download(model: &Model, result: Result<(), DownloadError>) {
                 }
             };
             let command = later_command(model.id);
-            format!("{reason}. To retry, run `{command}`")
+            summary_note(
+                format!("{name}: {reason}. To retry, run `{command}`."),
+                format!("{name}: {reason}. See the log, then try the download again."),
+            );
         }
-    };
-    presentation::emit(SetupEvent::SummaryNote {
-        line: format!("{}: {reason}.", model.name),
-    });
+    }
 }
 
 async fn download_offer(

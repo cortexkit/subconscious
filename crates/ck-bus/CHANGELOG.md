@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.50
+
+- Test against subc-daemon 0.60.0.
+
 ## 0.13.49
 
 - On Windows, report an existing message hub store in Roaming instead of starting a fresh hub in Local. The module stays running to report the recovery command.

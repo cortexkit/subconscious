@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.64
+
+- Add a sealed-memfd launch handoff and keep Linux socket peer pidfd evidence separate from advisory process observations. On Windows, hold an immutable executable capture, copy it into a sealed private folder whose ancestors are held against renaming, spawn a desktop app suspended with protected DACLs and verified mitigation policies, read system locations from the system, and record a pipe opener's creation time at accept.
+
 ## 0.1.63
 
 - Expose an advisory macOS peer bundle identifier without validating code. Use it to decide when code verification is needed, never as proof of identity.

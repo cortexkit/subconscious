@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.123
+
+- Add `ck app open` and Linux app verification diagnostics in `ck doctor`. On Linux, explicitly selecting Alfonso Desktop in `ck setup` installs the app, its page-view helper, and a desktop launcher. Setup and upgrade keep the signed release index used to verify the app. Windows and Linux support `ck app trust`, `ck app list`, and revocation by checksum prefix or path; `ck doctor` reports daemon app launch reasons.
+
 ## 0.24.122
 
 - `ck setup --choose` lets you add and remove modules from an installed stack through a checklist in either terminal renderer or `ck setup --stream`. Required modules stay selected. Setup previews the changes, preserves settings and data when removing a module so you can re-add it, and rolls back unfinished work if you stop setup. The setup stream includes recordings for the checklist, confirmation, refusal, and stop paths.

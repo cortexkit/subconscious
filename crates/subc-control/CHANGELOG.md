@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.49.2
+
+- Read the optional Linux app refusal reason in `connection.describe` without changing the existing operator-app stamp. Add checksum entries, untrust selectors, and an optional launch check for Windows and Linux app trust; macOS keeps its code-directory hash wire shape.
+
 ## 0.49.1
 
 - Add `config.safety_question` and `config.safety_asked` to read the safety

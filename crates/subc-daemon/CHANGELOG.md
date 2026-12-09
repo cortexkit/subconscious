@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.60.0
+
+- Launch Alfonso Desktop on Linux from a sealed memfd and revalidate its stamp for connection descriptions and opted-in route delivery; the production Linux release switch stays off. On Windows and Linux, launch and mark a build verified against the signed release index or a revocable, presence-approved checksum test build. Test builds never review daemon settings; untrust closes the launch's connections, is rechecked at route attachment, takes effect in memory first and waits for a launch in progress. Windows launches run a sealed, held private copy with protected DACLs, mitigation policies and an environment allowlist, and pipe clients are matched by creation time; Linux launches disable implicit Vulkan layers and refuse traced apps. Captures stop at 1 GiB, launch checks are bounded, and stored records `app.trust` would refuse are ignored.
+
 ## 0.59.5
 
 - Serve unstamped user settings without capturing program files, log module settings request outcomes, and bound `config.plan` to 25 seconds.

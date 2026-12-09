@@ -3,7 +3,6 @@ use super::*;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 
-use cortexkit_test_support::ScratchDir;
 use serde_json::json;
 
 const FLEET: &str = "fedcba9876543210fedcba9876543210";
@@ -162,6 +161,7 @@ fn retries_fleet_status_with_one_waiting_notice_and_never_creates_on_timeout() {
 enum Call {
     SetRunning(bool),
     Health,
+    ClearWords,
     Command(Vec<OsString>),
     Acknowledge,
     Notice(String),
@@ -195,6 +195,11 @@ impl Runner for Fake {
         self.health.take().unwrap_or(Ok(()))
     }
 
+    fn clear_words(&mut self) -> io::Result<()> {
+        self.calls.push(Call::ClearWords);
+        Ok(())
+    }
+
     fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit> {
         self.calls.push(Call::Command(
             args.iter().map(|arg| arg.to_os_string()).collect(),
@@ -224,21 +229,38 @@ fn command(args: &[&str]) -> Call {
     Call::Command(args.iter().map(OsString::from).collect())
 }
 
+fn answer_first_computer(input: &str, runner: &mut Fake) -> (Option<Attempt>, Vec<String>) {
+    let mut input = input.as_bytes();
+    let mut transcript = Vec::new();
+    let result = offer_create(
+        |question| {
+            let mut out = Vec::new();
+            let choice =
+                presentation::ask_paragraph_question(&question, 100, &mut input, &mut out)?;
+            assert_eq!(out.pop(), Some(b' '), "space after the answer prompt");
+            transcript.push(String::from_utf8(out).unwrap());
+            Ok::<_, io::Error>(choice)
+        },
+        || Ok(execute(runner, Action::Create)),
+    )
+    .unwrap();
+    (result, transcript)
+}
+
 #[test]
-fn create_acknowledges_words_before_export_and_restores_health() {
+fn show_clears_the_screen_before_create_then_acknowledges_and_restarts_without_export() {
     let mut runner = Fake {
-        exits: [Ok(Exit::Success), Ok(Exit::Refused(22))].into(),
+        exits: [Ok(Exit::Success)].into(),
         ..Fake::default()
     };
-    let result = execute(&mut runner, Action::Create(Some("backup file".into())));
+    let result = answer_first_computer("1\n1\n", &mut runner).0.unwrap();
     assert_eq!(
         runner.calls,
         [
             Call::SetRunning(false),
+            Call::ClearWords,
             command(&["recovery-key", "create"]),
             Call::Acknowledge,
-            command(&["recovery-key", "export", "--to", "backup file"]),
-            Call::Notice("That file already exists. Pick another path.".into()),
             Call::SetRunning(true),
             Call::Health,
         ]
@@ -246,6 +268,85 @@ fn create_acknowledges_words_before_export_and_restores_health() {
     assert_eq!(result.summary, Summary::Created);
     assert!(!result.interrupted);
     assert_eq!(result.restart_error, None);
+}
+
+#[test]
+fn skip_or_dismiss_never_runs_create() {
+    let mut runner = Fake::default();
+    for answers in ["1\n2\n", "1\n", "1\n3\n2\n"] {
+        assert!(answer_first_computer(answers, &mut runner).0.is_none());
+    }
+    let (attempt, transcript) = answer_first_computer("", &mut runner);
+    assert!(attempt.is_none());
+    assert_eq!(
+        transcript.len(),
+        1,
+        "dismissal stops at the vault introduction"
+    );
+    assert!(runner.calls.is_empty());
+}
+
+#[test]
+fn first_computer_plain_transcripts_match_golden() {
+    let (_, transcript) = answer_first_computer("1\n2\n", &mut Fake::default());
+    assert_eq!(transcript.len(), 2);
+    for (name, text) in ["vault-intro-plain", "recovery-key-plain"]
+        .iter()
+        .zip(transcript)
+    {
+        check_golden(name, &(text + "\n"));
+    }
+}
+
+#[test]
+fn first_computer_frames_match_golden() {
+    use ck_ui::screens::setup::{paragraph_question_fits, render};
+    use ck_ui::setup::{Mark, Row, SetupView};
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    for (name, question, sizes) in [
+        ("vault-intro", vault_intro(), &[(100, 30), (160, 40)][..]),
+        (
+            "recovery-key",
+            recovery_question(),
+            &[(80, 24), (100, 30), (160, 40)],
+        ),
+    ] {
+        assert!(!paragraph_question_fits(&question, 40, 16));
+        let view = SetupView {
+            header: "Installing CortexKit Stack".into(),
+            rows: vec![Row {
+                name: "Credential Vault".into(),
+                mark: Mark::Done,
+                text: "ready".into(),
+            }],
+            question: Some(question),
+            ..Default::default()
+        };
+        for &(columns, rows) in sizes {
+            assert!(paragraph_question_fits(
+                view.question.as_ref().unwrap(),
+                columns,
+                rows
+            ));
+            let mut frame = Buffer::empty(Rect::new(0, 0, columns, rows));
+            render(&mut frame, &view, ck_ui::Theme::dark());
+            let mut rendered = String::new();
+            for row in frame.content.chunks_exact(usize::from(columns)) {
+                let row: String = row.iter().map(|cell| cell.symbol()).collect();
+                rendered.push_str(row.trim_end());
+                rendered.push('\n');
+            }
+            check_golden(&format!("{name}-{columns}x{rows}"), &rendered);
+        }
+    }
+}
+
+fn check_golden(name: &str, actual: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/setup")
+        .join(format!("{name}.txt"));
+    assert_eq!(actual, std::fs::read_to_string(path).unwrap(), "{name}");
 }
 
 #[test]
@@ -291,7 +392,7 @@ fn restart_runs_after_refusal_failure_and_interruption() {
             exits: [exit].into(),
             ..Fake::default()
         };
-        let result = execute(&mut runner, Action::Create(None));
+        let result = execute(&mut runner, Action::Create);
         assert_eq!(runner.calls.first(), Some(&Call::SetRunning(false)));
         assert!(runner
             .calls
@@ -306,11 +407,12 @@ fn restart_runs_after_refusal_failure_and_interruption() {
         acknowledge: Some(Ok(Exit::Interrupted)),
         ..Fake::default()
     };
-    let result = execute(&mut runner, Action::Create(Some("backup file".into())));
+    let result = execute(&mut runner, Action::Create);
     assert_eq!(
         runner.calls,
         [
             Call::SetRunning(false),
+            Call::ClearWords,
             command(&["recovery-key", "create"]),
             Call::Acknowledge,
             Call::SetRunning(true),
@@ -351,37 +453,13 @@ fn restart_guard_runs_when_execution_unwinds() {
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(
             &mut runner,
-            Action::Create(None)
+            Action::Create
         )))
         .is_err()
     );
     assert!(runner
         .calls
         .ends_with(&[Call::SetRunning(true), Call::Health]));
-}
-
-#[test]
-fn export_refuses_an_existing_file_and_asks_for_another_path() {
-    let temp = ScratchDir::new("recovery-export-path");
-    let existing = temp.path().join("already saved.ckrecovery");
-    let new = temp.path().join("new copy.ckrecovery");
-    std::fs::write(&existing, "do not replace this file").unwrap();
-    let answers = format!("{}\n{}\n", existing.display(), new.display());
-    let mut out = Vec::new();
-    assert_eq!(
-        read_path(true, &mut answers.as_bytes(), &mut out)
-            .unwrap()
-            .as_deref(),
-        Some(new.as_path())
-    );
-    let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("That file already exists. Pick another path."));
-    assert_eq!(text.matches("Save the recovery file to").count(), 2);
-    assert_eq!(
-        std::fs::read_to_string(&existing).unwrap(),
-        "do not replace this file"
-    );
-    assert!(!new.exists());
 }
 
 #[test]
@@ -393,12 +471,12 @@ fn summary_is_one_plain_line_per_outcome() {
 }
 
 #[test]
-fn recovery_question_screen_golden() {
+fn import_question_screen_golden() {
     use ratatui::{buffer::Buffer, layout::Rect};
 
-    let panel = |joining| {
+    let panel = || {
         let view = ck_ui::setup::SetupView {
-            question: Some(question(joining)),
+            question: Some(import_question()),
             ..Default::default()
         };
         let mut frame = Buffer::empty(Rect::new(0, 0, 136, 24));
@@ -418,12 +496,8 @@ fn recovery_question_screen_golden() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    assert_eq!(panel(false), concat!(
-        "Create a recovery key now? It's the only way to get your passwords and keys back if this computer's key store is lost.\n",
-        "❯ Write down 24 words\nWrite down 24 words and save a password-protected file\nNot now",
-    ));
     assert_eq!(
-        panel(true),
+        panel(),
         concat!(
             "Your other computer keeps a recovery key. Bring it to this computer now?\n",
             "❯ Type the 24 words\nUse the password-protected file\nNot now",

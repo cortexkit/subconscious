@@ -534,6 +534,33 @@ pub fn ask_model_download(
     for line in &question.body {
         writeln!(output, "{line}")?;
     }
+    ask_numbered_answer(question, input, output)
+}
+
+/// Asks a question with a heading and prose, wrapped to the terminal width.
+pub fn ask_paragraph_question(
+    question: &ck_ui::setup::Question,
+    columns: u16,
+    input: &mut impl io::BufRead,
+    output: &mut impl Write,
+) -> io::Result<Option<usize>> {
+    use ck_ui::screens::upgrade::wrap_verbatim;
+
+    writeln!(output, "{}\n", question.title)?;
+    for paragraph in &question.body {
+        for line in wrap_verbatim(paragraph, usize::from(columns)) {
+            writeln!(output, "{}", line.trim_end())?;
+        }
+    }
+    writeln!(output)?;
+    ask_numbered_answer(question, input, output)
+}
+
+fn ask_numbered_answer(
+    question: &ck_ui::setup::Question,
+    input: &mut impl io::BufRead,
+    output: &mut impl Write,
+) -> io::Result<Option<usize>> {
     for (index, choice) in question.choices.iter().enumerate() {
         writeln!(output, "  {}. {choice}", index + 1)?;
     }

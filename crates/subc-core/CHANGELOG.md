@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.120
+
+- `ck setup` on a first computer explains the Credential Vault and the recovery key on two screens before the 24 words, with "Show my recovery key" and "Skip for now". The words start on an empty terminal screen and end with "Press Enter when you've written them down." The password-protected file option is no longer offered during setup; the Alfonso app keeps the recovery key as a passkey file instead.
+
 ## 0.24.119
 
 - `ck setup --stream` gives next steps in plain language for apps instead of asking people to run terminal commands. Interactive terminal setup keeps its command advice.

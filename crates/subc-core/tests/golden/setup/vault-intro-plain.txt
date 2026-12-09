@@ -1,0 +1,12 @@
+Your Credential Vault
+
+CortexKit keeps your AI subscriptions, API keys, website logins and other secrets in one encrypted
+vault on this computer. It works like a password manager, built for agents.
+
+Your agents use these secrets without ever seeing them. The vault gives each agent only what you
+allowed, signs in and refreshes logins for it, and signs or unlocks with keys that never leave the
+vault. You approve new access from your phone or this computer, and the vault keeps a
+tamper-evident log of every change and approval.
+
+  1. Continue
+Choose an answer [1]:

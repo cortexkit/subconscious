@@ -19,7 +19,7 @@ const PENDING: &str =
     "The vault has an unfinished recovery key change; run \"ck auth status\" to see it.";
 const CONFLICT: &str =
     "Your computers keep different recovery keys; run \"ck auth status\" on each to see which.";
-const ACKNOWLEDGE: &str = "Write the words down now. Press Enter when they're safe.";
+const ACKNOWLEDGE: &str = "Press Enter when you've written them down.";
 const CLEAR_WORDS: &str = "\x1b[3J\x1b[2J\x1b[H";
 
 #[derive(Debug, Deserialize)]
@@ -169,35 +169,55 @@ impl Summary {
     }
 }
 
-fn question(joining: bool) -> Question {
-    let mut question = if joining {
-        Question::new(
-            "Recovery key",
-            &["Your other computer keeps a recovery key. Bring it to this computer now?"],
-            &[
-                "Type the 24 words",
-                "Use the password-protected file",
-                "Not now",
-            ],
-        )
+fn vault_intro() -> Question {
+    Question::paragraphs(
+        "Your Credential Vault",
+        &[
+            "CortexKit keeps your AI subscriptions, API keys, website logins and other secrets in one encrypted vault on this computer. It works like a password manager, built for agents.",
+            "Your agents use these secrets without ever seeing them. The vault gives each agent only what you allowed, signs in and refreshes logins for it, and signs or unlocks with keys that never leave the vault. You approve new access from your phone or this computer, and the vault keeps a tamper-evident log of every change and approval.",
+        ],
+        &["Continue"],
+    )
+}
+
+fn recovery_question() -> Question {
+    Question::paragraphs(
+        "Your recovery key",
+        &[
+            "The vault is locked with a key kept on this computer. If this computer is lost, broken or replaced, your recovery key is the only way to open your vault again, for example from a CortexKit backup on a new computer.",
+            "Next you'll see 24 words. Together they are your recovery key. Write them on paper and keep the paper somewhere safe. Anyone who has these words can open your vault, and nobody, CortexKit included, can show them again or reset them for you.",
+            "Not now? Skip this step and make your recovery key later, in the Alfonso app (Sign-ins & keys) or with ck auth recovery-key create. The app can also keep it as a passkey file that opens with Face ID or Touch ID, which you can save in iCloud Drive.",
+        ],
+        &["Show my recovery key", "Skip for now"],
+    )
+}
+
+fn import_question() -> Question {
+    Question::new(
+        "Recovery key",
+        &["Your other computer keeps a recovery key. Bring it to this computer now?"],
+        &[
+            "Type the 24 words",
+            "Use the password-protected file",
+            "Not now",
+        ],
+    )
+}
+
+fn offer_create<T, E>(
+    mut ask: impl FnMut(Question) -> Result<Option<usize>, E>,
+    create: impl FnOnce() -> Result<T, E>,
+) -> Result<Option<T>, E> {
+    if ask(vault_intro())? == Some(0) && ask(recovery_question())? == Some(0) {
+        create().map(Some)
     } else {
-        Question::new(
-            "Recovery key",
-            &["Create a recovery key now? It's the only way to get your passwords and keys back if this computer's key store is lost."],
-            &[
-                "Write down 24 words",
-                "Write down 24 words and save a password-protected file",
-                "Not now",
-            ],
-        )
-    };
-    question.selected = 0;
-    question
+        Ok(None)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action<'a> {
-    Create(Option<PathBuf>),
+    Create,
     Import(&'a str, Option<PathBuf>),
 }
 
@@ -211,6 +231,7 @@ enum Exit {
 trait Runner {
     fn set_running(&mut self, running: bool) -> Result<(), String>;
     fn wait_healthy(&mut self) -> Result<(), String>;
+    fn clear_words(&mut self) -> io::Result<()>;
     fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit>;
     fn acknowledge(&mut self) -> io::Result<Exit>;
     fn interrupted(&mut self) -> bool;
@@ -274,29 +295,22 @@ fn execute(runner: &mut impl Runner, action: Action<'_>) -> Attempt {
 fn run_action(runner: &mut impl Runner, action: Action<'_>) -> (Summary, bool) {
     let key_cmd = OsStr::new("recovery-key");
     match action {
-        Action::Create(path) => {
-            match report(runner, |r| r.command(&[key_cmd, OsStr::new("create")])) {
+        Action::Create => {
+            match report(runner, |r| {
+                // The vault prints the words itself. Start on an empty screen,
+                // so they never sit under earlier shell history.
+                r.clear_words()?;
+                r.command(&[key_cmd, OsStr::new("create")])
+            }) {
                 Exit::Success => {}
                 Exit::Refused(11) => return (Summary::Kept, false),
                 Exit::Interrupted => return (Summary::NotSetUp, true),
                 Exit::Refused(_) => return (Summary::NotSetUp, false),
             }
-            match report(runner, Runner::acknowledge) {
-                Exit::Success => {}
-                Exit::Interrupted => return (Summary::Created, true),
-                Exit::Refused(_) => return (Summary::Created, false),
-            }
-            let interrupted = path.is_some_and(|path| {
-                report(runner, |r| {
-                    r.command(&[
-                        key_cmd,
-                        OsStr::new("export"),
-                        OsStr::new("--to"),
-                        path.as_os_str(),
-                    ])
-                }) == Exit::Interrupted
-            });
-            (Summary::Created, interrupted)
+            (
+                Summary::Created,
+                report(runner, Runner::acknowledge) == Exit::Interrupted,
+            )
         }
         Action::Import(id, file) => {
             let mut args = vec![
@@ -339,8 +353,6 @@ fn refusal_message(code: i32) -> Option<&'static str> {
         10 => Some("Run the recovery key command in a terminal."),
         11 => Some("This computer already keeps a recovery key."),
         15 => Some("That recovery key does not match the key your other computer keeps. Nothing was imported."),
-        22 => Some("That file already exists. Pick another path."),
-        25 => Some("Use a password of at least 12 characters."),
         26 => Some(PENDING),
         _ => None,
     }
@@ -566,29 +578,33 @@ impl<'a> Offer<'a> {
         if let (Some(stream), Some(id)) = (self.session.stream(), id) {
             return self.import_from_stream(stream, id);
         }
-        let question = question(id.is_some());
-        let choice = if let Some(screen) = self.session.screen() {
-            screen.ask(question)
-        } else {
-            let result = presentation::ask_model_download(
-                &question,
-                &mut io::stdin().lock(),
-                &mut io::stdout().lock(),
-            );
-            self.session.account_for_answer_line();
-            result.map_err(|error| error.to_string())?
+        let session = self.session;
+        let Some(id) = id else {
+            let summary = offer_create(
+                |question| Self::ask_on_terminal(session, question),
+                || self.run_on_terminal(None, false),
+            )?;
+            return Ok(summary.unwrap_or_else(|| {
+                session.important(LATER);
+                Summary::NotNow
+            }));
         };
-        let Some(choice @ (0 | 1)) = choice else {
-            return Ok(Summary::NotNow);
-        };
+        match Self::ask_on_terminal(session, import_question())? {
+            Some(0) => self.run_on_terminal(Some(id), false),
+            Some(1) => self.run_on_terminal(Some(id), true),
+            _ => Ok(Summary::NotNow),
+        }
+    }
+
+    fn run_on_terminal(
+        &mut self,
+        id: Option<&str>,
+        use_import_file: bool,
+    ) -> Result<Summary, String> {
         let mut attempt = None;
         let terminal = self.session.with_terminal(|| -> io::Result<()> {
-            let file = if choice == 1 {
-                let path = read_path(
-                    id.is_none(),
-                    &mut io::stdin().lock(),
-                    &mut io::stdout().lock(),
-                )?;
+            let file = if use_import_file {
+                let path = read_import_path(&mut io::stdin().lock(), &mut io::stdout().lock())?;
                 let Some(path) = path else { return Ok(()) };
                 Some(path)
             } else {
@@ -596,7 +612,7 @@ impl<'a> Offer<'a> {
             };
             let action = match id {
                 Some(id) => Action::Import(id, file),
-                None => Action::Create(file),
+                None => Action::Create,
             };
             let mut runner = TerminalRunner {
                 offer: self,
@@ -632,6 +648,41 @@ impl<'a> Offer<'a> {
         }
         terminal.map_err(|error| error.to_string())?;
         Ok(attempt.summary)
+    }
+
+    fn ask_on_terminal(
+        session: &SetupSession,
+        question: Question,
+    ) -> Result<Option<usize>, String> {
+        let paragraph_layout = question.uses_paragraph_layout();
+        let size = if paragraph_layout {
+            crossterm::terminal::size().ok()
+        } else {
+            None
+        };
+        let ask_plain = || {
+            let (mut input, mut output) = (io::stdin().lock(), io::stdout().lock());
+            if paragraph_layout {
+                let columns = size.map_or(80, |(columns, _)| columns);
+                presentation::ask_paragraph_question(&question, columns, &mut input, &mut output)
+            } else {
+                presentation::ask_model_download(&question, &mut input, &mut output)
+            }
+        };
+        let result = match session.screen() {
+            Some(screen)
+                if !paragraph_layout
+                    || size.is_some_and(|(columns, rows)| {
+                        ck_ui::screens::setup::paragraph_question_fits(&question, columns, rows)
+                    }) =>
+            {
+                return Ok(screen.ask(question))
+            }
+            Some(_) => session.with_terminal(ask_plain).and_then(|result| result),
+            None => ask_plain(),
+        };
+        session.account_for_answer_line();
+        result.map_err(|error| error.to_string())
     }
 
     fn import_from_stream(
@@ -723,48 +774,23 @@ fn bounded<T>(timeout: Duration, run: impl std::future::Future<Output = T>) -> O
     .ok()
 }
 
-const DEFAULT_FILE: &str = "~/Documents/CortexKit recovery key.ckrecovery";
-
-fn read_path(
-    exporting: bool,
+fn read_import_path(
     input: &mut impl io::BufRead,
     output: &mut impl Write,
 ) -> io::Result<Option<PathBuf>> {
     let home = std::env::home_dir();
-    loop {
-        if exporting && home.is_some() {
-            write!(output, "Save the recovery file to [{DEFAULT_FILE}]: ")?;
-        } else if exporting {
-            write!(output, "Save the recovery file to: ")?;
-        } else {
-            write!(output, "Path to the password-protected recovery file: ")?;
-        }
-        output.flush()?;
-        let mut answer = String::new();
-        if input.read_line(&mut answer)? == 0 {
-            return Ok(None);
-        }
-        let answer = match answer.trim() {
-            "" if exporting && home.is_some() => DEFAULT_FILE,
-            "" => return Ok(None),
-            path => path,
-        };
-        let path = match (answer.strip_prefix("~/"), &home) {
-            (Some(relative), Some(home)) => home.join(relative),
-            _ => PathBuf::from(answer),
-        };
-        if exporting {
-            match path.symlink_metadata() {
-                Ok(_) => {
-                    writeln!(output, "That file already exists. Pick another path.")?;
-                    continue;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        return Ok(Some(path));
+    write!(output, "Path to the password-protected recovery file: ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    let answer = answer.trim();
+    if answer.is_empty() {
+        return Ok(None);
     }
+    Ok(Some(match (answer.strip_prefix("~/"), home) {
+        (Some(relative), Some(home)) => home.join(relative),
+        _ => PathBuf::from(answer),
+    }))
 }
 
 #[cfg(unix)]
@@ -802,6 +828,10 @@ impl Runner for StreamRunner<'_, '_> {
 
     fn wait_healthy(&mut self) -> Result<(), String> {
         self.offer.wait_healthy()
+    }
+
+    fn clear_words(&mut self) -> io::Result<()> {
+        unreachable!("recovery words are never created in the stream")
     }
 
     fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit> {
@@ -895,10 +925,15 @@ impl Runner for TerminalRunner<'_, '_> {
         self.offer.wait_healthy()
     }
 
+    fn clear_words(&mut self) -> io::Result<()> {
+        clear_words()
+    }
+
     fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit> {
         if self.interrupted() {
             return Ok(Exit::Interrupted);
         }
+        let creates_words = args.get(1) == Some(&OsStr::new("create"));
         let status = self
             .offer
             .ck()
@@ -913,7 +948,7 @@ impl Runner for TerminalRunner<'_, '_> {
         }
         let code = status.code().unwrap_or(1);
         if self.interrupted() || child_interrupted(status) {
-            if args.get(1) == Some(&OsStr::new("create")) {
+            if creates_words {
                 clear_words()?;
             }
             Ok(Exit::Interrupted)

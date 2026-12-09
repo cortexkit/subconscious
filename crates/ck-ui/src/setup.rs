@@ -53,12 +53,13 @@ pub struct Row {
 pub struct Question {
     /// The panel's title.
     pub title: String,
-    /// The question's sentences, above the choices.
+    /// The question's text above the choices, with empty lines between paragraphs.
     pub body: Vec<String>,
     pub choices: Vec<String>,
     /// The choice the cursor is on.
     pub selected: usize,
     pub(crate) safety: Option<SafetyQuestion>,
+    paragraph_layout: bool,
 }
 
 impl Question {
@@ -69,7 +70,26 @@ impl Question {
             choices: choices.iter().map(|choice| choice.to_string()).collect(),
             selected: 0,
             safety: None,
+            paragraph_layout: false,
         }
+    }
+
+    /// Builds a question with a heading and prose separated by blank lines.
+    pub fn paragraphs(title: &str, paragraphs: &[&str], choices: &[&str]) -> Self {
+        let mut question = Self::new(title, &[], choices);
+        for (index, paragraph) in paragraphs.iter().enumerate() {
+            if index != 0 {
+                question.body.push(String::new());
+            }
+            question.body.push((*paragraph).into());
+        }
+        question.paragraph_layout = true;
+        question
+    }
+
+    /// Whether this question has a heading and may take over the setup body.
+    pub fn uses_paragraph_layout(&self) -> bool {
+        self.paragraph_layout
     }
 
     /// Builds the level picker with a preview and a scrollable details view.
@@ -79,6 +99,7 @@ impl Question {
             body: Vec::new(),
             choices: choices.iter().map(|choice| choice.label.clone()).collect(),
             selected: selected.min(choices.len().saturating_sub(1)),
+            paragraph_layout: false,
             safety: Some(SafetyQuestion {
                 choices: choices.to_vec(),
                 status,

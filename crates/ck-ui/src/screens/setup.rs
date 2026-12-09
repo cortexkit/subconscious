@@ -30,6 +30,29 @@ const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"
 
 /// The first row of the part list.
 const LIST_Y: i32 = 5;
+const PANEL_X: i32 = 2;
+const FULL_BODY_Y: i32 = 2;
+const FOOTER_ROWS: i32 = 2;
+
+fn panel_width(columns: i32) -> i32 {
+    (columns - 2 * PANEL_X).max(1)
+}
+
+fn panel_inner_width(w: i32) -> usize {
+    (w - 6).max(1) as usize
+}
+
+/// Whether the paragraph question can show all its text and choices above the footer.
+pub fn paragraph_question_fits(question: &Question, columns: u16, rows: u16) -> bool {
+    let w = panel_width(i32::from(columns));
+    width(&question.title) as i32 + 5 <= w
+        && question
+            .choices
+            .iter()
+            .all(|choice| width(choice) as i32 + 8 <= w)
+        && question_panel(question, panel_inner_width(w)).height(true) as i32
+            <= i32::from(rows) - FULL_BODY_Y - FOOTER_ROWS
+}
 
 /// Draws the whole frame into `buf`.
 pub fn render(buf: &mut Buffer, view: &SetupView, theme: Theme) {
@@ -45,15 +68,14 @@ struct Panel {
 }
 
 impl Panel {
-    /// Rows the panel takes: its border, a blank row inside each edge, the
-    /// lines, and the choices after a blank row.
-    fn height(&self) -> usize {
+    /// The compact panel leaves out the padding just inside the borders.
+    fn height(&self, compact: bool) -> usize {
         let choices = self
             .choices
             .as_ref()
             .map_or(0, |(choices, _)| choices.iter().map(Vec::len).sum());
         let gap = usize::from(!self.lines.is_empty() && choices > 0);
-        self.lines.len() + gap + choices + 4
+        self.lines.len() + gap + choices + 2 + 2 * usize::from(!compact)
     }
 }
 
@@ -67,8 +89,24 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     c.put(1, 0, "◆", St::A.bold());
     c.put(3, 0, TITLE, St::B);
     c.hline(0, 1, c.w);
-    let x = 2;
-    let w = (c.w - 4).max(1);
+    let x = PANEL_X;
+    let w = panel_width(c.w);
+    let panel = panel(view, panel_inner_width(w));
+    let room = (c.h - FOOTER_ROWS - LIST_Y).max(0) as usize;
+    if let Some(panel) = &panel {
+        let parts_rows = view.rows.len() + usize::from(!view.rows.is_empty());
+        if panel.height(false) + parts_rows > room
+            && view
+                .question
+                .as_ref()
+                .is_some_and(Question::uses_paragraph_layout)
+        {
+            // Give the prose and choices the space normally used by the parts list.
+            draw_panel(c, x, FULL_BODY_Y, w, panel, true);
+            draw_footer(c, view);
+            return;
+        }
+    }
     if view.header.is_empty() {
         // A run that ended before it planned anything has nothing to say here.
         if view.summary.is_none() {
@@ -78,14 +116,12 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
         c.put(x, 3, &trunc(&view.header, w as usize), St::NONE);
     }
 
-    let panel = panel(view, (w - 6).max(1) as usize);
     let messages: Vec<String> = view
         .messages
         .iter()
         .flat_map(|m| wrap_verbatim(m, w as usize))
         .collect();
-    let room = (c.h - 2 - LIST_Y).max(0) as usize;
-    let panel_rows = panel.as_ref().map_or(0, |p| p.height() + 1);
+    let panel_rows = panel.as_ref().map_or(0, |p| p.height(false) + 1);
     let left = room.saturating_sub(panel_rows);
     let (window, shown_messages) = fit(&view.rows, messages.len(), left);
 
@@ -115,10 +151,14 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     }
     if let Some(panel) = &panel {
         // Keep the choices and border above the footer when the panel needs the full list area.
-        let gap = i32::from(panel.height() < room);
-        draw_panel(c, x, y + gap, w, panel);
+        let gap = i32::from(panel.height(false) < room);
+        draw_panel(c, x, y + gap, w, panel, false);
     }
 
+    draw_footer(c, view);
+}
+
+fn draw_footer(c: &mut Canvas, view: &SetupView) {
     let hints: &[(&str, &str)] = if view.question.is_some() {
         &[("↑↓", "choose"), ("⏎", "select")]
     } else if view.summary.is_some() {
@@ -227,10 +267,10 @@ fn draw_safety(c: &mut Canvas, question: &SafetyQuestion, selected: usize) {
             lines: Vec::new(),
             choices: Some((choices, selected)),
         };
-        let height = panel.height() as i32;
+        let height = panel.height(false) as i32;
         let footer = safety_footer_top(c.w, c.h, STACKED_HINTS);
         let y = (footer - height).clamp(2, LIST_Y + 1);
-        draw_panel(c, x, y, w, &panel);
+        draw_panel(c, x, y, w, &panel, false);
 
         let top = y + height + 1;
         let room = (footer - top).max(0) as usize;
@@ -439,22 +479,8 @@ fn panel(view: &SetupView, inner: usize) -> Option<Panel> {
             .map(|line| (line, st))
             .collect()
     };
-    if let Some(Question {
-        title,
-        body,
-        choices,
-        selected,
-        ..
-    }) = &view.question
-    {
-        return Some(Panel {
-            title: title.clone(),
-            lines: body.iter().flat_map(|l| wrapped(l, St::NONE)).collect(),
-            choices: Some((
-                choices.iter().map(|choice| vec![choice.clone()]).collect(),
-                *selected,
-            )),
-        });
+    if let Some(question) = &view.question {
+        return Some(question_panel(question, inner));
     }
     if let Some(sentence) = &view.prompt {
         return Some(Panel {
@@ -475,6 +501,26 @@ fn panel(view: &SetupView, inner: usize) -> Option<Panel> {
         lines,
         choices: None,
     })
+}
+
+fn question_panel(question: &Question, inner: usize) -> Panel {
+    Panel {
+        title: question.title.clone(),
+        lines: question
+            .body
+            .iter()
+            .flat_map(|line| wrap_verbatim(line, inner))
+            .map(|line| (line, St::NONE))
+            .collect(),
+        choices: Some((
+            question
+                .choices
+                .iter()
+                .map(|choice| vec![choice.clone()])
+                .collect(),
+            question.selected,
+        )),
+    }
 }
 
 fn tone_style(tone: Tone) -> St {
@@ -530,9 +576,9 @@ fn draw_row(c: &mut Canvas, x: i32, y: i32, w: i32, name_w: i32, row: &Row, tick
     c.put(text_x, y, &trunc(&row.text, room), text_st);
 }
 
-fn draw_panel(c: &mut Canvas, x: i32, y: i32, w: i32, panel: &Panel) {
-    c.boxed(x, y, w, panel.height() as i32, &panel.title);
-    let mut row = y + 2;
+fn draw_panel(c: &mut Canvas, x: i32, y: i32, w: i32, panel: &Panel, compact: bool) {
+    c.boxed(x, y, w, panel.height(compact) as i32, &panel.title);
+    let mut row = y + 1 + i32::from(!compact);
     for (line, st) in &panel.lines {
         c.put(x + 3, row, line, *st);
         row += 1;

@@ -1,0 +1,40 @@
+ ◆ CortexKit setup
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  Installing CortexKit Stack
+
+  ✓ Credential Vault  ready
+
+  ╭─ Your recovery key ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │                                                                                                                                                          │
+  │  The vault is locked with a key kept on this computer. If this computer is lost, broken or replaced, your recovery key is the only way to open your      │
+  │  vault again, for example from a CortexKit backup on a new computer.                                                                                     │
+  │                                                                                                                                                          │
+  │  Next you'll see 24 words. Together they are your recovery key. Write them on paper and keep the paper somewhere safe. Anyone who has these words can    │
+  │  open your vault, and nobody, CortexKit included, can show them again or reset them for you.                                                             │
+  │                                                                                                                                                          │
+  │  Not now? Skip this step and make your recovery key later, in the Alfonso app (Sign-ins & keys) or with ck auth recovery-key create. The app can also    │
+  │  keep it as a passkey file that opens with Face ID or Touch ID, which you can save in iCloud Drive.                                                      │
+  │                                                                                                                                                          │
+  │  ❯ Show my recovery key                                                                                                                                  │
+  │    Skip for now                                                                                                                                          │
+  │                                                                                                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select

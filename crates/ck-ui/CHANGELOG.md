@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.32
+
+- Show setup question descriptions as separate paragraphs, wrapping them to fit the terminal.
+
 ## 0.9.31
 
 - Put safety levels beside a scrollable preview of what each level changes, and show how to keep current settings.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.48
+
+- cortexkit-bus-naming 0.5.15: the `m_prefrontal` durable also reads
+  `event.basal.flow_copy_changed.v1`; its filter changes in place when this build starts.
+
 ## 0.13.47
 
 - On Windows, store data under `%LOCALAPPDATA%\cortexkit`, like the daemon (cortexkit-store-types 0.2.3). Before this it went under `%APPDATA%` (Roaming), so files the daemon or setup pointed at in `AppData\Local` weren't there.

@@ -17,6 +17,7 @@ allow delivery-authority publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_PREFRONTAL_SESSI
 allow delivery-authority publish $KV.CK_BOX_GOLDENFIXTURE_PREFRONTAL_SESSION_LIVENESS.>
 allow delivery-authority publish ck.box_goldenfixture.live.prefrontal.>
 allow delivery-authority subscribe ck.box_goldenfixture.live.aft.late_result_ready.v1.prefrontal
+allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_copy_changed.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_instance_created.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_instance_ended.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_instance_expired.v1

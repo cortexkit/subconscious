@@ -27,6 +27,7 @@ allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_owner_no
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_version_changed.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.late_result_ready.v1.prefrontal
 allow delivery-authority subscribe ck.box_goldenfixture.live.broca.>
+allow delivery-authority subscribe ck.box_goldenfixture.live.cerebellum.ability_access_changed.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.cerebellum.late_result_ready.v1.prefrontal
 allow delivery-authority subscribe ck.box_goldenfixture.live.cingulate.card_settled.v1.prefrontal
 allow delivery-authority subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1

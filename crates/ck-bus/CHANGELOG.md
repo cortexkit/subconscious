@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.51
+
+- cortexkit-bus-naming 0.5.16: grant prefrontal the live
+  `cerebellum.ability_access_changed.v1` hint, the notice that a person turned an
+  ability on or off for one agent.
+
 ## 0.13.50
 
 - Test against subc-daemon 0.60.0.

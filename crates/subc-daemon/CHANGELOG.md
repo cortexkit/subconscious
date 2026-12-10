@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.60.1
+
+- `route.open` with `expect_target` now matches a module carried across an in-place daemon upgrade. The check and the reply's `target` use the incarnation of the daemon that launched the spawn, the same pin the catalog reports, instead of the running daemon's incarnation, which refused every pinned call to a carried module with `target_changed`.
+
 ## 0.60.0
 
 - Launch Alfonso Desktop on Linux from a sealed memfd and revalidate its stamp for connection descriptions and opted-in route delivery; the production Linux release switch stays off. On Windows and Linux, launch and mark a build verified against the signed release index or a revocable, presence-approved checksum test build. Test builds never review daemon settings; untrust closes the launch's connections, is rechecked at route attachment, takes effect in memory first and waits for a launch in progress. Windows launches run a sealed, held private copy with protected DACLs, mitigation policies and an environment allowlist, and pipe clients are matched by creation time; Linux launches disable implicit Vulkan layers and refuse traced apps. Captures stop at 1 GiB, launch checks are bounded, and stored records `app.trust` would refuse are ignored.

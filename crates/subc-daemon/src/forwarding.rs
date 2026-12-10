@@ -180,7 +180,8 @@ pub(crate) fn assert_forwarding_unlocked(what: &str) {
 /// The spawn authority facts `route.open` hands to the relay reservation.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RouteAuthority {
-    /// The daemon incarnation reported in the reply's `target`.
+    /// The running daemon's incarnation. The reply's `target` reports it only
+    /// for a target with no spawn behind it; a spawn reports its own.
     pub(crate) incarnation: String,
     /// An optional caller pin for the target of this bind.
     pub(crate) expect_target: Option<RouteTargetPin>,
@@ -209,11 +210,13 @@ mod accepting_drain;
 #[path = "forwarding_capability_fence.rs"]
 mod capability_fence;
 mod registration;
+mod target_authority;
 
 use accepting_drain::AcceptingDrain;
 pub(crate) use accepting_drain::AcceptingDrainFinish;
 use capability_fence::refuse_acked_bind_locked;
 pub(crate) use capability_fence::CapabilityFence;
+use target_authority::route_open_reply_body;
 
 /// What the reservation found serving the route.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,6 +228,10 @@ pub(crate) enum TargetAuthority {
     /// A supervised spawn's own registration, at the epoch and with the mark
     /// the forwarding table had published when the endpoint was reserved.
     Spawn {
+        /// The incarnation of the daemon that launched the spawn, which is
+        /// not the running daemon's for a child carried across an in-place
+        /// upgrade. It is the incarnation half of the spawn's pin.
+        incarnation: String,
         pair: AuthorityPair,
         approved_digest: String,
         effective_digest: Option<String>,
@@ -243,62 +250,6 @@ pub(crate) enum EffectiveDeclarationsDigest {
 struct TargetRegistration {
     record: Arc<SpawnAuthorityRecord>,
     effective: Option<EffectiveDeclarationsDigest>,
-}
-
-impl TargetAuthority {
-    fn pair(&self) -> Option<&AuthorityPair> {
-        match self {
-            Self::Spawn { pair, .. } => Some(pair),
-            Self::Prefix | Self::Unsupervised => None,
-        }
-    }
-
-    /// The `target` key of the `route.open` reply. The approved set is the
-    /// serving spawn record's value; the mark is the one published for it.
-    fn reply_target(&self, incarnation: &str) -> Result<RouteOpenTarget, ForwardingError> {
-        let (kind, spawn, epoch, first_party, approved, effective) = match self {
-            Self::Prefix => (RouteOpenTargetKind::Prefix, None, None, false, None, None),
-            Self::Unsupervised => (
-                RouteOpenTargetKind::Unsupervised,
-                None,
-                None,
-                false,
-                None,
-                None,
-            ),
-            Self::Spawn {
-                pair,
-                approved_digest,
-                effective_digest,
-                first_party,
-            } => (
-                RouteOpenTargetKind::Spawn,
-                Some(pair.key.spawn),
-                Some(pair.epoch),
-                *first_party,
-                Some(approved_digest.clone()),
-                effective_digest.clone(),
-            ),
-        };
-        RouteOpenTarget::new(incarnation, kind, spawn, epoch, first_party, approved)
-            .map(|target| target.with_effective_declarations_digest(effective))
-            .map_err(|err| ForwardingError::RouteOpenBuild(err.to_string()))
-    }
-}
-
-/// Serialize a successful `route.open` reply with its `target` key.
-fn route_open_reply_body(
-    reply: &ClientControlResponse,
-    target: &TargetAuthority,
-    incarnation: &str,
-) -> Result<Vec<u8>, ForwardingError> {
-    let build = |err: serde_json::Error| ForwardingError::RouteOpenBuild(err.to_string());
-    let mut body = serde_json::to_value(reply).map_err(build)?;
-    RouteOpenReplyExt::new()
-        .with_target(Some(target.reply_target(incarnation)?))
-        .write_to(&mut body)
-        .map_err(build)?;
-    serde_json::to_vec(&body).map_err(build)
 }
 
 #[derive(Debug, Clone)]
@@ -1990,15 +1941,13 @@ impl ForwardingTable {
         // wait for egress that may have overlapped a restart or swap cutover.
         let target_authority = target_authority_locked(&inner, &module);
         if let Some(expected) = authority.expect_target {
-            let spawn = target_authority.pair().map(|pair| pair.key.spawn);
-            if expected.incarnation != authority.incarnation || spawn != Some(expected.spawn) {
-                return Err(RouteBindReservationError::TargetChanged {
-                    expected,
-                    current: spawn.map(|spawn| RouteTargetPin {
-                        incarnation: authority.incarnation,
-                        spawn,
-                    }),
-                });
+            // Compare with the spawn's own pin, not the running daemon's
+            // incarnation: a child carried across an in-place upgrade keeps
+            // the incarnation it was launched under, and the catalog names it
+            // by that pin.
+            let current = target_authority.pin();
+            if current.as_ref() != Some(&expected) {
+                return Err(RouteBindReservationError::TargetChanged { expected, current });
             }
         }
         if inner.draining_endpoints.contains_key(&module.endpoint) {
@@ -4376,6 +4325,7 @@ fn target_authority_locked(inner: &ForwardingInner, module: &ModuleConnection) -
                 EffectiveDeclarationsDigest::Requested(digest) => digest.clone(),
             });
             TargetAuthority::Spawn {
+                incarnation: target.record.incarnation().to_owned(),
                 pair: AuthorityPair {
                     epoch: published_epoch_locked(inner, &key),
                     key: key.clone(),
@@ -6674,6 +6624,64 @@ mod swap_slot_tests {
             }
             Err(other) => panic!("expected target_changed, got {other:?}"),
             Ok(_) => panic!("the candidate must not be reserved with an incumbent pin"),
+        }
+    }
+
+    /// A child carried across an in-place upgrade keeps the incarnation it was
+    /// launched under. The catalog pins it by that incarnation, so the bind
+    /// must match that pin, not one naming the running daemon's incarnation.
+    #[tokio::test]
+    async fn route_open_expect_target_matches_a_carried_child_by_its_launch_incarnation() {
+        let fixture = swap_fixture();
+        let forwarding = &fixture.forwarding;
+        forwarding
+            .bind_target_authority(
+                fixture.incumbent_connection,
+                SpawnAuthorityRecord::new("previous-daemon", 3, MODULE_ID),
+                None,
+            )
+            .unwrap();
+        let reserve = async |raw, incarnation: &str| {
+            let (id, sink, _rx) = client(raw);
+            forwarding
+                .begin_route_bind_relay_for(
+                    id,
+                    sink,
+                    subc_protocol::PROTOCOL_VERSION,
+                    1,
+                    MODULE_ID,
+                    Principal::Direct,
+                    None,
+                    None,
+                    "test".into(),
+                    None,
+                    None,
+                    RouteAuthority {
+                        incarnation: "running-daemon".into(),
+                        expect_target: Some(RouteTargetPin {
+                            incarnation: incarnation.into(),
+                            spawn: 3,
+                        }),
+                        ..RouteAuthority::default()
+                    },
+                    Instant::now() + Duration::from_secs(2),
+                    false,
+                    None,
+                )
+                .await
+        };
+        let carried = reserve(200, "previous-daemon").await.unwrap();
+        assert_eq!(carried.endpoint, fixture.incumbent);
+        match reserve(201, "running-daemon").await {
+            Err(RouteBindReservationError::TargetChanged { current, .. }) => assert_eq!(
+                current,
+                Some(RouteTargetPin {
+                    incarnation: "previous-daemon".into(),
+                    spawn: 3
+                })
+            ),
+            Err(other) => panic!("expected target_changed, got {other:?}"),
+            Ok(_) => panic!("a pin naming the running daemon must not match a carried child"),
         }
     }
 

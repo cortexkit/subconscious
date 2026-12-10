@@ -1039,8 +1039,11 @@ bytes. HELLO_ACK `subc_capabilities` advertises `peer-build/v1`. See
   routable.
 - `expect_target` is optional. Send it only if `server.describe` advertises
   `route-open-expect-target/v1`. Copy both `incarnation` and `spawn` from the
-  target's `catalog.list` entry. If the endpoint that would receive the bind
-  differs, or has no supervised spawn (including prefix targets), the daemon
+  target's `catalog.list` entry. A child carried across an in-place daemon
+  upgrade keeps the incarnation of the daemon that launched it, both in the
+  catalog and in the reply's `target`, so its pin stays valid across the
+  upgrade. If the serving endpoint does not match the supplied pin, or has
+  no supervised spawn (including prefix targets), the daemon
   sends no `route.bind` and returns `target_changed`. Its `detail` contains
   `expected` (the supplied pair) and `current` (the serving pair or `null` for
   a target with no spawn). After a blue/green cutover, the serving spawn is

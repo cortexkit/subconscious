@@ -300,6 +300,13 @@ impl CallerCapture {
 }
 
 impl SpawnAuthorityRecord {
+    /// The incarnation of the daemon that launched this spawn. A child carried
+    /// across an in-place daemon upgrade keeps its launching daemon's
+    /// incarnation, so `(incarnation, spawn)` stays the spawn's identity.
+    pub(crate) fn incarnation(&self) -> &str {
+        &self.incarnation
+    }
+
     /// A live, unmarked record for a spawn that is about to be launched.
     pub(crate) fn new(incarnation: impl Into<String>, spawn: u64, module_id: &str) -> Arc<Self> {
         Arc::new(Self {

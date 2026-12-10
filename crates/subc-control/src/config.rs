@@ -375,6 +375,10 @@ pub struct ConfigPlanView {
     /// of the approval digest.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tightening_only: bool,
+    /// Advisory labels in `plan.changeset.fields` order. An empty list means
+    /// the labels were not computed. Not part of the approval digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_directions: Vec<ConfigFieldDirection>,
     pub base_revision: u64,
     pub plan: Plan,
     /// Every entry prevents applying the plan.
@@ -383,6 +387,37 @@ pub struct ConfigPlanView {
     /// Inputs skipped while reading layer files do not block the plan or enter its digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<ConfigPlanRefusal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigFieldDirection {
+    pub module_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub path: String,
+    pub direction: FieldDirection,
+}
+
+impl ConfigFieldDirection {
+    pub fn new(field: &subc_config::FieldChange, direction: FieldDirection) -> Self {
+        Self {
+            module_id: field.module_id.clone(),
+            project_id: field.project_id.clone(),
+            path: field.path.clone(),
+            direction,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum FieldDirection {
+    Tightens,
+    Loosens,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,6 +446,7 @@ impl ConfigPlanView {
             settings_file_change: None,
             unstamped: false,
             tightening_only: false,
+            field_directions: Vec::new(),
         })
     }
 }
@@ -655,6 +691,10 @@ pub enum ConfigControlResponse {
     SafetyQuestion {
         asked: bool,
         texts: BTreeMap<SafetyLevel, ConfigSafetyLevelText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<SafetyLevel>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        never_changes: Option<Vec<String>>,
     },
     #[serde(rename = "config.safety_asked")]
     #[non_exhaustive]
@@ -730,7 +770,26 @@ impl ConfigControlResponse {
         asked: bool,
         texts: BTreeMap<SafetyLevel, ConfigSafetyLevelText>,
     ) -> Self {
-        Self::SafetyQuestion { asked, texts }
+        Self::SafetyQuestion {
+            asked,
+            texts,
+            default: None,
+            never_changes: None,
+        }
+    }
+
+    pub fn safety_question_with_defaults(
+        asked: bool,
+        texts: BTreeMap<SafetyLevel, ConfigSafetyLevelText>,
+        default: SafetyLevel,
+        never_changes: Vec<String>,
+    ) -> Self {
+        Self::SafetyQuestion {
+            asked,
+            texts,
+            default: Some(default),
+            never_changes: Some(never_changes),
+        }
     }
 
     pub fn safety_asked(asked: bool) -> Self {

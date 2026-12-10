@@ -32,12 +32,30 @@ impl SafetyLevel {
 pub struct ConfigSafetyLevelValue {
     pub value: Value,
     pub line: String,
+    /// Advisory comparison with the entry's current user-scope value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<SafetyLevelDirection>,
 }
 
 impl ConfigSafetyLevelValue {
     pub fn new(value: Value, line: String) -> Self {
-        Self { value, line }
+        Self {
+            value,
+            line,
+            direction: None,
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SafetyLevelDirection {
+    Tightens,
+    Loosens,
+    Same,
+    #[serde(other)]
+    Unknown,
 }
 
 /// An omitted level leaves the setting to the user at that level.

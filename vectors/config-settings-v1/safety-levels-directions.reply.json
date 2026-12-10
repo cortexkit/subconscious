@@ -1,0 +1,200 @@
+{
+  "differs": [],
+  "entries": [
+    {
+      "current": false,
+      "display_name": "Daemon",
+      "levels": {
+        "balanced": {
+          "direction": "same",
+          "line": "Restarting or stopping a module doesn't ask",
+          "value": false
+        },
+        "careful": {
+          "direction": "same",
+          "line": "Restarting or stopping a module doesn't ask",
+          "value": false
+        },
+        "locked": {
+          "direction": "tightens",
+          "line": "Restarting, stopping or reloading a module asks you",
+          "value": true
+        },
+        "open": {
+          "direction": "same",
+          "line": "Restarting or stopping a module doesn't ask",
+          "value": false
+        }
+      },
+      "matched_levels": [
+        "open",
+        "balanced",
+        "careful"
+      ],
+      "module_id": "daemon",
+      "path": "/confirm_module_control"
+    },
+    {
+      "current": false,
+      "display_name": "Daemon",
+      "levels": {
+        "balanced": {
+          "direction": "same",
+          "line": "Undoing an update doesn't ask",
+          "value": false
+        },
+        "careful": {
+          "direction": "tightens",
+          "line": "Undoing an update asks you",
+          "value": true
+        },
+        "locked": {
+          "direction": "tightens",
+          "line": "Undoing an update asks you",
+          "value": true
+        },
+        "open": {
+          "direction": "same",
+          "line": "Undoing an update doesn't ask",
+          "value": false
+        }
+      },
+      "matched_levels": [
+        "open",
+        "balanced"
+      ],
+      "module_id": "daemon",
+      "path": "/confirm_update_undo"
+    },
+    {
+      "current": "prompt",
+      "display_name": "Daemon",
+      "levels": {
+        "balanced": {
+          "direction": "same",
+          "line": "Dangerous actions ask you, from the app or from ck",
+          "value": "prompt"
+        },
+        "careful": {
+          "direction": "same",
+          "line": "Dangerous actions ask you, from the app or from ck",
+          "value": "prompt"
+        },
+        "locked": {
+          "direction": "tightens",
+          "line": "Dangerous actions work only from the Alfonso app",
+          "value": "refuse"
+        },
+        "open": {
+          "direction": "same",
+          "line": "Dangerous actions ask you, from the app or from ck",
+          "value": "prompt"
+        }
+      },
+      "matched_levels": [
+        "open",
+        "balanced",
+        "careful"
+      ],
+      "module_id": "daemon",
+      "path": "/dangerous_from_terminal"
+    },
+    {
+      "current": "app_only",
+      "display_name": "Daemon",
+      "levels": {
+        "balanced": {
+          "direction": "same",
+          "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+          "value": "app_only"
+        },
+        "careful": {
+          "direction": "same",
+          "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+          "value": "app_only"
+        },
+        "locked": {
+          "direction": "tightens",
+          "line": "Routine actions like renaming an agent ask you, even in the app",
+          "value": "prompt"
+        },
+        "open": {
+          "direction": "loosens",
+          "line": "Routine actions like renaming an agent don't ask",
+          "value": "no_prompt"
+        }
+      },
+      "matched_levels": [
+        "balanced",
+        "careful"
+      ],
+      "module_id": "daemon",
+      "path": "/routine_actions"
+    },
+    {
+      "current": "prompt_loosening",
+      "display_name": "Daemon",
+      "levels": {
+        "balanced": {
+          "direction": "same",
+          "line": "A settings change that loosens a rule asks you",
+          "value": "prompt_loosening"
+        },
+        "careful": {
+          "direction": "tightens",
+          "line": "Every settings change asks you",
+          "value": "prompt_always"
+        },
+        "locked": {
+          "direction": "tightens",
+          "line": "Every settings change asks you",
+          "value": "prompt_always"
+        },
+        "open": {
+          "direction": "loosens",
+          "line": "Settings changes apply without asking",
+          "value": "no_prompt"
+        }
+      },
+      "matched_levels": [
+        "balanced"
+      ],
+      "module_id": "daemon",
+      "path": "/settings_changes"
+    },
+    {
+      "current": false,
+      "delivery_pending": true,
+      "display_name": "sample-reports",
+      "levels": {
+        "locked": {
+          "direction": "tightens",
+          "line": "Ask before publishing",
+          "value": true
+        }
+      },
+      "matched_levels": [],
+      "module_id": "sample-reports",
+      "path": "/confirm"
+    },
+    {
+      "current": false,
+      "delivery_pending": true,
+      "display_name": "sample-sync",
+      "levels": {
+        "locked": {
+          "direction": "tightens",
+          "line": "Ask before publishing",
+          "value": true
+        }
+      },
+      "matched_levels": [],
+      "module_id": "sample-sync",
+      "path": "/confirm"
+    }
+  ],
+  "matches": "balanced",
+  "nearest": null,
+  "op": "config.safety_levels",
+  "stamped": true
+}

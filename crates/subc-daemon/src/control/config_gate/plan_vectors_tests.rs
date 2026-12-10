@@ -61,6 +61,7 @@ fn normalized_view(view: ConfigPlanView, root: &str) -> ConfigPlanView {
     let mut normalized = ConfigPlanView::new(plan).unwrap();
     normalized.unstamped = view.unstamped;
     normalized.tightening_only = view.tightening_only;
+    normalized.field_directions = view.field_directions;
     normalized.refusals = view.refusals;
     normalized.settings_file_change = view.settings_file_change.map(|change| {
         serde_json::from_value(normalize_capture(
@@ -229,6 +230,7 @@ async fn config_plan_silent_reviewer_is_refused_before_cli_deadline() {
 #[tokio::test]
 async fn config_plan_vectors_match_real_handler_bytes() {
     use sha2::{Digest as _, Sha256};
+    let directions = plan_with_field_directions().await;
     let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors");
     let (mut handler, ctx, _rx) = edit_plan_handler(
         &root,
@@ -523,17 +525,32 @@ async fn config_plan_vectors_match_real_handler_bytes() {
         );
     }
     cases.insert("plan-edit-new-sessions.json", new_sessions_edit().await);
+    cases.insert("plan-edit-field-directions.json", directions);
     cases.extend(titled_value_edits().await);
     cases.extend(tightening_edits().await);
     cases.insert(
         "plan-edit-tightening-map-entry.json",
         tightening_map_entry_edit().await,
     );
-    let directory =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    let directory = if update {
+        std::env::var_os("CONFIG_SETTINGS_VECTOR_OUTPUT").map(std::path::PathBuf::from)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1")
+    });
     let mut sums = String::new();
-    for (name, sample) in cases {
+    for (name, mut sample) in cases {
+        // Keep the original reply samples as examples for pre-direction readers.
+        if name != "plan-edit-field-directions.json" {
+            for pointer in ["/reply/view", "/plan_get_view"] {
+                if let Some(view) = sample.pointer_mut(pointer).and_then(Value::as_object_mut) {
+                    view.remove("field_directions");
+                }
+            }
+        }
         let sample = normalize_capture(sample, root.to_str().unwrap(), false);
         let mut bytes = serde_json::to_vec_pretty(&sample).unwrap();
         bytes.push(b'\n');
@@ -580,6 +597,73 @@ async fn config_plan_vectors_match_real_handler_bytes() {
         })
         .collect();
     assert_eq!(format!("{}\n", own_rows.join("\n")), sums);
+}
+
+async fn plan_with_field_directions() -> Value {
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-directions");
+    let (mut handler, ctx, _rx) = edit_plan_handler(
+        &root,
+        br#"{"falling": 5, "rising": 5, "label": "before"}"#,
+        json!({
+            "falling": {"type":"integer", "description":"Falling limit", "default":5, "x-ck-bound":"lower_only"},
+            "rising": {"type":"integer", "description":"Rising limit", "default":5, "x-ck-bound":"lower_only"},
+            "label": {"type":"string", "description":"Free label", "default":"before"}
+        }),
+    );
+    let fields = [
+        ("/falling", json!(5), json!(4)),
+        ("/label", json!("before"), json!("after")),
+        ("/rising", json!(5), json!(6)),
+    ]
+    .into_iter()
+    .map(|(path, old, new)| {
+        let mut field = subc_config::FieldChange::new(
+            "demo",
+            path,
+            subc_config::RecordedValue::new(old),
+            subc_config::RecordedValue::new(new),
+            subc_config::ApplyKind::Live,
+        );
+        field.old_source = subc_config::Layer::User;
+        field.new_source = subc_config::Layer::User;
+        field
+    })
+    .collect();
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(fields, vec![]));
+    let request = json!({
+        "op": "config.plan", "base_generations": {"demo": 0}, "edits": [
+            {"module_id":"demo", "layer":"user", "path":"/falling", "set":4},
+            {"module_id":"demo", "layer":"user", "path":"/rising", "set":6},
+            {"module_id":"demo", "layer":"user", "path":"/label", "set":"after"}
+        ]
+    });
+    let reply = call(&handler, &ctx, request.clone()).await;
+    let view = &reply["view"];
+    assert_eq!(
+        view["field_directions"],
+        json!([
+            {"module_id":"demo", "path":"/falling", "direction":"tightens"},
+            {"module_id":"demo", "path":"/label", "direction":"unknown"},
+            {"module_id":"demo", "path":"/rising", "direction":"loosens"}
+        ])
+    );
+    let digest = subc_config::digest(subc_config::PURPOSE_PLAN, &view["plan"]).unwrap();
+    assert_eq!(view["digest"], json!(digest));
+    for field in view["plan"]["changeset"]["fields"].as_array().unwrap() {
+        assert!(field.get("direction").is_none());
+    }
+    let get = call(
+        &handler,
+        &ctx,
+        json!({"op":"config.plan_get", "digest":digest}),
+    )
+    .await;
+    assert_eq!(get["view"], *view);
+    let normalized = normalized_view(
+        serde_json::from_value(view.clone()).unwrap(),
+        root.to_str().unwrap(),
+    );
+    json!({"request":request, "reply":{"op":"config.plan", "view":normalized}})
 }
 
 async fn new_sessions_edit() -> Value {

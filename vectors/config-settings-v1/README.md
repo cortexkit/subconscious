@@ -54,8 +54,10 @@ invented. The credential reference is a reference, never a secret.
 | --- | --- |
 | `safety-levels.request.json` | Read the computed levels for the daemon and two modules |
 | `safety-levels.reply.json` | Stamped settings that match Balanced, with per-entry `matched_levels` |
+| `safety-levels-directions.reply.json` | The same reply with directions on preset cells, including a loosening Open choice and a tightening Locked choice |
 | `safety-question.request.json` | Read the safety question |
 | `safety-question.reply.json` | The unanswered safety question and card copy with ordered headline keys |
+| `safety-question-defaults.reply.json` | The same reply with the default preset and the ordered protections that hold at every level |
 | `safety-asked.request.json` | Record that the safety question has been answered |
 | `safety-asked.reply.json` | The daemon now has an answer marker |
 | `plan-level-stamped.json` | One Locked plan spanning three user files, with the level recorded in its digest-bound `apply_plan` |
@@ -107,6 +109,9 @@ fixed test reply; the daemon still checks its fields against the admitted schema
 and immutable baseline. No module process is started.
 
 - `plan-edit.json`: a user edit request and its view without refusals.
+- `plan-edit-field-directions.json`: three edits with `tightens`, `unknown` and
+  `loosens` in the view's `field_directions` array. The rows mirror the identity
+  and order of the changed fields without altering the digest-bound plan.
 - `plan-edit-new-sessions.json`: a user edit with a `new_sessions` field and a
   `live` module transition that waits for neither a next start nor a daemon restart.
 - `plan-edit-titled-values.json`: set `/flow_install/self` to `"allow"`, recording

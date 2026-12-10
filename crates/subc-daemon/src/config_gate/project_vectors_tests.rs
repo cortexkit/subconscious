@@ -140,6 +140,11 @@ fn normalize_value(value: Value, path: &impl Fn(&str) -> String, fingerprints: b
 
 fn plan_sample(rig: &CaptureRig, request: Value, reply: Value) -> Value {
     let mut reply = normalize(reply, rig, false);
+    // Keep the original project plan samples without the advisory labels.
+    reply["view"]
+        .as_object_mut()
+        .unwrap()
+        .remove("field_directions");
     reply["view"]["plan"]["daemon_incarnation"] = json!("example-daemon");
     let plan: subc_config::Plan = serde_json::from_value(reply["view"]["plan"].clone()).unwrap();
     reply["view"]["digest"] = json!(plan.digest().unwrap());
@@ -176,6 +181,7 @@ async fn edit_samples() -> Vec<Sample> {
     let request = edits(0, vec![workspace_edit.clone()]);
     let reply = client.call(&request, FrameType::Response).await;
     assert!(reply["view"].get("refusals").is_none());
+    assert_eq!(reply["view"]["field_directions"][0]["project_id"], "A");
     let success = plan_sample(&rig, request, reply.clone());
     let apply = json!({"op":"config.apply","digest":reply["view"]["digest"]});
     let applied = client.call(&apply, FrameType::Response).await;

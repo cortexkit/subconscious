@@ -38,6 +38,18 @@ pub(super) fn texts(
 
 type Card = (&'static str, [&'static str; 5], &'static [&'static str]);
 
+pub(super) const DEFAULT_LEVEL: SafetyLevel = SafetyLevel::Balanced;
+
+pub(super) const NEVER_CHANGES: [&str; 7] = [
+    "Deleting backups, retiring an agent, a secret's first use, a bot's permissions, adding a device or a computer, and moving keys always need Approve in Alfonso.",
+    "Secrets and keys live only in the vault, never in a file.",
+    "Only you answer an approval, and silence never approves anything.",
+    "Backups are encrypted before they leave your computer.",
+    "Agents post on GitHub as their own bot, never as you.",
+    "Agents' file tools can't change CortexKit's settings files.",
+    "A project can only tighten its own rules, never loosen them.",
+];
+
 const CARDS: [Card; 4] = [
     (
         "You watch your agents yourself and want almost no questions.",

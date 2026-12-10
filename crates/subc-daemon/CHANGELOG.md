@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.60.6
+
+- Return Balanced and the seven rules that never change at any safety level in
+  `config.safety_question`. Safety level previews and config plan views label
+  each setting that tightens or loosens its schema bound, without changing
+  approval digests or decisions.
+
 ## 0.60.5
 
 - Count adding an effective entry to an object marked `x-ck-absent: "loosest"`

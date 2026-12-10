@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
+
 use serde_json::Value;
-use subc_config::Schema;
+use subc_config::{FieldChange, RecordedValue, Schema};
+use subc_control::config::{ConfigFieldDirection, FieldDirection};
 use subc_protocol::config::ConfigView;
 
 use super::{
@@ -8,6 +11,48 @@ use super::{
 use crate::config_store::{ConfigStore, DeliverySnapshot, Tuple};
 
 impl PendingPlan {
+    pub(super) fn field_directions(&self) -> Vec<ConfigFieldDirection> {
+        let Some(delivery) = self.delivery.as_ref() else {
+            return Vec::new();
+        };
+        let mut schemas = BTreeMap::new();
+        self.view
+            .plan
+            .changeset
+            .fields
+            .iter()
+            .map(|field| {
+                let direction = (|| {
+                    let module = &field.module_id;
+                    let schema = if module == daemon_settings::DAEMON_SETTINGS_MODULE {
+                        daemon_settings::schema()
+                    } else {
+                        // The comparison needs one declaration that describes both sides.
+                        if self
+                            .changed
+                            .contains(&InputKey::Declaration(module.clone()))
+                        {
+                            return None;
+                        }
+                        schemas
+                            .entry(module)
+                            .or_insert_with(|| {
+                                Schema::new(delivery.declarations.get(module)?.schema.clone()).ok()
+                            })
+                            .as_ref()?
+                    };
+                    let candidate = match &field.project_id {
+                        Some(project) => delivery.project_views.get(module)?.get(project)?,
+                        None => delivery.modules.get(module)?,
+                    };
+                    recorded_direction(schema, &candidate.effective, field)
+                })()
+                .unwrap_or(FieldDirection::Unknown);
+                ConfigFieldDirection::new(field, direction)
+            })
+            .collect()
+    }
+
     pub(super) fn tightening_only(&self, store: &mut ConfigStore) -> bool {
         self.check_tightening_only(store) == Some(true)
     }
@@ -128,6 +173,56 @@ impl PendingPlan {
             }
         }
         Some(effective_change)
+    }
+}
+
+fn recorded_direction(
+    schema: &Schema,
+    candidate: &Value,
+    field: &FieldChange,
+) -> Option<FieldDirection> {
+    let (RecordedValue::Value { value: old }, RecordedValue::Value { value: new }) =
+        (&field.old, &field.new)
+    else {
+        return None;
+    };
+    value_direction(schema, candidate, &field.path, old, new)
+}
+
+/// Compare one field in the context of either the current or candidate tuple.
+pub(super) fn value_direction(
+    schema: &Schema,
+    context: &Value,
+    path: &str,
+    old: &Value,
+    new: &Value,
+) -> Option<FieldDirection> {
+    if old == new
+        || old.is_null()
+        || new.is_null()
+        || !super::review::has_directional_bound(schema, context, path)
+    {
+        return None;
+    }
+    // Keep every other field fixed so the comparison uses the same schema
+    // traversal and bound checks as approval, without judging unrelated rows.
+    let mut other = context.clone();
+    let slot = other.pointer_mut(path)?;
+    let (before, after) = if *slot == *old {
+        slot.clone_from(new);
+        (context, &other)
+    } else if *slot == *new {
+        slot.clone_from(old);
+        (&other, context)
+    } else {
+        return None;
+    };
+    if schema.permits_tightening(before, after) {
+        Some(FieldDirection::Tightens)
+    } else if schema.permits_tightening(after, before) {
+        Some(FieldDirection::Loosens)
+    } else {
+        None
     }
 }
 

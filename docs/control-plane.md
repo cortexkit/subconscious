@@ -508,6 +508,16 @@ eligibility again at apply and skips the presence prompt. It records
 in retained history and status. Pruned history does not keep the presence
 reason. No other channel gets the tightening-only exception.
 
+`config.plan`, `config.plan_level` and `config.plan_get` can also return
+`view.field_directions` (on each view in `plans` for `config.plan_level`). The
+array is in `plan.changeset.fields` order and each row repeats the field's
+`module_id`, `path` (JSON pointer) and `project_id` when present. Its `direction`
+is `tightens` if that field alone moves within the schema's tightening bound or
+ordering, `loosens` if only the reverse does, and `unknown` otherwise. Unbounded,
+missing, null, credential and opaque values are not classified. An absent or
+empty array means directions were not computed. These labels are outside the
+signed plan and do not affect approval eligibility or the plan digest.
+
 `settings_changes` is read before applying the plan. It governs explicit
 settings edits on a stamped store, not stamp, unstamp, rollback, recovery,
 capture plans, hand-edit approval cards, policy-root moves, `subc.jsonc` changes,
@@ -599,6 +609,9 @@ The reply contains `asked`, true if the daemon's per-user data directory
 contains the `safety-level-asked` marker, and `texts`, which maps each level name to a card with
 `sentence` (a short description), `nutshell` (a list of summary lines), and
 `headline` (an ordered list of `{module_id, path}` keys to display first).
+Newer replies also include `default` (the preset for a new computer, `"balanced"`)
+and `never_changes` (an ordered list of plain sentences about protections that
+hold at every level). Clients may omit this copy when those members are absent.
 The daemon filters headline keys using the same settings snapshot as a safety-level
 read. Reading the question does not change settings or prompt for approval.
 
@@ -617,6 +630,16 @@ matching level. If none matches, `matches` is
 ties), and `differs` lists those entries as `{module_id, path}` in entry order.
 When a level matches, `nearest` is `null` and `differs` is empty. Show all
 `file_error` entries even if they do not affect the reported level.
+
+Each preset cell in `entries[].levels` can include a `direction` relative to
+`current`: `same` for a match, `tightens` or `loosens` for a move along the
+setting's schema bound or ordering, and `unknown` when the values cannot be
+compared (for example, an unbounded setting, missing or null current value,
+or a file error). For a preview, a change to a level is tightening-only exactly
+when every differing entry that sets that level has `direction: "tightens"`.
+An absent direction is not evidence of tightening. This test describes the
+preview's value changes, not approval eligibility: the daemon still checks
+the complete plan and active settings before applying it.
 
 `config.plan_level` returns `plans`, a list of the same view shape as
 `config.plan`. It plans only entries that set the requested level and either

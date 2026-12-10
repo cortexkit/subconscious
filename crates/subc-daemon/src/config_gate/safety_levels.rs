@@ -3,10 +3,13 @@
 use super::*;
 use crate::config_gate::capture::CapturedFile;
 use crate::config_gate::daemon_settings::{self, DAEMON_SETTINGS_MODULE};
+use crate::config_gate::safety_texts::{texts, DEFAULT_LEVEL, NEVER_CHANGES};
+use crate::config_gate::tightening::value_direction;
 use serde_json::Value;
 use subc_control::config::{
     ConfigControlResponse, ConfigEdit, ConfigEditAction, ConfigPlanRefusal,
-    ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelValues, SafetyLevel,
+    ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelValues, FieldDirection,
+    SafetyLevel, SafetyLevelDirection,
 };
 
 struct LevelSnapshot {
@@ -15,9 +18,16 @@ struct LevelSnapshot {
     bases: BTreeMap<String, u64>,
 }
 
+#[derive(PartialEq, Eq)]
+enum LevelPurpose {
+    Preview,
+    Question,
+    Plan,
+}
+
 impl RuntimeOwner {
     pub fn safety_levels(&self, system: &str) -> Result<ConfigControlResponse> {
-        let snapshot = self.level_snapshot(system, false)?;
+        let snapshot = self.level_snapshot(system, LevelPurpose::Preview)?;
         let (matches, nearest, differs) = summarize(&snapshot.entries);
         Ok(ConfigControlResponse::SafetyLevels {
             entries: snapshot.entries,
@@ -33,9 +43,13 @@ impl RuntimeOwner {
         system: &str,
         asked: bool,
     ) -> Result<ConfigControlResponse> {
-        let snapshot = self.level_snapshot(system, false)?;
-        let texts = crate::config_gate::safety_texts::texts(&snapshot.entries);
-        Ok(ConfigControlResponse::safety_question(asked, texts))
+        let snapshot = self.level_snapshot(system, LevelPurpose::Question)?;
+        Ok(ConfigControlResponse::safety_question_with_defaults(
+            asked,
+            texts(&snapshot.entries),
+            DEFAULT_LEVEL,
+            NEVER_CHANGES.map(String::from).into(),
+        ))
     }
 
     pub async fn prepare_level(
@@ -61,7 +75,7 @@ impl RuntimeOwner {
         level: SafetyLevel,
         system: &str,
     ) -> Result<Vec<PreparedPlan>> {
-        let snapshot = self.level_snapshot(system, true)?;
+        let snapshot = self.level_snapshot(system, LevelPurpose::Plan)?;
         let mut groups = Vec::<LevelEdits>::new();
         for entry in snapshot.entries {
             let Some(choice) = entry.levels.get(level) else {
@@ -199,7 +213,7 @@ struct LevelEdits {
 }
 
 impl RuntimeOwner {
-    fn level_snapshot(&self, system: &str, for_plan: bool) -> Result<LevelSnapshot> {
+    fn level_snapshot(&self, system: &str, purpose: LevelPurpose) -> Result<LevelSnapshot> {
         let mut state = self.lock()?;
         let authority = state.check_authority_for_read();
         if matches!(
@@ -212,7 +226,7 @@ impl RuntimeOwner {
             ));
         }
         authority?;
-        if for_plan {
+        if purpose == LevelPurpose::Plan {
             state.store.ensure_history_writable()?;
         }
         let (_, body) = state.store.loaded_admission_state();
@@ -314,7 +328,7 @@ impl RuntimeOwner {
                 }
             };
             snapshot.bases.insert(module.into(), generation);
-            for mark in marks {
+            for mut mark in marks {
                 let current = effective
                     .and_then(|value| value.pointer(&mark.path))
                     .cloned()
@@ -331,6 +345,43 @@ impl RuntimeOwner {
                         })
                         .collect()
                 };
+                if purpose == LevelPurpose::Preview {
+                    for cell in [
+                        &mut mark.levels.open,
+                        &mut mark.levels.balanced,
+                        &mut mark.levels.careful,
+                        &mut mark.levels.locked,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        let direction = match effective.filter(|_| file_error.is_none()) {
+                            Some(value) if !current.is_null() => {
+                                if equal(&current, &cell.value, mark.set) {
+                                    SafetyLevelDirection::Same
+                                } else {
+                                    match value_direction(
+                                        &schema,
+                                        value,
+                                        &mark.path,
+                                        &current,
+                                        &cell.value,
+                                    ) {
+                                        Some(FieldDirection::Tightens) => {
+                                            SafetyLevelDirection::Tightens
+                                        }
+                                        Some(FieldDirection::Loosens) => {
+                                            SafetyLevelDirection::Loosens
+                                        }
+                                        _ => SafetyLevelDirection::Unknown,
+                                    }
+                                }
+                            }
+                            _ => SafetyLevelDirection::Unknown,
+                        };
+                        cell.direction = Some(direction);
+                    }
+                }
                 let mut entry = ConfigSafetyLevelEntry::new(
                     module.into(),
                     display_name.into(),

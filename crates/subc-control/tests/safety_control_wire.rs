@@ -1,7 +1,7 @@
 use serde_json::{from_value, json, to_value};
 use subc_control::config::{
     ApprovalChannel, ConfigApprovalRecord, ConfigControlRequest, ConfigControlResponse,
-    ConfigPlanView, Generation, Plan, SafetyLevel,
+    ConfigPlanView, Generation, Plan, SafetyLevel, SafetyLevelDirection,
 };
 use subc_control::{
     ops, CatalogEntry, SupervisorAuthorizeModuleControlReply,
@@ -109,6 +109,23 @@ fn safety_control_wire_level_entries_keep_approved_delivery_pending_and_file_err
     assert!(entries[1].current.is_null());
     assert_eq!(entries[1].file_error.as_ref().unwrap().code, "invalid_file");
     assert_eq!(to_value(&reply).unwrap(), wire);
+
+    let mut preview = wire;
+    preview["entries"][0]["levels"]["balanced"]["direction"] = json!("same");
+    let reply: ConfigControlResponse = from_value(preview.clone()).unwrap();
+    assert_eq!(to_value(&reply).unwrap(), preview);
+    preview["entries"][0]["levels"]["balanced"]["direction"] = json!("future_direction");
+    let ConfigControlResponse::SafetyLevels { entries, .. } = from_value(preview).unwrap() else {
+        panic!("expected a safety levels reply");
+    };
+    assert_eq!(
+        entries[0]
+            .levels
+            .get(SafetyLevel::Balanced)
+            .unwrap()
+            .direction,
+        Some(SafetyLevelDirection::Unknown)
+    );
 }
 
 #[test]
@@ -123,6 +140,13 @@ fn safety_control_wire_question_and_answer_replies_accept_extensions() {
     assert_eq!(
         to_value(from_value::<ConfigControlResponse>(extended).unwrap()).unwrap(),
         question
+    );
+    let mut with_copy = question;
+    with_copy["default"] = json!("balanced");
+    with_copy["never_changes"] = json!(["One rule", "Another rule"]);
+    assert_eq!(
+        to_value(from_value::<ConfigControlResponse>(with_copy.clone()).unwrap()).unwrap(),
+        with_copy
     );
 
     let marked = from_value::<ConfigControlResponse>(
@@ -162,6 +186,41 @@ fn safety_control_wire_plan_level_returns_plan_views_and_reads_reply_extensions(
         assert_eq!(reply, ConfigControlResponse::PlanLevel { plans });
         assert_eq!(to_value(reply).unwrap(), wire);
     }
+}
+
+#[test]
+fn safety_control_wire_field_directions_are_outside_the_plan() {
+    use subc_config::{ApplyKind, Changeset, FieldChange, RecordedValue};
+    use subc_control::config::FieldDirection;
+
+    let mut field = FieldChange::new(
+        "demo",
+        "/limit",
+        RecordedValue::new(json!(8)),
+        RecordedValue::new(json!(4)),
+        ApplyKind::Live,
+    );
+    field.project_id = Some("project-a".into());
+    let mut changeset = Changeset::new();
+    changeset.fields.push(field);
+    let bare =
+        ConfigPlanView::new(Plan::new(1, 0, "daemon", Default::default(), changeset)).unwrap();
+    let mut wire = to_value(&bare).unwrap();
+    assert!(wire.get("field_directions").is_none());
+    wire["field_directions"] = json!([{
+        "module_id":"demo", "project_id":"project-a", "path":"/limit", "direction":"tightens"
+    }]);
+    let labeled: ConfigPlanView = from_value(wire.clone()).unwrap();
+    assert_eq!(to_value(&labeled).unwrap(), wire);
+    assert_eq!(labeled.plan, bare.plan);
+    assert_eq!(labeled.plan.digest().unwrap(), bare.digest);
+
+    wire["field_directions"][0]["direction"] = json!("a_future_direction");
+    let labeled: ConfigPlanView = from_value(wire).unwrap();
+    assert_eq!(
+        labeled.field_directions[0].direction,
+        FieldDirection::Unknown
+    );
 }
 
 #[test]

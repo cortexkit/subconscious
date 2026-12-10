@@ -409,6 +409,31 @@ pub(super) fn apply_for_project(schema: &Value, value: &Value, path: &str) -> Re
     apply_for_path(schema, value, path)
 }
 
+pub(super) fn has_directional_bound(schema: &Schema, mut value: &Value, path: &str) -> bool {
+    let mut node = schema.normalized();
+    let excluded = |node: &Value| {
+        matches!(
+            node.get("x-ck-kind").and_then(Value::as_str),
+            Some("json" | "credential_ref")
+        )
+    };
+    for part in path.split('/').skip(1) {
+        if excluded(node) {
+            return false;
+        }
+        let key = part.replace("~1", "/").replace("~0", "~");
+        let branch = select_branch(node, Some(value));
+        let (Some(child_node), Some(child_value)) =
+            (field_schema(node, branch, &key), value.get(&key))
+        else {
+            return false;
+        };
+        node = child_node;
+        value = child_value;
+    }
+    !excluded(node) && node.get("x-ck-bound").is_some()
+}
+
 /// The apply kind for the field at `path`, walking declared properties and the
 /// structural maps' `patternProperties` the same way validation does, so a
 /// map's pattern-keyed entries are reviewable like named fields.

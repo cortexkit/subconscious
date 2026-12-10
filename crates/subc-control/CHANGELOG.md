@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.49.4
+
+- Read the safety question's optional default and invariant rules, per-setting directions in safety level previews, and per-field directions in config plan views. The signed plan format is unchanged.
+
 ## 0.49.3
 
 - Add standalone `app.confirm` request and reply types for confirming account deletion through local presence.

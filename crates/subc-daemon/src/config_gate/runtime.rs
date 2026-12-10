@@ -2491,6 +2491,10 @@ impl RuntimeOwner {
         }
         gate.bind_delivery(&view.digest, delivery)?;
         if let Some(plan) = gate.plans.get_mut(&view.digest) {
+            view.field_directions = plan.field_directions();
+            plan.view
+                .field_directions
+                .clone_from(&view.field_directions);
             view.tightening_only = plan.tightening_only(store);
             plan.view.tightening_only = view.tightening_only;
         }

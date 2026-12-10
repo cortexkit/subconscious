@@ -136,6 +136,8 @@ fn sample_reply(reply: Value, rig: &SettingsRig) -> Value {
     for view in normalized["plans"].as_array_mut().unwrap() {
         let plan: subc_config::Plan = serde_json::from_value(view["plan"].clone()).unwrap();
         view["digest"] = json!(plan.digest().unwrap());
+        // The level-plan samples predate per-field directions.
+        view.as_object_mut().unwrap().remove("field_directions");
     }
     normalized
 }
@@ -144,7 +146,7 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     let (rig, stamped) = fixture(false);
     rig.stamp();
     let read = json!({"op":"config.safety_levels"});
-    let reply = call(&stamped, ctx, read.clone(), FrameType::Response).await;
+    let mut reply = call(&stamped, ctx, read.clone(), FrameType::Response).await;
     assert_eq!(reply["stamped"], true);
     assert_eq!(reply["matches"], "balanced");
     assert_eq!(reply["nearest"], Value::Null);
@@ -154,14 +156,45 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         json!(["open", "balanced", "careful"])
     );
     assert_eq!(reply["entries"][5]["display_name"], MODULES[0]);
+    let settings = reply["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "/settings_changes")
+        .unwrap();
+    assert_eq!(settings["levels"]["open"]["direction"], "loosens");
+    assert_eq!(settings["levels"]["balanced"]["direction"], "same");
+    assert_eq!(settings["levels"]["locked"]["direction"], "tightens");
+    let directions = reply.clone();
+    // Keep the original reply as an example from before direction was added.
+    for entry in reply["entries"].as_array_mut().unwrap() {
+        for cell in entry["levels"].as_object_mut().unwrap().values_mut() {
+            cell.as_object_mut().unwrap().remove("direction");
+        }
+    }
     let mut samples = vec![
         ("safety-levels.request.json".into(), read.clone()),
         ("safety-levels.reply.json".into(), reply),
+        ("safety-levels-directions.reply.json".into(), directions),
     ];
     let question = json!({"op":"config.safety_question"});
-    let reply = call(&stamped, ctx, question.clone(), FrameType::Response).await;
+    let mut reply = call(&stamped, ctx, question.clone(), FrameType::Response).await;
     assert_eq!(reply["asked"], false);
+    assert_eq!(reply["default"], "balanced");
+    assert_eq!(reply["never_changes"], json!([
+        "Deleting backups, retiring an agent, a secret's first use, a bot's permissions, adding a device or a computer, and moving keys always need Approve in Alfonso.",
+        "Secrets and keys live only in the vault, never in a file.",
+        "Only you answer an approval, and silence never approves anything.",
+        "Backups are encrypted before they leave your computer.",
+        "Agents post on GitHub as their own bot, never as you.",
+        "Agents' file tools can't change CortexKit's settings files.",
+        "A project can only tighten its own rules, never loosen them."
+    ]));
     samples.push(("safety-question.request.json".into(), question));
+    samples.push(("safety-question-defaults.reply.json".into(), reply.clone()));
+    let legacy = reply.as_object_mut().unwrap();
+    legacy.remove("default");
+    legacy.remove("never_changes");
     samples.push(("safety-question.reply.json".into(), reply));
     let mark = json!({"op":"config.safety_asked"});
     let reply = call(&stamped, ctx, mark.clone(), FrameType::Response).await;
@@ -183,6 +216,25 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     assert!(plan.refusals.is_empty());
     assert!(!plan.unstamped);
     assert_eq!(plan.plan.changeset.fields.len(), 7);
+    assert_eq!(
+        plan.field_directions.len(),
+        plan.plan.changeset.fields.len()
+    );
+    for (direction, field) in plan
+        .field_directions
+        .iter()
+        .zip(&plan.plan.changeset.fields)
+    {
+        assert_eq!(direction.module_id, field.module_id);
+        assert_eq!(direction.project_id, field.project_id);
+        assert_eq!(direction.path, field.path);
+        if field.path == "/confirm" {
+            assert_eq!(
+                direction.direction,
+                subc_control::config::FieldDirection::Tightens
+            );
+        }
+    }
     assert_eq!(plan.plan.changeset.apply_plan["level_plan"], "locked");
     let get = json!({"op":"config.plan_get","digest":plan.digest});
     assert_eq!(

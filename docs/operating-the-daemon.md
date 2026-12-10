@@ -193,12 +193,13 @@ Workspace and project files cannot set them. Inspect the active settings with
   only for operations explicitly declared routine by their module.
   Module-opened routes do not get the shortcut. `prompt` disables it on all
   routes and for privileged daemon requests, but doesn't turn a legacy
-  log-only action into a prompt or change phone presence requests.
+  log-only action into a prompt or change presence requests to paired devices.
 - **`dangerous_from_terminal`** controls operations not declared eligible for
   the confirmation shortcut. `prompt` lets them ask from any permitted route.
-  `refuse` blocks them from `ck` and module-opened routes, returning
+  `refuse` blocks them from `ck` and module-opened routes other than eligible
+  paired device routes, returning
   `operator_presence_unavailable` with reason `app_only` without showing a
-  prompt. Use the desktop app or a trusted phone route instead. This includes
+  prompt. Use the local desktop app or a paired device instead. This includes
   enrollment: pairing a computer or phone from the terminal is refused at
   Locked.
 

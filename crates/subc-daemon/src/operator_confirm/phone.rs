@@ -1,5 +1,5 @@
-//! Production phone checks share confirmation admission and withdrawal, but
-//! never enter the computer prompt queue.
+//! Presence checks for paired phones and paired desktops share confirmation
+//! admission and withdrawal, but never enter the computer prompt queue.
 
 use super::*;
 use crate::{
@@ -52,11 +52,19 @@ impl PhoneContext {
 
     pub(crate) fn fingerprint(binding: &RouteBinding) -> Option<&str> {
         if !matches!(&binding.principal, Principal::Reserved { module_id } if module_id == PHONE_MODULE)
-            || binding.build_class.as_deref() != Some("production")
         {
             return None;
         }
-        let fingerprint = binding.harness.strip_prefix("fed-phone:")?;
+        let fingerprint = if let Some(fingerprint) = binding.harness.strip_prefix("fed-phone:") {
+            if binding.build_class.as_deref() != Some("production") {
+                return None;
+            }
+            fingerprint
+        } else {
+            // Desktops prove their hardware key once at enrollment, not their
+            // build per session. Connected Devices verifies each approval signature.
+            binding.harness.strip_prefix("fed-app:")?
+        };
         (fingerprint.len() == 32
             && fingerprint
                 .bytes()

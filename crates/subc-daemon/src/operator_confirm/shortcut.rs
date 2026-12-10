@@ -29,7 +29,9 @@ impl ShortcutContext {
         policy: &OperatorAppPolicy,
         binding: &RouteBinding,
     ) -> Option<String> {
-        policy.phone_enabled.then_some(())?;
+        if !policy.phone_enabled || !binding.harness.starts_with("fed-phone:") {
+            return None;
+        }
         PhoneContext::fingerprint(binding).map(str::to_owned)
     }
 

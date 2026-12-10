@@ -1198,7 +1198,7 @@ informational: restart and reload reasons still classify as `MayReopen`.
 | `route.bind` | Request | Bind a client route to a module channel. Carries `route_channel`, `epoch`, `target`, `identity`, the daemon-stamped `principal`, `consumer_capabilities`, `role_versions`, `admission_facts`, the scope stamp and the call mode. Success is an empty `route.bind` reply; a refusal is an `ERROR`, whose code and message reach the opener unchanged (test `route_open_module_rejection_uses_daemon_counter_key` (`crates/subc-daemon/src/control/control_tests.rs`)). |
 | `health.check` | Request | Ask the module for its health. Reply: `status` (`ok`, `degraded`, `failing`), optional `detail`, `metrics` and `summary` (one plain sentence for people; the daemon drops one that breaks the rule in [module-surface.md](module-surface.md#5-health)). Sent only to modules that declared the op in HELLO `control_ops`. |
 | `config.review` | Request | Review a candidate settings tuple against its approved view. The daemon checks the returned fields before including the tuple in a plan. |
-| `presence.request` | Request | Check operator presence on the production phone that opened the route. Sent only to the ready `callosum` registration with catalog capability `presence-request/v1`. |
+| `presence.request` | Request | Check operator presence on the paired phone or paired desktop that opened the route. Sent only to the ready `callosum` registration with catalog capability `presence-request/v1`. |
 | `projects.enumerate` | Request | Read Entorhinal's authoritative project/workspace registry for configuration planning and membership refresh. Requires the nonce-verified reserved `entorhinal` principal, readiness and HELLO `control_ops` opt-in. |
 | `module.draining` | Command | Tell the module it is draining, with `reason` and an absolute wall-clock `deadline_ms`. Treat the deadline as "no later than". `accepting: true` means admission is still open during the accepting phase; absent means admission closes now as before. |
 
@@ -1245,21 +1245,30 @@ clock that keeps counting while the computer sleeps, and each accepted
 announcement replaces the previous one. It does not
 stop the daemon itself.
 
-### Phone presence
+### Paired device presence
 
-For `operator.confirm` on a route stamped `reserved:callosum` with build class
-`production` and harness `fed-phone:<32 lowercase hex digits>`, the daemon
-sends a channel-0 `REQUEST` to `callosum` only. That connection must have a
-verified, ready registration that advertises `presence-request/v1` in
-`capabilities.provides`. The body is:
+For `operator.confirm` on a route stamped `reserved:callosum`, the daemon
+sends a channel-0 `REQUEST` to `callosum` only if the route has one of these
+harnesses:
+
+- `fed-phone:<32 lowercase hex digits>` with build class `production`. The
+  phone proves its build on each connection through App Attest.
+- `fed-app:<32 lowercase hex digits>` without a build-class requirement. The
+  desktop proves its hardware key at registration. Connected Devices reports
+  `unavailable` with reason `no_key` if there is no proven key, and verifies
+  the signature on each desktop approval.
+
+The `callosum` connection must have a verified, ready registration that
+advertises `presence-request/v1` in `capabilities.provides`. The body is:
 
 ```json
-{"op":"presence.request","request_id":"<opaque random ID>","device":"<phone fingerprint>","summary":"<confirm summary>","asked_by":"<asking module display name or ID>","expires_at_ms":1796688000000}
+{"op":"presence.request","request_id":"<opaque random ID>","device":"<device fingerprint>","summary":"<confirm summary>","asked_by":"<asking module display name or ID>","expires_at_ms":1796688000000}
 ```
 
-The daemon takes `device` only from the route stamp, preserves the summary as
-sent, and supplies the confirmation delivery deadline in Unix milliseconds. The
-phone handler replies with a `RESPONSE` on the same connection and correlation:
+The daemon takes the bare `device` fingerprint only from the route stamp,
+preserves the summary as sent, and supplies the confirmation delivery deadline
+in Unix milliseconds. `callosum` replies with a `RESPONSE` on the same
+connection and correlation:
 
 ```json
 {"op":"presence.request","outcome":"unavailable","reason":"not_connected"}
@@ -1267,12 +1276,14 @@ phone handler replies with a `RESPONSE` on the same connection and correlation:
 
 `verified` confirms; `declined` returns `operator_declined`; `unavailable`
 returns `operator_presence_unavailable` and preserves the optional `reason`.
-An error, malformed reply, missing phone handler or lost connection also fails
+An error, malformed reply, missing handler or lost connection also fails
 closed (`phone_path_unavailable` if no reason was supplied); deadline expiry
-uses `timeout`. No production phone route falls back to the computer prompt.
+uses `timeout`. Neither eligible route falls back to the computer prompt.
 The daemon withdraws a pending request with an empty channel-0 `CANCEL` on
 the original correlation. Late or duplicate replies do not decide another
-request. The routine shortcut is separate from the phone presence check.
+request. Even when the routine shortcut allows trusted phones to confirm
+declared operations without a prompt, paired desktop routes still require a
+signed approval.
 
 ### In-place upgrade receipt
 

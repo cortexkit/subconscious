@@ -102,13 +102,17 @@ fn phone_fixture(limits: OperatorLimits) -> (Fixture, Arc<AtomicUsize>) {
 }
 
 fn stamp_phone(f: &Fixture, requester: &Module) {
+    stamp_device_route(f, requester, "fed-phone", Some("production"));
+}
+
+fn stamp_device_route(f: &Fixture, requester: &Module, harness: &str, build_class: Option<&str>) {
     f.forwarding
         .alter_operator_binding_for_test(requester.key, |binding| {
             binding.principal = Principal::Reserved {
                 module_id: "callosum".into(),
             };
-            binding.harness = format!("fed-phone:{DEVICE}");
-            binding.build_class = Some("production".into());
+            binding.harness = format!("{harness}:{DEVICE}");
+            binding.build_class = build_class.map(str::to_owned);
         });
 }
 
@@ -296,6 +300,65 @@ async fn production_phone_routes_request_presence_under_all_safety_settings() {
                 assert_eq!(prompts.load(Ordering::SeqCst), 0, "{scenario:?}");
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn desktop_route_without_build_class_requests_presence() {
+    let (f, prompts) = phone_fixture(OperatorLimits::default());
+    let mut connected_devices = FakePhone::register(&f, true, true).await;
+    let mut asker = f.module("workspace-tools", 43, "nonce").await;
+    stamp_device_route(&f, &asker, "fed-app", None);
+
+    assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+    let outbound = connected_devices.request().await;
+    let sent: PresenceRequest = serde_json::from_slice(&outbound.body).unwrap();
+    assert_eq!(sent.device, DEVICE);
+    connected_devices
+        .reply(
+            &f,
+            frame(
+                FrameType::Response,
+                outbound.header.corr,
+                json!({"op":"presence.request","outcome":"verified"}),
+            ),
+        )
+        .await;
+    assert_eq!(
+        body(&receive(&mut asker.rx).await),
+        json!({"op":"operator.confirm","outcome":"confirmed"})
+    );
+    assert_eq!(prompts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn nonproduction_phone_and_other_federated_routes_do_not_request_presence() {
+    for (harness, build_class) in [
+        ("fed-phone", None),
+        ("fed-phone", Some("development")),
+        ("fed-sim", Some("production")),
+        ("fed-computer", Some("production")),
+    ] {
+        let (f, prompts) = phone_fixture(OperatorLimits::default());
+        let mut connected_devices = FakePhone::register(&f, true, true).await;
+        let mut asker = f.module("workspace-tools", 43, "nonce").await;
+        stamp_device_route(&f, &asker, harness, build_class);
+
+        assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+        assert_eq!(
+            receive(&mut asker.rx).await.header.ty,
+            FrameType::Response,
+            "{harness} {build_class:?}"
+        );
+        assert_eq!(
+            prompts.load(Ordering::SeqCst),
+            1,
+            "{harness} {build_class:?}"
+        );
+        assert!(
+            connected_devices.rx.try_recv().is_err(),
+            "{harness} {build_class:?}"
+        );
     }
 }
 

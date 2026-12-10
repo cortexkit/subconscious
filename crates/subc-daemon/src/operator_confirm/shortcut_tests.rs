@@ -796,7 +796,7 @@ async fn confirm_shortcut_requires_operation_kind_declaration_and_exact_phone_id
         phone: bool,
         desktop: bool,
         shortcut: bool,
-        production_phone: bool,
+        paired_presence: bool,
     }
     let valid = || Case {
         kind: Some("operation"),
@@ -810,9 +810,15 @@ async fn confirm_shortcut_requires_operation_kind_declaration_and_exact_phone_id
         phone: true,
         desktop: false,
         shortcut: true,
-        production_phone: true,
+        paired_presence: true,
     };
     let mut cases = vec![valid()];
+    cases.push(Case {
+        harness: "fed-app:0123456789abcdef0123456789abcdef".into(),
+        build: None,
+        shortcut: false,
+        ..valid()
+    });
     for kind in [None, Some("enrollment"), Some("unknown")] {
         cases.push(Case {
             kind,
@@ -843,7 +849,7 @@ async fn confirm_shortcut_requires_operation_kind_declaration_and_exact_phone_id
         cases.push(Case {
             build,
             shortcut: false,
-            production_phone: false,
+            paired_presence: false,
             ..valid()
         });
     }
@@ -859,7 +865,7 @@ async fn confirm_shortcut_requires_operation_kind_declaration_and_exact_phone_id
         cases.push(Case {
             harness: harness.into(),
             shortcut: false,
-            production_phone: false,
+            paired_presence: false,
             ..valid()
         });
     }
@@ -872,7 +878,7 @@ async fn confirm_shortcut_requires_operation_kind_declaration_and_exact_phone_id
         cases.push(Case {
             principal,
             shortcut: false,
-            production_phone: false,
+            paired_presence: false,
             ..valid()
         });
     }
@@ -938,10 +944,10 @@ async fn confirm_shortcut_requires_operation_kind_declaration_and_exact_phone_id
         );
         assert_eq!(
             prompts.load(Ordering::SeqCst),
-            usize::from(!case.production_phone),
+            usize::from(!case.paired_presence),
             "case {index}"
         );
-        if case.production_phone && !case.shortcut {
+        if case.paired_presence && !case.shortcut {
             assert_reason(&answer, "phone_path_unavailable");
         }
         let records: Vec<serde_json::Value> =

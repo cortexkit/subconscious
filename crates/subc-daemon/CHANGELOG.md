@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.60.4
+
+- Ask the paired Alfonso Desktop that opened a route to approve module requests
+  through Connected Devices. Desktop approvals use the registered hardware key;
+  paired phones still require a production build, proven on each connection.
+
 ## 0.60.3
 
 - Let marked Alfonso Desktop connections request local interactive confirmation of account deletion with `app.confirm`. No shortcut or settings level can approve it.

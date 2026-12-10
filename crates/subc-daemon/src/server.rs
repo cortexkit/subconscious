@@ -1,11 +1,12 @@
 use std::{
     any::Any,
+    collections::HashMap,
     error::Error,
     fmt, io,
     net::SocketAddr,
     sync::{
         atomic::{AtomicU64, Ordering as AtomicOrdering},
-        Arc,
+        Arc, Weak,
     },
     time::{Duration, Instant},
 };
@@ -16,7 +17,7 @@ use subc_transport::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, BufWriter},
     net::TcpListener,
-    sync::{mpsc, Semaphore},
+    sync::{mpsc, watch, Semaphore},
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
@@ -1180,6 +1181,7 @@ where
     let mut upgrade_admission = forwarding.upgrade_admission.subscribe();
     let (phase, _live_reader) = forwarding.start_upgrade_reader(ctx.connection_id);
     close_receiver.initialize_phase(phase);
+    let mut app_confirms = HashMap::<u64, Weak<watch::Sender<bool>>>::new();
     loop {
         while let Some(result) = activity_tasks.try_join_next() {
             finish_route_open_task(result)?;
@@ -1270,6 +1272,38 @@ where
         }
 
         let control_dispatch = ControlDispatch::of(&frame);
+        if frame.header.channel == 0 && frame.header.ty == subc_protocol::FrameType::Cancel {
+            if let Some(cancel) = app_confirms
+                .remove(&frame.header.corr)
+                .and_then(|entry| entry.upgrade())
+            {
+                cancel.send_replace(true);
+                continue;
+            }
+        }
+        if control_dispatch == ControlDispatch::AppConfirm {
+            // Reserve before spawning: CANCEL can arrive before caller lookup
+            // finishes or the request enters the presence queue.
+            app_confirms.retain(|_, entry| entry.strong_count() != 0);
+            let entry = app_confirms.entry(frame.header.corr).or_default();
+            let cancel = entry.upgrade().unwrap_or_else(|| {
+                let cancel = Arc::new(watch::Sender::new(false));
+                *entry = Arc::downgrade(&cancel);
+                cancel
+            });
+            let task_router = Arc::clone(&router);
+            let task_ctx = ctx.clone();
+            let started = Instant::now();
+            privileged_tasks.spawn(async move {
+                let mut cancelled = cancel.subscribe();
+                tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|requested| *requested) => Ok(()),
+                    result = route_open_tail(&task_router, task_ctx, frame, started, first) => result,
+                }
+            });
+            continue;
+        }
         if control_dispatch == ControlDispatch::Activity {
             // Bound outstanding activity tasks as well as the disk queue,
             // so the reader never waits for either capacity when the disk stalls.
@@ -1506,6 +1540,7 @@ async fn send_refusal(sink: &FrameSink, frame: crate::Frame) -> Result<(), Route
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ControlDispatch {
     Activity,
+    AppConfirm,
     RouteOpen,
     Other,
 }
@@ -1527,6 +1562,7 @@ impl ControlDispatch {
             subc_control::ops::ACTIVITY_RECORD
             | subc_control::ops::ACTIVITY_QUERY
             | subc_control::ops::ACTIVITY_SUBSCRIBE => Self::Activity,
+            subc_control::ops::APP_CONFIRM => Self::AppConfirm,
             subc_control::ops::ROUTE_OPEN => Self::RouteOpen,
             _ => Self::Other,
         }

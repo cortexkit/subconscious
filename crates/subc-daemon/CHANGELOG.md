@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.60.3
+
+- Let marked Alfonso Desktop connections request local interactive confirmation of account deletion with `app.confirm`. No shortcut or settings level can approve it.
+
 ## 0.60.2
 
 - On Windows and Linux, ask before letting each trusted Alfonso test build act as Alfonso Desktop. Approval lasts until the daemon restarts or the build is no longer trusted. Signed releases do not ask.

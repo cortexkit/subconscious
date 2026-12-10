@@ -106,7 +106,10 @@ mod reservation;
 pub use reservation::{
     CorrelationId, PendingCallReply, PendingReply, RequestBody, RequestReservation,
 };
+mod app_ops;
 mod catalog;
+use app_ops::ControlRequestKind;
+pub use app_ops::{AppConfirmOutcome, AppOpenError};
 mod config_ops;
 mod supervisor_ops;
 use catalog::decode_route_open_response;
@@ -969,44 +972,6 @@ impl ConnectionFacts {
     }
 }
 
-/// Failure to ask the daemon to open an installed operator app.
-#[non_exhaustive]
-#[derive(Debug)]
-pub enum AppOpenError {
-    /// A daemon error frame. Codes are open strings so future refusals survive.
-    /// The current checks, in order, are `app_open_not_used`,
-    /// `app_open_disabled`, `app_unknown`, `app_not_installed`, and
-    /// `app_verification_failed` (see `subc_control::APP_OPEN_ERROR_CODES`).
-    /// An already-running app succeeds between the unknown and installed checks.
-    Refused { code: String, message: String },
-    /// A transport or protocol failure rather than a daemon refusal.
-    Call(CallError),
-}
-
-impl fmt::Display for AppOpenError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Refused { code, message } => write!(f, "{code}: {message}"),
-            Self::Call(err) => err.fmt(f),
-        }
-    }
-}
-
-impl Error for AppOpenError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Call(err) => Some(err),
-            Self::Refused { .. } => None,
-        }
-    }
-}
-
-impl From<CallError> for AppOpenError {
-    fn from(err: CallError) -> Self {
-        Self::Call(err)
-    }
-}
-
 /// A unary reply that keeps the reply frame's binary flag.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1656,26 +1621,6 @@ impl SubcConsumer {
             TerminalFrame::StreamEnd => Err(CallError::invalid_response(
                 "connection.describe returned StreamEnd",
             )),
-        }
-    }
-
-    /// Ask the daemon to open a known installed app. Starting it grants nothing.
-    /// Future success statuses and refusal codes are preserved for the caller.
-    pub async fn app_open(&self, app: &str) -> Result<subc_control::AppOpenReply, AppOpenError> {
-        let body = serde_json::to_vec(&subc_control::AppOpenRequest::new(app))
-            .map_err(|err| CallError::not_sent(format!("failed to encode app.open: {err}")))?;
-        let deadline = Instant::now() + self.shared.opts.call_timeout;
-        match self.shared.control_call(body, deadline).await? {
-            TerminalFrame::Response { body, .. } => serde_json::from_slice(&body).map_err(|err| {
-                CallError::invalid_response(format!("failed to decode app.open: {err}")).into()
-            }),
-            TerminalFrame::Error { body, .. } => Err(AppOpenError::Refused {
-                code: body.code,
-                message: body.message,
-            }),
-            TerminalFrame::StreamEnd => {
-                Err(CallError::invalid_response("app.open returned StreamEnd").into())
-            }
         }
     }
 
@@ -4574,7 +4519,7 @@ impl Shared {
             RequestSend::control(body, deadline),
             None,
             None,
-            true,
+            ControlRequestKind::ActivityRead,
             None,
         )
         .await
@@ -4660,8 +4605,14 @@ impl Shared {
         cancel: Option<Arc<UnaryCancel>>,
         slot: Option<Arc<RoutePermit>>,
     ) -> Result<TerminalFrame, CallError> {
-        self.send_request_with_slot_and_identity(request, cancel, slot, false, None)
-            .await
+        self.send_request_with_slot_and_identity(
+            request,
+            cancel,
+            slot,
+            ControlRequestKind::Ordinary,
+            None,
+        )
+        .await
     }
 
     async fn send_request_with_slot_and_identity(
@@ -4669,7 +4620,7 @@ impl Shared {
         request: RequestSend,
         cancel: Option<Arc<UnaryCancel>>,
         slot: Option<Arc<RoutePermit>>,
-        activity_read: bool,
+        control_kind: ControlRequestKind,
         expect_target: Option<&RouteTargetPin>,
     ) -> Result<TerminalFrame, CallError> {
         let RequestSend {
@@ -4704,7 +4655,8 @@ impl Shared {
         let generation = key.generation;
         // Resolve the identity for the same generation that supplied the
         // writer, without holding the lock while reading launch credentials.
-        let control_body = (retain_late_route_open || activity_read)
+        let control_body = (retain_late_route_open
+            || control_kind == ControlRequestKind::ActivityRead)
             .then(|| self.control_body_with_identity(&body, claim_bound));
         let (tx, rx) = oneshot::channel();
         let frame = {
@@ -4773,6 +4725,8 @@ impl Shared {
         let mut registration =
             PendingRegistration::new(Arc::clone(self), key, retain_late_route_open);
         registration.unary_cancel = cancel.clone();
+        registration.withdraw_on_drop =
+            (control_kind == ControlRequestKind::AppConfirm).then(tokio::runtime::Handle::current);
 
         match timeout_at(
             deadline,
@@ -6617,6 +6571,7 @@ struct PendingRegistration {
     active: bool,
     retain_on_drop: bool,
     unary_cancel: Option<Arc<UnaryCancel>>,
+    withdraw_on_drop: Option<tokio::runtime::Handle>,
 }
 
 impl PendingRegistration {
@@ -6627,6 +6582,7 @@ impl PendingRegistration {
             active: true,
             retain_on_drop,
             unary_cancel: None,
+            withdraw_on_drop: None,
         }
     }
 
@@ -6635,10 +6591,19 @@ impl PendingRegistration {
             return None;
         }
         self.active = false;
-        self.shared
+        let accepted = self
+            .shared
             .lock_inner()
             .remove_pending(&self.key)
-            .map(|entry| entry.accepted)
+            .map(|entry| entry.accepted);
+        if let Some(runtime) = self
+            .withdraw_on_drop
+            .as_ref()
+            .filter(|_| accepted == Some(true))
+        {
+            self.shared.withdraw_app_confirm(self.key, runtime);
+        }
+        accepted
     }
 
     fn disarm(&mut self) {

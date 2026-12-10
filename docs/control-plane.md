@@ -64,6 +64,7 @@ so over a second, client connection. Test:
 | --- | --- | --- |
 | `server.describe` | Protocol version, advertised ops and capabilities, connected client count, counters, build commit and lock digest, capability-requirement status, machine id, data-volume status (`disk`), and the answering daemon's `pid` and `uptime_ms` (including time spent asleep). | `build_git_sha`, `build_lock_digest`, `machine_id`, `disk`, `pid` and `uptime_ms` are absent from daemons that predate them. The daemon's version is in the connection file and the handshake, not here. |
 | `app.open` | Ask the daemon to start a verified release or explicitly trusted development build. | Unprivileged; starting an app grants nothing. Standalone request/reply bodies, not variants of the exhaustive control enums. |
+| `app.confirm` | Ask the person at this computer to confirm a desktop action. | Only a trusted `alfonso-desktop` client connection may call it. Always requires interactive presence. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `catalog.list` | Registered modules with their manifests' roles, capabilities, readiness, optional `display_name`, `operation_titles`, `operation_groups`, `operation_requires`, `rich_ui` and `hosts_third_party_code`. Optional `module_id` narrows the list. | An unregistered id gives an empty list, not an error. This is the wire registry, not the supervised roster. `display_name` is copied from the manifest and omitted when undeclared; apps fall back to the bare `module_id`. The `operation_titles`, `operation_groups`, and `operation_requires` maps are copied from the manifest and omitted when empty; apps fall back to an operation's name when it has no title. For the HELLO rules, see [The manifest](module-surface.md#31-the-manifest). `rich_ui` is opaque and fixed for the registration's lifetime. `nonce_verified: true` marks a HELLO bound to supervised code by a private registration channel, prefix claim, or launch nonce. Spawn-bound modules declaring `hosts_third_party_code: false` publish their requested declarations as effective; otherwise the approved set is effective. See [Provider declarations for paired devices](#provider-declarations-for-paired-devices). |
 | `catalog.watch` | Follow catalog generations on channel 0. | The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
@@ -1032,6 +1033,45 @@ the capability omit the key, never send `null`. The raw `build_class` key never
 appears in a bind, and targets without the capability keep their existing bind
 bytes. HELLO_ACK `subc_capabilities` advertises `peer-build/v1`. See
 [route-bind peer facts](module-surface.md#4-routes-routebind).
+
+### `app.confirm`
+
+After the three-second hold on **Delete account**, Alfonso Desktop sends this
+channel-0 request if HELLO_ACK advertises `app.confirm`:
+
+```json
+{"op":"app.confirm","action":"delete_account"}
+```
+
+The daemon requires a current `operator_app` mark for `alfonso-desktop`. A
+marked release or a marked development build approved with `ck app trust` can
+call it. Check the mark with `connection.describe` on the same connection.
+Removing trust revokes the mark; clients without the mark and module
+connections receive `operator_carrier_required`. `delete_account` is the only
+action. A missing or unknown action receives `invalid_control_body`. Those
+refusals show no prompt.
+
+The daemon owns the prompt text ("delete your CortexKit account") and uses the
+same local presence check as `ck app trust` (Touch ID, Windows Hello, or
+polkit). Neither desktop trust nor a safety setting skips the prompt. Wait up
+to 290 seconds. Closing the connection or cancelling the request withdraws a
+pending prompt. The Rust SDK's `SubcConsumer::app_confirm` uses that deadline
+and sends cancellation when its pending future is dropped.
+
+```json
+{"op":"app.confirm","outcome":"confirmed"}
+```
+
+Only `confirmed` lets the app send the deletion request to the account server.
+The daemon neither deletes the account nor issues a token. Refusals are
+daemon-origin errors: `operator_declined` with `detail.reason: "person"`, or
+`"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
+the same caller. `operator_presence_unavailable` carries an open
+`detail.reason`, for example `no_presence`, `provider_error`, `queue_full`,
+`provider_stuck`, `unsupported_platform`, or `timeout`. Treat errors and unknown
+outcomes as not confirmed.
+
+See [`app-confirm-v1`](../vectors/app-confirm-v1/README.md) for wire samples.
 
 ### 2.1 `route.open`
 

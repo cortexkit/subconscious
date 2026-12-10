@@ -495,6 +495,16 @@ fn retry_after_ms(remaining: Duration) -> u64 {
     u64::try_from(rounded_milliseconds).expect("operator confirmation backoff fits in u64")
 }
 
+fn client_backoff(operation: &str, remaining: Duration) -> Outcome {
+    let outcome = Outcome::declined("backoff");
+    // Keep existing client approval replies unchanged.
+    if operation == subc_control::ops::APP_CONFIRM {
+        outcome.with_retry_after_ms(retry_after_ms(remaining))
+    } else {
+        outcome
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn audit(
     module_id: &str,
@@ -997,6 +1007,28 @@ impl OperatorConfirms {
         .await
     }
 
+    pub(crate) async fn approve_app_confirm(
+        self: &Arc<Self>,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        text: String,
+        caller: String,
+        key: DeclineKey,
+    ) -> Outcome {
+        // Recognizing the app identifies the asker, not the person's answer.
+        self.approve_client(
+            ctx,
+            frame,
+            subc_control::ops::APP_CONFIRM,
+            text,
+            caller,
+            key,
+            None,
+            ClientPrompt::Presence,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn approve_client(
         self: &Arc<Self>,
@@ -1022,8 +1054,8 @@ impl OperatorConfirms {
                 declines.retain(|at| now.saturating_duration_since(*at) < DECLINE_WINDOW);
                 !declines.is_empty()
             });
-            let refusal = if state.cooldowns.contains_key(&key) {
-                Some(Outcome::declined("backoff"))
+            let refusal = if let Some(until) = state.cooldowns.get(&key) {
+                Some(client_backoff(operation, *until - now))
             } else if shortcut.is_none() && state.stuck {
                 Some(Outcome::unavailable("provider_stuck"))
             } else if shortcut.is_none() && state.queue.len() >= 4 {
@@ -1212,7 +1244,8 @@ impl OperatorConfirms {
                 RequestKind::Privileged { key: queued, .. } if queued == key)
             {
                 let request = state.queue.remove(index).expect("queue index");
-                self.commit(state, request, Outcome::declined("backoff"), None, false);
+                let outcome = client_backoff(&request.module_id, DECLINE_COOLDOWN);
+                self.commit(state, request, outcome, None, false);
             } else {
                 index += 1;
             }

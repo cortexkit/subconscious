@@ -1,0 +1,8 @@
+{
+  "code": "operator_declined",
+  "message": "operator confirmation refused",
+  "detail": {
+    "reason": "backoff",
+    "retry_after_ms": 600000
+  }
+}

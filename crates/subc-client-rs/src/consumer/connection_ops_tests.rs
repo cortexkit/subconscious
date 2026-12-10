@@ -142,3 +142,146 @@ async fn connection_operations_preserve_call_failures() {
     .await;
     assert!(matches!(call.await.unwrap(), Err(AppOpenError::Call(_))));
 }
+
+#[tokio::test]
+async fn app_confirm_maps_typed_outcomes_and_fails_closed() {
+    use subc_control::AppConfirmAction::DeleteAccount;
+
+    for (ty, wire, expected) in [
+        (
+            FrameType::Response,
+            json!({"op":"app.confirm", "outcome":"confirmed"}),
+            Some(AppConfirmOutcome::Confirmed),
+        ),
+        (
+            FrameType::Error,
+            json!({"code":"operator_declined", "message":"refused", "detail":{"reason":"person"}}),
+            Some(AppConfirmOutcome::Declined {
+                reason: "person".into(),
+                retry_after_ms: None,
+            }),
+        ),
+        (
+            FrameType::Error,
+            json!({"code":"operator_declined", "message":"refused", "detail":{"reason":"backoff", "retry_after_ms":600000}}),
+            Some(AppConfirmOutcome::Declined {
+                reason: "backoff".into(),
+                retry_after_ms: Some(600000),
+            }),
+        ),
+        (
+            FrameType::Error,
+            json!({"code":"operator_presence_unavailable", "message":"refused", "detail":{"reason":"future_reason"}}),
+            Some(AppConfirmOutcome::Unavailable {
+                reason: "future_reason".into(),
+            }),
+        ),
+        (
+            FrameType::Response,
+            json!({"op":"app.confirm", "outcome":"future_outcome"}),
+            None,
+        ),
+        (
+            FrameType::Error,
+            json!({"code":"operator_carrier_required", "message":"not marked"}),
+            None,
+        ),
+    ] {
+        let (consumer, mut rx) = fake_consumer();
+        let caller = consumer.clone();
+        let call = tokio::spawn(async move { caller.app_confirm(DeleteAccount).await });
+        let request = rx.recv().await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&request.frame.body).unwrap(),
+            json!({"op":"app.confirm", "action":"delete_account"})
+        );
+        answer(&consumer, request, ty, wire.clone()).await;
+        let actual = call.await.unwrap();
+        if let Some(expected) = expected {
+            assert_eq!(actual.unwrap(), expected);
+        } else if let Some(code) = wire["code"].as_str() {
+            assert_eq!(actual.unwrap_err().code(), Some(code));
+        } else {
+            assert_eq!(
+                actual.unwrap_err().not_sent_cause(),
+                Some(NotSentCause::InvalidResponse)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn app_confirm_drop_cancels_only_accepted_requests_even_with_a_full_writer() {
+    use subc_control::AppConfirmAction::DeleteAccount;
+
+    for accepted in [false, true] {
+        let (consumer, mut rx) = fake_consumer();
+        let mut call = Box::pin(consumer.app_confirm(DeleteAccount));
+        let request = tokio::select! {
+            result = &mut call => panic!("app.confirm ended before sending: {result:?}"),
+            cmd = rx.recv() => cmd.unwrap(),
+        };
+        let key = request.pending.unwrap();
+        if accepted {
+            assert!(consumer.shared.mark_pending_accepted(key));
+        }
+        let writer = consumer.shared.lock_inner().writer.clone().unwrap();
+        let other = Frame::build(
+            FrameType::Request,
+            request.frame.header.flags,
+            0,
+            0,
+            key.corr + 1,
+            b"{}".to_vec(),
+        )
+        .unwrap();
+        assert!(writer
+            .try_send(WriteCommand {
+                frame: other,
+                pending: None
+            })
+            .is_ok());
+        drop(call);
+        assert_eq!(rx.recv().await.unwrap().frame.header.corr, key.corr + 1);
+        if accepted {
+            let cancel = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
+            assert_eq!(cancel.frame.header.channel, 0);
+            assert_eq!(cancel.frame.header.corr, key.corr);
+            assert!(cancel.frame.body.is_empty());
+        }
+        assert!(!consumer.shared.lock_inner().pending.contains_key(&key));
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_confirm_uses_290_second_deadline_and_cancels_on_timeout() {
+    use subc_control::AppConfirmAction::DeleteAccount;
+
+    let (consumer, mut rx) = fake_consumer();
+    let mut call = Box::pin(consumer.app_confirm(DeleteAccount));
+    let request = tokio::select! {
+        result = &mut call => panic!("app.confirm ended before sending: {result:?}"),
+        cmd = rx.recv() => cmd.unwrap(),
+    };
+    let key = request.pending.unwrap();
+    assert!(consumer.shared.mark_pending_accepted(key));
+    tokio::time::advance(Duration::from_secs(289)).await;
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(call.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(
+        call.await.unwrap_err().outcome_cause(),
+        Some(OutcomeUnknownCause::Deadline)
+    );
+    let cancel = rx.try_recv().unwrap();
+    assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
+    assert_eq!(cancel.frame.header.corr, key.corr);
+}

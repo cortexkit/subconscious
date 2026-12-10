@@ -22,34 +22,36 @@ mod stand_in;
 pub mod test_support;
 pub use activity::*;
 pub use consumer::{
-    is_retryable_route_open_code, AppOpenError, CallError, CallOptions, CallReply, CancelHandle,
-    CancelOutcome, CatalogList, CatalogSubscription, CloseRouteOptions, ConfigApplyResponse,
-    ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer, ConfigModule,
-    ConfigModulesResponse, ConfigPlanRefusal, ConfigPlanView, ConfigSafetyLevelDifference,
-    ConfigSafetyLevelEntry, ConfigSafetyLevelText, ConfigSafetyLevelValue, ConfigSafetyLevelValues,
-    ConfigSafetyLevelsResponse, ConfigSafetyQuestionResponse, ConfigSchemaResponse,
-    ConfigSettingsLayer, ConfigShowResponse, ConfigStatus, ConfigSubscription, ConfigThrough,
-    ConfigWatchEvent, ConnectionFacts, ConnectionState, ConsumerCapabilityError, ConsumerError,
-    ConsumerOptions, ControlPush, CorrelationId, Digest, HealthProbeResponse, NotSentCause,
-    OutcomeUnknownCause, PendingCallReply, PendingReply, PushEvent, RequestBody,
-    RequestReservation, RetryBackoff, ReverseRequestContext, ReverseRequestError,
-    ReverseRequestRegistrationError, ReverseRequestRegistry, RouteCloseDisposition,
-    RouteCloseReason, RouteEndReason, RouteOpenTarget, RouteOpenTargetKind, RoutePollResult,
-    RouteTargetPin, SafetyLevel, ScopeBindProofRefusal, ScopeSelector, ServerDescription,
-    SpawnStreamError, SpawnSubscription, StderrTailResponse, SubcConsumer, SubscribeOptions,
-    Subscription, SubscriptionClosed, SubscriptionEnd, SupervisorAck, SupervisorEntry,
-    SupervisorHealthResponse, SupervisorListResponse, SupervisorLogsResponse,
-    SupervisorLogsSubscription, SupervisorProcessesResponse, SupervisorProvenanceResponse,
-    ACCEPTED_CLOSE_REASONS, DEFAULT_CALL_TIMEOUT, DEFAULT_LIVENESS_PROBE_WINDOW,
-    DEFAULT_ROUTE_RETRY_DEADLINE, SPAWN_CURSOR_INCARNATION_MISMATCH, SPAWN_CURSOR_TOO_OLD,
-    SPAWN_SUBSCRIBER_LAGGED,
+    is_retryable_route_open_code, AppConfirmOutcome, AppOpenError, CallError, CallOptions,
+    CallReply, CancelHandle, CancelOutcome, CatalogList, CatalogSubscription, CloseRouteOptions,
+    ConfigApplyResponse, ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer,
+    ConfigModule, ConfigModulesResponse, ConfigPlanRefusal, ConfigPlanView,
+    ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
+    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSafetyLevelsResponse,
+    ConfigSafetyQuestionResponse, ConfigSchemaResponse, ConfigSettingsLayer, ConfigShowResponse,
+    ConfigStatus, ConfigSubscription, ConfigThrough, ConfigWatchEvent, ConnectionFacts,
+    ConnectionState, ConsumerCapabilityError, ConsumerError, ConsumerOptions, ControlPush,
+    CorrelationId, Digest, HealthProbeResponse, NotSentCause, OutcomeUnknownCause,
+    PendingCallReply, PendingReply, PushEvent, RequestBody, RequestReservation, RetryBackoff,
+    ReverseRequestContext, ReverseRequestError, ReverseRequestRegistrationError,
+    ReverseRequestRegistry, RouteCloseDisposition, RouteCloseReason, RouteEndReason,
+    RouteOpenTarget, RouteOpenTargetKind, RoutePollResult, RouteTargetPin, SafetyLevel,
+    ScopeBindProofRefusal, ScopeSelector, ServerDescription, SpawnStreamError, SpawnSubscription,
+    StderrTailResponse, SubcConsumer, SubscribeOptions, Subscription, SubscriptionClosed,
+    SubscriptionEnd, SupervisorAck, SupervisorEntry, SupervisorHealthResponse,
+    SupervisorListResponse, SupervisorLogsResponse, SupervisorLogsSubscription,
+    SupervisorProcessesResponse, SupervisorProvenanceResponse, ACCEPTED_CLOSE_REASONS,
+    DEFAULT_CALL_TIMEOUT, DEFAULT_LIVENESS_PROBE_WINDOW, DEFAULT_ROUTE_RETRY_DEADLINE,
+    SPAWN_CURSOR_INCARNATION_MISMATCH, SPAWN_CURSOR_TOO_OLD, SPAWN_SUBSCRIBER_LAGGED,
 };
 pub use operator_app::{operator_app_candidates, operator_app_path, OperatorAppPathError};
 pub use policy_cache::{
     PolicyResolveError, PolicyResolver, PolicyResolverConfig, PolicyResolverFootprint,
     PolicyVerdict, ProjectRef, Subject, DEFAULT_POLICY_RESOLVER_MODULE_ID,
 };
-pub use subc_control::{AppOpenReply, AppOpenStatus, CatalogOrigin, CatalogWatchResponse};
+pub use subc_control::{
+    AppConfirmAction, AppOpenReply, AppOpenStatus, CatalogOrigin, CatalogWatchResponse,
+};
 pub use subc_control::{
     ChildMemoryKind, SupervisorAuthorizeModuleControlReply, SupervisorLogEvent, SupervisorLogLevel,
     SupervisorLogLine, SupervisorLogOptions, SupervisorLogPage, SupervisorLogPush,

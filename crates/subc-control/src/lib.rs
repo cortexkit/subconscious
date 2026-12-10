@@ -90,6 +90,8 @@ mod rescan_checked;
 pub mod upgrade_in_place;
 pub use rescan_checked::*;
 
+mod app_confirm;
+pub use app_confirm::*;
 mod app_open;
 pub use app_open::*;
 mod app_trust;
@@ -187,6 +189,7 @@ pub mod ops {
     pub const ACTIVITY_RECORD: &str = "activity.record";
     pub const ACTIVITY_QUERY: &str = "activity.query";
     pub const ACTIVITY_SUBSCRIBE: &str = "activity.subscribe";
+    pub const APP_CONFIRM: &str = "app.confirm";
     pub const APP_OPEN: &str = "app.open";
     pub const APP_TRUST: &str = "app.trust";
     pub const APP_TRUSTED: &str = "app.trusted";

@@ -1,0 +1,173 @@
+use super::*;
+use subc_control::{AppConfirmAction, AppConfirmReply, AppConfirmReplyOutcome, AppConfirmRequest};
+
+/// Failure to ask the daemon to open an installed operator app.
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum AppOpenError {
+    /// A daemon error frame. Codes are open strings so future refusals survive.
+    /// The current checks, in order, are `app_open_not_used`,
+    /// `app_open_disabled`, `app_unknown`, `app_not_installed`, and
+    /// `app_verification_failed` (see `subc_control::APP_OPEN_ERROR_CODES`).
+    /// An already-running app succeeds between the unknown and installed checks.
+    Refused { code: String, message: String },
+    /// A transport or protocol failure rather than a daemon refusal.
+    Call(CallError),
+}
+
+impl fmt::Display for AppOpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused { code, message } => write!(f, "{code}: {message}"),
+            Self::Call(err) => err.fmt(f),
+        }
+    }
+}
+
+impl Error for AppOpenError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Call(err) => Some(err),
+            Self::Refused { .. } => None,
+        }
+    }
+}
+
+impl From<CallError> for AppOpenError {
+    fn from(err: CallError) -> Self {
+        Self::Call(err)
+    }
+}
+
+/// The person's answer to an `app.confirm` request. Proceed only on `Confirmed`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppConfirmOutcome {
+    Confirmed,
+    Declined {
+        reason: String,
+        retry_after_ms: Option<u64>,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum ControlRequestKind {
+    Ordinary,
+    ActivityRead,
+    AppConfirm,
+}
+
+impl SubcConsumer {
+    /// Ask the daemon to open a known installed app. Starting it grants nothing.
+    /// Future success statuses and refusal codes are preserved for the caller.
+    pub async fn app_open(&self, app: &str) -> Result<subc_control::AppOpenReply, AppOpenError> {
+        let body = serde_json::to_vec(&subc_control::AppOpenRequest::new(app))
+            .map_err(|err| CallError::not_sent(format!("failed to encode app.open: {err}")))?;
+        let deadline = Instant::now() + self.shared.opts.call_timeout;
+        match self.shared.control_call(body, deadline).await? {
+            TerminalFrame::Response { body, .. } => serde_json::from_slice(&body).map_err(|err| {
+                CallError::invalid_response(format!("failed to decode app.open: {err}")).into()
+            }),
+            TerminalFrame::Error { body, .. } => Err(AppOpenError::Refused {
+                code: body.code,
+                message: body.message,
+            }),
+            TerminalFrame::StreamEnd => {
+                Err(CallError::invalid_response("app.open returned StreamEnd").into())
+            }
+        }
+    }
+
+    /// Ask the person at this computer to confirm an action from trusted Alfonso
+    /// Desktop. This waits up to 290 seconds, independent of `call_timeout`.
+    /// Dropping the future or closing the connection withdraws a pending prompt.
+    /// An error or any outcome other than `Confirmed` is not approval.
+    pub async fn app_confirm(
+        &self,
+        action: AppConfirmAction,
+    ) -> Result<AppConfirmOutcome, CallError> {
+        let body = serde_json::to_vec(&AppConfirmRequest::new(action))
+            .map_err(|err| CallError::not_sent(format!("failed to encode app.confirm: {err}")))?;
+        let deadline = Instant::now() + crate::OPERATOR_CONFIRM_TIMEOUT;
+        self.shared.ensure_connected_for_call(deadline).await?;
+        match self
+            .shared
+            .send_request_with_slot_and_identity(
+                RequestSend::control(body, deadline),
+                None,
+                None,
+                ControlRequestKind::AppConfirm,
+                None,
+            )
+            .await?
+        {
+            TerminalFrame::Response { body, .. } => {
+                let reply: AppConfirmReply = serde_json::from_slice(&body).map_err(|err| {
+                    CallError::invalid_response(format!("failed to decode app.confirm: {err}"))
+                })?;
+                match reply.outcome {
+                    AppConfirmReplyOutcome::Confirmed => Ok(AppConfirmOutcome::Confirmed),
+                    _ => Err(CallError::invalid_response("app.confirm was not confirmed")),
+                }
+            }
+            TerminalFrame::Error { body, .. } => match body.code.as_str() {
+                error_codes::OPERATOR_DECLINED | error_codes::OPERATOR_PRESENCE_UNAVAILABLE => {
+                    let Some(detail) = body.detail.as_ref() else {
+                        return Err(CallError::Module(body));
+                    };
+                    let Some(reason) = detail["reason"].as_str() else {
+                        return Err(CallError::Module(body));
+                    };
+                    let reason = reason.to_owned();
+                    if body.code == error_codes::OPERATOR_DECLINED {
+                        Ok(AppConfirmOutcome::Declined {
+                            reason,
+                            retry_after_ms: detail["retry_after_ms"].as_u64(),
+                        })
+                    } else {
+                        Ok(AppConfirmOutcome::Unavailable { reason })
+                    }
+                }
+                _ => Err(CallError::Module(body)),
+            },
+            TerminalFrame::StreamEnd => Err(CallError::invalid_response(
+                "app.confirm returned StreamEnd",
+            )),
+        }
+    }
+}
+
+impl Shared {
+    pub(super) fn withdraw_app_confirm(&self, key: PendingKey, runtime: &tokio::runtime::Handle) {
+        let writer = {
+            let inner = self.lock_inner();
+            if inner.closed || inner.generation != key.generation {
+                return;
+            }
+            inner.writer.clone()
+        };
+        let Some(writer) = writer else { return };
+        let command = WriteCommand {
+            frame: Frame::build(
+                FrameType::Cancel,
+                Flags::new(false, Priority::Interactive, false),
+                key.channel,
+                key.epoch,
+                key.corr,
+                Vec::new(),
+            )
+            .expect("a header-only CANCEL on channel 0 is valid"),
+            pending: None,
+        };
+        // A full writer queue must not turn a withdrawal into a stray prompt.
+        // This sender belongs to the original connection even after reconnect.
+        if let Err(mpsc::error::TrySendError::Full(command)) = writer.try_send(command) {
+            runtime.spawn(async move {
+                let _ = writer.send(command).await;
+            });
+        }
+    }
+}

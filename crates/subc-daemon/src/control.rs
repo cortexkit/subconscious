@@ -152,6 +152,7 @@ use module_operations::parse_module_control_request_from_module;
 use module_operations::MODULE_TO_SUBC_UNADVERTISED_OPS;
 mod advertised_ops;
 use advertised_ops::*;
+mod app_confirm;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[path = "operator_apps/trust_ops.rs"]
 mod app_trust_ops;
@@ -1338,6 +1339,12 @@ impl ControlHandler {
                     .is_some_and(|probe| probe.op == "operator.confirm")
                 {
                     return self.handle_operator_confirm(ctx, frame).await;
+                }
+                if op
+                    .as_ref()
+                    .is_some_and(|probe| probe.op == ops::APP_CONFIRM)
+                {
+                    return self.handle_app_confirm(ctx, frame).await;
                 }
                 if op.as_ref().is_some_and(|probe| probe.op == ops::APP_OPEN) {
                     return self

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.49.3
+
+- Add `SubcConsumer::app_confirm` with typed outcomes, a 290-second deadline, and prompt withdrawal if the future is dropped.
+
 ## 0.49.2
 
 - Add `SubcConsumer::config_safety_question` to read the safety question's

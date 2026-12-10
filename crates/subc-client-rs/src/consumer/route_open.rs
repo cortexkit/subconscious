@@ -215,8 +215,14 @@ impl Shared {
         let mut request = RequestSend::control(body, deadline);
         request.retain_late_route_open = true;
         request.route_open_reverse_requests = reverse_requests;
-        self.send_request_with_slot_and_identity(request, None, None, false, expect_target)
-            .await
+        self.send_request_with_slot_and_identity(
+            request,
+            None,
+            None,
+            ControlRequestKind::Ordinary,
+            expect_target,
+        )
+        .await
     }
 
     async fn describe_route_open_capabilities(

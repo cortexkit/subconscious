@@ -1,0 +1,4 @@
+{
+  "op": "app.confirm",
+  "action": "delete_account"
+}

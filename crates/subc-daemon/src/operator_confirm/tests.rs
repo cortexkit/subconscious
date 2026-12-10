@@ -11,6 +11,8 @@ use subc_protocol::{
 };
 use tokio::sync::mpsc;
 
+#[path = "app_confirm_tests.rs"]
+mod app_confirm_tests;
 #[path = "module_control_tests.rs"]
 mod module_control_tests;
 #[path = "phone_tests.rs"]

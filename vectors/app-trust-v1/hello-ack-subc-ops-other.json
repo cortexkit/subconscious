@@ -37,6 +37,7 @@
   "config.revert",
   "config.safety_question",
   "config.safety_asked",
+  "app.confirm",
   "claim.mint",
   "claim.present",
   "catalog.update",

@@ -4,8 +4,11 @@ These files pin the bytes for adding a computer with one sign-in and one
 approval: one enrollment carrying the vault's machine Ed25519 key and
 Connected Devices' X25519 and Ed25519 keys, approved under one 12-digit code.
 They are byte-for-byte copies of the account service's published pair
-transcript vectors, version `v1`; `SHA256SUMS` lists the four data files and
-must match. There is no local generator.
+transcript vectors, version `v1`, except `pair-proofs.json`, which is the
+version `v3` copy: v3 changed only the computer name inside the signed metadata
+to an invented one, so its metadata hash, transcripts and proofs differ.
+`SHA256SUMS` lists the four data files and must match. There is no local
+generator.
 
 The family letters are the device-approval contract's transcript families:
 F fingerprints and codes, Q registration proofs, A approve and cancel, P

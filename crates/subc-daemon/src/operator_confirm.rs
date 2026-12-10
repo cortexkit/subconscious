@@ -358,6 +358,11 @@ pub(crate) struct Outcome {
     os_error_code: Option<isize>,
 }
 impl Outcome {
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn is_backoff(&self) -> bool {
+        self.reason.as_deref() == Some("backoff")
+    }
+
     pub(crate) fn unavailable(reason: impl Into<Cow<'static, str>>) -> Self {
         Self {
             code: error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
@@ -501,8 +506,12 @@ pub(crate) fn audit(
     prompt_shown: bool,
     device: Option<&str>,
 ) {
+    let reason = match (module_id, outcome.reason.as_deref()) {
+        (subc_control::ops::APP_OPEN, Some("backoff")) => "asked too often; wait for the cooldown",
+        (_, reason) => reason.unwrap_or_default(),
+    };
     tracing::info!(target: "subc_daemon::operator_confirm", module_id, summary = ?summary,
-        principal, outcome = outcome.code, reason = outcome.reason.as_deref().unwrap_or_default(),
+        principal, outcome = outcome.code, reason,
         presence = if device.is_some() { "phone" } else { "computer" }, device,
         approval_id = outcome.module_control_grant.map(|grant| grant.id),
         os_error_domain = ?outcome.os_error_domain, os_error_code = ?outcome.os_error_code,
@@ -961,6 +970,27 @@ impl OperatorConfirms {
             text,
             caller,
             key,
+            None,
+            ClientPrompt::Presence,
+        )
+        .await
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) async fn approve_app_launch(
+        self: &Arc<Self>,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        text: String,
+        caller: &CallerIdentity,
+    ) -> Outcome {
+        self.approve_client(
+            ctx,
+            frame,
+            subc_control::ops::APP_OPEN,
+            text,
+            caller.description(),
+            DeclineKey::for_caller(caller, ctx.connection_id),
             None,
             ClientPrompt::Presence,
         )
@@ -1485,4 +1515,4 @@ impl OperatorConfirms {
 #[cfg(feature = "test-support")]
 pub(crate) mod test_provider;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -255,8 +255,7 @@ mod tests {
                 .checksum_builds
                 .candidates()
                 .unwrap()
-                .remove(0)
-                .approval;
+                .remove(0);
             let process = subc_os::Process::open(std::process::id())
                 .unwrap()
                 .expect("the test process is alive");

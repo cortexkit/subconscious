@@ -827,12 +827,13 @@ Tests: `connection_describe_wire_shapes` (`crates/subc-control/src/connection_de
 Only a daemon-launched `alfonso-desktop` can receive a stamp. When the release
 switch is enabled, `app.open` prefers the installed release if its held bytes
 match `executable_sha256` for this platform in the kept signed release index,
-and the indexed version meets the release floor. Otherwise it tries approved
+and the indexed version meets the release floor. Otherwise it tries trusted
 test builds, newest first, until a recorded path still matches its digest.
 The compiled Windows and Linux release switches and floors admit no release
 yet. Explicit test approval does not depend on either release switch or floor.
 `app.open` takes only the app id, not a path, arguments or environment variables.
-Starting an app grants nothing to the caller.
+Starting an app grants nothing to the caller. A signed release never asks for
+approval when it opens. A test build needs the launch approval described below.
 
 Windows checks the executable from a handle that denies writes and deletion.
 The daemon creates the process suspended outside its job object, compares its
@@ -970,6 +971,19 @@ build without proving it.
 A changed file requires a new approval. New approvals do not
 mark a process that was started directly: reopen with `ck app open alfonso-desktop`.
 
+On the first open of each trusted path and checksum after the daemon starts,
+the daemon verifies the launched image and asks through Windows Hello or
+polkit before recognising the process as Alfonso Desktop. The prompt names the
+program path and shows the first 12 hex characters of its SHA-256. Approval
+lasts until the daemon restarts or the record is removed or changed. Opens of
+the same build share any prompt in progress. If approval is refused, times
+out, or is unavailable, the app still runs but is not recognised as Alfonso
+Desktop. The next open asks again without restarting a running app. A
+connection that was already accepted without recognition must reconnect.
+After three declines from the same caller within ten minutes, opens from that
+caller do not prompt for ten minutes. `app.open` reports the cooldown, and a
+running test build remains unrecognised.
+
 The same `app.trust` and `app.trusted` operations return checksum entries
 `{"sha256":"<64 hex>","path":"<absolute path>","version":"<optional>","trusted_at":123}`.
 `trusted_at` is Unix epoch milliseconds. Untrust uses
@@ -979,8 +993,9 @@ refused. On Windows a path selector matches another spelling of the same
 file (case, or a different path to it that resolves the same way). Removal
 withdraws the approval at once, closes every daemon connection of a running
 launch it approved (reason `app_untrusted`, which ends the routes bound on
-them), and waits for an `app.open` already in
-progress to finish first. It does not stop the app. If the shorter list
+them), and waits for an image handoff already in progress, not for a pending
+presence prompt. Removal cancels any pending approval. It does not stop the
+app. If the shorter list
 cannot be saved, the reply is `app_trust_store_unavailable`, but the
 withdrawal stands until the daemon restarts.
 

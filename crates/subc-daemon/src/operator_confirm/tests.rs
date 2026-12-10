@@ -298,7 +298,7 @@ fn ctx_fn(id: u64) -> (RouteCtx, mpsc::Receiver<OutboundFrame>) {
     ctx(id, 8)
 }
 
-struct Immediate(ProviderResult);
+pub(crate) struct Immediate(pub(crate) ProviderResult);
 impl OperatorProvider for Immediate {
     fn prompt(
         &self,
@@ -308,23 +308,32 @@ impl OperatorProvider for Immediate {
         self.0.clone()
     }
 }
+
+#[cfg(windows)]
+pub(crate) fn approve_immediately(handler: &ControlHandler) {
+    handler.forwarding().operator_confirms().configure(
+        Arc::new(Immediate(ProviderResult::Approved)),
+        OperatorLimits::default(),
+    );
+}
 #[derive(Debug, PartialEq)]
-enum Event {
+pub(crate) enum Event {
     Shown(String),
     Withdraw(String),
     Returned,
 }
-struct Controlled {
+pub(crate) struct Controlled {
     events: mpsc::UnboundedSender<Event>,
     gate: Mutex<bool>,
     wake: Condvar,
-    result: ProviderResult,
+    result: Mutex<ProviderResult>,
     delayed_handle: bool,
     ignores_withdraw: bool,
     withdraw_delay: Duration,
+    hold_until_released: bool,
 }
 impl Controlled {
-    fn new(
+    pub(crate) fn new(
         result: ProviderResult,
         delayed_handle: bool,
         ignores_withdraw: bool,
@@ -336,24 +345,42 @@ impl Controlled {
                 events,
                 gate: Mutex::new(false),
                 wake: Condvar::new(),
-                result,
+                result: Mutex::new(result),
                 delayed_handle,
                 ignores_withdraw,
                 withdraw_delay,
+                hold_until_released: false,
             }),
             rx,
         )
     }
-    fn release(&self) {
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn for_launch(
+        result: ProviderResult,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<Event>) {
+        let (mut fake, events) = Self::new(result, false, false, Duration::ZERO);
+        Arc::get_mut(&mut fake).unwrap().hold_until_released = true;
+        (fake, events)
+    }
+    pub(crate) fn release(&self) {
         *self.gate.lock().unwrap() = true;
         self.wake.notify_all();
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn set_result(&self, result: ProviderResult) {
+        *self.result.lock().unwrap() = result;
+    }
     fn wait(&self) {
         let gate = self.gate.lock().unwrap();
-        let _ = self
-            .wake
-            .wait_timeout_while(gate, Duration::from_secs(5), |open| !*open)
-            .unwrap();
+        if self.hold_until_released {
+            drop(self.wake.wait_while(gate, |open| !*open).unwrap());
+        } else {
+            let _ = self
+                .wake
+                .wait_timeout_while(gate, Duration::from_secs(5), |open| !*open)
+                .unwrap();
+        }
     }
 }
 struct ControlHandle(Arc<Controlled>);
@@ -375,14 +402,21 @@ impl OperatorProvider for Arc<Controlled> {
         if self.delayed_handle {
             self.wait();
         }
-        self.events.send(Event::Shown(text.into())).ok();
-        publish(Arc::new(ControlHandle(self.clone())));
+        if self.hold_until_released {
+            // The launch test may untrust as soon as it sees Shown. Publish
+            // first so it is cancelling an active, withdrawable prompt.
+            publish(Arc::new(ControlHandle(self.clone())));
+            self.events.send(Event::Shown(text.into())).ok();
+        } else {
+            self.events.send(Event::Shown(text.into())).ok();
+            publish(Arc::new(ControlHandle(self.clone())));
+        }
         self.wait();
         self.events.send(Event::Returned).ok();
-        self.result.clone()
+        self.result.lock().unwrap().clone()
     }
 }
-async fn event(rx: &mut mpsc::UnboundedReceiver<Event>) -> Event {
+pub(crate) async fn event(rx: &mut mpsc::UnboundedReceiver<Event>) -> Event {
     tokio::time::timeout(Duration::from_secs(4), rx.recv())
         .await
         .expect("provider event deadline")

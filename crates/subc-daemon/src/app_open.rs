@@ -21,9 +21,8 @@
 //!
 //! Starting the app grants nothing by itself: a shortcut still needs a
 //! stamped connection. A stamp must still name a live, approved incarnation.
-//! So `app.open` is classified
-//! `None` in the privileged-operation classifier and neither prompts in
-//! `enforce` mode nor logs in `log` mode.
+//! `app.open` is not itself a privileged operation. The launch's test-build
+//! presence check is independent of the daemon's privileged-operation mode.
 
 use std::{
     collections::HashMap,
@@ -37,7 +36,12 @@ use std::{
 /// Filesystem paths only exist on platforms with a launcher; the decision and
 /// table code below names locations through `PathBuf` alone.
 #[cfg(any(windows, target_os = "linux"))]
-use std::path::Path;
+use std::{path::Path, time::Instant};
+
+#[cfg(any(windows, target_os = "linux"))]
+use crate::operator_apps::checksum_builds::{
+    Candidate, LaunchAdmission, LaunchPrompt, LaunchVerdict, PromptWork,
+};
 
 use crate::{
     control::ControlHandler,
@@ -59,7 +63,7 @@ pub(crate) struct LaunchEntry {
 enum LaunchTrust {
     Release,
     #[cfg(any(windows, target_os = "linux"))]
-    Test(crate::operator_apps::checksum_builds::Approval),
+    Test(Candidate),
 }
 
 impl LaunchTrust {
@@ -75,7 +79,29 @@ impl LaunchTrust {
         match self {
             Self::Release => true,
             #[cfg(any(windows, target_os = "linux"))]
-            Self::Test(approval) => approval.is_current(),
+            Self::Test(candidate) => candidate.approval.is_current(),
+        }
+    }
+
+    fn allows_mark(&self) -> bool {
+        match self {
+            Self::Release => true,
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::Test(candidate) => candidate.approval.allows_mark(),
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn begin_presence(&self, arrived: Instant) -> Option<LaunchPresence> {
+        match self {
+            Self::Release => None,
+            Self::Test(candidate) => {
+                let (answer, work) = candidate.approval.begin(arrived)?;
+                Some(LaunchPresence {
+                    answer,
+                    work: work.map(|work| (candidate.clone(), work)),
+                })
+            }
         }
     }
 }
@@ -100,6 +126,7 @@ enum LaunchSlot {
     Pending {
         pid: Option<u32>,
         outcome: tokio::sync::watch::Sender<LinuxLaunchPhase>,
+        admission: LaunchAdmission,
     },
 }
 
@@ -240,7 +267,7 @@ impl LaunchTable {
     pub fn match_verified_pid(&self, app: &str, pid: u32) -> Option<LiveLaunch> {
         let mut inner = self.lock();
         let entry = Self::current_live(&mut inner, app)?;
-        (entry.pid == pid && entry.trust.is_current()).then(|| LiveLaunch {
+        (entry.pid == pid && entry.trust.allows_mark()).then(|| LiveLaunch {
             incarnation: entry.incarnation,
             pid,
             test_build: entry.trust.is_test(),
@@ -252,12 +279,12 @@ impl LaunchTable {
     /// different process that reused the pid has a different creation time,
     /// and an unknown creation time never matches.
     #[cfg(windows)]
-    pub fn match_verified_launch(
+    fn match_windows_launch(
         &self,
         app: &str,
         pid: u32,
         start_time: Option<u64>,
-    ) -> Option<LiveLaunch> {
+    ) -> Option<(LiveLaunch, Option<Candidate>)> {
         let mut inner = self.lock();
         let entry = Self::current_live(&mut inner, app)?;
         let LaunchProcess::Platform {
@@ -268,10 +295,19 @@ impl LaunchTable {
             && start_time.is_some()
             && *launched == start_time
             && entry.trust.is_current())
-        .then(|| LiveLaunch {
-            incarnation: entry.incarnation,
-            pid,
-            test_build: entry.trust.is_test(),
+        .then(|| {
+            let candidate = match &entry.trust {
+                LaunchTrust::Release => None,
+                LaunchTrust::Test(candidate) => Some(candidate.clone()),
+            };
+            (
+                LiveLaunch {
+                    incarnation: entry.incarnation,
+                    pid,
+                    test_build: entry.trust.is_test(),
+                },
+                candidate,
+            )
         })
     }
 
@@ -292,7 +328,26 @@ impl LaunchTable {
     ) -> Option<T> {
         let mut inner = self.lock();
         let entry = Self::current_live(&mut inner, app)?;
-        (entry.incarnation == incarnation && entry.trust.is_current()).then(commit)
+        (entry.incarnation == incarnation && entry.trust.allows_mark()).then(commit)
+    }
+
+    fn is_current_test_record(&self, app: &str, incarnation: u64) -> bool {
+        let mut inner = self.lock();
+        Self::current_live(&mut inner, app)
+            .is_some_and(|entry| entry.incarnation == incarnation && entry.trust.is_current())
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn test_candidate(&self, app: &str, pid: u32) -> Option<Candidate> {
+        let mut inner = self.lock();
+        let entry = Self::current_live(&mut inner, app)?;
+        if entry.pid != pid {
+            return None;
+        }
+        match &entry.trust {
+            LaunchTrust::Test(candidate) => Some(candidate.clone()),
+            LaunchTrust::Release => None,
+        }
     }
 
     /// Publish a launch entry, replacing any entry for the app. Callers retire
@@ -372,9 +427,10 @@ impl LaunchTable {
         app: &str,
         pid: u32,
         process: subc_os::Process,
-        approval: crate::operator_apps::checksum_builds::Approval,
+        candidate: Candidate,
     ) -> u64 {
-        self.publish_verified(app, pid, process, None, LaunchTrust::Test(approval))
+        candidate.approval.approve_for_test();
+        self.publish_verified(app, pid, process, None, LaunchTrust::Test(candidate))
     }
 
     /// Subscribe to this app/pid's launch phase, or return None for an
@@ -384,33 +440,67 @@ impl LaunchTable {
     /// failed handoff publishes Failed; a live phase identifies the launch
     /// incarnation, not the socket peer. Verify the peer independently and
     /// use `is_live_incarnation` for the final liveness check.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn observe_linux_launch(
         &self,
         app: &str,
         pid: u32,
     ) -> Option<tokio::sync::watch::Receiver<LinuxLaunchPhase>> {
-        let inner = self.lock();
-        match inner.get(app)? {
-            LaunchSlot::Pending {
-                pid: Some(candidate),
-                outcome,
-            } if *candidate == pid => Some(outcome.subscribe()),
-            LaunchSlot::Live(LaunchEntry {
-                pid: candidate,
-                process: LaunchProcess::Linux { outcome, .. },
-                ..
-            }) if *candidate == pid => Some(outcome.subscribe()),
-            _ => None,
-        }
+        self.linux_connection_launch(app, pid)
+            .map(|launch| launch.0)
     }
 
     #[cfg(target_os = "linux")]
-    fn reserve_linux<'a>(&'a self, app: &'a str) -> PendingLaunch<'a> {
+    pub(crate) fn linux_connection_launch(
+        &self,
+        app: &str,
+        pid: u32,
+    ) -> Option<(
+        tokio::sync::watch::Receiver<LinuxLaunchPhase>,
+        LaunchAdmission,
+    )> {
+        let (phase, approval) = {
+            let inner = self.lock();
+            match inner.get(app)? {
+                LaunchSlot::Pending {
+                    pid: Some(candidate),
+                    outcome,
+                    admission,
+                } if *candidate == pid => return Some((outcome.subscribe(), admission.clone())),
+                LaunchSlot::Live(LaunchEntry {
+                    pid: candidate,
+                    process: LaunchProcess::Linux { outcome, .. },
+                    trust,
+                    ..
+                }) if *candidate == pid => (
+                    outcome.subscribe(),
+                    match trust {
+                        LaunchTrust::Release => None,
+                        LaunchTrust::Test(candidate) => Some(candidate.approval.clone()),
+                    },
+                ),
+                _ => return None,
+            }
+        };
+        Some((
+            phase,
+            approval.map_or(LaunchAdmission::Allowed, |approval| approval.admission()),
+        ))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reserve_linux<'a>(&'a self, app: &'a str, admission: LaunchAdmission) -> PendingLaunch<'a> {
         let (outcome, _) = tokio::sync::watch::channel(LinuxLaunchPhase::Pending);
         let mut inner = self.lock();
         debug_assert!(!inner.contains_key(app));
-        inner.insert(app.to_owned(), LaunchSlot::Pending { pid: None, outcome });
+        inner.insert(
+            app.to_owned(),
+            LaunchSlot::Pending {
+                pid: None,
+                outcome,
+                admission,
+            },
+        );
         PendingLaunch {
             table: self,
             app,
@@ -576,7 +666,7 @@ pub(crate) fn decide_app_open(
         )));
     }
     if let Some(live) = table.live_entry(app) {
-        if live.test_build && !table.is_live_incarnation(app, live.incarnation) {
+        if live.test_build && !table.is_current_test_record(app, live.incarnation) {
             #[cfg(any(windows, target_os = "linux"))]
             return AppOpenDecision::Refuse(AppOpenRefusal::verification_failed(
                 "not_trusted: the running test build is no longer trusted; quit it before reopening the app",
@@ -647,7 +737,7 @@ impl ControlHandler {
         match select_verified_image(&self.operator_app_policy, path.as_deref(), open) {
             Ok(verified) if verified.trust.is_test() => AppLaunchCheck::new(
                 "ready_test_build",
-                "An approved test build is ready to be checked at launch.",
+                "A trusted test build is ready to be checked and approved at launch.",
             ),
             Ok(_) => AppLaunchCheck::new(
                 "ready_release",
@@ -670,10 +760,10 @@ impl ControlHandler {
         // One launch at a time per handler: the liveness check in the
         // decision and the later publish must not interleave across
         // concurrent calls, or two calls could both launch and the second
-        // publish would orphan the first process. The guard covers the
-        // whole call; `app.open` is rare, so refusals sharing it cost
-        // nothing.
-        let _launch_guard = self.app_open_launch_lock.lock().await;
+        // publish would orphan the first process. Release the guard before
+        // asking for presence so untrust can revoke a pending launch.
+        let arrived = std::time::Instant::now();
+        let launch_guard = self.app_open_launch_lock.lock().await;
         let request = match serde_json::from_slice::<subc_control::AppOpenRequest>(&frame.body) {
             Ok(request) => request,
             Err(_) => {
@@ -688,65 +778,163 @@ impl ControlHandler {
         let platform = AppOpenPlatform::current();
         #[cfg(test)]
         let platform = self.app_open_test_platform.unwrap_or(platform);
-        match decide_app_open(
+        let (reply, launched) = match decide_app_open(
             &self.operator_app_policy,
             &self.launch_table,
             platform,
             &app,
         ) {
-            AppOpenDecision::Refuse(refusal) => Ok(vec![crate::control::control_error_frame(
-                &frame,
-                refusal.code,
-                refusal.message,
-            )?]),
+            AppOpenDecision::Refuse(refusal) => {
+                return Ok(vec![crate::control::control_error_frame(
+                    &frame,
+                    refusal.code,
+                    refusal.message,
+                )?]);
+            }
             AppOpenDecision::AlreadyRunning { pid } => {
                 // `already_running` starts nothing and relays nothing: on
                 // Windows it calls the optional attention hook (production
                 // only logs), and nothing at all happens on Linux.
                 #[cfg(windows)]
                 self.flash_running_app(pid);
-                Ok(vec![crate::control::control_response_body_frame(
-                    &frame,
-                    &subc_control::AppOpenReply::already_running(pid),
-                    "app.open",
-                )?])
+                let started = StartedApp::new(pid);
+                #[cfg(any(windows, target_os = "linux"))]
+                let started = StartedApp {
+                    presence: self
+                        .launch_table
+                        .test_candidate(&app, pid)
+                        .and_then(|candidate| LaunchTrust::Test(candidate).begin_presence(arrived)),
+                    ..started
+                };
+                (
+                    Some(subc_control::AppOpenReply::already_running(pid)),
+                    Ok(started),
+                )
             }
             AppOpenDecision::Launch { path } => {
-                app_launch_reply(&frame, self.launch_app(&app, Some(&path)).await)
+                (None, self.launch_app(&app, Some(&path), arrived).await)
             }
             #[cfg(any(windows, target_os = "linux"))]
-            AppOpenDecision::LaunchTest => {
-                app_launch_reply(&frame, self.launch_app(&app, None).await)
+            AppOpenDecision::LaunchTest => (None, self.launch_app(&app, None, arrived).await),
+        };
+        drop(launch_guard);
+        let started = match launched {
+            Ok(started) => started,
+            Err(refusal) => {
+                return Ok(vec![crate::control::control_error_frame(
+                    &frame,
+                    refusal.code,
+                    refusal.message,
+                )?])
+            }
+        };
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(presence) = started.presence {
+            if self.await_launch_presence(_ctx, &frame, presence).await == LaunchVerdict::Backoff {
+                return Ok(vec![crate::control::control_error_frame(
+                    &frame,
+                    subc_protocol::error_codes::OPERATOR_DECLINED,
+                    "Alfonso was not recognised because approval was asked for too often. Try again after the 10-minute cooldown.",
+                )?]);
             }
         }
+        Ok(vec![crate::control::control_response_body_frame(
+            &frame,
+            &reply.unwrap_or_else(|| subc_control::AppOpenReply::launched(started.pid)),
+            "app.open",
+        )?])
     }
 
     async fn launch_app(
         &self,
         app: &str,
         path: Option<&std::path::Path>,
-    ) -> Result<u32, AppOpenRefusal> {
+        arrived: std::time::Instant,
+    ) -> Result<StartedApp, AppOpenRefusal> {
         #[cfg(test)]
         if let Some(launch) = self.app_open_test_launch {
-            return launch();
+            return launch().map(StartedApp::new);
         }
         #[cfg(windows)]
         {
-            self.windows_launch_app(app, path).await
+            self.windows_launch_app(app, path, arrived).await
         }
         #[cfg(target_os = "linux")]
         {
-            self.linux_launch_app(app, path).await
+            self.linux_launch_app(app, path, arrived).await
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {
             // The ordered platform check refuses before launching on these hosts.
-            let _ = (app, path);
+            let _ = (app, path, arrived);
             Err(AppOpenRefusal::not_used(
                 "this platform has no app launcher",
             ))
         }
     }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    async fn await_launch_presence(
+        &self,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        presence: LaunchPresence,
+    ) -> LaunchVerdict {
+        let LaunchPresence { answer, work } = presence;
+        if let Some((candidate, work)) = work {
+            let caller = self.app_launch_caller(ctx.connection_id).await;
+            let confirms = self.forwarding().operator_confirms().clone();
+            let ctx = ctx.clone();
+            let frame = frame.clone();
+            let revoked = answer.clone();
+            tokio::spawn(async move {
+                let record = candidate.record;
+                let text = format!(
+                    "Let this Alfonso test build act as the Alfonso app until CortexKit restarts?\nProgram: {}\nSHA-256: {}",
+                    record.path.escape_debug(),
+                    &record.sha256[..12],
+                );
+                // Revocation resolves the answer and drops the presence
+                // request, withdrawing the OS prompt if it was already shown.
+                let outcome = tokio::select! {
+                    biased;
+                    _ = revoked.wait() => return,
+                    outcome = confirms.approve_app_launch(&ctx, &frame, text, &caller) => outcome,
+                };
+                let verdict = if outcome.code == "confirmed" {
+                    LaunchVerdict::Approved
+                } else if outcome.is_backoff() {
+                    LaunchVerdict::Backoff
+                } else {
+                    LaunchVerdict::Refused
+                };
+                work.finish(verdict);
+            });
+        }
+        answer.wait().await
+    }
+}
+
+struct StartedApp {
+    pid: u32,
+    #[cfg(any(windows, target_os = "linux"))]
+    presence: Option<LaunchPresence>,
+}
+
+impl StartedApp {
+    fn new(pid: u32) -> Self {
+        Self {
+            pid,
+            #[cfg(any(windows, target_os = "linux"))]
+            presence: None,
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+struct LaunchPresence {
+    answer: LaunchPrompt,
+    work: Option<(Candidate, PromptWork)>,
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -760,21 +948,6 @@ fn launch_check_refusal(refusal: AppOpenRefusal) -> subc_control::AppLaunchCheck
         code => code,
     };
     subc_control::AppLaunchCheck::new(reason.to_owned(), refusal.message)
-}
-
-fn app_launch_reply(
-    frame: &Frame,
-    launch: Result<u32, AppOpenRefusal>,
-) -> Result<Vec<Frame>, RouterError> {
-    let response = match launch {
-        Ok(pid) => crate::control::control_response_body_frame(
-            frame,
-            &subc_control::AppOpenReply::launched(pid),
-            "app.open",
-        ),
-        Err(refusal) => crate::control::control_error_frame(frame, refusal.code, refusal.message),
-    }?;
-    Ok(vec![response])
 }
 
 #[cfg(any(windows, target_os = "linux", test))]
@@ -872,7 +1045,7 @@ fn select_verified_image<T>(
                 return Ok(VerifiedImage {
                     image,
                     path,
-                    trust: LaunchTrust::Test(candidate.approval),
+                    trust: LaunchTrust::Test(candidate),
                 });
             }
             Err(ImageRefusal::DigestMismatch) => {
@@ -897,15 +1070,6 @@ fn select_verified_image<T>(
 /// `select_verified_image` on a blocking thread: a capture reads, copies and
 /// hashes up to `MAX_APP_IMAGE_BYTES`, which must not stall the async
 /// executor.
-///
-/// Not yet built: a stored test-build approval lives in a file the same user
-/// can write, so a later change may ask the person to confirm (Touch ID,
-/// Windows Hello or polkit) before such an approval starts a process. That
-/// check would go right after this returns, while no process exists yet, and
-/// must not wait for the person while `app_open_launch_lock` is held, because
-/// untrust takes that lock too: run it before taking the lock, or release the
-/// lock for the prompt and re-check the approval after the answer, before
-/// spawning.
 #[cfg(any(windows, target_os = "linux"))]
 async fn select_verified_image_blocking<T: Send + 'static>(
     policy: &OperatorAppPolicy,
@@ -937,7 +1101,7 @@ mod linux {
             },
         },
         process::{Child, Stdio},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
@@ -948,8 +1112,8 @@ mod linux {
     #[cfg(any(test, feature = "test-support"))]
     use super::OperatorAppPolicy;
     use super::{
-        select_verified_image_blocking, AppOpenRefusal, ControlHandler, ImageRefusal, Path,
-        VerifiedImage,
+        select_verified_image_blocking, AppOpenRefusal, ControlHandler, ImageRefusal,
+        LaunchAdmission, LaunchTrust, Path, StartedApp, VerifiedImage,
     };
     use crate::operator_apps::checksum_builds::{hash_image, open_image, MAX_APP_IMAGE_BYTES};
     use ImageRefusal::*;
@@ -962,7 +1126,8 @@ mod linux {
             &self,
             app: &str,
             installed: Option<&Path>,
-        ) -> Result<u32, AppOpenRefusal> {
+            arrived: Instant,
+        ) -> Result<StartedApp, AppOpenRefusal> {
             let policy = &self.operator_app_policy;
             let VerifiedImage {
                 image,
@@ -984,7 +1149,12 @@ mod linux {
             }
             let argv = [CString::new(app).map_err(|error| handoff_error(error.into()))?];
             let envp = app_environment(std::env::vars_os()).map_err(handoff_error)?;
-            let reservation = self.launch_table.reserve_linux(app);
+            let presence = trust.begin_presence(arrived);
+            let admission = match &trust {
+                LaunchTrust::Release => LaunchAdmission::Allowed,
+                LaunchTrust::Test(candidate) => candidate.approval.admission(),
+            };
+            let reservation = self.launch_table.reserve_linux(app, admission);
             let mut child =
                 PendingAppChild::fork(image.as_fd(), &argv, &envp).map_err(handoff_error)?;
             drop(image);
@@ -1017,7 +1187,10 @@ mod linux {
             .map_err(handoff_error)?;
 
             let live = child.into_live().map_err(handoff_error)?;
-            Ok(reservation.publish(live, trust))
+            Ok(StartedApp {
+                pid: reservation.publish(live, trust),
+                presence,
+            })
         }
     }
 
@@ -1414,7 +1587,8 @@ impl ControlHandler {
         &self,
         app: &str,
         installed: Option<&Path>,
-    ) -> Result<u32, AppOpenRefusal> {
+        arrived: Instant,
+    ) -> Result<StartedApp, AppOpenRefusal> {
         let copies = self.operator_app_policy.windows_launch_copies.clone();
         let anchor = self.operator_app_policy.windows_launch_anchor.clone();
         let verified = select_verified_image_blocking(
@@ -1423,7 +1597,9 @@ impl ControlHandler {
             windows_private_copy(copies, anchor),
         )
         .await?;
-        self.windows_start_copy(app, verified)
+        let presence = verified.trust.begin_presence(arrived);
+        let pid = self.windows_start_copy(app, verified)?;
+        Ok(StartedApp { pid, presence })
     }
 
     fn windows_start_copy(
@@ -1536,34 +1712,28 @@ impl ControlHandler {
 
     /// A pipe client is eligible only when its pid is that of a live launch
     /// entry. The stamp records the entry's incarnation at connection time.
-    pub(crate) fn stamp_windows_launch(
+    pub(crate) fn observe_windows_launch(
         &self,
         peer: &subc_os::local_peer::CapturedPeer,
-    ) -> Option<crate::operator_apps::OperatorAppStamp> {
-        self.config_windows_launch_identity(peer)
-            .filter(|stamp| stamp.delivery_enabled(&self.operator_app_policy))
-    }
-
-    /// Review identity is independent of the shortcut-delivery switch. The
-    /// retained verified launch incarnation must still match the pipe client.
-    #[cfg(windows)]
-    pub(crate) fn config_windows_launch_identity(
-        &self,
-        peer: &subc_os::local_peer::CapturedPeer,
-    ) -> Option<crate::operator_apps::OperatorAppStamp> {
+    ) -> Option<(crate::operator_apps::OperatorAppStamp, LaunchAdmission)> {
         use subc_os::local_peer::ObservedPeer as OsPeer;
         let app = self.operator_app_policy.app_id()?;
         let OsPeer::Observed(observation) = peer.observation() else {
             return None;
         };
-        let launch = self.launch_table.match_verified_launch(
+        let (launch, candidate) = self.launch_table.match_windows_launch(
             app,
             observation.pid,
             peer.windows_start_time(),
         )?;
-        Some(crate::operator_apps::OperatorAppStamp::launch_stamp(
-            subc_protocol::peer::OperatorApp::new(app, observation.pid),
-            launch,
+        Some((
+            crate::operator_apps::OperatorAppStamp::launch_stamp(
+                subc_protocol::peer::OperatorApp::new(app, observation.pid),
+                launch,
+            ),
+            candidate.map_or(LaunchAdmission::Allowed, |candidate| {
+                candidate.approval.admission()
+            }),
         ))
     }
 }

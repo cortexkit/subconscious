@@ -1,4 +1,8 @@
 use super::*;
+
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "presence_tests.rs"]
+mod presence_tests;
 use crate::{
     control::ControlHandler,
     operator_apps::{OperatorAppPolicy, TestOperatorAppPolicy},
@@ -619,7 +623,7 @@ mod linux_tests {
         assert!(child.0.wait().unwrap().success());
     }
 
-    fn linux_policy(path: PathBuf) -> TestOperatorAppPolicy {
+    pub(super) fn linux_policy(path: PathBuf) -> TestOperatorAppPolicy {
         TestOperatorAppPolicy {
             macos_enabled: false,
             windows_enabled: false,
@@ -644,13 +648,13 @@ mod linux_tests {
         body["pid"].as_u64().expect("launch pid") as u32
     }
 
-    fn kill(pid: u32) {
+    pub(super) fn kill(pid: u32) {
         if let Some(process) = subc_os::Process::open(pid).unwrap() {
             let _ = process.signal(subc_os::Signal::Kill);
         }
     }
 
-    fn sleeper(dir: &ScratchDir) -> PathBuf {
+    pub(super) fn sleeper(dir: &ScratchDir) -> PathBuf {
         static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
         let image = IMAGE.get_or_init(|| {
             let temp = ScratchDir::new("app-open-sleeper-build");
@@ -677,7 +681,7 @@ mod linux_tests {
         path
     }
 
-    fn signed_handler(dir: &ScratchDir, installed: PathBuf) -> ControlHandler {
+    pub(super) fn signed_handler(dir: &ScratchDir, installed: PathBuf) -> ControlHandler {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         use cortexkit_release_index::linux::{current_path, stage_generation, LINUX_APP_ID};
         use ed25519_dalek::{Signer as _, SigningKey};
@@ -711,7 +715,7 @@ mod linux_tests {
 
     /// Wait until the entry retires, so a directly spawned child is reaped
     /// through its retained handle instead of lingering as a zombie.
-    async fn wait_for_retire(handler: &ControlHandler) {
+    pub(super) async fn wait_for_retire(handler: &ControlHandler) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while handler.launch_table.live_entry(TEST_APP).is_some() {
             assert!(
@@ -1127,7 +1131,7 @@ mod windows_tests {
     use super::*;
     use subc_os::local_peer::{ObservedPeer as OsPeer, PeerObservation, PeerUser};
 
-    fn windows_policy(path: PathBuf) -> TestOperatorAppPolicy {
+    pub(super) fn windows_policy(path: PathBuf) -> TestOperatorAppPolicy {
         TestOperatorAppPolicy {
             macos_enabled: false,
             windows_enabled: true,
@@ -1182,7 +1186,7 @@ mod windows_tests {
         }
     }
 
-    fn with_app_fixture(mut handler: ControlHandler) -> ControlHandler {
+    pub(super) fn with_app_fixture(mut handler: ControlHandler) -> ControlHandler {
         handler.windows_app_fixture = Some(WindowsAppFixture {
             args: ["--exact", APP_FIXTURE].map(Into::into).to_vec(),
             environment: vec![(APP_FIXTURE_PARK.into(), "1".into())],
@@ -1192,7 +1196,7 @@ mod windows_tests {
 
     /// A pipe client capture for `pid`, with the creation time the accept
     /// path records for a process that existed when it connected.
-    fn pipe_peer(pid: u32) -> subc_os::local_peer::CapturedPeer {
+    pub(super) fn pipe_peer(pid: u32) -> subc_os::local_peer::CapturedPeer {
         let started = subc_os::Process::open(pid)
             .ok()
             .flatten()
@@ -1217,7 +1221,7 @@ mod windows_tests {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn stop_windows_process(pid: u32) {
+    pub(super) fn stop_windows_process(pid: u32) {
         if let Some(process) = subc_os::Process::open(pid).unwrap() {
             if let Some(observed) = process.observe() {
                 let _ = process.force_stop(observed.start_time, std::time::Duration::from_secs(10));
@@ -1225,7 +1229,7 @@ mod windows_tests {
         }
     }
 
-    async fn wait_for_retire(handler: &ControlHandler) {
+    pub(super) async fn wait_for_retire(handler: &ControlHandler) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while handler.launch_table.live_entry(TEST_APP).is_some() {
             assert!(
@@ -1337,6 +1341,8 @@ mod windows_tests {
                 })),
         );
 
+        crate::operator_confirm::tests::approve_immediately(&handler);
+
         // The approved test digest lets the child launch with the release
         // switch off. The child is bound before it resumes.
         let first = launched_pid_of(&call_app_open(&handler, TEST_APP).await[0]);
@@ -1348,7 +1354,8 @@ mod windows_tests {
         assert_eq!(live.pid, first);
         assert!(live.test_build);
         let peer = pipe_peer(first);
-        assert!(handler.stamp_windows_launch(&peer).unwrap().test_launch);
+        let (stamp, admission) = handler.observe_windows_launch(&peer).unwrap();
+        assert!(stamp.test_launch && admission.allows_mark().await);
         let first_incarnation = live.incarnation;
 
         // While it lives, `app.open` starts nothing and only flashes: the
@@ -1626,21 +1633,16 @@ mod windows_tests {
         let handler = ControlHandler::default()
             .with_test_operator_app_policy(policy)
             .with_test_checksum_build(&path);
-        let approval = handler
+        let candidate = handler
             .operator_app_policy
             .checksum_builds
             .candidates()
             .unwrap()
-            .remove(0)
-            .approval;
+            .remove(0);
         let own_pid = std::process::id();
-        handler.launch_table.publish_verified(
-            TEST_APP,
-            own_pid,
-            live_process(),
-            None,
-            LaunchTrust::Test(approval),
-        );
+        handler
+            .launch_table
+            .publish_test_build(TEST_APP, own_pid, live_process(), candidate);
         let (ctx, _rx) = route_ctx(39);
         handler.record_captured_peer(ctx.connection_id, pipe_peer(own_pid));
         let stamp = handler
@@ -1693,6 +1695,7 @@ mod windows_tests {
                 .with_test_operator_app_policy(windows_policy(path.clone()))
                 .with_test_checksum_build(&path),
         );
+        crate::operator_confirm::tests::approve_immediately(&handler);
         let pid = launched_pid_of(&call_app_open(&handler, TEST_APP).await[0]);
         drop(handler);
 

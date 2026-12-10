@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File},
     os::unix::{
-        fs::{symlink, PermissionsExt},
+        fs::{symlink, MetadataExt, PermissionsExt},
         net::UnixStream as StdUnixStream,
     },
     path::{Path, PathBuf},
@@ -131,34 +131,60 @@ impl Rig {
         path
     }
 
-    fn start(&self, yama: &str, probe: &str, key: &SigningKey, release: bool) -> Daemon {
+    fn start(&self, yama: &str, probe: &str, key: &SigningKey, approvals: Option<&str>) -> Daemon {
         let log = File::create(self.path("daemon.log")).unwrap();
-        Daemon(
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "isolated_daemon", "--ignored", "--nocapture"])
-                .env_clear()
-                .env("HOME", self.path("home"))
-                .env("XDG_DATA_HOME", self.path("data"))
-                .env("XDG_RUNTIME_DIR", self.path("run"))
-                .env("XDG_CONFIG_HOME", self.path("config"))
-                .env("SUBC_STAMP_TEST_ROOT", self.0.path())
-                .env("RUNE_LINUX_FRAME", probe)
-                .env(
-                    "SUBC_TEST_LINUX_APP_ENABLED",
-                    if release { "1" } else { "0" },
-                )
-                .env("SUBC_TEST_LINUX_APP_FLOOR", "2.0.0")
-                .env("SUBC_TEST_YAMA_PTRACE_SCOPE", yama)
-                .env(
-                    "CK_TEST_RELEASE_INDEX_PUBKEY",
-                    STANDARD.encode(key.verifying_key().to_bytes()),
-                )
-                .stdin(Stdio::null())
-                .stdout(log.try_clone().unwrap())
-                .stderr(log)
-                .spawn()
-                .unwrap(),
-        )
+        let exe = std::env::current_exe().unwrap();
+        let mut command = if approvals.is_some() {
+            // Only a daemon executable named ckdev-* accepts scripted presence.
+            let daemon = self.path("ckdev-linux-app-stamp");
+            fs::copy(&exe, &daemon).unwrap();
+            Command::new(daemon)
+        } else {
+            Command::new(exe)
+        };
+        command
+            .args(["--exact", "isolated_daemon", "--ignored", "--nocapture"])
+            .env_clear()
+            .env("HOME", self.path("home"))
+            .env("XDG_DATA_HOME", self.path("data"))
+            .env("XDG_RUNTIME_DIR", self.path("run"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("SUBC_STAMP_TEST_ROOT", self.0.path())
+            .env("RUNE_LINUX_FRAME", probe)
+            .env(
+                "SUBC_TEST_LINUX_APP_ENABLED",
+                if approvals.is_none() { "1" } else { "0" },
+            )
+            .env("SUBC_TEST_LINUX_APP_FLOOR", "2.0.0")
+            .env("SUBC_TEST_YAMA_PTRACE_SCOPE", yama)
+            .env(
+                "CK_TEST_RELEASE_INDEX_PUBKEY",
+                STANDARD.encode(key.verifying_key().to_bytes()),
+            )
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log);
+        if let Some(approvals) = approvals {
+            let script = self.path("operator-script");
+            fs::write(&script, approvals).unwrap();
+            command
+                .env("SUBC_TEST_OPERATOR_SCRIPT", script)
+                .env("SUBC_TEST_OPERATOR_EVENTS", self.path("operator-events"));
+        }
+        Daemon(command.spawn().unwrap())
+    }
+
+    fn assert_presence_answers(&self, expected: &[&str]) {
+        let events = fs::read_to_string(self.path("operator-events")).unwrap();
+        let answers = events
+            .lines()
+            .filter_map(|line| {
+                let event: Value = serde_json::from_str(line).unwrap();
+                (event["event"] == "provider_returned")
+                    .then(|| event["result"].as_str().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(answers, expected, "{events}");
     }
 }
 
@@ -335,7 +361,8 @@ async fn run_probe(dumpable: bool) {
         set_dumpable_behavior(DumpableBehavior::NotDumpable).unwrap();
     }
     let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
-    let mut daemon = local(&connection_info(&runtime).await).await;
+    let info = connection_info(&runtime).await;
+    let mut daemon = local(&info).await;
     let first = describe(&mut daemon, 1).await;
     let mut control = BufStream::new(
         UnixStream::connect(runtime.join("probe.sock"))
@@ -377,6 +404,10 @@ async fn run_probe(dumpable: bool) {
                 describe(&mut daemon, corr).await
             }
             b'd' => describe(&mut daemon, corr).await,
+            b'r' => {
+                daemon = local(&info).await;
+                describe(&mut daemon, corr).await
+            }
             command => panic!("unexpected probe command {command}"),
         };
     }
@@ -395,22 +426,29 @@ fn assert_description(body: &Value, stamp: Option<&Value>, reason: Option<&str>)
     );
 }
 
-fn proc_hidepid() -> Option<String> {
-    let mounts = fs::read_to_string("/proc/self/mountinfo").expect("read proc mount options");
-    mounts.lines().find_map(|line| {
-        let (mount, filesystem) = line.split_once(" - ")?;
-        let opts = mount.split_whitespace().nth(5)?;
-        let mut filesystem = filesystem.split_whitespace();
-        if mount.split_whitespace().nth(4)? != "/proc" || filesystem.next()? != "proc" {
-            return None;
+fn protected_status_visible(pid: i32) -> bool {
+    // The test and daemon run with the same uid and proc mount. On optional
+    // runners, inspect the actual protected process rather than guessing from
+    // the mount flags (which need not describe what this user can read).
+    match fs::metadata(format!("/proc/{pid}/status")) {
+        Ok(status) => {
+            assert_ne!(
+                status.uid(),
+                getuid().as_raw(),
+                "probe should be non-dumpable"
+            );
+            status.uid() == 0
         }
-        let super_opts = filesystem.nth(1)?;
-        opts.split(',')
-            .chain(super_opts.split(','))
-            .filter_map(|opt| opt.strip_prefix("hidepid="))
-            .find(|value| !matches!(*value, "0" | "off"))
-            .map(str::to_owned)
-    })
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            false
+        }
+        Err(error) => panic!("could not inspect /proc/{pid}/status: {error}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -438,12 +476,6 @@ async fn stamp_real_daemon() {
         );
         eprintln!("SO_PEERPIDFD is unavailable; real daemon candidates must refuse with peer_identity_unverified");
     }
-    let hidepid = if has_peer_pidfd && !required {
-        proc_hidepid()
-    } else {
-        None
-    };
-
     let seed = STANDARD
         .decode(
             include_str!("../../cortexkit-release-index/tests/fixtures/index-signing-seed.b64")
@@ -452,37 +484,34 @@ async fn stamp_real_daemon() {
         .unwrap();
     let key = SigningKey::from_bytes(&seed.try_into().unwrap());
     let image = fs::read(std::env::current_exe().unwrap()).unwrap();
-    for (yama, probe_mode, reason, withdraw_stamp, test_build) in [
+    for (yama, probe_mode, reason, withdraw_stamp, approvals) in [
         (
             "0",
             PROBE_PROTECTED,
             Some("ptrace_unrestricted"),
             false,
-            false,
+            None,
         ),
-        ("1", PROBE_DUMPABLE, Some("dumpable"), false, false),
-        ("1", PROBE_PROTECTED, None, true, false),
+        ("1", PROBE_DUMPABLE, Some("dumpable"), false, None),
+        ("1", PROBE_PROTECTED, None, true, None),
         (
             "1",
             PROBE_PROTECTED,
-            hidepid.as_ref().map(|_| "dumpable_unknown"),
-            true,
-            true,
+            Some("not_trusted"),
+            false,
+            Some("decline\n"),
         ),
+        ("1", PROBE_PROTECTED, None, true, Some("decline\napprove\n")),
     ] {
-        if let (true, Some(hidepid)) = (withdraw_stamp && !test_build, &hidepid) {
-            eprintln!("skipping the protected app's positive stamp and bind withdrawal: /proc has hidepid={hidepid}");
-            continue;
-        }
         let rig = Rig::new();
-        let approved = if test_build {
+        let approved = if approvals.is_some() {
             Some(rig.approve_test_image(&image))
         } else {
             rig.install(&image, &key);
             None
         };
         let probe_server = UnixListener::bind(rig.path("run/probe.sock")).unwrap();
-        let _daemon = rig.start(yama, probe_mode, &key, !test_build);
+        let _daemon = rig.start(yama, probe_mode, &key, approvals);
         let info = connection_info(&rig.path("run")).await;
         let mut caller = local(&info).await;
         let reply = request(
@@ -511,6 +540,44 @@ async fn stamp_real_daemon() {
             })
             .unwrap();
         let mut probe = BufStream::new(probe);
+        let mut description = probe_reply(&mut probe).await;
+        if approvals.is_some() {
+            assert_description(&description, None, Some("not_trusted"));
+            if !withdraw_stamp {
+                rig.assert_presence_answers(&["declined"]);
+                let mut provider = provider(&info).await;
+                assert!(relay_bind(&mut probe, &mut provider)
+                    .await
+                    .get("operator_app")
+                    .is_none());
+                continue;
+            }
+
+            let retry = request(
+                &mut caller,
+                5,
+                &subc_control::AppOpenRequest::new(LINUX_APP_ID),
+            )
+            .await;
+            assert_eq!(retry["status"], "already_running", "{retry}");
+            assert_eq!(retry["pid"], pid, "approval must not relaunch the app");
+            rig.assert_presence_answers(&["declined", "approved"]);
+            probe.write_all(b"d").await.unwrap();
+            probe.flush().await.unwrap();
+            assert_description(&probe_reply(&mut probe).await, None, Some("not_trusted"));
+            probe.write_all(b"r").await.unwrap();
+            probe.flush().await.unwrap();
+            description = probe_reply(&mut probe).await;
+        }
+        let reason =
+            if !required && has_peer_pidfd && reason.is_none() && !protected_status_visible(pid) {
+                eprintln!(
+                    "cannot observe protected /proc/{pid}/status; expecting dumpable_unknown"
+                );
+                Some("dumpable_unknown")
+            } else {
+                reason
+            };
         let stamp = json!({"app":LINUX_APP_ID,"pid":pid});
         let expected_stamp = (has_peer_pidfd && reason.is_none()).then_some(&stamp);
         let expected_reason = if has_peer_pidfd {
@@ -518,11 +585,7 @@ async fn stamp_real_daemon() {
         } else {
             Some("peer_identity_unverified")
         };
-        assert_description(
-            &probe_reply(&mut probe).await,
-            expected_stamp,
-            expected_reason,
-        );
+        assert_description(&description, expected_stamp, expected_reason);
 
         if withdraw_stamp || probe_mode == PROBE_DUMPABLE {
             let mut provider = provider(&info).await;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.60.2
+
+- On Windows and Linux, ask before letting each trusted Alfonso test build act as Alfonso Desktop. Approval lasts until the daemon restarts or the build is no longer trusted. Signed releases do not ask.
+
 ## 0.60.1
 
 - `route.open` with `expect_target` now matches a module carried across an in-place daemon upgrade. The check and the reply's `target` use the incarnation of the daemon that launched the spawn, the same pin the catalog reports, instead of the running daemon's incarnation, which refused every pinned call to a carried module with `target_changed`.

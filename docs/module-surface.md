@@ -356,7 +356,9 @@ non-empty); it can be one frame older than the true head between writes.
 On Linux, `operator_app` on a bind means the daemon
 identified the local socket peer as the `alfonso-desktop` process it launched
 from a sealed image matching either the signed release index or a local test
-build approved with `ck app trust`. The kernel must still
+build recorded with `ck app trust` and approved through polkit when opened.
+That approval lasts until the daemon restarts or the record is removed or
+changed. The kernel must still
 identify that peer, restrict ptrace, and show that the non-root app made
 itself non-dumpable. A later bind on the same connection can lose the stamp
 if a condition no longer holds. The app can see why in `connection.describe`'s
@@ -368,9 +370,9 @@ closes every daemon connection of the launch it approved, which ends the
 routes bound on them, and a bind that was verified before the revocation does
 not attach the stamp. A `route.bind` already queued to the module when the
 revocation lands can still carry `operator_app`; the module then sees the
-connection close. Test approvals use digest-only storage, so a program that
-can rewrite the user's daemon data folder can insert a record without the
-prompt. The held-image check still applies to every launch.
+connection close. A program that can rewrite the user's daemon data folder
+can insert a trust record without the `ck app trust` prompt, but the launch
+still needs the held-image check and the in-memory approval.
 
 The stamp defends against a same-user program that tampers with the kept
 index pair or installed app, or connects to the daemon socket posing as the
@@ -453,9 +455,10 @@ process incarnation, by pid and by the process creation time recorded when
 the pipe connection was accepted. The Windows release switch gates release
 launch and delivery, not explicitly approved test builds. A test build never
 becomes the trusted desktop reviewer for daemon settings; only a release build
-can. As on Linux, a program that can rewrite the daemon's data folder can
-insert a test approval; this cannot change the bytes the launch runs.
-Restarting the daemon forgets the launch entry. Revoking a test build closes
+can. A test build needs Windows Hello approval when opened, even if a program
+inserted a trust record by rewriting the daemon's data folder. The approval
+lasts until the daemon restarts or the record is removed or changed.
+Restarting the daemon also forgets the launch entry. Revoking a test build closes
 the connections of its launch. See [the trust commands and storage rules](control-plane.md#apptrust-apptrusted-and-appuntrust).
 
 The Windows stamp does not defend against:

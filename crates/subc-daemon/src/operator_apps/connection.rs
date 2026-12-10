@@ -7,6 +7,8 @@ use crate::operator_apps::{Admission, OperatorAppStamp, BIND_EVIDENCE_BUDGET, EV
 use crate::operator_apps::{RecognitionProgress, RouteStampFailure};
 #[cfg(any(target_os = "macos", test))]
 use crate::peer_identity_lane::{CheckDeadline, PeerIdentityError};
+#[cfg(any(windows, target_os = "linux"))]
+use crate::{caller_identity::CallerIdentity, operator_apps::checksum_builds::LaunchAdmission};
 use std::time::Instant;
 use subc_os::local_peer::CapturedPeer;
 #[cfg(any(target_os = "macos", test))]
@@ -19,6 +21,10 @@ mod linux_stamp;
 #[derive(Debug)]
 pub(super) struct PeerCapture {
     peer: CapturedPeer,
+    #[cfg(target_os = "linux")]
+    linux_launch: Option<LinuxConnectionLaunch>,
+    #[cfg(windows)]
+    windows_pending: Option<(OperatorAppStamp, LaunchAdmission)>,
     #[cfg(target_os = "macos")]
     opened: crate::operator_apps::dev_builds::ConnectionOpened,
     #[cfg(any(target_os = "macos", test))]
@@ -32,6 +38,12 @@ pub(super) struct PeerCapture {
     #[cfg(target_os = "macos")]
     route_fallbacks: Mutex<RouteFallbacks>,
 }
+
+#[cfg(target_os = "linux")]
+type LinuxConnectionLaunch = (
+    tokio::sync::watch::Receiver<crate::app_open::LinuxLaunchPhase>,
+    LaunchAdmission,
+);
 
 #[cfg(target_os = "macos")]
 #[derive(Debug, Default)]
@@ -242,6 +254,10 @@ impl From<CapturedPeer> for PeerCapture {
     fn from(peer: CapturedPeer) -> Self {
         Self {
             peer,
+            #[cfg(target_os = "linux")]
+            linux_launch: None,
+            #[cfg(windows)]
+            windows_pending: None,
             #[cfg(target_os = "macos")]
             opened: crate::operator_apps::dev_builds::ConnectionOpened::now(),
             #[cfg(any(target_os = "macos", test))]
@@ -267,33 +283,94 @@ mod operator_apps_route_stamp_tests;
 impl ControlHandler {
     pub(crate) fn record_captured_peer(&self, connection: ConnectionId, peer: CapturedPeer) {
         self.record_observed_peer(connection, peer.observation().clone());
-        #[cfg(windows)]
+        let capture = PeerCapture::from(peer);
+        #[cfg(any(windows, target_os = "linux"))]
+        let mut capture = capture;
+        #[cfg(target_os = "linux")]
         {
-            if let Some(identity) = self
-                .config_windows_launch_identity(&peer)
-                // Only a release build may review daemon settings through the
-                // trusted desktop approval channel, as on macOS: a test build
-                // the person approved for operator_app is not a reviewer.
-                .filter(|identity| !identity.test_launch)
-            {
+            capture.linux_launch = self.operator_app_policy.app_id().and_then(|app| {
+                let pid = capture.peer.linux_socket_peer()?.pid();
+                self.launch_table.linux_connection_launch(app, pid)
+            });
+        }
+        #[cfg(windows)]
+        if let Some((stamp, admission)) = self.observe_windows_launch(&capture.peer) {
+            // Only a release may review settings, independently of whether
+            // the platform switch allows it to deliver an operator_app mark.
+            if !stamp.test_launch {
                 // Keep the connect-time incarnation; looking it up later from
                 // a numeric pipe-client PID could match a replacement process.
                 self.config_desktop_stamps
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .insert(connection, identity);
+                    .insert(connection, stamp.clone());
             }
-            if let Some(stamp) = self.stamp_windows_launch(&peer) {
-                self.operator_apps
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(connection, stamp);
+            if stamp.delivery_enabled(&self.operator_app_policy) {
+                match admission {
+                    LaunchAdmission::Allowed => {
+                        self.operator_apps
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(connection, stamp);
+                    }
+                    LaunchAdmission::Pending(_) => {
+                        capture.windows_pending = Some((stamp, admission))
+                    }
+                    LaunchAdmission::Refused => {}
+                }
             }
         }
         self.captured_peers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(connection, Arc::new(peer.into()));
+            .insert(connection, Arc::new(capture));
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) async fn app_launch_caller(&self, connection: ConnectionId) -> CallerIdentity {
+        let local = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&connection)
+            .cloned()
+            .and_then(|capture| capture.local_caller());
+        match local {
+            Some(caller) => CallerIdentity::from_lookup_result(Some(caller)),
+            None => self.resolve_caller(connection).await,
+        }
+    }
+
+    #[cfg(windows)]
+    async fn pending_windows_stamp(&self, connection: ConnectionId) -> Option<OperatorAppStamp> {
+        let capture = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&connection)
+            .cloned()?;
+        let (stamp, admission) = capture.windows_pending.as_ref()?;
+        if !admission.allows_mark().await {
+            return None;
+        }
+        let captures = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !captures
+            .get(&connection)
+            .is_some_and(|current| Arc::ptr_eq(current, &capture))
+        {
+            return None;
+        }
+        let mut stamps = self.operator_apps.lock().unwrap_or_else(|p| p.into_inner());
+        // Approval without a prompt checks that the connection still owns
+        // this stamp. Cache it only while the launch is live and approved.
+        self.launch_table
+            .with_live_incarnation(&stamp.app.app, stamp.launch_incarnation?, || {
+                stamps.insert(connection, stamp.clone());
+                stamp.clone()
+            })
     }
 
     /// A caller joining the initial verification can use that fresh verdict
@@ -643,7 +720,12 @@ impl ControlHandler {
         if recognized.check_incomplete() {
             return None;
         }
-        let stamp = Self::cached_stamp(stamps, connection)?;
+        let stamp = Self::cached_stamp(stamps, connection);
+        #[cfg(windows)]
+        if stamp.is_none() && delivery_required {
+            return self.pending_windows_stamp(connection).await;
+        }
+        let stamp = stamp?;
         if delivery_required && !stamp.delivery_enabled(&self.operator_app_policy) {
             return None;
         }
@@ -895,13 +977,19 @@ impl ControlHandler {
             .unwrap_or_else(|p| p.into_inner())
             .get(&connection)
             .cloned();
-        let Some(peer) = capture
-            .as_ref()
-            .and_then(|capture| capture.peer.linux_socket_peer())
+        let Some(capture) = capture else {
+            return StampDecision::NotCandidate;
+        };
+        let (Some(peer), Some((phase, admission))) =
+            (capture.peer.linux_socket_peer(), &capture.linux_launch)
         else {
             return StampDecision::NotCandidate;
         };
-        match linux_stamp::stamp_peer(&self.launch_table, app, peer, deadline).await {
+        if !admission.allows_mark().await {
+            return StampDecision::Unstamped(linux_stamp::StampRefusal::NotTrusted);
+        }
+        match linux_stamp::stamp_peer(&self.launch_table, app, peer, phase.clone(), deadline).await
+        {
             StampDecision::Stamped(stamp) if !stamp.delivery_enabled(&self.operator_app_policy) => {
                 StampDecision::NotCandidate
             }
@@ -916,7 +1004,12 @@ impl ControlHandler {
         fresh: Option<OperatorAppStamp>,
         route: Option<(&str, Instant)>,
     ) -> Option<OperatorAppStamp> {
-        let stamp = Self::cached_stamp(&self.operator_apps, connection)?;
+        let stamp = Self::cached_stamp(&self.operator_apps, connection);
+        #[cfg(windows)]
+        if stamp.is_none() {
+            return self.pending_windows_stamp(connection).await;
+        }
+        let stamp = stamp?;
         if !stamp.delivery_enabled(&self.operator_app_policy) {
             return None;
         }

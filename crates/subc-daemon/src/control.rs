@@ -334,8 +334,8 @@ pub struct ControlHandler {
     /// Serializes `app.open` launches: the liveness check in the decision and
     /// the later publish must not interleave across concurrent calls, or two
     /// calls could both launch and the second publish would orphan the first
-    /// process. Refusals and `already_running` answers share the same lock;
-    /// `app.open` is rare, so the cost is negligible.
+    /// process. Presence prompts run after the lock is released so a pending
+    /// answer cannot delay untrust.
     pub(crate) app_open_launch_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     // Portable wire samples exercise dispatch without starting an OS process.
     #[cfg(test)]
@@ -968,7 +968,7 @@ impl ControlHandler {
         self
     }
 
-    async fn resolve_caller(&self, connection: ConnectionId) -> CallerIdentity {
+    pub(crate) async fn resolve_caller(&self, connection: ConnectionId) -> CallerIdentity {
         let endpoints = self
             .caller_endpoints
             .lock()

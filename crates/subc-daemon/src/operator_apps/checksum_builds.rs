@@ -3,10 +3,7 @@
 use std::{
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -20,14 +17,11 @@ const MAX_BUILDS: usize = 64;
 const UNAVAILABLE: &str = "The trusted-build store is unavailable or invalid.";
 const FULL: &str = "The trusted-build store is full (64 builds); untrust one first.";
 
-#[derive(Clone, Debug)]
-pub(crate) struct Approval(Arc<AtomicBool>);
-
-impl Approval {
-    pub(crate) fn is_current(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
+#[path = "launch_presence.rs"]
+mod launch_presence;
+pub(crate) use launch_presence::{
+    Approval, LaunchAdmission, LaunchPrompt, LaunchVerdict, PromptWork,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Candidate {
@@ -39,7 +33,7 @@ impl Candidate {
     fn new(record: ChecksumAppBuild) -> Self {
         Self {
             record,
-            approval: Approval(Arc::new(AtomicBool::new(true))),
+            approval: Approval::default(),
         }
     }
 }
@@ -148,8 +142,8 @@ impl ChecksumBuilds {
         // The settings approval store has no platform sealing key on Windows
         // or Linux. This digest-only store likewise detects corruption, not
         // malicious edits: a program that can rewrite this user's daemon data
-        // folder can add a record without the prompt. Launch still checks the
-        // actual image it holds, not whatever the record's path may name later.
+        // folder can add a record without the trust prompt. The launch still
+        // checks the held image and needs the daemon's in-memory approval.
         let envelope = Envelope {
             digest: records_digest(&records)?,
             records,
@@ -246,10 +240,10 @@ impl ChecksumBuilds {
         next.retain(|candidate| {
             !matches
                 .iter()
-                .any(|entry| Arc::ptr_eq(&candidate.approval.0, &entry.approval.0))
+                .any(|entry| candidate.approval.same_record(&entry.approval))
         });
         for entry in matches.drain(..) {
-            entry.approval.0.store(false, Ordering::Release);
+            entry.approval.revoke();
         }
         *records = next;
         self.publish(records).map_err(|_| RemoveError::NotSaved)?;

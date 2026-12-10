@@ -1544,6 +1544,24 @@ impl Drop for LaunchedWindowsApp {
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_app_open_replacement_while_paused_after_revalidation_never_grants() {
+    struct LaunchApproving(Prompts);
+    impl OperatorProvider for LaunchApproving {
+        fn prompt(
+            &self,
+            text: &str,
+            publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+        ) -> ProviderResult {
+            self.0.prompt(text, publish)
+        }
+
+        fn prompt_gate(
+            &self,
+            _: &str,
+            _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+        ) -> ProviderResult {
+            ProviderResult::Approved
+        }
+    }
     for privileged in [false, true] {
         let hold = gate();
         let mut f = ShortcutFixture::new(
@@ -1574,6 +1592,12 @@ async fn windows_app_open_replacement_while_paused_after_revalidation_never_gran
                 .with_test_checksum_build(&path),
         );
         f.context.launches = f.f.handler.launch_table.clone();
+        // Approve the test build's launch without approving any operation
+        // whose stale shortcut has to fall back to a normal prompt.
+        f.f.forwarding.operator_confirms().configure(
+            Arc::new(LaunchApproving(Prompts(f.prompts.clone()))),
+            OperatorLimits::default(),
+        );
         let (client, _rx) = ctx_fn(902);
         let open = || {
             frame(

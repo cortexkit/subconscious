@@ -123,11 +123,9 @@ pub(super) async fn stamp_peer(
     launches: &LaunchTable,
     app: &str,
     peer: &LinuxSocketPeer,
+    phase: watch::Receiver<LinuxLaunchPhase>,
     deadline: Instant,
 ) -> StampDecision {
-    let Some(phase) = launches.observe_linux_launch(app, peer.pid()) else {
-        return StampDecision::NotCandidate;
-    };
     let observations = KernelObservations {
         peer,
         launches,

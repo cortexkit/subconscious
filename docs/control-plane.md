@@ -492,12 +492,14 @@ inputs return `plan_stale`, without supplying a new digest.
 
 The default `settings_changes: "prompt_loosening"` lets an attested desktop
 channel skip the presence prompt for a change that only tightens rules. Each
-changed leaf must have an `x-ck-bound` schema hint and move in its direction from
-both the last approved effective value and the active effective value if they
-differ: `raise_only` allows a value at least as high, `lower_only` a value at
-most as high, and `subset_only` a subset. Adding or removing a key, changing an
-unbounded leaf, changing programs or launch settings, or being unable to read a
-current value keeps the usual approval requirements. `config.plan` and
+changed existing leaf must have an `x-ck-bound` schema hint and move in its
+direction from both the last approved effective value and the active effective
+value if they differ: `raise_only` allows a value at least as high, `lower_only`
+a value at most as high, and `subset_only` a subset. Adding a key counts as
+tightening only on an object marked `x-ck-absent: "loosest"` and only if the key
+is also new in the effective settings. Removing a key, changing an unbounded
+existing leaf, changing programs or launch settings, or being unable to read
+a current value keeps the usual approval requirements. `config.plan` and
 `config.plan_get` can report `tightening_only: true` outside the approval digest.
 The flag describes the change, not whether the caller can apply without a
 prompt. For an eligible request from the trusted desktop, the daemon checks

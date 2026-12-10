@@ -135,8 +135,9 @@ impl Schema {
     }
 
     /// Compare complete effective values validated against this declaration.
-    /// Equal values are allowed; every difference must keep the same keys and
-    /// move an existing leaf in its bound's direction.
+    /// Equal values are allowed. Existing keys must remain, and changed leaves
+    /// must move in their bound's direction. New keys are allowed only on objects
+    /// marked `x-ck-absent: "loosest"`.
     pub fn permits_tightening(&self, current: &Value, candidate: &Value) -> bool {
         permits_tightening(&self.normalized, current, candidate)
     }
@@ -491,6 +492,15 @@ fn normalize(
         {
             return Err(schema_error(path));
         }
+    }
+    if node.contains_key("x-ck-absent")
+        && !opaque
+        && (policy["type"] != "object"
+            || credential(&policy)
+            || node.contains_key("oneOf")
+            || !(node.contains_key("properties") || node.contains_key("patternProperties")))
+    {
+        return Err(schema_error(path));
     }
     if let Some(branches) = node
         .get_mut("oneOf")
@@ -1448,7 +1458,7 @@ fn permits_tightening(schema: &Value, current: &Value, candidate: &Value) -> boo
             } else {
                 schema
             };
-            return old.len() == new.len()
+            return (old.len() == new.len() || schema.get("x-ck-absent").is_some())
                 && old.iter().all(|(key, value)| {
                     new.get(key).is_some_and(|next| {
                         child_schema(schema, key)
@@ -2957,6 +2967,7 @@ mod tests {
             ("x-ck-kind", json!("credential_ref")),
             ("x-ck-kind", json!("json")),
             ("x-ck-bound", json!("raise_only")),
+            ("x-ck-absent", json!("loosest")),
             ("x-ck-options", json!({})),
             ("x-ck-action", json!({})),
         ] {
@@ -3354,6 +3365,68 @@ mod tests {
         }
         let schema = proposed_schema(field("integer", json!(3))).unwrap();
         assert!(!schema.permits_tightening(&schema.defaults(), &json!({"setting":4})));
+    }
+
+    #[test]
+    fn absent_loosest_tightening_allows_only_new_or_tighter_entries() {
+        let mut limit = field("integer", json!(3));
+        limit.as_object_mut().unwrap().remove("default");
+        limit["x-ck-required"] = json!(false);
+        limit["x-ck-bound"] = json!("lower_only");
+        let map = json!({
+            "type": "object", "unevaluatedProperties": false,
+            "patternProperties": {"^[a-z]+$": limit}
+        });
+        let fixed_keys = object(json!({"first": limit, "second": limit}));
+        let old = json!({"setting": {"first": 3}});
+        let added = json!({"setting": {"first": 3, "second": 2}});
+        for mut setting in [map, fixed_keys] {
+            let unmarked = proposed_schema(setting.clone()).unwrap();
+            assert!(!unmarked.permits_tightening(&old, &added));
+
+            setting["x-ck-absent"] = json!("loosest");
+            let marked = proposed_schema(setting).unwrap();
+            assert!(marked.permits_tightening(&old, &added));
+            assert!(!marked.permits_tightening(&added, &old));
+            assert!(!marked.permits_tightening(&old, &json!({"setting": {"second": 2}})));
+            let lowered = json!({"setting": {"first": 2, "second": 2}});
+            assert!(marked.permits_tightening(&old, &lowered));
+            assert!(!marked.permits_tightening(&lowered, &added));
+
+            assert_eq!(
+                marked.normalized()["properties"]["setting"]["x-ck-absent"],
+                "loosest"
+            );
+            assert_ne!(marked.digest().unwrap(), unmarked.digest().unwrap());
+        }
+    }
+
+    #[test]
+    fn absent_loosest_rejects_misplaced_marks_and_other_values() {
+        let properties = json!({"limit": field("integer", json!(3))});
+        let mut opaque = field("object", json!({}));
+        opaque["x-ck-kind"] = json!("json");
+        opaque["properties"] = json!({"entry": {"type": "number"}});
+        let mut credential = credential_field();
+        credential["properties"] = properties.clone();
+        for mut setting in [
+            field("integer", json!(3)),
+            json!({"type": "object", "unevaluatedProperties": false}),
+            opaque,
+            credential,
+        ] {
+            assert!(proposed_schema(setting.clone()).is_ok(), "{setting}");
+            setting["x-ck-absent"] = json!("loosest");
+            let error = proposed_schema(setting).unwrap_err();
+            assert_eq!(error.code, RefusalCode::SchemaInvalid);
+        }
+        for value in [json!("tightest"), json!(true)] {
+            let mut setting = object(properties.clone());
+            setting["x-ck-absent"] = value;
+            let error = proposed_schema(setting).unwrap_err();
+            assert_eq!(error.code, RefusalCode::SchemaInvalid);
+            assert_eq!(error.path, "/setting");
+        }
     }
 
     #[test]

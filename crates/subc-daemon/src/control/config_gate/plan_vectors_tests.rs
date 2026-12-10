@@ -525,6 +525,10 @@ async fn config_plan_vectors_match_real_handler_bytes() {
     cases.insert("plan-edit-new-sessions.json", new_sessions_edit().await);
     cases.extend(titled_value_edits().await);
     cases.extend(tightening_edits().await);
+    cases.insert(
+        "plan-edit-tightening-map-entry.json",
+        tightening_map_entry_edit().await,
+    );
     let directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
@@ -687,17 +691,8 @@ async fn titled_value_edits() -> [(&'static str, Value); 2] {
     ]
 }
 
-async fn tightening_edits() -> [(&'static str, Value); 2] {
-    // A stamped user edit that only tightens a `raise_only` bound. The
-    // unstamped `plan-edit.json` sample omits `tightening_only`, so it is
-    // the non-tightening case for readers comparing the two shapes.
-    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-tightening");
-    let (mut handler, ctx, _rx) = edit_plan_handler(
-        &root,
-        b"{ // Keep this comment.\n \"limit\":1}\n",
-        json!({"limit":{"type":"integer","description":"Limit","default":1,"x-ck-bound":"raise_only"}}),
-    );
-    let runtime = handler.config_runtime.clone().expect("config runtime");
+fn stamp_and_activate(handler: &ControlHandler, ctx: &RouteCtx) -> u64 {
+    let runtime = handler.config_runtime.as_ref().expect("config runtime");
     let stamp = runtime
         .finish_plan(
             runtime.prepare(PlanKind::Stamp).unwrap(),
@@ -761,6 +756,20 @@ async fn tightening_edits() -> [(&'static str, Value); 2] {
             ),
         )
         .unwrap();
+    generation
+}
+
+async fn tightening_edits() -> [(&'static str, Value); 2] {
+    // A stamped user edit that only tightens a `raise_only` bound. The
+    // unstamped `plan-edit.json` sample omits `tightening_only`, so it is
+    // the non-tightening case for readers comparing the two shapes.
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-tightening");
+    let (mut handler, ctx, _rx) = edit_plan_handler(
+        &root,
+        b"{ // Keep this comment.\n \"limit\":1}\n",
+        json!({"limit":{"type":"integer","description":"Limit","default":1,"x-ck-bound":"raise_only"}}),
+    );
+    let generation = stamp_and_activate(&handler, &ctx);
     let mut field = subc_config::FieldChange::new(
         "demo",
         "/limit",
@@ -809,6 +818,46 @@ async fn tightening_edits() -> [(&'static str, Value); 2] {
             json!({"request":{"op":"config.plan_get","digest":normalized.digest},"reply":{"op":"config.plan_get","view":normalized_get}}),
         ),
     ]
+}
+
+async fn tightening_map_entry_edit() -> Value {
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-tightening-map");
+    let (mut handler, ctx, _rx) = edit_plan_handler(
+        &root,
+        br#"{"limits":{"team":20}}"#,
+        json!({"limits": {
+            "type": "object", "unevaluatedProperties": false, "x-ck-absent": "loosest",
+            "patternProperties": {"^[a-z]+$": {
+                "type": "integer", "description": "Limit", "minimum": 0,
+                "x-ck-required": false, "x-ck-bound": "lower_only"
+            }}
+        }}),
+    );
+    let generation = stamp_and_activate(&handler, &ctx);
+    let mut field = subc_config::FieldChange::new(
+        "demo",
+        "/limits/tools",
+        subc_config::RecordedValue::new(Value::Null),
+        subc_config::RecordedValue::new(json!(8)),
+        subc_config::ApplyKind::Live,
+    );
+    field.new_source = subc_config::Layer::User;
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![field.clone()], vec![]));
+    let request = json!({
+        "op": "config.plan",
+        "base_generations": {"demo": generation},
+        "edits": [{"module_id": "demo", "layer": "user", "path": "/limits/tools", "set": 8}],
+    });
+    let reply = call(&handler, &ctx, request.clone()).await;
+    assert!(reply["view"].get("refusals").is_none(), "{reply}");
+    assert_eq!(reply["view"]["plan"]["changeset"]["fields"], json!([field]));
+    let view = normalized_view(
+        serde_json::from_value(reply["view"].clone()).unwrap(),
+        root.to_str().unwrap(),
+    );
+    assert!(view.tightening_only, "{reply}");
+    assert!(!view.unstamped, "{reply}");
+    json!({"request":request,"reply":{"op":"config.plan","view":view}})
 }
 
 /// Samples this test writes. `plan-level-*` samples share the prefix but are

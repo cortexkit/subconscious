@@ -19,6 +19,7 @@ pub(super) fn normalize(
         let here = pointer(path, key);
         let bad = || schema_error(&here);
         match key.as_str() {
+            "x-ck-absent" => return Err(bad()),
             "x-ck-kind" | "x-ck-bound" | "x-ck-options" | "x-ck-action" | "x-ck-level" if !leaf => {
                 return Err(bad());
             }

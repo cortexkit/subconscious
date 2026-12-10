@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.60.5
+
+- Count adding an effective entry to an object marked `x-ck-absent: "loosest"`
+  as tightening when reviewing a settings change on a stamped store. Additions
+  masked by defaults or other layers still require approval.
+
 ## 0.60.4
 
 - Ask the paired Alfonso Desktop that opened a route to approve module requests

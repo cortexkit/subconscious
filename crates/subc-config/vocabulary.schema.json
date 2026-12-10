@@ -8,6 +8,7 @@
     "x-ck-apply": { "enum": ["live", "module_restart", "daemon_restart", "next_supervision", "route_rebind", "new_sessions"] },
     "x-ck-layers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["user", "workspace", "project"] } },
     "x-ck-bound": { "enum": ["raise_only", "lower_only", "subset_only"] },
+    "x-ck-absent": { "enum": ["loosest"] },
     "x-ck-safety": {
       "type": "object",
       "minProperties": 1,

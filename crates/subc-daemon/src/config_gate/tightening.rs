@@ -105,8 +105,8 @@ impl PendingPlan {
             let before = tuple_view(approved, &tuple)?;
             let current = tuple_view(active, &tuple)?;
             let candidate = tuple_view(delivery, &tuple)?;
-            if !same_layer_keys(before, candidate)?
-                || !permitted(&schema, before, current, candidate)
+            if !permits_layer_changes(&schema, before, candidate)?
+                || !schema.permits_tightening(&current.effective, &candidate.effective)
             {
                 return Some(false);
             }
@@ -148,7 +148,14 @@ fn permitted(
         && schema.permits_tightening(&active.effective, &candidate.effective)
 }
 
-fn same_layer_keys(before: &ConfigView, candidate: &ConfigView) -> Option<bool> {
+fn permits_layer_changes(
+    schema: &Schema,
+    before: &ConfigView,
+    candidate: &ConfigView,
+) -> Option<bool> {
+    if !schema.permits_tightening(&before.effective, &candidate.effective) {
+        return Some(false);
+    }
     if before.layers.len() != candidate.layers.len() {
         return Some(false);
     }
@@ -157,27 +164,187 @@ fn same_layer_keys(before: &ConfigView, candidate: &ConfigView) -> Option<bool> 
             return Some(false);
         }
         if old.bytes != new.bytes {
-            // Defaults and overlays can hide a key's addition or removal from
-            // the effective diff, so also check the retained documents.
             let old = parse_layer(old.bytes.as_deref().unwrap_or(b"{}")).ok()?;
             let new = parse_layer(new.bytes.as_deref().unwrap_or(b"{}")).ok()?;
-            if !same_keys(&old, &new) {
+            // Defaults and overlays can hide raw edits, so require any added key
+            // to be new under an existing effective object. The comparison above
+            // proves that object's schema allows the addition.
+            if !keys_tighten(
+                &old,
+                &new,
+                Some(&before.effective),
+                Some(&candidate.effective),
+            ) {
                 return Some(false);
             }
         }
     }
+    fn keys_tighten(
+        old: &Value,
+        new: &Value,
+        before: Option<&Value>,
+        candidate: Option<&Value>,
+    ) -> bool {
+        match (old.as_object(), new.as_object()) {
+            (Some(old), Some(new)) => {
+                let before = before.and_then(Value::as_object);
+                let candidate = candidate.and_then(Value::as_object);
+                old.iter().all(|(key, value)| {
+                    new.get(key).is_some_and(|next| {
+                        keys_tighten(
+                            value,
+                            next,
+                            before.and_then(|object| object.get(key)),
+                            candidate.and_then(|object| object.get(key)),
+                        )
+                    })
+                }) && (old.len() == new.len()
+                    || before.zip(candidate).is_some_and(|(before, candidate)| {
+                        new.keys()
+                            .filter(|key| !old.contains_key(*key))
+                            .all(|key| !before.contains_key(key) && candidate.contains_key(key))
+                    }))
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     Some(true)
 }
 
-fn same_keys(old: &Value, new: &Value) -> bool {
-    match (old.as_object(), new.as_object()) {
-        (Some(old), Some(new)) => {
-            old.len() == new.len()
-                && old
-                    .iter()
-                    .all(|(key, value)| new.get(key).is_some_and(|next| same_keys(value, next)))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use subc_config::{Layer, LayerValue, ValidationContext};
+    use subc_protocol::config::{ConfigLayer, ConfigLayerSnapshot, ConfigStatus};
+
+    fn limits(marked: bool) -> Value {
+        let mut map = json!({
+            "type": "object", "unevaluatedProperties": false,
+            "patternProperties": {"^[a-z]+$": {
+                "type": "integer", "description": "Limit", "x-ck-required": false,
+                "x-ck-bound": "lower_only"
+            }}
+        });
+        if marked {
+            map["x-ck-absent"] = json!("loosest");
         }
-        (None, None) => true,
-        _ => false,
+        map
+    }
+
+    fn schema(properties: Value) -> Schema {
+        Schema::new(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object", "unevaluatedProperties": false,
+            "x-ck-layers": ["user", "project"], "x-ck-apply": "live",
+            "properties": properties
+        }))
+        .unwrap()
+    }
+
+    fn view(schema: &Schema, user: Value, project: Option<Value>) -> ConfigView {
+        let mut snapshots = vec![ConfigLayerSnapshot::file(
+            "demo",
+            ConfigLayer::User,
+            "user/demo.jsonc",
+            Some(serde_json::to_vec(&user).unwrap()),
+        )];
+        let mut layers = vec![LayerValue::new(Layer::User, user)];
+        let project_id = project.as_ref().map(|_| "project-one".into());
+        if let Some(project) = project {
+            snapshots.push(ConfigLayerSnapshot::file(
+                "demo",
+                ConfigLayer::Project,
+                "project/demo.jsonc",
+                Some(serde_json::to_vec(&project).unwrap()),
+            ));
+            layers.push(LayerValue::new(Layer::Project, project));
+        }
+        let reviewed = schema
+            .review_tuple(&layers, &ValidationContext::new("demo", project_id))
+            .unwrap();
+        ConfigView::new(
+            1,
+            reviewed.effective,
+            reviewed.sources,
+            snapshots,
+            ConfigStatus::Active,
+        )
+    }
+
+    #[test]
+    fn raw_and_effective_map_addition_requires_mark() {
+        for marked in [false, true] {
+            let schema = schema(json!({"limits": limits(marked)}));
+            let old = view(&schema, json!({"limits": {"team": 20}}), None);
+            let new = view(&schema, json!({"limits": {"team": 20, "tools": 8}}), None);
+            assert!(old.effective.pointer("/limits/tools").is_none());
+            assert_eq!(new.effective["limits"]["tools"], 8);
+            assert_eq!(permits_layer_changes(&schema, &old, &new), Some(marked));
+        }
+    }
+
+    #[test]
+    fn marked_raw_key_added_or_removed_behind_default_is_not_tightening() {
+        let mut limits = limits(true);
+        limits["default"] = json!({"tools": 8});
+        let schema = schema(json!({"limits": limits}));
+        let old = view(&schema, json!({"limits": {"team": 20}}), None);
+        let added = view(&schema, json!({"limits": {"team": 19, "tools": 8}}), None);
+        let removed = view(&schema, json!({"limits": {"team": 18}}), None);
+        for (old, new) in [(&old, &added), (&added, &removed)] {
+            assert_ne!(old.effective, new.effective);
+            assert!(schema.permits_tightening(&old.effective, &new.effective));
+            assert_eq!(permits_layer_changes(&schema, old, new), Some(false));
+        }
+    }
+
+    #[test]
+    fn marked_raw_key_addition_masked_by_project_layer_is_not_tightening() {
+        let schema = schema(json!({"limits": limits(true)}));
+        let project = json!({"limits": {"tools": 8}});
+        let old = view(
+            &schema,
+            json!({"limits": {"team": 20}}),
+            Some(project.clone()),
+        );
+        let new = view(
+            &schema,
+            json!({"limits": {"team": 19, "tools": 9}}),
+            Some(project),
+        );
+        assert_eq!(old.effective["limits"]["tools"], 8);
+        assert_eq!(new.effective["limits"]["tools"], 8);
+        assert!(schema.permits_tightening(&old.effective, &new.effective));
+        assert_eq!(permits_layer_changes(&schema, &old, &new), Some(false));
+    }
+
+    #[test]
+    fn marked_raw_key_addition_with_variant_switch_is_not_tightening() {
+        let branch = |mode: &str| {
+            json!({
+                "type": "object", "unevaluatedProperties": false, "required": ["mode"],
+                "properties": {
+                    "mode": {"type": "string", "description": "Mode", "const": mode, "default": mode},
+                    "limits": limits(true)
+                }
+            })
+        };
+        let schema = schema(json!({"policy": {"oneOf": [branch("a"), branch("b")]}}));
+        let old = view(
+            &schema,
+            json!({"policy": {"mode": "a", "limits": {"team": 20}}}),
+            None,
+        );
+        let new = view(
+            &schema,
+            json!({"policy": {"mode": "b", "limits": {"team": 20, "tools": 8}}}),
+            None,
+        );
+        assert_eq!(old.effective["policy"]["mode"], "a");
+        assert_eq!(new.effective["policy"]["mode"], "b");
+        assert_eq!(permits_layer_changes(&schema, &old, &new), Some(false));
     }
 }

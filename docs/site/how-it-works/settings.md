@@ -104,6 +104,12 @@ In a module's settings schema, `x-ck-safety` maps one or more of `open`, `balanc
 
 `config.schema` returns the mark inside the normalized schema. Older daemons reject unknown `x-ck-*` annotations, so upgrade the daemon wherever the module will run before declaring the mark.
 
+### When a missing entry means no limit
+
+Use `x-ck-absent: "loosest"` on a managed object with `properties` or `patternProperties` when a missing entry is less restrictive than any present value. Declare a map of entries with `patternProperties`. For example, a map of spending limits can mark the object with `x-ck-absent: "loosest"` and give each limit `x-ck-bound: "lower_only"`.
+
+For approval purposes, adding a key to the marked object counts as tightening only if the key is also new in the effective settings. For example, writing a key already supplied by a default or another layer does not count. Removing a key still requires the usual approval, and changing an existing value still has to follow its bound. Adding a key to an unmarked object does not count as tightening. The mark does not change how settings layers merge. Opaque JSON settings cannot use it.
+
 ## When a change applies
 
 Each module setting declares when a change takes effect. A setting may apply:

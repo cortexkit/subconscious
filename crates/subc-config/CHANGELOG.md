@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Accept `x-ck-absent: "loosest"` on managed object schemas. Adding a key to
+  a marked object counts as tightening; removing a key or widening an existing
+  value does not. Layer merging is unchanged.
+
 ## 0.2.0
 
 - Validate and preserve `x-ck-safety` hints for user-layer safety presets.

@@ -117,6 +117,9 @@ and immutable baseline. No module process is started.
   the same unstamped shape omits the flag.
 - `plan-get-tightening-only.json`: the same tightening view retrieved by digest,
   still carrying `tightening_only: true`.
+- `plan-edit-tightening-map-entry.json`: a stamped user edit adding `/limits/tools`
+  to a `patternProperties` map marked `x-ck-absent: "loosest"`. The missing limit
+  is recorded as `null` on the old side, and the view reports `tightening_only: true`.
 - `plan-refused.json`: an edit refused by the schema, retained in the view. Such
   a plan cannot be applied. Clients read the keyed rows at `view.refusals`, which
   is absent when empty; the digest-bound plan also retains `edit_refusals` so the

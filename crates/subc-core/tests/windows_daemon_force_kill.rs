@@ -20,6 +20,10 @@ use tokio::{
 
 const MODULE: &str = "force-kill-crash";
 const WAIT: Duration = Duration::from_secs(15);
+// The observer is PowerShell, which compiles its C# helper (Add-Type) before it
+// writes observer.ready. On a busy CI runner that start alone can take longer
+// than WAIT, and it is not what this test checks, so it gets its own budget.
+const OBSERVER_START_WAIT: Duration = Duration::from_secs(90);
 
 struct Iteration {
     root: ScratchDir,
@@ -79,7 +83,9 @@ impl Iteration {
             daemon: None,
             observer,
         };
-        iteration.wait_file("observer.ready").await;
+        iteration
+            .wait_file_within("observer.ready", OBSERVER_START_WAIT)
+            .await;
         let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-subc")));
         command
             .env("XDG_CONFIG_HOME", iteration.root.join("config"))
@@ -143,7 +149,11 @@ impl Iteration {
     }
 
     async fn wait_file(&mut self, name: &str) {
-        let deadline = Instant::now() + WAIT;
+        self.wait_file_within(name, WAIT).await;
+    }
+
+    async fn wait_file_within(&mut self, name: &str, budget: Duration) {
+        let deadline = Instant::now() + budget;
         while !self.root.join(name).exists() {
             let exited = self.observer.try_wait().unwrap();
             assert!(

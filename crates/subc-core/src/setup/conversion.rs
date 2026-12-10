@@ -9,6 +9,9 @@ pub const fn is_bare_setup(request: &SetupRequest) -> bool {
     !request.uninstall && request.convert.is_none() && request.optional_components.is_empty()
 }
 
+pub(super) const REQUIRED_COMPONENTS: [Component; 3] =
+    [Component::Core, Component::Claustrum, Component::Account];
+
 /// Selects components through the ordinary component-add path. A confirmed
 /// AFT conversion contributes AFT to this same set, so it cannot
 /// acquire a separate installation or configuration path.
@@ -23,7 +26,7 @@ pub fn selected_components(request: &SetupRequest) -> BTreeSet<Component> {
             .collect();
     }
     needs_closure(
-        [Component::Core, Component::Claustrum]
+        REQUIRED_COMPONENTS
             .into_iter()
             .chain(request.optional_components.iter().copied())
             .chain(

@@ -4,7 +4,10 @@ use super::{
     bus_monitoring::BusMonitoring,
     ckni::CkniState,
     components::{component_needs, has_checklist_build, needs_closure},
-    conversion::{explicit_conversion_requires_confirmation, is_bare_setup, selected_components},
+    conversion::{
+        explicit_conversion_requires_confirmation, is_bare_setup, selected_components,
+        REQUIRED_COMPONENTS,
+    },
     model::{
         Component, ComponentState, CoreVersion, PlanOutcome, PlatformObservation,
         ReleaseAvailability, RuntimeState, SetupObserved, SetupOperation, SetupRequest,
@@ -96,9 +99,13 @@ impl SetupChecklist {
     /// The caller checks that Core and Claustrum are installed before asking it.
     pub fn from_observed(observed: &SetupObserved) -> Self {
         let installed = checklist_installed(observed);
+        // Even when Account has no release, it must appear as required. The
+        // plan then explains why setup cannot proceed instead of omitting it.
+        let locked = needs_closure(REQUIRED_COMPONENTS);
         let candidates: BTreeSet<_> = checklist_components()
             .filter(|&component| {
                 installed.contains(&component)
+                    || locked.contains(&component)
                     || (matches!(observed.platform, PlatformObservation::Supported(target)
                         if component == Component::Core || has_checklist_build(component, target))
                         && observed.release(component) == ReleaseAvailability::Available)
@@ -113,9 +120,8 @@ impl SetupChecklist {
                 installed.contains(&component) || needs_closure([component]).is_subset(&candidates)
             })
             .collect();
-        let locked = needs_closure([Component::Core, Component::Claustrum]);
         let mut ticked = BTreeSet::new();
-        let mut pending: Vec<_> = installed.iter().copied().collect();
+        let mut pending: Vec<_> = installed.union(&locked).copied().collect();
         while let Some(component) = pending.pop() {
             if offered.contains(&component) && ticked.insert(component) {
                 pending.extend_from_slice(component_needs(component));
@@ -405,8 +411,8 @@ fn plan_setup_with_text(
         if let Some(refusal) = refusal {
             let reason = omission_reason(&refusal);
             omitted.insert(component, reason.clone());
-            plan.outcomes.push(
-                if matches!(component, Component::Core | Component::Claustrum) {
+            plan.outcomes
+                .push(if REQUIRED_COMPONENTS.contains(&component) {
                     refusal
                 } else if is_bare_setup(request) {
                     PlanOutcome::LeftOut { component, reason }
@@ -418,8 +424,7 @@ fn plan_setup_with_text(
                     }
                 } else {
                     refusal
-                },
-            );
+                });
             continue;
         }
 
@@ -467,6 +472,14 @@ fn plan_setup_with_text(
             if component == Component::Core {
                 core_is_being_installed = !observed.core_binary_present;
             }
+        }
+        if component == Component::Account {
+            if !needs_placement {
+                plan.outcomes.push(PlanOutcome::Noop {
+                    scope: format!("{component} is already correct"),
+                });
+            }
+            continue;
         }
         let rescan = match state {
             ComponentState::Correct => {
@@ -722,7 +735,7 @@ fn component_refusal(
         return Some(PlanOutcome::Refusal { reason });
     }
     if needs_placement
-        && component.module_id().is_some()
+        && (component.module_id().is_some() || component == Component::Account)
         && !observed.partial_installs.contains_key(&component)
     {
         if let Some(reason) =
@@ -739,15 +752,15 @@ fn component_refusal(
         })
 }
 
-// First Claustrum release with `ck auth public-key`.
-pub(super) const BUS_VAULT_FLOOR: &str = "0.4.0";
+// ck-account needs `ck-auth put --payload-file -`, introduced in vault 0.5.0.
+pub(super) const SETUP_VAULT_FLOOR: &str = "0.5.0";
 
 fn vault_floor_refusal(
     observed: &SetupObserved,
     needs_placement: bool,
     stream: bool,
 ) -> Option<String> {
-    let floor = BUS_VAULT_FLOOR
+    let floor = SETUP_VAULT_FLOOR
         .parse::<CoreVersion>()
         .expect("valid vault floor");
     if needs_placement {
@@ -758,7 +771,7 @@ fn vault_floor_refusal(
             (Some((tag, Some(version))), ReleaseAvailability::Available) => {
                 if *version < floor {
                     return Some(format!(
-                        "CortexKit needs the vault at {BUS_VAULT_FLOOR} or later; {tag} is older"
+                        "CortexKit needs the vault at {SETUP_VAULT_FLOOR} or later; {tag} is older"
                     ));
                 }
             }
@@ -1659,8 +1672,8 @@ mod message_plane_tests {
     fn grants_of_parts_installed_before_the_vault_wait_for_the_vault() {
         let mut observed = SetupObserved::unconfigured_current_host();
         observed.claustrum_release = Some((
-            format!("claustrum-v{BUS_VAULT_FLOOR}"),
-            BUS_VAULT_FLOOR.parse().ok(),
+            format!("claustrum-v{SETUP_VAULT_FLOOR}"),
+            SETUP_VAULT_FLOOR.parse().ok(),
         ));
         for component in [Component::Aft, Component::Mc] {
             observed.module_steps.insert(
@@ -1725,8 +1738,8 @@ mod message_plane_tests {
     fn message_plane_grants_follow_vault_enable_and_precede_cli_replacement() {
         let mut observed = SetupObserved::unconfigured_current_host();
         observed.claustrum_release = Some((
-            format!("claustrum-v{BUS_VAULT_FLOOR}"),
-            BUS_VAULT_FLOOR.parse().ok(),
+            format!("claustrum-v{SETUP_VAULT_FLOOR}"),
+            SETUP_VAULT_FLOOR.parse().ok(),
         ));
         let plan = plan_setup(&observed, &SetupRequest::install(vec![Component::Synapse]));
         let grant = plan
@@ -1748,10 +1761,13 @@ mod message_plane_tests {
             .unwrap();
         assert_eq!(grant, enable + 1);
         assert_eq!(
-            plan.operations[grant + 1..grant + 4],
+            plan.operations[grant + 1..grant + 5],
             [
                 SetupOperation::ConfigureMessageHub,
                 SetupOperation::ConfigureMessageBus,
+                SetupOperation::InstallComponent {
+                    component: Component::Account
+                },
                 SetupOperation::InstallComponent {
                     component: Component::Synapse
                 },
@@ -1866,8 +1882,8 @@ mod tests {
             release_versions: BTreeMap::new(),
             installed_versions: BTreeMap::new(),
             claustrum_release: Some((
-                format!("claustrum-v{BUS_VAULT_FLOOR}"),
-                BUS_VAULT_FLOOR.parse().ok(),
+                format!("claustrum-v{SETUP_VAULT_FLOOR}"),
+                SETUP_VAULT_FLOOR.parse().ok(),
             )),
             claustrum_binaries_owned: false,
             owned_auth_version: None,
@@ -1890,7 +1906,7 @@ mod tests {
         }
     }
 
-    const CHECKLIST_LOCKED: [Component; 2] = [Component::Core, Component::Claustrum];
+    const CHECKLIST_LOCKED: [Component; 3] = REQUIRED_COMPONENTS;
 
     fn observed_checklist(installed: &[Component]) -> SetupObserved {
         let mut observed = observed_setup();
@@ -2279,17 +2295,129 @@ mod tests {
     }
 
     #[test]
+    fn account_component_is_planned_after_the_vault_without_module_steps() {
+        for picks in [vec![], vec![Component::Aft]] {
+            let request = SetupRequest::install(picks);
+            let mut observed = observed_setup();
+            let plan = plan_setup(&observed, &request);
+            let vault = plan
+                .operations
+                .iter()
+                .position(|op| {
+                    *op == SetupOperation::InstallComponent {
+                        component: Component::Claustrum,
+                    }
+                })
+                .unwrap();
+            let account = Component::ALL
+                .into_iter()
+                .find(|c| c.label() == "account")
+                .expect("Account is a setup component");
+            let account_ops = plan
+                .operations
+                .iter()
+                .enumerate()
+                .filter(|(_, op)| op.component() == Some(account))
+                .collect::<Vec<_>>();
+            assert_eq!(account_ops.len(), 1, "{}", plan.render());
+            assert!(account_ops[0].0 > vault);
+            assert_eq!(
+                *account_ops[0].1,
+                SetupOperation::InstallComponent { component: account }
+            );
+            assert!(!plan.validation.contains(&account));
+
+            observed.releases.insert(
+                account,
+                ReleaseAvailability::Incomplete {
+                    missing_asset: "ck-account".into(),
+                },
+            );
+            let plan = plan_setup(&observed, &request);
+            assert!(
+                matches!(plan.blocking_outcome(), Some(PlanOutcome::ReleaseIncomplete {
+                component, missing_asset, ..
+            }) if *component == account && missing_asset == "ck-account")
+            );
+            let mut executor = RecordingExecutor::default();
+            execute_setup(&plan, ExecutionMode::Apply, &mut executor).unwrap();
+            assert!(executor.applied.is_empty());
+        }
+    }
+
+    #[test]
+    fn account_component_is_locked_and_added_by_choose_on_a_vault_only_install() {
+        let mut observed = observed_checklist(&[]);
+        observed
+            .components
+            .retain(|component, _| component.label() != "account");
+        let checklist = SetupChecklist::from_observed(&observed);
+        let (index, row) = checklist
+            .rows()
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.component.label() == "account")
+            .expect("Account appears in the checklist");
+        assert!(row.locked && row.ticked && !row.installed);
+        let vault_index = checklist
+            .rows()
+            .iter()
+            .position(|row| row.component == Component::Claustrum)
+            .unwrap();
+        assert!(vault_index < index && row.requires.contains(&vault_index));
+        let chosen = checklist_ticks(&checklist);
+        let plan = checklist.plan(&observed, &chosen).unwrap();
+        assert!(plan.is_authorized(), "{}", plan.render());
+        assert!(plan.operations.contains(&SetupOperation::InstallComponent {
+            component: row.component
+        }));
+        let mut bad = chosen;
+        bad.remove(&row.component);
+        assert!(checklist.validate(&bad).is_err());
+    }
+
+    #[test]
+    fn account_component_needs_vault_0_5_for_both_fresh_and_existing_setups() {
+        let request = SetupRequest::install(vec![Component::Aft]);
+        let mut observed = observed_setup();
+        let old = "0.4.0".parse::<CoreVersion>().unwrap();
+        let current = "0.5.0".parse::<CoreVersion>().unwrap();
+        observed.claustrum_release = Some(("claustrum-v0.4.0".into(), Some(old)));
+        let plan = plan_setup(&observed, &request);
+        assert!(plan
+            .blocking_outcome()
+            .unwrap()
+            .to_string()
+            .contains("needs the vault at 0.5.0"));
+
+        observed.claustrum_release = Some(("claustrum-v0.5.0".into(), Some(current)));
+        assert!(plan_setup(&observed, &request).is_authorized());
+        observed
+            .components
+            .insert(Component::Claustrum, ComponentState::Correct);
+        observed.owned_auth_version = Some(Ok(old));
+        let plan = plan_setup(&observed, &request);
+        assert!(plan
+            .blocking_outcome()
+            .unwrap()
+            .to_string()
+            .contains("run ck upgrade"));
+        observed.owned_auth_version = Some(Ok(current));
+        assert!(plan_setup(&observed, &request).is_authorized());
+    }
+
+    #[test]
     fn setup_requires_usable_claustrum_for_every_install_selection() {
         const UNAVAILABLE: &str =
             "the vault has no complete release for this computer, and CortexKit needs it";
         const OLD_OWNED: &str =
             "the vault is older than this setup needs; run ck upgrade, then ck setup";
-        let floor = BUS_VAULT_FLOOR.parse::<CoreVersion>().unwrap();
+        let floor = SETUP_VAULT_FLOOR.parse::<CoreVersion>().unwrap();
         let old = "0.0.0".parse::<CoreVersion>().unwrap();
         assert!(old < floor);
         let old_index = || Some(("claustrum-v0.0.0".into(), Some(old)));
         let too_old = format!(
-            "CortexKit needs the vault at {BUS_VAULT_FLOOR} or later; claustrum-v0.0.0 is older"
+            "CortexKit needs the vault at {SETUP_VAULT_FLOOR} or later; claustrum-v0.0.0 is older"
         );
 
         for picks in [vec![], vec![Component::Claustrum], vec![Component::Aft]] {
@@ -2464,7 +2592,7 @@ mod tests {
 
     #[test]
     fn bare_setup_platform_goldens() {
-        const COMMON: &str = "install CortexKit\ninstall aft\ninstall insula — file/API providers; cookies only from vault deposits on every OS, never browser stores\ninstall claustrum\ninstall synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives\ninstall fusiform (Model Catalog)\ninstall cingulate (Approvals)\ninstall entorhinal (Agents and Projects)\ninstall astrocyte (Spending Tracker)\ninstall striatum (AI Model Routing)\ninstall broca (Model Runner)";
+        const COMMON: &str = "install CortexKit\ninstall aft\ninstall insula — file/API providers; cookies only from vault deposits on every OS, never browser stores\ninstall claustrum\ninstall CortexKit account\ninstall synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives\ninstall fusiform (Model Catalog)\ninstall cingulate (Approvals)\ninstall entorhinal (Agents and Projects)\ninstall astrocyte (Spending Tracker)\ninstall striatum (AI Model Routing)\ninstall broca (Model Runner)";
         const CEREBELLUM: &str = "install cerebellum (Browser and Computer Use)";
         const PLEXUS: &str = "install plexus (Service Connections)";
         const BASAL: &str = "install basal (Automations)";
@@ -3672,6 +3800,9 @@ mod tests {
                 SetupOperation::GrantMessageKeys,
                 SetupOperation::ConfigureMessageHub,
                 SetupOperation::ConfigureMessageBus,
+                SetupOperation::InstallComponent {
+                    component: Component::Account
+                },
             ]
         );
         assert!(plan.outcomes.iter().any(|outcome| {

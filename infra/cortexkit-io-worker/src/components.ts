@@ -5,6 +5,7 @@ export type ComponentId =
   | "aft"
   | "insula"
   | "claustrum"
+  | "account"
   | "synapse"
   | "mc"
   | "fusiform"
@@ -44,6 +45,7 @@ export const COMPONENTS: readonly ComponentSpec[] = [
   { id: "aft", repository: "cortexkit/aft", resolve: "latest-non-draft" },
   { id: "insula", repository: "cortexkit/insula", resolve: "latest-non-draft" },
   { id: "claustrum", repository: "cortexkit/claustrum", resolve: "latest-non-draft" },
+  { id: "account", repository: "cortexkit/cortexkit-account", resolve: "latest-non-draft" },
   { id: "synapse", repository: "cortexkit/synapse", resolve: "latest-non-draft" },
   {
     id: "mc",
@@ -134,6 +136,7 @@ export function parseTag(component: ComponentId, tag: string): TagFields | null 
     case "aft":
     case "insula":
     case "claustrum":
+    case "account":
     case "synapse":
     case "fusiform":
     case "astrocyte":

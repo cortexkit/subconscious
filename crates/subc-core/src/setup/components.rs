@@ -615,7 +615,7 @@ pub fn component_binaries(component: Component) -> &'static [&'static str] {
 /// them; that test is what makes a second table admissible.
 pub fn module_program(component: Component) -> Option<&'static str> {
     match component {
-        Component::Core | Component::AlfonsoDesktop => None,
+        Component::Core | Component::Account | Component::AlfonsoDesktop => None,
         Component::Aft => Some("ck-aft"),
         Component::Mc => Some("ck-mc"),
         Component::Insula => Some("ck-insula"),
@@ -683,6 +683,7 @@ pub(super) fn component_needs(component: Component) -> &'static [Component] {
     match component {
         Core => &[],
         Aft | Mc | Insula | Claustrum | Synapse | Fusiform | Cingulate => &[Core],
+        Account => &[Claustrum],
         Entorhinal => &[Core, Claustrum],
         Astrocyte | Striatum => &[Core, Claustrum, Fusiform],
         // Model Runner asks routing for an account before every run.
@@ -762,6 +763,7 @@ pub fn component_binaries_for_target(
         (Component::Mc, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => &[],
         (Component::Insula, _) => &["ck-insula"],
         (Component::Claustrum, _) => &["ck-claustrum", "ck-auth"],
+        (Component::Account, _) => &["ck-account"],
         // The macOS release ships the direct Apple Neural Engine worker. The
         // retired CoreML launcher and its Swift executable are not release assets.
         (Component::Synapse, AlphaTarget::DarwinArm64) => &[
@@ -937,7 +939,10 @@ pub(super) fn observe_unowned_binaries(
                 .or_else(|| entry.version.clone())
         });
         UnownedBinary {
-            version: if digest_only_binary(binary) || binary == "ck-bus" {
+            version: if digest_only_binary(binary)
+                || binary == "ck-bus"
+                || (component == Component::Account && !is_real_file(&path))
+            {
                 None
             } else {
                 observed_binary_version(&path)
@@ -983,6 +988,10 @@ pub(super) fn observed_binary_version(path: &Path) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
 /// The inventory kinds under which a managed binary is owned. Setup records
 /// `managed-binary`; the bootstrap installers and `ck upgrade` record
 /// `binary-placement`. Upgrade discovery and the roster must agree on this
@@ -1026,6 +1035,7 @@ pub fn component_is_owned(component: Component, binary_home: &Path, inventory: &
     !paths.is_empty()
         && paths.iter().all(|path| {
             path.is_file()
+                && (component != Component::Account || is_real_file(path))
                 && OWNED_BINARY_KINDS
                     .iter()
                     .any(|kind| inventory.owns_path(kind, path))
@@ -1141,6 +1151,16 @@ pub fn install_component<S: ArtifactSource>(
         let destination = desired_binary_path(binary_home, binary);
         if cfg!(target_os = "macos") && *binary == "ck-subc" {
             super::daemon_bundle::check_destination(&destination, inventory)?;
+        }
+        // Account finds the data root from its canonical path, so even a link
+        // to the right release bytes would not be a valid installation.
+        if component == Component::Account
+            && fs::symlink_metadata(&destination).is_ok_and(|metadata| !metadata.is_file())
+        {
+            return Err(format!(
+                "refusal: {} is not a regular file; move it aside and run ck setup again",
+                display_home_path(&destination)
+            ));
         }
         if destination.is_file()
             && OWNED_BINARY_KINDS
@@ -1720,7 +1740,7 @@ mod tests {
     /// The program table and the per-target binary table encode one fact
     /// twice; this is the binding that keeps them from drifting. Every
     /// target that carries a module at all must list its program first, and
-    /// CortexKit and Alfonso Desktop have no supervised module program.
+    /// CortexKit, Account and Alfonso Desktop have no supervised module program.
     #[test]
     fn module_program_leads_every_target_set() {
         for component in Component::ALL {
@@ -1728,7 +1748,10 @@ mod tests {
                 let set = component_binaries_for_target(component, target);
                 match module_program(component) {
                     None => assert!(
-                        matches!(component, Component::Core | Component::AlfonsoDesktop),
+                        matches!(
+                            component,
+                            Component::Core | Component::Account | Component::AlfonsoDesktop
+                        ),
                         "{component} needs a program"
                     ),
                     Some(program) => {
@@ -1746,6 +1769,108 @@ mod tests {
         // must still resolve there: the config is target-independent.
         assert!(component_binaries_for_target(Component::Mc, AlphaTarget::WindowsX64).is_empty());
         assert_eq!(module_program(Component::Mc), Some("ck-mc"));
+    }
+
+    #[test]
+    fn account_component_places_an_owned_real_file_that_upgrades_and_uninstalls() {
+        use super::super::{
+            model::{UpgradeObserved, UpgradeOperation, UpgradeState, UpgradeTarget},
+            planner::plan_upgrade,
+            runtime::{RuntimePaths, RuntimePlatform, SystemCommandRunner},
+            uninstall::uninstall,
+        };
+
+        let account = Component::ALL
+            .into_iter()
+            .find(|c| c.label() == "account")
+            .expect("Account is a setup component");
+        for target in AlphaTarget::ALL {
+            assert_eq!(
+                component_binaries_for_target(account, target),
+                ["ck-account"]
+            );
+        }
+        assert_eq!(module_program(account), None);
+
+        let root = fixture_dir("account-binary-only");
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let executable = bin.join(if cfg!(windows) {
+            "ck-account.exe"
+        } else {
+            "ck-account"
+        });
+        let config = root.join("subc.jsonc");
+        let mut inventory =
+            Inventory::load(root.join("inventory.json"), host_alpha_target().label()).unwrap();
+        #[cfg(unix)]
+        {
+            let other = root.join("elsewhere");
+            FakeSource.install(account, "ck-account", &other).unwrap();
+            std::os::unix::fs::symlink(&other, &executable).unwrap();
+            inventory.record("managed-binary", &executable, Map::new());
+            assert!(!is_installed(account, &bin, &inventory));
+            let error =
+                install_component(account, &bin, &mut inventory, &mut FakeSource).unwrap_err();
+            assert!(error.contains("not a regular file"), "{error}");
+            assert_eq!(fs::read_link(&executable).unwrap(), other);
+            fs::remove_file(&executable).unwrap();
+            inventory.remove_owned_path("managed-binary", &executable);
+        }
+        install_component(account, &bin, &mut inventory, &mut FakeSource).unwrap();
+        assert!(fs::symlink_metadata(&executable).unwrap().is_file());
+        assert!(!config.exists());
+        let row = inventory
+            .entry_for_path("managed-binary", &executable)
+            .unwrap();
+        assert_eq!(row["component"], "account");
+        assert_ne!(row["sha256"], row["archive_sha256"]);
+        assert_eq!(installed_components(&inventory), [account]);
+        let target = UpgradeTarget {
+            component: account,
+            binary: "ck-account",
+            module_id: None,
+        };
+        let roster = upgrade_roster(installed_components(&inventory));
+        assert_eq!(roster, [target]);
+        let mut observed = UpgradeObserved::for_roster(roster);
+        observed.targets.insert(
+            "ck-account".into(),
+            UpgradeState::UpdateAvailable {
+                from: "1.2.3".into(),
+                to: "1.2.4".into(),
+                reason: None,
+            },
+        );
+        assert_eq!(
+            plan_upgrade(&observed).operations,
+            [
+                UpgradeOperation::ObservePlatform,
+                UpgradeOperation::DownloadAndVerify { target },
+                UpgradeOperation::CreateRollbackCopy { target },
+                UpgradeOperation::ReplaceDestination { target },
+                UpgradeOperation::WarmExecute { target },
+                UpgradeOperation::PostVerify { target },
+            ]
+        );
+
+        let report = uninstall(
+            RuntimePlatform::Linux,
+            &RuntimePaths {
+                definition: root.join("unit"),
+                daemon: bin.join("ck-subc"),
+                config_store_root: root.join("config-store"),
+            },
+            None,
+            &mut SystemCommandRunner,
+            &mut inventory,
+            &config,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(report.removed.as_slice(), std::slice::from_ref(&executable));
+        assert!(!executable.exists());
+        assert!(installed_components(&inventory).is_empty());
     }
 
     #[test]
@@ -2506,7 +2631,7 @@ mod tests {
             observed
                 .components
                 .insert(Component::Claustrum, ComponentState::Correct);
-            observed.owned_auth_version = Some(super::super::planner::BUS_VAULT_FLOOR.parse());
+            observed.owned_auth_version = Some(super::super::planner::SETUP_VAULT_FLOOR.parse());
             observed.partial_installs.insert(
                 Component::Core,
                 PartialInstall {
@@ -2832,7 +2957,7 @@ mod tests {
         for component in Component::ALL {
             let mut entry = entry.clone();
             if component == Component::Claustrum {
-                let floor = super::super::planner::BUS_VAULT_FLOOR;
+                let floor = super::super::planner::SETUP_VAULT_FLOOR;
                 entry.release = format!("claustrum-v{floor}");
                 entry.version = Some(floor.into());
             }

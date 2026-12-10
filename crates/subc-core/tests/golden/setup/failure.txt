@@ -1,5 +1,5 @@
 CortexKit setup
-This installs CortexKit Stack (2 modules, download about 24 MB).
+This installs CortexKit Stack (2 modules, download about 25 MB).
 
   ✓  Daemon (subconscious)         installed, running
   ✗  Model Runner (broca)          The download failed. Check the network connection, then run ck setup again.
@@ -15,6 +15,6 @@ This installs CortexKit Stack (2 modules, download about 24 MB).
     download detail 11
 Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log
 
-Done. 1 of 3 parts are installed and healthy.
+Done. 1 of 4 parts are installed and healthy.
   ✗  Model Runner (broca)          The download failed. Check the network connection, then run ck setup again.
 Settings were written to ~/.config/cortexkit/subc.jsonc.

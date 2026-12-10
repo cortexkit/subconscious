@@ -116,6 +116,29 @@ describe("rebuild", () => {
     await kv.delete("index.json.sig");
   });
 
+  it("indexes Account's five release archives and requires_core without stores", async () => {
+    const repository = "cortexkit/cortexkit-account";
+    const targets = ["darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
+    const { doc } = await rebuildFixtures([{
+      repository,
+      tag: "v0.1.0",
+      zips: targets.map((target) => `ck-account-${target}.zip`),
+      manifest: { requires_core: "0.24.124" },
+    }]);
+
+    const entry = doc.components.account;
+    expect(entry).toMatchObject({ repository, version: "0.1.0", requires_core: "0.24.124" });
+    expect(entry).not.toHaveProperty("stores");
+    expect(Object.keys(entry.assets).sort()).toEqual([...targets].sort());
+    for (const target of targets) {
+      expect(entry.assets[target]["ck-account"]).toMatchObject({
+        url: downloadUrl(repository, "v0.1.0", `ck-account-${target}.zip`),
+        sha256: EMPTY_SHA256,
+        reports: "0.1.0",
+      });
+    }
+  });
+
   it("ingests a good release, keeps the previous entry on sidecar mismatch, and omits a draft-only repo", async () => {
     const e = testEnv();
     await e.RELEASE_INDEX.put(

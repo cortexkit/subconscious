@@ -2767,7 +2767,7 @@ mod reconciliation_tests {
             .components
             .insert(Component::Claustrum, ComponentState::Correct);
         observed.claustrum_binaries_owned = true;
-        observed.owned_auth_version = Some(super::super::planner::BUS_VAULT_FLOOR.parse());
+        observed.owned_auth_version = Some(super::super::planner::SETUP_VAULT_FLOOR.parse());
         observed.runtime = state;
         plan_setup(&observed, &SetupRequest::install(vec![]))
     }

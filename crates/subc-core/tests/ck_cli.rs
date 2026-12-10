@@ -1949,6 +1949,7 @@ impl SetupFixture {
                 ("aft", "ck-aft"),
                 ("claustrum", "ck-claustrum"),
                 ("claustrum", "ck-auth"),
+                ("account", "ck-account"),
                 ("insula", "ck-insula"),
             ];
             let mut mutations = binaries
@@ -2348,6 +2349,10 @@ fn setup_index(base: &str, mc_archive: Option<&[u8]>) -> (Value, BTreeMap<String
         ),
     );
     components.insert(
+        "account".to_string(),
+        account_fixture_release(base, &mut assets, &target),
+    );
+    components.insert(
         "synapse".to_string(),
         json!({"release": "v0.1.0", "version": "0.1.0", "assets": {}}),
     );
@@ -2464,6 +2469,23 @@ fn message_bus_fixture_archive(binary: &str) -> (Vec<u8>, String) {
     let archive = stored_zip(&[(&platform_binary(binary), &executable)]);
     let digest = sha256_hex(&archive);
     (archive, digest)
+}
+
+fn account_fixture_release(
+    base: &str,
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    target: &str,
+) -> Value {
+    let path = format!("/ck-account-{target}.zip");
+    let archive = stored_zip(&[(&platform_binary("ck-account"), b"#!/bin/sh\ncase \"$1\" in\n  --version) echo 'ck-account 0.1.0';;\n  --ck-domain) echo 'Manage the CortexKit account';;\n  *) printf '%s\\n' \"$@\";;\nesac\n")]);
+    let asset = fixture_asset(
+        format!("{base}{path}"),
+        sha256_hex(&archive),
+        archive.len() as u64,
+        Some("0.1.0"),
+    );
+    assets.insert(path, archive);
+    index_component("v0.1.0", Some("0.1.0"), target, [("ck-account", asset)])
 }
 
 fn bus_fixture_archive() -> &'static (Vec<u8>, String) {
@@ -5084,6 +5106,7 @@ fn fresh_setup_index(base: &str, fixture: &SetupFixture) -> (Value, BTreeMap<Str
     assets.insert("/nats-server.zip".to_string(), nats_server.clone());
     let bus = message_bus_fixture_asset(base, &mut assets, "ck-bus");
     let vault = vault_fixture_release(base, &mut assets, &target);
+    let account = account_fixture_release(base, &mut assets, &target);
     (
         json!({
             "schema": 1,
@@ -5105,6 +5128,7 @@ fn fresh_setup_index(base: &str, fixture: &SetupFixture) -> (Value, BTreeMap<Str
                     ],
                 ),
                 "claustrum": vault,
+                "account": account,
             },
         }),
         assets,
@@ -5123,6 +5147,14 @@ fn fresh_setup_installs_runner_without_agent_connection_instructions() {
         .unwrap();
 
     assert_exit(&output, 0);
+    let installed_account = fixture.data_home.join("cortexkit/bin/ck-account");
+    assert!(fs::symlink_metadata(installed_account).unwrap().is_file());
+    let account = fixture
+        .command(&index, &["account", "login", "--pair"])
+        .output()
+        .unwrap();
+    assert_exit(&account, 0);
+    assert_eq!(text(&account.stdout), "login\n--pair\n");
     let manifest: Value = serde_json::from_slice(
         &fs::read(fixture.data_home.join("cortexkit/installer-manifest.json")).unwrap(),
     )
@@ -5161,7 +5193,10 @@ fn fresh_setup_installs_runner_without_agent_connection_instructions() {
         .find(|line| line.starts_with("This installs CortexKit Stack (1 module, download about "))
         .unwrap_or_else(|| panic!("no install summary line in:\n{stdout}"));
     assert!(install_line.ends_with(" MB)."), "{install_line}");
-    assert!(stdout.contains("Done. 1 of 2 parts are installed and healthy."));
+    assert!(
+        stdout.contains("Done. 2 of 3 parts are installed and healthy."),
+        "{stdout}"
+    );
     assert!(stdout.contains("Details: "));
     assert!(!stdout.contains("next: connect your agent"));
     assert!(!stdout.contains("claude mcp add"));
@@ -5248,6 +5283,7 @@ exec /usr/bin/ditto "$@"
         assets.insert("/nats-server.zip".to_string(), nats_server.clone());
         let bus = message_bus_fixture_asset(base, &mut assets, "ck-bus");
         let vault = vault_fixture_release(base, &mut assets, &target);
+        let account = account_fixture_release(base, &mut assets, &target);
         (
             json!({
                 "schema": 1,
@@ -5269,6 +5305,7 @@ exec /usr/bin/ditto "$@"
                         ],
                     ),
                     "claustrum": vault,
+                    "account": account,
                 },
             }),
             assets,
@@ -5286,6 +5323,7 @@ exec /usr/bin/ditto "$@"
     assert_mode(&bin, 0o755);
     assert_mode(&fixture_binary_path(&bin, "ck-subc"), 0o755);
     assert_mode(&bin.join(platform_binary("ck-subc-mcp")), 0o755);
+    assert_mode(&bin.join(platform_binary("ck-account")), 0o755);
     assert_mode(&cortexkit.join("installer-manifest.json"), 0o644);
     let config = fixture.config_home.join("cortexkit");
     assert_mode(&config, 0o700);
@@ -5295,7 +5333,7 @@ exec /usr/bin/ditto "$@"
     let expected_bundles = usize::from(cfg!(target_os = "macos"));
     assert_eq!(
         stage_modes.lines().count(),
-        9 + expected_bundles,
+        10 + expected_bundles,
         "{stage_modes}"
     );
     assert_eq!(
@@ -5303,7 +5341,7 @@ exec /usr/bin/ditto "$@"
             .lines()
             .filter(|line| *line == "download 700 600")
             .count(),
-        9,
+        10,
         "{stage_modes}"
     );
     assert_eq!(
@@ -5402,6 +5440,7 @@ fn setup_keeps_bootstrapped_claustrum_key_owner_only_under_zero_umask() {
         let mut assets = BTreeMap::new();
         let bus = message_bus_fixture_asset(base, &mut assets, "ck-bus");
         let vault = vault_fixture_release(base, &mut assets, &target);
+        let account = account_fixture_release(base, &mut assets, &target);
         let runner = fixture_archive(
             fixture._root.path(),
             "ck-script-runner-bun",
@@ -5447,6 +5486,7 @@ fn setup_keeps_bootstrapped_claustrum_key_owner_only_under_zero_umask() {
                         ],
                     ),
                     "claustrum": vault,
+                    "account": account,
                 },
             }),
             assets,

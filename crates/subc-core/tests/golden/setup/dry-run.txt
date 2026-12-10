@@ -1,8 +1,9 @@
 CortexKit setup
-This would install CortexKit Stack (2 modules, download about 24 MB).
+This would install CortexKit Stack (2 modules, download about 25 MB).
 
   -  Daemon (subconscious)         would install
   -  Credential Vault (claustrum)  would install
+  -  CortexKit account             would install
   -  Model Runner (broca)          would install
 
 Nothing was changed.

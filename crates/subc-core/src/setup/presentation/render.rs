@@ -682,7 +682,7 @@ pub(super) fn header_line(
     }
     let modules = parts
         .iter()
-        .filter(|part| part.component != Component::Core)
+        .filter(|part| !matches!(part.component, Component::Core | Component::Account))
         .count();
     let module_word = if modules == 1 { "module" } else { "modules" };
     let action = match (removing, dry_run) {
@@ -1102,6 +1102,7 @@ mod tests {
                 "Credential Vault (claustrum)",
                 4_000_000,
             ),
+            part(Component::Account, "CortexKit account", 200_000),
             part(Component::Broca, "Model Runner (broca)", 8_000_000),
         ]
     }
@@ -1114,7 +1115,7 @@ mod tests {
     fn started(renderer: &mut TerminalRenderer<Vec<u8>>, dry_run: bool) {
         renderer.handle(SetupEvent::Started {
             parts: parts(),
-            total_download_bytes: 24_000_000,
+            total_download_bytes: 24_200_000,
             dry_run,
             removing: false,
         });
@@ -1125,6 +1126,7 @@ mod tests {
         for (component, phrase, result) in [
             (Component::Core, "starting", "installed, running"),
             (Component::Claustrum, "protecting credentials", "installed"),
+            (Component::Account, "downloading", "installed"),
             (Component::Broca, "downloading", "installed"),
         ] {
             renderer.handle(SetupEvent::Part {
@@ -1170,13 +1172,14 @@ mod tests {
                 true,
                 vec![],
             ),
+            ("CortexKit account", "installed", true, true, vec![1]),
             ("Search Index (entorhinal)", "8 MB", true, false, vec![]),
             (
                 "Service Connections (plexus)",
                 "installed",
                 true,
                 false,
-                vec![2],
+                vec![3],
             ),
             ("Local AI Engine (synapse)", "1.2 GB", false, false, vec![]),
             ("Model Runner (broca)", "12 MB", false, false, vec![]),
@@ -1198,14 +1201,14 @@ mod tests {
         use std::io::BufRead;
 
         let mut out = Vec::new();
-        let mut input = "5 6\n5 1\n6 99\n3\n\n".as_bytes();
+        let mut input = "6 7\n6 3\n7 99\n4\n\n".as_bytes();
         let answer = ask_checklist(
             choose_checklist_fixture(),
             |line| input.read_line(line),
             &mut out,
         )
         .unwrap();
-        assert_eq!(answer, Some(vec![0, 1, 4, 5]));
+        assert_eq!(answer, Some(vec![0, 1, 2, 5, 6]));
         assert_eq!(
             out,
             include_bytes!("../../../tests/golden/setup/choose-checklist.txt")

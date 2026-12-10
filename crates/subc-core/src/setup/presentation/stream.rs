@@ -840,6 +840,9 @@ mod tests {
             .components
             .insert(Component::Claustrum, ComponentState::Correct);
         observed
+            .components
+            .insert(Component::Account, ComponentState::Correct);
+        observed
     }
 
     #[test]
@@ -920,15 +923,17 @@ mod tests {
                 json!({
                     "type": "question", "schema": "ck.setup.event/v1", "seq": 2, "id": 1,
                     "kind": "components", "select": "many", "title": "Choose modules", "body": [],
-                    "selected": 2, "leave": "Cancel setup", "choices": [
+                    "selected": 3, "leave": "Cancel setup", "choices": [
                         {"label": part_name(Component::Core), "component": "core", "detail": [], "tone": null,
                          "installed": true, "ticked": true, "locked": true, "requires": [], "download_bytes": null},
                         {"label": part_name(Component::Claustrum), "component": "claustrum", "detail": [], "tone": null,
                          "installed": true, "ticked": true, "locked": true, "requires": [0], "download_bytes": null},
+                        {"label": "CortexKit account", "component": "account", "detail": [], "tone": null,
+                         "installed": true, "ticked": true, "locked": true, "requires": [1], "download_bytes": null},
                         {"label": part_name(Component::Entorhinal), "component": "entorhinal", "detail": [], "tone": null,
                          "installed": false, "ticked": true, "locked": false, "requires": [0,1], "download_bytes": 42},
                         {"label": part_name(Component::Plexus), "component": "plexus", "detail": [], "tone": null,
-                         "installed": true, "ticked": true, "locked": false, "requires": [1,2], "download_bytes": null},
+                         "installed": true, "ticked": true, "locked": false, "requires": [1,3], "download_bytes": null},
                     ],
                 })
             );
@@ -936,7 +941,7 @@ mod tests {
             writeln!(
                 commands,
                 "{}",
-                json!({"type":"answer", "id":1, "choices":[0,1,3]})
+                json!({"type":"answer", "id":1, "choices":[0,1,2,4]})
             )
             .unwrap();
             let refusal = event();
@@ -954,7 +959,7 @@ mod tests {
             writeln!(
                 commands,
                 "{}",
-                json!({"type":"answer", "id":2, "choices":[3,2,1,0]})
+                json!({"type":"answer", "id":2, "choices":[4,3,2,1,0]})
             )
             .unwrap();
             drop(commands);
@@ -964,6 +969,7 @@ mod tests {
                 Some(BTreeSet::from([
                     Component::Core,
                     Component::Claustrum,
+                    Component::Account,
                     Component::Entorhinal,
                     Component::Plexus
                 ]))

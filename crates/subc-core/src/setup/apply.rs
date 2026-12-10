@@ -878,7 +878,9 @@ impl SetupBackend {
                     if component.plain_name().is_some() {
                         component.plan_name()
                     } else {
-                        component.module_id().unwrap_or("CortexKit").to_string()
+                        component
+                            .module_id()
+                            .map_or_else(|| component.to_string(), str::to_owned)
                     },
                     release.release,
                     release.target
@@ -1862,7 +1864,9 @@ impl SetupExecutor for SetupBackend {
                 let release = self.artifacts.release_summary(*component)?;
                 println!(
                     "Installing {} ({}, {})",
-                    component.module_id().unwrap_or("CortexKit"),
+                    component
+                        .module_id()
+                        .map_or_else(|| component.to_string(), str::to_owned),
                     release.release,
                     release.target
                 );
@@ -2545,6 +2549,11 @@ mod tests {
                     .record("managed-binary", &path, Map::new());
             }
         }
+        let account = components::desired_binary_path(&backend.paths.binary_home, "ck-account");
+        fs::write(&account, "account fixture").unwrap();
+        backend
+            .inventory
+            .record("managed-binary", &account, Map::new());
         let contents = fs::read_to_string(&backend.paths.config_path).unwrap();
         let mut config: Value =
             serde_json::from_str(&subc_jsonc::jsonc_to_json(&contents).unwrap()).unwrap();
@@ -2582,7 +2591,7 @@ mod tests {
             )
         );
 
-        let locked = BTreeSet::from([Component::Core, Component::Claustrum]);
+        let locked = BTreeSet::from([Component::Core, Component::Claustrum, Component::Account]);
         assert_eq!(
             checklist.plan(&observed, &locked).unwrap().operations,
             [SetupOperation::RemoveComponent {

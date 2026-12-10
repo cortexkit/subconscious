@@ -48,6 +48,9 @@ fn command(fixture: &UpgradeFixture, index: &SignedIndex, args: &[&str]) -> Comm
 
 fn release(base: &str, upgraded: bool) -> (Value, BTreeMap<String, Vec<u8>>) {
     let mut release = current_upgrade_index(base);
+    // Setup installed the CortexKit account program, so upgrade needs its release.
+    release.0["components"]["account"] =
+        account_fixture_release(base, &mut release.1, &host_target());
     let stores = json!({"state.sqlite": if upgraded { 2 } else { 1 }});
     #[cfg(unix)]
     {

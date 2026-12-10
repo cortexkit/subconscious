@@ -37,7 +37,7 @@ usage:
   ck setup share-keys --with <paired-computer>
   ck setup join
 
-  Components: aft, mc, insula, claustrum, synapse, fusiform, cingulate,
+  Components: aft, mc, insula, claustrum, account, synapse, fusiform, cingulate,
   entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal,
   callosum, thalamus, prefrontal, occipital, colliculus, engram.
 
@@ -45,6 +45,7 @@ usage:
   a component was left out and marks fusiform, striatum and broca as Windows
   previews. Explicit picks also install their needs: for example,
   ck setup --with basal adds cingulate and entorhinal (and their needs).
+  Setup always includes Credential Vault and CortexKit account.
   --key-path is valid whenever claustrum is selected, directly or as a need.
   share-keys exchanges Broca deployment keys. Run it on both computers after pairing.
   join signs in, pairs with your other computers and joins their message hub.

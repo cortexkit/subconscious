@@ -20,6 +20,7 @@ pub enum Component {
     Mc,
     Insula,
     Claustrum,
+    Account,
     Synapse,
     Fusiform,
     Cingulate,
@@ -40,12 +41,13 @@ pub enum Component {
 }
 
 impl Component {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Core,
         Self::Aft,
         Self::Mc,
         Self::Insula,
         Self::Claustrum,
+        Self::Account,
         Self::Synapse,
         Self::Fusiform,
         Self::Cingulate,
@@ -72,6 +74,7 @@ impl Component {
             Self::Mc => "mc",
             Self::Insula => "insula",
             Self::Claustrum => "claustrum",
+            Self::Account => "account",
             Self::Synapse => "synapse",
             Self::Fusiform => "fusiform",
             Self::Cingulate => "cingulate",
@@ -94,7 +97,7 @@ impl Component {
 
     pub const fn module_id(self) -> Option<&'static str> {
         match self {
-            Self::Core | Self::AlfonsoDesktop => None,
+            Self::Core | Self::Account | Self::AlfonsoDesktop => None,
             Self::Mc => Some("magic-context"),
             Self::Thalamus => Some("thalamus-harness"),
             _ => Some(self.label()),
@@ -136,6 +139,7 @@ impl Component {
     pub const fn display_name(self) -> Option<&'static str> {
         match self {
             Self::Claustrum => self.built_in_name(),
+            Self::Account => Some("CortexKit account"),
             Self::AlfonsoDesktop => Some("Alfonso Desktop"),
             _ => self.plain_name(),
         }
@@ -181,7 +185,9 @@ impl fmt::Display for Component {
         // The release-index and journal id stays `core`; operator text does not.
         match self {
             Self::Core => formatter.write_str("CortexKit"),
-            Self::AlfonsoDesktop => formatter.write_str("Alfonso Desktop"),
+            Self::Account | Self::AlfonsoDesktop => {
+                formatter.write_str(self.display_name().unwrap())
+            }
             _ => formatter.write_str(self.label()),
         }
     }

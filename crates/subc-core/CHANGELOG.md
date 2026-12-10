@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.127
+
+- `ck setup` installs the CortexKit account command from its signed release so a second computer can join. The account command appears as a required setup part and needs Credential Vault 0.5.0 or later.
+
 ## 0.24.126
 
 - Build against the daemon, client, and control releases that support confirmation before approving a request from another computer.

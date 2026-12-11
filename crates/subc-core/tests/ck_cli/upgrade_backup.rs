@@ -68,31 +68,48 @@ fn doctor_sweeps_but_an_override_and_undo_list_do_not() {
     assert_exit(&upgrade, 0);
     assert_eq!(result(&upgrade)["backup"], true);
     assert!(old.join("saved").is_dir());
-    run_at(&["--json", "doctor"], next, 10 * GIB, false);
-    assert!(!old.join("saved").exists());
+    let doctor = run_at(&["--json", "doctor"], next, 10 * GIB, false);
+    // The fixture has no running daemon, so a completed diagnosis exits 1.
+    assert_exit(&doctor, 1);
+    let doctor_output = |doctor: &Output| {
+        format!(
+            "doctor stdout:\n{}\ndoctor stderr:\n{}",
+            text(&doctor.stdout),
+            text(&doctor.stderr)
+        )
+    };
+    assert!(
+        !old.join("saved").exists(),
+        "doctor did not remove the expired backup at {}\n{}",
+        old.display(),
+        doctor_output(&doctor)
+    );
     assert_eq!(
         UpdateMetadata::read(&old)
             .unwrap()
             .unwrap()
             .close_reason
             .as_deref(),
-        Some("expired")
+        Some("expired"),
+        "{}",
+        doctor_output(&doctor)
     );
 
     let older = add(2, "Unverified backup", vec!["not-in-roster".into()], next);
     let doctor = run_at(&["--json", "doctor"], next + day, 4 * GIB, false);
-    let report: Value = serde_json::from_slice(&doctor.stdout).unwrap_or_else(|error| {
-        panic!(
-            "{error}: {} / {}",
-            text(&doctor.stdout),
-            text(&doctor.stderr)
-        )
-    });
+    assert_exit(&doctor, 1);
+    let report: Value = serde_json::from_slice(&doctor.stdout)
+        .unwrap_or_else(|error| panic!("{error}\n{}", doctor_output(&doctor)));
     let findings = report["findings"].as_array().unwrap();
     let note = findings
         .iter()
         .find(|item| item["id"] == "window.low_space_blocked")
-        .unwrap();
+        .unwrap_or_else(|| {
+            panic!(
+                "doctor did not report the low-space blocker\n{}",
+                doctor_output(&doctor)
+            )
+        });
     assert_eq!(note["severity"], "info");
     assert_eq!(note["evidence"]["title"], "Unverified backup");
     assert!(older.join("saved").is_dir());

@@ -194,6 +194,7 @@ impl BoxServer {
         server.start().await;
         let admin = jetstream::new(connect(&server.url(), &local.user("admin")).await);
         let fed_admin = jetstream::new(connect(&server.url(), &fed.user("admin")).await);
+        let local_key = local.public_key();
         for spec in shipped_streams(&names) {
             if [
                 names.streams().fedsend.as_str(),
@@ -203,13 +204,16 @@ impl BoxServer {
             ]
             .contains(&spec.name.as_str())
             {
-                admin.create_stream(stream_config(&spec)).await.unwrap();
+                create_box_stream(&server, &local_key, &admin, stream_config(&spec)).await;
             }
         }
-        fed_admin
-            .create_stream(stream_config(&fedout_stream()))
-            .await
-            .unwrap();
+        create_box_stream(
+            &server,
+            &fed.public_key(),
+            &fed_admin,
+            stream_config(&fedout_stream()),
+        )
+        .await;
         let ckbus = scoped_client(&server, &local, "ckbus", |user| {
             let permissions = grants::GrantSeam
                 .own_user_grant(OwnUser::BusModule, &names, user)
@@ -327,6 +331,22 @@ impl BoxServer {
             .unwrap();
         self.hub = hubs[0].clone();
         self.purge_sources = sources;
+    }
+}
+
+async fn create_box_stream(
+    server: &Server,
+    account: &str,
+    js: &jetstream::Context,
+    config: jetstream::stream::Config,
+) {
+    let name = config.name.clone();
+    if let Err(error) = js.create_stream(config).await {
+        // The API hides the underlying file-store error, but the server logs it.
+        panic!(
+            "create JetStream stream {name} in account {account}: {error:?}\n{}",
+            server.stream_store_diagnostics(account, &name)
+        );
     }
 }
 

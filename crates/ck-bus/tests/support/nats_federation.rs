@@ -511,6 +511,27 @@ impl Server {
             .collect()
     }
 
+    pub(super) fn stream_store_diagnostics(&self, account: &str, stream: &str) -> String {
+        let dir = self.conf.parent().unwrap();
+        let store = dir
+            .join("js/jetstream")
+            .join(account)
+            .join("streams")
+            .join(stream);
+        let read_log = |path: &Path| {
+            std::fs::read_to_string(path)
+                .unwrap_or_else(|error| format!("could not read {}: {error}", path.display()))
+        };
+        format!(
+            "{} ({}) stream store: {}\nserver.log:\n{}\nserver.stderr:\n{}",
+            self.name,
+            self.url(),
+            store.display(),
+            read_log(&self.log),
+            read_log(&dir.join("server.stderr"))
+        )
+    }
+
     pub(super) fn print_log(&self, test: u8, needles: &[&str]) {
         for line in self.log_lines(needles) {
             note(test, format!("  {} log: {line}", self.name));

@@ -9,7 +9,6 @@
 # Agent runtime + local tooling installs (reinstallable, not project deliverables)
 /.alfonso
 /.opencode
-/.agents
 /_bmad
 # Planning/decision artifacts kept LOCAL for now (Ufuk: not in the shared repo)
 /_bmad-output
@@ -17,7 +16,6 @@
 # Internal documentation and tool runtime state stay local; neither is public documentation or a shipped product file.
 /.cortexkit/*
 !/.cortexkit/release-notes/
-!/.cortexkit/skills/
 !/.cortexkit/rules/
 !/.cortexkit/WORKER.md
 

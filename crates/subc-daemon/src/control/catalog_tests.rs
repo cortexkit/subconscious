@@ -640,7 +640,7 @@ async fn relay_seams_catalog_watch_advances_for_authority_without_routes_or_egre
         .try_send(Frame::build(FrameType::Pong, control_flags(), 0, 0, 0, vec![]).unwrap())
         .unwrap();
     for _ in 0..20 {
-        handler.change_spawn_authority(&record);
+        handler.change_spawn_authority(&record, false);
     }
     assert_eq!(record.epoch_for_test(), 20);
     assert_eq!(handler.registry.generation().unwrap(), 20);

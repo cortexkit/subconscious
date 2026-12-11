@@ -1743,6 +1743,14 @@ impl ControlHandler {
             .target_authority_for_connection(connection_id)
             .ok()
             .flatten();
+        // Teardown removes the endpoint and its drain intent. Read the intent
+        // now for logging only; it does not affect the close reason on the wire.
+        let planned_exit = ended_authority.is_some()
+            && (self.daemon_shutdown.is_set()
+                || self
+                    .forwarding
+                    .connection_has_exit_intent(connection_id)
+                    .unwrap_or(false));
         let cleanup = if crash_closed.is_some() {
             self.forwarding.cleanup_connection_counted(connection_id)
         } else {
@@ -1784,7 +1792,7 @@ impl ControlHandler {
             self.emit_route_goodbyes(cleanup.released);
         }
         if let Some(record) = ended_authority {
-            self.change_spawn_authority(&record);
+            self.change_spawn_authority(&record, planned_exit);
         }
         // Signal the registration-release watch only now that BOTH registry and
         // forwarding teardown are done, so a supervisor waiting to spawn a

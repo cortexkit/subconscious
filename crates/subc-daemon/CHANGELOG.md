@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.61.3
+
+- Log routes closed after a planned module exit at INFO instead of WARN. Name
+  both the module that opened the route and its target. The `route.closed` wire
+  reason is unchanged.
+
 ## 0.61.2
 
 - Stop forwarding new requests on a scoped route at its deadline rather than

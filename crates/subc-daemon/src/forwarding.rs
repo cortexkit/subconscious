@@ -3183,6 +3183,22 @@ impl ForwardingTable {
             .contains_key(&endpoint))
     }
 
+    /// Read the supervisor's drain intent for the departing connection, not
+    /// the module's active slot, which may already hold a swap replacement.
+    pub(crate) fn connection_has_exit_intent(
+        &self,
+        connection: ConnectionId,
+    ) -> Result<bool, ForwardingError> {
+        let inner = self.read_inner()?;
+        Ok(inner
+            .endpoint_by_connection
+            .get(&connection)
+            .is_some_and(|endpoint| {
+                inner.draining_endpoints.contains_key(endpoint)
+                    || inner.accepting_drains.contains_key(endpoint)
+            }))
+    }
+
     pub(crate) fn module_is_draining(&self, module_id: &str) -> Result<bool, ForwardingError> {
         let inner = self.read_inner()?;
         Ok(inner

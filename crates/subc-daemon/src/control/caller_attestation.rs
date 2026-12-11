@@ -148,7 +148,7 @@ impl crate::config_gate::runtime::mark::MarkPublisher for ControlMarkPublisher {
             Ok((closed, alive)) => {
                 let record = record.clone();
                 self.after_locks(move |handler| {
-                    handler.after_spawn_authority_published(&record, closed, alive);
+                    handler.after_spawn_authority_published(&record, closed, alive, false);
                 });
             }
             Err(err) => {
@@ -259,16 +259,16 @@ impl ControlHandler {
     /// Start a spawn authority change: bump the spawn's epoch, publish it and
     /// close every route that recorded the spawn at an older epoch, as caller
     /// or target. The record's state is taken first, then the forwarding
-    /// table. A live spawn's routes close with `authority_changed`; a dead
-    /// spawn's keep the crash reason, because its child exited.
-    pub(super) fn change_spawn_authority(&self, record: &SpawnAuthorityRecord) {
+    /// table. Exit intent affects only the log; the existing wire reason is
+    /// determined by whether the spawn's authority is still live.
+    pub(super) fn change_spawn_authority(&self, record: &SpawnAuthorityRecord, planned_exit: bool) {
         let key = record.key();
         let published = record.change_authority(|change| {
             self.forwarding
                 .publish_authority_change(&key, change.epoch, change.alive, change.first_party)
                 .map(|closed| (closed, change.alive))
         });
-        self.finish_spawn_authority_change(record, published);
+        self.finish_spawn_authority_change(record, published, planned_exit);
     }
 
     pub(super) fn approve_spawn_declarations(
@@ -283,7 +283,7 @@ impl ControlHandler {
                 .map(|closed| (closed, alive))
         });
         if let Some(published) = published {
-            self.finish_spawn_authority_change(record, published);
+            self.finish_spawn_authority_change(record, published, false);
         }
     }
 
@@ -291,6 +291,7 @@ impl ControlHandler {
         &self,
         record: &SpawnAuthorityRecord,
         published: Result<(Vec<crate::forwarding::AuthorityClosedRoute>, bool), ForwardingError>,
+        planned_exit: bool,
     ) {
         let (closed, alive) = match published {
             Ok(published) => published,
@@ -302,19 +303,20 @@ impl ControlHandler {
         };
         // Authority and forwarding locks have been released. Separate watch
         // tasks send the notifications, so a slow client cannot hold up fencing.
-        self.after_spawn_authority_published(record, closed, alive);
+        self.after_spawn_authority_published(record, closed, alive, planned_exit);
     }
 
     /// The work that follows a published authority change once every
     /// authority and forwarding lock is released: advance the catalog, then
     /// close each selected route with its recipient's reason. A live spawn's
     /// routes close with `authority_changed` where the opener declared it; a
-    /// dead spawn's keep the crash reason, because its child exited.
-    pub(super) fn after_spawn_authority_published(
+    /// dead spawn's retain `crash` on the wire even for a planned exit.
+    fn after_spawn_authority_published(
         &self,
         record: &SpawnAuthorityRecord,
         closed: Vec<crate::forwarding::AuthorityClosedRoute>,
         alive: bool,
+        planned_exit: bool,
     ) {
         if let Err(err) = self.registry.catalog_authority_changed() {
             warn!(module_id = record.module_id(), spawn = record.spawn_number(), error = %err,
@@ -331,10 +333,19 @@ impl ControlHandler {
         let mut pushes: BTreeMap<String, Vec<EndpointRoute>> = BTreeMap::new();
         let mut goodbyes = Vec::with_capacity(closed.len() * 2);
         for closed in closed {
-            warn!(module_id = %closed.route.module_id, reason = ?reason,
-                client_connection_id = closed.client.connection_id.get(),
-                route_channel = closed.client.channel,
-                "closing route because a spawn's authority changed");
+            if planned_exit {
+                info!(spawn_module_id = record.module_id(), spawn = record.spawn_number(),
+                    target_module_id = %closed.route.module_id, exit_kind = "planned",
+                    client_connection_id = closed.client.connection_id.get(),
+                    route_channel = closed.client.channel,
+                    "closing route because a spawn is stopping");
+            } else {
+                warn!(spawn_module_id = record.module_id(), spawn = record.spawn_number(),
+                    target_module_id = %closed.route.module_id, exit_kind = (!alive).then_some("unplanned"),
+                    client_connection_id = closed.client.connection_id.get(),
+                    route_channel = closed.client.channel,
+                    "closing route because a spawn's authority changed");
+            }
             pushes
                 .entry(closed.route.module_id.clone())
                 .or_default()

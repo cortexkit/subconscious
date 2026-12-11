@@ -488,6 +488,10 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
 
     The health metric `fed.hub_state` is `ok` when the hub link is up, and otherwise
     reports the reason the link is unavailable. Having no hub does not degrade local-bus health.
+    The live health probe also reports `fed.hub_never_linked`, a boolean that is true
+    only when ck-bus has no record of a successful link to any hub and its link
+    history is readable. `not_set_up` alone does not distinguish a first install
+    from a computer whose previous hub choice was removed.
   - The credential ops authorize by the stamped principal alone. `Principal::Reserved { module_id }`
     binds the answer to that `module_id` and to the live generation the spawn stream
     shows for it. A body field claiming another id is ignored. A `Direct` caller gets

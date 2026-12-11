@@ -55,7 +55,8 @@ usage:
   that list and asks Continue? [y/N] before changes; --yes (-y)
   skips the confirmation. After the local message bus is live, setup asks if
   this is your first computer. With --yes, in ckni, or without a terminal,
-  setup skips the hub step unless you pass --first-computer or --add-computer.
+  setup makes this computer its own hub if it has no hub and has never linked
+  to one. Pass --add-computer to join your other computers instead.
   --safety-level picks a safety level; --yes picks Balanced if the safety
   question is still open. Neither skips any required settings approval.
   --convert requires --confirm before applying a conversion. --verbose shows the
@@ -257,6 +258,9 @@ async fn run_setup(
                     !has_vault || recovery.at_vault_boundary(vault_installed, joining)?;
                 if joining {
                     join_summary(session, program, may_join).await;
+                } else if request.computer.is_none() && !may_ask {
+                    ck_hub_setup::run_automatic(connection, plan.configures_message_bus(), false)
+                        .await;
                 }
                 if !recovery_done {
                     recovery.after_join()?;
@@ -359,18 +363,30 @@ async fn run_setup(
     let synapse = has_synapse.then(|| backend.synapse_backend_check());
     // The install has committed. Do not hold its lock while asking about the model or the hub.
     drop(backend);
-    if plan.configures_message_bus() {
-        session.freeze();
-        if !has_vault {
-            computer = computer.or_else(|| ask_computer(session, may_ask));
+    let bus_installed = plan.configures_message_bus();
+    if !request.uninstall {
+        if bus_installed {
+            session.freeze();
+            if !has_vault {
+                computer = computer.or_else(|| ask_computer(session, may_ask));
+            }
         }
-        if computer == Some(setup::SetupComputer::Additional) {
-            join_summary(session, program, may_join).await;
-        } else {
-            ck_hub_setup::run_first_computer(computer == Some(setup::SetupComputer::First)).await;
+        match computer {
+            Some(setup::SetupComputer::Additional) => {
+                join_summary(session, program, may_join).await;
+            }
+            None if !may_ask => {
+                ck_hub_setup::run_automatic(connection, bus_installed, false).await;
+            }
+            _ if bus_installed => {
+                ck_hub_setup::run_first_computer(
+                    connection,
+                    computer == Some(setup::SetupComputer::First),
+                )
+                .await;
+            }
+            _ => {}
         }
-    } else if !request.uninstall && request.computer == Some(setup::SetupComputer::Additional) {
-        join_summary(session, program, may_join).await;
     }
     if has_vault && !request.uninstall && joining && !recovered_before_join {
         if let Err(error) = recovery.after_join() {

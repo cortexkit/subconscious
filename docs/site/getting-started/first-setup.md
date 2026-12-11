@@ -33,11 +33,7 @@ ck setup --yes --first-computer
 ck setup --yes --add-computer
 ```
 
-`--yes` (or `-y`) skips the install confirmation. With `--yes`, or when there's no terminal, setup skips the hub question. Pass `--first-computer` or `--add-computer` to tell setup what to do. Without either flag, setup reports:
-
-```text
-Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or pair this one with your hub computer (`ck callosum pair --computer <name>`).
-```
+`--yes` (or `-y`) skips the install confirmation. With `--yes`, or when there's no terminal, setup makes this computer its own hub if it has no hub and has never linked to one. Use `--add-computer` to join your other computers instead. Setup leaves existing hubs alone.
 
 ## What each choice installs
 

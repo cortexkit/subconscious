@@ -138,6 +138,7 @@ struct Report {
     backup: bool,
     backup_bytes: u64,
     finished_record: bool,
+    hub_step: Option<ck_hub_setup::HubStep>,
 }
 
 pub(super) async fn upgrade_command(
@@ -165,14 +166,15 @@ pub(super) async fn upgrade_command(
         }
     }
     if options.json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "schema": "ck.upgrade/v1",
-                "backup": report.backup,
-                "backup_bytes": report.backup_bytes,
-            })
-        );
+        let mut output = serde_json::json!({
+            "schema": "ck.upgrade/v1",
+            "backup": report.backup,
+            "backup_bytes": report.backup_bytes,
+        });
+        if let Some(hub_step) = report.hub_step {
+            output["hub_step"] = serde_json::json!(hub_step);
+        }
+        println!("{output}");
     }
     result
 }
@@ -372,9 +374,7 @@ async fn apply_command(
         text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         line!("Backup size: {} bytes.", backup_plan.bytes);
         drop(install_hold);
-        if has_vault {
-            ck_hub_setup::run_upgrade(subc, json).await;
-        }
+        summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
         return Ok(());
     }
 
@@ -391,9 +391,7 @@ async fn apply_command(
         line!("Done.");
         text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         drop(install_hold);
-        if has_vault {
-            ck_hub_setup::run_upgrade(subc, json).await;
-        }
+        summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
         return Ok(());
     }
 
@@ -467,9 +465,7 @@ async fn apply_command(
                 setup::render_execution_report(&report, json);
             }
             drop(install_hold);
-            if has_vault {
-                ck_hub_setup::run_upgrade(subc, json).await;
-            }
+            summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
             if let Some(finished) = finished {
                 line!("{}", backup::undo_line(finished));
             } else if !use_backup && backup_plan.changes_install() && !report.nothing_changed() {

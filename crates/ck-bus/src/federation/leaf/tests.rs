@@ -617,6 +617,7 @@ async fn a_self_hub_only_reports_outage_after_its_first_link() {
     let fixture = Fixture::with(local.clone(), Arc::new(AlwaysQuiet));
     fixture.area.apply_hub(HubView::None);
     assert_eq!(fixture.area.hub_status().state, "not_set_up");
+    assert_eq!(fixture.metric("fed.hub_never_linked"), true);
 
     fixture.area.apply_hub(hub.clone());
     fixture.at(0).await;
@@ -641,8 +642,11 @@ async fn a_self_hub_only_reports_outage_after_its_first_link() {
     restarted.at(0).await;
     assert_eq!(restarted.area.hub_status().state, "unreachable");
     assert_eq!(restarted.metric("fed.hub_state"), "unreachable");
+    assert_eq!(restarted.metric("fed.hub_never_linked"), false);
 
     restarted.area.apply_hub(HubView::None);
+    assert_eq!(restarted.metric("fed.hub_state"), "not_set_up");
+    assert_eq!(restarted.metric("fed.hub_never_linked"), false);
     restarted.area.apply_hub(HubView::Peer {
         fingerprint: NEW_HUB.to_owned(),
         spki_sha256: PIN.to_owned(),
@@ -652,6 +656,16 @@ async fn a_self_hub_only_reports_outage_after_its_first_link() {
     restarted.at(1).await;
     assert_eq!(restarted.area.hub_status().state, "not_set_up");
     assert_eq!(restarted.metric("fed.hub_state"), "not_set_up");
+}
+
+#[test]
+fn unreadable_hub_history_does_not_report_never_linked() {
+    let store_dir = tempfile::tempdir().unwrap();
+    std::fs::write(store_dir.path().join("last_linked_hub.json"), b"corrupt").unwrap();
+    let fixture = Fixture::with_store(Arc::new(NoLocalHub), Arc::new(AlwaysQuiet), store_dir);
+    fixture.area.apply_hub(HubView::None);
+    assert_eq!(fixture.metric("fed.hub_state"), "not_set_up");
+    assert_eq!(fixture.metric("fed.hub_never_linked"), false);
 }
 
 #[tokio::test]
@@ -1027,6 +1041,7 @@ async fn health_gains_fed_entries_and_keeps_everything_else() {
             "cause": "broker-unavailable",
             "fed.hub_kind": "none",
             "fed.hub_state": "not_set_up",
+            "fed.hub_never_linked": true,
             "fed.remote_state": "none",
             "fed.jwt_expires_at_ms": null,
         })

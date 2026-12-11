@@ -3537,7 +3537,7 @@ fn setup_prints_the_linger_hint_only_when_loginctl_reports_linger_off() {
 }
 
 #[test]
-fn setup_without_a_terminal_or_with_yes_skips_only_the_hub_without_a_choice() {
+fn setup_without_a_terminal_or_with_yes_does_not_ask_for_a_hub_choice() {
     let fixture = SetupFixture::installed("ck-setup-hub-choice");
     #[cfg(unix)]
     set_setup_managed_modes(&fixture);
@@ -3559,6 +3559,89 @@ fn setup_without_a_terminal_or_with_yes_skips_only_the_hub_without_a_choice() {
             .last()
             .is_some_and(|line| line.starts_with("Details: ")));
     }
+}
+
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_noninteractive_fresh_install_becomes_its_own_hub() {
+    let fixture = SetupFixture::fresh("ck-setup-auto-hub");
+    let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
+    let mut daemon = ScriptedDaemon::start("ck-setup-auto-hub", new_hub_steps()).await;
+    let output = fixture
+        .command(&index, &[])
+        .args(["setup", "--yes"])
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains(HUB_COMPLETED), "{stdout}");
+    assert!(!stdout.contains("Is this your first CortexKit computer"));
+    daemon.assert_complete().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_noninteractive_leaves_a_previously_linked_computer_alone() {
+    let fixture = SetupFixture::installed("ck-setup-linked-hub");
+    #[cfg(unix)]
+    set_setup_managed_modes(&fixture);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let mut daemon = ScriptedDaemon::start_sessions(
+        "ck-setup-linked-hub",
+        vec![
+            vec![setup_recovery_devices_read(no_hub_roster())],
+            vec![
+                read_no_hub(),
+                hub_health(json!({"fed.hub_state":"not_set_up","fed.hub_never_linked":false})),
+            ],
+        ],
+    )
+    .await;
+    let output = fixture
+        .command(&index, &[])
+        .args(["setup", "claustrum"])
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(!text(&output.stdout).contains("Message-bus hub:"));
+    daemon.assert_complete().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_noninteractive_skips_the_hub_when_connected_devices_is_missing() {
+    let fixture = SetupFixture::installed("ck-setup-no-connected-devices");
+    #[cfg(unix)]
+    set_setup_managed_modes(&fixture);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let mut hub_read = read_no_hub();
+    hub_read.action = ScriptedControlAction::Error(subc_protocol::ErrorBody::new(
+        "target_unavailable",
+        "fixture has no Connected Devices module",
+    ));
+    let mut recovery_read = setup_recovery_devices_read(no_hub_roster());
+    recovery_read.action = ScriptedControlAction::Error(subc_protocol::ErrorBody::new(
+        "target_unavailable",
+        "fixture has no Connected Devices module",
+    ));
+    let mut daemon = ScriptedDaemon::start_sessions(
+        "ck-setup-no-connected-devices",
+        vec![vec![recovery_read], vec![hub_read]],
+    )
+    .await;
+    let output = fixture
+        .command(&index, &[])
+        .args(["setup", "claustrum", "--yes"])
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("Message-bus hub: skipped — Connected Devices did not answer."),
+        "{stdout}"
+    );
+    daemon.assert_complete().await;
 }
 
 #[test]
@@ -3583,6 +3666,7 @@ fn setup_adding_a_computer_without_a_terminal_prints_only_the_join_reminder() {
     assert!(!stdout.contains("ck callosum pair --computer"));
     assert!(!stdout.contains("ck hub join"));
     assert!(!stdout.contains("hub set self"));
+    assert!(!stdout.contains("Message-bus hub:"));
 }
 
 #[test]
@@ -3685,6 +3769,61 @@ fn setup_hub_call(
     reply: Result<Value, subc_protocol::ErrorBody>,
 ) -> ScriptedControlStep {
     setup_call("setup-hub", module, method, params, reply)
+}
+
+const HUB_COMPLETED: &str =
+    "Message-bus hub: this computer is the hub; the shared registry is enabled.";
+
+fn no_hub_roster() -> Value {
+    json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]})
+}
+
+fn read_no_hub() -> ScriptedControlStep {
+    setup_hub_call(
+        "callosum",
+        "callosum.devices_read",
+        json!({}),
+        Ok(no_hub_roster()),
+    )
+}
+
+fn hub_health(metrics: Value) -> ScriptedControlStep {
+    ScriptedControlStep {
+        expected: ClientControlRequest::SupervisorHealthProbe {
+            module_id: "ckbus".into(),
+        },
+        action: ScriptedControlAction::Reply(Box::new(
+            ClientControlResponse::SupervisorHealthProbe {
+                module_id: "ckbus".into(),
+                status: subc_protocol::session::HealthStatus::Ok,
+                detail: None,
+                metrics: Some(metrics),
+                summary: None,
+            },
+        )),
+    }
+}
+
+fn new_hub_steps() -> Vec<ScriptedControlStep> {
+    vec![
+        read_no_hub(),
+        hub_health(json!({"fed.hub_state":"not_set_up","fed.hub_never_linked":true})),
+        setup_hub_call(
+            "callosum",
+            "callosum.hub_set",
+            json!({"self":true,"only_if_lone":true}),
+            Ok(json!({})),
+        ),
+        hub_health(
+            json!({"fed.hub_setup":"ready","fed.hub_state":"ok","fed.hub_never_linked":false}),
+        ),
+        setup_hub_call(
+            "entorhinal",
+            "identity_log.enable",
+            json!({}),
+            Ok(json!({"state":"enabled"})),
+        ),
+    ]
 }
 
 /// The vault recovery step reads Connected Devices first, to tell a first
@@ -5937,9 +6076,23 @@ fn upgrade_without_a_vault_prints_the_handoff_and_does_not_install_one() {
 
     let output = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&output, 0);
-    assert_eq!(text(&output.stdout), "the vault and message bus are not installed yet; run ck setup\nMessage hub entry: nothing changed (existing entry kept)\nNothing changed.\nBackup size: 0 bytes.\n");
+    assert_eq!(text(&output.stdout), "the vault and message bus are not installed yet; run ck setup\nMessage hub entry: nothing changed (existing entry kept)\nNothing changed.\nMessage-bus hub: skipped — the message bus is not installed.\nBackup size: 0 bytes.\n");
     assert!(vault.iter().all(|binary| !binary.exists()));
     assert_eq!(fs::read(&manifest).unwrap(), before);
+
+    let json = fixture
+        .command(&index, &["--json", "upgrade"])
+        .output()
+        .unwrap();
+    assert_exit(&json, 0);
+    let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(
+        report["hub_step"],
+        json!({
+            "status": "skipped",
+            "message": "Message-bus hub: skipped — the message bus is not installed."
+        })
+    );
 }
 
 #[cfg(unix)]

@@ -1003,7 +1003,8 @@ that were not health-checked at the deadline without failing on their account.
 stdout once the command has been accepted:
 
 ```text
-{schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number}
+{schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number,
+ hub_step?:{status:"completed"|"skipped"|"failed", message:string}}
 ```
 
 `backup` is true when the run recorded a backup or finished recovering a
@@ -1011,6 +1012,13 @@ previously recorded update. `backup_bytes` is the estimated backup size in
 whole bytes, or zero if no estimate was made. A preview can report a nonzero
 size with `backup:false`. Read the exit status for success or failure, not
 `backup`. Prompts, progress and diagnostics go to stderr, not stdout.
+
+`hub_step` reports the automatic first-hub step after a successful upgrade,
+or why it was skipped when a required module was missing or did not answer.
+It is absent for previews and when no change is needed or the message bus
+cannot verify that this computer has never linked to a hub. A failed hub step
+includes a retry command in `message` and does not change the upgrade's exit
+status. This step is outside `ck upgrade --undo`.
 
 ### `ck.upgrade.undo/v1`
 

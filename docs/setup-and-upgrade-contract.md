@@ -508,8 +508,11 @@ can complete the bus using the retained state.
 After the vault and local message bus are live, applying setup asks whether
 this is the first CortexKit computer or an additional computer. Without a
 terminal, with `--yes`, or when using the non-interactive `ckni` command, setup
-skips the hub step unless you pass `--first-computer` or `--add-computer`.
-Previews do not ask or make changes.
+uses the first-computer flow automatically if Connected Devices reports no hub
+and the live message bus reports `not_set_up` with no link history. An older
+message bus that doesn't report link history is not enough to start the flow.
+`--first-computer` and `--add-computer` keep their explicit behavior. Previews
+do not ask or make changes.
 
 For the first computer, setup makes it its own hub unless it is already the
 hub, then enables the shared registry. Setup waits briefly for the hub to
@@ -520,6 +523,11 @@ has started once, because Prefrontal's first start records which agents
 already exist; if setup reports that, start Prefrontal and then run
 `ck projects log enable`. For an additional computer, setup does not
 create a hub; it prints the enrollment and pairing commands instead.
+
+After the install lock is released, applying `ck upgrade` uses the same
+automatic first-hub rule. It skips the step if a required module is missing.
+The hub step is reported separately: its failure does not roll back the upgrade
+or change its exit status, and `ck upgrade --undo` does not undo the hub choice.
 
 ## AFT conversion
 

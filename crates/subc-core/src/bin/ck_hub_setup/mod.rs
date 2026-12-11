@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use serde::Serialize;
 use serde_json::{json, Value};
 use subc_control::ClientControlRequest;
 use subc_core::setup::{
@@ -21,6 +22,11 @@ mod join;
 pub(super) use join::{join_other_computers, JOIN_REMINDER};
 
 const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or `ck setup join` to join your other computers.";
+const HUB_COMPLETED: &str =
+    "Message-bus hub: this computer is the hub; the shared registry is enabled.";
+const BUS_NOT_INSTALLED: &str = "Message-bus hub: skipped — the message bus is not installed.";
+const BUS_UNAVAILABLE: &str = "Message-bus hub: skipped — the message bus did not answer.";
+const DEVICES_UNAVAILABLE: &str = "Message-bus hub: skipped — Connected Devices did not answer.";
 
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY_ENABLE: &str = "identity_log.enable";
@@ -161,6 +167,14 @@ async fn read_devices(calls: &mut impl ModuleCalls) -> Result<Value, NotDone> {
         .call(callosum::MODULE, callosum::DEVICES_READ, json!({}))
         .await
         .map_err(|_| unavailable(Step::Hub))
+}
+
+fn read_hub(body: &Value) -> Result<Hub, NotDone> {
+    callosum::hub(body).map_err(|reason| NotDone {
+        step: Step::Hub,
+        reason: reason.into(),
+        remedy: HUB_REMEDY,
+    })
 }
 
 fn retry_delay(method: &str, refusal: &ErrorBody) -> Option<Duration> {
@@ -374,28 +388,57 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
 
 async fn first_computer(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
     let body = read_devices(calls).await?;
-    let hub = callosum::hub(&body).map_err(|reason| NotDone {
-        step: Step::Hub,
-        reason: reason.into(),
-        remedy: HUB_REMEDY,
-    })?;
+    let hub = read_hub(&body)?;
     make_first_hub(calls, hub).await
 }
 
-async fn upgrade_computer(calls: &mut impl ModuleCalls) -> Option<Result<(), NotDone>> {
-    let roster = read_devices(calls).await.ok()?;
-    let hub = callosum::hub(&roster).ok()?;
-    if hub == Hub::Other || callosum::has_other_computer(&roster).ok()? {
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum HubStep {
+    Completed { message: &'static str },
+    Skipped { message: &'static str },
+    Failed { message: String },
+}
+
+async fn automatic_hub(calls: &mut impl ModuleCalls, json: bool) -> Option<HubStep> {
+    let body = match read_devices(calls).await {
+        Ok(body) => body,
+        Err(_) => return Some(skip(DEVICES_UNAVAILABLE, json)),
+    };
+    let hub = match read_hub(&body) {
+        Ok(hub) => hub,
+        Err(error) => return Some(report(Err(error), json, true)),
+    };
+    if hub != Hub::Missing {
         return None;
     }
-    Some(make_first_hub(calls, hub).await)
+    let health = match calls.hub_health().await {
+        Ok(health) => health,
+        Err(_) => return Some(skip(BUS_UNAVAILABLE, json)),
+    };
+    let metrics = &health["metrics"];
+    // Not set up can also mean the previous hub choice was removed. An older
+    // bus that doesn't report its link history cannot distinguish those cases.
+    if metrics["fed.hub_state"] != "not_set_up" || metrics["fed.hub_never_linked"] != true {
+        return None;
+    }
+    Some(report(make_first_hub(calls, hub).await, json, true))
 }
 
 async fn connect(subc: Option<&Path>) -> Result<CkClient, CkError> {
     CkClient::connect(discover_connection_file(subc)?).await
 }
 
-fn report(result: Result<(), NotDone>, json: bool) {
+fn skip(message: &'static str, json: bool) -> HubStep {
+    if json {
+        eprintln!("{message}");
+    } else {
+        presentation::important(message);
+    }
+    HubStep::Skipped { message }
+}
+
+fn report(result: Result<(), NotDone>, json: bool, automatic: bool) -> HubStep {
     match &result {
         Ok(()) => presentation::done(Component::Core, "installed, running"),
         Err(error) => {
@@ -409,17 +452,27 @@ fn report(result: Result<(), NotDone>, json: bool) {
             presentation::emit_with_stream(event(false), event(true));
         }
     }
-    let message = match result {
-        Ok(()) => {
-            "Message-bus hub: this computer is the hub; the shared registry is enabled.".into()
-        }
-        Err(error) => error.to_string(),
+    let step = match result {
+        Ok(()) => HubStep::Completed {
+            message: HUB_COMPLETED,
+        },
+        Err(error) => HubStep::Failed {
+            message: error.to_string(),
+        },
+    };
+    let message = match &step {
+        HubStep::Completed { message } => message,
+        HubStep::Failed { message } => message.as_str(),
+        HubStep::Skipped { message } => message,
     };
     if json {
         eprintln!("{message}");
+    } else if automatic && matches!(step, HubStep::Completed { .. }) {
+        presentation::important(message);
     } else {
-        subc_core::setup::presentation::notice(message);
+        presentation::notice(message);
     }
+    step
 }
 
 /// The hub question, as both the plain prompt and the setup screen ask it.
@@ -471,13 +524,14 @@ pub(super) fn ask_on_terminal() -> Option<SetupComputer> {
 }
 
 /// Provisions the first computer's hub only when requested.
-pub(super) async fn run_first_computer(first: bool) {
+pub(super) async fn run_first_computer(subc: Option<&Path>, first: bool) {
     if first {
         report(
-            match connect(None).await {
+            match connect(subc).await {
                 Ok(mut calls) => first_computer(&mut calls).await,
                 Err(_) => Err(unavailable(Step::Hub)),
             },
+            false,
             false,
         );
     } else {
@@ -485,12 +539,16 @@ pub(super) async fn run_first_computer(first: bool) {
     }
 }
 
-pub(super) async fn run_upgrade(subc: Option<&Path>, json: bool) {
-    if let Ok(mut calls) = connect(subc).await {
-        if let Some(result) = upgrade_computer(&mut calls).await {
-            report(result, json);
-        }
+pub(super) async fn run_automatic(
+    subc: Option<&Path>,
+    bus_installed: bool,
+    json: bool,
+) -> Option<HubStep> {
+    if !bus_installed {
+        return Some(skip(BUS_NOT_INSTALLED, json));
     }
+    let mut calls = connect(subc).await.ok()?;
+    automatic_hub(&mut calls, json).await
 }
 
 #[cfg(test)]
@@ -502,6 +560,7 @@ mod tests {
         requests: Vec<String>,
         hub: Value,
         devices: Value,
+        eligibility_health: Option<Value>,
         set_failure: Option<ErrorBody>,
         health_states: VecDeque<&'static str>,
         registry_failures: VecDeque<&'static str>,
@@ -514,6 +573,7 @@ mod tests {
                 requests: Vec::new(),
                 hub: Value::Null,
                 devices: json!({"self":{"fingerprint":"local"},"devices":[]}),
+                eligibility_health: None,
                 set_failure: None,
                 health_states: VecDeque::new(),
                 registry_failures: VecDeque::new(),
@@ -525,6 +585,9 @@ mod tests {
     impl ModuleCalls for FakeModules {
         async fn hub_health(&mut self) -> Result<Value, CallFailure> {
             self.requests.push("ckbus/health".into());
+            if let Some(health) = self.eligibility_health.take() {
+                return Ok(json!({"metrics":health}));
+            }
             let state = self.health_states.pop_front().unwrap_or("ready");
             if state == "roaming" {
                 return Ok(
@@ -778,40 +841,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upgrade_leaves_computers_with_a_paired_computer_alone() {
-        for hub in [json!(null), json!({"source":"self"})] {
-            for row in [
-                json!({"device_class":"computer","trust":"suspended"}),
-                json!({"device_class":"computer","trust":"tombstoned"}),
-                json!({"device_class":"unknown","trust":"verified"}),
-            ] {
-                let mut calls = FakeModules {
-                    hub: hub.clone(),
-                    devices: json!({"devices":[row]}),
-                    ..FakeModules::default()
-                };
-                assert!(upgrade_computer(&mut calls).await.is_none());
-                assert_eq!(calls.requests, ["callosum/callosum.devices_read"]);
-            }
+    async fn automatic_hub_leaves_any_selected_hub_alone() {
+        for hub in [json!({"source":"self"}), json!({"source":"peer"})] {
+            let mut calls = FakeModules {
+                hub,
+                ..FakeModules::default()
+            };
+            assert!(automatic_hub(&mut calls, false).await.is_none());
+            assert_eq!(calls.requests, ["callosum/callosum.devices_read"]);
         }
     }
 
     #[tokio::test]
-    async fn upgrade_bootstraps_a_lone_computer_even_with_apps_paired() {
-        for hub in [json!(null), json!({"source":"self"})] {
+    async fn automatic_hub_requires_both_not_set_up_and_positive_evidence_of_no_history() {
+        for health in [
+            json!({"fed.hub_state":"not_set_up","fed.hub_never_linked":false}),
+            json!({"fed.hub_state":"not_set_up"}),
+            json!({"fed.hub_state":"moving","fed.hub_never_linked":true}),
+        ] {
             let mut calls = FakeModules {
-                hub: hub.clone(),
-                devices: json!({"devices":[{"device_class":"phone"},{"device_class":"sim"},{"device_class":"app"}]}),
+                eligibility_health: Some(health),
                 ..FakeModules::default()
             };
-            upgrade_computer(&mut calls).await.unwrap().unwrap();
-            let mut expected = vec!["callosum/callosum.devices_read"];
-            if hub.is_null() {
-                expected.push("callosum/callosum.hub_set");
-            }
-            expected.push("ckbus/health");
-            expected.push("entorhinal/identity_log.enable");
-            assert_eq!(calls.requests, expected);
+            assert!(automatic_hub(&mut calls, false).await.is_none());
+            assert_eq!(
+                calls.requests,
+                ["callosum/callosum.devices_read", "ckbus/health"]
+            );
         }
     }
 

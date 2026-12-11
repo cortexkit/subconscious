@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.124
+
+- Unattended `ck setup` and `ck upgrade` make the computer its own message hub if no hub is selected and the message bus confirms it has never linked to one. Existing links and `ck setup --add-computer` keep their behavior. Upgrade reports the hub step separately without rolling back a successful install if the step fails.
+
 ## 0.24.123
 
 - Add `ck app open` and Linux app verification diagnostics in `ck doctor`. On Linux, explicitly selecting Alfonso Desktop in `ck setup` installs the app, its page-view helper, and a desktop launcher. Setup and upgrade keep the signed release index used to verify the app. Windows and Linux support `ck app trust`, `ck app list`, and revocation by checksum prefix or path; `ck doctor` reports daemon app launch reasons.

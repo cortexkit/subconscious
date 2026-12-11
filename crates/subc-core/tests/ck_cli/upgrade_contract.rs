@@ -29,6 +29,91 @@ fn upgrade_preview_prints_one_json_document_and_no_progress_on_stdout() {
     assert!(text(&output.stderr).contains("Backup size: 0 bytes.\n"));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upgrade_hub_step_creates_a_hub_after_apply() {
+    let (output, mut daemon) = upgrade_with_hub_steps(new_hub_steps()).await;
+    assert_exit(&output, 0);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["backup"], true);
+    assert_eq!(
+        report["hub_step"],
+        json!({"status":"completed","message":HUB_COMPLETED})
+    );
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.find("Done.").unwrap() < stderr.find(HUB_COMPLETED).unwrap(),
+        "{stderr}"
+    );
+    daemon.assert_complete().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upgrade_hub_step_leaves_a_previously_linked_computer_alone() {
+    let (output, mut daemon) = upgrade_with_hub_steps(vec![
+        read_no_hub(),
+        hub_health(json!({"fed.hub_state":"not_set_up","fed.hub_never_linked":false})),
+    ])
+    .await;
+    assert_exit(&output, 0);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report.get("hub_step").is_none());
+    assert!(!text(&output.stderr).contains("Message-bus hub:"));
+    daemon.assert_complete().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upgrade_hub_step_refusal_reports_retry_without_failing_the_upgrade() {
+    let (output, mut daemon) = upgrade_with_hub_steps(vec![
+        read_no_hub(),
+        hub_health(json!({"fed.hub_state":"not_set_up","fed.hub_never_linked":true})),
+        setup_hub_call(
+            "callosum",
+            "callosum.hub_set",
+            json!({"self":true,"only_if_lone":true}),
+            Err(subc_protocol::ErrorBody::new(
+                "fed_operator_confirmation_refused",
+                "fixture decline",
+            )),
+        ),
+    ])
+    .await;
+    assert_exit(&output, 0);
+    let message = "Message-bus hub: not done — hub approval was declined or unavailable. Run `ck callosum hub set self` later.";
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["hub_step"],
+        json!({"status":"failed","message":message})
+    );
+    assert!(text(&output.stderr).contains(message));
+    daemon.assert_complete().await;
+}
+
+async fn upgrade_with_hub_steps(steps: Vec<ScriptedControlStep>) -> (Output, ScriptedDaemon) {
+    let (mut fixture, index, _, config, before_config) = super::upgrade_backup::setup();
+    let daemon = ScriptedDaemon::start_sessions(
+        "upgrade-hub-step",
+        vec![
+            vec![ScriptedControlStep {
+                expected: ClientControlRequest::CatalogList { module_id: None },
+                action: ScriptedControlAction::Reply(Box::new(
+                    ClientControlResponse::CatalogList {
+                        generation: 1,
+                        modules: Vec::new(),
+                        subc_ops: Vec::new(),
+                    },
+                )),
+            }],
+            steps,
+        ],
+    )
+    .await;
+    fixture.connection_file = daemon.connection_file_path.clone();
+    let output = super::upgrade_backup::run(&fixture, &index, &[], 2 << 30);
+    assert_exit(&output, 0);
+    assert_ne!(fs::read(config).unwrap(), before_config);
+    (output, daemon)
+}
+
 fn seed_update(root: &Path, id: &str, title: &str, at: u64, stores: &[&str]) -> Vec<PathBuf> {
     let dir = root.join("windows").join(id);
     fs::create_dir_all(&dir).unwrap();

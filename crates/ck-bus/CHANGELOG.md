@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.52
+
+- Report whether the computer has never linked to a message hub in the live health probe, so unattended setup will not overwrite a previous hub choice.
+
 ## 0.13.51
 
 - cortexkit-bus-naming 0.5.16: grant prefrontal the live

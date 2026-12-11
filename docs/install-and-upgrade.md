@@ -82,8 +82,10 @@ user-owned settings; it can repair entries for a bus it already manages.
 
 After the vault and local bus are running, interactive `ck setup` asks whether
 this is your first CortexKit computer. The bootstrap installers leave that
-choice to setup. Setup can run unattended without setting up a hub; pass
-`--first-computer` or `--add-computer` to give it an answer.
+choice to setup. Unattended setup makes this computer its own hub if it has no
+hub and has never linked to one. Use `--add-computer` to join your other computers
+instead. After applying updates, `ck upgrade` uses the same rule and leaves
+existing hubs alone.
 On the first computer, setup makes it the hub and
 starts the shared registry. If either needs your approval and cannot finish,
 setup reports what to run later. Local features still work; shared rooms,

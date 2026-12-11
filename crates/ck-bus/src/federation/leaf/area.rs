@@ -426,6 +426,7 @@ impl LeafArea {
         let mut metrics = Map::new();
         metrics.insert("fed.hub_kind".into(), json!(inner.hub.kind()));
         metrics.insert("fed.hub_state".into(), json!(inner.hub_state()));
+        metrics.insert("fed.hub_never_linked".into(), json!(inner.never_linked()));
         metrics.insert("fed.remote_state".into(), json!(inner.remote_state));
         metrics.insert(
             "fed.jwt_expires_at_ms".into(),

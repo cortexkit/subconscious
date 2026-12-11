@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.61.2
+
+- Log routes closed after a planned module exit at INFO instead of WARN. Name
+  both the module that opened the route and its target. The `route.closed` wire
+  reason is unchanged.
+
 ## 0.61.1
 
 - Log a WARN with the module id, code and reason whenever the daemon refuses a

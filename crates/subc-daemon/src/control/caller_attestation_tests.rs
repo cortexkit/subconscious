@@ -366,7 +366,7 @@ async fn relay_seams_authority_change_preserves_each_openers_close_reasons() {
         let reply = open_reply(opener).await;
         assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
     }
-    rig.handler.change_spawn_authority(&spawn.authority);
+    rig.handler.change_spawn_authority(&spawn.authority, false);
     assert!(
         spawn.authority.alive(),
         "a live authority change, not an exit"
@@ -891,7 +891,8 @@ async fn caller_attestation_stale_caller_epoch_settles_as_a_refusal() {
     let bind = next_bind(&mut target).await;
     assert_eq!(body(&bind)["caller"]["authority_epoch"], 0);
     // The caller's authority changes after it was captured for this bind.
-    rig.handler.change_spawn_authority(&rig.spawn.authority);
+    rig.handler
+        .change_spawn_authority(&rig.spawn.authority, false);
     ack(&mut target, &bind).await;
     let reply = open_reply(&mut own).await;
     assert_eq!(reply.header.ty, FrameType::Error, "{}", text(&reply));
@@ -913,7 +914,7 @@ async fn caller_attestation_stale_target_epoch_settles_without_closing_the_modul
     let mut opener = Net::new(rig.router.clone()).await;
     opener.send(open_frame("stale-target", false, None)).await;
     let bind = next_bind(&mut target).await;
-    rig.handler.change_spawn_authority(&spawn.authority);
+    rig.handler.change_spawn_authority(&spawn.authority, false);
     ack(&mut target, &bind).await;
     let reply = open_reply(&mut opener).await;
     assert_eq!(reply.header.ty, FrameType::Error, "{}", text(&reply));
@@ -944,7 +945,8 @@ async fn caller_attestation_authority_change_closes_unscoped_routes_of_the_spawn
     assert_eq!(caller.unwrap().key, rig.spawn.authority.key());
     assert_eq!(target_pair.unwrap().key, target_spawn.authority.key());
 
-    rig.handler.change_spawn_authority(&rig.spawn.authority);
+    rig.handler
+        .change_spawn_authority(&rig.spawn.authority, false);
     let closed = loop {
         let frame = own.recv().await.expect("route.closed push");
         if frame.header.ty == FrameType::Push && body(&frame)["op"] == "route.closed" {
@@ -969,6 +971,83 @@ async fn caller_attestation_authority_change_closes_unscoped_routes_of_the_spawn
         .forwarding
         .route_authority_for_test(connection_of(&rig, &own))
         .is_empty());
+}
+
+#[tokio::test]
+async fn caller_attestation_route_close_log_distinguishes_planned_restart_from_unplanned_exit() {
+    const CALLER: &str = "claims-module";
+    const TARGET: &str = "exit-log-target";
+    for (planned, expected_level, exit_kind) in [
+        (true, tracing::Level::INFO, "planned"),
+        (false, tracing::Level::WARN, "unplanned"),
+    ] {
+        let rig = rig().await;
+        let mut target = unsupervised_target(&rig, TARGET, &[]).await;
+        // A nonce opener uses a separate connection that survives the primary
+        // registration ending long enough to receive route.closed.
+        let mut opener = Net::new(rig.router.clone()).await;
+        let launch_nonce = rig.handler.supervisor.spawn_nonce(CALLER).unwrap();
+        opener
+            .send(open_frame(
+                TARGET,
+                false,
+                Some(subc_control::ConsumerIdentity {
+                    module_id: CALLER.into(),
+                    launch_nonce,
+                }),
+            ))
+            .await;
+        let bind = next_bind(&mut target).await;
+        ack(&mut target, &bind).await;
+        let reply = open_reply(&mut opener).await;
+        assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
+
+        let connection = rig.primary.connection.id();
+        let capture_exit = || {
+            crate::test_logs::capture("subc_daemon::control::caller_attestation", || {
+                rig.spawn.retire();
+                rig.handler.cleanup_connection(connection).unwrap();
+            })
+        };
+        let logs = if planned {
+            let module = rig.handler.supervisor.get(CALLER).unwrap();
+            let (restart, logs) = tokio::join!(module.restart(Some(0)), async {
+                let forwarding = &rig.handler.forwarding;
+                let endpoint = forwarding
+                    .module_endpoint_for_connection(connection)
+                    .unwrap()
+                    .unwrap();
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !forwarding.endpoint_is_draining(endpoint).unwrap() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the supervisor must begin the restart drain before exit");
+                capture_exit()
+            });
+            restart.unwrap();
+            logs
+        } else {
+            capture_exit()
+        };
+
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        let (level, fields) = &logs[0];
+        assert_eq!(*level, expected_level, "{fields:?}");
+        assert_eq!(fields["spawn_module_id"], CALLER);
+        assert_eq!(
+            fields["spawn"],
+            rig.spawn.authority.spawn_number().to_string()
+        );
+        assert_eq!(fields["target_module_id"], TARGET);
+        assert_eq!(fields["exit_kind"], exit_kind);
+
+        let closed = opener.recv().await.expect("route.closed push");
+        assert_eq!(closed.header.ty, FrameType::Push);
+        assert_eq!(body(&closed)["op"], "route.closed");
+        assert_eq!(body(&closed)["reason"], "crash");
+    }
 }
 
 #[tokio::test]

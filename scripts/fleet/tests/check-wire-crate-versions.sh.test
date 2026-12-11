@@ -86,7 +86,7 @@ run_check() {
 
 assert_stale_requirement() {
   run_check 1
-  if ! printf '%s\n' "$output" | grep -Eq 'subc-daemon.*subc-protocol.*0\.33\.1.*0\.33\.2'; then
+  if ! grep -Eq 'subc-daemon.*subc-protocol.*0\.33\.1.*0\.33\.2' <<<"$output"; then
     printf 'Missing dependent, dependency, requirement and new version in diagnostic:\n%s\n' "$output" >&2
     return 1
   fi
@@ -218,7 +218,7 @@ TOML
   printf 'pub fn changed_consumer() {}\n' >> consumer/src/lib.rs
   commit_changes
   run_check 1
-  printf '%s\n' "$output" | grep -Eq 'consumer.*subc-protocol.*0\.33\.1.*0\.33\.2'
+  grep -Eq 'consumer.*subc-protocol.*0\.33\.1.*0\.33\.2' <<<"$output"
 }
 
 published_decoder_fixture() {
@@ -281,7 +281,7 @@ incompatible_step_under_patch_bump() {
   incompatible_step_fixture 0.37.9 incompatible_step_under_patch_bump
   commit_changes
   run_check 1
-  if ! printf '%s\n' "$output" | grep -Eq 'subc-daemon: moved subc-protocol from \^?0\.33\.1 to \^?0\.34\.0.*0\.37\.8 -> 0\.37\.9'; then
+  if ! grep -Eq 'subc-daemon: moved subc-protocol from \^?0\.33\.1 to \^?0\.34\.0.*0\.37\.8 -> 0\.37\.9' <<<"$output"; then
     printf 'Missing the incompatible-step diagnostic:\n%s\n' "$output" >&2
     return 1
   fi

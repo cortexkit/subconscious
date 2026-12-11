@@ -1249,7 +1249,7 @@ has_linker_identifier() {
   local id
   id=$(codesign -dvv "$1" 2>&1 | sed -n 's/^Identifier=//p' | head -1)
   [ "$(codesign -dvv "$1" 2>&1 | grep -c '^Signature=adhoc')" -gt 0 ] \
-    && printf '%s' "$id" | grep -qE -- '-[0-9a-f]{16,}$'
+    && grep -qE -- '-[0-9a-f]{16,}$' <<<"$id"
 }
 posture_for_linker_signed() {
   local f bare

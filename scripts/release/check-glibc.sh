@@ -14,7 +14,7 @@ for binary in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-pytho
     readelf --file-header "$path" >/dev/null
     segments=$(readelf --program-headers --wide "$path")
     dynamic=$(readelf --dynamic --wide "$path")
-    if printf '%s\n%s\n' "$segments" "$dynamic" | grep -Eq 'INTERP|\(NEEDED\)'; then
+    if grep -Eq 'INTERP|\(NEEDED\)' <<<"$segments"$'\n'"$dynamic"; then
       echo "${binary}: expected a static ELF (no interpreter or shared libraries)" >&2
       exit 1
     fi

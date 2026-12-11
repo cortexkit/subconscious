@@ -838,7 +838,7 @@ while true; do
       # because it looks like a flake from the outside: the commit did not
       # change, CI resolved sibling repositories to different versions, and no
       # amount of retrying moves a lockfile - the fix is a bump commit.
-      if [ -n "$failing" ] && printf '%s\n' "$failing" | grep -Eqi "$skew_pattern"; then
+      if [ -n "$failing" ] && grep -Eqi "$skew_pattern" <<<"$failing"; then
         printf 'red is a version/lock skew, not contention: this terminates in a lockfile bump commit, not a retry\n' >&2
       fi
       printf 'train-push: run %s\n' "$run_url" >&2

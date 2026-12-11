@@ -16,7 +16,7 @@ fail() {
 all_identities="$(security find-identity -v -p codesigning)"
 developer_id_identities="$(printf '%s\n' "$all_identities" | awk -F'"' '$2 ~ /^Developer ID Application:/ { print $2 }')"
 if [[ -z "$developer_id_identities" ]]; then
-  if printf '%s\n' "$all_identities" | grep -Fq '"Apple Development:'; then
+  if grep -Fq '"Apple Development:' <<<"$all_identities"; then
     fail "refusing release: only an Apple Development identity is available; a Developer ID Application identity is required"
   fi
   fail "refusing release: no Developer ID Application signing identity is available"
@@ -26,7 +26,7 @@ if [[ -n "${DEVELOPER_ID_APPLICATION_IDENTITY:-}" ]]; then
   if [[ "$DEVELOPER_ID_APPLICATION_IDENTITY" != "Developer ID Application:"* ]]; then
     fail "refusing release: configured signing identity is not a Developer ID Application identity"
   fi
-  if ! printf '%s\n' "$developer_id_identities" | grep -Fqx -- "$DEVELOPER_ID_APPLICATION_IDENTITY"; then
+  if ! grep -Fqx -- "$DEVELOPER_ID_APPLICATION_IDENTITY" <<<"$developer_id_identities"; then
     fail "refusing release: configured Developer ID Application identity is not available in the keychain"
   fi
   identity="$DEVELOPER_ID_APPLICATION_IDENTITY"

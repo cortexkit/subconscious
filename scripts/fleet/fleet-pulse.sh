@@ -144,7 +144,7 @@ except Exception:
   fi
   if [ -n "$cfg_ids" ]; then
     absent=$(printf '%s\n' "$cfg_ids" | while IFS= read -r mid; do
-      printf '%s\n' "$health" | grep -q "[[:space:]●]$mid[[:space:]]\|^$mid[[:space:]]\|● $mid\b" || printf '%s ' "$mid"
+      grep -q "[[:space:]●]$mid[[:space:]]\|^$mid[[:space:]]\|● $mid\b" <<<"$health" || printf '%s ' "$mid"
     done)
     if [ -n "$absent" ]; then
       printf '  %s ok  -- CONFIGURED BUT ABSENT FROM HEALTH: %s(daemon never spawned it, or it died unregistered -- check ck module status <id>)\n' "$ok_count" "$absent"
@@ -1015,7 +1015,7 @@ for _root in ${_hr_roots[@]+"${_hr_roots[@]}"}; do
     [ -d "$_repo" ] || continue
     _repo_name=$(basename "$_repo")
     [ -e "$_repo/Cargo.toml" ] || ls "$_repo"/crates/*/Cargo.toml >/dev/null 2>&1 || continue
-    printf '%b' "$_hr_seen" | grep -qxF "$_repo_name" && continue
+    grep -qxF "$_repo_name" <<<"$(printf '%b' "$_hr_seen")" && continue
     _hr_seen="$_hr_seen$_repo_name\n"
     hr_examined=$((hr_examined+1))
     hr_examined_now="$hr_examined_now$_repo_name\n"
@@ -1043,7 +1043,7 @@ hr_prev_examined=$(cat "$hr_examined_prev_file" 2>/dev/null || true)
 # A missing or malformed companion state cannot distinguish absence from
 # migration. Treat it as a baseline rather than printing an invented transition.
 if [ -z "$hr_prev_examined" ] \
-  || printf '%s\n%s\n' "$hr_prev" "$hr_prev_examined" | grep -q '[^[:alnum:]_.-]'; then
+  || grep -q '[^[:alnum:]_.-]' <<<"$hr_prev"$'\n'"$hr_prev_examined"; then
   hr_prev=""; hr_prev_examined=""
 fi
 if [ "$hr_examined" -lt 8 ]; then
@@ -1062,7 +1062,7 @@ else
     || [ "$hr_now" != "$hr_prev" ] || [ "$hr_examined_now" != "$hr_prev_examined" ]; then
     while IFS= read -r _gap; do
       [ -n "$_gap" ] || continue
-      if printf '%s\n' "$hr_prev" | grep -qxF "$_gap"; then
+      if grep -qxF "$_gap" <<<"$hr_prev"; then
         echo "  CENSUS GAP: $_gap was in the hand-rolled population and is no longer FOUND by the scan (moved? renamed? check FLEET_PULSE_ROOTS) -- NOT evidence of SDK adoption"
       else
         echo "  CENSUS GAP: $_gap was examined by the census and is no longer FOUND by the scan (moved? renamed? check FLEET_PULSE_ROOTS)"
@@ -1232,7 +1232,7 @@ for f in "$BIN"/*; do
   # husks the line exists to surface. The husk report only means something when
   # deliberate deploy-ritual residue cannot reach it.
   case "$b" in *.bak|*.bak-*|*.broken-*|*pre-*|*staged-*|*rollback*|*reclamation*|*.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T*) skipped=$((skipped + 1)); continue ;; esac
-  printf '%s\n' "$checked" | grep -qx "$b" && continue
+  grep -qx "$b" <<<"$checked" && continue
   extra=$((extra + 1))
   owner=$(printf '%s\n' "$bin_owner" | awk -v b="$b" '$1==b {print $2; exit}')
   if [ -z "$owner" ]; then

@@ -305,6 +305,7 @@ pub struct ControlHandler {
     /// deadline, so the loop can wait without ticking while no live scope has
     /// one. A permit is stored when nothing waits, so no wake is lost.
     scope_deadline_added: Arc<tokio::sync::Notify>,
+    scope_expiry_requested: Arc<scope_expiry::ScopeExpiryRequest>,
     /// The configured `scope_authority_owners`, kept so a rescan can report a
     /// changed value as needing a daemon restart; rescan never applies it.
     scope_authority_owners: Vec<String>,
@@ -553,6 +554,7 @@ impl ControlHandler {
                 crate::daemon_config::default_scope_authority_owners(),
             ))),
             scope_deadline_added: Arc::new(tokio::sync::Notify::new()),
+            scope_expiry_requested: Arc::default(),
             scope_authority_owners: crate::daemon_config::default_scope_authority_owners(),
             flow_scope_authority_owners: Vec::new(),
             federated_scope_owner: crate::daemon_config::default_federated_scope_owner(),

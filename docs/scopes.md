@@ -335,6 +335,10 @@ The evaluation points are:
 - **`route.open` admission:** after finding the live epoch and before checking the carrier,
   a passed deadline refuses the open as `scope_not_live`, naming the ref and passed deadline.
   Admission does not mutate the table, and `scope_expired` is not a route-open code.
+- **Request admission on an open route:** at or after the scope's deadline, the daemon
+  refuses new requests with `unknown_channel`, just as after a sweep has closed the route.
+  The refusal prompts an immediate expiry sweep for normal route closure. Requests already
+  admitted are not subject to the deadline check.
 
 `scope.describe` does not evaluate expiry: it may still report a past-deadline scope as `live`
 until a sweep. It returns `expires_at_ms` when set; the bind stamp carries that deadline only
@@ -342,7 +346,7 @@ to a target declaring `call-modes/v1` (section 4a). The deadline is fixed per ep
 bind-time value stays exact. A `scope.watch` on the epoch receives `ended` after
 a sweep expires it. Without a watch the owner learns through describe,
 `scope_expired`, or `ended` in a call whose own sweep ended the scope.
-A periodic sweep's ends do not appear in a later
+A periodic or request-triggered sweep's ends do not appear in a later
 call's `ended` reply.
 
 Expiry tombstones retain their cause: re-sending that ref@epoch, even without a deadline,

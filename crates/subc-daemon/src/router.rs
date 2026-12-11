@@ -1767,21 +1767,29 @@ impl Router {
                         .handle_route_goodbye(ctx.connection_id, channel, epoch)?;
                     return Ok(());
                 }
-                return self.forward_backend.handle_bound(frame, route).await;
+                if frame.header.ty != FrameType::Request
+                    || !route
+                        .scope
+                        .as_ref()
+                        .is_some_and(|scope| self.control.scope_expired_on_request(scope))
+                {
+                    return self.forward_backend.handle_bound(frame, route).await;
+                }
+                // Refuse the request just as if the expiry sweep already removed the route.
             }
-            DataRoute::Client(DataRouteState::Absent) => {}
-        }
-
-        if let Some(backend) = self.backends.get(&channel) {
-            return backend.handle(ctx.clone(), frame).await.inspect_err(|_| {
-                self.forwarding.warn_frame_drop(
-                    ctx.connection_id,
-                    channel,
-                    epoch,
-                    "client_to_backend",
-                    "endpoint_gone",
-                );
-            });
+            DataRoute::Client(DataRouteState::Absent) => {
+                if let Some(backend) = self.backends.get(&channel) {
+                    return backend.handle(ctx.clone(), frame).await.inspect_err(|_| {
+                        self.forwarding.warn_frame_drop(
+                            ctx.connection_id,
+                            channel,
+                            epoch,
+                            "client_to_backend",
+                            "endpoint_gone",
+                        );
+                    });
+                }
+            }
         }
         self.forwarding.warn_frame_drop(
             ctx.connection_id,

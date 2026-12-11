@@ -10840,6 +10840,16 @@ mod scopes {
                 body["identity"]["project_root"] = serde_json::json!(root);
                 frame.body = serde_json::to_vec(&body).unwrap();
             }
+            self.relay_open(target, ctx, rx, frame).await
+        }
+
+        async fn relay_open(
+            &mut self,
+            target: &str,
+            ctx: RouteCtx,
+            rx: mpsc::Receiver<crate::router::OutboundFrame>,
+            frame: Frame,
+        ) -> Relayed {
             let handler = self.handler.clone();
             let task_ctx = ctx.clone();
             let task = tokio::spawn(async move {

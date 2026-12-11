@@ -342,10 +342,11 @@ struct ScopeBindLease {
     presence: Option<Arc<std::sync::atomic::AtomicBool>>,
     served_modules: Arc<std::sync::Mutex<BTreeSet<String>>>,
     /// The scope's absolute deadline when the bind was admitted, and the wall
-    /// clock the scope table judges expiry by, so the commit can refuse a bind
-    /// that outlived its scope without taking the scope lock again.
+    /// clock the scope table judges expiry by. Bind commit and live request
+    /// admission both check these without taking the scope lock again.
     expires_at_ms: Option<u64>,
     wall_clock: LeaseWallClock,
+    expiry_requested: std::sync::atomic::AtomicBool,
 }
 
 struct LeaseWallClock(Arc<dyn Fn() -> u64 + Send + Sync>);
@@ -408,14 +409,26 @@ impl BoundScope {
         self._lease.release();
     }
 
+    /// The elapsed deadline and the wall time at which it was observed.
+    pub(crate) fn observed_expiry(&self) -> Option<(u64, u64)> {
+        let deadline = self._lease.expires_at_ms?;
+        let now = (self._lease.wall_clock.0)();
+        (deadline <= now).then_some((deadline, now))
+    }
+
+    /// Only the first request to observe expiry on this bind needs to wake the sweep.
+    pub(crate) fn request_expiry_once(&self) -> bool {
+        !self
+            ._lease
+            .expiry_requested
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The refusal for a bind whose scope's absolute deadline has passed by
     /// the scope table's wall clock, even if no expiry sweep has published
     /// that yet. It is the refusal an open gets when it arrives after expiry.
     pub(crate) fn deadline_refusal(&self) -> Option<subc_protocol::ErrorBody> {
-        let deadline = self
-            ._lease
-            .expires_at_ms
-            .filter(|deadline| *deadline <= (self._lease.wall_clock.0)())?;
+        let (deadline, _) = self.observed_expiry()?;
         Some(subc_protocol::ErrorBody::new(
             error_codes::SCOPE_NOT_LIVE,
             format!(
@@ -1000,7 +1013,10 @@ impl ScopeTable {
     /// Wall time decides expiry; timers only prompt this operation. Authority
     /// and generation are deliberately independent of a scope's lifetime.
     pub(crate) fn sweep_expired(&mut self) -> ExpirySwept {
-        let now = (self.wall_clock)();
+        self.sweep_expired_at((self.wall_clock)())
+    }
+
+    pub(crate) fn sweep_expired_at(&mut self, now: u64) -> ExpirySwept {
         let mut swept = ExpirySwept::default();
         let mut changed_owners = Vec::new();
         for (owner, state) in &mut self.owners {
@@ -2411,6 +2427,7 @@ impl ScopeTable {
                 served_modules: Arc::clone(&held.served_modules),
                 expires_at_ms: held.record.expires_at_ms,
                 wall_clock: LeaseWallClock(Arc::clone(&self.wall_clock)),
+                expiry_requested: std::sync::atomic::AtomicBool::new(false),
             }),
         }
     }

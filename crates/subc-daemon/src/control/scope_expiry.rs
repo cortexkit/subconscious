@@ -1,5 +1,32 @@
 use super::*;
 
+#[derive(Debug, Default)]
+pub(super) struct ScopeExpiryRequest {
+    wall_time: Mutex<Option<u64>>,
+    ready: tokio::sync::Notify,
+}
+
+impl ScopeExpiryRequest {
+    fn schedule(&self, now: u64) {
+        let mut pending = self.wall_time.lock().unwrap_or_else(|p| p.into_inner());
+        // One sweep at the latest observed time covers all queued requests.
+        if let Some(sample) = pending.as_mut() {
+            *sample = (*sample).max(now);
+        } else {
+            *pending = Some(now);
+            self.ready.notify_one();
+        }
+    }
+
+    async fn wait(&self) -> Option<u64> {
+        self.ready.notified().await;
+        self.wall_time
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
+}
+
 /// Scope expiry owns only routing state, never configuration-store authority.
 pub(super) struct ScopeExpiryContext {
     scopes: Arc<RwLock<ScopeTable>>,
@@ -23,9 +50,12 @@ impl ScopeExpiryContext {
             .has_deadlines()
     }
 
-    pub(super) fn sweep(&self) -> Result<(), RouterError> {
+    pub(super) fn sweep(&self, observed_wall_time: Option<u64>) -> Result<(), RouterError> {
         let mut table = self.scopes.write().unwrap_or_else(|p| p.into_inner());
-        let swept = table.sweep_expired();
+        let swept = match observed_wall_time {
+            Some(now) => table.sweep_expired_at(now),
+            None => table.sweep_expired(),
+        };
         let drained = self.publish_scope_changes(&swept.tag_changes, &swept.expired)?;
         drop(table);
         self.close_scope_drained_routes(drained);
@@ -177,22 +207,48 @@ impl ScopeExpiryContext {
 }
 
 impl ControlHandler {
-    /// The timer only prompts sweeps. Each sweep reads wall time again, so a
-    /// deadline passed during sleep is enforced on the first tick after wake.
-    /// While no live scope carries a deadline the loop waits for an accepted
-    /// scope change instead of ticking, so a daemon without deadlines never
-    /// wakes for expiry.
+    /// Refuse a new request on an expired binding and leave the normal close
+    /// work to the expiry loop. A wall clock adjustment after the refusal
+    /// must not undo the expiry observed at request admission.
+    pub(crate) fn scope_expired_on_request(&self, scope: &crate::scopes::BoundScope) -> bool {
+        let Some((_, now)) = scope.observed_expiry() else {
+            return false;
+        };
+        if scope.request_expiry_once() {
+            self.scope_expiry_requested.schedule(now);
+        }
+        true
+    }
+
+    /// A periodic sweep samples wall time after waking; a request-triggered
+    /// sweep uses the wall time at which the request observed expiry. When
+    /// there are no deadlines, the loop waits for a scope change instead of ticking.
     pub(crate) fn spawn_scope_expiry_loop(self: Arc<Self>) {
         let context = scope_expiry::ScopeExpiryContext::new(&self);
         let deadline_added = self.scope_deadline_added.clone();
+        let expiry_requested = self.scope_expiry_requested.clone();
         tokio::spawn(async move {
             loop {
-                if !context.has_deadlines() {
-                    deadline_added.notified().await;
-                    continue;
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Err(error) = context.sweep() {
+                let observed_wall_time = tokio::select! {
+                    biased;
+                    now = expiry_requested.wait() => {
+                        let Some(now) = now else { continue };
+                        Some(now)
+                    }
+                    tick = async {
+                        if context.has_deadlines() {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            true
+                        } else {
+                            deadline_added.notified().await;
+                            false
+                        }
+                    } => {
+                        if !tick { continue; }
+                        None
+                    }
+                };
+                if let Err(error) = context.sweep(observed_wall_time) {
                     warn!(%error, "scope expiry sweep failed");
                 }
             }
@@ -201,6 +257,6 @@ impl ControlHandler {
 
     #[cfg(test)]
     pub(crate) fn sweep_expired_scopes(&self) -> Result<(), RouterError> {
-        scope_expiry::ScopeExpiryContext::new(self).sweep()
+        scope_expiry::ScopeExpiryContext::new(self).sweep(None)
     }
 }

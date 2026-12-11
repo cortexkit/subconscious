@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.61.2
+
+- Stop forwarding new requests on a scoped route at its deadline rather than
+  waiting for the next expiry sweep. A refused request also triggers normal
+  scope expiry and route closure.
+
 ## 0.61.1
 
 - Log a WARN with the module id, code and reason whenever the daemon refuses a

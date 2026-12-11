@@ -12,6 +12,113 @@ fn set_clock(rig: &mut Rig) -> Arc<AtomicU64> {
     clock
 }
 
+#[tokio::test(start_paused = true)]
+async fn scoped_request_at_or_after_deadline_is_refused_and_prompts_sweep() {
+    for (busy_refusals, wall_now) in [(false, 2_000), (true, 2_001)] {
+        let mut rig = rig().await;
+        let clock = set_clock(&mut rig);
+        rig.sync(vec![
+            session(1).with_expires_at_ms(Some(2_000)),
+            head("forever", 1),
+        ])
+        .await;
+        let selector = || Some(rig_selector("s", Some(1)));
+        let (client, rx, mut open) = rig.open_frame(Some(AFT), PLEXUS, selector());
+        let mut body: Value = serde_json::from_slice(&open.body).unwrap();
+        body["busy_refusals"] = Value::Bool(busy_refusals);
+        open.body = serde_json::to_vec(&body).unwrap();
+        let relayed = rig.relay_open(PLEXUS, client, rx, open).await;
+        let mut route = rig.commit_relayed(relayed).await;
+        let forever = rig
+            .bound(Some(OWNER), OTHER, Some(rig_selector("forever", Some(1))))
+            .await;
+        let unscoped = rig.bound(None, OTHER, None).await;
+
+        let control = Arc::new(rig.handler.clone());
+        let router = crate::router::Router::with_control_handler(control.clone());
+        control.spawn_scope_expiry_loop();
+        tokio::task::yield_now().await;
+        let started = Instant::now();
+        let request = |route: &Bound, corr| {
+            Frame::build(
+                FrameType::Request,
+                control_flags(),
+                route.channel,
+                route.epoch,
+                corr,
+                b"request".to_vec(),
+            )
+            .unwrap()
+        };
+
+        clock.store(1_999, Ordering::SeqCst);
+        router
+            .route_for_connection(&route.client, request(&route, 1))
+            .await
+            .unwrap();
+        let (module_channel, module_epoch) = route_bind_channel(&route.bind);
+        let (_, module_rx) = rig.modules.get_mut(PLEXUS).unwrap();
+        let forwarded = module_rx.try_recv().expect("request before deadline").frame;
+        assert_eq!(
+            (forwarded.header.ty, forwarded.header.channel, forwarded.header.epoch, forwarded.header.corr),
+            (FrameType::Request, module_channel, module_epoch, 1)
+        );
+
+        clock.store(wall_now, Ordering::SeqCst);
+        assert!(rig.live(&route), "the periodic sweep has not run");
+        let expired_request = request(&route, 2);
+        router
+            .route_for_connection(&route.client, expired_request.clone())
+            .await
+            .unwrap();
+        let refusal = route.client_rx.try_recv().expect("request must be refused at the deadline").frame;
+        assert_eq!(parse_error(&refusal)["code"], error_codes::UNKNOWN_CHANNEL);
+
+        // Even if the clock steps back before the expiry task runs, it must
+        // close the scope based on the time observed at request admission.
+        clock.store(1_999, Ordering::SeqCst);
+        let (_, module_rx) = rig.modules.get_mut(PLEXUS).unwrap();
+        let goodbye = tokio::time::timeout(Duration::from_millis(1), module_rx.recv())
+            .await
+            .expect("the request wakes the expiry loop before its periodic tick")
+            .unwrap()
+            .frame;
+        assert_eq!(
+            (goodbye.header.ty, goodbye.header.channel, goodbye.header.epoch),
+            (FrameType::Goodbye, module_channel, module_epoch),
+            "the module must not see the expired request"
+        );
+        assert!(module_rx.try_recv().is_err());
+        assert_eq!(Instant::now(), started, "no periodic tick was needed");
+        assert!(!rig.live(&route));
+        assert_eq!(route.closed_reason(), RouteCloseReason::ScopeEnded);
+
+        clock.store(wall_now, Ordering::SeqCst);
+        router
+            .route_for_connection(&route.client, expired_request)
+            .await
+            .unwrap();
+        assert_eq!(route.client_rx.try_recv().unwrap().frame, refusal);
+        assert_eq!(
+            rig.refused(Some(AFT), PLEXUS, selector()).await,
+            error_codes::SCOPE_NOT_LIVE
+        );
+        for route in [forever, unscoped] {
+            router
+                .route_for_connection(&route.client, request(&route, 3))
+                .await
+                .unwrap();
+            let (_, module_rx) = rig.modules.get_mut(OTHER).unwrap();
+            let forwarded = module_rx.try_recv().expect("route without a deadline").frame;
+            let (channel, epoch) = route_bind_channel(&route.bind);
+            assert_eq!(
+                (forwarded.header.ty, forwarded.header.channel, forwarded.header.epoch, forwarded.header.corr),
+                (FrameType::Request, channel, epoch, 3)
+            );
+        }
+    }
+}
+
 async fn apply_call(
     rig: &Rig,
     generation: u64,

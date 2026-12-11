@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.50.1
+
+- `ConfigSafetyQuestionResponse` keeps the `default` level and the `never_changes` lines
+  the daemon sends; both are `None` from a daemon that sends neither.
+
 ## 0.50.0
 
 - Support `AppConfirmAction::ApproveForComputer` through `SubcConsumer::app_confirm`. The re-exported action enum has a new variant.

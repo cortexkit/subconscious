@@ -69,6 +69,10 @@ impl ConfigSafetyLevelsResponse {
 pub struct ConfigSafetyQuestionResponse {
     pub asked: bool,
     pub texts: BTreeMap<SafetyLevel, ConfigSafetyLevelText>,
+    /// The level the question starts on. `None` from a daemon that doesn't send it.
+    pub default: Option<SafetyLevel>,
+    /// Lines naming what no level changes. `None` from a daemon that doesn't send them.
+    pub never_changes: Option<Vec<String>>,
 }
 
 /// The admitted module schema, including its settings annotations.
@@ -213,9 +217,18 @@ impl SubcConsumer {
             .config_request(ConfigControlRequest::SafetyQuestion {}, true)
             .await?
         {
-            ConfigControlResponse::SafetyQuestion { asked, texts, .. } => {
-                Ok(ConfigSafetyQuestionResponse { asked, texts })
-            }
+            ConfigControlResponse::SafetyQuestion {
+                asked,
+                texts,
+                default,
+                never_changes,
+                ..
+            } => Ok(ConfigSafetyQuestionResponse {
+                asked,
+                texts,
+                default,
+                never_changes,
+            }),
             _ => Err(unexpected("config.safety_question")),
         }
     }
@@ -666,6 +679,27 @@ mod tests {
                 "/items".into()
             )]
         );
+        assert_eq!(answer.default, None);
+        assert_eq!(answer.never_changes, None);
+    }
+
+    #[tokio::test]
+    async fn config_safety_question_keeps_the_default_level_and_never_changes() {
+        let mut reply: Value = serde_json::from_str(include_str!(
+            "../../../../vectors/config-settings-v1/safety-question-defaults.reply.json"
+        ))
+        .unwrap();
+        reply["op"] = json!("config.safety_question");
+        let expected: Vec<String> = serde_json::from_value(reply["never_changes"].clone()).unwrap();
+        let (consumer, mut rx) = consumer();
+        let shared = consumer.shared.clone();
+        let call = tokio::spawn(async move { consumer.config_safety_question().await });
+        let sent = request(&mut rx, json!({"op":"config.safety_question"})).await;
+        respond(&shared, &sent, reply).await;
+        let answer = call.await.unwrap().unwrap();
+        assert_eq!(answer.default, Some(SafetyLevel::Balanced));
+        assert!(!expected.is_empty());
+        assert_eq!(answer.never_changes, Some(expected));
     }
 
     #[tokio::test]

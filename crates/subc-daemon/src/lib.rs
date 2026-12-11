@@ -70,6 +70,8 @@ pub mod supervise;
 mod systemd_kill_mode;
 mod terminal_journal;
 pub mod terminal_ring;
+#[cfg(test)]
+pub(crate) mod test_logs;
 pub mod watchdog;
 
 #[cfg(feature = "bench-harness")]

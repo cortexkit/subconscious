@@ -1163,6 +1163,11 @@ impl ControlHandler {
                         }
                     }
                 }
+                // Read before the HELLO moves into the blocking task, for the
+                // refusal log below.
+                let hello_module = serde_json::from_slice::<serde_json::Value>(&frame.body)
+                    .ok()
+                    .and_then(|value| value["manifest"]["module_id"].as_str().map(str::to_owned));
                 let handler = self.clone();
                 let connection = ctx.connection_id;
                 let egress = ctx.egress.clone();
@@ -1186,6 +1191,7 @@ impl ControlHandler {
                 })
                 .await
                 .map_err(|error| RouterError::backend(0, correlation, error.to_string()))??;
+                log_hello_refusals(hello_module.as_deref(), connection.get(), &replies);
                 #[cfg(test)]
                 if prefix_attempt.is_some() {
                     self.claims.pause_prefix_commit_for_test(false).await;
@@ -2488,6 +2494,28 @@ fn pong(frame: &Frame) -> Result<Frame, RouterError> {
     .map_err(RouterError::FrameBuild)
 }
 
+/// Log each ERROR the daemon answered a module's HELLO with. A refused HELLO is
+/// otherwise silent on the daemon side: the module only sees the ERROR, and a
+/// module that drops its SDK's reason leaves nothing but crash exits to go on.
+/// The code and message are the daemon's own words, never module bytes.
+fn log_hello_refusals(module_id: Option<&str>, connection_id: u64, replies: &[Frame]) {
+    for refusal in replies
+        .iter()
+        .filter(|reply| reply.header.ty == FrameType::Error)
+    {
+        let error = serde_json::from_slice::<ErrorBody>(&refusal.body).ok();
+        warn!(
+            module_id = module_id.unwrap_or("unknown"),
+            connection_id,
+            code = error
+                .as_ref()
+                .map_or("unknown", |error| error.code.as_str()),
+            reason = error.as_ref().map_or("", |error| error.message.as_str()),
+            "module HELLO refused"
+        );
+    }
+}
+
 pub(crate) fn control_error_frame(
     frame: &Frame,
     code: &'static str,
@@ -2766,6 +2794,10 @@ mod scope_outcome_count_tests;
 #[cfg(test)]
 #[path = "control/control_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "control/hello_refusal_log_tests.rs"]
+mod hello_refusal_log_tests;
 
 #[cfg(test)]
 #[path = "control/concurrency_default_exposure_tests.rs"]

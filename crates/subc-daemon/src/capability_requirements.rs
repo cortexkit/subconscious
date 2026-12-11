@@ -1409,45 +1409,8 @@ mod tests {
         }
     }
 
-    /// Records each event this module logs, as (level, message, fields), while
-    /// `body` runs on the current thread.
     fn capture_logs(body: impl FnOnce()) -> Vec<(tracing::Level, BTreeMap<String, String>)> {
-        use std::sync::{Arc, Mutex};
-        use tracing::{
-            field::{Field, Visit},
-            Event, Subscriber,
-        };
-        use tracing_subscriber::{layer::Context, prelude::*, Layer};
-
-        type Captured = Arc<Mutex<Vec<(tracing::Level, BTreeMap<String, String>)>>>;
-        struct Capture(Captured);
-        struct Fields(BTreeMap<String, String>);
-        impl Visit for Fields {
-            fn record_str(&mut self, field: &Field, value: &str) {
-                self.0.insert(field.name().into(), value.to_owned());
-            }
-            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-                self.0.insert(field.name().into(), format!("{value:?}"));
-            }
-        }
-        impl<S: Subscriber> Layer<S> for Capture {
-            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-                // The events come from the parent module, not this test module.
-                if event.metadata().target() == "subc_daemon::capability_requirements" {
-                    let mut fields = Fields(BTreeMap::new());
-                    event.record(&mut fields);
-                    self.0
-                        .lock()
-                        .unwrap()
-                        .push((*event.metadata().level(), fields.0));
-                }
-            }
-        }
-        let captured = Captured::default();
-        let subscriber = tracing_subscriber::registry().with(Capture(captured.clone()));
-        tracing::subscriber::with_default(subscriber, body);
-        let events = captured.lock().unwrap().clone();
-        events
+        crate::test_logs::capture("subc_daemon::capability_requirements", body)
     }
 
     #[test]

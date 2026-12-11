@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.61.1
+
+- Log a WARN with the module id, code and reason whenever the daemon refuses a
+  module's HELLO. Before, a refused registration left only the module's crash
+  exits in the daemon log.
+
 ## 0.61.0
 
 - Keep installed modules in `catalog.list` and `catalog.watch` and report their

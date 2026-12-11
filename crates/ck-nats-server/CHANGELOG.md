@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.18
+
+- Use the client release that supports confirmation before approving a request from another computer.
+
 ## 0.1.17
 
 - Start the NATS engine without allocating a console window on Windows, including when the hub restarts it.

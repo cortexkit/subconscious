@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.12
+
+- Test against subc-daemon 0.62.0.
+
 ## 0.0.11
 
 - Test `subc-daemon` 0.61.0.

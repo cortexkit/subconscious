@@ -1123,18 +1123,33 @@ channel-0 request if HELLO_ACK advertises `app.confirm`:
 {"op":"app.confirm","action":"delete_account"}
 ```
 
+Before each signature approving a request from another computer, Alfonso
+Desktop asks for local presence with:
+
+```json
+{"op":"app.confirm","action":"approve_for_computer","computer":"Büro PC","summary":"Add a shared workspace"}
+```
+
+`computer` must be 1–64 Unicode scalar values, and `summary` must be 1–200.
+Both must be printable single-line text without control characters or bidi
+formatting characters. Leading or trailing whitespace is refused, not trimmed.
+
 The daemon requires a current `operator_app` mark for `alfonso-desktop`. A
 marked release or a marked development build approved with `ck app trust` can
 call it. Check the mark with `connection.describe` on the same connection.
 Removing trust revokes the mark; clients without the mark and module
-connections receive `operator_carrier_required`. `delete_account` is the only
-action. A missing or unknown action receives `invalid_control_body`. Those
-refusals show no prompt.
+connections receive `operator_carrier_required`. A missing or unknown action
+or invalid action field receives `invalid_control_body`. Those refusals show no
+prompt.
 
-The daemon owns the prompt text ("delete your CortexKit account") and uses the
-same local presence check as `ck app trust` (Touch ID, Windows Hello, or
-polkit). Neither desktop trust nor a safety setting skips the prompt. Wait up
-to 290 seconds. Closing the connection or cancelling the request withdraws a
+The daemon owns the prompt text. For `approve_for_computer`, it shows
+`approve a request from {computer}: {summary}` followed by
+`Requested by: Alfonso Desktop` on the next line. It uses the same local
+presence check as `ck app trust`: Touch ID, Windows Hello, or the polkit
+password dialog on Linux.
+Without a polkit agent, Linux returns `operator_presence_unavailable`. Neither
+desktop trust nor a safety setting skips the prompt. Wait up to 290 seconds.
+Closing the connection or cancelling the request withdraws a
 pending prompt. The Rust SDK's `SubcConsumer::app_confirm` uses that deadline
 and sends cancellation when its pending future is dropped.
 
@@ -1142,9 +1157,10 @@ and sends cancellation when its pending future is dropped.
 {"op":"app.confirm","outcome":"confirmed"}
 ```
 
-Only `confirmed` lets the app send the deletion request to the account server.
-The daemon neither deletes the account nor issues a token. Refusals are
-daemon-origin errors: `operator_declined` with `detail.reason: "person"`, or
+Only `confirmed` lets the app send the deletion request to the account server
+or sign the approval for the other computer. The daemon neither performs the
+action nor issues a token. Refusals are daemon-origin errors:
+`operator_declined` with `detail.reason: "person"`, or
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
 the same caller. `operator_presence_unavailable` carries an open
 `detail.reason`, for example `no_presence`, `provider_error`, `queue_full`,

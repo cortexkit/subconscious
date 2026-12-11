@@ -2,6 +2,7 @@ use super::{
     control_error_frame, control_response_body_frame, ControlHandler, RouteCtx, RouterError,
 };
 use crate::{operator_apps::COMPILED_APP, operator_confirm::DeclineKey};
+use subc_config::safety_line_forbidden;
 use subc_control::{ops, AppConfirmAction, AppConfirmReply, AppConfirmRequest};
 use subc_protocol::{error_codes, Frame};
 
@@ -27,14 +28,17 @@ impl ControlHandler {
         {
             return Ok(vec![refusal()?]);
         }
-        let text = match serde_json::from_slice::<AppConfirmRequest>(&frame.body) {
-            Ok(request) => match request.action {
-                AppConfirmAction::DeleteAccount => {
-                    "delete your CortexKit account.\nRequested by: Alfonso Desktop"
-                }
-                _ => return Ok(vec![invalid_action(&frame)?]),
-            },
-            Err(_) => return Ok(vec![invalid_action(&frame)?]),
+        let Ok(request) = serde_json::from_slice::<AppConfirmRequest>(&frame.body) else {
+            return Ok(vec![invalid_action(&frame)?]);
+        };
+        let text = match request.action {
+            AppConfirmAction::DeleteAccount => "delete your CortexKit account.".to_owned(),
+            AppConfirmAction::ApproveForComputer { computer, summary }
+                if valid_prompt_value(&computer, 64) && valid_prompt_value(&summary, 200) =>
+            {
+                format!("approve a request from {computer}: {summary}")
+            }
+            _ => return Ok(vec![invalid_action(&frame)?]),
         };
         let caller = self.resolve_caller(ctx.connection_id).await;
         // A build can be untrusted while caller identity is being resolved.
@@ -47,7 +51,7 @@ impl ControlHandler {
             .approve_app_confirm(
                 ctx,
                 &frame,
-                text.into(),
+                format!("{text}\nRequested by: Alfonso Desktop"),
                 caller.description(),
                 DeclineKey::for_caller(&caller, ctx.connection_id),
             )
@@ -67,6 +71,12 @@ impl ControlHandler {
         self.connection_operator_app(stamps.get(&ctx.connection_id))
             .is_some_and(|mark| COMPILED_APP.id == Some(mark.app.as_str()))
     }
+}
+
+fn valid_prompt_value(value: &str, max_chars: usize) -> bool {
+    value.trim() == value
+        && (1..=max_chars).contains(&value.chars().count())
+        && !value.chars().any(safety_line_forbidden)
 }
 
 fn invalid_action(frame: &Frame) -> Result<Frame, RouterError> {

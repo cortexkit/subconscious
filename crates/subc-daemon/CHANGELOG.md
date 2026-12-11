@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.62.0
+
+- Allow trusted desktops to request local presence before approving a request from another computer. Validate both display fields before showing the prompt.
+
 ## 0.61.4
 
 - `scope.describe` reports a scope whose deadline has passed as `ended`, with its

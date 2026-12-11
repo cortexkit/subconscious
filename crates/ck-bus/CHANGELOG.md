@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.54
+
+- Use the client release that supports confirmation before approving a request from another computer, and test against the matching daemon and testkit releases.
+
 ## 0.13.53
 
 - Test against subc-daemon 0.61.0 and subc-core 0.24.125.

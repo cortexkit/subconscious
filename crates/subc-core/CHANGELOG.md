@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.126
+
+- Build against the daemon, client, and control releases that support confirmation before approving a request from another computer.
+
 ## 0.24.125
 
 - Build against subc-daemon 0.61.0, which lists installed modules in the catalog.

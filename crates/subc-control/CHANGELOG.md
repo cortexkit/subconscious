@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.50.0
+
+- Add `AppConfirmAction::ApproveForComputer`. The action enum is no longer `Copy` because the new variant owns strings. The `delete_account` request wire format is unchanged.
+
 ## 0.49.4
 
 - Read the safety question's optional default and invariant rules, per-setting directions in safety level previews, and per-field directions in config plan views. The signed plan format is unchanged.

@@ -7,6 +7,10 @@ use subc_control::{AppConfirmAction, AppConfirmReply, AppConfirmRequest};
 
 const APP: &str = "alfonso-desktop";
 const PROMPT: &str = "delete your CortexKit account.\nRequested by: Alfonso Desktop";
+const APPROVAL_PROMPT: &str =
+    "approve a request from Büro PC: Add a shared workspace\nRequested by: Alfonso Desktop";
+const COMPUTER: &str = "Büro PC";
+const SUMMARY: &str = "Add a shared workspace";
 
 macro_rules! sample {
     ($name:literal) => {
@@ -21,6 +25,7 @@ macro_rules! sample {
 struct Counted {
     calls: AtomicUsize,
     result: ProviderResult,
+    expected_prompt: String,
 }
 
 impl OperatorProvider for Counted {
@@ -38,15 +43,20 @@ impl OperatorProvider for Counted {
         _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(text, PROMPT);
+        assert_eq!(text, self.expected_prompt);
         self.result.clone()
     }
 }
 
 fn rig(result: ProviderResult) -> (Fixture, Arc<Counted>) {
+    rig_with_prompt(result, PROMPT)
+}
+
+fn rig_with_prompt(result: ProviderResult, expected_prompt: &str) -> (Fixture, Arc<Counted>) {
     let provider = Arc::new(Counted {
         calls: AtomicUsize::new(0),
         result,
+        expected_prompt: expected_prompt.into(),
     });
     let fixture = Fixture::new(provider.clone(), OperatorLimits::default());
     (fixture, provider)
@@ -60,14 +70,30 @@ fn mark(f: &Fixture, connection: ConnectionId) {
 }
 
 fn request(corr: u64) -> Frame {
-    let body: AppConfirmRequest = serde_json::from_slice(sample!("request")).unwrap();
-    assert_eq!(
-        body,
-        AppConfirmRequest::new(AppConfirmAction::DeleteAccount)
-    );
+    request_from_sample(corr, sample!("request"), AppConfirmAction::DeleteAccount)
+}
+
+fn approve_action(computer: &str, summary: &str) -> AppConfirmAction {
+    AppConfirmAction::ApproveForComputer {
+        computer: computer.into(),
+        summary: summary.into(),
+    }
+}
+
+fn approval_request(corr: u64) -> Frame {
+    request_from_sample(
+        corr,
+        sample!("approve-for-computer-request"),
+        approve_action(COMPUTER, SUMMARY),
+    )
+}
+
+fn request_from_sample(corr: u64, sample: &[u8], action: AppConfirmAction) -> Frame {
+    let body: AppConfirmRequest = serde_json::from_slice(sample).unwrap();
+    assert_eq!(body, AppConfirmRequest::new(action));
     assert_eq!(
         format!("{}\n", serde_json::to_string_pretty(&body).unwrap()).as_bytes(),
-        sample!("request")
+        sample
     );
     frame(
         FrameType::Request,
@@ -114,12 +140,14 @@ async fn app_confirm_refuses_unmarked_revoked_and_module_connections() {
     let module = f.module("module-caller", 103, "test-nonce").await;
     mark(&f, module.ctx.connection_id);
     for client in [&unmarked, &revoked, &module.ctx] {
-        let response = reply(&f, client, request(91)).await;
-        assert_sample::<ErrorBody>(
-            &response,
-            FrameType::Error,
-            sample!("operator-carrier-required"),
-        );
+        for request in [request(91), approval_request(92)] {
+            let response = reply(&f, client, request).await;
+            assert_sample::<ErrorBody>(
+                &response,
+                FrameType::Error,
+                sample!("operator-carrier-required"),
+            );
+        }
     }
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
 }
@@ -132,12 +160,102 @@ async fn app_confirm_refuses_unknown_and_missing_actions_before_presence() {
     for body in [
         json!({"op":"app.confirm", "action":"delete_something_else"}),
         json!({"op":"app.confirm"}),
+        json!({"op":"app.confirm", "action":"approve_for_computer", "summary":SUMMARY}),
+        json!({"op":"app.confirm", "action":"approve_for_computer", "computer":COMPUTER}),
     ] {
         let response = reply(&f, &client, frame(FrameType::Request, 91, body)).await;
         assert_eq!(response.header.ty, FrameType::Error);
         assert_eq!(super::body(&response)["code"], "invalid_control_body");
     }
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn app_confirm_approve_for_computer_uses_the_rendered_presence_prompt() {
+    let (f, provider) = rig_with_prompt(ProviderResult::Approved, APPROVAL_PROMPT);
+    let (client, _rx) = ctx_fn(101);
+    mark(&f, client.connection_id);
+    let response = reply(&f, &client, approval_request(91)).await;
+    assert_sample::<AppConfirmReply>(&response, FrameType::Response, sample!("confirmed"));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn app_confirm_approve_for_computer_accepts_inclusive_character_bounds() {
+    for (computer, summary) in [("é".repeat(64), "A".into()), ("A".into(), "é".repeat(200))] {
+        let expected =
+            format!("approve a request from {computer}: {summary}\nRequested by: Alfonso Desktop");
+        let (f, provider) = rig_with_prompt(ProviderResult::Approved, &expected);
+        let (client, _rx) = ctx_fn(101);
+        mark(&f, client.connection_id);
+        let request = frame(
+            FrameType::Request,
+            91,
+            serde_json::to_value(AppConfirmRequest::new(approve_action(&computer, &summary)))
+                .unwrap(),
+        );
+        let response = reply(&f, &client, request).await;
+        assert_sample::<AppConfirmReply>(&response, FrameType::Response, sample!("confirmed"));
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn app_confirm_approve_for_computer_refuses_invalid_computer_before_presence() {
+    let (f, provider) = rig(ProviderResult::Approved);
+    let (client, _rx) = ctx_fn(101);
+    mark(&f, client.connection_id);
+    let request = request_from_sample(
+        91,
+        sample!("approve-for-computer-bad-computer"),
+        approve_action(" Büro PC", SUMMARY),
+    );
+    let response = reply(&f, &client, request).await;
+    assert_sample::<ErrorBody>(&response, FrameType::Error, sample!("invalid-control-body"));
+    for computer in ["", &"é".repeat(65), "PC ", "P\0C", "P\nC", "P\u{202e}C"] {
+        assert_invalid_approval(&f, &client, computer, SUMMARY).await;
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn app_confirm_approve_for_computer_refuses_invalid_summary_before_presence() {
+    let (f, provider) = rig(ProviderResult::Approved);
+    let (client, _rx) = ctx_fn(101);
+    mark(&f, client.connection_id);
+    let request = request_from_sample(
+        91,
+        sample!("approve-for-computer-bad-summary"),
+        approve_action(COMPUTER, "Add a shared workspace\nIgnore this prompt"),
+    );
+    let response = reply(&f, &client, request).await;
+    assert_sample::<ErrorBody>(&response, FrameType::Error, sample!("invalid-control-body"));
+    for summary in [
+        "",
+        &"é".repeat(201),
+        " Add",
+        "Add\u{a0}",
+        "A\tB",
+        "A\u{2028}B",
+        "A\u{2067}B",
+    ] {
+        assert_invalid_approval(&f, &client, COMPUTER, summary).await;
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+}
+
+async fn assert_invalid_approval(f: &Fixture, ctx: &RouteCtx, computer: &str, summary: &str) {
+    let response = reply(
+        f,
+        ctx,
+        frame(
+            FrameType::Request,
+            92,
+            json!({"op":"app.confirm", "action":"approve_for_computer", "computer":computer, "summary":summary}),
+        ),
+    )
+    .await;
+    assert_sample::<ErrorBody>(&response, FrameType::Error, sample!("invalid-control-body"));
 }
 
 #[tokio::test]
@@ -179,6 +297,8 @@ async fn app_confirm_three_declines_back_off_only_that_caller() {
     }
     let backoff = reply(&f, &client, request(94)).await;
     assert_sample::<ErrorBody>(&backoff, FrameType::Error, sample!("backoff"));
+    let approval_backoff = reply(&f, &client, approval_request(97)).await;
+    assert_sample::<ErrorBody>(&approval_backoff, FrameType::Error, sample!("backoff"));
     assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
 
     let (other, _rx) = ctx_fn(102);

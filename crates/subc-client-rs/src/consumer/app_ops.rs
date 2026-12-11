@@ -83,6 +83,8 @@ impl SubcConsumer {
 
     /// Ask the person at this computer to confirm an action from trusted Alfonso
     /// Desktop. This waits up to 290 seconds, independent of `call_timeout`.
+    /// Use `AppConfirmAction::ApproveForComputer` before each approval signature
+    /// for a request from another computer.
     /// Dropping the future or closing the connection withdraws a pending prompt.
     /// An error or any outcome other than `Confirmed` is not approval.
     pub async fn app_confirm(

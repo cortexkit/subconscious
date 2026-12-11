@@ -211,6 +211,33 @@ async fn app_confirm_maps_typed_outcomes_and_fails_closed() {
 }
 
 #[tokio::test]
+async fn app_confirm_approve_for_computer_sends_flat_request_fields() {
+    let (consumer, mut rx) = fake_consumer();
+    let caller = consumer.clone();
+    let call = tokio::spawn(async move {
+        caller
+            .app_confirm(crate::AppConfirmAction::ApproveForComputer {
+                computer: "Büro PC".into(),
+                summary: "Add a shared workspace".into(),
+            })
+            .await
+    });
+    let request = rx.recv().await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.frame.body).unwrap(),
+        json!({"op":"app.confirm", "action":"approve_for_computer", "computer":"Büro PC", "summary":"Add a shared workspace"})
+    );
+    answer(
+        &consumer,
+        request,
+        FrameType::Response,
+        json!({"op":"app.confirm", "outcome":"confirmed"}),
+    )
+    .await;
+    assert_eq!(call.await.unwrap().unwrap(), AppConfirmOutcome::Confirmed);
+}
+
+#[tokio::test]
 async fn app_confirm_drop_cancels_only_accepted_requests_even_with_a_full_writer() {
     use subc_control::AppConfirmAction::DeleteAccount;
 

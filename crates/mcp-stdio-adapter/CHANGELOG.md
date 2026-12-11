@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.26
+
+- Use the client release that supports confirmation before approving a request from another computer, and test against the matching daemon release.
+
 ## 0.8.25
 
 - Test against subc-daemon 0.61.0.

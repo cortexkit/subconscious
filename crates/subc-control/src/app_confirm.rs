@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 
 /// A daemon-defined action. The daemon owns the corresponding prompt text.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "snake_case")]
 pub enum AppConfirmAction {
     /// Delete the person's CortexKit account.
     DeleteAccount,
+    /// Approve a request from another computer.
+    ApproveForComputer { computer: String, summary: String },
 }
 
 /// Request local interactive presence. Wait up to 290 seconds for the reply.
@@ -18,6 +20,7 @@ pub enum AppConfirmAction {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppConfirmRequest {
     op: AppConfirmOp,
+    #[serde(flatten)]
     pub action: AppConfirmAction,
 }
 

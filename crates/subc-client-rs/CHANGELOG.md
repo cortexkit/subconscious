@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.50.0
+
+- Support `AppConfirmAction::ApproveForComputer` through `SubcConsumer::app_confirm`. The re-exported action enum has a new variant.
+
 ## 0.49.3
 
 - Add `SubcConsumer::app_confirm` with typed outcomes, a 290-second deadline, and prompt withdrawal if the future is dropped.

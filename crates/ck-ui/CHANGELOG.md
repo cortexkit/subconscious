@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.34
+
+- Use the client and control releases that support confirmation before approving a request from another computer.
+
 ## 0.9.33
 
 - Show a full-screen module checklist in `ck setup --choose`. Required rows are locked, and toggling a module updates the rows it depends on or that depend on it.

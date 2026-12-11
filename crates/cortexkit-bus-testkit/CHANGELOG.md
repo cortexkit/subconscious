@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0
+
+- Use the new client and control release lines that support confirmation before approving a request from another computer.
+
 ## 0.13.1
 
 - Make the JWT expiry watch test verify that NATS removed the expired connection

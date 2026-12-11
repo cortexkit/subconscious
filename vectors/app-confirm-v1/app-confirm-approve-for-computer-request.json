@@ -1,0 +1,6 @@
+{
+  "op": "app.confirm",
+  "action": "approve_for_computer",
+  "computer": "Büro PC",
+  "summary": "Add a shared workspace"
+}

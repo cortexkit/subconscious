@@ -347,17 +347,17 @@ final class RemotePairingSessionTests: XCTestCase {
     func testPhoneAttestationUsesRemoteDomainAndPrecedesMatch() async throws {
         let fixture = try await RemotePairingFixture()
         let pipe = RemotePairingPipe()
-        let proof = RemotePairingProofProvider()
-        let client = try fixture.client(pipes: [pipe], provider: proof)
+        let provider = FakeAppAttestProvider(pairingResult: .success(RemotePairingFixture.proof))
+        let client = try fixture.client(pipes: [pipe], provider: provider)
         let target = Task {
             let (wire, hash) = try await fixture.targetWire(FedTCPRecordCarrier(stream: pipe.target))
             _ = try await fixture.exchangeAsTarget(wire: wire, handshakeHash: hash, mode: .direct, pipe: pipe)
             let frame = try await wire.session.receiveTransportPayload()
             let attestation = try RemotePairingVectors.frame(frame, slot: true)
-            XCTAssertEqual(FedRemotePairCodec.decodeProof(attestation), RemotePairingProofProvider.proof)
-            let hashes = await proof.hashes
+            XCTAssertEqual(FedRemotePairCodec.decodeProof(attestation), RemotePairingFixture.proof)
+            let hashes = provider.recordedPairingCalls().map(\.clientDataHash)
             XCTAssertEqual(hashes, [FedRemotePairCrypto.attestationHash(hash)])
-            XCTAssertNotEqual(hashes[0], FedAppAttestCodec.pairingClientDataHash(handshakeHash: hash))
+            XCTAssertNotEqual(hashes.first, FedAppAttestCodec.pairingClientDataHash(handshakeHash: hash))
             let answer = try await wire.receive()
             XCTAssertEqual(answer.typeName, FedRemotePairCodec.match)
             XCTAssertEqual(answer.header["match"], .boolean(false))
@@ -366,7 +366,38 @@ final class RemotePairingSessionTests: XCTestCase {
         let result = try await pending.confirmMatch(false)
         XCTAssertEqual(result, .notGranted)
         try await target.value
+        XCTAssertTrue(provider.recordedAssertionCalls().isEmpty)
         XCTAssertNil(try FedRemotePairReceipt.load(fixture.store.load(scope: fixture.scope)))
+        await fixture.rendezvous.disconnect()
+    }
+
+    func testRemotePairingAttestsTargetNotConfirmerAndSettlesAccepted() async throws {
+        let fixture = try await RemotePairingFixture()
+        let pipe = RemotePairingPipe()
+        let provider = FakeAppAttestProvider(pairingResult: .success(RemotePairingFixture.proof))
+        let confirmer = RemotePairingFixture.window(.phone).confirmerKey
+        let targetKey = fixture.targetKey.publicKey
+        XCTAssertNotEqual(targetKey, confirmer)
+        let client = try fixture.client(pipes: [pipe], provider: provider, confirmer: confirmer)
+        let target = Task {
+            let (wire, hash) = try await fixture.targetWire(FedTCPRecordCarrier(stream: pipe.target))
+            _ = try await fixture.exchangeAsTarget(wire: wire, handshakeHash: hash, mode: .direct)
+            let bytes = try await wire.session.receiveTransportPayload()
+            XCTAssertEqual(FedRemotePairCodec.decodeProof(try RemotePairingVectors.frame(bytes, slot: true)), RemotePairingFixture.proof)
+            let match = try await wire.receive()
+            XCTAssertEqual(match.header["match"], .boolean(true))
+            XCTAssertTrue(provider.recordedSettlements().isEmpty, "the target has not sent a verdict yet")
+            try await wire.send(fixture.result("granted"))
+        }
+        defer { target.cancel() }
+        let pending = try await client.pair(remote: fixture.target, rendezvous: fixture.rendezvous)
+        let result = try await pending.confirmMatch(true)
+        try await target.value
+        guard case .granted(let grant) = result else { return XCTFail("expected the target to grant pairing") }
+        XCTAssertEqual(grant.computerStaticPublicKey, targetKey)
+        XCTAssertEqual(provider.recordedPairingCalls().map(\.target), [targetKey])
+        let settlements = try await provider.waitForSettlements(1)
+        XCTAssertEqual(settlements, [.init(target: targetKey, outcome: .accepted)])
         await fixture.rendezvous.disconnect()
     }
 
@@ -464,20 +495,5 @@ final class RemotePairingSessionTests: XCTestCase {
         ]
         if let ofSeq { fields["of_seq"] = .string(ofSeq) }
         try await fixture.rendezvousServer.send(.text(try RdvCanonicalJSON.canonicalString(.object(RdvJSONObject(fields)))))
-    }
-}
-
-private actor RemotePairingProofProvider: FedAppAttestProvider {
-    static let proof = FedPairingAttestation(keyID: Data(repeating: 0x33, count: 32), attestation: Data([0xA0]))
-    private(set) var hashes: [Data] = []
-
-    func attestPairing(clientDataHash: Data) -> FedPairingAttestation {
-        hashes.append(clientDataHash)
-        return Self.proof
-    }
-
-    func sessionAssertion(clientDataHash: Data) throws -> Data {
-        XCTFail("pairing cannot use a session assertion")
-        return Data()
     }
 }

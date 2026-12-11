@@ -88,6 +88,7 @@ actor RemotePairingPipe {
 }
 
 struct RemotePairingFixture: Sendable {
+    static let proof = FedPairingAttestation(keyID: Data(repeating: 0x33, count: 32), attestation: Data([0xA0]))
     let store = RemotePairingMemoryStore()
     let deviceKey: FedNoiseKeyPair
     let targetKey: FedNoiseKeyPair
@@ -119,9 +120,10 @@ struct RemotePairingFixture: Sendable {
     var scope: String { "acct-relay-ops:\(deviceKey.publicKey.lowercaseHex)" }
 
     func client(pipes: [RemotePairingPipe], provider: (any FedAppAttestProvider)? = nil,
+                confirmer: Data? = nil,
                 upgrade: @escaping FedNetworkDialFactory.RelayUpgrade = { _ in throw FedRemotePairingError.unavailable }) throws -> SubcFedClient {
         let sockets = RemotePairingSocketQueue(pipes)
-        return SubcFedClient(profile: try FedPublicTestSupport.humanProfile(),
+        return SubcFedClient(profile: try FedPublicTestSupport.humanProfile(responderPublicKey: confirmer),
             dialPolicy: FedDialPolicy(carrierConnect: .milliseconds(100)),
             keyStore: try FedMemoryPrivateKeyStore(noisePrivateKey: devicePrivate),
             stateStore: FedMemoryStateStore(), observedNetwork: { FedObservedNetworkSnapshot() },

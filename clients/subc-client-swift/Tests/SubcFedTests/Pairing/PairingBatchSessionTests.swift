@@ -308,6 +308,34 @@ final class PairingBatchSessionTests: XCTestCase {
         await f.h.shutdown()
     }
 
+    func testPairAllSettlesEachAttestationWithItsOwnTargetVerdict() async throws {
+        let provider = FakeAppAttestProvider(pairingResult: .success(RemotePairingFixture.proof))
+        let f = try await twoComputers(provider: provider)
+        let (watch, id) = try await f.h.open()
+        var updates = watch.makeAsyncIterator()
+        let peers = try await startTwo(f, id: id, updates: &updates)
+        for peer in peers {
+            let bytes = try await peer.wire.session.receiveTransportPayload()
+            XCTAssertEqual(FedRemotePairCodec.decodeProof(try RemotePairingVectors.frame(bytes, slot: true)), RemotePairingFixture.proof)
+        }
+        let attested = provider.recordedPairingCalls().map(\.target)
+        XCTAssertEqual(attested.count, 2)
+        XCTAssertEqual(Set(attested), Set(f.keys))
+        XCTAssertTrue(provider.recordedSettlements().isEmpty)
+
+        try await f.h.notice(twoProgress(f, "channel-loss-01-pairing", hashes: [peers[0].hash, nil]), id: id)
+        try await peers[1].wire.send(f.h.rdv.result("not_granted"))
+        let match = try await peers[0].wire.receive()
+        XCTAssertEqual(match.header["match"], .boolean(true))
+        try await peers[0].wire.send(f.h.rdv.result("granted", machineID: Self.machineID))
+
+        let settlements = try await provider.waitForSettlements(2)
+        XCTAssertEqual(settlements.count, 2)
+        XCTAssertTrue(settlements.contains(.init(target: f.keys[0], outcome: .accepted)))
+        XCTAssertTrue(settlements.contains(.init(target: f.keys[1], outcome: .refused)))
+        await f.h.shutdown()
+    }
+
     func testChannelLossExpiresUnmatchedAndWaitsForAlreadyMatchedTarget() async throws {
         let f = try await twoComputers()
         let (watch, id) = try await f.h.open()
@@ -438,13 +466,13 @@ final class PairingBatchSessionTests: XCTestCase {
         var windows: [FedRemotePairWindow] { [h.window, secondWindow] }
     }
 
-    private func twoComputers() async throws -> TwoComputers {
+    private func twoComputers(provider: (any FedAppAttestProvider)? = nil) async throws -> TwoComputers {
         let key = try FedNoiseKeyPair(privateKey: Data(repeating: 0x73, count: 32))
         let row = BatchPreview.row(key.publicKey, name: "Second signed row", port: 34568)
         let rdv = try await RemotePairingFixture(extraRows: [row])
         let first = RemotePairingPipe(), second = RemotePairingPipe()
         let sockets = BatchTestSockets([34567: [first], 34568: [second]])
-        let h = try await BatchTestHarness.make(rdv: rdv, connector: { try await sockets.next(host: $0, port: $1) })
+        let h = try await BatchTestHarness.make(rdv: rdv, connector: { try await sockets.next(host: $0, port: $1) }, provider: provider)
         let window = FedRemotePairWindow(id: Data(repeating: 0x32, count: 16), generation: 51, deviceClass: .phone,
                                          confirmerKey: h.window.confirmerKey, confirmerName: h.window.confirmerName)
         return TwoComputers(h: h, extra: key, first: first, second: second, secondWindow: window)

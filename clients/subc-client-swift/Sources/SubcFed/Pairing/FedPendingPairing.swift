@@ -22,15 +22,18 @@ public actor FedPendingPairing {
     public nonisolated let words: [String]
     private let computer: FedPairingGrant
     private let session: FedNoiseRecordSession
+    private let attestationSettlement: FedPairingAttestationSettlement?
     private let task: Task<Void, Error>
     private var cancelled = false
 
     init(qr: FedPairingQR, session: FedNoiseRecordSession, handshakeHash: Data,
-         clock: any FedMonotonicClock, resultTimeout: Duration) throws {
+         clock: any FedMonotonicClock, resultTimeout: Duration,
+         attestationSettlement: FedPairingAttestationSettlement? = nil) throws {
         words = try FedPairingCrypto.confirmationWords(handshakeHash: handshakeHash)
         computer = FedPairingGrant(computerStaticPublicKey: qr.computerStaticPublicKey,
                                   rawName: qr.rawName, displayName: qr.displayName)
         self.session = session
+        self.attestationSettlement = attestationSettlement
         task = Task {
             do {
                 try await FedStageDeadlineRunner(clock: clock).run(stage: .fedNegotiation, duration: resultTimeout) {
@@ -49,8 +52,13 @@ public actor FedPendingPairing {
                         }
                     }
                 }
+                attestationSettlement?.finish(.accepted)
                 await session.close()
             } catch {
+                let declined: Bool
+                if case FedFailure.pairingNotAccepted(reason: .declined) = error { declined = true }
+                else { declined = false }
+                attestationSettlement?.finish(declined ? .refused : .unknown)
                 await session.close()
                 if let failure = error as? FedFailure { throw failure }
                 throw FedFailure.pairingNotAccepted(reason: .noAnswer)
@@ -59,6 +67,7 @@ public actor FedPendingPairing {
     }
 
     deinit {
+        attestationSettlement?.finish(.unknown)
         task.cancel()
         let session = session
         Task { await session.close() }
@@ -78,6 +87,7 @@ public actor FedPendingPairing {
 
     public func cancel() async {
         cancelled = true
+        attestationSettlement?.finish(.unknown)
         task.cancel()
         await session.close()
     }

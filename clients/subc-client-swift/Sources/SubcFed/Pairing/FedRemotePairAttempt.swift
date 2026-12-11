@@ -233,13 +233,20 @@ actor FedRemotePairAttempt {
             try await wire.send(Self.payload(FedRemotePairCodec.reveal, "nonce", initiator))
         }
         try await wire.requireNoBufferedInput()
+        var attestationSettlement: FedPairingAttestationSettlement?
         if window.deviceClass == .phone, let provider,
-           let proof = try? await provider.attestPairing(clientDataHash: FedRemotePairCrypto.attestationHash(link.handshakeHash)),
-           proof.keyID.count == 32, !proof.attestation.isEmpty,
-           let encoded = try? FedRemotePairCodec.encode(FedAppAttestCodec.pairingAttestationFrame(
-               keyID: proof.keyID, attestation: proof.attestation
-           )) {
-            try await wire.session.sendTransportPayload(encoded)
+           let proof = try? await provider.attestPairing(
+               clientDataHash: FedRemotePairCrypto.attestationHash(link.handshakeHash), target: link.authenticatedTarget
+           ) {
+            let settlement = FedPairingAttestationSettlement(provider: provider, target: link.authenticatedTarget)
+            guard !cancelled, !Task.isCancelled else { throw FedRemotePairingError.cancelled }
+            if proof.keyID.count == 32, !proof.attestation.isEmpty,
+               let encoded = try? FedRemotePairCodec.encode(FedAppAttestCodec.pairingAttestationFrame(
+                   keyID: proof.keyID, attestation: proof.attestation
+               )) {
+                try await wire.session.sendTransportPayload(encoded)
+                attestationSettlement = settlement
+            }
         }
         guard !cancelled, !Task.isCancelled, owner == link.mode else { throw FedRemotePairingError.cancelled }
         let transcript = FedRemotePairCrypto.transcript(context: context, commit: commitment, responder: responder, initiator: initiator)
@@ -247,7 +254,7 @@ actor FedRemotePairAttempt {
         let receipt = FedRemotePairReceipt(windowID: window.id, generation: window.generation, transcriptHash: transcript,
                                            targetKey: link.authenticatedTarget, matched: true)
         let pending = FedPendingRemotePairing(code: code, window: window, receipt: receipt, grant: dial.target.remotePairGrant(link.authenticatedTarget),
-                                              wire: wire, store: store, scope: scope)
+                                               wire: wire, store: store, scope: scope, attestationSettlement: attestationSettlement)
         await pending.startReading(clock: dial.clock, timeout: resultTimeout)
         return pending
     }

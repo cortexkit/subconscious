@@ -528,19 +528,23 @@ public actor SubcFedClient {
             // Optional pairing attestation: one frame right after message 2,
             // before the pairing words are shown. A missing provider or any failure
             // sends nothing and the pairing completes without a pairing attestation.
-            await sendPairingAttestationIfConfigured(session: connected.session, handshakeHash: connected.handshakeHash)
+            let settlement = await sendPairingAttestationIfConfigured(
+                session: connected.session, handshakeHash: connected.handshakeHash, target: qr.computerStaticPublicKey
+            )
             guard pairingGeneration == generation, !Task.isCancelled else {
+                settlement?.finish(.unknown)
                 await connected.session.close()
                 throw FedFailure.cancelled
             }
             let pending: FedPendingPairing
             do {
                 pending = try FedPendingPairing(qr: qr, session: connected.session, handshakeHash: connected.handshakeHash,
-                                                clock: clock, resultTimeout: resultTimeout)
+                                                clock: clock, resultTimeout: resultTimeout, attestationSettlement: settlement)
             } catch {
                 // The session was established but nothing owns it yet: close it
                 // here, or the computer's pairing window stays claimed by a
                 // connection the phone has abandoned.
+                settlement?.finish(.unknown)
                 await connected.session.close()
                 throw error
             }
@@ -1200,14 +1204,17 @@ public actor SubcFedClient {
         await run.subscription.cancel()
     }
 
-    /// Sends one pairing attestation frame when a provider is configured.
-    /// Never fails the pairing: every error path sends nothing instead.
-    private func sendPairingAttestationIfConfigured(session: FedNoiseRecordSession, handshakeHash: Data) async {
-        guard let provider = appAttestProvider else { return }
+    /// Sends one pairing attestation frame when possible, without failing the pairing.
+    private func sendPairingAttestationIfConfigured(
+        session: FedNoiseRecordSession, handshakeHash: Data, target: Data
+    ) async -> FedPairingAttestationSettlement? {
+        guard let provider = appAttestProvider else { return nil }
+        let clientDataHash = FedAppAttestCodec.pairingClientDataHash(handshakeHash: handshakeHash)
+        guard let attestation = try? await provider.attestPairing(clientDataHash: clientDataHash, target: target)
+        else { return nil }
+        let settlement = FedPairingAttestationSettlement(provider: provider, target: target)
         do {
-            let clientDataHash = FedAppAttestCodec.pairingClientDataHash(handshakeHash: handshakeHash)
-            let attestation = try await provider.attestPairing(clientDataHash: clientDataHash)
-            guard !attestation.keyID.isEmpty, !attestation.attestation.isEmpty else { return }
+            guard !attestation.keyID.isEmpty, !attestation.attestation.isEmpty else { return nil }
             let frame = FedAppAttestCodec.pairingAttestationFrame(keyID: attestation.keyID, attestation: attestation.attestation)
             let bytes = try FedFrameCodec.encode(
                 frame,
@@ -1216,8 +1223,9 @@ public actor SubcFedClient {
                 negotiatedFeatures: []
             )
             try await session.sendTransportPayload(bytes)
+            return settlement
         } catch {
-            return
+            return nil
         }
     }
 

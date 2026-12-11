@@ -83,6 +83,7 @@ struct BatchTestHarness {
 
     static func make(rdv: RemotePairingFixture, pins: SubcFedClient.PairingPinsProvider? = { [] },
                      connector: FedNetworkDialFactory.Connect? = nil,
+                     provider: (any FedAppAttestProvider)? = nil,
                      upgrade: @escaping FedNetworkDialFactory.RelayUpgrade = { _ in throw FedRemotePairingError.unavailable }) async throws -> Self {
         let c = SubscriptionTestTransport(features: ["mgmt-v1", "effects-v1", "subscribe-v1"], cap: 8, catalog: """
             {"modules":[{"module_id":"callosum","management":{"operations":[
@@ -104,7 +105,7 @@ struct BatchTestHarness {
             dialFactory: RecordingDialFactory { _, _ in FedDialedSession(engine: engine, transport: c) },
             pairingDialFactory: FedNetworkDialFactory(connect: connector ?? { _, _ in
                 XCTFail("unexpected pairing dial"); throw FedRemotePairingError.unavailable
-            }, relayUpgrade: upgrade), remotePairingStore: rdv.store, pairingPins: pins)
+             }, relayUpgrade: upgrade), appAttestProvider: provider, remotePairingStore: rdv.store, pairingPins: pins)
         try await client.connect()
         return Self(c: c, client: client, rdv: rdv, window: window, ledger: ledger)
     }

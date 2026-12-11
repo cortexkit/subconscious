@@ -106,6 +106,7 @@ final class FedAppAttestPairingTests: XCTestCase {
         let grant = try await pending.result()
         XCTAssertFalse(grant.computerStaticPublicKey.isEmpty)
         XCTAssertEqual(provider.recordedPairingCalls().count, 1)
+        XCTAssertTrue(provider.recordedSettlements().isEmpty)
         let writes = await stream.writes
         XCTAssertEqual(writes.count, 1, "a failed attestation sends nothing")
     }
@@ -129,7 +130,8 @@ final class FedAppAttestPairingTests: XCTestCase {
             pairingResult: .success(FedPairingAttestation(keyID: keyID, attestation: attestation))
         )
         let client = try pairingClient(stream: stream, recorder: recorder, provider: provider)
-        let pending = try await client.pair(qr: pairingQR())
+        let qr = try pairingQR()
+        let pending = try await client.pair(qr: qr)
         _ = try await pending.result()
 
         let writes = await stream.writes
@@ -147,7 +149,31 @@ final class FedAppAttestPairingTests: XCTestCase {
         let handshakeHash = try PairingVectors.hex(vector["handshake_hash"])
         XCTAssertEqual(
             provider.recordedPairingCalls(),
-            [FedAppAttestCodec.pairingClientDataHash(handshakeHash: handshakeHash)]
+            [.init(clientDataHash: FedAppAttestCodec.pairingClientDataHash(handshakeHash: handshakeHash),
+                   target: qr.computerStaticPublicKey)]
         )
+        let settlements = try await provider.waitForSettlements(1)
+        XCTAssertEqual(settlements, [.init(target: qr.computerStaticPublicKey, outcome: .accepted)])
+    }
+
+    func testPairingAttestationSettlesUnknownWhenConnectionDropsBeforeVerdict() async throws {
+        let stream = try AttestingPairingStream(resultBytes: nil)
+        let recorder = AttestingConnectRecorder(stream: stream)
+        let provider = FakeAppAttestProvider(
+            pairingResult: .success(FedPairingAttestation(keyID: Data([1]), attestation: Data([2])))
+        )
+        let client = try pairingClient(stream: stream, recorder: recorder, provider: provider)
+        let qr = try pairingQR()
+        let pending = try await client.pair(qr: qr)
+        do {
+            _ = try await pending.result()
+            XCTFail("the connection dropped without a grant")
+        } catch {
+            XCTAssertEqual(error as? FedFailure, .pairingNotAccepted(reason: .noAnswer))
+        }
+        let writes = await stream.writes
+        XCTAssertEqual(writes.count, 2, "the proof was sent before the connection dropped")
+        let settlements = try await provider.waitForSettlements(1)
+        XCTAssertEqual(settlements, [.init(target: qr.computerStaticPublicKey, outcome: .unknown)])
     }
 }

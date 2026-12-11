@@ -137,6 +137,7 @@ public actor FedPendingRemotePairing {
     private let grant: FedPairingGrant
     private let store: any FedRemotePairingStore
     private let scope: String
+    private let attestationSettlement: FedPairingAttestationSettlement?
     private var answer: Bool?
     private var cancelled = false
     private var terminal: Result<FedRemotePairingOutcome, Error>?
@@ -144,7 +145,8 @@ public actor FedPendingRemotePairing {
     private var waiter: CheckedContinuation<FedRemotePairingOutcome, Error>?
 
     init(code: String, window: FedRemotePairWindow, receipt: FedRemotePairReceipt, grant: FedPairingGrant,
-         wire: FedRemotePairWire, store: any FedRemotePairingStore, scope: String) {
+          wire: FedRemotePairWire, store: any FedRemotePairingStore, scope: String,
+          attestationSettlement: FedPairingAttestationSettlement? = nil) {
         self.code = code
         confirmerName = window.confirmerName
         targetName = grant.displayName
@@ -154,6 +156,7 @@ public actor FedPendingRemotePairing {
         self.wire = wire
         self.store = store
         self.scope = scope
+        self.attestationSettlement = attestationSettlement
     }
 
     func startReading(clock: any FedMonotonicClock, timeout: Duration) {
@@ -281,14 +284,23 @@ public actor FedPendingRemotePairing {
         let frame = received.frame
         do {
             if frame.typeName == FedRemotePairCodec.bye {
+                if frame.byeCode == "fed_pairing_declined" || frame.byeCode == FedRemotePairCodec.classBye {
+                    attestationSettlement?.finish(.refused)
+                }
                 try store.replace(scope: scope, record: nil)
                 throw FedRemotePairingError.refused(code: frame.byeCode ?? FedRemotePairCodec.failureBye)
             }
-            let result = try Self.grantedResult(frame)
-            try store.replace(scope: scope, record: nil)
-            guard let result else { settle(.success(.notGranted)); return }
+            guard let result = try Self.grantedResult(frame) else {
+                attestationSettlement?.finish(.refused)
+                try store.replace(scope: scope, record: nil)
+                settle(.success(.notGranted))
+                return
+            }
             guard received.afterMatchWrite, answer == true else { throw FedRemotePairingError.protocolViolation }
             guard result.key == receipt.targetKey else { throw FedRemotePairingError.wrongTargetKey }
+            // The target's verdict is independent of whether local receipt cleanup succeeds.
+            attestationSettlement?.finish(.accepted)
+            try store.replace(scope: scope, record: nil)
             let confirmedGrant = FedPairingGrant(computerStaticPublicKey: result.key, computerMachineID: result.machineID,
                                                  rawName: grant.rawName, displayName: grant.displayName)
             settle(.success(.granted(confirmedGrant)))
@@ -318,6 +330,8 @@ public actor FedPendingRemotePairing {
     private func settle(_ result: Result<FedRemotePairingOutcome, Error>) {
         guard terminal == nil else { return }
         terminal = result
+        // Local cancellation, mismatch and transport loss are not target refusals.
+        attestationSettlement?.finish(.unknown)
         waiter?.resume(with: result)
         waiter = nil
     }

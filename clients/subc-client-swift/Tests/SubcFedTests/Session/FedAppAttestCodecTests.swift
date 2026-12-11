@@ -10,11 +10,22 @@ import XCTest
 struct FakeAttestError: Error {}
 
 final class FakeAppAttestProvider: FedAppAttestProvider, @unchecked Sendable {
+    struct PairingCall: Equatable {
+        let clientDataHash: Data
+        let target: Data
+    }
+
+    struct Settlement: Equatable {
+        let target: Data
+        let outcome: FedPairingAttestationOutcome
+    }
+
     private let lock = NSLock()
-    private var pairingCalls: [Data] = []
+    private var pairingCalls: [PairingCall] = []
+    private var settlements: [Settlement] = []
     private var assertionCalls: [Data] = []
-    var pairingResult: Result<FedPairingAttestation, Error>
-    var assertionResult: Result<Data, Error>
+    private let pairingResult: Result<FedPairingAttestation, Error>
+    private let assertionResult: Result<Data, Error>
 
     init(
         pairingResult: Result<FedPairingAttestation, Error> = .failure(FakeAttestError()),
@@ -24,38 +35,40 @@ final class FakeAppAttestProvider: FedAppAttestProvider, @unchecked Sendable {
         self.assertionResult = assertionResult
     }
 
-    func attestPairing(clientDataHash: Data) async throws -> FedPairingAttestation {
-        lock.lock()
-        pairingCalls.append(clientDataHash)
-        let result = pairingResult
-        lock.unlock()
-        switch result {
-        case .success(let attestation): return attestation
-        case .failure(let error): throw error
-        }
+    func attestPairing(clientDataHash: Data, target: Data) async throws -> FedPairingAttestation {
+        lock.withLock { pairingCalls.append(PairingCall(clientDataHash: clientDataHash, target: target)) }
+        return try pairingResult.get()
+    }
+
+    func pairingAttestationSettled(target: Data, outcome: FedPairingAttestationOutcome) async {
+        lock.withLock { settlements.append(Settlement(target: target, outcome: outcome)) }
     }
 
     func sessionAssertion(clientDataHash: Data) async throws -> Data {
-        lock.lock()
-        assertionCalls.append(clientDataHash)
-        let result = assertionResult
-        lock.unlock()
-        switch result {
-        case .success(let assertion): return assertion
-        case .failure(let error): throw error
+        lock.withLock { assertionCalls.append(clientDataHash) }
+        return try assertionResult.get()
+    }
+
+    func recordedPairingCalls() -> [PairingCall] {
+        lock.withLock { pairingCalls }
+    }
+
+    func recordedSettlements() -> [Settlement] {
+        lock.withLock { settlements }
+    }
+
+    func waitForSettlements(_ count: Int) async throws -> [Settlement] {
+        try await fedTestWithTimeout {
+            while true {
+                let settlements = self.recordedSettlements()
+                if settlements.count >= count { return settlements }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
         }
     }
 
-    func recordedPairingCalls() -> [Data] {
-        lock.lock()
-        defer { lock.unlock() }
-        return pairingCalls
-    }
-
     func recordedAssertionCalls() -> [Data] {
-        lock.lock()
-        defer { lock.unlock() }
-        return assertionCalls
+        lock.withLock { assertionCalls }
     }
 }
 

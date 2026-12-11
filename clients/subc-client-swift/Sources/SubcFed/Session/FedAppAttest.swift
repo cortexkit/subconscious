@@ -10,14 +10,61 @@ public protocol FedAppAttestProvider: Sendable {
     /// Generates the app's attestation key (or reuses the stored one) and
     /// attests it over `clientDataHash`, which is already
     /// `SHA-256(SHA-256(label || handshakeHash))` for the pairing at hand.
+    /// `target` is the 32-byte static public key of the computer being paired,
+    /// even when the pairing is routed through another computer.
     /// Returns the raw key identifier and the raw CBOR attestation object.
-    func attestPairing(clientDataHash: Data) async throws -> FedPairingAttestation
+    func attestPairing(clientDataHash: Data, target: Data) async throws -> FedPairingAttestation
+
+    /// Notifies the provider once after a pairing attestation is created and
+    /// the attempt receives a verdict or ends without one. `target` is the same
+    /// 32-byte static public key passed to `attestPairing`. Keep the pairing
+    /// key only on `accepted`. The pairing operation does not wait for this
+    /// notification to finish.
+    func pairingAttestationSettled(target: Data, outcome: FedPairingAttestationOutcome) async
+
     /// Asserts the stored key over `clientDataHash` for one ordinary session.
     /// Returns a non-empty raw CBOR assertion object. To report a failure kind
     /// and optional code in `FedSessionEstablishmentTimings.appAttest`, throw
     /// `FedAppAttestProviderError`. Other errors and empty assertions are
     /// reported as unclassified, with no error code or text.
     func sessionAssertion(clientDataHash: Data) async throws -> Data
+}
+
+/// The result of the pairing attempt that carried an attestation.
+public enum FedPairingAttestationOutcome: Sendable, Equatable {
+    /// The target granted the pairing that carried the attestation.
+    case accepted
+    /// The target explicitly refused the pairing.
+    case refused
+    /// The attempt ended without a verdict, such as on disconnect, timeout, or cancellation.
+    case unknown
+}
+
+// A verdict and cancellation can race. Whichever finishes first takes the
+// provider; the callback runs independently of pairing and outside the lock.
+final class FedPairingAttestationSettlement: @unchecked Sendable {
+    private let target: Data
+    private let lock = NSLock()
+    private var provider: (any FedAppAttestProvider)?
+
+    init(provider: any FedAppAttestProvider, target: Data) {
+        self.provider = provider
+        self.target = target
+    }
+
+    func finish(_ outcome: FedPairingAttestationOutcome) {
+        let provider = lock.withLock {
+            let provider = self.provider
+            self.provider = nil
+            return provider
+        }
+        guard let provider else { return }
+        Task.detached { [target] in
+            await provider.pairingAttestationSettled(target: target, outcome: outcome)
+        }
+    }
+
+    deinit { finish(.unknown) }
 }
 
 /// A classified failure thrown by an app's `FedAppAttestProvider`.

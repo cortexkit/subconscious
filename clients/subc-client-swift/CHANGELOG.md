@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Breaking: `FedAppAttestProvider.attestPairing(clientDataHash:target:)` replaces
+  `attestPairing(clientDataHash:)`. The target is the computer's 32-byte static
+  public key, including for remote and pair-all requests. Providers must also
+  implement `pairingAttestationSettled(target:outcome:)` and keep the attested
+  key only when that target grants the pairing.
+
 - Decode optional `kept_for_later` marks on ask rows and `root` details on board lane waits in `SubcChatAskSupport`. New root kinds are preserved as strings.
 
 - Read optional lifecycle `state` and expose `isRunning` on `CatalogEntry`

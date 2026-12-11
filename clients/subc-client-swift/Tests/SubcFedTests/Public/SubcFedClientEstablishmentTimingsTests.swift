@@ -386,9 +386,11 @@ private struct TimedAppAttestProvider: FedAppAttestProvider {
     let clock: FedFakeClock
     let result: Result<Data, Error>
 
-    func attestPairing(clientDataHash: Data) async throws -> FedPairingAttestation {
+    func attestPairing(clientDataHash: Data, target: Data) async throws -> FedPairingAttestation {
         throw FakeAttestError()
     }
+
+    func pairingAttestationSettled(target: Data, outcome: FedPairingAttestationOutcome) async {}
 
     func sessionAssertion(clientDataHash: Data) async throws -> Data {
         clock.advance(byMilliseconds: 350)

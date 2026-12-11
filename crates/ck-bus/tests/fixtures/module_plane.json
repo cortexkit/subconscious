@@ -400,6 +400,70 @@
     },
     {
       "ack_wait_secs": 30,
+      "durable": "m_cingulate_revokes",
+      "filter_subjects": [
+        "ck.box_upgradegolden.event.aft.grant_revoke_applied.v1.cingulate",
+        "ck.box_upgradegolden.event.broca.grant_revoke_applied.v1.cingulate",
+        "ck.box_upgradegolden.event.cerebellum.grant_revoke_applied.v1.cingulate",
+        "ck.box_upgradegolden.event.entorhinal.grant_revoke_applied.v1.cingulate",
+        "ck.box_upgradegolden.event.plexus.grant_revoke_applied.v1.cingulate"
+      ],
+      "max_ack_pending": 1000,
+      "max_deliver": -1,
+      "stream": "CK_BOX_UPGRADEGOLDEN_EVENT"
+    },
+    {
+      "ack_wait_secs": 30,
+      "durable": "m_aft_revokes",
+      "filter_subjects": [
+        "ck.box_upgradegolden.event.cingulate.grant_revoke.v1.aft"
+      ],
+      "max_ack_pending": 1000,
+      "max_deliver": -1,
+      "stream": "CK_BOX_UPGRADEGOLDEN_EVENT"
+    },
+    {
+      "ack_wait_secs": 30,
+      "durable": "m_broca_revokes",
+      "filter_subjects": [
+        "ck.box_upgradegolden.event.cingulate.grant_revoke.v1.broca"
+      ],
+      "max_ack_pending": 1000,
+      "max_deliver": -1,
+      "stream": "CK_BOX_UPGRADEGOLDEN_EVENT"
+    },
+    {
+      "ack_wait_secs": 30,
+      "durable": "m_cerebellum_revokes",
+      "filter_subjects": [
+        "ck.box_upgradegolden.event.cingulate.grant_revoke.v1.cerebellum"
+      ],
+      "max_ack_pending": 1000,
+      "max_deliver": -1,
+      "stream": "CK_BOX_UPGRADEGOLDEN_EVENT"
+    },
+    {
+      "ack_wait_secs": 30,
+      "durable": "m_entorhinal_revokes",
+      "filter_subjects": [
+        "ck.box_upgradegolden.event.cingulate.grant_revoke.v1.entorhinal"
+      ],
+      "max_ack_pending": 1000,
+      "max_deliver": -1,
+      "stream": "CK_BOX_UPGRADEGOLDEN_EVENT"
+    },
+    {
+      "ack_wait_secs": 30,
+      "durable": "m_plexus_revokes",
+      "filter_subjects": [
+        "ck.box_upgradegolden.event.cingulate.grant_revoke.v1.plexus"
+      ],
+      "max_ack_pending": 1000,
+      "max_deliver": -1,
+      "stream": "CK_BOX_UPGRADEGOLDEN_EVENT"
+    },
+    {
+      "ack_wait_secs": 30,
       "durable": "m_prefrontal",
       "filter_subjects": [
         "ck.box_upgradegolden.room.*.post"

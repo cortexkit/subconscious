@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.55
+
+- Use cortexkit-bus-naming 0.5.18. Each grant holder (aft, broca, cerebellum, entorhinal, plexus)
+  reads Cingulate's durable revoke stream with its own `m_{module}_revokes` consumer, and Cingulate
+  becomes a bus participant that reads the holders' confirmations with `m_cingulate_revokes`.
+  It also carries 0.5.17's `agent` memory kind: an agent's own memories on
+  `ck.fleet.memory.agent.<durable agent id>` in the hub memory stream.
+
 ## 0.13.54
 
 - Use the client release that supports confirmation before approving a request from another computer, and test against the matching daemon and testkit releases.

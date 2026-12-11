@@ -617,6 +617,7 @@ fn grant_generation_emits_each_role_set_from_the_pinned_literals() {
     let wernicke = grants::issued_grant(&account, "wernicke", "wernicke", &[]).unwrap();
     let entorhinal = grants::issued_grant(&account, "entorhinal", "entorhinal", &[]).unwrap();
     let occipital = grants::issued_grant(&account, "occipital", "occipital", &[]).unwrap();
+    let cingulate = grants::issued_grant(&account, "cingulate", "cingulate", &[]).unwrap();
     let by_role = [
         (Principal::Participant, &participant),
         (Principal::DeliveryAuthority, &delivery),
@@ -638,6 +639,7 @@ fn grant_generation_emits_each_role_set_from_the_pinned_literals() {
         (Principal::EventConsumer("wernicke"), &wernicke),
         (Principal::EventConsumer("entorhinal"), &entorhinal),
         (Principal::EventConsumer("occipital"), &occipital),
+        (Principal::EventConsumer("cingulate"), &cingulate),
     ];
 
     for (principal, grant) in by_role {

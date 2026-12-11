@@ -60,8 +60,11 @@ allow bus publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANG
 allow bus publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_PREFRONTAL_SESSION_LIVENESS
 allow flow-engine publish ck.box_goldenfixture.live.basal.>
 allow flow-engine subscribe ck.box_goldenfixture.live.>
+allow aft publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes.>
 allow aft publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_AFT_STATUS
 allow aft publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_AFT_VIEWS
+allow aft publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes
+allow aft publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes
 allow aft publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_AFT_STATUS.>
 allow aft publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_AFT_VIEWS.>
 allow aft publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_AFT_STATUS
@@ -75,6 +78,7 @@ allow aft publish $KV.CK_BOX_GOLDENFIXTURE_AFT_VIEWS.>
 allow aft publish ck.box_goldenfixture.live.aft.>
 allow aft subscribe ck.box_goldenfixture.live.broca.send_state.v1.aft
 allow aft subscribe ck.box_goldenfixture.live.cingulate.card_settled.v1.aft
+allow aft subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.aft
 allow aft subscribe ck.box_goldenfixture.live.thalamus-harness.send_state.v1.aft
 allow astrocyte publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_MULTIPLIER
 allow astrocyte publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_READ_MARKS
@@ -99,31 +103,72 @@ allow astrocyte subscribe ck.box_goldenfixture.live.magic-context.attribution_fa
 allow astrocyte subscribe ck.box_goldenfixture.live.prefrontal.attribution_fact.v1
 allow astrocyte subscribe ck.box_goldenfixture.live.thalamus-harness.step.finished.v1
 allow astrocyte subscribe ck.box_goldenfixture.live.thalamus.step.finished.v1
+allow broca publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes.>
+allow broca publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes
+allow broca publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes
 allow broca publish ck.box_goldenfixture.live.broca.>
 allow broca subscribe ck.box_goldenfixture.live.aft.late_result_ready.v1.broca
 allow broca subscribe ck.box_goldenfixture.live.basal.late_result_ready.v1.broca
 allow broca subscribe ck.box_goldenfixture.live.cerebellum.late_result_ready.v1.broca
 allow broca subscribe ck.box_goldenfixture.live.cingulate.card_settled.v1.broca
+allow broca subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.broca
 allow broca subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
 allow broca subscribe ck.box_goldenfixture.live.magic-context.compaction.>
 allow broca subscribe ck.box_goldenfixture.live.prefrontal.late_result_ready.v1.broca
+allow cerebellum publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes.>
 allow cerebellum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS
+allow cerebellum publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes
+allow cerebellum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes
 allow cerebellum publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS.>
 allow cerebellum publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS
 allow cerebellum publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS
 allow cerebellum publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS.>
 allow cerebellum publish $KV.CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS.>
 allow cerebellum publish ck.box_goldenfixture.live.cerebellum.>
+allow cerebellum subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.cerebellum
 allow cerebellum subscribe ck.box_goldenfixture.live.thalamus-harness.turn_ended.v1
 allow cerebellum subscribe ck.box_goldenfixture.live.thalamus-harness.turn_started.v1
+allow cingulate publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EFFECT.*.>
+allow cingulate publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes.>
+allow cingulate publish $JS.ACK.CK_BOX_GOLDENFIXTURE_PEER.*.>
+allow cingulate publish $JS.ACK.CK_BOX_GOLDENFIXTURE_WAKE.*.>
+allow cingulate publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_CENSUS
+allow cingulate publish $JS.API.CONSUMER.DELETE.KV_CK_BOX_GOLDENFIXTURE_CENSUS.>
+allow cingulate publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EFFECT.*
+allow cingulate publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes
+allow cingulate publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_PEER.*
+allow cingulate publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_WAKE.*
+allow cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EFFECT.*
+allow cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes
+allow cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_PEER.*
+allow cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_WAKE.*
+allow cingulate publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_CENSUS.>
+allow cingulate publish $JS.API.STREAM.INFO.CK_BOX_GOLDENFIXTURE_EFFECT
+allow cingulate publish $JS.API.STREAM.INFO.CK_BOX_GOLDENFIXTURE_PEER
+allow cingulate publish $JS.API.STREAM.INFO.CK_BOX_GOLDENFIXTURE_WAKE
+allow cingulate publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_CENSUS
+allow cingulate publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_CENSUS
+allow cingulate publish ck.box_goldenfixture.effect.dead
+allow cingulate publish ck.box_goldenfixture.event.cingulate.>
+allow cingulate publish ck.box_goldenfixture.live.cingulate.>
+allow cingulate subscribe $KV.CK_BOX_GOLDENFIXTURE_CENSUS.>
+allow cingulate subscribe _INBOX.cingulate.>
+allow cingulate subscribe ck.box_goldenfixture.live.aft.grant_revoke_applied.v1.cingulate
+allow cingulate subscribe ck.box_goldenfixture.live.broca.grant_revoke_applied.v1.cingulate
+allow cingulate subscribe ck.box_goldenfixture.live.cerebellum.grant_revoke_applied.v1.cingulate
+allow cingulate subscribe ck.box_goldenfixture.live.entorhinal.grant_revoke_applied.v1.cingulate
+allow cingulate subscribe ck.box_goldenfixture.live.plexus.grant_revoke_applied.v1.cingulate
 allow colliculus publish ck.box_goldenfixture.live.colliculus.>
 allow colliculus subscribe ck.box_goldenfixture.live.broca.run.ended.v1
 allow colliculus subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
 allow colliculus subscribe ck.box_goldenfixture.live.magic-context.memory_changed.v1
 allow colliculus subscribe ck.box_goldenfixture.live.prefrontal.board_changed.v1
 allow colliculus subscribe ck.box_goldenfixture.live.thalamus-harness.turn_ended.v1
+allow entorhinal publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes.>
 allow entorhinal publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
 allow entorhinal publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_PREFRONTAL_SESSION_LIVENESS
+allow entorhinal publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes
+allow entorhinal publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes
 allow entorhinal publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow entorhinal publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_PREFRONTAL_SESSION_LIVENESS.>
 allow entorhinal publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
@@ -135,6 +180,7 @@ allow entorhinal publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_PREFRONTAL_SESSION_LIVEN
 allow entorhinal publish $KV.CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow entorhinal publish ck.box_goldenfixture.live.entorhinal.>
 allow entorhinal subscribe ck.box_goldenfixture.live.callosum.device_removed.v1
+allow entorhinal subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.entorhinal
 allow magic-context publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
 allow magic-context publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow magic-context publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
@@ -163,13 +209,17 @@ allow occipital subscribe ck.box_goldenfixture.live.broca.send_state.v1.occipita
 allow occipital subscribe ck.box_goldenfixture.live.cerebellum.display_record_ready.v1
 allow occipital subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
 allow occipital subscribe ck.box_goldenfixture.live.thalamus-harness.send_state.v1.occipital
+allow plexus publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes.>
 allow plexus publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
+allow plexus publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes
+allow plexus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes
 allow plexus publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow plexus publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
 allow plexus publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
 allow plexus publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow plexus publish ck.box_goldenfixture.live.plexus.>
 allow plexus subscribe ck.box_goldenfixture.live.cingulate.card_settled.v1.plexus
+allow plexus subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.plexus
 allow plexus subscribe ck.box_goldenfixture.live.prefrontal.agent_changed.v1
 allow striatum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_MULTIPLIER
 allow striatum publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_MULTIPLIER.>
@@ -200,32 +250,160 @@ allow thalamus-harness subscribe ck.box_goldenfixture.live.prefrontal.late_resul
 allow wernicke publish ck.box_goldenfixture.live.wernicke.>
 allow wernicke subscribe ck.box_goldenfixture.live.prefrontal.agent_changed.v1
 expect-refused participant publish ck.box_goldenfixture.live.other.pull_request_review.v1 foreign-module-live
+expect-refused delivery-authority publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused delivery-authority publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused delivery-authority publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused delivery-authority publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused delivery-authority publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused delivery-authority publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused delivery-authority publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused delivery-authority publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
 expect-refused delivery-authority subscribe ck.box_goldenfixture.live.basal.> foreign-live-subscribe
 expect-refused bus publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused flow-engine publish ck.box_goldenfixture.live.other.pull_request_review.v1 foreign-module-live
+expect-refused aft publish $JS.API.CONSUMER.DELETE.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes event-consumer-delete
+expect-refused aft publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused aft publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused aft publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused aft publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused aft publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused aft publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused aft publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused astrocyte publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused astrocyte publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused astrocyte publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused astrocyte publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused astrocyte publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused astrocyte publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused astrocyte publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused astrocyte publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused broca publish $JS.API.CONSUMER.DELETE.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes event-consumer-delete
+expect-refused broca publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused broca publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused broca publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused broca publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused broca publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused broca publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused cerebellum publish $JS.API.CONSUMER.DELETE.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes event-consumer-delete
+expect-refused cerebellum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused cerebellum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused cerebellum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused cerebellum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused cerebellum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused cerebellum publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused cerebellum publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused cingulate publish $JS.ACK.CK_BOX_GOLDENFIXTURE_CORE_WORK.m_prefrontal.> core-delivery-durable
+expect-refused cingulate publish $JS.ACK.CK_BOX_GOLDENFIXTURE_DELIVERY_DEAD.c_ckbus_dead.> bus-diagnostic-durable
+expect-refused cingulate publish $JS.ACK.CK_BOX_GOLDENFIXTURE_INBOX.m_prefrontal.> core-delivery-durable
+expect-refused cingulate publish $JS.API.CONSUMER.CREATE.CK_BOX_GOLDENFIXTURE_EVENT event-consumer-create
+expect-refused cingulate publish $JS.API.CONSUMER.DELETE.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes event-consumer-delete
+expect-refused cingulate publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_CORE_WORK.m_prefrontal core-delivery-durable
+expect-refused cingulate publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_DELIVERY_DEAD.c_ckbus_dead bus-diagnostic-durable
+expect-refused cingulate publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_INBOX.m_prefrontal core-delivery-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_CORE_WORK.m_prefrontal core-delivery-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_DELIVERY_DEAD.c_ckbus_dead bus-diagnostic-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_cards foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_sendstate foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_astrocyte foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_astrocyte_attribution foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_astrocyte_catalog foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_astrocyte_media_usage foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_basal foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_colliculus_events foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_magic-context foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_magic-context_runs foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_occipital foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_prefrontal foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_striatum foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_thalamus-harness foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_thalamus-harness_late_results foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_wernicke_agents foreign-event-durable
+expect-refused cingulate publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_INBOX.m_prefrontal core-delivery-durable
+expect-refused cingulate publish $JS.API.STREAM.MSG.GET.CK_BOX_GOLDENFIXTURE_EVENT event-direct-read
+expect-refused cingulate publish ck.box_goldenfixture.core_work.campaign.*.run core-delivery-publish
+expect-refused cingulate publish ck.box_goldenfixture.core_work.consult.*.run core-delivery-publish
+expect-refused cingulate publish ck.box_goldenfixture.core_work.effect.*.run core-delivery-publish
+expect-refused cingulate publish ck.box_goldenfixture.core_work.hire.*.run core-delivery-publish
+expect-refused cingulate publish ck.box_goldenfixture.core_work.spec.*.run core-delivery-publish
+expect-refused cingulate publish ck.box_goldenfixture.core_work.work.*.run core-delivery-publish
+expect-refused cingulate publish ck.box_goldenfixture.delivery.dead core-delivery-publish
+expect-refused cingulate publish ck.box_goldenfixture.event.broca.run.v1 foreign-module-event
+expect-refused cingulate publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
+expect-refused cingulate publish ck.box_goldenfixture.event.insula.quota_sampled.v1 foreign-module-event
+expect-refused cingulate publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused cingulate publish ck.box_goldenfixture.inbox.head.*.ready core-delivery-publish
+expect-refused cingulate publish ck.box_goldenfixture.inbox.worker.*.ready core-delivery-publish
+expect-refused colliculus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused colliculus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused colliculus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused colliculus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused colliculus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused colliculus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused colliculus publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused colliculus publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused entorhinal publish $JS.API.CONSUMER.DELETE.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes event-consumer-delete
+expect-refused entorhinal publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused entorhinal publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused entorhinal publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused entorhinal publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused entorhinal publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused entorhinal publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused entorhinal publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused magic-context publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused magic-context publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused magic-context publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused magic-context publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused magic-context publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused magic-context publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused magic-context publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused magic-context publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused occipital publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused occipital publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused occipital publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused occipital publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused occipital publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused occipital publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused occipital publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused occipital publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused plexus publish $JS.API.CONSUMER.DELETE.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes event-consumer-delete
+expect-refused plexus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused plexus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused plexus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused plexus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused plexus publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
 expect-refused plexus publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused plexus publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused striatum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused striatum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused striatum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused striatum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused striatum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused striatum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused striatum publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused striatum publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused thalamus-harness publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused thalamus-harness publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused thalamus-harness publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused thalamus-harness publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused thalamus-harness publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused thalamus-harness publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused thalamus-harness publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused thalamus-harness publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
+expect-refused wernicke publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes foreign-event-durable
+expect-refused wernicke publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes foreign-event-durable
+expect-refused wernicke publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes foreign-event-durable
+expect-refused wernicke publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cingulate_revokes foreign-event-durable
+expect-refused wernicke publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes foreign-event-durable
+expect-refused wernicke publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_plexus_revokes foreign-event-durable
 expect-refused wernicke publish ck.box_goldenfixture.live.broca.run.v1 foreign-module-live
 expect-refused wernicke publish ck.box_goldenfixture.live.insula.quota_sampled.v1 foreign-module-live
 expect-refused participant subscribe ck.box_goldenfixture.live.ckbus.step.finished.v1 no-event-reader

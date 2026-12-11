@@ -8,7 +8,10 @@ use crate::window::{
     update::UpdateMetadata,
 };
 
-use super::report::{Finding, Layer, Offer, Severity};
+use super::{
+    report::{Finding, Layer, Offer, Severity},
+    run::Check,
+};
 
 pub(crate) type WindowRow = (Result<Snapshot, (String, String)>, Option<Liveness>);
 
@@ -16,8 +19,6 @@ pub(crate) type WindowRow = (Result<Snapshot, (String, String)>, Option<Liveness
 pub(crate) struct WindowScan {
     pub(crate) rows: Vec<WindowRow>,
     pub(crate) metadata: BTreeMap<String, UpdateMetadata>,
-    pub(crate) sweep: SweepReport,
-    pub(crate) sweep_error: Option<String>,
     pub(crate) intentionally_stopped: bool,
 }
 
@@ -28,32 +29,19 @@ pub(super) struct WindowFindings {
     pub(super) blocker: Option<(&'static str, String)>,
 }
 
-pub(super) fn classify(scan: WindowScan, now_ms: u64) -> WindowFindings {
+pub(super) fn classify(
+    scan: WindowScan,
+    sweep: Check<Result<SweepReport, String>>,
+    now_ms: u64,
+) -> WindowFindings {
     let WindowScan {
         rows,
         metadata,
-        sweep,
-        sweep_error,
         intentionally_stopped,
     } = scan;
     let mut result = WindowFindings::default();
     let offer_allowed = rows.iter().all(|(row, _)| row.is_ok());
-    if let Some(error) = sweep_error.filter(|_| offer_allowed) {
-        result.findings.push(Finding::new(
-            "window.sweep_failed",
-            Layer::Window,
-            Severity::Warning,
-            format!("Couldn't check saved updates: {error}"),
-            json!({"error": error}),
-        ));
-    }
-    if let Some(blocked) = sweep.low_space_blocked {
-        result.findings.push(Finding::new(
-            "window.low_space_blocked", Layer::Window, Severity::Info,
-            format!("Disk space is low, but the oldest open update ({}) can't close yet", blocked.title),
-            json!({"window_id": blocked.id, "title": blocked.title, "free_bytes": blocked.free_bytes}),
-        ).for_subject(blocked.id));
-    }
+    result.findings.extend(sweep_finding(sweep, offer_allowed));
     let mut newer = Vec::new();
     for (row, liveness) in rows {
         let snapshot = match row {
@@ -219,4 +207,39 @@ pub(super) fn classify(scan: WindowScan, now_ms: u64) -> WindowFindings {
         );
     }
     result
+}
+
+fn sweep_finding(
+    sweep: Check<Result<SweepReport, String>>,
+    rows_readable: bool,
+) -> Option<Finding> {
+    let error = match sweep {
+        Check::Finished(Ok(report)) => {
+            let blocked = report.low_space_blocked?;
+            return Some(Finding::new(
+                "window.low_space_blocked", Layer::Window, Severity::Info,
+                format!("Disk space is low, but the oldest open update ({}) can't close yet", blocked.title),
+                json!({"window_id": blocked.id, "title": blocked.title, "free_bytes": blocked.free_bytes}),
+            ).for_subject(blocked.id));
+        }
+        Check::Finished(Err(error)) if rows_readable => error,
+        Check::Finished(Err(_)) => return None,
+        Check::Failed => "The sweep worker stopped unexpectedly".into(),
+        Check::TimedOut => {
+            return Some(Finding::new(
+                "window.sweep_timed_out",
+                Layer::Window,
+                Severity::Warning,
+                "Saved update cleanup was attempted but did not finish before its deadline",
+                json!({}),
+            ));
+        }
+    };
+    Some(Finding::new(
+        "window.sweep_failed",
+        Layer::Window,
+        Severity::Warning,
+        format!("Couldn't check saved updates: {error}"),
+        json!({"error": error}),
+    ))
 }

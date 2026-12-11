@@ -26,6 +26,7 @@ use crate::{
     stack::{manager::Job, ManagerState, MarkerState},
     window::{
         journal::{self, Action, Liveness, Locked, Owner, Record, Step},
+        sweep::{LowSpaceBlocked, SweepReport},
         RevertOutcome, RevertResult,
     },
 };
@@ -33,7 +34,7 @@ use crate::{
 use super::{
     host::{read_windows, ConnectionFence, DoctorDaemon, RpcError, RpcResult},
     module_checks,
-    run::{now_ms, run_with, Budget, Limits, Pass},
+    run::{now_ms, run_with, Budget, Check, Limits, Pass},
     stack_checks::{cpu_delta, resources, Binary},
     window_checks::{WindowRow, WindowScan},
 };
@@ -68,6 +69,7 @@ struct Fixture {
     disk_path: Mutex<Option<PathBuf>>,
     windows: Mutex<Vec<WindowRow>>,
     window_gate: Option<Arc<Gate>>,
+    sweep: Option<Box<dyn Fn() -> SweepReport + Send + Sync>>,
     configured: Result<Vec<String>, String>,
     outcome: RevertOutcome,
     reverts: Mutex<Vec<String>>,
@@ -111,6 +113,7 @@ impl Fixture {
             disk_path: Mutex::new(None),
             windows: Mutex::new(Vec::new()),
             window_gate: None,
+            sweep: None,
             configured: Ok(Vec::new()),
             outcome: RevertOutcome::RefusedBeforeChange,
             reverts: Mutex::new(Vec::new()),
@@ -271,6 +274,13 @@ impl DoctorHost for Fixture {
             free_bytes,
             total_bytes: self.total_space,
         })
+    }
+
+    fn sweep_windows(&self) -> Result<SweepReport, String> {
+        Ok(self
+            .sweep
+            .as_ref()
+            .map_or_else(SweepReport::default, |sweep| sweep()))
     }
 
     fn windows(&self) -> WindowScan {
@@ -1195,7 +1205,14 @@ fn sweep_findings_report_latched_health_for_older_updates_and_expire_space_notes
         ..WindowScan::default()
     };
     let all_rows = || vec![closed.clone(), newest.clone(), next.clone(), older.clone()];
-    let found = super::window_checks::classify(make_scan(all_rows()), now + DAY_MS - 1);
+    let classify = |rows, time| {
+        super::window_checks::classify(
+            make_scan(rows),
+            Check::Finished(Ok(SweepReport::default())),
+            time,
+        )
+    };
+    let found = classify(all_rows(), now + DAY_MS - 1);
     assert!(
         found.offer.is_none(),
         "undo must not target an older update"
@@ -1220,12 +1237,12 @@ fn sweep_findings_report_latched_health_for_older_updates_and_expire_space_notes
         .unwrap();
     assert_eq!(note.severity, Severity::Info);
     assert_eq!(note.evidence["window_id"], id(&closed));
-    let later = super::window_checks::classify(make_scan(all_rows()), now + DAY_MS);
+    let later = classify(all_rows(), now + DAY_MS);
     assert_eq!(later.findings.len(), 1);
     assert_eq!(later.findings[0].id, "window.unhealthy_update");
 
     let only_open_id = id(&older);
-    let found = super::window_checks::classify(make_scan(vec![closed.clone(), older.clone()]), now);
+    let found = classify(vec![closed.clone(), older.clone()], now);
     let offer = found.offer.expect("the newest open update can be undone");
     assert_eq!(offer.window_id, only_open_id);
     assert_eq!(offer.command, "ck upgrade --undo");
@@ -1580,6 +1597,73 @@ fn blocked_window_and_cpu_workers_are_abandoned_at_their_own_deadlines() {
     assert_eq!(
         finding(&result, "daemon.resources").evidence["reason"],
         "CPU sample timed out"
+    );
+}
+
+#[test]
+fn doctor_reports_a_sweep_that_started_but_did_not_finish() {
+    let mut host = Fixture::new("doctor-stalled-sweep");
+    let (entered, sweep_started) = mpsc::channel();
+    let gate = Arc::new(Gate::default());
+    host.sweep = Some(Box::new({
+        let gate = gate.clone();
+        move || {
+            entered.send(()).unwrap();
+            gate.wait();
+            SweepReport::default()
+        }
+    }));
+    let row = host.add_window(0, 1, WindowPhase::Update(Liveness::Gone));
+    host.windows.get_mut().unwrap().push(row);
+
+    let result = execute_with_limits(
+        host,
+        &Limits {
+            sweep: RPC_TIMEOUT,
+            ..fixture_limits()
+        },
+    );
+    gate.open();
+    sweep_started
+        .recv_timeout(FAKE_WAIT_CAP)
+        .expect("sweep was not attempted");
+    let timed_out = finding(&result, "window.sweep_timed_out");
+    assert_eq!(timed_out.severity, Severity::Warning);
+    assert!(timed_out
+        .summary
+        .contains("cleanup was attempted but did not finish"));
+    assert!(result.document.offer.is_none());
+    assert!(!ids(&result).contains(&"window.interrupted"));
+}
+
+#[test]
+fn doctor_keeps_a_completed_sweep_result_when_the_window_read_times_out() {
+    let mut host = Fixture::new("doctor-stalled-window-read");
+    let gate = Arc::new(Gate::default());
+    host.window_gate = Some(gate.clone());
+    host.sweep = Some(Box::new(|| SweepReport {
+        low_space_blocked: Some(LowSpaceBlocked {
+            id: "oldest".into(),
+            title: "Unverified backup".into(),
+            free_bytes: 4096,
+        }),
+    }));
+
+    let result = execute_with_limits(
+        host,
+        &Limits {
+            window: RPC_TIMEOUT,
+            ..fixture_limits()
+        },
+    );
+    gate.open();
+    assert_eq!(
+        finding(&result, "window.timed_out").evidence["check"],
+        "window read"
+    );
+    assert_eq!(
+        finding(&result, "window.low_space_blocked").evidence["title"],
+        "Unverified backup"
     );
 }
 

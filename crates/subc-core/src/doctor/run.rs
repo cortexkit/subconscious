@@ -12,7 +12,7 @@ use std::{
 use cortexkit_doctor::Mode;
 use serde_json::json;
 
-use crate::stack::MarkerState;
+use crate::{stack::MarkerState, window::sweep::SweepReport};
 
 use super::{
     classify_service_and_daemon, fix,
@@ -22,7 +22,7 @@ use super::{
     program_fixes::Programs,
     report::{DoctorReport, DoctorRun, Finding, Layer, LogTailRecord, Offer, Severity},
     stack_checks::{self, SignatureProbes},
-    window_checks::{self, WindowFindings},
+    window_checks::{self, WindowFindings, WindowScan},
     DescribeOutcome, DoctorHost, DoctorOptions, Interrupt, LogFallback, ModuleCheck,
 };
 
@@ -225,6 +225,7 @@ fn check_progress_on(
 pub(super) struct Limits {
     pub(super) describe: Duration,
     pub(super) rpc: Duration,
+    pub(super) sweep: Duration,
     pub(super) window: Duration,
     pub(super) local: Duration,
     pub(super) modules: Duration,
@@ -261,6 +262,7 @@ impl Default for Limits {
         Self {
             describe: Duration::from_secs(2),
             rpc: Duration::from_secs(3),
+            sweep: Duration::from_secs(30),
             window: Duration::from_secs(3),
             local: Duration::from_secs(5),
             modules: Duration::from_secs(15),
@@ -638,10 +640,7 @@ fn pass(
             (manager, marker, process)
         }
     });
-    let windows = launch(start + limits.window, {
-        let host = host.clone();
-        move || host.windows()
-    });
+    let windows = WindowChecks::launch(host.clone(), limits.sweep, limits.window);
 
     let hint = Arc::new(AtomicU64::new(0));
     let describe_deadline = start + limits.describe;
@@ -733,13 +732,7 @@ fn pass(
         findings: window_findings,
         offer,
         blocker,
-    } = match windows.receive() {
-        Check::Finished(scan) => window_checks::classify(scan, crate::window::sweep::sweep_time()),
-        check => WindowFindings {
-            findings: local_findings(check.map(|_| Vec::new()), Layer::Window, "window read"),
-            ..WindowFindings::default()
-        },
-    };
+    } = windows.receive();
     findings.extend(window_findings);
 
     let mut manager_overdue = false;
@@ -936,6 +929,60 @@ fn local_findings(check: Check<Vec<Finding>>, layer: Layer, name: &'static str) 
             "The check worker did not finish",
         )],
     }
+}
+
+struct WindowChecks {
+    sweep: mpsc::Receiver<Pending<Result<SweepReport, String>>>,
+    read: mpsc::Receiver<Pending<WindowScan>>,
+}
+
+impl WindowChecks {
+    fn launch(host: Arc<dyn DoctorHost>, sweep_budget: Duration, read_budget: Duration) -> Self {
+        let (sweep_started, sweep) = mpsc::channel();
+        let (read_started, read) = mpsc::channel();
+        thread::spawn(move || {
+            // A timed-out sweep can still be writing to the journals. Only
+            // start the read when the sweep has returned within its budget.
+            if window_stage(sweep_budget, sweep_started, || host.sweep_windows()) {
+                window_stage(read_budget, read_started, || host.windows());
+            }
+        });
+        Self { sweep, read }
+    }
+
+    fn receive(self) -> WindowFindings {
+        let sweep = self.sweep.recv().map_or(Check::Failed, Pending::receive);
+        let read = matches!(sweep, Check::Finished(_))
+            .then(|| self.read.recv().map_or(Check::Failed, Pending::receive));
+        let (scan, read_findings) = match read {
+            Some(Check::Finished(scan)) => (scan, Vec::new()),
+            Some(check) => (
+                WindowScan::default(),
+                local_findings(check.map(|_| Vec::new()), Layer::Window, "window read"),
+            ),
+            None => Default::default(),
+        };
+        let mut result = window_checks::classify(scan, sweep, crate::window::sweep::sweep_time());
+        result.findings.extend(read_findings);
+        result
+    }
+}
+
+fn window_stage<T>(
+    budget: Duration,
+    started: mpsc::Sender<Pending<T>>,
+    check: impl FnOnce() -> T,
+) -> bool {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    // Send the deadline before any filesystem I/O, so scheduling the worker
+    // does not use up a stage's budget and the collector can bound its wait.
+    let deadline = Instant::now() + budget;
+    if started.send(Pending { receiver, deadline }).is_err() {
+        return false;
+    }
+    let result = check();
+    let finished = Instant::now();
+    sender.send((finished, result)).is_ok() && finished <= deadline
 }
 
 fn timeout(layer: Layer, name: &'static str) -> Finding {

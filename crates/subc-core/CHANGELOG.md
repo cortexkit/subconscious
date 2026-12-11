@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.128
+
+- `ck doctor` gives saved-update cleanup its own deadline and preserves its findings if the subsequent window read times out. If cleanup itself times out, doctor reports it and does not offer undo based on a potentially incomplete sweep.
+
 ## 0.24.127
 
 - `ck setup` installs the CortexKit account command from its signed release so a second computer can join. The account command appears as a required setup part and needs Credential Vault 0.5.0 or later.

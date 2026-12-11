@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.127"
+version = "0.24.128"
 edition = "2021"
 license = "MIT"
 publish = false

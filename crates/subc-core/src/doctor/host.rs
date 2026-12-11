@@ -31,7 +31,12 @@ use crate::{
         runtime::{self, RuntimePlatform, SystemCommandRunner},
     },
     stack::{self, manager::Job, MarkerState},
-    window::{journal, sweep::PROBE_BUDGET, update::UpdateMetadata, RevertResult, Windows},
+    window::{
+        journal,
+        sweep::{SweepReport, PROBE_BUDGET},
+        update::UpdateMetadata,
+        RevertResult, Windows,
+    },
 };
 
 use super::{
@@ -63,6 +68,7 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn settings_directory(&self) -> Option<PathBuf>;
     fn local_connection_file(&self) -> Result<Option<PathBuf>, String>;
     fn disk_space(&self, path: &Path) -> Option<DiskSpace>;
+    fn sweep_windows(&self) -> Result<SweepReport, String>;
     fn windows(&self) -> WindowScan;
     fn configured_modules(&self) -> Result<Vec<String>, String>;
     fn describe(
@@ -222,15 +228,24 @@ impl DoctorHost for SystemHost {
         subc_os::host::disk_space(path)
     }
 
+    fn sweep_windows(&self) -> Result<SweepReport, String> {
+        let root = self.data_directory()?;
+        if !root
+            .try_exists()
+            .map_err(|error| format!("{}: {error}", root.display()))?
+        {
+            return Ok(SweepReport::default());
+        }
+        Windows::at(&root, None)
+            .map_err(|error| error.message)?
+            .sweep(PROBE_BUDGET)
+    }
+
     fn windows(&self) -> WindowScan {
         let mut scan = WindowScan::default();
         scan.rows = read_windows(self.data_directory(), || {
             let windows = Windows::discover(None).map_err(|error| error.message)?;
             scan.intentionally_stopped = windows.root().join("stack-stopped").exists();
-            match windows.sweep(PROBE_BUDGET) {
-                Ok(report) => scan.sweep = report,
-                Err(error) => scan.sweep_error = Some(error),
-            }
             Ok(windows
                 .disk_rows()
                 .into_iter()

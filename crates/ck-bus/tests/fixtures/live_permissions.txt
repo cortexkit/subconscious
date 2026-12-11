@@ -117,12 +117,17 @@ allow broca subscribe ck.box_goldenfixture.live.magic-context.compaction.>
 allow broca subscribe ck.box_goldenfixture.live.prefrontal.late_result_ready.v1.broca
 allow cerebellum publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes.>
 allow cerebellum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS
+allow cerebellum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
 allow cerebellum publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes
 allow cerebellum publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes
 allow cerebellum publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS.>
+allow cerebellum publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow cerebellum publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS
+allow cerebellum publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
 allow cerebellum publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS
+allow cerebellum publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
 allow cerebellum publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS.>
+allow cerebellum publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow cerebellum publish $KV.CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS.>
 allow cerebellum publish ck.box_goldenfixture.live.cerebellum.>
 allow cerebellum subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.cerebellum
@@ -441,6 +446,10 @@ expect-refused magic-context publish $KV.CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
 expect-refused magic-context publish $JS.API.CONSUMER.DELETE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.watch module-bucket-admin
 expect-refused magic-context publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.watch module-bucket-admin
 expect-refused magic-context publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES module-bucket-admin
+expect-refused cerebellum publish $KV.CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.key module-bucket-write
+expect-refused cerebellum publish $JS.API.CONSUMER.DELETE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.watch module-bucket-admin
+expect-refused cerebellum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.watch module-bucket-admin
+expect-refused cerebellum publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES module-bucket-admin
 expect-refused participant publish $KV.CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.key module-bucket-nonreader
 expect-refused participant publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES module-bucket-nonreader
 expect-refused participant publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES module-bucket-nonreader

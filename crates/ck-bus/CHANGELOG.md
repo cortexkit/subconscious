@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.56
+
+- Use cortexkit-bus-naming 0.5.19: `cerebellum` can read the `entorhinal` `changes` bucket
+  (read only), so it learns when the computer's install set changes.
+
 ## 0.13.55
 
 - Use cortexkit-bus-naming 0.5.18. Each grant holder (aft, broca, cerebellum, entorhinal, plexus)

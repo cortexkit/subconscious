@@ -57,6 +57,40 @@ fn code(applied: &SyncApplied) -> Option<&str> {
 }
 
 #[test]
+fn describe_reports_an_elapsed_deadline_as_ended_before_the_sweep() {
+    let (mut table, clock) = clocked_table();
+    sync(
+        &mut table,
+        OWNER,
+        10,
+        vec![
+            record("due", 7).with_expires_at_ms(Some(2_000)),
+            record("forever", 1),
+        ],
+    );
+    clock.store(1_999, Ordering::SeqCst);
+    let live = table.describe(&reserved(OWNER), "due");
+    assert_eq!(
+        (live.status, live.scope_epoch),
+        (ScopeStatus::Live, Some(7))
+    );
+    assert!(live.stamp.is_some());
+    // No sweep has run: the row is still in `live`, but its deadline passed.
+    clock.store(2_000, Ordering::SeqCst);
+    let due = table.describe(&reserved(OWNER), "due");
+    assert_eq!((due.status, due.scope_epoch), (ScopeStatus::Ended, Some(7)));
+    assert!(due.stamp.is_none());
+    assert_eq!(status(&table, OWNER, "forever"), ScopeStatus::Live);
+    // The sweep then records the same answer as a tombstone.
+    assert_eq!(table.sweep_expired().expired.len(), 1);
+    let swept = table.describe(&reserved(OWNER), "due");
+    assert_eq!(
+        (swept.status, swept.scope_epoch),
+        (ScopeStatus::Ended, Some(7))
+    );
+}
+
+#[test]
 fn sweep_expiry_uses_wall_time_and_refreshes_child_links() {
     let (mut table, clock) = clocked_table();
     let parent = record("parent", 7)
@@ -179,7 +213,7 @@ fn accepted_sync_and_apply_sweep_only_calling_owner() {
             }]
         );
         assert_eq!(status(&table, OWNER, "s"), ScopeStatus::Ended);
-        assert_eq!(status(&table, OTHER, "s"), ScopeStatus::Live);
+        assert!(table.holds_live_row(OTHER, "s"));
         assert!(reply.tag_changes.iter().all(|change| change.owner == OWNER));
         let reply = apply(&mut table, 3, vec![], vec![ScopeEnd::new("s", 1)]);
         assert_eq!(reply.end_results[0].outcome, ScopeEndOutcome::NotLive);
@@ -238,7 +272,7 @@ fn admission_refuses_passed_deadline_without_mutating_the_table() {
             && refusal.message.contains("2000")
             && refusal.message.contains("passed")
     );
-    assert_eq!(status(&table, OWNER, "s"), ScopeStatus::Live);
+    assert!(table.holds_live_row(OWNER, "s"));
     clock.store(1_999, Ordering::SeqCst);
     assert!(table
         .admit(&reserved(OWNER), "provider", &selector, true)
@@ -439,7 +473,7 @@ fn scope_apply_whole_call_refusals_preserve_authority_generation_and_unswept_sco
             .unwrap_err();
         assert_eq!(refusal.code, expected);
         assert_eq!(table.owners[OWNER].authority, authority);
-        assert_eq!(status(&table, OWNER, "s"), ScopeStatus::Live);
+        assert!(table.holds_live_row(OWNER, "s"));
     }
     table.release_connection(ConnectionId::new(1));
     assert_eq!(
@@ -450,7 +484,7 @@ fn scope_apply_whole_call_refusals_preserve_authority_generation_and_unswept_sco
         error_codes::SCOPE_SYNC_REQUIRED
     );
     assert!(table.owners[OWNER].authority.is_none());
-    assert_eq!(status(&table, OWNER, "s"), ScopeStatus::Live);
+    assert!(table.holds_live_row(OWNER, "s"));
     let reply = table
         .sync(OWNER, ConnectionId::new(2), |_| true, 0, vec![scope])
         .unwrap();
@@ -479,7 +513,7 @@ fn scope_apply_live_limit_rollback_includes_expiry_and_frees_slots_for_accepted_
         )
         .unwrap_err();
     assert_eq!(refusal.code, error_codes::SCOPE_LIVE_LIMIT_EXCEEDED);
-    assert_eq!(status(&table, OWNER, "0"), ScopeStatus::Live);
+    assert!(table.holds_live_row(OWNER, "0"));
     assert_eq!(table.owners[OWNER].authority.unwrap().last_generation, 1);
     assert_eq!(table.last_version, version);
     let reply = apply(&mut table, 2, vec![record("new1", 1)], vec![]);

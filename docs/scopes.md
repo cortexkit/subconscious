@@ -340,8 +340,9 @@ The evaluation points are:
   The refusal prompts an immediate expiry sweep for normal route closure. Requests already
   admitted are not subject to the deadline check.
 
-`scope.describe` does not evaluate expiry: it may still report a past-deadline scope as `live`
-until a sweep. It returns `expires_at_ms` when set; the bind stamp carries that deadline only
+`scope.describe` evaluates the deadline against wall time, as admission does: at or after it,
+describe reports the scope `ended` with its epoch and no stamp, even before a sweep has
+moved it to the tombstones. Before the deadline it returns `expires_at_ms` in the live stamp; the bind stamp carries that deadline only
 to a target declaring `call-modes/v1` (section 4a). The deadline is fixed per epoch, so the
 bind-time value stays exact. A `scope.watch` on the epoch receives `ended` after
 a sweep expires it. Without a watch the owner learns through describe,
@@ -910,15 +911,15 @@ an agent named in the arguments never replaces the stamp's `agent_id`; and a rou
 ## 5. Reading: `scope.describe` and `scope.watch`
 
 `scope.describe {owner, ref}` answers:
-- `status`: `live`, `ended` (tombstoned since this daemon incarnation) or `not_live`;
+- `status`: `live`, `ended` (tombstoned since this daemon incarnation, or past its deadline) or `not_live`;
 - `scope_epoch` for `live` and `ended`;
 - `daemon_incarnation`;
 - `owner_synced`: whether this owner has synced since this incarnation started;
 - `owner_configured`: whether the owner is a module in the supervisor's roster;
 - for `live`, the same fields as the stamp.
 
-Describe does not sweep or check the deadline; a past-deadline scope may read `live` until
-the next sweep. Its live stamp includes `expires_at_ms` when set. There is no reader
+Describe does not sweep, but it checks the deadline: a past-deadline scope reads `ended` with
+its epoch before the next sweep records the tombstone. Its live stamp includes `expires_at_ms` when set. There is no reader
 capability gate for the deadline or `attributes.run_id`. Rust stamp readers ignore unknown
 top-level fields, and Swift's management reply path preserves extra stamp fields. The
 TypeScript client has no describe API or reply decoder. The deadline can therefore be

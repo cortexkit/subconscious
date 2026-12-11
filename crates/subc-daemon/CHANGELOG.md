@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.61.4
+
+- `scope.describe` reports a scope whose deadline has passed as `ended`, with its
+  epoch and no stamp, before the expiry sweep runs. It no longer answers `live`
+  for up to a second after the deadline.
+
 ## 0.61.3
 
 - Log routes closed after a planned module exit at INFO instead of WARN. Name

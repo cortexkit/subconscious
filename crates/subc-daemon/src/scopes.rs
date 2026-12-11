@@ -2637,6 +2637,16 @@ impl ScopeTable {
         }
     }
 
+    /// Whether `(owner, ref)` is still a row of the live table, deadline aside.
+    /// Tests use it to show that a refused call or another owner's sweep left the
+    /// row in place, which `describe` can no longer show once the deadline passed.
+    #[cfg(test)]
+    pub(crate) fn holds_live_row(&self, owner_id: &str, scope_ref: &str) -> bool {
+        self.owners
+            .get(owner_id)
+            .is_some_and(|state| state.live.contains_key(scope_ref))
+    }
+
     /// The table's answer about one `(owner, ref)`.
     pub(crate) fn describe(&self, owner: &Principal, scope_ref: &str) -> ScopeDescription {
         let not_live = ScopeDescription {
@@ -2652,6 +2662,21 @@ impl ScopeTable {
             return not_live;
         };
         if let Some(scope) = state.live.get(scope_ref) {
+            // Wall time decides expiry, as at route admission: a row whose
+            // deadline has passed is already ended, even before the sweep
+            // moves it to the tombstones.
+            if scope
+                .record
+                .expires_at_ms
+                .is_some_and(|deadline| deadline <= (self.wall_clock)())
+            {
+                return ScopeDescription {
+                    status: ScopeStatus::Ended,
+                    scope_epoch: Some(scope.record.scope_epoch),
+                    owner_synced: state.synced,
+                    stamp: None,
+                };
+            }
             return ScopeDescription {
                 status: ScopeStatus::Live,
                 scope_epoch: Some(scope.record.scope_epoch),

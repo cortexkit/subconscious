@@ -343,14 +343,12 @@ async fn handler_accepted_sync_and_apply_sweep_and_return_once_without_deadlock(
         assert_eq!(route.closed_reason(), RouteCloseReason::ScopeEnded);
         assert!(rig.live(&other_route));
         assert!(other_route.untouched());
-        let other = describe(&rig.handler, &rig.owner, BROCA, "other-s").await;
-        assert!(matches!(
-            other,
-            ModuleControlResponseToModule::ScopeDescribe {
-                status: ScopeStatus::Live,
-                ..
-            }
-        ));
+        assert!(rig
+            .handler
+            .scopes
+            .read()
+            .unwrap()
+            .holds_live_row(BROCA, "other-s"));
         let reply = describe(&rig.handler, &rig.owner, OWNER, "s").await;
         assert!(matches!(
             reply,
@@ -384,14 +382,7 @@ async fn handler_whole_call_refusals_leave_expired_routes_live_and_tags_unpublis
     );
     assert!(rig.live(&route));
     assert!(route.untouched());
-    let reply = describe(&rig.handler, &rig.owner, OWNER, "s").await;
-    assert!(matches!(
-        reply,
-        ModuleControlResponseToModule::ScopeDescribe {
-            status: ScopeStatus::Live,
-            ..
-        }
-    ));
+    assert!(rig.handler.scopes.read().unwrap().holds_live_row(OWNER, "s"));
     clock.store(1_999, Ordering::SeqCst);
     let pending = rig
         .relayed(Some(AFT), PLEXUS, Some(rig_selector("s", Some(1))))
@@ -418,14 +409,7 @@ async fn handler_admission_checks_deadline_without_sweeping_and_backward_wall_st
     assert_eq!(refusal["code"], error_codes::SCOPE_NOT_LIVE);
     let message = refusal["message"].as_str().unwrap();
     assert!(message.contains("'s'") && message.contains("2000") && message.contains("passed"));
-    let reply = describe(&rig.handler, &rig.owner, OWNER, "s").await;
-    assert!(matches!(
-        reply,
-        ModuleControlResponseToModule::ScopeDescribe {
-            status: ScopeStatus::Live,
-            ..
-        }
-    ));
+    assert!(rig.handler.scopes.read().unwrap().holds_live_row(OWNER, "s"));
     clock.store(1_999, Ordering::SeqCst);
     let route = rig
         .bound(Some(AFT), PLEXUS, Some(rig_selector("s", Some(1))))

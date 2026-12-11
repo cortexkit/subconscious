@@ -843,7 +843,11 @@ impl ControlHandler {
         ctx: &RouteCtx,
         frame: Frame,
     ) -> Result<Vec<Frame>, RouterError> {
-        self.handle_control_frame_timed(ctx, frame, None).await
+        // The dispatch future is large (every control op's state lives in it),
+        // and a caller that awaits several frames in one async fn holds it
+        // inline each time; boxing keeps callers' futures small enough for
+        // the smaller default thread stacks on Windows debug builds.
+        Box::pin(self.handle_control_frame_timed(ctx, frame, None)).await
     }
 
     #[cfg(any(test, feature = "test-support"))]

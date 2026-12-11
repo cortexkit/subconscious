@@ -1026,6 +1026,19 @@ async fn config_settings_watch_reports_write_back_status_and_reason_changes() {
 }
 
 #[tokio::test]
+async fn handle_control_frame_future_stays_small() {
+    // A Windows CI run overflowed its stack in the vector test below, which
+    // awaits this future many times in one async fn.
+    let rig = SettingsRig::new();
+    let handler = handler(&rig);
+    let (ctx, _rx) = context();
+    let future = handler.handle_control_frame(&ctx, request(json!({"op":"config.modules"})));
+    let size = std::mem::size_of_val(&future);
+    drop(future);
+    assert!(size <= 512, "handle_control_frame future is {size} bytes");
+}
+
+#[tokio::test]
 async fn config_settings_vectors_match_real_handler_bytes() {
     use sha2::{Digest, Sha256};
     let rig = SettingsRig::new();

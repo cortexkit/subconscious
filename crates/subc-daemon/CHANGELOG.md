@@ -5,6 +5,8 @@
 - `scope.describe` reports a scope whose deadline has passed as `ended`, with its
   epoch and no stamp, before the expiry sweep runs. It no longer answers `live`
   for up to a second after the deadline.
+- Box the control-frame dispatch future. A caller that awaits several control frames in one
+  async function no longer overflows a Windows debug thread stack.
 
 ## 0.61.3
 

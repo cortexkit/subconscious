@@ -134,7 +134,6 @@ impl ReleaseUpgradeAssetFetcher {
         Self::from_signed_index(SignedIndex::unsigned_fixture(index))
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn signed_index(&self) -> &SignedIndex {
         &self.index
     }

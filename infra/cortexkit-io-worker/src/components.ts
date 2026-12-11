@@ -91,6 +91,7 @@ export interface ComponentEntry {
   release: string;
   published_at_ms: number;
   version: string | null;
+  min_version?: string;
   train: string | null;
   requires_core: string | null;
   stores?: StoreFormats;

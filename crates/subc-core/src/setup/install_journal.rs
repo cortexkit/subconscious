@@ -29,6 +29,10 @@ pub(super) enum Action {
     Bundle(FileStep),
     Directory(FileStep),
     Symlink(FileStep),
+    ReleaseIndex {
+        before: Option<PathBuf>,
+        after: Option<PathBuf>,
+    },
     Inventory {
         file: FileStep,
         contents: String,
@@ -310,7 +314,7 @@ impl State {
             }
             Record::Close {
                 outcome: Outcome::Committed,
-            } if self.end == End::Sealed && self.undo.is_none() => {
+            } if (self.end == End::Sealed || self.index_only()) && self.undo.is_none() => {
                 self.outcome = Some(Outcome::Committed);
             }
             Record::Close {
@@ -352,6 +356,12 @@ impl State {
         }
         Ok(())
     }
+
+    fn index_only(&self) -> bool {
+        self.steps.len() == 1
+            && matches!(self.steps[0].action, Action::ReleaseIndex { .. })
+            && self.done == [true]
+    }
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -373,6 +383,7 @@ impl Step {
             }
             (Action::Registration { .. }, Action::Registration { .. }) => true,
             (Action::UserPath { .. }, Action::UserPath { .. }) => true,
+            (Action::ReleaseIndex { .. }, Action::ReleaseIndex { .. }) => true,
             (left, right) => left.file().is_some() && right.file().is_some(),
         }
     }
@@ -386,6 +397,9 @@ impl Step {
                 after == before
             }
             (Action::UserPath { after, .. }, Action::UserPath { before, .. }) => after == before,
+            (Action::ReleaseIndex { after, .. }, Action::ReleaseIndex { before, .. }) => {
+                after == before
+            }
             (left, right) => left
                 .file()
                 .zip(right.file())

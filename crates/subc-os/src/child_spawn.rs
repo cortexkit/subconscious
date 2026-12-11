@@ -8,6 +8,58 @@ use std::{io, process, sync::RwLock};
 
 static FORK_LOCK: RwLock<()> = RwLock::new(());
 
+/// A Linux exec path tied to an open file, not to the name it was opened by.
+/// Retain this value until spawn returns. The command must set its original
+/// argv[0]; the descriptor closes on exec and is unsuitable for scripts.
+#[cfg(target_os = "linux")]
+pub struct DescriptorExecutable {
+    file: std::fs::File,
+    path: std::path::PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl DescriptorExecutable {
+    pub fn new(file: &std::fs::File) -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        // Keep clear of the daemon's fixed pre-exec descriptor slots 3–6.
+        let file = std::fs::File::from(rustix::io::fcntl_dupfd_cloexec(file, 7)?);
+        let path = format!("/proc/self/fd/{}", file.as_raw_fd()).into();
+        Ok(Self { file, path })
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub fn file(&self) -> &std::fs::File {
+        &self.file
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_descriptor_executable_uses_retained_inode_and_preserves_argv_zero() {
+    use std::{
+        fs,
+        os::unix::{fs::PermissionsExt, process::CommandExt},
+    };
+
+    let root = cortexkit_test_support::ScratchDir::new("descriptor-exec");
+    let path = root.join("program");
+    fs::copy("/bin/sh", &path).unwrap();
+    let exec = DescriptorExecutable::new(&fs::File::open(&path).unwrap()).unwrap();
+    fs::rename(&path, root.join("original")).unwrap();
+    fs::write(&path, b"#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = process::Command::new(exec.path())
+        .arg0("original-argv-zero")
+        .args(["-c", "printf %s \"$0\""])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"original-argv-zero");
+}
+
 /// Keep other helper spawns from inheriting the protected spawn's temporary
 /// inheritable stdio handles.
 #[cfg(windows)]

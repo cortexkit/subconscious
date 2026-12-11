@@ -114,15 +114,9 @@ impl ControlMarkPublisher {
 impl crate::config_gate::runtime::mark::MarkPublisher for ControlMarkPublisher {
     fn activate(&self, record: &Arc<SpawnAuthorityRecord>) -> bool {
         let key = record.key();
-        match record.activate(|| self.0.forwarding.publish_spawn_mark(&key)) {
+        match record.activate(|approved| self.0.forwarding.publish_spawn_mark(&key, approved)) {
             Ok(true) => {
-                let record = record.clone();
-                self.after_locks(move |handler| {
-                    if let Err(err) = handler.registry.catalog_authority_changed() {
-                        warn!(module_id = record.module_id(), spawn = record.spawn_number(), error = %err,
-                            "failed to advance the catalog after a first-party mark activation");
-                    }
-                });
+                self.origin_changed(record);
                 true
             }
             Ok(false) => false,
@@ -136,12 +130,22 @@ impl crate::config_gate::runtime::mark::MarkPublisher for ControlMarkPublisher {
 
     fn lower(&self, record: &Arc<SpawnAuthorityRecord>) {
         let key = record.key();
-        let Some(published) = record.lower(|change| {
+        let origin_was_visible = record.unstamped_origin_is_visible();
+        let Some(published) = record.lower(|change, approved| {
             self.0
                 .forwarding
-                .publish_authority_change(&key, change.epoch, change.alive, change.first_party)
+                .publish_approved_authority_change(
+                    &key,
+                    change.epoch,
+                    change.alive,
+                    Some(change.first_party),
+                    Some(approved),
+                )
                 .map(|closed| (closed, change.alive))
         }) else {
+            if origin_was_visible {
+                self.origin_changed(record);
+            }
             return;
         };
         match published {
@@ -156,6 +160,16 @@ impl crate::config_gate::runtime::mark::MarkPublisher for ControlMarkPublisher {
                     "failed to publish a first-party mark lowering");
             }
         }
+    }
+
+    fn origin_changed(&self, record: &Arc<SpawnAuthorityRecord>) {
+        let record = record.clone();
+        self.after_locks(move |handler| {
+            if let Err(err) = handler.registry.catalog_authority_changed() {
+                warn!(module_id = record.module_id(), spawn = record.spawn_number(), error = %err,
+                    "failed to advance the catalog after a spawn origin or mark change");
+            }
+        });
     }
 }
 

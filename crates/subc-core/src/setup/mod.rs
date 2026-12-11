@@ -13,6 +13,7 @@ mod definition;
 #[cfg(target_os = "linux")]
 mod desktop;
 pub(crate) mod file_modes;
+pub(crate) mod index_publication;
 pub(crate) mod install_journal;
 pub(crate) mod install_lock;
 mod messages;

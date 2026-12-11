@@ -124,6 +124,58 @@ fn config_delivery_first_ack_activates_whole_generation_and_duplicates_do_nothin
     assert!(reply.pending.is_none());
 }
 
+#[test]
+fn config_delivery_unstamped_witness_uses_loaded_store_at_admission() {
+    use crate::{spawn_authority::SpawnAuthorityRecord, supervise::ModuleSpec};
+
+    let rig = Rig::new();
+    let owner = rig.owner("admission-witness");
+    let spec = ModuleSpec {
+        module_id: "a".into(),
+        program: rig.path.join("program"),
+        script: None,
+        args: vec![],
+        env: vec![],
+        reserved: false,
+        reserved_prefixes: vec![],
+        protocol: subc_control::ModuleProtocol::Subc,
+        overlap: Default::default(),
+        carry_containment: false,
+    };
+    let prepared = owner.prepare_spawn(&spec).unwrap();
+    assert!(!prepared.gated());
+    assert!(prepared.unstamped_at_prepare());
+
+    // Both reservations use the same ungated preparation. Only the first
+    // sees an unstamped store at the point where delivery records admission.
+    let reserve = |record| {
+        owner
+            .delivery_spawned_for_admission_in_slot(
+                &spec.module_id,
+                &prepared,
+                tokio::time::Instant::now(),
+                Duration::ZERO,
+                Duration::ZERO,
+                true,
+                Some(record),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let first = SpawnAuthorityRecord::new("admission-witness", 1, &spec.module_id);
+    let unstamped = reserve(first.clone());
+    rig.stamp(&owner);
+    let second = SpawnAuthorityRecord::new("admission-witness", 2, &spec.module_id);
+    let stamped_ungated = reserve(second.clone());
+
+    assert!(!unstamped.stamped());
+    assert!(unstamped.admitted_unstamped());
+    assert!(first.unstamped_launch_evidence().admitted_unstamped);
+    assert!(!stamped_ungated.stamped());
+    assert!(!stamped_ungated.admitted_unstamped());
+    assert!(!second.unstamped_launch_evidence().admitted_unstamped);
+}
+
 #[tokio::test]
 async fn registry_offline_refuses_snapshot_but_active_user_tuple_delivery_continues() {
     let (_rig, mut owner) = rig();
@@ -2438,7 +2490,6 @@ fn supervised_fixture_with_program(
     (rig, owner, supervisor, handler)
 }
 
-#[cfg(unix)]
 impl RuntimeOwner {
     /// An owner with a configuration store that was never stamped, as on a
     /// daemon started with a config store root but no stamp. The returned
@@ -2449,6 +2500,7 @@ impl RuntimeOwner {
         (rig, owner)
     }
 
+    #[cfg(unix)]
     pub(crate) fn unactivated_supervisor_fixture_for_test() -> (
         impl Drop,
         std::sync::Arc<Self>,
@@ -2459,6 +2511,7 @@ impl RuntimeOwner {
         Self::unactivated_supervisor_fixture_with_carry_for_test(false)
     }
 
+    #[cfg(unix)]
     pub(crate) fn unactivated_supervisor_fixture_with_carry_for_test(
         carry: bool,
     ) -> (

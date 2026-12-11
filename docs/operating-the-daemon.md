@@ -398,6 +398,55 @@ ck module release old-module
 While stamped, release checks membership in the approved generation. A pending
 file edit that re-adds an approved-removed module does not block release.
 
+### First-party mark on an unstamped install
+
+`ck setup` and `ck upgrade` do not stamp the configuration store. On an
+unstamped install, `first_party: true` means the daemon verified the running
+image of a ready, supervised module against the
+[kept signed release index](data-model.md#kept-release-index), or against a
+[placement record](data-model.md#development-placement-records) on a
+development daemon. The spawn's own HELLO must say
+`hosts_third_party_code: false`. Scripts, script-runner registrations and
+code-hosting binaries do not qualify; neither do `prefix` registrations.
+Loader variables (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT` or any `DYLD_*`)
+in the child's environment disqualify the launch even if their values are empty.
+
+For unstamped `release` and `development` spawns alike, activation approves
+exactly the declarations requested in that spawn's HELLO. The approved set
+and its digest are empty before activation and after lowering. Stamped stores
+keep their existing rule, including development declarations from placement
+evidence. The unstamped mark does not approve the configuration.
+
+The daemon rechecks the proof every ten minutes and when the kept index's
+`current` changes. It lowers an unstamped spawn if its proof no longer
+qualifies or the store stops being unstamped. A lowered spawn shows
+`origin: other` and `first_party: false`, and only that spawn's routes are
+closed. Failure to establish the mark does not stop an unstamped launch.
+
+**Launch and publication limits:**
+
+- Launch arguments in `subc.jsonc` remain editable. The mark verifies the
+  image, not the arguments, and is only as strong as the local same-user
+  boundary. It does not guard against placing a DLL beside a module program on
+  Windows or rewriting the same program file in place between hashing and exec.
+- A launch without a retained capture of its program is never marked, even
+  if it would otherwise qualify. A train-only component without a SemVer
+  version never gets `origin: release`.
+- A publisher's revocation reaches the machine only with `ck setup` or
+  `ck upgrade`. A program running as the same user can delete newer generations
+  and restore an older signed generation as `current`, re-admitting a genuine
+  older release. Separately, a later release manifest that lowers or omits
+  `min_version` re-admits older releases. That is a publisher mistake in the
+  signed pipeline, not a change a same-user program can make to the signed
+  floor.
+- Setup and upgrade recover a consistent `current` after a process crash.
+  Windows does not guarantee pointer consistency after power loss.
+- A module left running from before the first index publication stays unmarked
+  until restarted. If the install journal undoes a swap of `current`, a spawn
+  lowered against the undone generation stays lowered until restarted.
+- Rolling back a development placement removes its `development` proof.
+  The restored program can still qualify independently as a signed release.
+
 ### Agent policy trust root
 
 The optional `agent_policy_root` section of `subc.jsonc` pins the public Ed25519

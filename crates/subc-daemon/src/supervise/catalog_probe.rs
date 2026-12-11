@@ -257,7 +257,7 @@ fn run_manifest_child(
     let (mut command, privacy) = {
         let _entered = executor.enter();
         let (mut command, pending, ack) =
-            super::privacy_exec::privacy_command(spec, binding, roster, approved.is_some())
+            super::privacy_exec::privacy_command(spec, binding, roster, approved.is_some(), None)
                 .map_err(io::Error::other)?;
         let mut slots = subc_os::registration_channel::ChildDescriptorSlots::default();
         slots.acknowledgement(ack.into_descriptor())?;

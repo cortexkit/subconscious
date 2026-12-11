@@ -161,7 +161,8 @@ impl ExecutableCapture {
         &self.path
     }
 
-    /// Read the held file, not a fresh open of its path.
+    /// Read the held file, not a fresh open of its path. Read or hash the bytes
+    /// before binding so they come from the file object whose identity is bound.
     pub fn file(&self) -> &File {
         &self.file
     }
@@ -247,6 +248,8 @@ impl ExecutableCapture {
     }
 
     /// Bind a protected child using its original process handle before resume.
+    /// This consumes the no-delete capture; the returned image holds only the
+    /// process handle and identity facts, so it does not prevent replacement.
     pub fn bind_protected(self, child: &crate::windows_spawn::Child) -> io::Result<SpawnedImage> {
         let pid = child
             .id()

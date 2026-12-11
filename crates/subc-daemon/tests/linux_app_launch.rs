@@ -12,7 +12,10 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use cortexkit_release_index::linux::{current_path, stage_generation, LINUX_APP_ID};
+use cortexkit_release_index::{
+    kept::{stage_generation, swap_current},
+    linux::LINUX_APP_ID,
+};
 use cortexkit_test_support::ScratchDir;
 use ed25519_dalek::{Signer as _, SigningKey};
 use rustix::process::{Pid, Signal};
@@ -216,6 +219,19 @@ fn placements() -> Vec<Placement> {
 
 struct Rig(ScratchDir);
 
+fn desktop_component(version: Option<&str>, digest: Option<&str>, asset: bool) -> Value {
+    let mut entry = json!({"url":"https://invalid.example/app.zip", "sha256":"archive"});
+    if let Some(digest) = digest {
+        entry["executable_sha256"] = json!(digest);
+    }
+    let assets = if asset {
+        json!({"linux-x64": {LINUX_APP_ID: entry}, "linux-arm64": {LINUX_APP_ID: entry}})
+    } else {
+        json!({})
+    };
+    json!({"version":version,"release":"test","assets":assets})
+}
+
 impl Rig {
     fn new() -> Self {
         let rig = Self(ScratchDir::new("linux-app"));
@@ -269,18 +285,16 @@ impl Rig {
     }
 
     fn index(&self, version: Option<&str>, digest: Option<&str>, asset: bool, trusted: bool) {
+        self.publish_index(
+            json!({LINUX_APP_ID: desktop_component(version, digest, asset)}),
+            trusted,
+        );
+    }
+
+    fn publish_index(&self, components: Value, trusted: bool) {
         let root = self.path("xdg-data/cortexkit/release-index");
-        let mut entry = json!({"url":"https://invalid.example/app.zip", "sha256":"archive"});
-        if let Some(digest) = digest {
-            entry["executable_sha256"] = json!(digest);
-        }
-        let assets = if asset {
-            json!({"linux-x64": {LINUX_APP_ID: entry}, "linux-arm64": {LINUX_APP_ID: entry}})
-        } else {
-            json!({})
-        };
         let bytes = serde_json::to_vec(&json!({"schema":1,"channel":"test","generated_at_ms":0,
-            "components":{LINUX_APP_ID:{"version":version,"release":"test","assets":assets}}
+            "components":components
         }))
         .unwrap();
         let sign = if trusted {
@@ -290,9 +304,7 @@ impl Rig {
         };
         let signature = STANDARD.encode(sign.sign(&bytes).to_bytes());
         let generation = stage_generation(&root, &bytes, &signature).unwrap();
-        let next = root.join("next");
-        symlink(generation, &next).unwrap();
-        fs::rename(next, current_path(&root)).unwrap();
+        swap_current(&root, &generation).unwrap();
     }
 
     fn install(&self, bytes: &[u8]) -> String {
@@ -636,6 +648,40 @@ async fn launch_inherits_only_the_expected_environment_from_the_daemon() {
         app.wait_for_exit().await;
         assert_refusal(open(&mut client).await, "digest_mismatch");
     }
+}
+
+#[tokio::test]
+async fn launch_uses_kept_desktop_after_module_only_upgrade() {
+    let rig = Rig::new();
+    let installed_digest = rig.install(probe());
+    let next_desktop = sha256(b"desktop from the new index, not installed by the module upgrade");
+    // A module-only upgrade republishes the shared index but leaves the desktop in place.
+    rig.publish_index(
+        json!({
+            LINUX_APP_ID: desktop_component(Some("2.1.0"), Some(&next_desktop), true),
+            "module": {"version":"3.0.0","release":"v3.0.0"},
+        }),
+        true,
+    );
+    let (_daemon, _) = rig.start(&Placement::MissingBus, false, false);
+    let mut client = rig.connect().await;
+    let app = ProcessGuard::new(launched(open(&mut client).await));
+    let report: Value = serde_json::from_slice(&read_when_ready(&rig.report()).await).unwrap();
+    assert_eq!(report["sha256"], installed_digest);
+    app.kill();
+    app.wait_for_exit().await;
+}
+
+#[tokio::test]
+async fn launch_refuses_kept_desktop_below_policy_floor_without_current_floor() {
+    let rig = Rig::new();
+    fs::write(rig.app(), probe()).unwrap();
+    rig.index(Some("1.9.9"), Some(&sha256(probe())), true, true);
+    rig.index(Some("2.1.0"), Some(&sha256(b"new desktop")), true, true);
+    let (_daemon, _) = rig.start(&Placement::MissingBus, false, false);
+    let mut client = rig.connect().await;
+    assert_refusal(open(&mut client).await, "below_floor");
+    assert!(!rig.report().exists());
 }
 
 #[tokio::test]

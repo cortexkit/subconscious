@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -62,6 +63,21 @@ fn an_unconfirmed_or_failed_undo_cannot_leak_inventory_rows() {
 }
 
 impl Inventory {
+    /// Retention uses committed rows, not a transaction's working copy. A
+    /// missing manifest is not evidence that no binaries are installed.
+    pub(super) fn read_managed_digests(path: &Path) -> Result<HashSet<String>, String> {
+        let contents = fs::read_to_string(path)
+            .map_err(|error| format!("could not read inventory {}: {error}", path.display()))?;
+        let document = Self::parse_document(path, &contents)?;
+        Ok(document["mutations"]
+            .as_array()
+            .expect("parse_document checked mutations")
+            .iter()
+            .filter(|row| row["kind"] == "managed-binary")
+            .filter_map(|row| row["sha256"].as_str().map(str::to_owned))
+            .collect())
+    }
+
     /// Loads the inventory for a command that changes the install: first
     /// waits up to `wait` for any other installer command on this install
     /// root to finish (see [`InstallLock`]), then reads the manifest it left,

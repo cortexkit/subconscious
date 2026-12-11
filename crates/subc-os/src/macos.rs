@@ -85,12 +85,14 @@ fn read_kinfo_proc(pid: u32) -> Result<Option<KinfoProc>, ()> {
     Ok(Some(info))
 }
 
+type ProcessListEntry = (u32, Option<u32>, Option<u64>);
+
 /// Every live process's pid, current parent and birth time from one
 /// `sysctl(KERN_PROC_ALL)` call, the same `kinfo_proc` records that
 /// [`read_identity`] reads one at a time. Zombies and pid 0 (`kernel_task`)
 /// are left out: a per-pid identity read reports a zombie as gone, and the
 /// pid listing never included pid 0.
-pub(crate) fn process_list() -> std::io::Result<Vec<(u32, Option<u32>, Option<u64>)>> {
+pub(crate) fn process_list() -> std::io::Result<Vec<ProcessListEntry>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL];
     for _ in 0..4 {
         let mut len: libc::size_t = 0;
@@ -136,7 +138,7 @@ pub(crate) fn process_list() -> std::io::Result<Vec<(u32, Option<u32>, Option<u6
             }
             return Err(error);
         }
-        if len % KINFO_PROC_SIZE != 0 {
+        if !len.is_multiple_of(KINFO_PROC_SIZE) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "process records have an unexpected size",

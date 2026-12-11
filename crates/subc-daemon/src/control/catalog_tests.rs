@@ -108,7 +108,7 @@ fn catalog_cache_reuses_serialized_replies_and_invalidates_every_catalog_change(
     registry.catalog_authority_changed().unwrap();
     assert_cached_catalog_matches(&handler);
     assert_eq!(handler.catalog_cache.lock().unwrap().builds, 6);
-    authority.activate(|| Ok::<(), ()>(())).unwrap();
+    authority.activate(|_| Ok::<(), ()>(())).unwrap();
     registry.catalog_authority_changed().unwrap();
     assert_cached_catalog_matches(&handler);
     assert_eq!(catalog(&handler, None).1[0].first_party, Some(true));

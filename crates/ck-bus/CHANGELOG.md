@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.57
+
+- Test against subc-daemon 0.63.0.
+
 ## 0.13.56
 
 - Use cortexkit-bus-naming 0.5.19: `cerebellum` can read the `entorhinal` `changes` bucket

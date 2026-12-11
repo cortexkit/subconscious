@@ -5,11 +5,525 @@
 
 use super::*;
 use crate::config_gate::runtime::mark::MarkPublisher;
+use crate::config_gate::runtime::{DeliverySpawn, RuntimeOwner};
 use crate::control::caller_attestation::ControlMarkPublisher;
+use crate::spawn_authority::SpawnAuthorityRecord;
 use subc_protocol::peer::CallerOrigin;
 
 fn publisher(rig: &Rig) -> ControlMarkPublisher {
     ControlMarkPublisher((*rig.handler).clone())
+}
+
+fn reserve_unstamped(
+    owner: &RuntimeOwner,
+    record: &Arc<SpawnAuthorityRecord>,
+    origin: CallerOrigin,
+    active: bool,
+) -> DeliverySpawn {
+    record.record_unstamped_origin(
+        &owner.origin_rechecks,
+        None,
+        true,
+        None,
+        #[cfg(feature = "dev-placement")]
+        None,
+        Some(origin),
+    );
+    reserve_unstamped_delivery(owner, record, active)
+}
+
+fn reserve_unstamped_delivery(
+    owner: &RuntimeOwner,
+    record: &Arc<SpawnAuthorityRecord>,
+    active: bool,
+) -> DeliverySpawn {
+    let spec = crate::supervise::ModuleSpec {
+        module_id: record.module_id().into(),
+        program: crate::config_gate::program::native_fixture_for_test(),
+        script: None,
+        args: vec![],
+        env: vec![],
+        reserved: false,
+        reserved_prefixes: vec![],
+        protocol: subc_control::ModuleProtocol::Subc,
+        overlap: Default::default(),
+        carry_containment: false,
+    };
+    let admission = owner.prepare_spawn(&spec).unwrap();
+    owner
+        .delivery_spawned_for_admission_in_slot(
+            &spec.module_id,
+            &admission,
+            tokio::time::Instant::now(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            active,
+            Some(record.clone()),
+        )
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn origin_recheck_settings_poll_lowers_only_withdrawn_spawns_on_the_wire() {
+    use crate::program_origin::unstamped::{
+        self,
+        tests::{component, release_test_sandbox, write_generation},
+    };
+    use crate::spawn_authority::CapturedProgram;
+    use cortexkit_release_index::kept;
+    use sha2::{Digest, Sha256};
+
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::origin_recheck_settings_poll_lowers_only_withdrawn_spawns_on_the_wire"
+    )) else {
+        return;
+    };
+    let root = unstamped::release_index_root().unwrap();
+    let (_store, owner) = RuntimeOwner::unstamped_for_test();
+    let rig =
+        super::super::claims::tests::rig_with(|handler| handler.with_config_runtime(owner.clone()))
+            .await;
+    let mut manifests = serde_json::Map::new();
+    let mut programs = Vec::new();
+    for id in ["withdrawn", "survivor"] {
+        let path = sandbox.join(id);
+        std::fs::write(&path, id).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let identity = subc_os::retained_file_identity(&file).unwrap();
+        programs.push((
+            id,
+            CapturedProgram::read(&path, &path, &file, identity).unwrap(),
+        ));
+        manifests.insert(
+            id.into(),
+            component(json!("1.0.0"), id, &format!("{:x}", Sha256::digest(id))),
+        );
+    }
+    let (generation, _) = write_generation(&root, &json!(manifests), true);
+    kept::swap_current(&root, &generation).unwrap();
+    let mut spawns = Vec::new();
+    for (id, program) in programs {
+        let (mut primary, registration, module, _) =
+            network_primary_with_hello(&rig, id, false).await;
+        let record = &registration.authority;
+        let evidence = unstamped::derive_release(&root, &program).unwrap();
+        record.record_unstamped_origin(
+            &owner.origin_rechecks,
+            Some(program),
+            true,
+            Some(evidence),
+            #[cfg(feature = "dev-placement")]
+            None,
+            Some(CallerOrigin::Release),
+        );
+        let delivery = reserve_unstamped_delivery(&owner, record, true);
+        let mut manifest = tool_manifest(id, &[CALLER_ATTESTATION_CAPABILITY], &[]);
+        manifest.hosts_third_party_code = Some(false);
+        manifest.provider_declarations =
+            Some(serde_json::from_value(json!({"survivor":{"items":["one"]}})).unwrap());
+        hello(&mut primary, manifest).await;
+        owner.publish_unstamped_image_proof(&delivery, true);
+        owner.mark_ready(&delivery).unwrap();
+        assert!(record.first_party());
+        spawns.push((primary, registration, module));
+    }
+    let [(mut withdrawn, withdrawn_spawn, _withdrawn_module), (mut survivor, survivor_spawn, _survivor_module)] =
+        spawns.try_into().ok().unwrap();
+    let mut own = Net::new(rig.router.clone()).await;
+    let claim =
+        super::super::claims::tests::net_mint(&mut withdrawn, ClaimPurpose::SelfConnection).await;
+    assert_eq!(
+        own.call(request(ClaimPresentRequest::new(claim.claim)))
+            .await
+            .header
+            .ty,
+        FrameType::Response
+    );
+    let (before, _) = open(&mut own, &mut survivor, "survivor", false).await;
+    assert_eq!(before["caller"]["first_party"], true);
+    assert_eq!(before["caller"]["authority_epoch"], 0);
+    assert_eq!(before["caller"]["declaration"], json!({"items":["one"]}));
+    let mut modern = Net::new(rig.router.clone()).await;
+    let mut legacy = Net::new(rig.router.clone()).await;
+    for (opener, accepts) in [(&mut modern, true), (&mut legacy, false)] {
+        let reply = open_declaring(opener, &mut withdrawn, "withdrawn", accepts).await;
+        assert_eq!(body(&reply)["target"]["authority_epoch"], 0);
+    }
+    let mut unaffected = Net::new(rig.router.clone()).await;
+    let (_, reply) = open(&mut unaffected, &mut survivor, "survivor", false).await;
+    assert_eq!(body(&reply)["target"]["first_party"], true);
+
+    let before_first_poll = unstamped::next_origin_read_sequence();
+    let worker = rig.handler.spawn_config_delivery_worker().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while survivor_spawn
+            .authority
+            .origin_recheck_input(before_first_poll, false, false)
+            .is_some()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first settings poll must observe the original current");
+    manifests.remove("withdrawn");
+    let (withdrawal, _) = write_generation(&root, &json!(manifests), true);
+    let before_swap = unstamped::next_origin_read_sequence();
+    kept::swap_current(&root, &withdrawal).unwrap();
+    for (opener, expected) in [
+        (&mut modern, RouteCloseReason::AuthorityChanged),
+        (&mut legacy, RouteCloseReason::Reload),
+        (&mut own, RouteCloseReason::Reload),
+    ] {
+        let closed = tokio::time::timeout(Duration::from_secs(3), route_closed(opener))
+            .await
+            .expect("withdrawal must reach routes on the settings tick");
+        assert_eq!(
+            serde_json::from_value::<RouteCloseReason>(closed["reason"].clone()).unwrap(),
+            expected
+        );
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while survivor_spawn
+            .authority
+            .origin_recheck_input(before_swap, false, false)
+            .is_some()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the same recheck must evaluate the survivor independently");
+    assert_eq!(withdrawn_spawn.authority.epoch_for_test(), 1);
+    assert_eq!(survivor_spawn.authority.epoch_for_test(), 0);
+    assert_eq!(
+        rig.handler
+            .forwarding
+            .route_authority_for_test(connection_of(&rig, &unaffected))
+            .len(),
+        1
+    );
+    let catalog = catalog_entry(&rig, "withdrawn").await;
+    assert_eq!(catalog["origin"], "other");
+    assert_eq!(catalog["first_party"], false);
+    assert_eq!(catalog["approved_declarations"], json!({}));
+    let (bind, reply) = open(&mut own, &mut survivor, "survivor", false).await;
+    assert_eq!(bind["caller"]["origin"], "other");
+    assert_eq!(bind["caller"]["authority_epoch"], 1);
+    assert!(bind["caller"].get("declaration").is_none());
+    assert_eq!(body(&reply)["target"]["first_party"], true);
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+}
+
+async fn assert_unstamped_image_wire(origin: CallerOrigin, proven: bool, ready_first: bool) {
+    use crate::spawn_authority::{declarations_digest, entry_digest, ApprovedDeclarations};
+
+    let (_store, owner) = RuntimeOwner::unstamped_for_test();
+    let rig = rig().await;
+    owner.install_mark_publisher(Arc::new(publisher(&rig)));
+    let module_id = "pending-proof";
+    let (mut caller, registration, _module, _) =
+        network_primary_with_hello(&rig, module_id, false).await;
+    let (mut target, _target_spawn, _target_module) =
+        supervised_target(&rig, "proof-provider", &[CALLER_ATTESTATION_CAPABILITY]).await;
+    let delivery = reserve_unstamped(&owner, &registration.authority, origin, true);
+    let entries = json!({"proof-provider":{"items":["one"]}});
+    let requested: subc_protocol::provider_declarations::ProviderDeclarations =
+        serde_json::from_value(entries.clone()).unwrap();
+    let mut manifest = tool_manifest(module_id, &[], &[]);
+    manifest.hosts_third_party_code = Some(false);
+    manifest.provider_declarations = Some(requested.clone());
+    hello(&mut caller, manifest).await;
+    let mint = caller
+        .call(request(subc_control::ClaimMintRequest::new(
+            ClaimPurpose::SelfConnection,
+        )))
+        .await;
+    assert_eq!(mint.header.ty, FrameType::Response, "{}", text(&mint));
+    let claim: subc_control::ClaimMintReply = serde_json::from_slice(&mint.body).unwrap();
+    let mut own = Net::new(rig.router.clone()).await;
+    let present = own
+        .call(request(subc_control::ClaimPresentRequest::new(claim.claim)))
+        .await;
+    assert_eq!(present.header.ty, FrameType::Response, "{}", text(&present));
+    if ready_first {
+        owner.mark_ready(&delivery).unwrap();
+    } else {
+        owner.publish_unstamped_image_proof(&delivery, proven);
+        owner.mark_not_ready(&delivery).unwrap();
+    }
+    let empty = ApprovedDeclarations::none_approved().digest;
+    let origin = serde_json::to_value(origin).unwrap();
+    let initial_origin = if ready_first || !proven {
+        json!("other")
+    } else {
+        origin.clone()
+    };
+
+    let catalog = catalog_entry(&rig, module_id).await;
+    assert_eq!(catalog["origin"], initial_origin);
+    assert_eq!(catalog["first_party"], false);
+    assert_eq!(catalog["approved_declarations"], json!({}));
+    assert_eq!(catalog["approved_declarations_digest"], empty);
+    let (before, reply) = open(&mut own, &mut target, "proof-provider", false).await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(before["caller"]["claim"], "own");
+    assert_eq!(before["caller"]["origin"], initial_origin);
+    assert_eq!(before["caller"]["first_party"], false);
+    assert_eq!(before["caller"]["approved_declarations_digest"], empty);
+    assert!(before["caller"].get("declaration").is_none());
+
+    // Reserve a route before activation and finish binding it afterwards.
+    own.send(open_frame("proof-provider", false, None)).await;
+    let pending = next_bind(&mut target).await;
+    let mut revision = rig.handler.registry.subscribe_catalog_changes().unwrap();
+    revision.borrow_and_update();
+    if ready_first {
+        owner.publish_unstamped_image_proof(&delivery, proven);
+    } else {
+        owner.mark_ready(&delivery).unwrap();
+    }
+    ack(&mut target, &pending).await;
+    assert_eq!(open_reply(&mut own).await.header.ty, FrameType::Response);
+    assert_eq!(body(&pending)["caller"]["first_party"], false);
+    assert_eq!(
+        rig.handler
+            .forwarding
+            .route_authority_for_test(connection_of(&rig, &own))
+            .len(),
+        2,
+        "activation must leave both pre-activation routes open"
+    );
+
+    if proven {
+        tokio::time::timeout(Duration::from_secs(5), revision.changed())
+            .await
+            .expect("a verified origin must refresh the catalog")
+            .unwrap();
+    }
+    let before_catalog = catalog;
+    let catalog = catalog_entry(&rig, module_id).await;
+    let origin = if proven { origin } else { json!("other") };
+    assert_eq!(catalog["origin"], origin);
+    assert_eq!(catalog["first_party"], proven);
+    assert_declarations_unchanged(&before_catalog, &catalog);
+    let (after, reply) = open(&mut own, &mut target, "proof-provider", false).await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(after["caller"]["origin"], origin);
+    assert_eq!(after["caller"]["first_party"], proven);
+    assert_eq!(
+        after["caller"]["authority_epoch"],
+        before["caller"]["authority_epoch"]
+    );
+    if !proven {
+        assert_eq!(catalog["approved_declarations_digest"], empty);
+        assert!(after["caller"].get("declaration").is_none());
+        return;
+    }
+
+    let digest = declarations_digest(&requested).unwrap();
+    assert_eq!(catalog["approved_declarations_digest"], digest);
+    assert_eq!(catalog["approved_declarations"], entries);
+    assert_eq!(after["caller"]["approved_declarations_digest"], digest);
+    assert_eq!(after["caller"]["declaration"], entries["proof-provider"]);
+    assert_eq!(
+        after["caller"]["declaration_digest"],
+        entry_digest("proof-provider", &requested["proof-provider"]).unwrap()
+    );
+
+    for (purpose, expected) in [
+        (ClaimPurpose::Helper, "brokered"),
+        (ClaimPurpose::Relay, "relay"),
+    ] {
+        let claim = super::super::claims::tests::net_mint(&mut caller, purpose).await;
+        let mut connection = Net::new(rig.router.clone()).await;
+        let present = connection
+            .call(request(ClaimPresentRequest::new(claim.claim)))
+            .await;
+        assert_eq!(present.header.ty, FrameType::Response, "{}", text(&present));
+        let (bind, _) = open(&mut connection, &mut target, "proof-provider", false).await;
+        assert_eq!(bind["caller"]["claim"], expected);
+        assert_eq!(bind["caller"]["first_party"], false);
+        assert!(bind["caller"].get("declaration").is_none());
+    }
+    let mut opener = Net::new(rig.router.clone()).await;
+    let (_, reply) = open(&mut opener, &mut caller, module_id, false).await;
+    let target_facts = &body(&reply)["target"];
+    assert_eq!(target_facts["first_party"], true);
+    assert_eq!(target_facts["approved_declarations_digest"], digest);
+    assert_eq!(
+        target_facts["effective_declarations_digest"],
+        catalog["effective_declarations_digest"]
+    );
+
+    revision.borrow_and_update();
+    publisher(&rig).lower(&registration.authority);
+    assert_eq!(
+        rig.handler
+            .forwarding
+            .route_authority_for_test(connection_of(&rig, &own))
+            .len(),
+        0
+    );
+    tokio::time::timeout(Duration::from_secs(5), revision.changed())
+        .await
+        .expect("lowering must refresh the catalog")
+        .unwrap();
+    let lowered = catalog_entry(&rig, module_id).await;
+    assert_eq!(lowered["origin"], "other");
+    assert_eq!(lowered["first_party"], false);
+    assert_eq!(lowered["approved_declarations_digest"], empty);
+    assert_eq!(lowered["approved_declarations"], json!({}));
+    assert_declarations_unchanged(&before_catalog, &lowered);
+    let (bind, reply) = open(&mut own, &mut target, "proof-provider", false).await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(bind["caller"]["first_party"], false);
+    assert_eq!(bind["caller"]["origin"], "other");
+    assert_eq!(bind["caller"]["authority_epoch"], 1);
+    assert_eq!(bind["caller"]["approved_declarations_digest"], empty);
+    assert!(bind["caller"].get("declaration").is_none());
+    let (_, reply) = open(&mut opener, &mut caller, module_id, false).await;
+    assert_eq!(
+        body(&reply)["target"]["approved_declarations_digest"],
+        empty
+    );
+    assert_eq!(body(&reply)["target"]["first_party"], false);
+}
+
+fn assert_declarations_unchanged(before: &Value, after: &Value) {
+    for field in [
+        "requested_declarations",
+        "requested_declarations_digest",
+        "effective_declarations",
+        "effective_declarations_digest",
+    ] {
+        assert_eq!(before[field], after[field], "{field}");
+    }
+}
+
+#[tokio::test]
+async fn unstamped_image_pending_and_failure_stay_other_on_the_wire() {
+    assert_unstamped_image_wire(CallerOrigin::Release, false, true).await;
+}
+
+#[tokio::test]
+async fn unstamped_image_late_success_activates_without_second_ready() {
+    assert_unstamped_image_wire(CallerOrigin::Release, true, true).await;
+}
+
+#[cfg(feature = "dev-placement")]
+#[tokio::test]
+async fn first_party_mark_unstamped_development_approves_hello_only_after_ready() {
+    assert_unstamped_image_wire(CallerOrigin::Development, true, false).await;
+}
+
+#[tokio::test]
+async fn first_party_mark_unstamped_requires_non_hosting_hello_from_each_spawn() {
+    let (_store, owner) = RuntimeOwner::unstamped_for_test();
+    let rig = rig().await;
+    owner.install_mark_publisher(Arc::new(publisher(&rig)));
+    for (module_id, hosts) in [("no-hosting-flag", None), ("code-host", Some(true))] {
+        let (mut net, spawn, _module, _) = network_primary_with_hello(&rig, module_id, false).await;
+        let mut manifest = tool_manifest(module_id, &[], &[]);
+        manifest.hosts_third_party_code = hosts;
+        hello(&mut net, manifest).await;
+        let delivery = reserve_unstamped(&owner, &spawn.authority, CallerOrigin::Release, true);
+        assert_eq!(catalog_entry(&rig, module_id).await["origin"], "other");
+        let mut revision = rig.handler.registry.subscribe_catalog_changes().unwrap();
+        revision.borrow_and_update();
+        owner.publish_unstamped_image_proof(&delivery, true);
+        owner.mark_ready(&delivery).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), revision.changed())
+            .await
+            .expect("new origin refreshes discovery even without a mark")
+            .unwrap();
+        let catalog = catalog_entry(&rig, module_id).await;
+        assert_eq!(catalog["origin"], "release");
+        assert_eq!(catalog["first_party"], false);
+
+        revision.borrow_and_update();
+        publisher(&rig).lower(&spawn.authority);
+        tokio::time::timeout(Duration::from_secs(5), revision.changed())
+            .await
+            .expect("the catalog drops a lowered origin even without a mark")
+            .unwrap();
+        assert_eq!(catalog_entry(&rig, module_id).await["origin"], "other");
+        assert_eq!(spawn.authority.epoch_for_test(), 0);
+    }
+
+    let module_id = "hosting-swap";
+    let (mut net, spawn, module, _) = network_primary_with_hello(&rig, module_id, false).await;
+    let mut manifest = tool_manifest(module_id, &[], &[]);
+    manifest.hosts_third_party_code = Some(false);
+    hello(&mut net, manifest).await;
+    let delivery = reserve_unstamped(&owner, &spawn.authority, CallerOrigin::Release, true);
+    owner.publish_unstamped_image_proof(&delivery, true);
+    owner.mark_ready(&delivery).unwrap();
+    assert!(spawn.authority.first_party());
+
+    // The swap candidate has its own HELLO, without a hosting flag.
+    let candidate = register_candidate(&rig, module_id, &module, &spawn).await;
+    let delivery = reserve_unstamped(&owner, &candidate.record, CallerOrigin::Release, false);
+    owner.mark_ready(&delivery).unwrap();
+    owner.publish_unstamped_image_proof(&delivery, true);
+    assert_eq!(
+        candidate.record.capture().unwrap().origin,
+        CallerOrigin::Release
+    );
+    assert!(
+        !candidate.record.first_party(),
+        "the incumbent's flag is not the candidate's"
+    );
+    candidate_dies(&rig, candidate).await;
+    assert!(spawn.authority.first_party());
+}
+
+#[tokio::test]
+async fn first_party_mark_unstamped_legacy_nonce_never_marks_even_after_reconnect() {
+    let (_store, owner) = RuntimeOwner::unstamped_for_test();
+    let rig = rig().await;
+    owner.install_mark_publisher(Arc::new(publisher(&rig)));
+    let module_id = "legacy-release";
+    let (_unused_channel, spawn, _module, _) =
+        network_primary_with_hello(&rig, module_id, false).await;
+    let nonce = rig.handler.supervisor.spawn_nonce(module_id).unwrap();
+    let delivery = reserve_unstamped(&owner, &spawn.authority, CallerOrigin::Release, true);
+    let mut opener = Net::new(rig.router.clone()).await;
+    for hosts in [Some(false), None] {
+        let (mut legacy, reply) = nonce_hello_with_hosting(
+            &rig,
+            module_id,
+            json!({"provider":{"items":["one"]}}),
+            hosts,
+        )
+        .await;
+        assert_eq!(reply.header.ty, FrameType::HelloAck, "{}", text(&reply));
+        owner.mark_ready(&delivery).unwrap();
+        owner.publish_unstamped_image_proof(&delivery, true);
+        assert_eq!(
+            spawn
+                .authority
+                .unstamped_launch_evidence()
+                .verified_origin(),
+            CallerOrigin::Release
+        );
+        let catalog = catalog_entry(&rig, module_id).await;
+        assert_eq!(catalog["origin"], "other");
+        assert_eq!(catalog["first_party"], false);
+        assert_eq!(catalog["spawn"], spawn.authority.spawn_number());
+        assert_eq!(catalog["approved_declarations"], json!({}));
+        let (_, reply) = open(&mut opener, &mut legacy, module_id, false).await;
+        assert_eq!(reply.header.ty, FrameType::Response, "{}", text(&reply));
+        assert_eq!(body(&reply)["target"]["first_party"], false);
+        close_and_settle(&rig, legacy).await;
+        assert_eq!(
+            rig.handler.supervisor.spawn_nonce(module_id).as_deref(),
+            Some(nonce.as_str())
+        );
+    }
 }
 
 /// Open a route, declaring whether the opener decodes `authority_changed`.

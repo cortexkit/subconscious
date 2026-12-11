@@ -17,7 +17,7 @@ const FIXTURE_INDEX: &[u8] = br#"{
   }}
 }"#;
 
-fn fixture_key() -> SigningKey {
+pub(super) fn fixture_key() -> SigningKey {
     // The public RFC 8032 test vector seed is never used to sign releases.
     let seed = include_str!("../tests/fixtures/index-signing-seed.b64").trim();
     let seed = base64::engine::general_purpose::STANDARD
@@ -26,7 +26,7 @@ fn fixture_key() -> SigningKey {
     SigningKey::from_bytes(&seed.try_into().unwrap())
 }
 
-fn sign(key: &SigningKey, bytes: &[u8]) -> String {
+pub(super) fn sign(key: &SigningKey, bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(key.sign(bytes).to_bytes())
 }
 

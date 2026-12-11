@@ -370,6 +370,7 @@ async fn apply_command(
         return Ok(());
     }
     if planned_mutations == 0 {
+        setup::SystemUpgradeBackend::publish_without_upgrade(&index).map_err(CkError::rejected)?;
         line!("{}", upgrade_current_summary(&discovered));
         text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         line!("Backup size: {} bytes.", backup_plan.bytes);
@@ -442,7 +443,13 @@ async fn apply_command(
                     backend.set_expected_version(target, to);
                 }
             }
-            Ok::<_, CkError>(setup::execute_upgrade(&plan, &mut backend))
+            let result = setup::execute_upgrade(&plan, &mut backend);
+            if result.is_ok() {
+                backend
+                    .finish_index_publication()
+                    .map_err(CkError::rejected)?;
+            }
+            Ok::<_, CkError>(result)
         })
     })
     .map_err(CkError::rejected)?;

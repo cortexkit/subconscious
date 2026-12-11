@@ -1,11 +1,11 @@
 [package]
 name = "cortexkit-release-index"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = true
 repository = "https://github.com/cortexkit/subconscious"
 license = "MIT"
-description = "CortexKit release index schema, signature verification, and Linux index storage."
+description = "CortexKit release index schema, signature verification, and kept index storage."
 
 [features]
 test-support = []
@@ -16,11 +16,22 @@ ed25519-dalek = "2"
 hex-literal = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", default-features = false, features = ["fs"] }
-semver = "1.0.28"
+sha2 = "0.10"
 tempfile = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+semver = "1.0.28"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+subc-os = { path = "../subc-os", version = "0.1.65" }
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation",
+    "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }
+
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"

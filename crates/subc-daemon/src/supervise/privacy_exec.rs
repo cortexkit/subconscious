@@ -11,6 +11,8 @@ pub(super) struct PrivacyExec {
     pub(super) expected: Option<subc_os::FileIdentity>,
     trampoline: Option<subc_os::FileIdentity>,
     pub(super) signature: Option<Arc<subc_os::privacy_identity::SuspendedSignature>>,
+    origin: Option<OriginImageCheck>,
+    pub(super) origin_publication: Option<super::running_image::ProofPublication>,
     module_id: String,
     #[cfg(test)]
     confirmation_pause: Option<(String, Option<tokio::net::TcpStream>)>,
@@ -18,6 +20,36 @@ pub(super) struct PrivacyExec {
     pub(super) image_probe: Option<fn(u32) -> Option<subc_os::Observation>>,
     #[cfg(test)]
     image_read_delay: Option<Duration>,
+}
+
+#[cfg(target_os = "macos")]
+pub(super) struct OriginImageCheck {
+    file: Arc<std::fs::File>,
+    stamp: super::running_image::FileStamp,
+    path: PathBuf,
+    path_agreed_at_launch: bool,
+    task: Option<tokio::task::JoinHandle<bool>>,
+    #[cfg(test)]
+    pub(super) force_failure: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl OriginImageCheck {
+    pub(super) fn new(
+        file: &std::fs::File,
+        stamp: super::running_image::FileStamp,
+        path: &std::path::Path,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            file: Arc::new(file.try_clone()?),
+            stamp,
+            path: path.into(),
+            path_agreed_at_launch: false,
+            task: None,
+            #[cfg(test)]
+            force_failure: false,
+        })
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -97,6 +129,7 @@ pub(super) fn privacy_command(
     binding: &SpawnProgramBinding,
     roster: &ChildRoster,
     gated: bool,
+    origin: Option<OriginImageCheck>,
 ) -> Result<
     (
         Command,
@@ -116,13 +149,16 @@ pub(super) fn privacy_command(
     let trampoline = roster.privacy_trampoline().map_err(failure)?;
     let expected = Some(binding.identity);
     let trampoline_image = subc_os::file_identity(&trampoline);
-    let signature = gated
-        .then(|| {
-            subc_os::privacy_identity::SuspendedSignature::capture(&binding._file, &binding.path)
-                .map(Arc::new)
-        })
-        .transpose()
-        .map_err(|error| failure(error.to_string()))?;
+    let signature = if gated || origin.is_some() {
+        match subc_os::privacy_identity::SuspendedSignature::capture(&binding._file, &binding.path)
+        {
+            Ok(signature) => Some(Arc::new(signature)),
+            Err(error) if gated => return Err(failure(error.to_string())),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     if expected == trampoline_image {
         return Err(failure(
             "privacy identity module executable is missing or is the trampoline itself".to_string(),
@@ -134,7 +170,7 @@ pub(super) fn privacy_command(
         tokio::io::unix::AsyncFd::new(reader).map_err(|error| failure(error.to_string()))?;
     let mut command = Command::new(&trampoline);
     command
-        .arg(if gated {
+        .arg(if gated || origin.is_some() {
             "__disclaim-exec-suspended"
         } else {
             "__disclaim-exec"
@@ -152,6 +188,8 @@ pub(super) fn privacy_command(
             expected,
             trampoline: trampoline_image,
             signature,
+            origin,
+            origin_publication: None,
             module_id: spec.module_id.clone(),
             #[cfg(test)]
             image_probe: None,
@@ -174,6 +212,24 @@ pub(super) fn privacy_command(
 
 #[cfg(target_os = "macos")]
 impl PrivacyExec {
+    pub(super) fn checks_origin(&self) -> bool {
+        self.origin.is_some()
+    }
+
+    pub(super) fn origin_launching(&mut self) {
+        if let Some(origin) = &mut self.origin {
+            origin.path_agreed_at_launch = origin.stamp.path_agrees(&origin.path);
+        }
+    }
+
+    #[cfg(all(test, feature = "test-support"))]
+    pub(super) fn force_origin_failure(&mut self) {
+        self.origin
+            .as_mut()
+            .expect("suspended image proof")
+            .force_failure = true;
+    }
+
     async fn read_acknowledgement(&self) -> io::Result<Vec<u8>> {
         let mut record = Vec::new();
         loop {
@@ -277,6 +333,15 @@ fn exec_refusal(record: &[u8]) -> &str {
 impl SupervisedChild {
     #[cfg(target_os = "macos")]
     pub(super) async fn confirm_privacy_exec(&mut self) {
+        if self.privacy_exec.as_ref().is_some_and(|pending| {
+            pending
+                .origin
+                .as_ref()
+                .is_some_and(|origin| origin.task.is_some())
+        }) {
+            self.finish_origin_check().await;
+            return;
+        }
         if self
             .privacy_exec
             .as_ref()
@@ -334,6 +399,14 @@ impl SupervisedChild {
             None
         };
         let pending = self.privacy_exec.as_ref().expect("pending exec");
+        if pending.checks_origin() && matches!(&result, Ok(Ok(record)) if record.is_empty()) {
+            if matches!(waited, Some(Ok(None))) {
+                self.check_suspended_origin().await;
+            } else {
+                self.finish_privacy_exec(None);
+            }
+            return;
+        }
         let cause = match result {
             Err(_) => Some("privacy identity trampoline did not exec within 5s".to_string()),
             Ok(Err(error)) => Some(format!(
@@ -470,6 +543,101 @@ impl SupervisedChild {
     }
 
     #[cfg(target_os = "macos")]
+    async fn check_suspended_origin(&mut self) {
+        use subc_os::privacy_identity::SuspendedSignature;
+        let pending = self.privacy_exec.as_mut().expect("pending exec");
+        let pid = self.pid;
+        let stopped = tokio::time::timeout_at(pending.deadline, async {
+            loop {
+                if SuspendedSignature::is_suspended(pid)? {
+                    return Ok::<_, io::Error>(());
+                }
+                if subc_os::child_exit::observe(pid)?.is_some() {
+                    return Err(io::Error::other(
+                        "target exited before suspended observation",
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        if matches!(stopped, Ok(Ok(()))) {
+            let origin = pending.origin.as_mut().expect("suspended image proof");
+            let proof = pending
+                .signature
+                .clone()
+                .zip(self.process_identity)
+                .filter(|_| origin.path_agreed_at_launch);
+            #[cfg(test)]
+            let proof = proof.filter(|_| !origin.force_failure);
+            if let Some((signature, birth)) = proof {
+                let stamp = origin.stamp;
+                let file = origin.file.clone();
+                let path = origin.path.clone();
+                origin.task = Some(tokio::task::spawn_blocking(move || {
+                    super::running_image::observe_birth(birth, subc_os::start_time, || {
+                        signature.verify(pid).is_ok()
+                            && stamp.unchanged(&file)
+                            && stamp.path_agrees(&path)
+                    })
+                }));
+                self.finish_origin_check().await;
+                return;
+            }
+        }
+        self.resume_after_origin_check(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn finish_origin_check(&mut self) {
+        let pending = self.privacy_exec.as_mut().expect("pending exec");
+        let task = pending
+            .origin
+            .as_mut()
+            .and_then(|origin| origin.task.as_mut())
+            .expect("origin verification task");
+        let verified = matches!(
+            tokio::time::timeout_at(pending.deadline, task).await,
+            Ok(Ok(true))
+        );
+        self.resume_after_origin_check(verified);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn resume_after_origin_check(&mut self, verified: bool) {
+        let pending = self.privacy_exec.as_mut().expect("pending exec");
+        let origin = pending.origin.as_ref().expect("suspended image proof");
+        let birth = self
+            .process_identity
+            .filter(|birth| verified && subc_os::start_time(self.pid) == Some(birth.start_time));
+        if let (Some(birth), Some(guard)) = (birth, &self.roster_guard) {
+            if let Err(error) = guard.confirm_executable(subc_os::Observation {
+                start_time: birth.start_time,
+                executable: Some(origin.stamp.identity),
+            }) {
+                warn!(module_id = %pending.module_id, %error, "could not record suspended executable for orphan recovery");
+            }
+        }
+        // The supervisor still owns the unreaped child. A failed proof must
+        // not strand it suspended or turn advisory verification into admission.
+        let resumed = if matches!(subc_os::child_exit::observe(self.pid), Ok(None)) {
+            let pid = rustix::process::Pid::from_raw(self.pid as i32).expect("owned child PID");
+            rustix::process::kill_process(pid, rustix::process::Signal::CONT).is_ok()
+        } else {
+            false
+        };
+        if resumed {
+            let _ = self.report_ready.set(());
+        }
+        let publication = pending.origin_publication.take();
+        let live = matches!(self.try_wait(), Ok(None));
+        if let Some(publication) = publication {
+            publication.finish(birth.is_some() && resumed && live);
+        }
+        self.finish_privacy_exec(None);
+    }
+
+    #[cfg(target_os = "macos")]
     async fn finish_privacy_content_check(&mut self) {
         let result = self
             .privacy_exec
@@ -492,6 +660,9 @@ impl SupervisedChild {
     #[cfg(target_os = "macos")]
     fn finish_privacy_exec(&mut self, mut cause: Option<String>) {
         let mut pending = self.privacy_exec.take().expect("pending exec");
+        if let Some(publication) = pending.origin_publication.take() {
+            publication.finish(false);
+        }
         if cause.is_none() && pending.gated {
             let admission = (|| -> io::Result<()> {
                 let image = observe_spawned_image(self.pid)

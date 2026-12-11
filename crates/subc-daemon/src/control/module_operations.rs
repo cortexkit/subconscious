@@ -991,19 +991,20 @@ impl ControlHandler {
         // duplicate, or for any other reason, leaves the spawn untouched: its
         // closing connection is then no registration of the spawn and ends
         // none of the spawn's routes.
-        let hello_authority = match (&channel_spawn, &prefix_binding) {
-            (Some(spawn), _) => Some(spawn.authority.clone()),
-            (None, None) => nonce_spawn.as_ref().map(|spawn| spawn.authority.clone()),
-            (None, Some(_)) => None,
+        let hello_authority = if prefix_submodule {
+            None
+        } else {
+            channel_spawn.as_ref().or(nonce_spawn.as_ref())
         }
         .map(|record| HelloAuthority {
-            record,
+            record: record.authority.clone(),
             requested: hello
                 .manifest
                 .provider_declarations
                 .clone()
                 .unwrap_or_default(),
             nonce_verified: verification.nonce_verified,
+            via_channel: channel_spawn.is_some(),
             hosts_third_party_code: hello.manifest.hosts_third_party_code,
             froze: Default::default(),
         });
@@ -1207,6 +1208,12 @@ impl ControlHandler {
 
         drop(_prefix_ownership);
         drop(_prefix_live);
+        if let Some(authority) = hello_authority
+            .as_ref()
+            .filter(|authority| !authority.via_channel)
+        {
+            authority.record.legacy_hello_published();
+        }
 
         // Exposure over assumption: Concurrency's serde default is pinned to the
         // pre-field behavior (ModuleManaged), so a management surface that is
@@ -1461,6 +1468,9 @@ impl ControlHandler {
             self.refuse_hello_authority(connection_id, hello_authority);
             return Ok(reply);
         }
+        if let Some(authority) = hello_authority.filter(|authority| !authority.via_channel) {
+            authority.record.legacy_hello_published();
+        }
         info!(
             module_id = %module_id,
             module_version = %registration.manifest.module_version,
@@ -1503,9 +1513,11 @@ impl ControlHandler {
                 .nonce_verified
                 .then_some(EffectiveDeclarationsDigest::Approved)
         };
-        let froze = authority
-            .record
-            .freeze_declarations(authority.requested.clone());
+        let froze = authority.record.freeze_declarations(
+            authority.requested.clone(),
+            authority.via_channel,
+            authority.hosts_third_party_code,
+        );
         authority
             .froze
             .store(froze.is_some(), std::sync::atomic::Ordering::Relaxed);
@@ -2284,6 +2296,7 @@ struct HelloAuthority {
     record: Arc<crate::spawn_authority::SpawnAuthorityRecord>,
     requested: ProviderDeclarations,
     nonce_verified: bool,
+    via_channel: bool,
     hosts_third_party_code: Option<bool>,
     /// Whether admitting this HELLO froze the spawn's requested declarations,
     /// so a refusal after admission undoes that freeze and no other.

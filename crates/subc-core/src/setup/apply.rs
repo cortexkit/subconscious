@@ -2508,6 +2508,7 @@ mod tests {
             (
                 component.label().into(),
                 IndexComponent {
+                    min_version: None,
                     release: "v1.0.0".into(),
                     version: Some("1.0.0".into()),
                     requires_core: None,

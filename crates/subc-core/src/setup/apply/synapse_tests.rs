@@ -36,6 +36,7 @@ fn backend(root: &ScratchDir, exit: i32) -> SetupBackend {
         "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.0.0 ;;\n--manifest) echo '{{\"cli_faces\":[{{\"name\":\"local-ai-test\",\"binary\":\"ck-synapse\"}}]}}' ;;\n--check-backend) [ \"$2\" = --json ] || exit 7; echo '{{\"usable\":{usable},\"backends\":[{{\"backend\":\"metal\",\"reason\":\"fixture\",\"runnable\":{usable}}}]}}'; exit {exit} ;;\n*) exit 7 ;;\nesac\n"
     );
     let component = IndexComponent {
+        min_version: None,
         release: "v1.0.0".into(),
         version: Some("1.0.0".into()),
         requires_core: None,

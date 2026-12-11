@@ -1,4 +1,4 @@
-//! The signed CortexKit release index and its Linux on-disk layout.
+//! The signed CortexKit release index and its on-disk layout.
 
 use std::collections::BTreeMap;
 
@@ -7,6 +7,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use hex_literal::hex;
 use serde::Deserialize;
 use serde_json::value::RawValue;
+
+#[cfg(any(unix, windows))]
+pub mod kept;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -34,6 +37,9 @@ pub struct IndexComponent {
     pub release: String,
     #[serde(default)]
     pub version: Option<String>,
+    /// An omitted floor is allowed, but an explicitly supplied floor must be a string.
+    #[serde(default, deserialize_with = "deserialize_present_string")]
+    pub min_version: Option<String>,
     #[serde(default)]
     pub requires_core: Option<String>,
     /// Decode this declaration separately so malformed data only refuses its component.
@@ -41,6 +47,24 @@ pub struct IndexComponent {
     pub stores: Option<Box<RawValue>>,
     #[serde(default)]
     pub assets: BTreeMap<String, BTreeMap<String, IndexAsset>>,
+}
+
+fn deserialize_present_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
+/// The release target label for this host, if it is supported by setup.
+pub fn current_target() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Some("darwin-arm64"),
+        ("linux", "x86_64") => Some("linux-x64"),
+        ("linux", "aarch64") => Some("linux-arm64"),
+        ("windows", "x86_64") => Some("windows-x64"),
+        ("windows", "aarch64") => Some("windows-arm64"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

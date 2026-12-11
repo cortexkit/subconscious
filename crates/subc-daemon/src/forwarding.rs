@@ -927,13 +927,18 @@ impl ForwardingTable {
         record: Arc<SpawnAuthorityRecord>,
         effective: Option<EffectiveDeclarationsDigest>,
     ) -> Result<(), ForwardingError> {
-        let approved = record.approved();
-        let mut inner = self.write_inner()?;
-        inner.spawn_approved.insert(record.key(), approved);
-        inner
-            .target_authority_by_connection
-            .insert(connection, TargetRegistration { record, effective });
-        Ok(())
+        record.with_approved(|approved| {
+            let mut inner = self.write_inner()?;
+            inner.spawn_approved.insert(record.key(), approved.clone());
+            inner.target_authority_by_connection.insert(
+                connection,
+                TargetRegistration {
+                    record: record.clone(),
+                    effective,
+                },
+            );
+            Ok(())
+        })
     }
 
     /// Undo [`Self::bind_target_authority`] for a HELLO that was refused
@@ -3810,13 +3815,19 @@ impl ForwardingTable {
         Ok(closed)
     }
 
-    /// Publish a spawn's activated first-party mark, so `route.open` replies
-    /// reserved from now on report it. The caller holds the spawn's authority
-    /// record state. The epoch is unchanged and no route is closed: routes
+    /// Publish a spawn's activated mark and approved set for future opens.
+    /// The caller holds the spawn's authority record state. The epoch is
+    /// unchanged and no route is closed: routes
     /// bound before activation keep the `first_party: false` they were
     /// attested with.
-    pub(crate) fn publish_spawn_mark(&self, key: &SpawnKey) -> Result<(), ForwardingError> {
-        self.write_inner()?.spawn_marks.insert(key.clone());
+    pub(crate) fn publish_spawn_mark(
+        &self,
+        key: &SpawnKey,
+        approved: &ApprovedDeclarations,
+    ) -> Result<(), ForwardingError> {
+        let mut inner = self.write_inner()?;
+        inner.spawn_approved.insert(key.clone(), approved.clone());
+        inner.spawn_marks.insert(key.clone());
         Ok(())
     }
 

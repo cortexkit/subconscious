@@ -683,7 +683,7 @@ pub(crate) struct OperatorAppPolicy {
     pub(crate) windows_launch_anchor: Option<std::path::PathBuf>,
     #[cfg(target_os = "linux")]
     pub(crate) linux_floor: Version,
-    #[cfg(all(any(windows, target_os = "linux"), test))]
+    #[cfg(all(target_os = "linux", test))]
     pub(crate) release_index_test_key: Option<[u8; 32]>,
     #[cfg(all(target_os = "linux", test))]
     pub(crate) linux_test_pause: Option<std::path::PathBuf>,
@@ -736,11 +736,8 @@ impl Default for OperatorAppPolicy {
             #[cfg(target_os = "linux")]
             linux_release_index_dir: paths.map(|paths| paths.release_index_dir()),
             #[cfg(windows)]
-            windows_release_index_dir: {
-                let home = crate::daemon_config::default_data_home();
-                home.is_absolute()
-                    .then(|| home.join("cortexkit/release-index"))
-            },
+            windows_release_index_dir: crate::program_origin::unstamped::release_index_root()
+                .filter(|root| root.is_absolute()),
             #[cfg(windows)]
             windows_launch_copies: {
                 let home = crate::daemon_config::default_data_home();
@@ -754,7 +751,7 @@ impl Default for OperatorAppPolicy {
             },
             #[cfg(target_os = "linux")]
             linux_floor: cortexkit_release_index::linux::linux_release_floor(),
-            #[cfg(all(any(windows, target_os = "linux"), test))]
+            #[cfg(all(target_os = "linux", test))]
             release_index_test_key: None,
             #[cfg(all(target_os = "linux", test))]
             linux_test_pause: None,
@@ -1057,7 +1054,7 @@ impl From<TestOperatorAppPolicy> for OperatorAppPolicy {
             windows_launch_anchor: Some(
                 std::env::temp_dir().join(format!("subc-app-launch-{}", std::process::id())),
             ),
-            #[cfg(all(any(windows, target_os = "linux"), test))]
+            #[cfg(all(target_os = "linux", test))]
             release_index_test_key: None,
             #[cfg(all(target_os = "linux", test))]
             linux_test_pause: None,

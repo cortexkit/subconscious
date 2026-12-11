@@ -17,15 +17,6 @@ pub(in crate::setup) fn place(
     place_with_previous(journal, target, old, new)
 }
 
-#[cfg(target_os = "linux")]
-pub(in crate::setup) fn place_local(
-    journal: &mut Journal,
-    target: &Path,
-    new: Option<&Path>,
-) -> Result<(), String> {
-    place_with_previous(journal, target, link(target)?, new)
-}
-
 fn place_with_previous(
     journal: &mut Journal,
     target: &Path,

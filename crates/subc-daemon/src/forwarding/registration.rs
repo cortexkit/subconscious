@@ -21,7 +21,7 @@ impl ForwardingTable {
             check_module_connection_role_locked(inner, connection_id)?;
             check_slot(inner)
         };
-        let mut inner = self.write_inner()?;
+        let inner = self.write_inner()?;
         check(&inner)?;
         let Some(ack) = ack else { return Ok(inner) };
         let unavailable = || ForwardingError::ModuleEgressUnavailable { connection_id };
@@ -40,13 +40,19 @@ impl ForwardingTable {
         let ack = ack
             .persist()
             .map_err(ForwardingError::HelloRegistrationRefused)?;
-        inner = self.write_inner()?;
+        // Acquire the resume delivery guard before forwarding. The ACK commit
+        // may only validate and use the reserved delivery slot: it never takes
+        // the owner or spawn authority lock or runs the owner's mark sweep.
+        let mut delivery = ack
+            .lock_resume_delivery()
+            .map_err(ForwardingError::HelloRegistrationRefused)?;
+        let inner = self.write_inner()?;
         check(&inner)?;
         if sink.is_closed() || sink.ingress_terminal() || sink.egress_terminal() {
             return Err(unavailable());
         }
         permit.send(
-            ack.finish()
+            ack.finish(delivery.as_mut())
                 .map_err(ForwardingError::HelloRegistrationRefused)?,
         );
         Ok(inner)

@@ -988,6 +988,7 @@ pub struct SystemUpgradeBackend {
     /// Fixed at construction so inventory changes cannot redirect config writes.
     config_path: PathBuf,
     assets: ReleaseUpgradeAssetFetcher,
+    index_published: bool,
     inventory: Inventory,
     prepared: BTreeMap<String, PreparedUpgradeAsset>,
     /// Per target, the identity of the verified file just placed at its
@@ -1229,6 +1230,7 @@ impl SystemUpgradeBackend {
             subc: None,
             config_path: config_path.into(),
             assets: ReleaseUpgradeAssetFetcher::from_signed_index(index),
+            index_published: false,
             inventory,
             prepared: BTreeMap::new(),
             activated_inodes: BTreeMap::new(),
@@ -1238,6 +1240,35 @@ impl SystemUpgradeBackend {
             supervised_modules: BTreeSet::new(),
             lines,
         }
+    }
+
+    fn publish_index_once(&mut self) -> Result<(), String> {
+        if !self.index_published {
+            super::index_publication::publish(&mut self.inventory, self.assets.signed_index())?;
+            self.index_published = true;
+        }
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn finish_index_publication(&mut self) -> Result<(), String> {
+        self.publish_index_once()?;
+        super::index_publication::prune(self.inventory.manifest());
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn publish_without_upgrade(index: &SignedIndex) -> Result<(), String> {
+        let manifest = current_manifest()?;
+        let mut inventory = Inventory::load_locked(
+            &manifest,
+            &super::PlatformObservation::current().to_string(),
+            "ck upgrade",
+            super::install_lock::WAIT,
+        )?;
+        super::index_publication::publish(&mut inventory, index)?;
+        super::index_publication::prune(&manifest);
+        Ok(())
     }
 
     /// The warnings kept under [`UpgradeOutput::Kept`], oldest first; always
@@ -1686,6 +1717,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
             .map_err(|error| error.to_string())?;
         self.inventory.start_transaction()?;
+        self.publish_index_once()?;
         super::desktop::finish(
             &paths,
             &destination,
@@ -1780,6 +1812,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn configure_message_bus(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
+        self.publish_index_once()?;
         let connection = self
             .subc
             .clone()
@@ -1824,6 +1857,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if self.inventory.transaction().is_none() {
             self.inventory.start_transaction()?;
         }
+        self.publish_index_once()?;
         if target.component.stops_before_upgrade() {
             self.grouped_placement = true;
             let destination = self.target(target)?.destination.clone();
@@ -2839,6 +2873,7 @@ pub(super) mod tests {
                 generated_at_ms: 0,
                 components: BTreeMap::new(),
             }),
+            index_published: false,
             inventory: Inventory::load(root.join("installer-manifest.json"), "linux-x64").unwrap(),
             prepared: BTreeMap::new(),
             activated_inodes: [(
@@ -3086,6 +3121,7 @@ pub(super) mod tests {
                 generated_at_ms: 0,
                 components: BTreeMap::new(),
             }),
+            index_published: false,
             inventory,
             prepared: BTreeMap::new(),
             activated_inodes: BTreeMap::new(),
@@ -3371,6 +3407,7 @@ pub(super) mod tests {
         index_components.insert(
             "core".to_string(),
             super::super::release_index::IndexComponent {
+                min_version: None,
                 release: "subc-core-v0.17.20".to_string(),
                 version: Some("0.17.20".to_string()),
                 requires_core: None,
@@ -3381,6 +3418,7 @@ pub(super) mod tests {
         index_components.insert(
             "aft".to_string(),
             super::super::release_index::IndexComponent {
+                min_version: None,
                 release: "v1.0.0".to_string(),
                 version: Some("1.0.0".to_string()),
                 requires_core: Some("0.17.20".to_string()),
@@ -3519,6 +3557,7 @@ exit 1
                 generated_at_ms: 0,
                 components: BTreeMap::new(),
             }),
+            index_published: false,
             inventory,
             prepared: BTreeMap::new(),
             activated_inodes: BTreeMap::new(),
@@ -3578,6 +3617,7 @@ exit 1
                 generated_at_ms: 0,
                 components: BTreeMap::new(),
             }),
+            index_published: false,
             inventory,
             prepared: BTreeMap::new(),
             activated_inodes: BTreeMap::new(),

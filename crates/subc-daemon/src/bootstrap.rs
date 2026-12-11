@@ -3041,6 +3041,15 @@ impl Error for BootstrapError {
 #[path = "bootstrap_recovery_tests.rs"]
 mod recovery_tests;
 
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "test-support",
+    feature = "dev-placement"
+))]
+#[path = "fleet_placement_tests.rs"]
+mod fleet_placement_tests;
+
 #[cfg(test)]
 mod tests {
     mod activity {

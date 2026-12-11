@@ -11,7 +11,7 @@ pub(in crate::setup) struct Transaction {
     manifest: PathBuf,
     journal: Journal,
     #[cfg(target_os = "linux")]
-    desktop: Option<super::super::desktop::Cleanup>,
+    desktop: bool,
 }
 
 impl Transaction {
@@ -27,7 +27,7 @@ impl Transaction {
             manifest: manifest.to_owned(),
             journal: Journal::create_with_kind(manifest, kind)?,
             #[cfg(target_os = "linux")]
-            desktop: None,
+            desktop: false,
         })
     }
 
@@ -38,7 +38,7 @@ impl Transaction {
             manifest: manifest.to_owned(),
             journal,
             #[cfg(target_os = "linux")]
-            desktop: None,
+            desktop: false,
         })
     }
 
@@ -47,13 +47,13 @@ impl Transaction {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn finish_desktop(&mut self, cleanup: super::super::desktop::Cleanup) {
-        self.desktop = Some(cleanup);
+    pub fn finish_desktop(&mut self) {
+        self.desktop = true;
     }
 
     #[cfg(target_os = "linux")]
     pub fn has_desktop_steps(&self) -> bool {
-        self.desktop.is_some()
+        self.desktop
     }
 
     pub fn write(&mut self, target: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
@@ -120,6 +120,9 @@ impl Transaction {
         if self.journal.next_index() == 0 && !inventory.has_changes() {
             return self.journal.recover(recovery);
         }
+        if self.journal.state.index_only() && !inventory.has_changes() {
+            return self.journal.commit(recovery);
+        }
         let bytes = inventory.serialized();
         let placed = files::place(
             &mut self.journal,
@@ -132,7 +135,7 @@ impl Transaction {
             super::crash_hook("removal-inventory-published");
         }
         #[cfg(target_os = "linux")]
-        if let Some(cleanup) = self.desktop.take() {
+        if self.desktop {
             let closed = placed
                 .and_then(|()| super::super::desktop::fault("commit"))
                 .and_then(|()| self.journal.close_committed());
@@ -142,9 +145,7 @@ impl Transaction {
                     Err(undo) => Err(format!("{error}; install recovery stopped: {undo}")),
                 };
             }
-            let result = self.journal.cleanup_committed(recovery);
-            cleanup.after_commit();
-            return result;
+            return self.journal.cleanup_committed(recovery);
         }
         placed?;
         self.journal.commit(recovery)

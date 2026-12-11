@@ -242,6 +242,19 @@ pub struct FileIdentity {
     pub inode: u64,
 }
 
+/// Identify the file object named by the process's procfs executable link,
+/// even if its original name has been removed or replaced.
+#[cfg(target_os = "linux")]
+pub fn opened_process_executable_identity(pid: u32) -> std::io::Result<FileIdentity> {
+    use rustix::fs::{open, Mode, OFlags};
+    let fd = open(
+        format!("/proc/{pid}/exe"),
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    retained_file_identity(&std::fs::File::from(fd))
+}
+
 /// The device and inode of the file at `path`, following symlinks. `None` if it
 /// cannot be read or the platform has no inode numbers.
 pub fn file_identity(path: &Path) -> Option<FileIdentity> {

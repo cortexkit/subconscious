@@ -1069,6 +1069,15 @@ async fn caller_attestation_registration_end_is_an_authority_change() {
 /// HELLO for `module_id` on a fresh connection, presenting the launch nonce
 /// of the module's live spawn and requesting `declarations`.
 async fn nonce_hello(rig: &Rig, module_id: &str, declarations: serde_json::Value) -> (Net, Frame) {
+    nonce_hello_with_hosting(rig, module_id, declarations, None).await
+}
+
+async fn nonce_hello_with_hosting(
+    rig: &Rig,
+    module_id: &str,
+    declarations: serde_json::Value,
+    hosts_third_party_code: Option<bool>,
+) -> (Net, Frame) {
     let nonce = rig
         .handler
         .supervisor
@@ -1076,6 +1085,7 @@ async fn nonce_hello(rig: &Rig, module_id: &str, declarations: serde_json::Value
         .expect("an ungated launch receives a nonce");
     let mut manifest = tool_manifest(module_id, &[], &[]);
     manifest.provider_declarations = Some(serde_json::from_value(declarations).unwrap());
+    manifest.hosts_third_party_code = hosts_third_party_code;
     let hello = subc_protocol::ModuleHelloBody {
         module_capabilities: None,
         resume_token: None,
@@ -1183,7 +1193,10 @@ async fn spawn_authority_refused_hello_leaves_the_spawns_declarations_unfrozen()
     // The HELLO that does register the spawn still freezes its own request.
     let own = serde_json::from_value(json!({"provider": {"v": 2}})).unwrap();
     assert!(
-        spawn.authority.freeze_declarations(own).is_some(),
+        spawn
+            .authority
+            .freeze_declarations(own, true, None)
+            .is_some(),
         "a refused HELLO must not freeze the spawn's requested declarations"
     );
     drop(holder);

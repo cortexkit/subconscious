@@ -103,6 +103,21 @@ fn wait(child: &mut Child) -> ExitStatus {
 }
 
 #[test]
+fn windows_spawn_environment_names_preserve_effective_spelling() {
+    let inherited = [("=C:", "C:\\work"), ("UPPER", "old"), ("Removed", "old")]
+        .map(|(name, value)| (name.into(), value.into()));
+    let changes = [
+        ("upper", Some("new")),
+        ("EMPTY", Some("")),
+        ("removed", None),
+    ]
+    .map(|(name, value)| (OsStr::new(name), value.map(OsStr::new)));
+    let env = Environment::from_entries(inherited, changes).unwrap();
+    let names: Vec<_> = env.names().collect();
+    assert_eq!(names, ["=C:", "EMPTY", "UPPER"]);
+}
+
+#[test]
 fn windows_spawn_round_trips_argv_environment_and_pipes() {
     let dir = ScratchDir::new("windows-spawn-argv");
     fs::write(dir.join("working-dir-marker"), b"").unwrap();

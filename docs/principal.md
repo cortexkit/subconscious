@@ -117,6 +117,25 @@ subc provides the fact; the receiving module owns the mapping. For example:
 `harness` stays cosmetic (routing/storage-slug); providers must ensure that nothing
 trust-relevant keys off it when the principal lands.
 
+### First-party mark on an unstamped install
+
+The principal identifies the opener; it does not prove which program ran.
+Neither a `direct` nor a `reserved` principal implies `first_party: true`.
+On an unstamped install, the separate first-party mark means the daemon
+verified the running image of a ready, supervised module as an admitted
+CortexKit release, or as a verified development placement on a development
+daemon. The spawn's own HELLO must say `hosts_third_party_code: false`.
+An origin of `release` or `development` alone is not the mark.
+
+For either origin, activation approves exactly the declarations that spawn
+requested in HELLO. Before activation and after lowering, the unstamped
+spawn's approved set is empty. A lowered spawn shows `origin: other` and
+`first_party: false`. The bind's `caller` attestation carries the mark only
+for the spawn acting on its own behalf, not for brokered or relayed callers.
+The `target` attestation describes the target separately. Stamped stores keep
+their existing approval rule, including development declarations from placement
+evidence. See [the operating limits](operating-the-daemon.md#first-party-mark-on-an-unstamped-install).
+
 ## 4. SDK changes (attach-if-env-present)
 
 `subc-client-rs` (`SubcConsumer`) and `@cortexkit/subc-client` (`SubcClient`):

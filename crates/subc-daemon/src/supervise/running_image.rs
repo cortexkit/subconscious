@@ -1,0 +1,214 @@
+//! A signed or placed file is only a candidate, not yet the child's image.
+
+use super::{config_delivery::ConfigDelivery, ProcessIdentity};
+use crate::{config_gate::runtime::DeliverySpawn, spawn_authority::CapturedProgram};
+use subc_protocol::peer::CallerOrigin;
+
+pub(super) struct OriginDerivation {
+    pub(super) program: Option<CapturedProgram>,
+    pub(super) eligible: bool,
+    pub(super) release: Option<crate::program_origin::unstamped::ReleaseEvidence>,
+    #[cfg(feature = "dev-placement")]
+    pub(super) development: Option<crate::program_origin::dev_placement::DevelopmentEvidence>,
+    pub(super) candidate: Option<CallerOrigin>,
+}
+
+pub(super) fn derive(
+    spec: &super::ModuleSpec,
+    program: Option<CapturedProgram>,
+    script: bool,
+    loaders: std::collections::BTreeSet<std::ffi::OsString>,
+) -> OriginDerivation {
+    use crate::program_origin::unstamped;
+    let eligible =
+        unstamped::eligible_for_origin(&spec.module_id, script, program.as_ref(), loaders);
+    let release = eligible
+        .then(|| unstamped::release_index_root().zip(program.as_ref()))
+        .flatten()
+        .and_then(|(root, program)| unstamped::derive_release(&root, program));
+    let candidate = release.as_ref().map(|_| CallerOrigin::Release);
+    #[cfg(feature = "dev-placement")]
+    let development = program
+        .as_ref()
+        .filter(|_| eligible && release.is_none())
+        .and_then(|program| {
+            crate::program_origin::dev_placement::derive_development(
+                &spec.module_id,
+                program.sha256,
+            )
+        });
+    #[cfg(feature = "dev-placement")]
+    let candidate = candidate.or(development.as_ref().map(|_| CallerOrigin::Development));
+    OriginDerivation {
+        program,
+        eligible,
+        release,
+        #[cfg(feature = "dev-placement")]
+        development,
+        candidate,
+    }
+}
+
+/// A result belongs to this delivery spawn, never to whichever spawn now owns
+/// the same module id.
+pub(super) struct ProofPublication {
+    owner: ConfigDelivery,
+    spawn: DeliverySpawn,
+}
+
+impl ProofPublication {
+    pub(super) fn candidate(
+        owner: Option<&ConfigDelivery>,
+        spawn: Option<&DeliverySpawn>,
+    ) -> Option<Self> {
+        let (owner, spawn) = owner.zip(spawn)?;
+        spawn
+            .authority()?
+            .has_unstamped_image_candidate()
+            .then(|| Self {
+                owner: owner.clone(),
+                spawn: spawn.clone(),
+            })
+    }
+
+    pub(super) fn finish(self, verified: bool) {
+        self.owner
+            .0
+            .publish_unstamped_image_proof(&self.spawn, verified);
+    }
+}
+
+/// The spawn birth is an independent witness; two agreeing samples alone
+/// could both describe a new process that reused the PID.
+pub(super) fn observe_birth(
+    birth: ProcessIdentity,
+    mut start_time: impl FnMut(u32) -> Option<u64>,
+    observe: impl FnOnce() -> bool,
+) -> bool {
+    let before = start_time(birth.pid);
+    let verified = observe();
+    let after = start_time(birth.pid);
+    verified && before == Some(birth.start_time) && after == Some(birth.start_time)
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileStamp {
+    pub(super) identity: subc_os::FileIdentity,
+    changed: (i64, i64),
+    modified: (i64, i64),
+    size: u64,
+    links: u64,
+}
+
+#[cfg(unix)]
+impl FileStamp {
+    pub(super) fn read(file: &std::fs::File) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        let meta = file.metadata().ok()?;
+        Some(Self {
+            identity: subc_os::FileIdentity {
+                device: meta.dev(),
+                inode: meta.ino(),
+            },
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            size: meta.size(),
+            links: meta.nlink(),
+        })
+    }
+
+    pub(super) fn path_agrees(self, path: &std::path::Path) -> bool {
+        // A path lookup can veto a mark but can never prove what ran.
+        subc_os::file_identity(path) == Some(self.identity)
+    }
+
+    pub(super) fn unchanged(self, file: &std::fs::File) -> bool {
+        // The inode alone cannot detect an in-place write or a rename restored
+        // before observation. Compare metadata on the held file, not its name.
+        // Linux still executes the held descriptor if the path changes between samples.
+        Self::read(file) == Some(self)
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn native_image(file: &std::fs::File) -> bool {
+    use std::os::unix::fs::FileExt;
+
+    let mut magic = [0; 4];
+    file.read_exact_at(&mut magic, 0).is_ok()
+        && if cfg!(target_os = "linux") {
+            magic == *b"\x7fELF"
+        } else {
+            // Mach-O, including universal files, in either byte order.
+            matches!(
+                u32::from_be_bytes(magic),
+                0xfeedface
+                    | 0xcefaedfe
+                    | 0xfeedfacf
+                    | 0xcffaedfe
+                    | 0xcafebabe
+                    | 0xbebafeca
+                    | 0xcafebabf
+                    | 0xbfbafeca
+            )
+        }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn linux_image_matches(
+    birth: ProcessIdentity,
+    exec: &subc_os::child_spawn::DescriptorExecutable,
+    stamp: FileStamp,
+) -> bool {
+    observe_birth(birth, subc_os::start_time, || {
+        let image = subc_os::opened_process_executable_identity(birth.pid).ok();
+        image == Some(stamp.identity) && stamp.unchanged(exec.file())
+    })
+}
+
+#[cfg(windows)]
+pub(super) fn windows_image_matches(
+    birth: ProcessIdentity,
+    image: &subc_os::SpawnedImage,
+    captured: subc_os::RetainedFileIdentity,
+) -> bool {
+    if image.process().pid() != birth.pid {
+        return false;
+    }
+    observe_birth(
+        birth,
+        |_| image.process().observe().map(|sample| sample.start_time),
+        || image.identity() == captured,
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn unstamped_image_rejects_stable_start_time_of_reused_pid() {
+    let birth = ProcessIdentity {
+        pid: 7,
+        start_time: 123,
+    };
+    for (before, after, accepted) in [
+        (Some(123), Some(123), true),
+        (Some(456), Some(456), false),
+        (Some(123), Some(456), false),
+        (Some(123), None, false),
+    ] {
+        let mut reads = [before, after].into_iter();
+        assert_eq!(
+            observe_birth(
+                birth,
+                |pid| {
+                    assert_eq!(pid, birth.pid);
+                    reads.next().unwrap()
+                },
+                || true
+            ),
+            accepted
+        );
+        assert_eq!(reads.next(), None);
+    }
+}

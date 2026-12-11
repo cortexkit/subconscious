@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0
+
+- Read and stage a release index and its detached signature on Linux, macOS
+  and Windows. Limit read sizes, validate names and member types, and report
+  temporary I/O errors separately from invalid data. On Windows, the current
+  index pointer can be a regular file or a legacy symlink.
+- Add `IndexComponent.min_version`; the index may omit it but cannot set it
+  to null. Expose the host's release target label through `current_target`.
+- Add `pair_digest`, which returns one domain-separated SHA-256 over the exact
+  bytes of the index and its detached signature.
+- Publish the kept release index with an atomic pointer swap on Unix and
+  Windows, flushing staged data before publication.
+- Prune by verified generation time and installed executable digests after
+  commit. Without an installed inventory, or when any generation can't be read
+  for a transient reason, leave all generations in place.
+
 ## 0.1.0
 
 - Define the signed release index schema, including the optional executable

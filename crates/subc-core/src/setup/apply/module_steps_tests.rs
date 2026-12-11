@@ -513,6 +513,7 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
         index.components.insert(
             component.label().into(),
             IndexComponent {
+                min_version: None,
                 release: "v1.0.0".into(),
                 version: Some("1.0.0".into()),
                 requires_core: None,
@@ -775,6 +776,7 @@ fn fresh_mac_extension_plan_precedes_enable_and_owned_old_program_gets_upgrade_h
         components: BTreeMap::from([(
             component.label().into(),
             IndexComponent {
+                min_version: None,
                 release: "v1.0.0".into(),
                 version: Some("1.0.0".into()),
                 requires_core: None,

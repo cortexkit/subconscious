@@ -181,6 +181,8 @@ mod tests {
             // `UPDATE_GOLDEN` rewrites the app-trust samples; test-only.
             ("operator_apps/vectors.rs", 4),
             ("privileged_prompt.rs", 1),
+            // LOCALAPPDATA, XDG_DATA_HOME and HOME locate the kept release index.
+            ("program_origin/unstamped.rs", 1),
             // Ignored benchmark inputs, not startup overrides.
             ("resource_totals/latency_bench.rs", 2),
             ("run_dir_lock.rs", 2),

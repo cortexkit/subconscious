@@ -2233,6 +2233,8 @@ fn installed_claustrum_entry(bin: &Path) -> Value {
 struct SignedIndex {
     url: String,
     public_key: String,
+    body: Vec<u8>,
+    signature: String,
     // Only Unix tests assert which URLs were fetched.
     #[cfg_attr(not(unix), allow(dead_code))]
     requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -2251,6 +2253,8 @@ fn serve_signed_index(
     let public_key = base64::engine::general_purpose::STANDARD.encode(signing.verifying_key());
     let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let served_requests = requests.clone();
+    let served_body = body.clone();
+    let served_signature = signature.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else {
@@ -2266,7 +2270,7 @@ fn serve_signed_index(
                 .unwrap_or("/");
             served_requests.lock().unwrap().push(path.to_string());
             let (response, signature_header) = if path == "/index.json" {
-                (&body, Some(signature.as_str()))
+                (&served_body, Some(served_signature.as_str()))
             } else if let Some(asset) = assets.get(path) {
                 (asset, None)
             } else {
@@ -2294,6 +2298,8 @@ fn serve_signed_index(
     SignedIndex {
         url: format!("{base}/index.json"),
         public_key,
+        body,
+        signature,
         requests,
     }
 }

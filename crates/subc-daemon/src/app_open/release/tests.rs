@@ -1,0 +1,127 @@
+use super::*;
+
+use crate::program_origin::unstamped::tests::{component, release_test_sandbox, write_generation};
+use serde_json::json;
+
+struct Fixture {
+    root: PathBuf,
+    policy: OperatorAppPolicy,
+}
+
+impl Fixture {
+    fn new(test: &str) -> Option<Self> {
+        let sandbox = release_test_sandbox(test)?;
+        let mut policy: OperatorAppPolicy = super::super::tests::test_policy().into();
+        let root = sandbox.join("release-index");
+        #[cfg(target_os = "linux")]
+        {
+            policy.linux_release_index_dir = Some(root.clone());
+        }
+        #[cfg(windows)]
+        {
+            let install_index = sandbox.join("windows-data/cortexkit/release-index");
+            assert_eq!(
+                OperatorAppPolicy::default().windows_release_index_dir,
+                Some(install_index)
+            );
+            policy.windows_release_index_dir = Some(root.clone());
+        }
+        Some(Self { root, policy })
+    }
+
+    fn generation(
+        &self,
+        version: &str,
+        digest: &str,
+        floor: Option<&str>,
+        signed: bool,
+    ) -> PathBuf {
+        let id = self.policy.release_index_identity().unwrap();
+        let mut desktop = component(json!(version), id, digest);
+        if let Some(floor) = floor {
+            desktop["min_version"] = json!(floor);
+        }
+        write_generation(&self.root, &json!({(id): desktop}), signed).0
+    }
+
+    fn set_current(&self, generation: &Path) {
+        kept::swap_current(&self.root, generation).unwrap();
+    }
+
+    fn verify(&self, digest: &str) -> Result<(), ImageRefusal> {
+        let current = CurrentRelease::read(&self.policy)?;
+        expected_digest(&self.policy, &current, digest)
+    }
+}
+
+#[test]
+fn kept_app_release_current_wins_but_a_bad_current_never_falls_back() {
+    let Some(fixture) = Fixture::new(concat!(
+        module_path!(),
+        "::kept_app_release_current_wins_but_a_bad_current_never_falls_back"
+    )) else {
+        return;
+    };
+    let digest = super::super::image_digest(b"installed desktop".as_slice()).unwrap();
+    fixture.set_current(&fixture.generation("1.2.9", &digest, None, true));
+    assert!(matches!(fixture.verify(&digest), Err(BelowFloor)));
+
+    let current = fixture.generation("1.2.10", &digest, None, true);
+    fixture.generation("1.2.11", &digest, None, true);
+    fixture.set_current(&current);
+    assert!(fixture.verify(&digest).is_ok());
+    assert!(matches!(
+        fixture.verify(&"0".repeat(64)),
+        Err(DigestMismatch)
+    ));
+
+    let bad = fixture.generation("1.2.12", &"0".repeat(64), None, false);
+    fixture.set_current(&bad);
+    assert!(matches!(
+        fixture.verify(&digest),
+        Err(IndexSignatureInvalid)
+    ));
+}
+
+#[test]
+fn kept_app_release_history_requires_agreement_and_current_admission() {
+    let Some(fixture) = Fixture::new(concat!(
+        module_path!(),
+        "::kept_app_release_history_requires_agreement_and_current_admission"
+    )) else {
+        return;
+    };
+    let installed = "a".repeat(64);
+    let new = "b".repeat(64);
+    fixture.generation("1.2.10", &installed, None, true);
+    fixture.generation("1.2.10", &installed, None, true);
+    fixture.generation("1.2.11", &installed, None, false);
+    fixture.set_current(&fixture.generation("1.2.12", &new, Some("1.2.11"), true));
+    assert!(matches!(fixture.verify(&installed), Err(BelowFloor)));
+    fixture.set_current(&fixture.generation("1.2.9", &new, None, true));
+    assert!(matches!(fixture.verify(&installed), Err(BelowFloor)));
+    fixture.set_current(&fixture.generation("1.2.12", &new, None, true));
+    assert!(fixture.verify(&installed).is_ok());
+    fixture.generation("1.2.11", &installed, None, true);
+    assert!(matches!(fixture.verify(&installed), Err(DigestMismatch)));
+}
+
+#[cfg(windows)]
+#[test]
+fn kept_app_release_windows_also_reads_legacy_symlink() {
+    let Some(fixture) = Fixture::new(concat!(
+        module_path!(),
+        "::kept_app_release_windows_also_reads_legacy_symlink"
+    )) else {
+        return;
+    };
+    let digest = "a".repeat(64);
+    let generation = fixture.generation("1.2.10", &digest, None, true);
+    match std::os::windows::fs::symlink_dir(&generation, kept::current_path(&fixture.root)) {
+        Ok(()) => assert!(fixture.verify(&digest).is_ok()),
+        Err(error) if error.raw_os_error() == Some(1314) => {
+            eprintln!("legacy symlink fixture requires Windows symlink creation privilege");
+        }
+        Err(error) => panic!("could not create legacy symlink fixture: {error}"),
+    }
+}

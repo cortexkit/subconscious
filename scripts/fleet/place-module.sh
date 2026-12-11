@@ -393,6 +393,47 @@ record_program_placement() {
   printf '%s\n' "$placement_out"
 }
 
+update_dev_origin_record() {
+  if ! python3 - "$MODULE" "$1" "$2" <<'PY'
+import json, os, pathlib, sys, tempfile, unicodedata
+
+module, commit, digest = sys.argv[1:]
+if (module in ("", ".", "..") or "/" in module or "\\" in module
+        or any(unicodedata.category(c) == "Cc" for c in module)
+        or (os.name == "nt" and ":" in module)):
+    sys.exit("module id is not a single record filename")
+
+# Match subc-daemon's default_data_home, including empty environment values.
+home = os.environ.get("XDG_DATA_HOME")
+if not home and os.name == "nt":
+    home = os.environ.get("LOCALAPPDATA")
+    if not home and os.environ.get("USERPROFILE"):
+        home = pathlib.Path(os.environ["USERPROFILE"]) / "AppData" / "Local"
+if not home:
+    home = pathlib.Path(os.environ.get("HOME") or ".") / ".local" / "share"
+record = pathlib.Path(home) / "cortexkit" / "run" / "dev-origin" / (module + ".json")
+
+if not commit:
+    record.unlink(missing_ok=True)
+else:
+    record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Rename within the same directory so readers see only complete records.
+    fd, name = tempfile.mkstemp(dir=record.parent, prefix=".placement-")
+    temp = pathlib.Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as pending:
+            temp.chmod(0o600)
+            json.dump({"schema": 1, "module_id": module, "program_sha256": digest,
+                       "published_commit": commit}, pending, separators=(",", ":"))
+        temp.replace(record)
+    finally:
+        temp.unlink(missing_ok=True)
+PY
+  then
+    refuse "could not update the development placement record; the new bytes are on disk and no restart was requested"
+  fi
+}
+
 FACE_STATE="not_checked"
 FACE_NAMES=()
 FACE_CREATE_NAMES=()
@@ -795,6 +836,8 @@ rollback_mode() {
   [ -n "$placed_digest" ] && [ "$placed_digest" = "$rollback_digest" ] \
     || refuse "placed bytes differ from the verified rollback snapshot (snapshot $rollback_digest, placed $placed_digest)"
   say "placed sha ${placed_digest:0:8} (equals rollback snapshot)"
+  update_dev_origin_record "" ""
+  say "development origin: rollback has no verified published commit; the module will run without the development first-party mark"
   record_program_placement
   placed_version=$("$DEST" --version 2>&1 | head -1)
   say "warm-exec at destination: $placed_version"
@@ -1039,6 +1082,7 @@ if [ -n "$yes_decls" ] && [ -n "$no_decls" ]; then
 fi
 manifest="$staged_dir/ck-$CUR.current"
 staged_base=$(basename "$STAGED")
+older_stage=0
 if [ -n "$root_manifest" ]; then
   want_stage=$(awk -F= '$1=="stage"{print $2}' "$root_manifest")
   want_rev=$(awk -F= '$1=="revision"{print $2}' "$root_manifest")
@@ -1075,6 +1119,7 @@ if [ -n "$root_manifest" ]; then
   if [ "$staged_dir" = "$want_stage" ] || [ "$STAGED" = "$want_stage" ]; then
     say "currency: matches $CUR.current (owner-declared stage), rev ${want_rev:0:12}"
   elif [ "$OLDER" -eq 1 ]; then
+    older_stage=1
     say "currency: placing from $staged_dir although the owner declares $want_stage (--older given)"
   else
     echo "REFUSED: $staged_dir is not the stage $CUR.current declares" >&2
@@ -1094,6 +1139,7 @@ elif [ -f "$manifest" ]; then
     # current bytes is the current artifact.
     say "currency: matches ck-$CUR.current (owner-declared), sha ${have_sha:0:16}"
   elif [ "$OLDER" -eq 1 ]; then
+    older_stage=1
     say "currency: placing $staged_base although the owner declares $want_file current (--older given)"
   else
     echo "REFUSED: $staged_base is not what ck-$CUR.current declares" >&2
@@ -1125,6 +1171,7 @@ else
     | head -1) || true
   if [ -n "$newest" ] && [ "$newest" != "$staged_base" ]; then
     if [ "$OLDER" -eq 1 ]; then
+      older_stage=1
       say "currency: INFERRED from mtime (no ck-$CUR.current); placing $staged_base although $newest is newer (--older given)"
     else
       echo "REFUSED: $staged_base is not the newest staged artifact for $MODULE" >&2
@@ -1165,6 +1212,8 @@ sha = p.get("build_git_sha") or ""
 why = p.get("build_git_sha_absence_reason") or ""
 print("stamped " + sha if sha else ("unstamped " + why if why else "unreported"))
 ' 2>/dev/null || echo unreported)
+published_commit=""
+origin_reason="no verified published commit"
 case "$prov_line" in
   "stamped "*)
     stamped=${prov_line#stamped }
@@ -1172,7 +1221,12 @@ case "$prov_line" in
       n=${#stamped}; [ ${#want_rev} -lt "$n" ] && n=${#want_rev}
       if [ "${stamped:0:$n}" = "${want_rev:0:$n}" ]; then
         say "provenance: built from ${stamped:0:12}, matching the declared revision"
+        if [ -n "$root_manifest" ] && [ "$older_stage" -eq 0 ] \
+          && [[ "$stamped" =~ ^[0-9a-f]{40}$ && "$want_rev" =~ ^[0-9a-f]{1,40}$ ]]; then
+          published_commit="$stamped"
+        fi
       elif [ "$ALLOW_UNSTAMPED" -eq 1 ]; then
+        origin_reason="revision mismatch allowed by --allow-unstamped"
         say "provenance: built from ${stamped:0:12}, NOT the declared ${want_rev:0:12} (--allow-unstamped given)"
       else
         refuse "staged binary was built from ${stamped:0:12}, but the currency declaration names revision ${want_rev:0:12}. Rebuild from the declared commit, fix the declaration, or pass --allow-unstamped on purpose"
@@ -1183,13 +1237,16 @@ case "$prov_line" in
   "unstamped "*)
     why=${prov_line#unstamped }
     if [ "$ALLOW_UNSTAMPED" -eq 1 ]; then
+      origin_reason="unstamped build allowed by --allow-unstamped"
       say "provenance: build stamps no commit ($why); placed unstamped by request (--allow-unstamped)"
     else
       refuse "staged binary stamps no commit ($why), so it cannot prove which source it was built from. Rebuild from a clean tree, or pass --allow-unstamped on purpose"
     fi ;;
   *)
+    origin_reason="unreported provenance"
     say "provenance: not checked (the binary did not answer --manifest)" ;;
 esac
+if [ "$older_stage" -eq 1 ]; then origin_reason="noncurrent stage allowed by --older"; fi
 
 # Signing posture must match the running image: an ad-hoc re-sign of a Developer ID
 # binary silently revokes its macOS TCC grants, and the reverse is a surprise too.
@@ -1756,6 +1813,15 @@ staged_digest=$(shasum -a 256 "$STAGED" | awk '{print $1}')
   || refuse "placed bytes differ from the staged bytes (staged $staged_digest, placed $placed_digest); the destination now holds an unverified binary"
 say "placed sha ${placed_digest%"${placed_digest#????????}"} (equals staged)"
 record_program_placement
+# A staged file replaced during the gates cannot borrow the earlier commit.
+if [ -n "$published_commit" ] && [ "$placed_digest" != "$have_sha_all" ]; then
+  published_commit=""
+  origin_reason="staged bytes changed after the currency check"
+fi
+update_dev_origin_record "$published_commit" "$placed_digest"
+if [ -z "$published_commit" ]; then
+  say "development origin: $origin_reason; the module will run without the development first-party mark"
+fi
 # Equal bytes mean equal signature, so the placed binary carries exactly the
 # flags and entitlements checked above: this placement never re-signs. A
 # placement path that runs `codesign --force` after staging would strip

@@ -291,7 +291,7 @@ The bind carries:
 | Field | Who vouches for it | Use it for |
 | --- | --- | --- |
 | `route_channel`, `epoch` | The daemon. | Stamping every frame on this route. |
-| `principal` | The daemon. `reserved` with a `module_id` when the opener proved a launch nonce the daemon minted; `direct` when the opener presented none. `unverified` is reserved vocabulary the daemon does not send. | Authorization. It is the only caller fact a module may grant privilege on. Absent means unattested. |
+| `principal` | The daemon. `reserved` with a `module_id` when the opener proved a launch nonce the daemon minted; `direct` when the opener presented none. `unverified` is reserved vocabulary the daemon does not send. | Caller identity for authorization. Absent means unattested. A principal alone does not establish first-party status. |
 | `scope` | The daemon, from the scope owner's synced record. | Acting under the scope's authority; fixed for the route's life. See [`scopes.md`](scopes.md). |
 | `call_mode` | The daemon, sent only to modules providing `call-modes/v1`. | Choosing call semantics. Refuse an unknown mode. |
 | `identity` (`project_root`, `harness`, `session`, `project_id`) | Nobody. The caller chose it. | Scoping and attribution, never authorization. |
@@ -350,6 +350,32 @@ errors use the same grace; frames too large to fit alone have separate handling.
 See [client connection limits](concurrency-and-time-limits.md#12-client-connections).
 The age follows the writer's current frame (or the frame that made the queue
 non-empty); it can be one frame older than the true head between writes.
+
+### First-party mark on an unstamped install
+
+`first_party: true` identifies a ready, supervised spawn whose running image
+the daemon verified as an admitted release (`origin: release`) or a verified
+placement on a development daemon (`origin: development`). The spawn's own
+HELLO must declare `hosts_third_party_code: false`; `origin` alone does not
+establish the mark. The mark appears in `catalog.list` and on binds for the
+spawn as an own caller or as a spawn target, not for brokered or relay callers
+or `prefix` targets. A route bound before activation keeps its original
+unmarked attestation.
+
+On activation, the approved declarations for either unstamped origin are
+exactly the spawn's HELLO-requested entries. `approved_declarations_digest`
+is the digest of that set. An own-caller bind to a provider in the set
+includes the provider's entry in `caller.declaration` and its digest in
+`caller.declaration_digest`. Before activation and after lowering, the
+approved set and its digest are empty, and the bind omits the entry and its
+digest. Requested and effective declarations do not change. Stamped stores
+keep their existing rule, including development declarations from placement
+evidence.
+
+A lowered spawn shows `origin: other` and `first_party: false` in the catalog
+and on subsequent own-caller binds. Lowering closes that spawn's routes;
+activation does not close routes or change the epoch. See
+[the operating limits](operating-the-daemon.md#first-party-mark-on-an-unstamped-install).
 
 ### Linux operator-app trust and limits
 

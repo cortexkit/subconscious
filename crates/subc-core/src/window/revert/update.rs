@@ -31,6 +31,7 @@ pub(super) struct Restore<'a> {
 enum Step {
     Journal(usize, Option<placement::Undo>),
     Sidecar(usize, Sidecar),
+    ReleaseIndex(usize),
 }
 
 enum Sidecar {
@@ -142,6 +143,9 @@ impl<'a> Restore<'a> {
                     plan.journal(*index, active, &mut expected)?;
                 }
                 ChangeAction::Inventory { .. } if active => plan.inventory.push(index),
+                ChangeAction::ReleaseIndex { .. } if active && !complete => {
+                    plan.steps.push(Step::ReleaseIndex(index));
+                }
                 ChangeAction::AbsentFile { path, after_sha256 } if active => {
                     let file = FileState::Artifact(
                         Kind::File,
@@ -444,6 +448,31 @@ impl<'a> Restore<'a> {
             }
             Step::Sidecar(index, sidecar) => {
                 sidecar.apply(self.root)?;
+                env.checkpoint("before-undo-mark")?;
+                self.completed.insert(index);
+                self.persist()?;
+            }
+            Step::ReleaseIndex(index) => {
+                let ChangeAction::ReleaseIndex {
+                    before,
+                    after,
+                    backup,
+                } = &self.metadata.changes[index - 1].action
+                else {
+                    unreachable!()
+                };
+                if let Err(error) = setup::index_publication::undo_update(
+                    self.root,
+                    self.dir,
+                    before.as_deref(),
+                    after,
+                    backup.as_deref(),
+                ) {
+                    result
+                        .report
+                        .warnings
+                        .push(format!("Release index not restored: {error}"));
+                }
                 env.checkpoint("before-undo-mark")?;
                 self.completed.insert(index);
                 self.persist()?;

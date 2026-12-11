@@ -3,6 +3,31 @@
 //! A launch witness describes the application launch before the daemon adds its
 //! per-spawn registration descriptors, nonces and role. Environment values are
 //! hashed rather than retained: inherited credentials must not enter review cards.
+//!
+//! On an unstamped install, a first-party mark identifies a ready supervised
+//! spawn of verified CortexKit release code (or verified development placement
+//! on a development daemon). Its running image must match the verified program,
+//! and the spawn must declare at registration that it does not host third-party
+//! code. A lowered spawn shows `origin: other`.
+//! This is not launch approval: arguments remain editable, and a launch without
+//! a retained program capture cannot be marked. The mark does not guard against
+//! Windows DLL placement or in-place program rewrites before exec, nor guarantee
+//! the Windows release-index `current` pointer is consistent after power loss.
+//!
+//! Withdrawals of releases reach the daemon only when setup or upgrade publishes
+//! a new index. Deleting newer generations and restoring an older one as current
+//! can re-admit older releases. So can omitting or lowering the floor in a later
+//! signed index; that is a publisher error, not a change a same-user program can
+//! make to the signed floor. Components published only on a release train, with
+//! no SemVer version, never qualify as releases. A launch that predates the first
+//! index publication stays unmarked until restart. If setup rolls back the index
+//! update, a spawn lowered against the new index stays lowered until restart.
+//! Rolling back a development placement removes its placement proof.
+
+#[cfg(feature = "dev-placement")]
+pub(crate) mod dev_placement;
+pub(crate) mod recheck;
+pub(crate) mod unstamped;
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -83,10 +108,8 @@ pub(crate) struct DevelopmentApproval {
     pub(crate) requested_entries: ProviderDeclarations,
 }
 
-/// Release origin needs a signed per-module release record, re-verified at each
-/// spawn, including its exact launch manifest, revocation status and the
-/// module's minimum approved release version
-/// (first-party mark §2 and config-gate §9.3). An origin label is not that evidence.
+/// A kept release index is not evidence that a stamped launch matches its
+/// approved configuration. The stamped path has no release proof.
 pub(crate) fn release_origin() -> CallerOrigin {
     CallerOrigin::Other
 }

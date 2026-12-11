@@ -270,6 +270,10 @@ impl ReleaseArtifactSource {
         }
     }
 
+    pub(super) fn observed_index(&self) -> Option<&SignedIndex> {
+        self.index.as_ref().and_then(|index| index.as_ref().ok())
+    }
+
     fn network_index_error(&self, raw: &str) -> String {
         let retry = self.retry_component.label();
         let message = format!(
@@ -2575,6 +2579,7 @@ mod tests {
         components.insert(
             "core".to_string(),
             super::super::release_index::IndexComponent {
+                min_version: None,
                 release: "subc-core-v0.16.0".to_string(),
                 version: Some("0.16.0".to_string()),
                 requires_core: None,

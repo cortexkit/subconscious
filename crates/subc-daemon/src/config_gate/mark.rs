@@ -13,7 +13,7 @@
 //!
 //! # Activation
 //!
-//! A spawn is activated once, at the first moment all of these hold:
+//! A stamped spawn is activated once, at the first moment all of these hold:
 //! - it was admitted while the stamped store gated its module, and both still
 //!   hold (a stamp never marks a child already running);
 //! - its program's origin qualifies on this daemon: `release`, or
@@ -23,6 +23,10 @@
 //!   admitted under the active program record;
 //! - it reported ready.
 //!
+//! A spawn admitted on an unstamped store instead needs verified spawn-time
+//! origin, its own non-hosting HELLO, and readiness. It needs no configuration
+//! acknowledgement. The store must still be unstamped.
+//!
 //! Activation publishes the mark without bumping the epoch and closes no
 //! route. A spawn promoted early, because the incumbent it was replacing
 //! died, stays unmarked until it has acknowledged its own generation as the
@@ -30,12 +34,14 @@
 //!
 //! # Lowering
 //!
-//! A spawn is lowered for good when the store is unstamped, when its module is
+//! A stamped spawn is lowered for good when the store is unstamped, when its module is
 //! no longer gated, when its own delivery fails (a refused or timed-out
 //! acknowledgement of a pending generation), when its module's active
 //! generation moves to one the spawn never acknowledged (a rollback or a
 //! restore), or when a placement or approval changes the program record or
-//! the development origin evidence its module is admitted under. Lowering
+//! the development origin evidence its module is admitted under. An unstamped
+//! spawn is lowered when the store stops being unstamped or its origin proof
+//! no longer qualifies on recheck. Lowering
 //! bumps the spawn's epoch and closes its routes, each with the close reason
 //! its opener can decode. Lowering a spawn not yet marked closes nothing; it
 //! only rules the spawn out of a later activation.
@@ -56,6 +62,8 @@ pub(crate) trait MarkPublisher: Send + Sync {
     fn activate(&self, record: &Arc<SpawnAuthorityRecord>) -> bool;
     /// Lower `record`'s mark for good.
     fn lower(&self, record: &Arc<SpawnAuthorityRecord>);
+    /// Refresh discovery when an origin changes without raising a mark.
+    fn origin_changed(&self, record: &Arc<SpawnAuthorityRecord>);
 }
 
 /// The publisher used before the daemon installs one, and by gate tests that
@@ -64,12 +72,14 @@ struct RecordOnly;
 
 impl MarkPublisher for RecordOnly {
     fn activate(&self, record: &Arc<SpawnAuthorityRecord>) -> bool {
-        record.activate(|| Ok::<_, ()>(())).unwrap_or(false)
+        record.activate(|_| Ok::<_, ()>(())).unwrap_or(false)
     }
 
     fn lower(&self, record: &Arc<SpawnAuthorityRecord>) {
-        record.lower(|_| ());
+        record.lower(|_, _| ());
     }
+
+    fn origin_changed(&self, _record: &Arc<SpawnAuthorityRecord>) {}
 }
 
 impl RuntimeOwner {
@@ -85,6 +95,22 @@ impl RuntimeOwner {
             .map_or(&RecordOnly as &dyn MarkPublisher, |publisher| {
                 publisher.as_ref()
             })
+    }
+
+    pub(super) fn lower_unstamped_origin(&self, record: &Arc<SpawnAuthorityRecord>) {
+        self.mark_publisher().lower(record);
+    }
+
+    pub(crate) fn apply_origin_recheck(
+        &self,
+        record: &Arc<SpawnAuthorityRecord>,
+        result: crate::program_origin::recheck::RecheckResult<'_>,
+        timer: bool,
+    ) {
+        let Ok(_state) = self.lock() else { return };
+        if record.note_origin_recheck(result, timer) {
+            self.lower_unstamped_origin(record);
+        }
     }
 
     /// The supervisor saw `spawn` report ready (a healthy probe of its own
@@ -112,6 +138,24 @@ impl RuntimeOwner {
         state.delivery.track_mark(spawn);
         evaluate(self, &state, spawn);
         Ok(())
+    }
+
+    /// Retry the mark after image proof completes, even if READY was already
+    /// reported. The owner lock orders this with admission and withdrawals.
+    pub(crate) fn publish_unstamped_image_proof(&self, spawn: &DeliverySpawn, verified: bool) {
+        let Some(record) = spawn.authority() else {
+            return;
+        };
+        let Ok(state) = self.lock() else {
+            return;
+        };
+        let unstamped = state.store.loaded_admission_state().0 == StoreState::Unstamped;
+        if record.complete_unstamped_image_proof(verified && unstamped) {
+            record.warn_if_legacy_hello_blocks_origin();
+            if !evaluate(self, &state, spawn) && record.unstamped_origin_is_visible() {
+                self.mark_publisher().origin_changed(record);
+            }
+        }
     }
 }
 
@@ -166,31 +210,36 @@ pub(super) fn delivery_failed(owner: &RuntimeOwner, spawn: Option<&DeliverySpawn
 }
 
 /// Activate `spawn` if every condition holds now; otherwise record why not.
-fn evaluate(owner: &RuntimeOwner, state: &OwnerState, spawn: &DeliverySpawn) {
+/// Returns whether activation published the spawn's mark.
+fn evaluate(owner: &RuntimeOwner, state: &OwnerState, spawn: &DeliverySpawn) -> bool {
     let Some(record) = spawn.authority() else {
-        return;
+        return false;
     };
     let facts = record.mark_facts();
     if !facts.unmarked {
-        return;
+        return false;
     }
-    let (view, program) = owner
-        .published
-        .read()
-        .map(|published| {
-            (
-                published.admission.mark_view(spawn.module()),
-                published.admission.admitted_program(spawn.module()),
-            )
-        })
-        .unwrap_or((MarkView::Undecided, None));
-    if superseded(spawn.admitted_program(), program.as_ref()) {
-        // Admitted under a program or origin evidence a later placement or
-        // approval replaced: rule it out for good, even if a later commit
-        // restores the same program.
-        owner.mark_publisher().lower(record);
-        return;
-    }
+    let view = if spawn.admitted_unstamped() {
+        MarkView::Undecided
+    } else {
+        let (view, program) = owner
+            .published
+            .read()
+            .map(|published| {
+                (
+                    published.admission.mark_view(spawn.module()),
+                    published.admission.admitted_program(spawn.module()),
+                )
+            })
+            .unwrap_or((MarkView::Undecided, None));
+        if superseded(spawn.admitted_program(), program.as_ref()) {
+            // Admitted under evidence a later placement or approval replaced.
+            // Restoring that evidence does not make this spawn eligible again.
+            owner.mark_publisher().lower(record);
+            return false;
+        }
+        view
+    };
     let status = blocker(state, spawn, record, view);
     match status {
         None => {
@@ -200,6 +249,7 @@ fn evaluate(owner: &RuntimeOwner, state: &OwnerState, spawn: &DeliverySpawn) {
                     spawn = record.spawn_number(),
                     "spawn marked first-party"
                 );
+                return true;
             }
         }
         Some(status) => {
@@ -213,6 +263,7 @@ fn evaluate(owner: &RuntimeOwner, state: &OwnerState, spawn: &DeliverySpawn) {
             }
         }
     }
+    false
 }
 
 /// What still keeps `spawn` from the mark, or `None` when nothing does.
@@ -224,6 +275,15 @@ fn blocker(
 ) -> Option<MarkStatus> {
     let facts = record.mark_facts();
     let (store, body) = state.store.loaded_admission_state();
+    if store == StoreState::Unstamped && spawn.admitted_unstamped() {
+        return if !facts.unstamped_origin_qualifies {
+            Some(MarkStatus::NotEligible)
+        } else if !facts.ready {
+            Some(MarkStatus::AwaitingReadiness)
+        } else {
+            None
+        };
+    }
     if !spawn.stamped() || store != StoreState::Stamped || !facts.origin_qualifies {
         return Some(MarkStatus::NotEligible);
     }
@@ -284,6 +344,12 @@ pub(super) fn sweep(
     for (record, admitted) in &records {
         let facts = record.mark_facts();
         if !facts.marked && !facts.unmarked {
+            continue;
+        }
+        if facts.admitted_unstamped {
+            if store != StoreState::Unstamped {
+                owner.mark_publisher().lower(record);
+            }
             continue;
         }
         let module = record.module_id();

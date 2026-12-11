@@ -103,26 +103,32 @@ impl Environment {
 }
 
 impl Environment {
+    /// Names, with their effective spelling, in the encoded child block.
+    pub fn names(&self) -> impl Iterator<Item = OsString> + '_ {
+        use std::os::windows::ffi::OsStringExt as _;
+        self.encoded_entries()
+            .map(|(name, _)| OsString::from_wide(name))
+    }
+
     /// The block's entries in order, for tests that check what a child gets.
     #[cfg(any(test, feature = "test-support"))]
     pub fn entries(&self) -> Vec<(OsString, OsString)> {
         use std::os::windows::ffi::OsStringExt as _;
-        self.0
-            .split(|unit| *unit == 0)
-            .filter(|entry| !entry.is_empty())
-            .filter_map(|entry| {
-                // Skip the first unit: names such as `=C:` start with '='.
-                let split = entry
-                    .iter()
-                    .skip(1)
-                    .position(|unit| *unit == u16::from(b'='))?
-                    + 1;
-                Some((
-                    OsString::from_wide(&entry[..split]),
-                    OsString::from_wide(&entry[split + 1..]),
-                ))
-            })
+        self.encoded_entries()
+            .map(|(name, value)| (OsString::from_wide(name), OsString::from_wide(value)))
             .collect()
+    }
+
+    fn encoded_entries(&self) -> impl Iterator<Item = (&[u16], &[u16])> + '_ {
+        self.0.split(|unit| *unit == 0).filter_map(|entry| {
+            // Skip the first unit: names such as `=C:` start with '='.
+            let split = entry
+                .iter()
+                .skip(1)
+                .position(|unit| *unit == u16::from(b'='))?
+                + 1;
+            Some((&entry[..split], &entry[split + 1..]))
+        })
     }
 }
 

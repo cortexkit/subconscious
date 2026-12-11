@@ -369,9 +369,13 @@ impl SetupUpgradeService {
             installed: Vec::new(),
         };
         let result = super::execute_upgrade(&ready.plan, &mut reporting);
+        let error = match result {
+            Ok(_) => reporting.inner.finish_index_publication().err(),
+            Err(error) => Some(error.to_string()),
+        };
         UpgradeOutcome {
             installed: reporting.installed,
-            error: result.err().map(|failure| failure.to_string()),
+            error,
             warnings: reporting.inner.take_warnings(),
         }
     }

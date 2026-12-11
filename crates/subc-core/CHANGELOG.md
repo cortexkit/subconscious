@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.24.129
+
+- Setup and upgrade write one signed release index under the install home's
+  `release-index/` directory before placing managed modules and the desktop app.
+  On rollback, the install journal restores the previous release-index pointer.
+  After commit, the installer keeps the newest five indexes and any older index
+  that verifies an installed managed binary.
+
 ## 0.24.128
 
 - `ck doctor` gives saved-update cleanup its own deadline and preserves its findings if the subsequent window read times out. If cleanup itself times out, doctor reports it and does not offer undo based on a potentially incomplete sweep.

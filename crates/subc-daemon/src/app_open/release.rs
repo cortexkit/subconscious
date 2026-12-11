@@ -1,160 +1,150 @@
-//! Authenticate the kept release index before selecting an executable digest.
+//! Authenticate the kept release index before accepting an executable digest.
 
-use std::io;
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+use cortexkit_release_index::{
+    current_target,
+    kept::{self, ReadError, SettledError, VerifiedPair},
+    ReleaseIndex,
+};
 
 use super::{ImageRefusal, OperatorAppPolicy};
-use cortexkit_release_index::verify_and_parse;
+use crate::program_origin::unstamped::{
+    current_admits, history_match, match_generation, GenerationMatch,
+};
 use ImageRefusal::*;
 
-pub(super) fn expected_digest(policy: &OperatorAppPolicy) -> Result<String, ImageRefusal> {
-    #[cfg(target_os = "linux")]
-    let (root, platform) = (&policy.linux_release_index_dir, "linux");
-    #[cfg(windows)]
-    let (root, platform) = (&policy.windows_release_index_dir, "windows");
-    let root = root.as_deref().ok_or(IndexMissing)?;
-    let pair = read_kept_pair(root).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => IndexMissing,
-        _ => IndexSignatureInvalid,
-    })?;
-    let target = match (platform, std::env::consts::ARCH) {
-        ("linux", "x86_64") => "linux-x64",
-        ("linux", "aarch64") => "linux-arm64",
-        ("windows", "x86_64") => "windows-x64",
-        ("windows", "aarch64") => "windows-arm64",
-        _ => return Err(AssetMissing),
-    };
-    digest_from_pair(policy, target, &pair.bytes, &pair.signature)
+pub(super) struct CurrentRelease<'a> {
+    root: &'a Path,
+    generation: PathBuf,
+    index: ReleaseIndex,
+    target: &'static str,
+    id: &'static str,
 }
 
-fn digest_from_pair(
+impl<'a> CurrentRelease<'a> {
+    pub(super) fn read(policy: &'a OperatorAppPolicy) -> Result<Self, ImageRefusal> {
+        #[cfg(target_os = "linux")]
+        let root = &policy.linux_release_index_dir;
+        #[cfg(windows)]
+        let root = &policy.windows_release_index_dir;
+        let root = root.as_deref().ok_or(IndexMissing)?;
+        let VerifiedPair {
+            generation, index, ..
+        } = read_current(policy, root)?;
+        let target = current_target().ok_or(AssetMissing)?;
+        let id = policy.release_index_identity().ok_or(AssetMissing)?;
+        Ok(Self {
+            root,
+            generation,
+            index,
+            target,
+            id,
+        })
+    }
+
+    fn current_asset(&self) -> Result<(Option<&str>, &str), ImageRefusal> {
+        let component = self.index.components.get(self.id).ok_or(AssetMissing)?;
+        let asset = component
+            .assets
+            .get(self.target)
+            .and_then(|assets| assets.get(self.id))
+            .ok_or(AssetMissing)?;
+        let digest = asset.executable_sha256.as_deref().ok_or(DigestMissing)?;
+        Ok((component.version.as_deref(), digest))
+    }
+
+    // Without an image hash there can be no history match. Keep the existing
+    // index diagnostics ahead of the capture error in that case.
+    pub(super) fn check_without_image(
+        &self,
+        policy: &OperatorAppPolicy,
+    ) -> Result<(), ImageRefusal> {
+        let (version, _) = self.current_asset()?;
+        policy_admits(policy, version)
+            .then_some(())
+            .ok_or(BelowFloor)
+    }
+}
+
+pub(super) fn expected_digest(
     policy: &OperatorAppPolicy,
-    target: &str,
-    bytes: &[u8],
-    signature: &str,
-) -> Result<String, ImageRefusal> {
-    let verify = || {
-        #[cfg(test)]
-        if let Some(key) = &policy.release_index_test_key {
-            return cortexkit_release_index::verify_and_parse_with_key(bytes, signature, key);
+    current: &CurrentRelease<'_>,
+    image_sha256: &str,
+) -> Result<(), ImageRefusal> {
+    let matches_digest = |digest: &str| digest.eq_ignore_ascii_case(image_sha256);
+    let match_index =
+        |index: &ReleaseIndex| match_generation(index, current.target, current.id, matches_digest);
+    let matched = match match_index(&current.index) {
+        GenerationMatch::One(matched) => matched,
+        GenerationMatch::None => {
+            let Some(matched) = history_match(current.root, &current.generation, match_index)
+            else {
+                current.current_asset()?;
+                return Err(DigestMismatch);
+            };
+            matched
         }
-        verify_and_parse(bytes, signature)
+        GenerationMatch::Rejected => {
+            if let Ok((version, digest)) = current.current_asset() {
+                if matches_digest(digest) && !policy_admits(policy, version) {
+                    return Err(BelowFloor);
+                }
+            }
+            return Err(DigestMismatch);
+        }
     };
-    let index = verify().map_err(|_| IndexSignatureInvalid)?;
-    let id = policy.release_index_identity().ok_or(AssetMissing)?;
-    let component = index.components.get(id).ok_or(AssetMissing)?;
-    let asset = component
-        .assets
-        .get(target)
-        .and_then(|assets| assets.get(id))
-        .ok_or(AssetMissing)?;
-    let digest = asset.executable_sha256.clone().ok_or(DigestMissing)?;
-    #[cfg(target_os = "linux")]
-    let admitted = cortexkit_release_index::linux::meets_linux_release_floor(
-        component.version.as_deref(),
-        &policy.linux_floor,
-    );
-    #[cfg(windows)]
-    let admitted = crate::operator_apps::meets_release_floor(
-        component.version.as_deref(),
-        policy.release_floor(),
-    );
-    if !admitted {
+    if matched.component != current.id {
+        return Err(DigestMismatch);
+    }
+    if !policy_admits(policy, Some(&matched.version.to_string()))
+        || !current_admits(&current.index, &matched)
+    {
         return Err(BelowFloor);
     }
-    Ok(digest)
+    Ok(())
 }
 
-#[cfg(target_os = "linux")]
-use cortexkit_release_index::linux::read_kept_pair;
-
-#[cfg(windows)]
-struct KeptPair {
-    bytes: Vec<u8>,
-    signature: String,
+fn policy_admits(policy: &OperatorAppPolicy, version: Option<&str>) -> bool {
+    #[cfg(target_os = "linux")]
+    return cortexkit_release_index::linux::meets_linux_release_floor(version, &policy.linux_floor);
+    #[cfg(windows)]
+    return crate::operator_apps::meets_release_floor(version, policy.release_floor());
 }
 
-#[cfg(windows)]
-fn read_kept_pair(root: &std::path::Path) -> io::Result<KeptPair> {
-    use std::{fs, io::Read};
-
-    // Take one snapshot of the generation pointer; neither file is read via
-    // `current` again. The release signature also rejects any mismatched pair.
-    let generation = fs::read_link(root.join("current"))?;
-    if generation.file_name() != Some(generation.as_os_str())
-        || !generation
-            .as_os_str()
-            .as_encoded_bytes()
-            .starts_with(b"gen-")
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid release index generation",
-        ));
+fn read_current(_policy: &OperatorAppPolicy, root: &Path) -> Result<VerifiedPair, ImageRefusal> {
+    crate::forwarding::assert_forwarding_unlocked("a kept release index pair read");
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(key) = &_policy.release_index_test_key {
+        // The default-feature unit fixtures inject a key without changing the
+        // process environment. The raw Linux wrapper uses the portable reader.
+        use cortexkit_release_index::{linux, verify_and_parse_with_key};
+        let pair = linux::read_kept_pair(root).map_err(|error| map_read_error(error.into()))?;
+        let generation = kept::current_generation(root).map_err(map_read_error)?;
+        let index = verify_and_parse_with_key(&pair.bytes, &pair.signature, key)
+            .map_err(|_| IndexSignatureInvalid)?;
+        return Ok(VerifiedPair {
+            generation,
+            bytes: pair.bytes,
+            signature: pair.signature,
+            index,
+        });
     }
-    let directory = root.join(generation);
-    let read = |name, limit: u64| -> io::Result<Vec<u8>> {
-        let file =
-            subc_os::open_regular_nofollow(&directory.join(name)).map_err(|error| match error {
-                subc_os::OpenRegularError::Io(error) => error,
-                other => io::Error::other(other),
-            })?;
-        let mut bytes = Vec::new();
-        file.take(limit + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "kept release index exceeds its read limit",
-            ));
+    kept::read_kept_pair(root).map_err(map_read_error)
+}
+
+fn map_read_error(error: ReadError) -> ImageRefusal {
+    match error {
+        ReadError::Settled(SettledError::CurrentAbsent | SettledError::IncompleteGeneration) => {
+            IndexMissing
         }
-        Ok(bytes)
-    };
-    let bytes = read("index.json", 64 * 1024 * 1024)?;
-    let signature = String::from_utf8(read("index.json.sig", 1024)?)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(KeptPair { bytes, signature })
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use ed25519_dalek::{Signer, SigningKey};
-
-    use super::*;
-    use crate::{app_open::verify_held_digest, operator_apps::checksum_builds::hash_image};
-
-    const IMAGE: &[u8] = b"held Windows app image";
-
-    fn signed_digest(version: &str) -> Result<String, ImageRefusal> {
-        let key = SigningKey::from_bytes(&[7; 32]);
-        let mut policy: OperatorAppPolicy = super::super::tests::test_policy().into();
-        policy.release_index_test_key = Some(key.verifying_key().to_bytes());
-        let bytes = serde_json::to_vec(&serde_json::json!({
-            "schema": 1, "channel": "stable", "generated_at_ms": 1,
-            "components": {"alfonso-desktop": {"release": format!("v{version}"), "version": version,
-                "assets": {"windows-x64": {"alfonso-desktop": {
-                    "url": "https://example.com/desktop.zip", "sha256": "archive-digest",
-                    "executable_sha256": hash_image(IMAGE).unwrap()
-                }}}
-            }}
-        }))
-        .unwrap();
-        let signature = STANDARD.encode(key.sign(&bytes).to_bytes());
-        digest_from_pair(&policy, "windows-x64", &bytes, &signature)
-    }
-
-    #[test]
-    fn windows_release_list_digest_matches_held_image() {
-        let digest = signed_digest("1.2.10").unwrap();
-        assert!(verify_held_digest(IMAGE, &digest).is_ok());
-        assert!(matches!(
-            verify_held_digest(b"replacement".as_slice(), &digest),
-            Err(DigestMismatch)
-        ));
-    }
-
-    #[test]
-    fn windows_release_list_digest_below_floor_refused() {
-        // This is lexically greater than 1.2.10, but lower in SemVer.
-        assert!(matches!(signed_digest("1.2.9"), Err(BelowFloor)));
+        ReadError::Transient(error) if error.kind() == io::ErrorKind::NotFound => IndexMissing,
+        _ => IndexSignatureInvalid,
     }
 }
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests;

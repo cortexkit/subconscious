@@ -320,6 +320,173 @@ fn stop_at(fixture: &SetupFixture, index: &SignedIndex, point: &str) {
     );
 }
 
+#[test]
+fn release_index_publication_setup_is_idempotent_and_recovers_each_swap_boundary() {
+    use cortexkit_release_index::kept;
+    let fixture = SetupFixture::installed("ck-index-publication-crash");
+    let install = fixture.data_home.join("cortexkit");
+    let root = install.join("release-index");
+    let manifest = install.join("installer-manifest.json");
+    let old = serve_signed_index(|base| setup_index(base, None));
+    let setup = |index, args| fixture.command(index, args).output().unwrap();
+    assert_exit(&setup(&old, &["setup", "--dry-run"]), 0);
+    assert!(!root.exists());
+    assert_exit(&setup(&old, &["setup"]), 0);
+    let previous = kept::current_generation(&root).unwrap();
+    let generation = root.join(&previous);
+    assert!(generation.join("index.json").is_file());
+    assert!(generation.join("index.json.sig").is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::read_link(kept::current_path(&root)).unwrap(), previous);
+        for path in [&root, &generation] {
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        for name in ["index.json", "index.json.sig"] {
+            assert_eq!(
+                fs::metadata(generation.join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        use subc_os::windows_acl::{verify_owner_only, verify_private_dir};
+        assert_eq!(
+            fs::read_to_string(kept::current_path(&root)).unwrap(),
+            previous.to_str().unwrap()
+        );
+        verify_private_dir(&root).unwrap();
+        verify_private_dir(&generation).unwrap();
+        for path in [
+            kept::current_path(&root),
+            generation.join("index.json"),
+            generation.join("index.json.sig"),
+        ] {
+            verify_owner_only(&fs::File::open(path).unwrap()).unwrap();
+        }
+    }
+    let receipts = fs::read(&manifest).unwrap();
+    assert_exit(&setup(&old, &["setup"]), 0);
+    assert_eq!(kept::current_generation(&root).unwrap(), previous);
+    assert_eq!(
+        kept::generation_names(&root).unwrap(),
+        std::slice::from_ref(&previous)
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), receipts);
+
+    let bytes = fs::read(generation.join("index.json")).unwrap();
+    let signature = fs::read_to_string(generation.join("index.json.sig")).unwrap();
+    for _ in 0..6 {
+        kept::stage_generation(&root, &bytes, &signature).unwrap();
+    }
+    stop_at(&fixture, &old, "release-index-before-prune");
+    assert!(!install.join("installer.journal").exists());
+    assert_eq!(kept::generation_names(&root).unwrap().len(), 7);
+    assert_exit(&setup(&old, &["setup"]), 0);
+    assert!(matches!(
+        kept::generation_names(&root).unwrap().len(),
+        5 | 6
+    ));
+    assert_eq!(kept::current_generation(&root).unwrap(), previous);
+
+    #[cfg(not(windows))]
+    let (new, args, program) = {
+        let mc = fixture_archive(fixture._root.path(), "ck-mc", "ck-mc-alpha.22464bf2", 0);
+        (
+            serve_signed_index(|base| setup_index(base, Some(&mc))),
+            ["setup", "mc"].as_slice(),
+            install.join("bin").join(platform_binary("ck-mc")),
+        )
+    };
+    #[cfg(windows)]
+    let (new, args, config, unconfigured) = {
+        // Magic Context is not offered on Windows. Exercise a real setup
+        // mutation there by deleting the built-in MCP module registration.
+        let config = fixture.config_home.join("cortexkit/subc.jsonc");
+        let mut document = subc_jsonc::read_document(&config).unwrap().1;
+        document["modules"]
+            .as_object_mut()
+            .unwrap()
+            .remove("subc-mcp");
+        let unconfigured = serde_json::to_vec(&document).unwrap();
+        fs::write(&config, &unconfigured).unwrap();
+        (
+            serve_signed_index(|base| setup_index(base, None)),
+            ["setup"].as_slice(),
+            config,
+            unconfigured,
+        )
+    };
+    for (point, swapped) in [
+        ("release-index-staged", false),
+        ("release-index-swap-prepared", false),
+        ("release-index-swapped", true),
+    ] {
+        kill_at(
+            fixture.command(&new, args),
+            &fixture._root.path().join(point),
+            point,
+        );
+        assert_eq!(
+            kept::current_generation(&root).unwrap() != previous,
+            swapped
+        );
+        #[cfg(not(windows))]
+        assert!(
+            !program.exists(),
+            "{point}: setup placed a program before publishing"
+        );
+        #[cfg(windows)]
+        assert_eq!(fs::read(&config).unwrap(), unconfigured);
+        // A failed fetch stops the new run after recovery and before it can
+        // publish or place from another pair.
+        let failed = fixture
+            .command(&new, args)
+            .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:0/index.json")
+            .output()
+            .unwrap();
+        assert!(!failed.status.success());
+        assert_eq!(kept::current_generation(&root).unwrap(), previous);
+        assert_eq!(fs::read(&manifest).unwrap(), receipts);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Read sharing allows setup to compare the current generation, but
+        // denying delete sharing forces every pointer rename attempt to fail.
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(kept::current_path(&root))
+            .unwrap();
+        let blocked = setup(&new, args);
+        assert!(!blocked.status.success());
+        assert!(
+            text(&blocked.stderr).contains("could not replace the release index pointer")
+                || text(&blocked.stdout).contains("could not replace the release index pointer")
+        );
+        assert_eq!(kept::current_generation(&root).unwrap(), previous);
+        assert_eq!(fs::read(&config).unwrap(), unconfigured);
+        drop(handle);
+    }
+    assert_exit(&setup(&new, args), 0);
+    assert_ne!(kept::current_generation(&root).unwrap(), previous);
+    #[cfg(not(windows))]
+    assert!(program.exists());
+    #[cfg(windows)]
+    assert!(subc_jsonc::read_document(&config).unwrap().1["modules"]["subc-mcp"].is_object());
+}
+
 fn kill_at(mut command: Command, marker: &Path, point: &str) {
     // The installer's output goes to files, not pipes: nothing reads a pipe
     // while the installer runs, so a full pipe would block it before it reached

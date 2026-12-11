@@ -568,6 +568,28 @@ impl Recording {
         self.save()
     }
 
+    pub(crate) fn prepare_release_index(
+        &mut self,
+        transaction: &str,
+        root: &Path,
+        before: Option<&Path>,
+        after: &Path,
+    ) -> Result<(), String> {
+        if self.metadata.unbacked {
+            return Ok(());
+        }
+        let backup =
+            crate::setup::index_publication::backup_pair(root, before, self.locked.directory())?;
+        self.add(
+            Some(transaction),
+            ChangeAction::ReleaseIndex {
+                before: before.map(Path::to_owned),
+                after: after.to_owned(),
+                backup,
+            },
+        )
+    }
+
     pub(crate) fn stores_in_use(&mut self, module: &str) -> Result<(), String> {
         for item in &mut self.metadata.changes {
             if matches!(&item.action, ChangeAction::Snapshot { module: id, .. } | ChangeAction::AbsentStore { module: id, .. } if id == module)

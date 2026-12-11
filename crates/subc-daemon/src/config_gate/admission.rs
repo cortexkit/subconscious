@@ -313,6 +313,7 @@ impl AdmissionCache {
 }
 
 pub(crate) struct SpawnAdmission {
+    unstamped_at_prepare: bool,
     authority: Option<ModuleAdmission>,
     pub(crate) launch: Option<program::ProgramLaunch>,
 }
@@ -364,6 +365,7 @@ mod script_origin_tests {
             subc_protocol::peer::CallerOrigin::Development
         );
         let admission = SpawnAdmission {
+            unstamped_at_prepare: false,
             launch: Some(launch),
             authority: Some(ModuleAdmission {
                 evidence: Some(evidence),
@@ -387,6 +389,7 @@ mod script_origin_tests {
 }
 
 impl SpawnAdmission {
+    /// Ungated admissions have no stamped origin or declarations to initialize.
     pub(crate) fn initialize_origin(
         &self,
         record: &crate::spawn_authority::SpawnAuthorityRecord,
@@ -431,6 +434,11 @@ impl SpawnAdmission {
     /// The stamped store gated this module at admission.
     pub(crate) fn gated(&self) -> bool {
         self.authority.is_some()
+    }
+    /// A hint to collect program evidence off-lock. Delivery independently
+    /// checks the loaded store to witness admission.
+    pub(crate) fn unstamped_at_prepare(&self) -> bool {
+        self.unstamped_at_prepare
     }
     pub(crate) fn registration_declaration(&self, module: &str) -> Option<String> {
         self.authority.as_ref().map(|authority| {
@@ -613,7 +621,7 @@ impl RuntimeOwner {
     }
     /// Run before taking a module gate; hashing and integrity checks may block.
     pub(crate) fn prepare_spawn(&self, spec: &ModuleSpec) -> Result<SpawnAdmission> {
-        let authority = {
+        let (authority, unstamped_at_prepare) = {
             let mut state = OwnerGuard::new(
                 self.inner.try_lock().map_err(|error| {
                     if matches!(error, std::sync::TryLockError::Poisoned(_)) {
@@ -637,11 +645,13 @@ impl RuntimeOwner {
                 }
                 return Err(error);
             }
-            AdmissionCache::from_state(&state)
-                .decision(&spec.module_id)?
-                .cloned()
+            let cache = AdmissionCache::from_state(&state);
+            (
+                cache.decision(&spec.module_id)?.cloned(),
+                cache.state == StoreState::Unstamped,
+            )
         };
-        self.capture_spawn_program(spec, authority, true)
+        self.capture_spawn_program(spec, authority, true, unstamped_at_prepare)
     }
 
     pub(crate) fn prepare_manifest_probe(&self, spec: &ModuleSpec) -> Result<SpawnAdmission> {
@@ -657,7 +667,7 @@ impl RuntimeOwner {
                 .decision(&spec.module_id)?
                 .cloned()
         };
-        self.capture_spawn_program(spec, authority, false)
+        self.capture_spawn_program(spec, authority, false, false)
     }
 
     fn capture_spawn_program(
@@ -665,6 +675,7 @@ impl RuntimeOwner {
         spec: &ModuleSpec,
         authority: Option<ModuleAdmission>,
         record_refusals: bool,
+        unstamped_at_prepare: bool,
     ) -> Result<SpawnAdmission> {
         let launch = if let Some(authority) = &authority {
             let entry = authority
@@ -731,7 +742,11 @@ impl RuntimeOwner {
         } else {
             None
         };
-        Ok(SpawnAdmission { authority, launch })
+        Ok(SpawnAdmission {
+            authority,
+            launch,
+            unstamped_at_prepare,
+        })
     }
 
     pub(crate) fn approved_script(

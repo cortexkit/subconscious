@@ -301,7 +301,7 @@ async fn run_swap_inner(
         }
     };
 
-    if let Err(failure) = probe_candidate(
+    let readiness = match probe_candidate(
         module_id,
         runtime,
         registry,
@@ -311,17 +311,38 @@ async fn run_swap_inner(
     )
     .await
     {
-        let exit = abandon_candidate(
-            module_id,
-            registry,
-            &forwarding,
-            runtime,
-            candidate,
-            Some(&failure),
-        )
-        .await;
-        let _ = reply.send(Err(failure.into_error(module_id, exit)));
-        return;
+        Ok(readiness) => readiness,
+        Err(failure) => {
+            let exit = abandon_candidate(
+                module_id,
+                registry,
+                &forwarding,
+                runtime,
+                candidate,
+                Some(&failure),
+            )
+            .await;
+            let _ = reply.send(Err(failure.into_error(module_id, exit)));
+            return;
+        }
+    };
+    if let (Some(status), Some(delivery), Some(spawn)) = (
+        readiness,
+        runtime.config_delivery.as_ref(),
+        candidate
+            .config_delivery
+            .as_ref()
+            .filter(|spawn| spawn.admitted_unstamped()),
+    ) {
+        delivery
+            .mark_readiness(
+                module_id,
+                Some(&forwarding),
+                Some(candidate_connection),
+                spawn,
+                status == HealthStatus::Ok,
+            )
+            .await;
     }
 
     let config_owner = runtime
@@ -1108,7 +1129,7 @@ async fn probe_candidate(
     forwarding: &ForwardingTable,
     config_deadline: Option<Instant>,
     candidate_connection: ConnectionId,
-) -> Result<(), CandidateFailure> {
+) -> Result<Option<HealthStatus>, CandidateFailure> {
     let unhealthy = |detail: String| CandidateFailure {
         arm: SwapFailureArm::CandidateUnhealthy,
         detail,
@@ -1138,7 +1159,7 @@ async fn probe_candidate(
                 "config_gated: configuration readiness requires the first healthy probe".into(),
             ));
         }
-        return Ok(());
+        return Ok(None);
     }
     let Some(endpoint) = forwarding
         .module_endpoint_for_connection(candidate_connection)
@@ -1162,7 +1183,7 @@ async fn probe_candidate(
                 .map(|detail| format!(": {detail}"))
                 .unwrap_or_default()
         ))),
-        Ok(_) => Ok(()),
+        Ok(report) => Ok(Some(report.status)),
         Err(err) => {
             debug!(module_id, error = %err, "swap candidate health probe failed");
             Err(unhealthy(format!(

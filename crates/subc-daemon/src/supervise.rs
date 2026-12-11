@@ -89,6 +89,7 @@ pub use spawn::SUBC_ARG;
 pub use spawn::SUBC_SPAWN_ROLE_ENV;
 
 mod privacy_exec;
+mod running_image;
 #[cfg(target_os = "macos")]
 use privacy_exec::privacy_command;
 #[cfg(all(test, target_os = "macos"))]

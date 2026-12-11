@@ -116,6 +116,95 @@ fn assert_unmarked(record: &SpawnAuthorityRecord, status: MarkStatus) {
 }
 
 #[test]
+fn first_party_mark_unstamped_store_transition_lowers_and_never_remarks() {
+    let rig = Rig::new();
+    let owner = rig.owner("store-transition");
+    let spec = crate::supervise::ModuleSpec {
+        module_id: "a".into(),
+        program: rig.path.join("program"),
+        script: None,
+        args: vec![],
+        env: vec![],
+        reserved: false,
+        reserved_prefixes: vec![],
+        protocol: subc_control::ModuleProtocol::Subc,
+        overlap: Default::default(),
+        carry_containment: false,
+    };
+    let admission = owner.prepare_spawn(&spec).unwrap();
+    let reserve = |number, active| {
+        let record = SpawnAuthorityRecord::new("store-transition", number, &spec.module_id);
+        record.record_unstamped_origin(
+            &owner.origin_rechecks,
+            None,
+            true,
+            None,
+            #[cfg(feature = "dev-placement")]
+            None,
+            Some(CallerOrigin::Release),
+        );
+        let entries = serde_json::from_value(json!({"provider":{"items":["one"]}})).unwrap();
+        assert!(record
+            .freeze_declarations(entries, true, Some(false))
+            .is_some());
+        let spawn = owner
+            .delivery_spawned_for_admission_in_slot(
+                &spec.module_id,
+                &admission,
+                tokio::time::Instant::now(),
+                Duration::ZERO,
+                Duration::ZERO,
+                active,
+                Some(record.clone()),
+            )
+            .unwrap()
+            .unwrap();
+        (spawn, record)
+    };
+    let (active, marked) = reserve(1, true);
+    let (pending, waiting) = reserve(2, false);
+    owner.publish_unstamped_image_proof(&active, true);
+    owner.mark_ready(&active).unwrap();
+    assert!(
+        marked.first_party(),
+        "the unstamped sweep must preserve the mark"
+    );
+    assert!(!marked.approved().entries.is_empty());
+    assert_eq!(marked.epoch_for_test(), INITIAL_AUTHORITY_EPOCH);
+
+    rig.stamp(&owner);
+    assert_unmarked_lowered(&marked);
+    assert_eq!(marked.capture().unwrap().origin, CallerOrigin::Other);
+    assert!(marked.approved().entries.is_empty());
+    assert_unmarked(&waiting, MarkStatus::Lowered);
+    let (stamped_ungated, stamped_record) = reserve(3, true);
+    assert!(!stamped_ungated.stamped() && !stamped_ungated.admitted_unstamped());
+    assert_eq!(
+        stamped_record.capture().unwrap().origin,
+        CallerOrigin::Other
+    );
+
+    unstamp(&owner);
+    for (spawn, record) in [
+        (&active, &marked),
+        (&pending, &waiting),
+        (&stamped_ungated, &stamped_record),
+    ] {
+        owner.publish_unstamped_image_proof(spawn, true);
+        owner.mark_ready(spawn).unwrap();
+        let capture = record.capture().unwrap();
+        assert_eq!(
+            capture.origin,
+            CallerOrigin::Other,
+            "{}",
+            record.spawn_number()
+        );
+        assert!(!capture.first_party, "{}", record.spawn_number());
+        assert!(capture.approved.entries.is_empty());
+    }
+}
+
+#[test]
 fn first_party_mark_restart_activates_after_acknowledgement_then_readiness() {
     let (rig, owner) = active_then_incumbent_gone();
     let record = released(2);
@@ -382,6 +471,14 @@ fn first_party_mark_unstamp_lowers_and_bumps_the_epoch() {
     owner.mark_ready(&spawn).unwrap();
     ack(&owner, RESTARTED);
     assert!(record.first_party());
+    unstamp(&owner);
+    assert_unmarked_lowered(&record);
+    // Lowering is final, even if the spawn reports ready again.
+    owner.mark_ready(&spawn).unwrap();
+    assert_unmarked_lowered(&record);
+}
+
+fn unstamp(owner: &RuntimeOwner) {
     let plan = owner
         .finish_plan(owner.prepare(PlanKind::Unstamp).unwrap(), daemon_review)
         .unwrap();
@@ -399,10 +496,6 @@ fn first_party_mark_unstamp_lowers_and_bumps_the_epoch() {
             2,
         )
         .unwrap();
-    assert_unmarked_lowered(&record);
-    // Lowering is final, even if the spawn reports ready again.
-    owner.mark_ready(&spawn).unwrap();
-    assert_unmarked_lowered(&record);
 }
 
 fn assert_unmarked_lowered(record: &SpawnAuthorityRecord) {

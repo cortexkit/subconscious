@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.65
+
+- On Linux, `DescriptorExecutable` lets callers launch the file they opened
+  even if its path has since changed. `opened_process_executable_identity`
+  identifies a running program by opening its `/proc/<pid>/exe` link.
+- On Windows, `Environment::names` lists the names in a child process's
+  environment after inheritance and overrides, without exposing their values.
+- Document how to read a Windows executable capture before binding to the
+  suspended child, and when binding releases the no-delete handle.
+
 ## 0.1.64
 
 - Add a sealed-memfd launch handoff and keep Linux socket peer pidfd evidence separate from advisory process observations. On Windows, hold an immutable executable capture, copy it into a sealed private folder whose ancestors are held against renaming, spawn a desktop app suspended with protected DACLs and verified mitigation policies, read system locations from the system, and record a pipe opener's creation time at accept.

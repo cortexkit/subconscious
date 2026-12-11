@@ -339,6 +339,9 @@ pub(in crate::setup) struct FileRecovery;
 
 impl Recovery for FileRecovery {
     fn is_applied(&mut self, step: &Step) -> Result<bool, String> {
+        if matches!(step.action, Action::ReleaseIndex { .. }) {
+            return super::super::index_publication::is_applied(step);
+        }
         #[cfg(windows)]
         if matches!(step.action, Action::UserPath { .. }) {
             return super::user_path::verify(step);
@@ -348,6 +351,9 @@ impl Recovery for FileRecovery {
     }
 
     fn can_replay(&mut self, id: &str, step: &Step) -> Result<bool, String> {
+        if matches!(step.action, Action::ReleaseIndex { .. }) {
+            return super::super::index_publication::can_replay(step);
+        }
         #[cfg(windows)]
         if matches!(step.action, Action::UserPath { .. }) {
             return super::user_path::can_replay(step);
@@ -357,6 +363,9 @@ impl Recovery for FileRecovery {
     }
 
     fn replay(&mut self, id: &str, step: &Step) -> Result<(), String> {
+        if matches!(step.action, Action::ReleaseIndex { .. }) {
+            return super::super::index_publication::replay(step);
+        }
         #[cfg(windows)]
         if matches!(step.action, Action::UserPath { .. }) {
             return super::user_path::replay(step);
@@ -366,6 +375,13 @@ impl Recovery for FileRecovery {
     }
 
     fn undo(&mut self, id: &str, phase: Undo, step: &Step) -> Result<(), String> {
+        if matches!(step.action, Action::ReleaseIndex { .. }) {
+            return if phase == Undo::Restore {
+                super::super::index_publication::restore(step)
+            } else {
+                Ok(())
+            };
+        }
         #[cfg(windows)]
         if matches!(step.action, Action::UserPath { .. }) {
             return super::user_path::undo(step, phase);

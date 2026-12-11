@@ -13,6 +13,15 @@ each skipped tag and reason, choose from the remaining releases, and omit a
 component entirely when none remain. Withheld releases are also ineligible as
 last-known-good fallback entries when ingestion fails.
 
+## Release floors
+
+A release can set a top-level `min_version` in its `release-manifest.json`.
+The worker signs that floor in the component entry if it is valid SemVer and
+does not exceed the release's version. An invalid or incomparable floor is
+logged and recorded in KV; the release still publishes without the floor.
+Set the intended floor on every release: lowering or omitting it re-admits
+older releases. A newly ingested release never inherits its predecessor's floor.
+
 ## Secrets
 
 ```bash

@@ -18,6 +18,7 @@ import {
   type GitHubAsset,
   type GitHubRelease,
 } from "./github";
+import { compareSemVer, parseSemVer } from "./semver";
 import { signIndex, verifyIndex } from "./sign";
 import { validStores, type StoreFormats } from "./stores";
 import { zipMemberSha256 } from "./zip-member";
@@ -165,6 +166,7 @@ async function ingestComponent(
 }
 
 interface ManifestFile {
+  min_version?: unknown;
   requires_core?: string | null;
   stores?: unknown;
   binaries?: Record<string, { reports?: string | null }>;
@@ -198,6 +200,22 @@ async function buildEntry(
     } catch {
       refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "manifest_unparseable");
       return null;
+    }
+  }
+
+  let minVersion: string | undefined;
+  if (manifest && Object.hasOwn(manifest, "min_version")) {
+    const value = typeof manifest.min_version === "string" ? manifest.min_version : "";
+    const floor = parseSemVer(value);
+    const version = parseSemVer(fields.version ?? "");
+    if (!floor) {
+      refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "min_version_malformed");
+    } else if (!version) {
+      refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "min_version_without_version");
+    } else if (compareSemVer(floor, version) > 0) {
+      refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "min_version_above_version");
+    } else {
+      minVersion = value;
     }
   }
 
@@ -259,7 +277,8 @@ async function buildEntry(
         ["ck-cerebellum-extension", "ck-cerebellum-native-host", "ck-plexus-catalog"].includes(parsed.binary)) {
       reports = null;
     }
-    const executableSha256 = await zipMemberSha256(zipBytes, parsed.binary);
+    const executableName = parsed.os === "windows" ? `${parsed.binary}.exe` : parsed.binary;
+    const executableSha256 = await zipMemberSha256(zipBytes, executableName);
     const platform = platformKey(parsed.os, parsed.arch);
     if (!assets[platform]) assets[platform] = {};
     assets[platform][parsed.binary] = {
@@ -277,6 +296,7 @@ async function buildEntry(
     release: release.tag_name,
     published_at_ms: Date.parse(publishedAt),
     version: fields.version,
+    ...(minVersion === undefined ? {} : { min_version: minVersion }),
     train: fields.train,
     requires_core: requiresCore,
     ...(stores === undefined ? {} : { stores }),

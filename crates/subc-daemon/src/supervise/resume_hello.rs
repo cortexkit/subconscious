@@ -33,7 +33,10 @@ use tokio::{sync::oneshot, time::Instant};
 
 use super::{ProcessIdentity, RegistrationSpawn, SupervisorHandle};
 use crate::{
-    config_gate::runtime::{DeliverySpawn, RuntimeOwner, SpawnAdmission},
+    config_gate::runtime::{
+        delivery::{ResumeAdmissionSnapshot, ResumeDeliveryCommit},
+        DeliverySpawn, RuntimeOwner, SpawnAdmission,
+    },
     ConnectionId, Frame, FrameSink,
 };
 
@@ -275,6 +278,7 @@ impl PendingAdoptions {
             pending: self.clone(),
             spawn: entry.spawn.clone(),
             attempt: entry.attempt_id,
+            needs_delivery: entry.delivery.is_some(),
         })
     }
 }
@@ -283,6 +287,7 @@ pub(crate) struct ResumeAttempt {
     pending: PendingAdoptions,
     pub(crate) spawn: Arc<RegistrationSpawn>,
     attempt: AttemptId,
+    needs_delivery: bool,
 }
 
 impl ResumeAttempt {
@@ -457,7 +462,7 @@ pub(crate) struct HelloToken<'a> {
     pub(crate) spawn: &'a Arc<RegistrationSpawn>,
     pub(crate) connection: ConnectionId,
     pub(crate) primary_sink: Option<FrameSink>,
-    pub(crate) owner: Option<&'a RuntimeOwner>,
+    delivery: Option<(&'a RuntimeOwner, ResumeAdmissionSnapshot)>,
     pub(crate) nonce: Option<&'a str>,
     pub(crate) declarations: Option<String>,
     pub(crate) opted_in: bool,
@@ -483,6 +488,12 @@ impl<'a> HelloToken<'a> {
                 Ok(None)
             };
         }
+        let delivery = if resume.as_ref().is_some_and(|resume| resume.needs_delivery) {
+            let owner = owner.ok_or(REFUSED)?;
+            Some((owner, owner.prepare_resume_delivery().map_err(|_| REFUSED)?))
+        } else {
+            None
+        };
         let capabilities = hello.get("module_capabilities").and_then(Value::as_array);
         let has_capability = |capability| {
             capabilities
@@ -494,7 +505,7 @@ impl<'a> HelloToken<'a> {
             spawn,
             connection,
             primary_sink,
-            owner,
+            delivery,
             nonce: launch_nonce,
             declarations: canonical_declarations(hello)?,
             opted_in: has_capability(LIVE_UPGRADE_CAPABILITY),
@@ -535,7 +546,10 @@ struct PersistedHelloToken<'a> {
 }
 
 impl PersistedHelloToken<'_> {
-    fn commit(self) -> Result<String, &'static str> {
+    fn commit(
+        self,
+        prepared: Option<&mut ResumeDeliveryCommit<'_>>,
+    ) -> Result<String, &'static str> {
         let Self { hello, token, hash } = self;
         let update_witness = |launch_nonce_sha256, resumed| {
             *hello
@@ -556,20 +570,21 @@ impl PersistedHelloToken<'_> {
         };
         if let Some(resume) = hello.resume {
             resume.accept(|entry, now| {
-                let delivery = match (&entry.delivery, hello.owner) {
-                    (None, _) => None,
-                    (Some(delivery), Some(owner)) => owner
-                        .delivery_spawned_for_admission_in_slot(
-                            &hello.spawn.module_id,
-                            &delivery.admission,
-                            now,
-                            delivery.register,
-                            delivery.health,
-                            true,
-                            Some(hello.spawn.authority.clone()),
-                        )
-                        .map_err(|_| REFUSED)?,
-                    (Some(_), None) => return Err(REFUSED),
+                let delivery = match &entry.delivery {
+                    None => None,
+                    Some(delivery) => Some(
+                        prepared
+                            .ok_or(REFUSED)?
+                            .commit(
+                                &hello.spawn.module_id,
+                                &delivery.admission,
+                                now,
+                                delivery.register,
+                                delivery.health,
+                                hello.spawn.authority.clone(),
+                            )
+                            .map_err(|_| REFUSED)?,
+                    ),
                 };
                 update_witness(entry.launch_nonce_sha256, true);
                 hello.spawn.bind(hello.connection);
@@ -651,7 +666,9 @@ impl<'a> PreparedAck<'a> {
     }
 
     pub(crate) fn finish(self) -> Result<Frame, &'static str> {
-        self.persist()?.finish()
+        let ack = self.persist()?;
+        let mut delivery = ack.lock_resume_delivery()?;
+        ack.finish(delivery.as_mut())
     }
 }
 
@@ -660,10 +677,23 @@ pub(crate) struct PersistedAck<'a> {
     token: Option<(PersistedHelloToken<'a>, Range<usize>)>,
 }
 
-impl PersistedAck<'_> {
-    pub(crate) fn finish(mut self) -> Result<Frame, &'static str> {
+impl<'a> PersistedAck<'a> {
+    pub(crate) fn lock_resume_delivery(
+        &self,
+    ) -> Result<Option<ResumeDeliveryCommit<'a>>, &'static str> {
+        self.token
+            .as_ref()
+            .and_then(|(token, _)| token.hello.delivery)
+            .map(|(owner, snapshot)| owner.lock_resume_delivery(snapshot).map_err(|_| REFUSED))
+            .transpose()
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        delivery: Option<&mut ResumeDeliveryCommit<'_>>,
+    ) -> Result<Frame, &'static str> {
         if let Some((token, range)) = self.token.take() {
-            let token = token.commit()?;
+            let token = token.commit(delivery)?;
             self.frame.body[range].copy_from_slice(token.as_bytes());
         }
         Ok(self.frame)
@@ -927,7 +957,7 @@ mod tests {
                 HelloToken::new(&spawn, id, Some(resume), None, None, &body, None)?
                     .unwrap()
                     .persist()?
-                    .commit()?;
+                    .commit(None)?;
                 Ok::<_, &'static str>(())
             })
             .unwrap()
@@ -1113,12 +1143,33 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn resume_hello_local_accepts_only_matching_adoption_and_rotates_before_ack() {
+        resume_hello_local(ResumeCase::Matching).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_hello_preserves_an_unrelated_tracked_spawn() {
+        resume_hello_local(ResumeCase::OtherTracked).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_hello_refuses_if_the_prepared_admission_changed() {
+        resume_hello_local(ResumeCase::StaleAdmission).await;
+    }
+
+    #[derive(PartialEq, Eq)]
+    enum ResumeCase {
+        Matching,
+        OtherTracked,
+        StaleAdmission,
+    }
+
+    async fn resume_hello_local(case: ResumeCase) {
         let dir = ScratchDir::new("rh");
         let roster_path = dir.path().join("live-children.json");
         let roster = ChildRoster::default();
         roster.record_to(roster_path.clone());
         let handle = SupervisorHandle::default();
-        let (mut entry, accepted) = pending(&handle, Instant::now() + WAIT);
+        let (mut entry, mut accepted) = pending(&handle, Instant::now() + WAIT);
         entry.pid = std::process::id();
         entry.start_time = crate::provenance::process_start_time(entry.pid).unwrap();
         let guard = attach_roster(&entry.spawn, &roster, entry.pid, entry.start_time);
@@ -1180,14 +1231,41 @@ mod tests {
             register: Duration::from_secs(2),
             health: Duration::from_secs(3),
         });
+        let unrelated = (case == ResumeCase::OtherTracked).then(|| {
+            let mut unrelated = spec.clone();
+            unrelated.module_id = "unrelated".into();
+            let authority = crate::spawn_authority::SpawnAuthorityRecord::new(
+                "resumed",
+                2,
+                &unrelated.module_id,
+            );
+            let delivery = owner
+                .delivery_spawned_for_admission_in_slot(
+                    &unrelated.module_id,
+                    &owner.prepare_spawn(&unrelated).unwrap(),
+                    Instant::now(),
+                    WAIT,
+                    WAIT,
+                    true,
+                    Some(authority),
+                )
+                .unwrap()
+                .unwrap();
+            assert!(delivery.admitted_unstamped());
+            assert_eq!(owner.unregistered_spawn_count_for_test(), 1);
+            delivery
+        });
         entry.launch_nonce_sha256 = Some(sha256(b"old-launch"));
         handle.pending_adoptions.insert_pending(entry).unwrap();
-        let control = Arc::new(
-            ControlHandler::new(registry.clone())
-                .with_supervisor(handle.clone())
-                .with_config_runtime(owner),
-        );
-        let router = Arc::new(Router::with_control_handler(control));
+        let mut control = ControlHandler::new(registry.clone())
+            .with_supervisor(handle.clone())
+            .with_config_runtime(owner.clone());
+        let change_admission =
+            (case == ResumeCase::StaleAdmission).then(|| Arc::new(std::sync::Barrier::new(2)));
+        if let Some(hold) = &change_admission {
+            control = control.with_hello_registry_to_forwarding_hold(hold.clone());
+        }
+        let router = Arc::new(Router::with_control_handler(Arc::new(control)));
         let path = dir.path().join("s");
         let bound = BoundLocalListener::Unix {
             listener: std::os::unix::net::UnixListener::bind(&path).unwrap(),
@@ -1252,6 +1330,25 @@ mod tests {
         assert!(!spawn.registered());
 
         let mut resumed = connect().await;
+        if let Some(hold) = change_admission {
+            let changed = tokio::task::spawn_blocking(move || {
+                hold.wait();
+                owner.enter_recovery_during_resume_for_test();
+                hold.wait();
+            });
+            assert_eq!(error_code(&exchange(&mut resumed, valid).await), REFUSED);
+            changed.await.unwrap();
+            assert!(!spawn.registered());
+            assert!(registry.get_module("sample").unwrap().is_none());
+            assert!(handle.pending_adoptions.contains("sample"));
+            assert!(matches!(
+                accepted.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            local.abort();
+            let _ = local.await;
+            return;
+        }
         let token = ack_token(&exchange(&mut resumed, valid.clone()).await).unwrap();
         let new_hash = hash_hex(&sha256(token.as_bytes()));
         assert_ne!(new_hash, old_hash);
@@ -1259,6 +1356,21 @@ mod tests {
         let delivery = accepted.await.unwrap().unwrap().unwrap();
         assert_eq!(delivery.module(), "sample");
         assert!(Arc::ptr_eq(delivery.authority().unwrap(), &spawn.authority));
+        assert!(delivery.admitted_unstamped());
+        assert!(
+            !spawn
+                .authority
+                .unstamped_launch_evidence()
+                .admitted_unstamped
+        );
+        let authority = spawn.authority.capture().unwrap();
+        assert_eq!(authority.origin, subc_protocol::peer::CallerOrigin::Other);
+        assert!(!authority.first_party);
+        if let Some(unrelated) = unrelated {
+            let record = unrelated.authority().unwrap();
+            assert!(record.alive());
+            assert!(record.unstamped_launch_evidence().admitted_unstamped);
+        }
         let sync = exchange_frame(
             &mut resumed,
             request(30, json!({"op":"scope.sync", "generation":1, "scopes":[]})),

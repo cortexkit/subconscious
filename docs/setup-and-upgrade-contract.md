@@ -156,6 +156,16 @@ Rules:
   subc-protocol ≥ 0.19 sends a HELLO that ck-subc < 0.17.20 refuses
   ("missing field `consumes`"), so placing such a module beside an old
   daemon fails at registration — a fact no release stated until now.
+- **`min_version`** is an optional signed SemVer floor for verifying an
+  executable as release code, not a daemon compatibility requirement. The
+  worker takes it only from the component's own `release-manifest.json`. A
+  malformed floor, a floor above the release's version or a floor without a
+  release version is logged as a floor refusal. The worker publishes the new
+  entry without that floor rather than refusing the release.
+  Floors are not carried forward. A later release manifest that lowers or
+  omits `min_version` re-admits older releases. This is a publisher mistake
+  in the signed pipeline, not something a program running under the same
+  user account can cause by editing the signed floor.
 - **`stores`** declares the module's SQLite stores and their format numbers.
   The owner publishes it in `release-manifest.json` (`{"stores":{"db/index.sqlite":2}}`)
   and the ingester copies the object into the component entry. An absent field,
@@ -211,6 +221,33 @@ operator repair.
 
 Bytes stay on GitHub release assets for alpha (CDN, sidecars, no new
 storage); mirroring archives to R2 is a later, independent step.
+
+### Kept index and first-party launches
+
+On macOS, Linux and Windows, setup and upgrade publish one verified index
+and signature even when no desktop app is installed. Module origin and
+desktop release verification use this same pair. Setup and upgrade commit
+`current` through the install journal before placing programs from that index
+or starting or restarting modules. If the kept pair is byte-identical, they
+do not stage or swap it. See [layout and retention](data-model.md#kept-release-index).
+Recovery from a process crash can restore the previous pointer; Windows
+does not guarantee pointer consistency after power loss.
+
+Setup and upgrade do not stamp the configuration store. On an unstamped
+install, the first-party mark means the running image of a ready, supervised
+spawn was verified as a release admitted by the kept index, or as a verified
+placement on a development daemon, and the spawn's own HELLO says it does
+not host third-party code. Activation approves exactly that HELLO's
+requested declarations for either origin; stamped stores keep their existing
+rule. If a recheck lowers the spawn's first-party mark, the spawn shows
+`origin: other` and has no approved declarations.
+
+The install does not restart an unchanged module just to get the mark. A
+module left running from before the first publication stays unmarked until
+restarted. A spawn lowered against a generation whose swap is later undone
+also stays lowered until restarted. A publisher's revocations reach the
+machine only through setup or upgrade. See the daemon's
+[first-party mark and launch limits](operating-the-daemon.md#first-party-mark-on-an-unstamped-install).
 
 ### Bootstrap installers
 

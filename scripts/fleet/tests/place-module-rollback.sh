@@ -334,7 +334,7 @@ case_config_gate_forward_and_install() {
 import pathlib,sys
 source=pathlib.Path(sys.argv[1]).read_text()
 functions=[]
-for name in ("config_gate_preflight", "probe_cli_faces", "record_program_placement"):
+for name in ("config_gate_preflight", "probe_cli_faces", "record_program_placement", "update_dev_origin_record"):
     body=source.split(name+"() {\n",1)[1].split("\n}\n",1)[0]
     functions.append(name+"() {\n"+body+"\n}\n")
 tail=source.split('\nfind_staged_map() {\n',1)[1]
@@ -345,6 +345,7 @@ PY
     output=$(CK_CONFIG_STATE=stamped CK_CONFIG_SWITCHES='["dev-placement"]' \
       CK_CALLS="$CASE_DIR/ck-calls" PATH="$STUBS:$PATH" INSTALL="$install" \
       MODULE=demo DEST="$DEST" STAGED="$STAGING/staged" STAGING="$STAGING" \
+      XDG_DATA_HOME="$CASE_DIR/data" published_commit='' origin_reason='no verified published commit' \
       MIGRATES='' PATH_FACE='' UPDATE='' bash "$CASE_DIR/tail.sh" 2>&1) \
       || fail "forward placement failed: $output"
     assert_contains "$output" 'equals staged'

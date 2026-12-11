@@ -168,6 +168,11 @@ pub enum ChangeAction {
         before: Option<PathBuf>,
         after: Option<PathBuf>,
     },
+    ReleaseIndex {
+        before: Option<PathBuf>,
+        after: PathBuf,
+        backup: Option<PathBuf>,
+    },
     Restart {
         module: String,
     },

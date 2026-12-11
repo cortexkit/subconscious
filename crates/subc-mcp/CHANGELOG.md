@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.39
+
+- Test against subc-daemon 0.63.0.
+
 ## 0.2.38
 
 - Use the client and control releases that support confirmation before approving a request from another computer, and test against the matching daemon release.

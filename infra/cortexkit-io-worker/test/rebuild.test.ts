@@ -101,7 +101,7 @@ async function rebuildFixtures(fixtures: ReleaseFixture[]) {
   const bundle = parseIndexBundle((await e.RELEASE_INDEX.get(KV_BUNDLE))!);
   const doc = JSON.parse(bundle!.body) as { components: Record<string, ComponentEntry> };
   const refusals = JSON.parse((await e.RELEASE_INDEX.get(KV_REFUSALS)) ?? "[]") as Refusal[];
-  return { doc, refusals, body: bundle!.body };
+  return { doc, refusals, body: bundle!.body, sig: bundle!.sig };
 }
 
 describe("rebuild", () => {
@@ -422,6 +422,23 @@ describe("rebuild", () => {
     });
   });
 
+  it("signs the Windows root .exe digest under the extensionless asset key", async () => {
+    const zip = "ck-foo-windows-x64.zip";
+    const archive = zipFixture([{ name: "ck-foo.exe" }, { name: "ck-foo", contents: "xyz" }]);
+    const { doc, refusals, body, sig } = await rebuildFixtures([{
+      repository: "cortexkit/aft",
+      tag: "v1.0.0",
+      zips: [zip],
+      zipBodies: { [zip]: archive },
+    }]);
+
+    const assets = doc.components.aft.assets["windows-x64"];
+    expect(Object.keys(assets)).toEqual(["ck-foo"]);
+    expect(assets["ck-foo"].executable_sha256).toBe(ABC_SHA256);
+    expect(refusals).toEqual([]);
+    expect(await verifyIndex(TEST_ED25519_PKCS8_PEM, new TextEncoder().encode(body), sig)).toBe(true);
+  });
+
   it.skipIf(!COMPONENTS.some(({ id }) => id === "alfonso-desktop"))(
     "indexes the newest non-draft Alfonso Desktop release without version probes",
     async () => {
@@ -628,6 +645,95 @@ describe("rebuild", () => {
         reason: "requires_core_malformed",
       }),
     ]);
+  });
+
+  it("signs each release's own min_version using SemVer precedence", async () => {
+    const { doc, refusals, body, sig } = await rebuildFixtures([
+      {
+        repository: "cortexkit/subconscious", tag: "subc-core-v1.10.0", zips: [],
+        manifest: { min_version: "1.9.0" },
+      },
+      {
+        repository: "cortexkit/aft", tag: "v2.0.0-rc.10", zips: [],
+        manifest: { min_version: "2.0.0-rc.9" },
+      },
+      {
+        repository: "cortexkit/synapse", tag: "v3.0.0+a", zips: [],
+        manifest: { min_version: "3.0.0+z" },
+      },
+      { repository: "cortexkit/insula", tag: "v4.0.0", zips: [] },
+    ]);
+
+    expect(doc.components.core.min_version).toBe("1.9.0");
+    expect(doc.components.aft.min_version).toBe("2.0.0-rc.9");
+    expect(doc.components.synapse.min_version).toBe("3.0.0+z");
+    expect(doc.components.insula).not.toHaveProperty("min_version");
+    expect(doc).not.toHaveProperty("floors");
+    expect(refusals).toEqual([]);
+    expect(await verifyIndex(TEST_ED25519_PKCS8_PEM, new TextEncoder().encode(body), sig)).toBe(true);
+  });
+
+  it.each([
+    { layout: "no top-level key", manifest: { binaries: { "ck-aft": { min_version: "1.0.0" } } } },
+    { layout: "no manifest", manifest: undefined },
+  ])("does not inherit min_version when a later release has $layout", async ({ manifest }) => {
+    const repository = "cortexkit/aft";
+    const zips = ["ck-aft-linux-x64.zip"];
+    const previous = await rebuildFixtures([{ repository, zips, tag: "v1.0.0", manifest: { min_version: "1.0.0" } }]);
+    expect(previous.doc.components.aft.min_version).toBe("1.0.0");
+
+    const { doc, refusals } = await rebuildFixtures([{ repository, zips, tag: "v2.0.0", manifest }]);
+    expect(doc.components.aft.release).toBe("v2.0.0");
+    expect(doc.components.aft).not.toHaveProperty("min_version");
+    expect(refusals).toEqual([]);
+  });
+
+  it.each([
+    { component: "aft", tag: "v1.9.0", floor: null, reason: "min_version_malformed" },
+    { component: "aft", tag: "v1.9.0", floor: 1, reason: "min_version_malformed" },
+    { component: "aft", tag: "v1.9.0", floor: "1.0.0-01", reason: "min_version_malformed" },
+    { component: "aft", tag: "v1.9.0", floor: "1.0.0\n", reason: "min_version_malformed" },
+    { component: "aft", tag: "v1.9.0", floor: "1.10.0", reason: "min_version_above_version" },
+    { component: "aft", tag: "v1.0.0-rc.1", floor: "1.0.0", reason: "min_version_above_version" },
+    { component: "mc", tag: "ck-mc-alpha.33445566", floor: "1.0.0", reason: "min_version_without_version" },
+  ])("records $reason for $component $tag floor $floor and publishes the new release", async ({ component, tag, floor, reason }) => {
+    const repository = component === "mc" ? "cortexkit/magic-context" : "cortexkit/aft";
+    const previousTag = component === "mc" ? "ck-mc-alpha.22556677" : "v0.9.0";
+    const zips = [`ck-${component}-linux-x64.zip`];
+    await rebuildFixtures([{ repository, tag: previousTag, zips }]);
+    const log = vi.spyOn(console, "error");
+
+    const { doc, refusals } = await rebuildFixtures([{ repository, tag, zips, manifest: { min_version: floor } }]);
+    expect(doc.components[component].release).toBe(tag);
+    expect(doc.components[component]).not.toHaveProperty("min_version");
+    expect(refusals).toEqual([
+      expect.objectContaining({ component, tag, asset: "release-manifest.json", reason }),
+    ]);
+    expect(log).toHaveBeenCalledWith(`refusal component=${component} tag=${tag} asset=release-manifest.json reason=${reason}`);
+  });
+
+  it("preserves the republished last-known-good entry's own min_version when a replacement lacks a sidecar", async () => {
+    const repository = "cortexkit/aft";
+    const zips = ["ck-aft-linux-x64.zip"];
+    const previous = await rebuildFixtures([{ repository, zips, tag: "v1.0.0", manifest: { min_version: "0.9.0" } }]);
+    expect(previous.doc.components.aft.min_version).toBe("0.9.0");
+
+    const tag = "v2.0.0";
+    const result = await rebuild(testEnv(), fakeGitHub({
+      capture: { apiAuth: [] },
+      blobs: {},
+      repos: { [repository]: [{
+        tag_name: tag,
+        draft: false,
+        prerelease: false,
+        created_at: "2026-04-03T00:00:00Z",
+        published_at: "2026-04-03T00:00:00Z",
+        assets: [zipAsset(repository, tag, zips[0], 0)],
+      }] },
+    }));
+    expect(result).toEqual({ ok: true });
+    const bundle = parseIndexBundle((await testEnv().RELEASE_INDEX.get(KV_BUNDLE))!);
+    expect(JSON.parse(bundle!.body).components.aft).toEqual(previous.doc.components.aft);
   });
 
   it("copies valid stores into the signed index, and ignores core's stores", async () => {

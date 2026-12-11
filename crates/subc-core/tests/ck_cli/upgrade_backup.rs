@@ -242,10 +242,19 @@ fn upgrade_backup_records_an_ancillary_only_write_and_guards_changed_paths() {
         .filter(|path| before_files.get(*path) != after_files.get(*path))
         .cloned()
         .collect();
-    assert_eq!(changed, BTreeSet::from([config.canonicalize().unwrap()]));
-    for path in changed {
+    let release_paths = recorded_release_index_paths(&root, &index, &update);
+    let release_paths = BTreeSet::from(release_paths);
+    assert_eq!(
+        changed,
+        release_paths
+            .iter()
+            .cloned()
+            .chain([config.canonicalize().unwrap()])
+            .collect()
+    );
+    for path in changed.difference(&release_paths) {
         assert!(
-            covered.contains(&path),
+            covered.contains(path),
             "unrecorded upgrade write at {}",
             path.display()
         );
@@ -288,10 +297,52 @@ fn upgrade_backup_records_replaced_binary_and_its_inventory_row_with_config() {
         .filter(|path| before.get(*path) != after.get(*path))
         .cloned()
         .collect();
-    assert_eq!(changed, BTreeSet::from([auth.clone(), config.clone()]));
+    assert_eq!(
+        changed,
+        recorded_release_index_paths(&root, &index, &update)
+            .into_iter()
+            .chain([auth.clone(), config.clone()])
+            .collect()
+    );
     assert_eq!(targets[&auth], sha256_hex(&before_auth));
     assert_eq!(targets[&config], sha256_hex(&before_config));
     assert!(update.changes.iter().any(|change| matches!(&change.action, ChangeAction::Inventory { path, before: Some(old), after: Some(new), .. } if path.canonicalize().unwrap() == auth && old["archive_sha256"] != new["archive_sha256"])));
+}
+
+pub(super) fn kept_index_files(root: &Path, index: &SignedIndex) -> [PathBuf; 2] {
+    let root = root.join("release-index");
+    let generation = cortexkit_release_index::kept::current_generation(&root).unwrap();
+    let pair = ["index.json", "index.json.sig"].map(|name| root.join(&generation).join(name));
+    assert_eq!(fs::read(&pair[0]).unwrap(), index.body);
+    assert_eq!(fs::read_to_string(&pair[1]).unwrap(), index.signature);
+    pair
+}
+
+fn recorded_release_index_paths(
+    root: &Path,
+    index: &SignedIndex,
+    update: &UpdateMetadata,
+) -> [PathBuf; 3] {
+    let root = root.canonicalize().unwrap();
+    let [body, signature] = kept_index_files(&root, index);
+    let generation = body.parent().unwrap().file_name().unwrap();
+    let mut records = update
+        .changes
+        .iter()
+        .filter_map(|change| match &change.action {
+            ChangeAction::ReleaseIndex {
+                before,
+                after,
+                backup,
+            } => Some((change.state, before, after.as_path(), backup)),
+            _ => None,
+        });
+    assert_eq!(
+        records.next(),
+        Some((ChangeState::Done, &None, Path::new(generation), &None))
+    );
+    assert!(records.next().is_none());
+    [root.join("release-index/current"), body, signature]
 }
 
 pub(super) fn replacement_auth_index() -> SignedIndex {

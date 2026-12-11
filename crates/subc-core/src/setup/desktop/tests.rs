@@ -19,7 +19,8 @@ use crate::setup::{
 };
 use base64::Engine as _;
 use cortexkit_release_index::{
-    linux::read_kept_pair, verify_and_parse_with_key, RELEASE_INDEX_KEY_GENERATION,
+    linux::{current_generation, current_path, read_kept_pair},
+    verify_and_parse_with_key, RELEASE_INDEX_KEY_GENERATION,
 };
 use cortexkit_test_support::ScratchDir;
 use ed25519_dalek::{Signer, SigningKey};
@@ -207,7 +208,7 @@ fn staged_upgrade(paths: &LinuxPaths, index: SignedIndex, backup: bool) -> Resul
             UpgradeOutput::Kept,
         )?;
         execute_upgrade(&plan, &mut backend).map_err(|error| error.to_string())?;
-        Ok(())
+        backend.finish_index_publication()
     };
     if backup {
         let plan = crate::setup::upgrade_backup::plan_backup(&plan, &targets, &index, None, false)?;
@@ -270,6 +271,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
             .env("CK_TEST_UPGRADE_UNDO_PRESENCE", "1")
             .env("CK_TEST_UPGRADE_UNDO_STACK_OK", "1")
             .env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
+            .env("CK_TEST_RELEASE_INDEX_PUBKEY", base64::engine::general_purpose::STANDARD.encode(key().verifying_key().to_bytes()))
             .output().unwrap();
         assert!(
             output.status.success(),
@@ -336,9 +338,19 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         )
     );
     let generation = fs::read_link(current_path(&root)).unwrap();
+    #[cfg(feature = "test-support")]
+    {
+        let unchanged_inventory = fs::read(&manifest).unwrap();
+        let count = fs::read_dir(&root).unwrap().count();
+        setup(&paths, v1.clone()).unwrap();
+        assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), count);
+        assert_eq!(fs::read(&manifest).unwrap(), unchanged_inventory);
+    }
     setup(&paths, v2.clone()).unwrap();
-    assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
-    assert_pair(&paths, &v1);
+    assert_ne!(fs::read_link(current_path(&root)).unwrap(), generation);
+    assert_eq!(read_kept_pair(&root).unwrap().bytes, v2.bytes);
+    assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "1.0.0"));
 
     fs::remove_file(current_path(&root)).unwrap();
     fs::remove_file(paths.launcher_path()).unwrap();
@@ -386,19 +398,17 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert_pair(&paths, &v2);
     assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 2.0.0");
     assert_eq!(fs::read_to_string(paths.launcher_path()).unwrap(), launcher);
-    let current = fs::read_link(current_path(&root)).unwrap();
-    let kept: std::collections::BTreeSet<_> = fs::read_dir(&root)
-        .unwrap()
-        .map(|entry| PathBuf::from(entry.unwrap().file_name()))
-        .collect();
-    assert_eq!(
-        kept,
-        [PathBuf::from("current"), current, generation]
-            .into_iter()
-            .collect()
-    );
     #[cfg(feature = "test-support")]
     let hold = {
+        for _ in 0..5 {
+            cortexkit_release_index::kept::stage_generation(&root, &v2.bytes, &v2.signature)
+                .unwrap();
+        }
+        super::super::index_publication::prune(&manifest);
+        assert!(
+            !root.join(&generation).exists(),
+            "the previous pair must come from the update window"
+        );
         drop(hold);
         let runtime = runtime::session_runtime_paths(
             RuntimePlatform::Linux,
@@ -415,10 +425,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         assert_eq!(undo.exit(), 0, "{}", undo.human());
         assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "1.0.0"));
         assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 1.0.0");
-        let still_v2 = read_kept_pair(&root).unwrap();
-        assert_eq!(still_v2.bytes, v2.bytes);
-        assert_eq!(still_v2.signature, v2.signature);
-        assert!(verify_digest(&app, &v2, PLATFORM).is_err());
+        assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
+        assert_pair(&paths, &v1);
         let hold = InstallHold::take(&manifest, "desktop test", WAIT).unwrap();
         staged_upgrade(&paths, v2.clone(), false).unwrap();
         assert_pair(&paths, &v2);
@@ -430,8 +438,31 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         inventory.entry_for_path("managed-binary", &app).unwrap()["version"],
         "2.0.0"
     );
-    inventory.start_transaction().unwrap();
     let system = runtime::runtime_paths(RuntimePlatform::Linux, &data.join("bin"), &data);
+    let executable = paths.ck_path();
+    let mut runner = SystemCommandRunner;
+    let mut recovery = SystemRecovery {
+        executable: &executable,
+        connection: None,
+        platform: RuntimePlatform::Linux,
+        paths: &system,
+        runner: &mut runner,
+        module_control: None,
+    };
+    let current = current_generation(&root).unwrap();
+    inventory.start_transaction().unwrap();
+    super::super::uninstall::remove_desktop(&mut inventory, &mut Default::default()).unwrap();
+    inventory.commit_transaction(&mut recovery).unwrap();
+    assert!(!app.exists() && !helper_path(&app).exists() && !paths.launcher_path().exists());
+    assert_eq!(
+        current_generation(&root).unwrap(),
+        current,
+        "desktop-only removal leaves the shared index in place"
+    );
+    assert_eq!(read_kept_pair(&root).unwrap().bytes, v2.bytes);
+    setup(&paths, v2.clone()).unwrap();
+    let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
+    inventory.start_transaction().unwrap();
     super::super::uninstall::uninstall(
         RuntimePlatform::Linux,
         &system,
@@ -442,18 +473,11 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         &[],
     )
     .unwrap();
-    inventory
-        .commit_transaction(&mut SystemRecovery {
-            executable: &paths.ck_path(),
-            connection: None,
-            platform: RuntimePlatform::Linux,
-            paths: &system,
-            runner: &mut SystemCommandRunner,
-            module_control: None,
-        })
-        .unwrap();
+    super::super::index_publication::unpublish(&mut inventory).unwrap();
+    inventory.commit_transaction(&mut recovery).unwrap();
     assert!(!app.exists() && !helper_path(&app).exists() && !paths.launcher_path().exists());
-    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    super::super::index_publication::remove_after_uninstall(&manifest).unwrap();
+    assert!(!root.exists());
 
     fs::write(&app, test_app(&marker, "1.0.0")).unwrap();
     fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();

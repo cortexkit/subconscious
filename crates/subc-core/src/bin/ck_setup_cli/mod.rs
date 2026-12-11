@@ -202,6 +202,11 @@ async fn run_setup(
         observed.component_state(setup::Component::Claustrum) != setup::ComponentState::Missing;
 
     if plan.mutation_count() == 0 && request.uninstall {
+        if !request.dry_run {
+            backend
+                .finish_unchanged_install(true)
+                .map_err(CkError::Message)?;
+        }
         if stream.is_some() {
             let started = backend.presentation_start(&observed, &plan, request);
             backend.show_plan(started);
@@ -246,6 +251,11 @@ async fn run_setup(
     }
 
     if plan.mutation_count() == 0 {
+        if !request.dry_run {
+            backend
+                .finish_unchanged_install(false)
+                .map_err(CkError::Message)?;
+        }
         for part in parts {
             presentation::working(part.component, "checking");
             backend.complete_unchanged_part(part.component);

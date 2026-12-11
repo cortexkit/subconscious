@@ -909,10 +909,10 @@ mod linux_tests {
             crate::operator_apps::checksum_builds::hash_image(&fs::read(&path).unwrap()[..])
                 .unwrap();
         assert!(matches!(
-            linux::sealed_copy_limited(&path, &digest, 4095),
+            linux::sealed_copy_limited(&path, 4095),
             Err(ImageRefusal::TooLarge)
         ));
-        assert!(linux::sealed_copy_limited(&path, &digest, 4096).is_ok());
+        assert_eq!(linux::sealed_copy_limited(&path, 4096).unwrap().1, digest);
     }
 
     #[test]

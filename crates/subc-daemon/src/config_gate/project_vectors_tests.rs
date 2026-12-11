@@ -500,6 +500,16 @@ pub(super) fn assert_watch_samples(samples: impl IntoIterator<Item = Sample>, ri
 }
 
 fn normalize_status(mut reply: Value, rig: &CaptureRig) -> Value {
+    // The sample describes a release daemon. Check the placement switch before
+    // removing it so the same sample still pins the rest of the status reply.
+    if cfg!(feature = "dev-placement") {
+        let switches = reply["status"]["development_switches"]
+            .as_array_mut()
+            .unwrap();
+        let count = switches.len();
+        switches.retain(|switch| switch != "dev-placement");
+        assert_eq!(count, switches.len() + 1);
+    }
     // A build with the `dev-desktop-approval` feature lists that switch and can
     // approve on the desktop. The sample shows a release daemon either way.
     if cfg!(feature = "dev-desktop-approval") {

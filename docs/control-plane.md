@@ -903,6 +903,27 @@ Tests: `connection_describe_wire_shapes` (`crates/subc-control/src/connection_de
 `describe_connection_decodes_facts_and_only_unknown_control_op_is_older` (`crates/subc-client-rs/src/consumer/connection_ops_tests.rs`), and
 `describe_connection_reports_tcp_and_local_listener_on_real_daemon` (`crates/subc-client-rs/tests/real_daemon.rs`).
 
+#### Shared kept release index
+
+Setup and upgrade keep one [signed release index](data-model.md#kept-release-index)
+for module origin and desktop app verification. A release match can come
+from an older verified generation if `current` still lists the component
+and admits the matched version: at or above its `min_version` if set, and
+no newer than the version listed in `current`. A bad `current` signature
+does not fall back to history. `app.open` also applies its own platform
+policy and version floor; sharing the index does not grant an `operator_app`
+stamp.
+
+On an unstamped store, the module mark `first_party: true` means that the
+daemon verified the running image of a ready, supervised spawn as an admitted
+release or, on a development daemon, as a verified development placement. The
+[first-party launch eligibility rules](operating-the-daemon.md#first-party-mark-on-an-unstamped-install)
+apply, and the spawn's own HELLO must say `hosts_third_party_code: false`. On activation the
+spawn's own HELLO-requested declarations become its approved set for either
+origin. Stamped stores keep their existing approval rule. A lowered unstamped
+spawn shows `origin: other` and `first_party: false`, with no approved
+declarations.
+
 #### Windows and Linux operator apps
 
 Only a daemon-launched `alfonso-desktop` can receive a stamp. When the release
@@ -920,19 +941,18 @@ Windows checks the executable from a handle that denies writes and deletion.
 The daemon creates the process suspended outside its job object, compares its
 image with the held file, and only then resumes it. Local named-pipe clients
 are checked against the live process ID and start time. Windows release setup
-does not yet publish an installed app path or a kept index pair; test builds
-do not need either one.
+does not yet publish an installed app path. Test builds do not need that path
+or the kept index pair.
 
 #### Linux operator app
 
 On Linux, `ck setup alfonso-desktop` is opt-in. It installs the per-user app
 and a desktop entry that reopens it through `ck app open alfonso-desktop`.
 `ck upgrade` updates the app. The install path is
-`<data>/apps/alfonso-desktop/alfonso-desktop`; the kept index and signature
-are `<data>/release-index/current/index.json` and `index.json.sig` in the same
-generation. `<data>` is `$XDG_DATA_HOME/cortexkit`, or
-`$HOME/.local/share/cortexkit` when `XDG_DATA_HOME` is unset. Trust comes from
-the signature and the executable digest, not the paths or their ownership.
+`<install home>/apps/alfonso-desktop/alfonso-desktop`. Trust comes from the
+signature and the executable digest, not the paths or their ownership. After a
+module-only upgrade the installed app can still match an older generation in
+the shared kept index, subject to the same current admission and app policy.
 The index supplies an `executable_sha256` for a zip only when the zip contains
 exactly the one named executable. This does not cover system packages,
 AppImage, Flatpak or Snap.
@@ -954,7 +974,7 @@ the message starts with `<reason>: `. A missing install still answers
 | The signature fails, or the kept pair is unreadable or malformed. | `index_signature_invalid` |
 | The component or its asset for this target is absent. | `asset_missing` |
 | The asset has no `executable_sha256`. | `digest_missing` |
-| The version is missing or is below the Linux release floor. | `below_floor` |
+| The version does not meet the Linux release floor or the current index's version policy. | `below_floor` |
 | The install is not a regular file, or cannot be opened or read. | `install_unreadable` |
 | The sealed copy's hash differs from the signed digest. | `digest_mismatch` |
 | The in-memory file cannot be created, sealed or executed, or the launch handoff fails. | `memfd_exec_denied` |
@@ -982,11 +1002,11 @@ stamp condition. The field is absent for stamped connections and non-candidates,
 and never appears in `route.bind`. See the handler-produced
 [`linux-app-v1` examples](../vectors/linux-app-v1/README.md).
 
-Replacing the kept index does not invalidate a live launch; the next launch
-verifies again. If the kept pair is missing or its signature fails, run
-`ck setup alfonso-desktop` to repair it when the index still advertises the
-installed version. If the digest differs, for example after `ck upgrade --undo`
-restores the binary but not the index, run `ck upgrade`. The Linux host line in
+Replacing the kept index does not invalidate a live **desktop app** launch;
+the next launch verifies again. If the kept pair is missing or its signature
+fails, run `ck setup alfonso-desktop` to repair it when the index still
+advertises the installed version. If the installed app matches no admitted
+digest, run `ck upgrade`. The Linux host line in
 `ck doctor` checks the local installation and kernel. The daemon launch check
 is separate and cannot diagnose another connection. A desktop-menu launch
 does not show `ck app open`'s error

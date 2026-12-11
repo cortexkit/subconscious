@@ -1,14 +1,11 @@
-//! Journaled Linux app placement and signed-index publication.
+//! Journaled Linux app and launcher placement.
 
 use std::{
-    fs, io,
+    fs,
     path::{Path, PathBuf},
 };
 
-use cortexkit_release_index::linux::{
-    cleanup_generations, current_generation, current_path, stage_generation, LinuxPaths,
-    LINUX_APP_ID,
-};
+use cortexkit_release_index::linux::{LinuxPaths, LINUX_APP_ID};
 use serde_json::{Map, Value};
 
 use super::{
@@ -16,7 +13,7 @@ use super::{
         self, ArtifactSource, PlacementDigests, ReleaseArtifactSource, OWNED_BINARY_KINDS,
     },
     file_modes,
-    install_journal::{files, symlink},
+    install_journal::files,
     inventory::Inventory,
     model::{AlphaTarget, Component},
     release_index::SignedIndex,
@@ -170,43 +167,14 @@ pub(super) fn finish(
     placed: bool,
     inventory: &mut Inventory,
 ) -> Result<(), String> {
-    let matching = match verify_digest(app, index, platform) {
-        Ok(()) => true,
-        Err(error) if placed => return Err(error),
-        Err(_) => false,
-    };
+    if placed {
+        verify_digest(app, index, platform)?;
+    }
     write_launcher(paths, inventory)?;
     let transaction = inventory
         .transaction()
-        .ok_or("Alfonso Desktop publication requires an install transaction")?;
-    if !matching {
-        transaction.finish_desktop(Cleanup::None);
-        return Ok(());
-    }
-    let root = paths.release_index_dir();
-    let previous = match current_generation(&root) {
-        Ok(name) => Some(name),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-            ) =>
-        {
-            None
-        }
-        Err(error) => {
-            return Err(format!(
-                "could not read the previous release index: {error}"
-            ))
-        }
-    };
-    let next = stage_generation(&root, &index.bytes, &index.signature)
-        .map_err(|error| format!("could not stage the signed release index: {error}"))?;
-    // The install journal rolls back the swap on failure. A later upgrade
-    // undo restores the app but intentionally leaves the latest signed pair.
-    symlink::place_local(transaction.journal(), &current_path(&root), Some(&next))?;
-    fault("swap")?;
-    transaction.finish_desktop(Cleanup::Publish { root, previous });
+        .ok_or("Alfonso Desktop placement requires an install transaction")?;
+    transaction.finish_desktop();
     Ok(())
 }
 
@@ -258,60 +226,6 @@ fn write_launcher(paths: &LinuxPaths, inventory: &mut Inventory) -> Result<(), S
     )?;
     inventory.record(LAUNCHER_KIND, &path, Map::new());
     Ok(())
-}
-
-pub(super) fn remove_pair(inventory: &mut Inventory) -> Result<(), String> {
-    let root = LinuxPaths::from_env()
-        .map_err(|error| error.to_string())?
-        .release_index_dir();
-    let current = current_path(&root);
-    let transaction = inventory
-        .transaction()
-        .ok_or("Alfonso Desktop removal requires an install transaction")?;
-    if current.is_symlink() {
-        symlink::place_local(transaction.journal(), &current, None)?;
-    }
-    transaction.finish_desktop(Cleanup::Remove(root));
-    Ok(())
-}
-
-#[derive(Debug)]
-pub(super) enum Cleanup {
-    None,
-    Publish {
-        root: PathBuf,
-        previous: Option<PathBuf>,
-    },
-    Remove(PathBuf),
-}
-
-impl Cleanup {
-    pub(super) fn after_commit(self) {
-        let result = match self {
-            Self::None => return,
-            Self::Publish { root, previous } => cleanup_generations(&root, previous.as_deref()),
-            Self::Remove(root) => remove_generations(&root),
-        };
-        if let Err(error) = result {
-            super::messages::warning(format!("could not clean up saved release indexes: {error}"));
-        }
-    }
-}
-
-fn remove_generations(root: &Path) -> io::Result<()> {
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_name().as_encoded_bytes().starts_with(b"gen-") && entry.file_type()?.is_dir()
-        {
-            fs::remove_dir_all(entry.path())?;
-        }
-    }
-    fs::File::open(root)?.sync_all()
 }
 
 #[cfg(test)]

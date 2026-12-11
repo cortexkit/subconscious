@@ -1,0 +1,324 @@
+//! Shared signed-index publication, independent of which programs setup installs.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use cortexkit_release_index::kept::{self, ReadError, SettledError};
+
+use super::{
+    install_journal::{bootstrap::FileRecovery, sync_parent, Action, Journal, Step},
+    install_lock::InstallHold,
+    inventory::Inventory,
+    release_index::SignedIndex,
+};
+
+#[cfg(all(test, feature = "test-support"))]
+#[path = "index_publication_tests.rs"]
+mod release_index_publication;
+
+pub(super) fn root(manifest: &Path) -> PathBuf {
+    manifest.with_file_name("release-index")
+}
+
+pub(crate) fn current(root: &Path) -> Result<Option<PathBuf>, String> {
+    match kept::current_generation(root) {
+        Ok(name) => Ok(Some(name)),
+        Err(ReadError::Settled(SettledError::CurrentAbsent)) => Ok(None),
+        Err(error) => Err(format!(
+            "could not read the previous release index pointer: {error}"
+        )),
+    }
+}
+
+pub(super) fn publish(inventory: &mut Inventory, index: &SignedIndex) -> Result<(), String> {
+    // In-memory planning fixtures carry no authenticated bytes.
+    #[cfg(test)]
+    if index.bytes.is_empty() && index.signature.is_empty() {
+        return Ok(());
+    }
+    let manifest = inventory.manifest().to_owned();
+    require_lock(&manifest)?;
+    let root = root(&manifest);
+    let before = current(&root)?;
+    if before.is_some() {
+        match kept::read_kept_pair(&root) {
+            Ok(pair) if pair.bytes == index.bytes && pair.signature == index.signature => {
+                return Ok(());
+            }
+            Err(error @ ReadError::Transient(_)) => return Err(error.to_string()),
+            _ => {}
+        }
+    }
+
+    let after = kept::stage_generation(&root, &index.bytes, &index.signature)
+        .map_err(|error| format!("could not stage the signed release index: {error}"))?;
+    #[cfg(feature = "test-support")]
+    super::install_journal::crash_hook("release-index-staged");
+    let standalone = !inventory.transaction_is_open();
+    if standalone {
+        inventory.start_transaction()?;
+    }
+    let applied = (|| {
+        let journal = inventory.transaction().unwrap().journal();
+        crate::window::upgrade_recording::record(|recording| {
+            recording.prepare_release_index(journal.id(), &root, before.as_deref(), &after)
+        })?;
+        place(journal, &root, before, Some(after))
+    })();
+    if !standalone {
+        return applied;
+    }
+    if let Err(error) = applied {
+        return match inventory.undo_transaction(&mut FileRecovery) {
+            Ok(()) => Err(error),
+            Err(undo) => Err(format!("{error}; install recovery stopped: {undo}")),
+        };
+    }
+    inventory.commit_transaction(&mut FileRecovery)
+}
+
+fn require_lock(manifest: &Path) -> Result<(), String> {
+    if !InstallHold::is_held(manifest) {
+        return Err("internal: release index publication requires the install lock".into());
+    }
+    Ok(())
+}
+
+fn place(
+    journal: &mut Journal,
+    root: &Path,
+    before: Option<PathBuf>,
+    after: Option<PathBuf>,
+) -> Result<(), String> {
+    let index = journal.prepare_local(Step {
+        target: kept::current_path(root),
+        action: Action::ReleaseIndex { before, after },
+    })?;
+    #[cfg(feature = "test-support")]
+    super::install_journal::crash_hook("release-index-swap-prepared");
+    replay(journal.step(index))?;
+    #[cfg(feature = "test-support")]
+    super::install_journal::crash_hook("release-index-swapped");
+    #[cfg(target_os = "linux")]
+    super::desktop::fault("swap")?;
+    journal.done(index)
+}
+
+fn states(step: &Step) -> Result<(&Path, Option<&Path>, Option<&Path>), String> {
+    let Action::ReleaseIndex { before, after } = &step.action else {
+        unreachable!("release index recovery requires a pointer step");
+    };
+    let root = step
+        .target
+        .parent()
+        .ok_or("release index pointer has no parent")?;
+    if root.file_name().is_none_or(|name| name != "release-index")
+        || kept::current_path(root) != step.target
+    {
+        return Err("refusal: invalid release index pointer in install journal".into());
+    }
+    Ok((root, before.as_deref(), after.as_deref()))
+}
+
+pub(super) fn is_applied(step: &Step) -> Result<bool, String> {
+    let (root, _, after) = states(step)?;
+    Ok(current(root)?.as_deref() == after)
+}
+
+pub(super) fn can_replay(step: &Step) -> Result<bool, String> {
+    let (root, before, _) = states(step)?;
+    Ok(current(root)?.as_deref() == before)
+}
+
+pub(super) fn replay(step: &Step) -> Result<(), String> {
+    let (root, before, after) = states(step)?;
+    replace(root, before, after)
+}
+
+pub(super) fn restore(step: &Step) -> Result<(), String> {
+    let (root, before, after) = states(step)?;
+    replace(root, after, before)
+}
+
+pub(crate) fn replace(
+    root: &Path,
+    expected: Option<&Path>,
+    next: Option<&Path>,
+) -> Result<(), String> {
+    let live = current(root)?;
+    if live.as_deref() == next {
+        return Ok(());
+    }
+    if live.as_deref() != expected {
+        return Err("refusal: release index pointer changed since it was recorded".into());
+    }
+    if let Some(name) = next {
+        return kept::swap_current(root, name)
+            .map_err(|error| format!("could not replace the release index pointer: {error}"));
+    }
+    let path = kept::current_path(root);
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(
+        &fs::symlink_metadata(&path)
+            .map_err(|error| error.to_string())?
+            .file_type(),
+    ) {
+        return fs::remove_dir(&path).map_err(|error| error.to_string());
+    }
+    fs::remove_file(&path)
+        .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
+    sync_parent(&path)
+}
+
+pub(super) fn prune(manifest: &Path) {
+    let run = || -> Result<(), String> {
+        require_lock(manifest)?;
+        if Journal::exists(manifest)? {
+            return Ok(());
+        }
+        #[cfg(feature = "test-support")]
+        super::install_journal::crash_hook("release-index-before-prune");
+        let digests = Inventory::read_managed_digests(manifest)?;
+        match kept::prune_generations(&root(manifest), Some(&digests)) {
+            Ok(()) | Err(ReadError::Settled(SettledError::CurrentAbsent)) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    };
+    if let Err(error) = run() {
+        super::messages::warning(format!("could not prune saved release indexes: {error}"));
+    }
+}
+
+pub(super) fn unpublish(inventory: &mut Inventory) -> Result<(), String> {
+    require_lock(inventory.manifest())?;
+    let root = root(inventory.manifest());
+    if let Some(before) = current(&root)? {
+        let journal = inventory
+            .transaction()
+            .ok_or("release index removal requires an install journal")?
+            .journal();
+        place(journal, &root, Some(before), None)?;
+    }
+    Ok(())
+}
+
+pub(super) fn remove_after_uninstall(manifest: &Path) -> Result<(), String> {
+    require_lock(manifest)?;
+    if Journal::exists(manifest)? {
+        return Err("refusal: release index removal requires a retired install journal".into());
+    }
+    let root = root(manifest);
+    match fs::remove_dir_all(&root) {
+        Ok(()) => sync_parent(&root),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not remove {}: {error}", root.display())),
+    }
+}
+
+pub(super) fn uninstall_remaining_index(inventory: &mut Inventory) -> Result<(), String> {
+    require_lock(inventory.manifest())?;
+    if current(&root(inventory.manifest()))?.is_some() {
+        inventory.start_transaction()?;
+        if let Err(error) = unpublish(inventory) {
+            return match inventory.undo_transaction(&mut FileRecovery) {
+                Ok(()) => Err(error),
+                Err(undo) => Err(format!("{error}; install recovery stopped: {undo}")),
+            };
+        }
+        inventory.commit_transaction(&mut FileRecovery)?;
+    }
+    remove_after_uninstall(inventory.manifest())
+}
+
+fn backup_root(window: &Path) -> PathBuf {
+    window.join("saved").join("release-index")
+}
+
+pub(crate) fn backup_pair(
+    root: &Path,
+    before: Option<&Path>,
+    window: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let Some(name) = before else { return Ok(None) };
+    match kept::read_generation(root, name) {
+        Ok(pair) => kept::stage_generation(&backup_root(window), &pair.bytes, &pair.signature)
+            .map(Some)
+            .map_err(|error| format!("could not back up the previous release index: {error}")),
+        // There is no verified pair to save, but setup must still be able to
+        // replace it. The live install journal still records the old name.
+        Err(ReadError::Settled(_)) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Restore the saved pair under the install lock held by whole-update undo.
+pub(crate) fn undo_update(
+    install: &Path,
+    window: &Path,
+    before: Option<&Path>,
+    after: &Path,
+    backup: Option<&Path>,
+) -> Result<(), String> {
+    let root = install.join("release-index");
+    let live = current(&root)?;
+    let Some(before) = before else {
+        return replace(&root, Some(after), None);
+    };
+    let backup = backup.ok_or("the previous release index had no verified pair to restore")?;
+    let saved = kept::read_generation(&backup_root(window), backup)
+        .map_err(|error| format!("could not verify the backed up release index: {error}"))?;
+    if let Some(name) = live.as_deref() {
+        if (name == before || name == backup) && matching_pair(&root, name, &saved)? {
+            return Ok(());
+        }
+    }
+    if live.as_deref() != Some(after) {
+        return Err("release index pointer changed since the update".into());
+    }
+    // The backup generation name is stable across retries. If the original
+    // name has been reused, restore without replacing that directory.
+    let mut name = before;
+    if !matching_pair(&root, before, &saved)? {
+        if generation_exists(&root, before)? {
+            name = backup;
+        }
+        if !matching_pair(&root, name, &saved)? {
+            if generation_exists(&root, name)? {
+                return Err("release index restore destination is already occupied".into());
+            }
+            let staged = kept::stage_generation(&root, &saved.bytes, &saved.signature)
+                .map_err(|error| error.to_string())?;
+            let from = root.join(staged);
+            let to = root.join(name);
+            #[cfg(unix)]
+            {
+                fs::rename(from, &to).map_err(|error| error.to_string())?;
+                sync_parent(&to)?;
+            }
+            #[cfg(windows)]
+            subc_os::durable_move_to_new_name(&from, &to).map_err(|error| error.to_string())?;
+        }
+    }
+    replace(&root, Some(after), Some(name))
+}
+
+fn generation_exists(root: &Path, name: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(root.join(name)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn matching_pair(root: &Path, name: &Path, saved: &kept::VerifiedPair) -> Result<bool, String> {
+    match kept::read_generation(root, name) {
+        Ok(pair) => Ok(pair.bytes == saved.bytes && pair.signature == saved.signature),
+        Err(ReadError::Settled(SettledError::InvalidGenerationName)) => {
+            Err("invalid generation name in release index undo record".into())
+        }
+        Err(ReadError::Settled(_)) => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}

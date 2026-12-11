@@ -287,13 +287,14 @@ fn signed_upgrade_round_trip(interrupt: bool) {
         "the second transaction must not have reached the main file"
     );
     let expected = contents(&writer);
-    let before = installation(&fixture, &root, Some(&db));
+    let mut expected_after_undo = installation(&fixture, &root, Some(&db));
 
     let new = serve_signed_index(|base| release(base, true));
     let upgrade = command(&fixture, &new, &["upgrade", "--backup"])
         .output()
         .unwrap();
     assert_exit(&upgrade, 0);
+    expect_kept_history(&mut expected_after_undo, &root, &new);
     assert!(
         fs::read(&binary).unwrap() != old_binary,
         "{STORE_PROGRAM} was not replaced:\n{}\n{}",
@@ -394,7 +395,7 @@ fn signed_upgrade_round_trip(interrupt: bool) {
         assert!(output.contains(&timestamp), "{output}");
     }
     let after = installation(&fixture, &root, Some(&db));
-    assert_same_install(&before, &after);
+    assert_same_install(&expected_after_undo, &after);
     assert!(!companion.exists());
     assert_eq!(
         sha256_hex(&fs::read(&db).unwrap()),
@@ -446,11 +447,29 @@ fn signed_upgrade_round_trip(interrupt: bool) {
         .any(|change| matches!(change.action, ChangeAction::Snapshot { .. })));
 }
 
-fn assert_same_install(before: &BTreeMap<PathBuf, Artifact>, after: &BTreeMap<PathBuf, Artifact>) {
-    let differences: BTreeSet<_> = before
+fn expect_kept_history(
+    expected: &mut BTreeMap<PathBuf, Artifact>,
+    root: &Path,
+    index: &SignedIndex,
+) {
+    // Undo restores `current`; it leaves the newly published pair in history.
+    let [body, signature] = upgrade_backup::kept_index_files(root, index);
+    for (path, bytes) in [
+        (body, index.body.clone()),
+        (signature, index.signature.as_bytes().to_vec()),
+    ] {
+        assert_eq!(expected.insert(path, Artifact::Bytes(bytes)), None);
+    }
+}
+
+fn assert_same_install(
+    expected: &BTreeMap<PathBuf, Artifact>,
+    after: &BTreeMap<PathBuf, Artifact>,
+) {
+    let differences: BTreeSet<_> = expected
         .keys()
         .chain(after.keys())
-        .filter(|path| before.get(*path) != after.get(*path))
+        .filter(|path| expected.get(*path) != after.get(*path))
         .collect();
     assert!(
         differences.is_empty(),
@@ -474,11 +493,12 @@ fn upgrade_undo_with_daemon_down_restores_files_and_reports_failed_restart() {
         format!("{}\n", subc_jsonc::to_string_pretty_sorted(&inventory)),
     )
     .unwrap();
-    let before = installation(&fixture, &root, None);
+    let mut expected_after_undo = installation(&fixture, &root, None);
     let upgrade = upgrade_backup::run(&fixture, &index, &["--backup"], 2 << 30);
     assert_exit(&upgrade, 0);
     let upgraded = installation(&fixture, &root, None);
-    assert_ne!(upgraded, before);
+    assert_ne!(upgraded, expected_after_undo);
+    expect_kept_history(&mut expected_after_undo, &root, &index);
     fs::remove_file(&fixture.connection_file).unwrap();
 
     let tools = fixture._root.join("offline-tools");
@@ -511,7 +531,7 @@ fn upgrade_undo_with_daemon_down_restores_files_and_reports_failed_restart() {
         .output()
         .unwrap();
     assert_exit(&undone, 2);
-    assert_same_install(&before, &installation(&fixture, &root, None));
+    assert_same_install(&expected_after_undo, &installation(&fixture, &root, None));
     let output = format!("{}\n{}", text(&undone.stdout), text(&undone.stderr));
     assert!(
         output.contains("Undo put the previous files back, but the daemon didn't start:"),

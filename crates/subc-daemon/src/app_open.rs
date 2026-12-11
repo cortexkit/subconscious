@@ -733,7 +733,7 @@ impl ControlHandler {
         // A check only reads and hashes; it never makes the sealed copy a
         // launch would, so it holds no copy of the executable in memory.
         #[cfg(target_os = "linux")]
-        let open = linux::verify_digest;
+        let open = linux::capture_digest;
         match select_verified_image(&self.operator_app_policy, path.as_deref(), open) {
             Ok(verified) if verified.trust.is_test() => AppLaunchCheck::new(
                 "ready_test_build",
@@ -1014,10 +1014,21 @@ struct VerifiedImage<T> {
 fn select_verified_image<T>(
     policy: &OperatorAppPolicy,
     installed: Option<&Path>,
-    open: impl Fn(&Path, &str) -> Result<T, ImageRefusal>,
+    open: impl Fn(&Path) -> Result<(T, String), ImageRefusal>,
 ) -> Result<VerifiedImage<T>, AppOpenRefusal> {
     let release_error = if let Some(path) = installed {
-        match release::expected_digest(policy).and_then(|digest| open(path, &digest)) {
+        let release_image = release::CurrentRelease::read(policy).and_then(|current| {
+            let (image, digest) = match open(path) {
+                Ok(captured) => captured,
+                Err(error) => {
+                    current.check_without_image(policy)?;
+                    return Err(error);
+                }
+            };
+            release::expected_digest(policy, &current, &digest)?;
+            Ok(image)
+        });
+        match release_image {
             Ok(image) => {
                 return Ok(VerifiedImage {
                     image,
@@ -1040,7 +1051,13 @@ fn select_verified_image<T>(
             continue;
         }
         let path = PathBuf::from(&candidate.record.path);
-        match open(&path, &candidate.record.sha256) {
+        match open(&path).and_then(|(image, digest)| {
+            if digest.eq_ignore_ascii_case(&candidate.record.sha256) {
+                Ok(image)
+            } else {
+                Err(ImageRefusal::DigestMismatch)
+            }
+        }) {
             Ok(image) => {
                 return Ok(VerifiedImage {
                     image,
@@ -1074,7 +1091,7 @@ fn select_verified_image<T>(
 async fn select_verified_image_blocking<T: Send + 'static>(
     policy: &OperatorAppPolicy,
     installed: Option<&Path>,
-    open: impl Fn(&Path, &str) -> Result<T, ImageRefusal> + Send + 'static,
+    open: impl Fn(&Path) -> Result<(T, String), ImageRefusal> + Send + 'static,
 ) -> Result<VerifiedImage<T>, AppOpenRefusal> {
     let policy = policy.clone();
     let installed = installed.map(Path::to_path_buf);
@@ -1112,7 +1129,7 @@ mod linux {
     #[cfg(any(test, feature = "test-support"))]
     use super::OperatorAppPolicy;
     use super::{
-        select_verified_image_blocking, AppOpenRefusal, ControlHandler, ImageRefusal,
+        image_digest, select_verified_image_blocking, AppOpenRefusal, ControlHandler, ImageRefusal,
         LaunchAdmission, LaunchTrust, Path, StartedApp, VerifiedImage,
     };
     use crate::operator_apps::checksum_builds::{hash_image, open_image, MAX_APP_IMAGE_BYTES};
@@ -1199,34 +1216,22 @@ mod linux {
         MemfdExecDenied.refusal()
     }
 
-    /// Check the digest of the file at `path` without copying it, for the
-    /// launch check.
-    pub(super) fn verify_digest(path: &Path, digest: &str) -> Result<(), ImageRefusal> {
+    /// Hash the file at `path` without copying it, for the launch check.
+    pub(super) fn capture_digest(path: &Path) -> Result<((), String), ImageRefusal> {
         let file = open_image(path).map_err(|_| InstallUnreadable)?;
-        let actual = hash_image(file).map_err(|error| {
-            if error.kind() == io::ErrorKind::FileTooLarge {
-                TooLarge
-            } else {
-                InstallUnreadable
-            }
-        })?;
-        if !actual.eq_ignore_ascii_case(digest) {
-            return Err(DigestMismatch);
-        }
-        Ok(())
+        Ok(((), image_digest(file)?))
     }
 
-    pub(super) fn sealed_copy(path: &Path, digest: &str) -> Result<File, ImageRefusal> {
-        sealed_copy_limited(path, digest, MAX_APP_IMAGE_BYTES)
+    pub(super) fn sealed_copy(path: &Path) -> Result<(File, String), ImageRefusal> {
+        sealed_copy_limited(path, MAX_APP_IMAGE_BYTES)
     }
 
     /// Copy at most `limit` bytes into a sealed memfd; a longer file is
     /// refused as soon as the copy passes the limit.
     pub(super) fn sealed_copy_limited(
         path: &Path,
-        digest: &str,
         limit: u64,
-    ) -> Result<File, ImageRefusal> {
+    ) -> Result<(File, String), ImageRefusal> {
         let mut installed = open_image(path).map_err(|_| InstallUnreadable)?;
 
         let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
@@ -1258,13 +1263,8 @@ mod linux {
         )
         .map_err(|_| MemfdExecDenied)?;
         image.rewind().map_err(|_| MemfdExecDenied)?;
-        if !hash_image(&mut image)
-            .map_err(|_| MemfdExecDenied)?
-            .eq_ignore_ascii_case(digest)
-        {
-            return Err(DigestMismatch);
-        }
-        Ok(image)
+        let digest = hash_image(&mut image).map_err(|_| MemfdExecDenied)?;
+        Ok((image, digest))
     }
 
     pub(super) fn app_environment(
@@ -1446,43 +1446,40 @@ mod linux {
     }
 }
 
-#[cfg(windows)]
-fn verify_held_digest(reader: impl std::io::Read, expected: &str) -> Result<(), ImageRefusal> {
-    let digest = crate::operator_apps::checksum_builds::hash_image(reader).map_err(|error| {
+#[cfg(any(windows, target_os = "linux"))]
+fn image_digest(reader: impl std::io::Read) -> Result<String, ImageRefusal> {
+    crate::operator_apps::checksum_builds::hash_image(reader).map_err(|error| {
         if error.kind() == std::io::ErrorKind::FileTooLarge {
             ImageRefusal::TooLarge
         } else {
             ImageRefusal::InstallUnreadable
         }
-    })?;
-    if !digest.eq_ignore_ascii_case(expected) {
-        return Err(ImageRefusal::DigestMismatch);
-    }
-    Ok(())
+    })
 }
 
 /// Open the executable at `path` the way a launch will (a local, regular,
-/// reparse-free file held against writes) and check its digest. The launch
+/// reparse-free file held against writes) and hash it. The launch
 /// check reports from this without copying anything.
 #[cfg(windows)]
-fn windows_capture(path: &Path, digest: &str) -> Result<subc_os::ExecutableCapture, ImageRefusal> {
+fn windows_capture(path: &Path) -> Result<(subc_os::ExecutableCapture, String), ImageRefusal> {
     let capture = subc_os::ExecutableCapture::open_local_immutable(path)
         .map_err(|_| ImageRefusal::InstallUnreadable)?;
-    verify_held_digest(capture.file(), digest)?;
-    Ok(capture)
+    let digest = image_digest(capture.file())?;
+    Ok((capture, digest))
 }
 
 /// The Windows counterpart of the Linux sealed memfd: copy the held bytes of
-/// the file at `path` into a new daemon-made file under `folder` and check
-/// the digest of that copy while it is held against writes and deletion.
+/// the file at `path` into a new daemon-made file under `folder` and hash
+/// the copy while it is held against writes and deletion.
 /// The launch then runs the copy, so what runs is exactly what was hashed,
 /// whatever happens to the original path or any image cached for it.
 #[cfg(windows)]
 fn windows_private_copy(
     folder: Option<PathBuf>,
     anchor: Option<PathBuf>,
-) -> impl Fn(&Path, &str) -> Result<subc_os::PrivateExecutableCopy, ImageRefusal> + Send + 'static {
-    move |path, digest| {
+) -> impl Fn(&Path) -> Result<(subc_os::PrivateExecutableCopy, String), ImageRefusal> + Send + 'static
+{
+    move |path| {
         let folder = folder.as_deref().ok_or(ImageRefusal::CopyFailed)?;
         let anchor = anchor.as_deref().ok_or(ImageRefusal::CopyFailed)?;
         subc_os::windows_acl::create_private_dir(folder).map_err(|error| {
@@ -1506,8 +1503,8 @@ fn windows_private_copy(
                     ImageRefusal::CopyFailed
                 }
             })?;
-        verify_held_digest(copy.file(), digest)?;
-        Ok(copy)
+        let digest = image_digest(copy.file())?;
+        Ok((copy, digest))
     }
 }
 

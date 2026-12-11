@@ -129,6 +129,7 @@ pub struct RuntimeOwner {
     settings_changed: tokio::sync::watch::Sender<u64>,
     route_policy_authority: std::sync::OnceLock<std::sync::Arc<dyn RoutePolicyAuthority>>,
     mark_publisher: std::sync::OnceLock<std::sync::Arc<dyn mark::MarkPublisher>>,
+    pub(crate) origin_rechecks: std::sync::Arc<crate::program_origin::recheck::OriginRechecks>,
     binding_retirements: Mutex<BTreeMap<usize, Box<dyn Fn() + Send + Sync>>>,
     canceled_approvals: Mutex<Vec<u64>>,
     // Reader and Drop callbacks must not wait behind a keychain or disk check.
@@ -1226,6 +1227,7 @@ impl RuntimeOwner {
             settings_changed: tokio::sync::watch::channel(0).0,
             route_policy_authority: std::sync::OnceLock::new(),
             mark_publisher: std::sync::OnceLock::new(),
+            origin_rechecks: Default::default(),
             binding_retirements: Mutex::new(BTreeMap::new()),
             canceled_approvals: Mutex::new(Vec::new()),
             approval_request_index: Mutex::new(HashMap::new()),
@@ -1292,6 +1294,16 @@ impl RuntimeOwner {
 
     pub(crate) fn notify_delivery_changed(&self) {
         self.delivery_changed.notify_one();
+    }
+
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn assert_origin_read_unlocked_for_test(&self) {
+        // Delivery lives under the same mutex as the rest of the owner state.
+        assert!(
+            self.inner.try_lock().is_ok(),
+            "configuration or delivery lock held during origin read"
+        );
+        crate::forwarding::assert_forwarding_unlocked("an origin evidence read");
     }
 
     pub(crate) fn retain_writer_lock(

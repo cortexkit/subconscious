@@ -28,6 +28,7 @@ fn allocate_spawn(
         std::sync::Arc<crate::spawn_authority::SpawnAuthorityRecord>,
         bool,
     )>,
+    admitted_unstamped: bool,
     program: Option<super::admission::AdmittedProgram>,
 ) -> Result<DeliverySpawn> {
     #[cfg(test)]
@@ -52,6 +53,7 @@ fn allocate_spawn(
         deadline: at + register + health + CONFIG_WARMUP_SLACK,
         authority,
         stamped,
+        admitted_unstamped,
         program,
     })
 }
@@ -121,13 +123,60 @@ pub struct DeliverySpawn {
     deadline: tokio::time::Instant,
     /// The launch's spawn authority record, when the supervisor launched it.
     authority: Option<std::sync::Arc<crate::spawn_authority::SpawnAuthorityRecord>>,
-    /// The stamped store gated this module when the spawn was admitted. Only
-    /// such a spawn can ever carry the first-party mark.
+    /// The stamped store gated this module when the spawn was admitted.
     stamped: bool,
+    /// True only when the loaded store was Unstamped at admission.
+    admitted_unstamped: bool,
     /// The program the spawn was admitted under, when the stamped store
     /// gated its module. A placement or approval that supersedes it rules
     /// the spawn out of the mark.
     program: Option<super::admission::AdmittedProgram>,
+}
+
+/// Store facts checked before an adopted child's resume HELLO is published.
+#[derive(Clone, Copy)]
+pub(crate) struct ResumeAdmissionSnapshot((StoreState, u64, bool, u64));
+
+pub(crate) struct ResumeDeliveryCommit<'a> {
+    state: std::sync::MutexGuard<'a, OwnerState>,
+    snapshot: ResumeAdmissionSnapshot,
+}
+
+impl ResumeDeliveryCommit<'_> {
+    pub(crate) fn commit(
+        &mut self,
+        module: &str,
+        admission: &super::admission::SpawnAdmission,
+        at: tokio::time::Instant,
+        register: Duration,
+        health: Duration,
+        authority: std::sync::Arc<crate::spawn_authority::SpawnAuthorityRecord>,
+    ) -> Result<DeliverySpawn> {
+        if super::store_witness(&self.state.store) != self.snapshot.0 {
+            return Err(GateError::new(
+                "config_delivery_deferred",
+                "configuration publication changed during resume",
+            ));
+        }
+        let (store, _) = self.state.store.loaded_admission_state();
+        let spawn = allocate_spawn(
+            &mut self.state,
+            module,
+            admission.generation(),
+            at,
+            register,
+            health,
+            Some((authority, admission.gated() && store == StoreState::Stamped)),
+            store == StoreState::Unstamped,
+            admission.admitted_program(),
+        )?;
+        self.state.delivery.track_mark(&spawn);
+        self.state
+            .delivery
+            .unregistered_children
+            .insert((module.into(), true), spawn.clone());
+        Ok(spawn)
+    }
 }
 
 impl DeliverySpawn {
@@ -144,6 +193,9 @@ impl DeliverySpawn {
     }
     pub(crate) fn stamped(&self) -> bool {
         self.stamped
+    }
+    pub(crate) fn admitted_unstamped(&self) -> bool {
+        self.admitted_unstamped
     }
     pub(super) fn admitted_program(&self) -> Option<&super::admission::AdmittedProgram> {
         self.program.as_ref()
@@ -206,10 +258,13 @@ impl DeliveryState {
             ..Self::new(generation)
         };
     }
-    /// Remember `spawn` for the mark sweep when it was admitted under the
-    /// stamp with an authority record.
+    /// Remember a spawn with an authority record admitted under either mark rule.
     pub(super) fn track_mark(&mut self, spawn: &DeliverySpawn) {
-        let Some(record) = spawn.authority.as_ref().filter(|_| spawn.stamped) else {
+        let Some(record) = spawn
+            .authority
+            .as_ref()
+            .filter(|_| spawn.stamped || spawn.admitted_unstamped)
+        else {
             return;
         };
         if !self
@@ -1194,10 +1249,9 @@ impl RuntimeOwner {
             self,
         );
         state.store.check()?;
-        // Admission under the stamped gate is the only way to the mark: a
-        // stamp never marks a child admitted before it.
-        let stamped = admission.gated()
-            && state.store.loaded_admission_state().0 == crate::config_store::StoreState::Stamped;
+        let (store, _) = state.store.loaded_admission_state();
+        let stamped = admission.gated() && store == StoreState::Stamped;
+        let admitted_unstamped = store == StoreState::Unstamped;
         let spawn = allocate_spawn(
             &mut state,
             module,
@@ -1206,14 +1260,59 @@ impl RuntimeOwner {
             register,
             health,
             authority.map(|record| (record, stamped)),
+            admitted_unstamped,
             admission.admitted_program(),
         )?;
+        if spawn.admitted_unstamped() {
+            if let Some(record) = spawn.authority() {
+                if record.record_unstamped_admission() {
+                    self.lower_unstamped_origin(record);
+                }
+            }
+        }
         state.delivery.track_mark(&spawn);
         state
             .delivery
             .unregistered_children
             .insert((module.into(), active), spawn.clone());
         Ok(Some(spawn))
+    }
+
+    pub(crate) fn prepare_resume_delivery(&self) -> Result<ResumeAdmissionSnapshot> {
+        let mut state = OwnerGuard::new(self.try_resume_delivery_state()?, self);
+        state.store_read(crate::config_store::ConfigStore::check)?;
+        Ok(ResumeAdmissionSnapshot(super::store_witness(&state.store)))
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn enter_recovery_during_resume_for_test(&self) {
+        self.lock()
+            .unwrap()
+            .store
+            .enter_recovery("configuration changed after resume preparation");
+    }
+
+    pub(crate) fn lock_resume_delivery(
+        &self,
+        snapshot: ResumeAdmissionSnapshot,
+    ) -> Result<ResumeDeliveryCommit<'_>> {
+        Ok(ResumeDeliveryCommit {
+            state: self.try_resume_delivery_state()?,
+            snapshot,
+        })
+    }
+
+    fn try_resume_delivery_state(&self) -> Result<std::sync::MutexGuard<'_, OwnerState>> {
+        crate::forwarding::assert_forwarding_unlocked("the configuration owner's state");
+        self.inner.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::Poisoned(_) => {
+                GateError::new("config_unavailable", "configuration owner is poisoned")
+            }
+            std::sync::TryLockError::WouldBlock => GateError::new(
+                "config_delivery_deferred",
+                "configuration publication is busy",
+            ),
+        })
     }
 
     #[cfg(test)]
@@ -1346,6 +1445,7 @@ impl RuntimeOwner {
             register_timeout,
             first_health_budget,
             None,
+            false,
             admission.admitted_program(module),
         )
         .map(Some)

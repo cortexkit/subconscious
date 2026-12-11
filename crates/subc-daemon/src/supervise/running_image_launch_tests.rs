@@ -1,0 +1,497 @@
+use super::*;
+use crate::program_origin::unstamped::tests::{component, publish, release_test_sandbox};
+use serde_json::json;
+use std::fs;
+use subc_protocol::peer::CallerOrigin;
+
+fn launch_rig() -> (impl Drop, Arc<RuntimeOwner>, Supervisor) {
+    let (rig, owner) = RuntimeOwner::unstamped_for_test();
+    let handle = SupervisorHandle::new();
+    handle.capture_registration_channels_for_test();
+    let supervisor = Supervisor::new_for_test(
+        Arc::new(Registry::default()),
+        RestartPolicy::new(0, Duration::ZERO),
+    )
+    .with_handle(handle)
+    .with_config_runtime(owner.clone());
+    (rig, owner, supervisor)
+}
+
+fn sign(root: &std::path::Path, executable: &std::path::Path) {
+    let name = executable.file_name().unwrap().to_str().unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(executable).unwrap()));
+    publish(
+        &root.join("data/cortexkit/release-index"),
+        &json!({"widget": component(json!("1.0.0"), name, &hash)}),
+        true,
+    );
+}
+
+fn copy_distinct_image(original: &std::path::Path, replacement: &std::path::Path) {
+    fs::copy(original, replacement).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+
+        // Appending bytes changes the signed digest without changing the ELF
+        // image's behavior or relying on a program's executable name.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(replacement)
+            .unwrap()
+            .write_all(b"second fixture image")
+            .unwrap();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Use a distinct signature without relocating a system executable,
+        // which can exit before the suspended-image check.
+        assert!(std::process::Command::new("/usr/bin/codesign")
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--identifier",
+                "org.cortexkit.recheck-v2"
+            ])
+            .arg(replacement)
+            .status()
+            .unwrap()
+            .success());
+    }
+}
+
+fn image_spec(program: PathBuf, args: Vec<String>) -> ModuleSpec {
+    ModuleSpec {
+        module_id: "release-image".into(),
+        program,
+        script: None,
+        args,
+        env: vec![],
+        reserved: false,
+        reserved_prefixes: vec![],
+        protocol: ModuleProtocol::Subc,
+        overlap: Default::default(),
+        carry_containment: false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn shell_spec(program: PathBuf, command: String) -> ModuleSpec {
+    image_spec(program, vec!["-c".into(), command])
+}
+
+async fn launch(supervisor: &Supervisor, spec: &ModuleSpec) -> SupervisedChild {
+    spawn_child_in_slot_async(spec, &supervisor.runtime_config(), SpawnRole::Plain, false)
+        .await
+        .unwrap()
+}
+
+async fn origin_and_stop(mut child: SupervisedChild) -> CallerOrigin {
+    let status = child.try_wait().unwrap();
+    assert!(
+        status.is_none(),
+        "proof must not refuse launch: {status:?}, {:?}",
+        child.spawn_failure
+    );
+    let authority = child.config_delivery.as_ref().unwrap().authority().unwrap();
+    let _ = finished_image_proof(authority).await;
+    let origin = authority.capture().unwrap().origin;
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "proof must not refuse launch"
+    );
+    let _ = child.start_admission_kill();
+    child.wait().await.unwrap();
+    origin
+}
+
+#[tokio::test]
+async fn origin_recheck_floor_lowers_v1_after_replacing_its_program_but_not_running_v2() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::origin_recheck_floor_lowers_v1_after_replacing_its_program_but_not_running_v2"
+    )) else {
+        return;
+    };
+    let program = sandbox.join("program");
+    let replacement = sandbox.join("replacement");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &program,
+    )
+    .unwrap();
+    copy_distinct_image(&program, &replacement);
+    sign(&sandbox, &program);
+
+    let (_rig, owner, supervisor) = launch_rig();
+    let mut spec = image_spec(program.clone(), vec!["60".into()]);
+    let mut v1 = launch(&supervisor, &spec).await;
+    #[cfg(target_os = "macos")]
+    v1.confirm_privacy_exec().await;
+    let first = mark_image_for_recheck(&owner, &v1).await;
+
+    fs::rename(replacement, &program).unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(&program).unwrap()));
+    let mut widget = component(json!("2.0.0"), "program", &hash);
+    widget["min_version"] = json!("2.0.0");
+    publish(
+        &sandbox.join("data/cortexkit/release-index"),
+        &json!({"widget": widget}),
+        true,
+    );
+    spec.module_id = "release-image-v2".into();
+    let mut v2 = launch(&supervisor, &spec).await;
+    #[cfg(target_os = "macos")]
+    v2.confirm_privacy_exec().await;
+    let second = mark_image_for_recheck(&owner, &v2).await;
+
+    let before_poll = crate::program_origin::unstamped::next_origin_read_sequence();
+    let worker = tokio::spawn(owner.origin_rechecks.clone().run(Arc::downgrade(&owner)));
+    owner.origin_rechecks.poll_settings_tick();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while [&first, &second].into_iter().any(|spawn| {
+            spawn
+                .origin_recheck_input(before_poll, false, false)
+                .is_some()
+        }) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both live spawns must be rechecked");
+    assert_eq!(first.capture().unwrap().origin, CallerOrigin::Other);
+    assert!(second.first_party());
+    assert!(v1.try_wait().unwrap().is_none());
+    assert!(v2.try_wait().unwrap().is_none());
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+    for mut child in [v1, v2] {
+        let _ = child.start_admission_kill();
+        child.wait().await.unwrap();
+    }
+}
+
+async fn mark_image_for_recheck(
+    owner: &RuntimeOwner,
+    child: &SupervisedChild,
+) -> Arc<crate::spawn_authority::SpawnAuthorityRecord> {
+    let delivery = child.config_delivery.as_ref().unwrap();
+    let authority = delivery.authority().unwrap();
+    finished_image_proof(authority).await;
+    assert!(authority
+        .freeze_declarations(Default::default(), true, Some(false))
+        .is_some());
+    owner.mark_ready(delivery).unwrap();
+    assert!(authority.first_party());
+    authority.clone()
+}
+
+#[tokio::test]
+async fn unstamped_image_swap_and_restore_stays_other() {
+    let Some(root) = release_test_sandbox(concat!(
+        module_path!(),
+        "::unstamped_image_swap_and_restore_stays_other"
+    )) else {
+        return;
+    };
+    let cases = if cfg!(target_os = "linux") {
+        &[(false, false), (true, false), (true, true)][..]
+    } else {
+        &[(false, false), (true, false)][..]
+    };
+    for &(restore, reexec) in cases {
+        let run = root.join(format!("swap-{restore}-{reexec}"));
+        fs::create_dir_all(&run).unwrap();
+        let program = run.join("program");
+        let saved = run.join("original");
+        let replacement = run.join("replacement");
+        #[cfg(target_os = "linux")]
+        let marker = run.join("replacement-ran");
+        #[cfg(target_os = "linux")]
+        fs::copy("/bin/sh", &program).unwrap();
+        #[cfg(target_os = "macos")]
+        fs::copy(
+            crate::config_gate::program::native_fixture_for_test(),
+            &program,
+        )
+        .unwrap();
+        #[cfg(target_os = "linux")]
+        let hashed = subc_os::file_identity(&program).unwrap();
+        #[cfg(target_os = "linux")]
+        fs::copy("/bin/sh", &replacement).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let image = run.join("replacement-image");
+            copy_distinct_image(&program, &image);
+            std::os::unix::fs::symlink(image, &replacement).unwrap();
+        }
+        sign(&root, &program);
+
+        let (_rig, owner, supervisor) = launch_rig();
+        let moved = (program.clone(), saved.clone());
+        owner.set_spawn_exec_hook_for_test(move || {
+            fs::rename(&moved.0, &moved.1).unwrap();
+            fs::rename(replacement, &moved.0).unwrap();
+        });
+        #[cfg(target_os = "linux")]
+        if restore {
+            let moved = (program.clone(), saved.clone());
+            supervisor.set_admission_hook_for_test(move |_, stage, _| {
+                if stage == "before_image_binding" {
+                    fs::rename(&moved.1, &moved.0).unwrap();
+                }
+                true
+            });
+        }
+        #[cfg(target_os = "linux")]
+        let stay_alive = "while :; do /bin/sleep 1; done";
+        #[cfg(target_os = "linux")]
+        let shell = if reexec {
+            // If the replacement ever runs, it leaves a marker even if it
+            // immediately re-execs the original image under the same PID.
+            format!(
+                "if [ /proc/$$/exe -ef '{replacement_inode}' ]; then printf ran > '{marker}'; \
+                exec '{original_inode}' -c '{stay_alive}'; fi; {stay_alive}",
+                original_inode = run.join("original-inode").display(),
+                replacement_inode = run.join("replacement-inode").display(),
+                marker = marker.display()
+            )
+        } else {
+            stay_alive.into()
+        };
+        #[cfg(target_os = "linux")]
+        if reexec {
+            // Preserve a name for the replacement's inode after the configured name is restored.
+            fs::hard_link(run.join("replacement"), run.join("replacement-inode")).unwrap();
+            fs::hard_link(&program, run.join("original-inode")).unwrap();
+        }
+        #[cfg(target_os = "linux")]
+        let child = launch(&supervisor, &shell_spec(program.clone(), shell)).await;
+        #[cfg(target_os = "macos")]
+        let child = {
+            let mut child =
+                launch(&supervisor, &image_spec(program.clone(), vec!["60".into()])).await;
+            if restore {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !subc_os::privacy_identity::SuspendedSignature::is_suspended(child.pid)
+                        .unwrap()
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                fs::rename(saved, program).unwrap();
+            }
+            child.confirm_privacy_exec().await;
+            child
+        };
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            subc_os::opened_process_executable_identity(child.pid).unwrap(),
+            hashed
+        );
+        assert_eq!(origin_and_stop(child).await, CallerOrigin::Other);
+        #[cfg(target_os = "linux")]
+        assert!(
+            !marker.exists(),
+            "replacement ran before the image observation"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn unstamped_image_in_place_write_after_hash_stays_other() {
+    use std::io::Write;
+
+    let Some(root) = release_test_sandbox(concat!(
+        module_path!(),
+        "::unstamped_image_in_place_write_after_hash_stays_other"
+    )) else {
+        return;
+    };
+    let program = root.join("program");
+    fs::copy("/bin/sh", &program).unwrap();
+    sign(&root, &program);
+    let hashed = subc_os::file_identity(&program).unwrap();
+    let (_rig, owner, supervisor) = launch_rig();
+    let path = program.clone();
+    owner.set_spawn_exec_hook_for_test(move || {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(b"changed after hashing")
+            .unwrap();
+    });
+    let child = launch(
+        &supervisor,
+        &shell_spec(program, "while :; do /bin/sleep 1; done".into()),
+    )
+    .await;
+    assert_eq!(
+        subc_os::opened_process_executable_identity(child.pid).unwrap(),
+        hashed
+    );
+    assert_eq!(origin_and_stop(child).await, CallerOrigin::Other);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn unstamped_image_macos_verification_failure_resumes_and_non_candidate_is_unsuspended() {
+    let Some(root) = release_test_sandbox(concat!(
+        module_path!(),
+        "::unstamped_image_macos_verification_failure_resumes_and_non_candidate_is_unsuspended"
+    )) else {
+        return;
+    };
+    let program = root.join("program");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &program,
+    )
+    .unwrap();
+    let (_rig, _owner, supervisor) = launch_rig();
+    for candidate in [false, true] {
+        if candidate {
+            sign(&root, &program);
+        }
+        let marker = root.join(format!("ran-{candidate}"));
+        let args = vec![
+            "mark-sleep".into(),
+            "unused".into(),
+            marker.to_string_lossy().into_owned(),
+        ];
+        let mut child = launch(&supervisor, &image_spec(program.clone(), args)).await;
+        let privacy = child.privacy_exec.as_mut().unwrap();
+        assert_eq!(privacy.checks_origin(), candidate);
+        if candidate {
+            privacy.force_origin_failure();
+            assert!(!marker.exists(), "module ran before its suspended check");
+        }
+        child.confirm_privacy_exec().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fs::read(&marker).as_deref().ok() != Some(b"started\n") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "candidate={candidate} module did not run: {:?}, {:?}",
+                child.try_wait(),
+                child.spawn_failure
+            )
+        });
+        assert_eq!(origin_and_stop(child).await, CallerOrigin::Other);
+    }
+}
+
+#[cfg(feature = "dev-placement")]
+#[tokio::test]
+async fn dev_placement_launch_marks_without_index_and_rollback_uses_only_release() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::program_origin::unstamped::tests::watch_evidence_reads;
+
+    let Some(root) = release_test_sandbox(concat!(
+        module_path!(),
+        "::dev_placement_launch_marks_without_index_and_rollback_uses_only_release"
+    )) else {
+        return;
+    };
+    let program = root.join("program");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &program,
+    )
+    .unwrap();
+    let (_rig, owner, supervisor) = launch_rig();
+    let spec = image_spec(program.clone(), vec!["sleep".into()]);
+    let placement = root.join("data/cortexkit/run/dev-origin/release-image.json");
+    fs::create_dir_all(placement.parent().unwrap()).unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(&program).unwrap()));
+    fs::write(
+        &placement,
+        format!(
+            "{{\"schema\":1,\"module_id\":\"release-image\",\"program_sha256\":\"{hash}\",\"published_commit\":\"{}\"}}\n",
+            "a".repeat(40)
+        ),
+    )
+    .unwrap();
+    assert!(!root.join("data/cortexkit/release-index").exists());
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let watched = (placement.clone(), reads.clone(), owner.clone());
+    watch_evidence_reads(move |path| {
+        if path == watched.0 {
+            watched.2.assert_origin_read_unlocked_for_test();
+            watched.1.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    #[allow(unused_mut)]
+    let mut child = launch(&supervisor, &spec).await;
+    #[cfg(target_os = "macos")]
+    {
+        assert!(child.privacy_exec.as_ref().unwrap().checks_origin());
+        child.confirm_privacy_exec().await;
+    }
+    let delivery = child.config_delivery.as_ref().unwrap();
+    let authority = delivery.authority().unwrap();
+    finished_image_proof(authority).await;
+    let requested = serde_json::from_value(json!({"provider":{"operation":"read"}})).unwrap();
+    assert!(authority
+        .freeze_declarations(requested, true, Some(false))
+        .is_some());
+    let before_ready = authority.capture().unwrap();
+    assert_eq!(before_ready.origin, CallerOrigin::Development);
+    assert!(!before_ready.first_party);
+    assert!(before_ready.approved.entries.is_empty());
+    owner.mark_ready(delivery).unwrap();
+    let ready = authority.capture().unwrap();
+    assert!(ready.first_party);
+    assert!(ready.approved.entries.contains_key("provider"));
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        1,
+        "activation must not reread placement evidence"
+    );
+    assert_eq!(origin_and_stop(child).await, CallerOrigin::Development);
+
+    fs::remove_file(&placement).unwrap();
+    #[allow(unused_mut)]
+    let mut rolled_back = launch(&supervisor, &spec).await;
+    #[cfg(target_os = "macos")]
+    rolled_back.confirm_privacy_exec().await;
+    assert_eq!(origin_and_stop(rolled_back).await, CallerOrigin::Other);
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+
+    sign(&root, &program);
+    for placed in [false, true] {
+        if placed {
+            fs::write(
+                &placement,
+                serde_json::to_vec(&json!({
+                    "schema": 1,
+                    "module_id": spec.module_id,
+                    "program_sha256": hash,
+                    "published_commit": "a".repeat(40),
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        #[allow(unused_mut)]
+        let mut child = launch(&supervisor, &spec).await;
+        #[cfg(target_os = "macos")]
+        child.confirm_privacy_exec().await;
+        assert_eq!(origin_and_stop(child).await, CallerOrigin::Release);
+    }
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        2,
+        "release takes precedence at start"
+    );
+}

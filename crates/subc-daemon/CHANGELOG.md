@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.63.0
+
+- On unstamped installs, mark a ready supervised module as first-party after
+  verifying its running image against the signed kept release index. Its own
+  registration-channel HELLO must declare that it does not host third-party
+  code. Legacy nonce registrations and launches with loader environment
+  variables do not qualify. When the mark is activated, the daemon approves
+  the provider declarations requested in the verified module's HELLO. A
+  process adopted during a daemon upgrade stays unmarked until the module
+  restarts and the new launch can be verified.
+- Recheck verified release spawns when the current index changes and every ten
+  minutes. A withdrawal permanently clears that spawn's origin and grants
+  without restarting it or affecting other spawns.
+- Development daemons also accept placement records published before a fleet
+  restart, with signed release evidence taking precedence. A changed placement
+  record clears that spawn's origin and first-party grants. Release builds
+  do not include the placement reader.
+- `app.open` can verify an installed desktop app against kept signed history
+  after a module-only upgrade. Platform release floors and current index version
+  bounds still apply. On Windows, the kept index's `current` pointer can be a
+  regular file or a legacy symlink.
+
 ## 0.62.0
 
 - Allow trusted desktops to request local presence before approving a request from another computer. Validate both display fields before showing the prompt.

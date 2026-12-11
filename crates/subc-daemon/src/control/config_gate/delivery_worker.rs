@@ -81,9 +81,12 @@ impl ControlHandler {
         let changed = owner.delivery_notifications();
         let handler = Arc::downgrade(self);
         let projects = owner.project_settings_enabled();
+        let rechecks = owner.origin_rechecks.clone();
+        let recheck_owner = Arc::downgrade(owner);
         Some(tokio::spawn(async move {
             let mut settings = JoinSet::new();
             settings.spawn(poll_settings(handler.clone(), projects));
+            settings.spawn(rechecks.run(recheck_owner));
             let mut tasks = JoinSet::new();
             let mut wakes = HashMap::<ConnectionId, Arc<Notify>>::new();
             let recording = Arc::new(std::sync::Mutex::new(HashSet::<String>::new()));
@@ -455,6 +458,7 @@ async fn poll_settings(handler: std::sync::Weak<ControlHandler>, projects: bool)
             _ = poll.tick() => {
                 let Some(control) = handler.upgrade() else { break };
                 let Some(owner) = &control.config_runtime else { break };
+                owner.origin_rechecks.poll_settings_tick();
                 let _ = owner.on_blocking(|owner| owner.poll_store_integrity()).await;
                 #[cfg(all(test, unix))]
                 if let Some(idle) = &control.settings_poll_test_idle {

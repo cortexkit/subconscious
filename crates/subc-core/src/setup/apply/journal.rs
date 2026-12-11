@@ -324,6 +324,13 @@ impl SetupBackend {
                 self.prepare_install_apply(plan)?;
             }
         }
+        let publication = !uninstall
+            && (removals.is_empty()
+                || !groups.is_empty()
+                || !message_plane.is_empty()
+                || monitor.is_some())
+            && self.artifacts.observed_index().is_some();
+        let mut pending_index = publication;
         let mut unchanged = Vec::new();
         let mut offer_recovery = !uninstall && plan.validation.contains(&Component::Claustrum);
         for component in Component::ALL {
@@ -338,6 +345,9 @@ impl SetupBackend {
                 }
                 // The vault owns the keys and grants. Commit the vault before
                 // touching them or starting the bus, even when it had no writes.
+                if !message_plane.is_empty() && std::mem::take(&mut pending_index) {
+                    self.publish_observed_index()?;
+                }
                 for operation in std::mem::take(&mut message_plane) {
                     check_stop(stopping)?;
                     if let SetupOperation::GrantComponentVault { component } = operation {
@@ -407,13 +417,27 @@ impl SetupBackend {
                 permission_repair: false,
             };
             check_stop(stopping)?;
+            // A skipped engine deliberately rolls back its own journal and
+            // setup continues with other parts. Keep the shared index separate.
+            if component == Component::Synapse
+                && installs_program
+                && std::mem::take(&mut pending_index)
+            {
+                self.publish_observed_index()?;
+            }
             self.inventory.start_transaction()?;
             // Vault credential initialization is idempotent vault-owned data.
             // A fresh vault must initialize before it can start; the journal
             // never stores a key or rolls back successfully created vault data.
             let applied = (|| {
+                if std::mem::take(&mut pending_index) {
+                    self.publish_observed_index()?;
+                }
                 if uninstall {
                     self.stop_before_uninstall()?;
+                    if super::super::install_lock::InstallHold::is_held(self.inventory.manifest()) {
+                        super::super::index_publication::unpublish(&mut self.inventory)?;
+                    }
                 }
                 // The probe runs with the signed worker binaries beside the engine,
                 // but before setup writes any Synapse settings or starts it.
@@ -511,6 +535,9 @@ impl SetupBackend {
             self.complete_part(component, &subplan.operations);
         }
         check_stop(stopping)?;
+        if pending_index {
+            self.publish_observed_index()?;
+        }
         if let Some(target) = monitor {
             check_monitor_ownership(&self.inventory, target)?;
             #[cfg(feature = "test-support")]
@@ -543,6 +570,32 @@ impl SetupBackend {
                 self.complete_unchanged_part(component);
             }
         }
+        if publication
+            && super::super::install_lock::InstallHold::is_held(self.inventory.manifest())
+        {
+            super::super::index_publication::prune(self.inventory.manifest());
+        }
+        if uninstall && super::super::install_lock::InstallHold::is_held(self.inventory.manifest())
+        {
+            super::super::index_publication::remove_after_uninstall(self.inventory.manifest())?;
+        }
+        Ok(())
+    }
+
+    fn publish_observed_index(&mut self) -> Result<(), String> {
+        if let Some(index) = self.artifacts.observed_index() {
+            super::super::index_publication::publish(&mut self.inventory, index)?;
+        }
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn finish_unchanged_install(&mut self, uninstall: bool) -> Result<(), String> {
+        if uninstall {
+            return super::super::index_publication::uninstall_remaining_index(&mut self.inventory);
+        }
+        self.publish_observed_index()?;
+        super::super::index_publication::prune(self.inventory.manifest());
         Ok(())
     }
 
@@ -670,6 +723,13 @@ impl SetupBackend {
     }
 
     fn remove_component_binaries(&mut self, component: Component) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if component == Component::AlfonsoDesktop {
+            return super::super::uninstall::remove_desktop(
+                &mut self.inventory,
+                &mut Default::default(),
+            );
+        }
         for path in components::installation_binary_paths(component, &self.paths.binary_home) {
             debug_assert!(super::super::daemon_bundle::containing_bundle(&path).is_none());
             let owned =

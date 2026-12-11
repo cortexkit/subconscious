@@ -1,9 +1,11 @@
-use std::os::unix::fs::symlink;
+use std::fs;
 use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 
 use super::*;
+
+const SIGNATURE: &str = "index.json.sig";
 
 #[test]
 fn paths_follow_xdg_data_home() {
@@ -100,9 +102,7 @@ fn floor_is_reserved_and_the_environment_obeys_test_support() {
 // The installer uses a journal to perform this atomic swap and to restore the
 // previous link on failure. Only the test writer swaps links without a journal.
 fn swap(root: &Path, generation: &Path) {
-    let pending = root.join("pending");
-    symlink(generation, &pending).unwrap();
-    fs::rename(pending, current_path(root)).unwrap();
+    kept::swap_current(root, generation).unwrap();
 }
 
 fn stage(root: &Path, id: usize) -> PathBuf {
@@ -118,7 +118,13 @@ fn publish(root: &Path, id: usize) -> PathBuf {
     let old = current_generation(root).ok();
     let next = stage(root, id);
     swap(root, &next);
-    cleanup_generations(root, old.as_deref()).unwrap();
+    // Force evictions at known swaps to exercise reader retries. These test
+    // fixtures are unsigned, so they cannot model production retention ranks.
+    for name in kept::generation_names(root).unwrap() {
+        if name != next && old.as_ref() != Some(&name) {
+            fs::remove_dir_all(root.join(name)).unwrap();
+        }
+    }
     next
 }
 
@@ -128,33 +134,23 @@ fn assert_pair(pair: KeptPair, id: usize) {
 }
 
 #[test]
-fn kept_pair_staging_is_private_and_cleanup_retains_the_previous_generation() {
+fn kept_pair_legacy_cleanup_does_not_prune_without_inventory() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("release-index");
-    let first = publish(&root, 0);
-    let undone = stage(&root, 1);
-    assert_pair(read_kept_pair(&root).unwrap(), 0);
-    let staged = root.join(&undone);
-    let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(staged.clone()), 0o700);
-    assert_eq!(mode(staged.join(INDEX)), 0o600);
-    assert_eq!(mode(staged.join(SIGNATURE)), 0o600);
+    let first = stage(&root, 0);
+    let second = stage(&root, 1);
+    let current = stage(&root, 2);
+    swap(&root, &current);
 
-    swap(&root, &undone);
-    assert_pair(read_kept_pair(&root).unwrap(), 1);
-    swap(&root, &first);
-    let unrelated = root.join("other");
-    fs::create_dir(&unrelated).unwrap();
-    let next = publish(&root, 2);
-    assert_pair(read_kept_pair(&root).unwrap(), 2);
+    cleanup_generations(&root, Some(&second)).unwrap();
     assert!(root.join(first).is_dir());
-    assert!(root.join(next).is_dir());
-    assert!(unrelated.is_dir());
-    assert!(!staged.exists());
+    assert!(root.join(second).is_dir());
+    assert!(root.join(current).is_dir());
+    assert_pair(read_kept_pair(&root).unwrap(), 2);
 }
 
 #[test]
-fn kept_pair_missing_file_does_not_retry_the_same_generation() {
+fn kept_pair_missing_file_reopens_the_same_generation_once() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     assert_eq!(
@@ -166,7 +162,7 @@ fn kept_pair_missing_file_does_not_retry_the_same_generation() {
     let mut reads = 0;
     let result = read_with(root, || reads += 1);
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
-    assert_eq!(reads, 1);
+    assert_eq!(reads, 2);
 }
 
 fn read_across_evictions(evictions: usize) -> io::Result<KeptPair> {

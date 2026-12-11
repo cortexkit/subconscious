@@ -55,7 +55,8 @@
 //! activated. The readiness and acknowledgement facts the gate decides from
 //! are kept here, on the spawn they describe.
 //!
-//! Program origins are initialized from admission evidence before launch.
+//! Stamped origins are initialized from admission evidence before launch.
+//! Unstamped origins wait for the child's running-image proof.
 //! Requested declarations are frozen at HELLO; later approvals publish their
 //! new set and epoch together. Activation and lowering publish the mark under
 //! the same authority-state-before-forwarding lock order.
@@ -170,8 +171,7 @@ pub(crate) enum MarkStatus {
     /// The mark was lowered, or ruled out for good before activation (for
     /// example by an unstamp).
     Lowered,
-    /// The spawn can never be marked: it was admitted without a stamp, its
-    /// module is not gated, or its program's origin does not qualify.
+    /// The spawn does not meet the eligibility conditions for its store state.
     NotEligible,
     /// Waiting for the spawn to acknowledge its module's active generation.
     AwaitingAcknowledgement,
@@ -183,9 +183,92 @@ pub(crate) enum MarkStatus {
     AwaitingReadiness,
 }
 
+/// File evidence taken before exec, from the very descriptor held for launch.
+/// Keeping only the resulting facts lets Windows release its no-delete handle.
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // Read when deriving and rechecking an unstamped origin.
+pub(crate) struct CapturedProgram {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) resolved: std::path::PathBuf,
+    pub(crate) sha256: [u8; 32],
+    pub(crate) identity: subc_os::RetainedFileIdentity,
+}
+
+impl CapturedProgram {
+    pub(crate) fn read(
+        path: &std::path::Path,
+        resolved: &std::path::Path,
+        mut file: &std::fs::File,
+        identity: subc_os::RetainedFileIdentity,
+    ) -> std::io::Result<Self> {
+        use sha2::{Digest, Sha256};
+        use std::io::Seek;
+
+        file.rewind()?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut file, &mut hasher)?;
+        Ok(Self {
+            path: path.into(),
+            resolved: resolved.into(),
+            sha256: hasher.finalize().into(),
+            identity,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UnstampedLaunchEvidence {
+    pub(crate) admitted_unstamped: bool,
+    pub(crate) program: Option<CapturedProgram>,
+    pub(crate) eligible_for_origin: bool,
+    pub(crate) release: Option<crate::program_origin::unstamped::ReleaseEvidence>,
+    #[cfg(feature = "dev-placement")]
+    development: Option<crate::program_origin::dev_placement::DevelopmentEvidence>,
+    image_proof: UnstampedImageProof,
+    pub(crate) birth: Option<crate::supervise::ProcessIdentity>,
+    #[cfg(windows)]
+    pub(crate) windows_image: Option<Arc<subc_os::SpawnedImage>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum UnstampedImageProof {
+    #[default]
+    Other,
+    Pending(CallerOrigin),
+    Verified(CallerOrigin),
+}
+
+#[derive(Debug)]
+enum FrozenHello {
+    Channel {
+        hosts_third_party_code: Option<bool>,
+    },
+    LegacyPendingPublication,
+    LegacyPublished {
+        warned: bool,
+    },
+}
+
+impl UnstampedLaunchEvidence {
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn image_proof_pending(&self) -> bool {
+        matches!(self.image_proof, UnstampedImageProof::Pending(_))
+    }
+
+    /// Origin for an unstamped spawn before considering a withdrawal.
+    pub(crate) fn verified_origin(&self) -> CallerOrigin {
+        match self.image_proof {
+            UnstampedImageProof::Verified(origin) if self.admitted_unstamped => origin,
+            _ => CallerOrigin::Other,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct AuthorityState {
     origin: CallerOrigin,
+    unstamped_launch: UnstampedLaunchEvidence,
+    origin_read: Option<crate::program_origin::recheck::ReadState>,
     hosts_third_party_code: bool,
     stage: MarkStage,
     status: MarkStatus,
@@ -205,6 +288,22 @@ struct AuthorityState {
     approved: ApprovedDeclarations,
     approved_digests: std::collections::BTreeMap<String, String>,
     requested: Option<ProviderDeclarations>,
+    hello: Option<FrozenHello>,
+}
+
+impl AuthorityState {
+    fn unstamped_origin(&self) -> CallerOrigin {
+        if self.stage == MarkStage::Lowered
+            || matches!(
+                self.hello,
+                Some(FrozenHello::LegacyPendingPublication | FrozenHello::LegacyPublished { .. })
+            )
+        {
+            CallerOrigin::Other
+        } else {
+            self.unstamped_launch.verified_origin()
+        }
+    }
 }
 
 /// What [`SpawnAuthorityRecord::change_authority`] and
@@ -315,6 +414,8 @@ impl SpawnAuthorityRecord {
             module_id: module_id.to_owned(),
             state: Mutex::new(AuthorityState {
                 origin: CallerOrigin::Other,
+                unstamped_launch: UnstampedLaunchEvidence::default(),
+                origin_read: None,
                 hosts_third_party_code: true,
                 stage: MarkStage::Unmarked,
                 status: MarkStatus::AwaitingAcknowledgement,
@@ -328,6 +429,7 @@ impl SpawnAuthorityRecord {
                 approved: ApprovedDeclarations::none_approved(),
                 approved_digests: Default::default(),
                 requested: None,
+                hello: None,
             }),
         })
     }
@@ -361,8 +463,15 @@ impl SpawnAuthorityRecord {
         &self.module_id
     }
 
+    #[cfg(test)]
     pub(crate) fn approved(&self) -> ApprovedDeclarations {
         self.lock().approved.clone()
+    }
+
+    /// Read approvals while binding a registration, in record-before-forwarding
+    /// order so the bind cannot overwrite a concurrent mark publication.
+    pub(crate) fn with_approved<R>(&self, read: impl FnOnce(&ApprovedDeclarations) -> R) -> R {
+        read(&self.lock().approved)
     }
 
     /// Called before the child starts, while no registration or route can read it.
@@ -376,6 +485,201 @@ impl SpawnAuthorityRecord {
         state.origin = origin;
         state.hosts_third_party_code = hosts_third_party_code != Some(false);
         state.approved_digests = digests;
+    }
+
+    /// Enroll the spawn's origin evidence before admission, without waiting for
+    /// image proof. Evidence about the program on disk does not attest to the
+    /// running image or to the store state at admission.
+    pub(crate) fn record_unstamped_origin(
+        self: &Arc<Self>,
+        rechecks: &crate::program_origin::recheck::OriginRechecks,
+        program: Option<CapturedProgram>,
+        eligible_for_origin: bool,
+        release: Option<crate::program_origin::unstamped::ReleaseEvidence>,
+        #[cfg(feature = "dev-placement")] development: Option<
+            crate::program_origin::dev_placement::DevelopmentEvidence,
+        >,
+        candidate: Option<CallerOrigin>,
+    ) {
+        use crate::program_origin::recheck::ReadState;
+
+        let mut state = self.lock();
+        state.unstamped_launch.program = program;
+        state.unstamped_launch.eligible_for_origin = eligible_for_origin;
+        state.unstamped_launch.release = release;
+        #[cfg(feature = "dev-placement")]
+        {
+            state.unstamped_launch.development = development;
+        }
+        if eligible_for_origin {
+            if let Some(origin @ (CallerOrigin::Release | CallerOrigin::Development)) = candidate {
+                state.unstamped_launch.image_proof = UnstampedImageProof::Pending(origin);
+                let sequence = match origin {
+                    CallerOrigin::Release => {
+                        state.unstamped_launch.release.as_ref().map(|evidence| {
+                            tracing::trace!(
+                                generation = ?evidence.current_generation,
+                                pair_digest = ?evidence.current_pair_sha256,
+                                "enrolled unstamped release origin for recheck"
+                            );
+                            evidence.read_sequence
+                        })
+                    }
+                    #[cfg(feature = "dev-placement")]
+                    CallerOrigin::Development => state
+                        .unstamped_launch
+                        .development
+                        .as_ref()
+                        .map(|evidence| evidence.read_sequence),
+                    _ => None,
+                };
+                if let Some(sequence) = sequence {
+                    state.origin_read = Some(ReadState::new(sequence));
+                    drop(state);
+                    rechecks.enroll(self, sequence);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn origin_recheck_input(
+        &self,
+        changed_at: u64,
+        poll: bool,
+        timer: bool,
+    ) -> Option<crate::program_origin::recheck::OriginInput> {
+        use crate::program_origin::recheck::OriginInput;
+
+        let state = self.lock();
+        if !state.alive || !state.origin_read.as_ref()?.due(changed_at, poll, timer) {
+            return None;
+        }
+        let launch = &state.unstamped_launch;
+        if let Some(evidence) = &launch.release {
+            return Some(OriginInput::Release(
+                launch.program.clone()?,
+                evidence.matched.clone(),
+            ));
+        }
+        #[cfg(feature = "dev-placement")]
+        if let Some(evidence) = &launch.development {
+            return Some(OriginInput::Development(evidence.clone()));
+        }
+        None
+    }
+
+    /// The owner serializes application with admission and mark publication.
+    /// Before admission the read is recorded, but a stamped spawn is never lowered.
+    pub(crate) fn note_origin_recheck(
+        &self,
+        result: crate::program_origin::recheck::RecheckResult<'_>,
+        timer: bool,
+    ) -> bool {
+        let mut state = self.lock();
+        if !state.alive {
+            return false;
+        }
+        let withdrawn = state
+            .origin_read
+            .as_mut()
+            .is_some_and(|read| read.apply(result, timer));
+        withdrawn && state.unstamped_launch.admitted_unstamped && state.stage != MarkStage::Lowered
+    }
+
+    pub(crate) fn has_unstamped_image_candidate(&self) -> bool {
+        let state = self.lock();
+        state.unstamped_launch.admitted_unstamped
+            && !matches!(
+                state.unstamped_launch.image_proof,
+                UnstampedImageProof::Other
+            )
+    }
+
+    pub(crate) fn unstamped_origin_is_visible(&self) -> bool {
+        let state = self.lock();
+        state.alive
+            && state.unstamped_launch.admitted_unstamped
+            && state.unstamped_origin() != CallerOrigin::Other
+    }
+
+    /// Once the registry publishes a legacy HELLO, report any verified origin
+    /// that cannot be used because the module did not use its channel.
+    pub(crate) fn legacy_hello_published(&self) {
+        let mut state = self.lock();
+        if matches!(state.hello, Some(FrozenHello::LegacyPendingPublication)) {
+            state.hello = Some(FrozenHello::LegacyPublished { warned: false });
+        }
+        drop(state);
+        self.warn_if_legacy_hello_blocks_origin();
+    }
+
+    pub(crate) fn warn_if_legacy_hello_blocks_origin(&self) {
+        let mut state = self.lock();
+        if !state.alive
+            || state.stage == MarkStage::Lowered
+            || !state.unstamped_launch.admitted_unstamped
+            || state.unstamped_launch.verified_origin() == CallerOrigin::Other
+            || !matches!(
+                state.hello,
+                Some(FrozenHello::LegacyPublished { warned: false })
+            )
+        {
+            return;
+        }
+        state.hello = Some(FrozenHello::LegacyPublished { warned: true });
+        drop(state);
+        tracing::warn!(
+            module_id = self.module_id(),
+            "legacy nonce registration gets no first-party mark; the module must register through its supervised channel"
+        );
+    }
+
+    /// Complete a pending proof once, without reviving an exited or lowered spawn.
+    pub(crate) fn complete_unstamped_image_proof(&self, verified: bool) -> bool {
+        let mut state = self.lock();
+        let UnstampedImageProof::Pending(origin) = state.unstamped_launch.image_proof else {
+            return false;
+        };
+        if !state.alive || !state.unstamped_launch.admitted_unstamped {
+            return false;
+        }
+        state.unstamped_launch.image_proof = if verified && state.stage != MarkStage::Lowered {
+            UnstampedImageProof::Verified(origin)
+        } else {
+            UnstampedImageProof::Other
+        };
+        true
+    }
+
+    /// Delivery calls this only after checking the loaded store at admission.
+    pub(crate) fn record_unstamped_admission(&self) -> bool {
+        let mut state = self.lock();
+        state.unstamped_launch.admitted_unstamped = true;
+        state
+            .origin_read
+            .as_ref()
+            .is_some_and(|read| read.withdrawn)
+    }
+
+    pub(crate) fn record_spawn_birth(
+        &self,
+        birth: Option<crate::supervise::ProcessIdentity>,
+        #[cfg(windows)] windows_image: &Arc<subc_os::SpawnedImage>,
+    ) {
+        let mut state = self.lock();
+        let evidence = &mut state.unstamped_launch;
+        if evidence.admitted_unstamped {
+            evidence.birth = birth;
+            #[cfg(windows)]
+            {
+                evidence.windows_image = Some(Arc::clone(windows_image));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unstamped_launch_evidence(&self) -> UnstampedLaunchEvidence {
+        self.lock().unstamped_launch.clone()
     }
 
     /// Program eligibility is distinct from readiness and stamping. Hosting
@@ -398,10 +702,11 @@ impl SpawnAuthorityRecord {
         &self,
         requested: ProviderDeclarations,
     ) -> ProviderDeclarations {
-        self.freeze_declarations(requested).unwrap_or_default()
+        self.freeze_declarations(requested, true, None)
+            .unwrap_or_default()
     }
 
-    /// Freeze the spawn's request once and return the requested entries that
+    /// Freeze the spawn's HELLO request and hosting flag once. Return entries that
     /// differ from the saved approvals. Matching saved digests approve only
     /// the exact requested entries, never an entry left over from another
     /// process. `None` when this call froze nothing: the record is dead or an
@@ -409,6 +714,8 @@ impl SpawnAuthorityRecord {
     pub(crate) fn freeze_declarations(
         &self,
         requested: ProviderDeclarations,
+        via_channel: bool,
+        hosts_third_party_code: Option<bool>,
     ) -> Option<ProviderDeclarations> {
         let mut state = self.lock();
         if !state.alive || state.requested.is_some() {
@@ -416,7 +723,7 @@ impl SpawnAuthorityRecord {
         }
         let mut differing = ProviderDeclarations::new();
         let mut entries = ProviderDeclarations::new();
-        if state.origin == CallerOrigin::Development {
+        if !state.unstamped_launch.admitted_unstamped && state.origin == CallerOrigin::Development {
             for (provider, entry) in &requested {
                 if entry_digest(provider, entry).ok().as_ref()
                     == state.approved_digests.get(provider)
@@ -432,6 +739,13 @@ impl SpawnAuthorityRecord {
             entries,
         };
         state.requested = Some(requested);
+        state.hello = Some(if via_channel {
+            FrozenHello::Channel {
+                hosts_third_party_code,
+            }
+        } else {
+            FrozenHello::LegacyPendingPublication
+        });
         Some(differing)
     }
 
@@ -441,6 +755,7 @@ impl SpawnAuthorityRecord {
     pub(crate) fn unfreeze_refused_declarations(&self) {
         let mut state = self.lock();
         state.requested = None;
+        state.hello = None;
         state.approved = ApprovedDeclarations::none_approved();
     }
 
@@ -452,7 +767,10 @@ impl SpawnAuthorityRecord {
         publish: impl FnOnce(u64, bool, &ApprovedDeclarations) -> R,
     ) -> Option<R> {
         let mut state = self.lock();
-        if !state.alive || state.origin != CallerOrigin::Development {
+        if !state.alive
+            || state.unstamped_launch.admitted_unstamped
+            || state.origin != CallerOrigin::Development
+        {
             return None;
         }
         for (provider, entry) in entries {
@@ -503,7 +821,11 @@ impl SpawnAuthorityRecord {
             key: self.key(),
             epoch: state.epoch,
             first_party: state.stage == MarkStage::Marked,
-            origin: state.origin,
+            origin: if state.unstamped_launch.admitted_unstamped {
+                state.unstamped_origin()
+            } else {
+                state.origin
+            },
             approved: state.approved.clone(),
         })
     }
@@ -551,8 +873,8 @@ impl SpawnAuthorityRecord {
         true
     }
 
-    /// The facts the gate decides activation from. Origin and hosting
-    /// evidence are fixed before launch.
+    /// The facts the gate decides activation from. The stamped rule uses
+    /// admission evidence; the unstamped rule uses image proof and HELLO.
     pub(crate) fn mark_facts(&self) -> MarkFacts {
         let origin_qualifies = self.origin_qualifies_for_mark();
         let state = self.lock();
@@ -561,6 +883,17 @@ impl SpawnAuthorityRecord {
             marked: state.alive && state.stage == MarkStage::Marked,
             origin_qualifies: origin_qualifies
                 && (state.origin != CallerOrigin::Development || state.development_daemon),
+            admitted_unstamped: state.unstamped_launch.admitted_unstamped,
+            unstamped_origin_qualifies: matches!(
+                state.hello,
+                Some(FrozenHello::Channel {
+                    hosts_third_party_code: Some(false)
+                })
+            ) && match state.unstamped_origin() {
+                CallerOrigin::Release => true,
+                CallerOrigin::Development => state.development_daemon,
+                _ => false,
+            },
             ready: state.ready,
             acknowledged_active: state.acknowledged_active,
         }
@@ -581,17 +914,38 @@ impl SpawnAuthorityRecord {
         first_report
     }
 
-    /// Activate the mark: the gate found the spawn running its module's
-    /// active generation, ready, and qualified. `publish` publishes the mark
-    /// to the forwarding table while this record's state is held; the epoch is
-    /// not bumped and no route is closed. Happens at most once, and never for
-    /// a dead or lowered record. `true` when the mark was raised.
-    pub(crate) fn activate<E>(&self, publish: impl FnOnce() -> Result<(), E>) -> Result<bool, E> {
+    /// Activate the mark after the gate found the spawn eligible and ready.
+    /// Publish the mark and approved set under the record lock, without an epoch
+    /// bump or route closes. Never activates a dead or lowered record.
+    pub(crate) fn activate<E>(
+        &self,
+        publish: impl FnOnce(&ApprovedDeclarations) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let mut state = self.lock();
         if !state.alive || state.stage != MarkStage::Unmarked {
             return Ok(false);
         }
-        publish()?;
+        if state.unstamped_launch.admitted_unstamped {
+            let entries = state.requested.clone().unwrap_or_default();
+            let approved = ApprovedDeclarations {
+                digest: declarations_digest(&entries).expect("validated HELLO declarations"),
+                entries,
+            };
+            publish(&approved)?;
+            state.approved_digests = approved
+                .entries
+                .iter()
+                .map(|(provider, entry)| {
+                    (
+                        provider.clone(),
+                        entry_digest(provider, entry).expect("validated HELLO declarations"),
+                    )
+                })
+                .collect();
+            state.approved = approved;
+        } else {
+            publish(&state.approved)?;
+        }
         state.stage = MarkStage::Marked;
         state.status = MarkStatus::Marked;
         Ok(true)
@@ -600,22 +954,31 @@ impl SpawnAuthorityRecord {
     /// Lower the mark for good. A marked spawn's epoch is bumped and `publish`
     /// runs with the change while this record's state is held, to publish the
     /// epoch and select the routes to close. An unmarked spawn is only ruled
-    /// out of a later activation: nothing it attested changes, so nothing is
-    /// published and `None` is returned.
-    pub(crate) fn lower<R>(&self, publish: impl FnOnce(AuthorityChange) -> R) -> Option<R> {
+    /// out of a later activation, so no route is closed and `None` is returned.
+    pub(crate) fn lower<R>(
+        &self,
+        publish: impl FnOnce(AuthorityChange, &ApprovedDeclarations) -> R,
+    ) -> Option<R> {
         let mut state = self.lock();
         let was_marked = state.stage == MarkStage::Marked;
         state.stage = MarkStage::Lowered;
         state.status = MarkStatus::Lowered;
+        if state.unstamped_launch.admitted_unstamped {
+            state.approved = ApprovedDeclarations::none_approved();
+            state.approved_digests.clear();
+        }
         if !was_marked {
             return None;
         }
         state.epoch = state.epoch.saturating_add(1);
-        Some(publish(AuthorityChange {
-            epoch: state.epoch,
-            alive: state.alive,
-            first_party: false,
-        }))
+        Some(publish(
+            AuthorityChange {
+                epoch: state.epoch,
+                alive: state.alive,
+                first_party: false,
+            },
+            &state.approved,
+        ))
     }
 
     #[cfg(test)]
@@ -662,6 +1025,9 @@ pub(crate) struct MarkFacts {
     pub(crate) marked: bool,
     /// The program's origin qualifies on this daemon.
     pub(crate) origin_qualifies: bool,
+    pub(crate) admitted_unstamped: bool,
+    /// The spawn proved its unstamped origin and its own HELLO does not host code.
+    pub(crate) unstamped_origin_qualifies: bool,
     /// The spawn reported ready.
     pub(crate) ready: bool,
     /// The last active generation the spawn acknowledged.
@@ -758,16 +1124,16 @@ mod tests {
     #[test]
     fn spawn_authority_mark_activation_keeps_the_epoch_and_lowering_bumps_it() {
         let record = released(1);
-        assert_eq!(record.activate(|| Ok::<_, ()>(())), Ok(true));
+        assert_eq!(record.activate(|_| Ok::<_, ()>(())), Ok(true));
         assert!(record.first_party());
         assert_eq!(record.mark_status(), MarkStatus::Marked);
         assert_eq!(record.epoch_for_test(), INITIAL_AUTHORITY_EPOCH);
         assert!(record.capture().unwrap().first_party);
         // Activation happens once.
-        assert_eq!(record.activate(|| Ok::<_, ()>(())), Ok(false));
+        assert_eq!(record.activate(|_| Ok::<_, ()>(())), Ok(false));
 
         let change = record
-            .lower(|change| change)
+            .lower(|change, _| change)
             .expect("a marked spawn publishes");
         assert_eq!(
             change,
@@ -780,25 +1146,25 @@ mod tests {
         assert!(!record.first_party());
         assert_eq!(record.mark_status(), MarkStatus::Lowered);
         // After lowering the mark is never raised again.
-        assert_eq!(record.activate(|| Ok::<_, ()>(())), Ok(false));
-        assert!(record.lower(|change| change).is_none());
+        assert_eq!(record.activate(|_| Ok::<_, ()>(())), Ok(false));
+        assert!(record.lower(|change, _| change).is_none());
         assert_eq!(record.epoch_for_test(), INITIAL_AUTHORITY_EPOCH + 1);
     }
 
     #[test]
     fn spawn_authority_mark_failed_publication_leaves_the_record_unmarked() {
         let record = released(1);
-        assert_eq!(record.activate(|| Err("forwarding")), Err("forwarding"));
+        assert_eq!(record.activate(|_| Err("forwarding")), Err("forwarding"));
         assert!(!record.first_party());
-        assert_eq!(record.activate(|| Ok::<_, ()>(())), Ok(true));
+        assert_eq!(record.activate(|_| Ok::<_, ()>(())), Ok(true));
     }
 
     #[test]
     fn spawn_authority_mark_lowering_an_unmarked_record_rules_out_activation() {
         let record = released(1);
-        assert!(record.lower(|change| change).is_none());
+        assert!(record.lower(|change, _| change).is_none());
         assert_eq!(record.epoch_for_test(), INITIAL_AUTHORITY_EPOCH);
-        assert_eq!(record.activate(|| Ok::<_, ()>(())), Ok(false));
+        assert_eq!(record.activate(|_| Ok::<_, ()>(())), Ok(false));
         assert!(!record.first_party());
     }
 
@@ -806,7 +1172,7 @@ mod tests {
     fn spawn_authority_mark_dead_record_is_never_activated() {
         let record = released(1);
         drop(record.begin_retirement());
-        assert_eq!(record.activate(|| Ok::<_, ()>(())), Ok(false));
+        assert_eq!(record.activate(|_| Ok::<_, ()>(())), Ok(false));
         assert!(!record.mark_facts().unmarked);
     }
 
@@ -835,7 +1201,7 @@ mod tests {
             "vault".to_owned(),
             entry.clone(),
         )]));
-        assert_eq!(record.activate(|| Ok::<_, ()>(())), Ok(true));
+        assert_eq!(record.activate(|_| Ok::<_, ()>(())), Ok(true));
         let capture = |claim| CallerCapture {
             authority: record.capture().unwrap(),
             claim,

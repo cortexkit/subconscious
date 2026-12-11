@@ -1328,6 +1328,7 @@ mod tests {
         components.insert(
             "core".to_string(),
             super::super::release_index::IndexComponent {
+                min_version: None,
                 release: "subc-core-v0.99.0".to_string(),
                 version: Some("0.99.0".to_string()),
                 requires_core: None,
@@ -1338,6 +1339,7 @@ mod tests {
         components.insert(
             "aft".to_string(),
             super::super::release_index::IndexComponent {
+                min_version: None,
                 release: "v0.99.0".to_string(),
                 version: Some("0.99.0".to_string()),
                 requires_core: None,

@@ -33,6 +33,7 @@ data home is refused instead of being resolved against the working directory
 | `<profile>\AppData\Local\cortexkit\run\subc-connection.json` (Windows, temporary-directory fallback only) | The same information, at a location found without the environment (section 2). | The daemon at start; optional. | Published when possible at each such start. A stale file is removed or replaced; one that passes the liveness checks for another daemon is kept. |
 | `run/daemon.lock` | Ownership of the run directory (section 3). | The daemon. | The file stays; the lock dies with the process. |
 | `run/live-children.json` | Supervised processes, for the orphan sweep (section 3). | The daemon. | Yes, read once at the next start. |
+| `<data home>/cortexkit/run/dev-origin/<module>.json` | Development placement evidence (section 3). | `place-module.sh --place`. | Yes, removed on placement rollback. |
 | `run/terminals.jsonl` | Module exit history (section 4). | The daemon. | Yes. |
 | `run/activity.jsonl` | The activity ledger (section 5). | The daemon. | Yes. |
 | `run/logs/subc.<YYYY-MM-DD>.log` | The daemon's own log, one segment per UTC day. | The daemon. | Yes, pruned by age. |
@@ -40,6 +41,7 @@ data home is refused instead of being resolved against the working directory
 | `<data home>/cortexkit/machine-id` | This machine's id (section 6). | The daemon, once; `ck machine adopt`. | Yes. |
 | `<data home>/cortexkit/<module>/store.db` | A module's store, when central storage is configured. | The module. | Yes. The daemon only names the path. |
 | `<install home>/installer-manifest.json` | What setup installed (section 7). | The installer, `ck setup`, `ck upgrade`. | Yes. |
+| `<install home>/release-index/` | Signed release index generations shared by modules and desktop app verification (section 7). | `ck setup`, `ck upgrade`. | Yes. |
 
 Module logs (`<module data dir>/logs/<module>.<YYYY-MM-DD>.log`) are written by
 each module, not by the daemon; see [`logging.md`](logging.md).
@@ -126,6 +128,17 @@ Tests:
 `a_killed_daemons_lock_does_not_block_the_next_daemon_and_its_orphan_is_swept` (`crates/subc-core/tests/run_dir_ownership.rs`);
 and `orphan_of_a_killed_daemon_is_ended_by_the_next_daemon_before_it_respawns` (`crates/subc-core/tests/daemon_shutdown.rs`).
 
+### Development placement records
+
+`place-module.sh --place` atomically writes
+`<data home>/cortexkit/run/dev-origin/<module>.json` with mode `0600` after a
+verified placement and before it starts or restarts the module. The record
+holds `schema` (currently `1`), `module_id`, `program_sha256` and
+`published_commit`. Only daemons built with `dev-placement` read it for this
+proof. A missing, malformed or mismatched record gives no development proof.
+Placement rollback deletes the record before restart; any release proof for
+the restored program is checked separately.
+
 ## 4. Terminal journal
 
 `terminals.jsonl` appends one JSON line per module exit: the module id, the
@@ -179,6 +192,24 @@ and leaves configuration and module stores in place
 (`crates/subc-core/src/setup/inventory.rs`, `crates/subc-core/src/setup/uninstall.rs`;
 test `uninstall_removes_only_inventory_paths_and_retains_configuration_and_stores` (`crates/subc-core/src/setup/uninstall.rs`)).
 
+### Kept release index
+
+`<install home>/release-index/` holds `gen-*` directories, each with a signed
+pair (`index.json` and `index.json.sig`). `current` names one generation: it
+is a relative symlink on macOS and Linux, and a regular file containing the
+generation name on Windows. The Windows reader also accepts a legacy symlink.
+On Unix the directories are `0700` and the files `0600`; on Windows the
+directories have an owner-only ACL that the files inherit.
+
+Setup and upgrade prune only after the install journal step has retired. They
+keep the generation named by `current`, the newest five verified generations
+(by signed `generated_at_ms`, with ties broken by name in ascending order),
+and every older verified generation with an asset whose `executable_sha256`
+matches the `sha256` of a currently installed managed binary in
+`installer-manifest.json`. The rule covers desktop and module binaries alike;
+no generation field is added to the inventory. A transient generation read
+failure or any inventory read failure defers pruning to a later run.
+
 ## 8. What is not durable
 
 - Routes, scopes and their epochs. A daemon restart closes every route, and
@@ -186,4 +217,9 @@ test `uninstall_removes_only_inventory_paths_and_retains_configuration_and_store
   `route.open` is refused with the retryable `scope_not_synced`.
 - Health reports, stderr tails and spawn events. They start empty in each
   daemon incarnation.
-- The catalog. Modules re-register with `HELLO` after a restart.
+- The catalog. Modules re-register with `HELLO` after a restart. On an
+  unstamped install the [first-party mark](operating-the-daemon.md#first-party-mark-on-an-unstamped-install)
+  identifies a ready supervised spawn of a verified release or (on a
+  development daemon) a verified placement. The spawn's own HELLO must say it
+  does not host third-party code. The mark belongs to that spawn, not to the
+  kept evidence. A lowered spawn shows `origin: other`.

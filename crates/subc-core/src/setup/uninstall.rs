@@ -141,17 +141,36 @@ pub fn uninstall<R: CommandRunner>(
     }
 
     #[cfg(target_os = "linux")]
-    {
-        let launchers = inventory.paths_for_kind(super::desktop::LAUNCHER_KIND);
-        if !launchers.is_empty() {
-            for path in launchers {
-                remove_owned_path(super::desktop::LAUNCHER_KIND, &path, inventory, &mut report)?;
-            }
-            super::desktop::remove_pair(inventory)?;
-        }
-    }
+    remove_desktop_launchers(inventory, &mut report)?;
 
     Ok(report)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn remove_desktop(
+    inventory: &mut Inventory,
+    report: &mut UninstallReport,
+) -> Result<(), String> {
+    let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
+        .map_err(|error| error.to_string())?;
+    let app = paths.app_install_path();
+    for path in [&app, &super::desktop::helper_path(&app)] {
+        for kind in super::components::OWNED_BINARY_KINDS {
+            remove_owned_path(kind, path, inventory, report)?;
+        }
+    }
+    remove_desktop_launchers(inventory, report)
+}
+
+#[cfg(target_os = "linux")]
+fn remove_desktop_launchers(
+    inventory: &mut Inventory,
+    report: &mut UninstallReport,
+) -> Result<(), String> {
+    for path in inventory.paths_for_kind(super::desktop::LAUNCHER_KIND) {
+        remove_owned_path(super::desktop::LAUNCHER_KIND, &path, inventory, report)?;
+    }
+    Ok(())
 }
 
 pub(super) fn uninstall_user_data(

@@ -4,6 +4,9 @@ use crate::live_children::ContainerEndReason;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "registration_start_tests.rs"]
 mod registration_start_tests;
+#[cfg(all(test, any(unix, windows)))]
+#[path = "unstamped_launch_tests.rs"]
+mod unstamped_launch_tests;
 
 /// Command-line flag used by supervised modules to find subc.
 ///
@@ -1510,13 +1513,23 @@ pub(super) struct PreparedChild {
     #[cfg(windows)]
     image_capture: subc_os::ExecutableCapture,
     #[cfg(windows)]
+    windows_environment: Option<io::Result<subc_os::windows_spawn::Environment>>,
+    #[cfg(windows)]
     nonce_handoff: Option<NonceHandoff>,
     #[cfg(windows)]
     role: SpawnRole,
     spawned_at: Instant,
     config_delivery: Option<crate::config_gate::runtime::DeliverySpawn>,
     delivery_registration: Option<config_delivery::RegistrationGuard>,
+    #[cfg(not(windows))]
     program_binding: Option<SpawnProgramBinding>,
+    #[cfg(target_os = "linux")]
+    descriptor_exec: Option<(
+        subc_os::child_spawn::DescriptorExecutable,
+        running_image::FileStamp,
+    )>,
+    #[cfg(windows)]
+    origin_file_identity: Option<subc_os::RetainedFileIdentity>,
 }
 
 #[cfg(target_os = "linux")]
@@ -1532,6 +1545,8 @@ impl Drop for PreparedCgroup {
 
 pub(crate) struct SpawnProgramBinding {
     pub(crate) path: PathBuf,
+    #[cfg(not(windows))]
+    resolved: PathBuf,
     // Keep the inode alive if the configured name is replaced while preparation
     // is suspended, so replacement cannot pass through inode reuse.
     pub(super) _file: std::fs::File,
@@ -1578,7 +1593,15 @@ impl SpawnProgramBinding {
                     }
                 });
             std::env::split_paths(&path)
-                .map(|dir| dir.join(&spec.program))
+                .map(|dir| {
+                    // An empty PATH entry means the current directory. Keep
+                    // the explicit prefix so Command does not search again.
+                    if dir.as_os_str().is_empty() {
+                        PathBuf::from(".").join(&spec.program)
+                    } else {
+                        dir.join(&spec.program)
+                    }
+                })
                 .find(|path| {
                     if !path.is_file() {
                         return false;
@@ -1626,6 +1649,8 @@ impl SpawnProgramBinding {
             })?;
         Ok(Self {
             path,
+            #[cfg(not(windows))]
+            resolved,
             _file: file,
             identity,
         })
@@ -1778,14 +1803,26 @@ pub(super) async fn spawn_child_in_slot_async(
     {
         delivery.check(spec, admission)?;
     }
+    #[cfg(not(windows))]
+    let program_current = || {
+        prepared
+            .program_binding
+            .as_ref()
+            .is_none_or(SpawnProgramBinding::current)
+    };
+    #[cfg(windows)]
+    let program_current = || windows_capture_current(&prepared.image_capture);
     if prepared
         .spawn_admission
         .as_ref()
         .is_none_or(|admission| admission.launch.is_none())
-        && prepared
-            .program_binding
-            .as_ref()
-            .is_some_and(|binding| !binding.current())
+        && (cfg!(windows)
+            || !prepared
+                .config_delivery
+                .as_ref()
+                .and_then(|spawn| spawn.authority())
+                .is_some_and(|record| record.has_unstamped_image_candidate()))
+        && !program_current()
     {
         return Err(spawn_plan_stale(spec));
     }
@@ -1985,41 +2022,24 @@ pub(super) fn prepare_child_in_slot(
         source,
         cgroup_path: None,
     })?;
-    #[cfg(windows)]
-    let program_binding = if asynchronous {
-        let mut resolved = spec.clone();
-        resolved.program = image_capture.path().to_path_buf();
-        Some(SpawnProgramBinding::capture(&resolved)?)
-    } else {
-        None
-    };
     #[cfg(not(windows))]
-    let program_binding = (asynchronous || cfg!(target_os = "macos"))
-        .then(|| SpawnProgramBinding::capture(spec))
-        .transpose()?;
+    let program_binding = match SpawnProgramBinding::capture(spec) {
+        Ok(binding) => Some(binding),
+        // Synchronous Unix launches that did not previously require a capture
+        // can still exec an execute-only program. There is no origin evidence.
+        Err(_) if !asynchronous && !cfg!(target_os = "macos") => None,
+        Err(error) => return Err(error),
+    };
     #[cfg(target_os = "macos")]
     validate_spawn_program(spec, spawn_admission.as_ref(), config_delivery)?;
-    #[cfg(target_os = "macos")]
-    let (mut command, privacy_exec, exec_ack) = privacy_command(
-        spec,
-        program_binding
-            .as_ref()
-            .expect("macOS captures every launch"),
-        roster,
-        // Ungated launches retain legacy unsuspended exec, including scripts. Suspended
-        // verification admits approved programs only. prepare() above fails
-        // closed if the gate cannot decide; an image sample is not authority.
-        gated,
-    )?;
     #[cfg(windows)]
     let mut command = Command::new(image_capture.path());
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(windows))]
     let mut command = Command::new(
         program_binding
             .as_ref()
             .map_or(spec.program.as_path(), |binding| binding.path.as_path()),
     );
-    command.args(&spec.args);
     // AMBIENT `CK_LOG` MUST NOT LEAK INTO AN OTHERWISE UNCONFIGURED MODULE — but
     // that is the whole of the intent, so remove that one key rather than the
     // environment.
@@ -2053,6 +2073,80 @@ pub(super) fn prepare_child_in_slot(
     if spec.script.is_some() {
         script::remove_runtime_env(&mut command, spec);
     }
+    let unstamped = config_delivery.filter(|_| {
+        handle.is_some()
+            && spec.protocol == ModuleProtocol::Subc
+            && spawn_admission
+                .as_ref()
+                .is_some_and(|admission| admission.unstamped_at_prepare())
+    });
+    #[cfg(unix)]
+    let stamp =
+        unstamped.and_then(|_| running_image::FileStamp::read(&program_binding.as_ref()?._file));
+    #[cfg(unix)]
+    let derivation = unstamped.map(|_| {
+        let binding = program_binding.as_ref();
+        let program = binding.and_then(|binding| {
+            crate::spawn_authority::CapturedProgram::read(
+                &binding.path,
+                &binding.resolved,
+                &binding._file,
+                binding.identity,
+            )
+            .ok()
+        });
+        let script = spec.script.is_some()
+            || binding.is_some_and(|binding| !running_image::native_image(&binding._file));
+        running_image::derive(
+            spec,
+            program,
+            script,
+            crate::program_origin::unstamped::loader_variables(&command),
+        )
+    });
+    #[cfg(unix)]
+    let proof_file = stamp.zip(program_binding.as_ref()).filter(|_| {
+        derivation
+            .as_ref()
+            .is_some_and(|derived| derived.candidate.is_some())
+    });
+    #[cfg(target_os = "linux")]
+    let descriptor_exec = proof_file.and_then(|(stamp, binding)| {
+        let exec = subc_os::child_spawn::DescriptorExecutable::new(&binding._file).ok()?;
+        (subc_os::file_identity(exec.path()) == Some(stamp.identity)).then_some((exec, stamp))
+    });
+    #[cfg(target_os = "linux")]
+    if let Some((exec, _)) = &descriptor_exec {
+        let mut bound = Command::new(exec.path());
+        let arg0 = if asynchronous {
+            command.as_std().get_program()
+        } else {
+            spec.program.as_os_str()
+        };
+        std::os::unix::process::CommandExt::arg0(bound.as_std_mut(), arg0);
+        copy_command_env(&command, &mut bound);
+        command = bound;
+    } else if !asynchronous {
+        std::os::unix::process::CommandExt::arg0(command.as_std_mut(), &spec.program);
+    }
+    #[cfg(target_os = "macos")]
+    let (mut command, privacy_exec, exec_ack) = {
+        let proof = proof_file.and_then(|(stamp, binding)| {
+            privacy_exec::OriginImageCheck::new(&binding._file, stamp, &binding.path).ok()
+        });
+        let (mut trampoline, exec, ack) = privacy_command(
+            spec,
+            program_binding
+                .as_ref()
+                .expect("macOS captures every launch"),
+            roster,
+            gated,
+            proof,
+        )?;
+        copy_command_env(&command, &mut trampoline);
+        (trampoline, exec, ack)
+    };
+    command.args(&spec.args);
     let origin_witness = crate::program_origin::LaunchWitness::capture_command(spec, &command)
         .map_err(|source| SuperviseError::Spawn {
             program: spec.program.clone(),
@@ -2114,6 +2208,36 @@ pub(super) fn prepare_child_in_slot(
     };
     #[cfg(windows)]
     let registration_channel = prepare_windows_registration_pipe(&mut command, spec)?;
+    #[cfg(windows)]
+    let windows_environment = spawn_admission
+        .as_ref()
+        .filter(|admission| admission.unstamped_at_prepare())
+        .map(|_| windows_child_environment(&command));
+    #[cfg(windows)]
+    let derivation = unstamped.and_then(|_| {
+        let env = windows_environment.as_ref()?.as_ref().ok()?;
+        let program = subc_os::retained_file_identity(image_capture.file())
+            .and_then(|identity| {
+                crate::spawn_authority::CapturedProgram::read(
+                    &spec.program,
+                    image_capture.path(),
+                    image_capture.file(),
+                    identity,
+                )
+            })
+            .ok();
+        Some(running_image::derive(
+            spec,
+            program,
+            spec.script.is_some(),
+            crate::program_origin::unstamped::loader_variables(env),
+        ))
+    });
+    #[cfg(windows)]
+    let origin_file_identity = derivation.as_ref().and_then(|derived| {
+        derived.candidate?;
+        Some(derived.program.as_ref()?.identity)
+    });
     let binding_publication = if spawn_admission
         .as_ref()
         .is_some_and(|admission| admission.launch.is_some())
@@ -2136,6 +2260,17 @@ pub(super) fn prepare_child_in_slot(
                 );
                 if let Some(admission) = &spawn_admission {
                     admission.initialize_origin(&spawn.authority, &origin_witness);
+                    if let Some((derived, delivery)) = derivation.zip(unstamped) {
+                        spawn.authority.record_unstamped_origin(
+                            &delivery.runtime().0.origin_rechecks,
+                            derived.program,
+                            derived.eligible,
+                            derived.release,
+                            #[cfg(feature = "dev-placement")]
+                            derived.development,
+                            derived.candidate,
+                        );
+                    }
                 }
                 handle.record_nonce_launch(&spawn);
                 spawn
@@ -2337,14 +2472,40 @@ pub(super) fn prepare_child_in_slot(
         #[cfg(windows)]
         image_capture,
         #[cfg(windows)]
+        windows_environment,
+        #[cfg(windows)]
         nonce_handoff,
         #[cfg(windows)]
         role,
         spawned_at,
         config_delivery,
         delivery_registration,
+        #[cfg(not(windows))]
         program_binding,
+        #[cfg(target_os = "linux")]
+        descriptor_exec,
+        #[cfg(windows)]
+        origin_file_identity,
     })
+}
+
+#[cfg(unix)]
+fn copy_command_env(from: &Command, to: &mut Command) {
+    for (key, value) in from.as_std().get_envs() {
+        if let Some(value) = value {
+            to.env(key, value);
+        } else {
+            to.env_remove(key);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_child_environment(command: &Command) -> io::Result<subc_os::windows_spawn::Environment> {
+    subc_os::windows_spawn::Environment::from_entries(
+        std::env::vars_os(),
+        command.as_std().get_envs(),
+    )
 }
 
 // Until the child owns the registration, an error in post-exec admission
@@ -2449,7 +2610,23 @@ pub(super) fn launch_child_in_slot(
     let spawned_at = prepared.spawned_at;
     let config_delivery = prepared.config_delivery;
     let delivery_registration = prepared.delivery_registration;
-    let _program_binding = prepared.program_binding;
+    let proof_publication = running_image::ProofPublication::candidate(
+        prepared.config_context.as_ref(),
+        config_delivery.as_ref(),
+    );
+    #[cfg(not(windows))]
+    let program_binding = prepared.program_binding;
+    #[cfg(target_os = "linux")]
+    let descriptor_exec = prepared.descriptor_exec.map(|(exec, stamp)| {
+        let unchanged_path = program_binding
+            .as_ref()
+            .is_some_and(|binding| stamp.path_agrees(&binding.path));
+        (exec, stamp, unchanged_path)
+    });
+    #[cfg(target_os = "macos")]
+    if let Some(pending) = &mut privacy_exec {
+        pending.origin_launching();
+    }
     #[cfg(all(test, unix))]
     containment_tests::record_spawn_attempt(spec, &mut command);
     #[cfg(unix)]
@@ -2481,10 +2658,14 @@ pub(super) fn launch_child_in_slot(
     let spawned = subc_os::child_spawn::tokio_spawn(&mut command);
     #[cfg(windows)]
     let spawned = {
-        use subc_os::windows_spawn::{spawn, Environment};
+        // An unstamped launch uses the exact block inspected for loader names.
+        // Other launches still assemble their block immediately before spawn.
+        let environment = prepared
+            .windows_environment
+            .unwrap_or_else(|| windows_child_environment(&command));
         let command = command.as_std();
-        Environment::from_entries(std::env::vars_os(), command.get_envs()).and_then(|env| {
-            spawn(
+        environment.and_then(|env| {
+            subc_os::windows_spawn::spawn(
                 image_capture.path(),
                 command.get_args(),
                 &env,
@@ -2530,6 +2711,17 @@ pub(super) fn launch_child_in_slot(
         source: io::Error::other("spawned child exposed no live pid"),
         cgroup_path: cgroup_path.clone(),
     })?;
+    #[cfg(not(windows))]
+    let process_start_time = admitted
+        .as_ref()
+        .map(|admitted| admitted.birth)
+        .or_else(|| crate::provenance::process_start_time(pid));
+    #[cfg(not(windows))]
+    let process_identity = process_start_time.map(|start_time| ProcessIdentity { pid, start_time });
+    #[cfg(not(windows))]
+    if let Some(spawn) = &registration_spawn {
+        spawn.authority.record_spawn_birth(process_identity);
+    }
     #[cfg(unix)]
     let mut pending_registration = PendingRegistration(
         registration_handle
@@ -2571,6 +2763,22 @@ pub(super) fn launch_child_in_slot(
             });
         }
     };
+    #[cfg(windows)]
+    let process_start_time = Some(windows_image.start_time());
+    #[cfg(windows)]
+    let process_identity = process_start_time.map(|start_time| ProcessIdentity { pid, start_time });
+    #[cfg(windows)]
+    if let Some(spawn) = &registration_spawn {
+        spawn
+            .authority
+            .record_spawn_birth(process_identity, &windows_image);
+    }
+    #[cfg(windows)]
+    let windows_proven = process_identity
+        .zip(prepared.origin_file_identity)
+        .is_some_and(|(birth, captured)| {
+            running_image::windows_image_matches(birth, &windows_image, captured)
+        });
     // Assign the suspended child to its module job; resume only after its
     // process identity has been durably recorded for orphan recovery.
     #[cfg(windows)]
@@ -2581,7 +2789,14 @@ pub(super) fn launch_child_in_slot(
     #[cfg(windows)]
     let spawned_from = windows_image.path().to_path_buf();
     #[cfg(not(windows))]
-    let spawned_file_identity = spawned_file_identity(&spawned_from);
+    let spawned_file_identity = if proof_publication.is_some() {
+        program_binding.as_ref().map(|binding| SpawnedFileIdentity {
+            device: binding.identity.device,
+            inode: binding.identity.inode,
+        })
+    } else {
+        spawned_file_identity(&spawned_from)
+    };
     #[cfg(windows)]
     let spawned_file_identity = Some(SpawnedFileIdentity {
         device: 0,
@@ -2594,14 +2809,6 @@ pub(super) fn launch_child_in_slot(
         && matches!(group_target, containment::GroupTarget::OwnLeader))
     .then(|| plain_group::PlainGroup::from_spawn(pid).map(Arc::new))
     .flatten();
-    #[cfg(not(windows))]
-    let process_start_time = admitted
-        .as_ref()
-        .map(|admitted| admitted.birth)
-        .or_else(|| crate::provenance::process_start_time(pid));
-    #[cfg(windows)]
-    let process_start_time = Some(windows_image.start_time());
-    let process_identity = process_start_time.map(|start_time| ProcessIdentity { pid, start_time });
     #[cfg(all(test, target_os = "macos"))]
     privacy_exec_boundary_tests::before_image_sample(spec, pid);
     #[cfg(all(test, target_os = "linux"))]
@@ -2610,8 +2817,17 @@ pub(super) fn launch_child_in_slot(
     // lookup and shebang interpretation can select a different executable.
     // Linux's posix_spawn can return before that image is installed, so the
     // observer also waits for the kernel's first-exec flag to clear.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let recorded_image = observe_spawned_image(pid);
+    #[cfg(target_os = "macos")]
+    let recorded_image = if privacy_exec
+        .as_ref()
+        .is_some_and(PrivacyExec::checks_origin)
+    {
+        None
+    } else {
+        observe_spawned_image(pid)
+    };
     #[cfg(all(test, target_os = "linux"))]
     let recorded_image = if roster.admission_event_for_test(
         &spec.module_id,
@@ -3075,6 +3291,30 @@ pub(super) fn launch_child_in_slot(
     }
     #[cfg(unix)]
     pending_registration.0.take();
+    if let Some(publication) = proof_publication {
+        #[cfg(target_os = "linux")]
+        if let Some(((exec, stamp, true), birth)) = descriptor_exec.zip(process_identity) {
+            tokio::task::spawn_blocking(move || {
+                let verified = running_image::linux_image_matches(birth, &exec, stamp)
+                    && subc_os::child_exit::observe(birth.pid).is_ok_and(|status| status.is_none());
+                publication.finish(verified);
+            });
+        } else {
+            publication.finish(false);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(pending) = supervised
+            .privacy_exec
+            .as_mut()
+            .filter(|pending| pending.checks_origin())
+        {
+            pending.origin_publication = Some(publication);
+        } else {
+            publication.finish(false);
+        }
+        #[cfg(windows)]
+        publication.finish(windows_proven && matches!(supervised.try_wait(), Ok(None)));
+    }
     Ok(supervised)
 }
 
@@ -3335,6 +3575,16 @@ pub(crate) fn windows_spawn_capture(spec: &ModuleSpec) -> io::Result<subc_os::Ex
         io::ErrorKind::NotFound,
         "resolved executable not found",
     ))
+}
+
+#[cfg(windows)]
+fn windows_capture_current(capture: &subc_os::ExecutableCapture) -> bool {
+    subc_os::retained_file_identity(capture.file()).is_ok_and(|expected| {
+        subc_os::open_regular_nofollow(capture.path())
+            .ok()
+            .and_then(|file| subc_os::retained_file_identity(&file).ok())
+            == Some(expected)
+    })
 }
 
 #[cfg(test)]

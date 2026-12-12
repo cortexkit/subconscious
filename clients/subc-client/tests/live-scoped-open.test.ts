@@ -39,8 +39,9 @@ test.skipIf(process.env.RUN_SUBC_LIVE !== "1")("a real daemon admits a scoped ow
     expect(sync.body_json!.results[0]!.outcome).not.toBe("refused");
     await waitFor(() => existsSync(noncePath), 10_000, "owner launch nonce");
     client = await SubcClient.connect({ connectionFile: live.connFile });
+    // The catalog also lists a configured module before it registers, so wait for it to be ready for binds.
     const deadline = Date.now() + 10_000;
-    while (!(await client.catalogList()).some((entry) => entry.module_id === provider)) {
+    while (!(await client.catalogList()).some((entry) => entry.module_id === provider && entry.ready === true)) {
       if (Date.now() >= deadline) throw new Error(`provider not registered: ${live.stderr()}`);
       await new Promise((resolve) => setTimeout(resolve, 50));
     }

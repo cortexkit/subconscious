@@ -226,8 +226,9 @@ describe.skipIf(!LIVE)("SubcProvider live scope ownership", () => {
       expect(replies.sync).toMatchObject({ generation: 1, results: [{ ref: "rig", scope_epoch: 1, outcome: "created" }], ended: [] });
       expect(replies.apply).toMatchObject({ generation: 2, results: [{ ref: "forbidden-attribution", outcome: "refused", code: "scope_attribute_not_permitted" }], end_results: [], ended: [] });
       client = await SubcClient.connect({ connectionFile: live.connFile });
+      // The catalog also lists a configured module before it registers, so wait for it to be ready for binds.
       const deadline = Date.now() + 10_000;
-      while (!(await client.catalogList()).some((entry) => entry.module_id === target)) {
+      while (!(await client.catalogList()).some((entry) => entry.module_id === target && entry.ready === true)) {
         if (Date.now() >= deadline) throw new Error(`scope target not registered: ${live.stderr()}`);
         await Bun.sleep(50);
       }

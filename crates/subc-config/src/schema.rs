@@ -665,6 +665,8 @@ fn validate_display_hints(node: &Value, path: &str) -> Result<(), Refusal> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HintLocation {
     Setting,
+    NestedProperty,
+    ItemOrVariant,
     TitledValue,
     Other,
 }
@@ -702,7 +704,7 @@ fn validate_setting_hints(
     }
 
     if let Some(value) = node.get("x-ck-requires") {
-        if location == HintLocation::Other
+        if !matches!(location, HintLocation::Setting | HintLocation::TitledValue)
             || value.as_array().is_none_or(|roles| {
                 roles.is_empty()
                     || roles
@@ -747,8 +749,33 @@ fn validate_setting_hints(
             return Err(schema_error(path));
         }
     }
+    if let Some(value) = node.get("x-ck-inherits") {
+        if !matches!(
+            location,
+            HintLocation::Setting | HintLocation::NestedProperty
+        ) || node.get("default").is_some()
+            || !value
+                .as_str()
+                .and_then(|target| fixed_setting(root, target))
+                .is_some_and(|target| {
+                    !std::ptr::eq(node, target)
+                        && target.get("x-ck-inherits").is_none()
+                        && ["type", "enum", "x-ck-ordering"]
+                            .iter()
+                            .all(|key| node.get(*key) == target.get(*key))
+                })
+        {
+            return Err(schema_error(path));
+        }
+    }
 
-    let named_settings = (setting || path.is_empty()) && can_contain_named_settings(node);
+    let managed = path.is_empty()
+        || matches!(
+            location,
+            HintLocation::Setting | HintLocation::NestedProperty | HintLocation::ItemOrVariant
+        );
+    let has_properties = managed && can_contain_named_settings(node);
+    let named_settings = (setting || path.is_empty()) && has_properties;
     // Only descend into schema positions, not literal defaults or examples.
     for keyword in ["properties", "patternProperties", "dependentSchemas"] {
         if let Some(children) = node.get(keyword).and_then(Value::as_object) {
@@ -761,6 +788,8 @@ fn validate_setting_hints(
                 };
                 let location = if named {
                     HintLocation::Setting
+                } else if has_properties && matches!(keyword, "properties" | "patternProperties") {
+                    HintLocation::NestedProperty
                 } else {
                     HintLocation::Other
                 };
@@ -770,12 +799,17 @@ fn validate_setting_hints(
     }
     for keyword in ["oneOf", "anyOf", "allOf", "prefixItems"] {
         if let Some(children) = node.get(keyword).and_then(Value::as_array) {
-            let location =
-                if setting && keyword == "oneOf" && titled_values::constants(node).is_some() {
+            let location = if managed && keyword == "oneOf" && !is_opaque(node) {
+                if setting && titled_values::constants(node).is_some() {
                     HintLocation::TitledValue
+                } else if node["type"] != "string" {
+                    HintLocation::ItemOrVariant
                 } else {
                     HintLocation::Other
-                };
+                }
+            } else {
+                HintLocation::Other
+            };
             let path = pointer(path, keyword);
             for (i, child) in children.iter().enumerate() {
                 validate_setting_hints(
@@ -803,11 +837,21 @@ fn validate_setting_hints(
         "contentSchema",
     ] {
         if let Some(child) = node.get(keyword) {
+            let location = if managed
+                && keyword == "items"
+                && node["type"] == "array"
+                && node.get("oneOf").is_none()
+                && !is_opaque(node)
+            {
+                HintLocation::ItemOrVariant
+            } else {
+                HintLocation::Other
+            };
             validate_setting_hints(
                 root,
                 child,
                 &pointer(path, keyword),
-                HintLocation::Other,
+                location,
                 level,
                 hidden,
             )?;
@@ -818,6 +862,18 @@ fn validate_setting_hints(
 
 fn can_contain_named_settings(node: &Value) -> bool {
     node["type"] == "object" && node.get("oneOf").is_none() && !credential(node) && !is_opaque(node)
+}
+
+fn fixed_setting<'a>(mut node: &'a Value, path: &str) -> Option<&'a Value> {
+    let keys = path.strip_prefix('/').filter(|_| valid_pointer(path))?;
+    for key in keys.split('/') {
+        if !can_contain_named_settings(node) {
+            return None;
+        }
+        let key = key.replace("~1", "/").replace("~0", "~");
+        node = node["properties"].get(&key)?;
+    }
+    Some(node)
 }
 
 fn points_to_visible_leaf(mut node: &Value, path: &str) -> bool {
@@ -1992,6 +2048,151 @@ mod tests {
         let refusal = Schema::new(declaration).unwrap_err();
         assert_eq!(refusal.code, RefusalCode::SchemaInvalid);
         assert_eq!(refusal.path, path);
+    }
+
+    fn inherits_field() -> Value {
+        json!({
+            "type":"string", "description":"Account strategy override",
+            "x-ck-required":false,"x-ck-apply":"live","x-ck-layers":["user"],
+            "enum":["ordered","rotate"], "x-ck-ordering":["ordered","rotate"]
+        })
+    }
+
+    fn inherits_schema() -> Value {
+        let mut target = inherits_field();
+        target["default"] = json!("ordered");
+        let mut local = inherits_field();
+        local["x-ck-inherits"] = json!("/accounts/strat~1egy~0");
+        display_schema(json!({
+            "accounts": object(json!({"strat/egy~": target})),
+            "local": local,
+        }))
+    }
+
+    #[test]
+    fn inherits_preserves_hint_but_not_as_an_effective_value_or_source() {
+        let mut declaration = inherits_schema();
+        let local = declaration["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("local")
+            .unwrap();
+        declaration["properties"]["providers"] = json!({
+            "type":"object", "unevaluatedProperties":false,
+            "patternProperties":{"^[a-z]+$": object(json!({
+                "accounts": object(json!({"strategy": local})),
+            }))}
+        });
+        let schema = Schema::new(declaration.clone()).unwrap();
+        let hint_path = "/properties/providers/patternProperties/^[a-z]+$/properties/accounts/properties/strategy";
+        assert_eq!(
+            schema.normalized().pointer(hint_path).unwrap()["x-ck-inherits"],
+            "/accounts/strat~1egy~0"
+        );
+        declaration
+            .pointer_mut(hint_path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("x-ck-inherits");
+        let baseline = Schema::new(declaration).unwrap();
+        assert_ne!(schema.digest().unwrap(), baseline.digest().unwrap());
+
+        for accounts in [json!({}), json!({"strategy":"ordered"})] {
+            let layers = [LayerValue::new(
+                Layer::User,
+                json!({
+                    "accounts":{"strat/egy~":"rotate"},
+                    "providers":{"example":{"accounts":accounts}},
+                }),
+            )];
+            assert_eq!(
+                schema.review_tuple(&layers, &context()).unwrap(),
+                baseline.review_tuple(&layers, &context()).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn inherits_requires_an_absolute_json_pointer_to_a_fixed_property() {
+        let mut declaration = inherits_schema();
+        declaration["properties"]["map"] = json!({
+            "type":"object", "unevaluatedProperties":false,
+            "patternProperties":{"^[a-z]+$": inherits_field()},
+        });
+        declaration["properties"]["sequence"] = json!({
+            "type":"array","description":"Sequence of accounts", "default":[],
+            "x-ck-apply":"live", "x-ck-layers":["user"],"items":inherits_field(),
+        });
+        for target in [
+            json!(false),
+            json!(""),
+            json!("accounts/strategy"),
+            json!("#/accounts/strategy"),
+            json!("/accounts/strat~1egy~2"),
+            json!("/accounts/strat~1egy~"),
+            json!("/missing"),
+            json!("/map/example"),
+            json!("/sequence/0"),
+        ] {
+            declaration["properties"]["local"]["x-ck-inherits"] = target;
+            display_refused_at(declaration.clone(), "/local");
+        }
+    }
+
+    #[test]
+    fn inherits_requires_identical_type_enum_and_ordering_members() {
+        let declaration = inherits_schema();
+        Schema::new(declaration.clone()).unwrap();
+        for (key, value) in [
+            ("type", Some(json!("number"))),
+            ("enum", Some(json!(["rotate", "ordered"]))),
+            ("enum", None),
+            ("x-ck-ordering", Some(json!(["rotate", "ordered"]))),
+            ("x-ck-ordering", None),
+        ] {
+            let mut bad = declaration.clone();
+            let local = bad["properties"]["local"].as_object_mut().unwrap();
+            if let Some(value) = value {
+                local.insert(key.into(), value);
+            } else {
+                local.remove(key);
+            }
+            display_refused_at(bad, "/local");
+        }
+    }
+
+    #[test]
+    fn inherits_refuses_self_chains_and_defaults() {
+        let declaration = inherits_schema();
+        let mut self_reference = declaration.clone();
+        self_reference["properties"]["local"]["x-ck-inherits"] = json!("/local");
+        display_refused_at(self_reference, "/local");
+
+        let mut chain = declaration.clone();
+        chain["properties"]["local"]["x-ck-inherits"] = json!("/middle");
+        chain["properties"]["middle"] = declaration["properties"]["local"].clone();
+        display_refused_at(chain, "/local");
+
+        let mut with_default = declaration;
+        with_default["properties"]["local"]["default"] = json!("ordered");
+        display_refused_at(with_default, "/local");
+    }
+
+    #[test]
+    fn inherits_refuses_non_property_schema_locations() {
+        let declaration = inherits_schema();
+        let local = declaration["properties"]["local"].clone();
+        let mut root_hint = declaration.clone();
+        root_hint["x-ck-inherits"] = json!("/accounts");
+        display_refused_at(root_hint, "");
+
+        let mut item_hint = declaration;
+        item_hint["properties"]["sequence"] = json!({
+            "type":"array","description":"Sequence of accounts", "default":[],
+            "x-ck-apply":"live", "x-ck-layers":["user"],"items":local,
+        });
+        display_refused_at(item_hint, "/sequence/items");
     }
 
     #[test]

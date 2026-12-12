@@ -380,6 +380,18 @@ installed but turned off, so apps can compare with the module catalog to choose
 between “Install” and “Turn on”. Apps evaluate `x-ck-shown-when` and
 `x-ck-needs-fleet` themselves.
 
+`x-ck-inherits` describes a fallback within a module. For example, a provider
+override can declare `"x-ck-inherits": "/accounts/strategy"`. If the override
+is absent from every layer, the editor can show “Uses the account setting”
+with the target value from `config.show`'s `effective` object. The module
+implements the fallback; the daemon does not copy values or change `sources`.
+The hint can mark a property inside a `patternProperties` map, but the JSON
+pointer must name a fixed property in the same module. The source cannot have
+a `default` or point to itself or another property with `x-ck-inherits`.
+`type`, `enum`, and `x-ck-ordering` must match exactly, including presence and
+array order. Deploy a daemon that accepts the hint before any module declares
+it; older daemons refuse unknown `x-ck-*` annotations.
+
 A managed value can list scalar types (`string`, `number`, `integer`, `boolean`).
 An overlay replaces it and may use a different listed type. For arbitrary JSON
 shapes, declare `x-ck-kind: json`: the user layer sets the whole field, optionally

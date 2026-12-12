@@ -101,6 +101,21 @@ one of its settings is visible, as is a section named by `x-ck-section` (section
 strings have no level of their own). `config.schema` preserves explicit levels
 without filling in inherited or default levels. The schema digest covers the annotations.
 
+`x-ck-inherits` describes a fallback the module already uses when a setting is
+absent from every layer. For example, `"x-ck-inherits": "/accounts/strategy"`
+on a per-provider strategy tells an editor to show the effective account
+strategy when no provider override is set. The hint is preserved in
+`config.schema`; it does not fill in `effective` or add a `sources` entry.
+
+Put the hint on a property schema, including a property inside a dynamic
+`patternProperties` map, not inside opaque JSON. The property cannot have a
+`default`. The target must be an absolute JSON pointer into the same module's
+settings, following only fixed `properties`. It cannot be the property itself
+or declare its own fallback. The `type`, `enum`, and `x-ck-ordering` members
+must match exactly, including their presence and the order of array entries.
+For a scalar override without a default, declare `x-ck-required: false` to
+allow it to be absent.
+
 Allowed layers are user, workspace, project, in that order; defaults sit below user. There is no
 agent layer. Canonical project/workspace root identity, registry mappings, shared-root deduplication
 and completeness of the affected project set are snapshot responsibilities of the caller, not path

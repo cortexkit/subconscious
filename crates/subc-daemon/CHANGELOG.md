@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.64.4
+
+- Accept `x-ck-inherits` in module settings schemas and return it to settings
+  readers. Deploy this daemon before modules declare the hint; older daemons
+  refuse it. Merging and source attribution are unchanged.
+
 ## 0.64.3
 
 - Keep a carried module running when its resume HELLO arrives while the configuration owner is briefly busy after an in-place daemon upgrade. The HELLO now waits for the owner until the adoption deadline instead of being refused, which restarted the module.

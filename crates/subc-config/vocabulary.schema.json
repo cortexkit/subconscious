@@ -45,6 +45,7 @@
       },
       "additionalProperties": false
     },
+    "x-ck-inherits": { "type": "string", "pattern": "^(?:/(?:[^~/]|~[01])*)+$" },
     "x-ck-platforms": {
       "type": "array",
       "minItems": 1,

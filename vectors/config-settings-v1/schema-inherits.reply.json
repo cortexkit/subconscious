@@ -1,0 +1,55 @@
+{
+  "module_id": "sample-inherits",
+  "op": "config.schema",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "providers": {
+        "patternProperties": {
+          "^[a-z]+$": {
+            "properties": {
+              "strategy": {
+                "description": "Provider strategy",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-inherits": "/strategy",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-required": false
+              }
+            },
+            "type": "object",
+            "unevaluatedProperties": false,
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        },
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ]
+      },
+      "strategy": {
+        "default": "ordered",
+        "description": "Default strategy",
+        "type": "string",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ]
+      }
+    },
+    "type": "object",
+    "unevaluatedProperties": false,
+    "x-ck-apply": "live",
+    "x-ck-layers": [
+      "user"
+    ]
+  },
+  "schema_digest": "sha256:ca0517cb0ea9d3099941b67704eef4f90f72743f2280a8ec985dfaee09d6133f"
+}

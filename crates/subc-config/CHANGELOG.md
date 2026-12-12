@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- Validate and preserve `x-ck-inherits`, a display hint for settings that fall
+  back to another setting in the module. Effective values and sources are
+  unchanged. Deploy a daemon that reads this keyword before any module declares
+  it; older daemons refuse unknown `x-ck-*` keywords.
+
 ## 0.2.1
 
 - Accept `x-ck-absent: "loosest"` on managed object schemas. Adding a key to

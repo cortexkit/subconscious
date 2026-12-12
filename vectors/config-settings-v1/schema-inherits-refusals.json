@@ -1,0 +1,214 @@
+{
+  "bad_pointer": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-inherits: /providers/*/strategy"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "providers": {
+          "patternProperties": {
+            "^[a-z]+$": {
+              "properties": {
+                "strategy": {
+                  "description": "Provider strategy",
+                  "type": "string",
+                  "x-ck-inherits": "/strat~2egy",
+                  "x-ck-required": false
+                }
+              },
+              "type": "object",
+              "unevaluatedProperties": false
+            }
+          },
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        "strategy": {
+          "default": "ordered",
+          "description": "Default strategy",
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "chain": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-inherits: /providers/patternProperties/^[a-z]+$/properties/strategy"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "other": {
+          "default": "ordered",
+          "description": "Default strategy",
+          "type": "string"
+        },
+        "providers": {
+          "patternProperties": {
+            "^[a-z]+$": {
+              "properties": {
+                "strategy": {
+                  "description": "Provider strategy",
+                  "type": "string",
+                  "x-ck-inherits": "/strategy",
+                  "x-ck-required": false
+                }
+              },
+              "type": "object",
+              "unevaluatedProperties": false
+            }
+          },
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        "strategy": {
+          "description": "Default strategy",
+          "type": "string",
+          "x-ck-inherits": "/other",
+          "x-ck-required": false
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "through_map": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-inherits: /providers/patternProperties/^[a-z]+$/properties/strategy"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "providers": {
+          "patternProperties": {
+            "^[a-z]+$": {
+              "properties": {
+                "other": {
+                  "description": "Another strategy",
+                  "type": "string",
+                  "x-ck-required": false
+                },
+                "strategy": {
+                  "description": "Provider strategy",
+                  "type": "string",
+                  "x-ck-inherits": "/providers/example/other",
+                  "x-ck-required": false
+                }
+              },
+              "type": "object",
+              "unevaluatedProperties": false
+            }
+          },
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        "strategy": {
+          "default": "ordered",
+          "description": "Default strategy",
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "type_mismatch": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-inherits: /providers/patternProperties/^[a-z]+$/properties/strategy"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "providers": {
+          "patternProperties": {
+            "^[a-z]+$": {
+              "properties": {
+                "strategy": {
+                  "description": "Provider strategy",
+                  "type": "string",
+                  "x-ck-inherits": "/strategy",
+                  "x-ck-required": false
+                }
+              },
+              "type": "object",
+              "unevaluatedProperties": false
+            }
+          },
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        "strategy": {
+          "default": 1,
+          "description": "Default strategy",
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "with_default": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-inherits: /providers/patternProperties/^[a-z]+$/properties/strategy"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "providers": {
+          "patternProperties": {
+            "^[a-z]+$": {
+              "properties": {
+                "strategy": {
+                  "default": "ordered",
+                  "description": "Provider strategy",
+                  "type": "string",
+                  "x-ck-inherits": "/strategy",
+                  "x-ck-required": false
+                }
+              },
+              "type": "object",
+              "unevaluatedProperties": false
+            }
+          },
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        "strategy": {
+          "default": "ordered",
+          "description": "Default strategy",
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  }
+}

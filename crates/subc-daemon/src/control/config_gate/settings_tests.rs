@@ -1548,6 +1548,7 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     samples.push(("schema-titled-values.reply.json".into(), reply));
 
     samples.extend(settings_dependency_samples(&ctx).await);
+    samples.extend(settings_inherits_samples(&ctx).await);
     samples.extend(safety::samples(&ctx).await);
 
     let (modules, watch) = bad_number_rows().await;
@@ -1606,6 +1607,105 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     for row in sums {
         assert!(saved.lines().any(|saved| saved == row), "{row}");
     }
+}
+
+async fn settings_inherits_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
+    let rig = SettingsRig::new();
+    let module = "sample-inherits";
+    let pattern = "^[a-z]+$";
+    let schema = json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "type":"object","unevaluatedProperties":false,
+        "x-ck-layers":["user"],"x-ck-apply":"live",
+        "properties":{
+            "strategy":{"type":"string","description":"Default strategy","default":"ordered"},
+            "providers":{
+                "type":"object","unevaluatedProperties":false,
+                "patternProperties":{pattern:{
+                    "type":"object","unevaluatedProperties":false,
+                    "properties":{
+                        "strategy":{"type":"string","description":"Provider strategy",
+                            "x-ck-required":false,"x-ck-inherits":"/strategy"},
+                    },
+                }},
+            },
+        },
+    });
+    let path = rig.root.join("cortexkit/sample-inherits.jsonc");
+    let declare = |schema| {
+        rig.owner.declare(
+            ConnectionId::new(19),
+            module,
+            subc_protocol::config::ConfigDeclareRequest::new(
+                schema,
+                path.to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+    };
+
+    let mut refusals = serde_json::Map::new();
+    for (name, pointer) in [
+        ("bad_pointer", "/strat~2egy"),
+        ("through_map", "/providers/example/other"),
+        ("type_mismatch", "/strategy"),
+        ("chain", "/strategy"),
+        ("with_default", "/strategy"),
+    ] {
+        let mut bad = schema.clone();
+        let entry = &mut bad["properties"]["providers"]["patternProperties"][pattern]["properties"];
+        entry["strategy"]["x-ck-inherits"] = json!(pointer);
+        match name {
+            "through_map" => {
+                entry["other"] =
+                    json!({"type":"string","description":"Another strategy","x-ck-required":false})
+            }
+            "type_mismatch" => {
+                bad["properties"]["strategy"]["type"] = json!("integer");
+                bad["properties"]["strategy"]["default"] = json!(1);
+            }
+            "chain" => {
+                bad["properties"]["other"] = bad["properties"]["strategy"].clone();
+                bad["properties"]["strategy"] = json!({"type":"string","description":"Default strategy","x-ck-required":false,"x-ck-inherits":"/other"});
+            }
+            "with_default" => entry["strategy"]["default"] = json!("ordered"),
+            _ => {}
+        }
+        let error = declare(bad.clone()).unwrap_err();
+        assert_eq!(error.code, "schema_invalid", "{name}");
+        let path = if name == "bad_pointer" {
+            "/providers/*/strategy".into()
+        } else {
+            format!("/providers/patternProperties/{pattern}/properties/strategy")
+        };
+        assert_eq!(error.detail, format!("{module}: {path}"), "{name}");
+        refusals.insert(
+            name.into(),
+            json!({"schema":bad,"refusal":{"code":error.code,"detail":error.detail}}),
+        );
+    }
+    declare(schema).unwrap();
+    let body = json!({"op":"config.schema","module_id":module});
+    let reply = handler(&rig)
+        .handle_control_frame(ctx, request(body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_eq!(
+        reply["schema"]["properties"]["providers"]["patternProperties"][pattern]["properties"]
+            ["strategy"]["x-ck-inherits"],
+        "/strategy"
+    );
+    vec![
+        ("schema-inherits.request.json".into(), body),
+        ("schema-inherits.reply.json".into(), reply),
+        (
+            "schema-inherits-refusals.json".into(),
+            Value::Object(refusals),
+        ),
+    ]
 }
 
 async fn settings_dependency_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {

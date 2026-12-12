@@ -2,7 +2,8 @@
 
 ## Module settings reads
 
-These JSON bodies come from the daemon's real channel-0 handlers. Frame headers
+These JSON bodies come from the daemon's real channel-0 handlers. The schema
+refusal examples come from the daemon's declaration validator. Frame headers
 are not included. All module identities, settings and credential references are
 invented. The credential reference is a reference, never a secret.
 
@@ -30,6 +31,9 @@ invented. The credential reference is a reference, never a secret.
 | `schema-titled-values.reply.json` | The `/flow_install/self` setting with a titled `oneOf`, an optional branch description, and its default |
 | `schema-dependencies.request.json` | Read a schema with capability, visibility, platform, hidden-setting, and fleet hints |
 | `schema-dependencies.reply.json` | The declared hints, including `x-ck-needs-fleet` on `/archive~1sync`, and the unmet dependencies on a Linux host, including a known provider |
+| `schema-inherits.request.json` | Read a schema with a per-provider strategy override |
+| `schema-inherits.reply.json` | An `x-ck-inherits` hint inside a provider map pointing to the fixed `/strategy` setting |
+| `schema-inherits-refusals.json` | Five declarations refused for a malformed pointer, dynamic target, type mismatch, fallback chain, or conflicting default |
 | `show-dependencies.request.json` | Read the hinted module's effective settings |
 | `show-dependencies.reply.json` | Unmet group and choice requirements with no known provider, a setting that names Message Bus as its provider, and a Windows-only setting on Linux; effective values remain intact |
 | `show-dependencies-satisfied.request.json` | Read the same settings on a Windows host where a configured module provides the requested capabilities |

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.131
+
+- Tests only: the doctor full-retry timeout test gives its first full check 5 s to finish, so a
+  slow runner's cold start no longer times out the wrong check.
+
 ## 0.24.130
 
 - Use daemon 0.64.0, which preserves qualifying first-party marks across in-place upgrades.

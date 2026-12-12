@@ -1479,7 +1479,10 @@ fn stop_accepts_a_drain_that_exceeds_the_ordinary_read_deadline() {
 #[test]
 fn doctor_full_restores_the_module_after_a_timeout() {
     let mut rig = Rig::new();
-    rig.config.limits.full_check = Duration::from_secs(1);
+    // The first full check must finish (with its finding) inside this limit and
+    // only the retry, which sleeps 60 s, may hit it. A cold Windows runner has
+    // taken over 1 s to start the first check, so leave it several seconds.
+    rig.config.limits.full_check = Duration::from_secs(5);
     rig.config.limits.term_to_kill = Duration::from_millis(10);
     rig.program("slow", json!({
         "full": "findings", "finding": "store.in_use", "full_retry": "sleep", "record_stages": true,

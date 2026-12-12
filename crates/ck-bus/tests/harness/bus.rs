@@ -159,6 +159,29 @@ pub async fn wait_event(run_root: &Path, event: &str, count: usize, limit: Durat
     }
 }
 
+/// Waits until the `event` lines satisfy `ready` and returns them. ck-bus writes its log
+/// lines to the daemon's output capture, which reaches the log files after the reply
+/// that caused them, so a test reading lines right after a reply must wait for them.
+pub async fn wait_events(
+    run_root: &Path,
+    event: &str,
+    limit: Duration,
+    ready: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    let deadline = Instant::now() + limit;
+    loop {
+        let found = events(run_root, event);
+        if ready(&found) {
+            return found;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the {event} lines did not reach the expected state within {limit:?}: {found:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// `supervisor.health_probe` for `ckbus`: status, detail and metrics.
 pub async fn health(connection_file: &Path) -> (String, Option<String>, Value) {
     try_health(connection_file)

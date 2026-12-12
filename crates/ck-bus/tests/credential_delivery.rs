@@ -358,8 +358,25 @@ async fn an_attested_participant_gets_its_credential_and_connects_through_nonce_
         assert!(message.contains("direct"), "{op}: {message}");
     }
 
-    // ck-bus's log records the principal it observed for every answer.
-    let answers = bus::events(plane.run.root.path(), "ckbus.issuance.answer");
+    // ck-bus's log records the principal it observed for every answer. The Direct
+    // refusals' lines can land after their replies, so wait for both.
+    let answers = bus::wait_events(
+        plane.run.root.path(),
+        "ckbus.issuance.answer",
+        Duration::from_secs(10),
+        |answers| {
+            [issuance::CREDENTIAL_OP, issuance::NONCE_SIGN_OP]
+                .iter()
+                .all(|op| {
+                    answers.iter().any(|event| {
+                        event["op"] == *op
+                            && event["principal"] == "direct"
+                            && event["outcome"] == issuance::code::PRINCIPAL_DIRECT
+                    })
+                })
+        },
+    )
+    .await;
     let credential_answers: Vec<_> = answers
         .iter()
         .filter(|event| event["op"] == issuance::CREDENTIAL_OP)

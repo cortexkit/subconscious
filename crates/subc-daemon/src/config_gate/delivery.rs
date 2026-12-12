@@ -137,6 +137,16 @@ pub struct DeliverySpawn {
 #[derive(Clone, Copy)]
 pub(crate) struct ResumeAdmissionSnapshot((StoreState, u64, bool, u64));
 
+/// How long a carried module's resume HELLO waits for the configuration
+/// owner while another task holds it, and how often it tries again. The owner
+/// is held only briefly (a settings poll, a publication), and refusing the
+/// resume instead would restart a module the upgrade was meant to carry.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResumeOwnerWait {
+    pub(crate) until: std::time::Instant,
+    pub(crate) retry: Duration,
+}
+
 pub(crate) struct ResumeDeliveryCommit<'a> {
     state: std::sync::MutexGuard<'a, OwnerState>,
     snapshot: ResumeAdmissionSnapshot,
@@ -1278,8 +1288,11 @@ impl RuntimeOwner {
         Ok(Some(spawn))
     }
 
-    pub(crate) fn prepare_resume_delivery(&self) -> Result<ResumeAdmissionSnapshot> {
-        let mut state = OwnerGuard::new(self.try_resume_delivery_state()?, self);
+    pub(crate) fn prepare_resume_delivery(
+        &self,
+        wait: ResumeOwnerWait,
+    ) -> Result<ResumeAdmissionSnapshot> {
+        let mut state = OwnerGuard::new(self.wait_resume_delivery_state(wait)?, self);
         state.store_read(crate::config_store::ConfigStore::check)?;
         Ok(ResumeAdmissionSnapshot(super::store_witness(&state.store)))
     }
@@ -1295,11 +1308,37 @@ impl RuntimeOwner {
     pub(crate) fn lock_resume_delivery(
         &self,
         snapshot: ResumeAdmissionSnapshot,
+        wait: ResumeOwnerWait,
     ) -> Result<ResumeDeliveryCommit<'_>> {
         Ok(ResumeDeliveryCommit {
-            state: self.try_resume_delivery_state()?,
+            state: self.wait_resume_delivery_state(wait)?,
             snapshot,
         })
+    }
+
+    /// Take the owner's state for a resume HELLO, waiting while another task
+    /// holds it until `wait.until`. The HELLO runs on a blocking thread, so
+    /// sleeping here doesn't stall the async runtime. Only a busy owner is
+    /// retried: a poisoned owner fails at once, and when the wait runs out the
+    /// resume is refused as before.
+    fn wait_resume_delivery_state(
+        &self,
+        wait: ResumeOwnerWait,
+    ) -> Result<std::sync::MutexGuard<'_, OwnerState>> {
+        loop {
+            match self.try_resume_delivery_state() {
+                Err(error) if error.code == "config_delivery_deferred" => {
+                    let remaining = wait
+                        .until
+                        .saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Err(error);
+                    }
+                    std::thread::sleep(wait.retry.min(remaining));
+                }
+                result => return result,
+            }
+        }
     }
 
     fn try_resume_delivery_state(&self) -> Result<std::sync::MutexGuard<'_, OwnerState>> {

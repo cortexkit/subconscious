@@ -34,7 +34,7 @@ use tokio::{sync::oneshot, time::Instant};
 use super::{ProcessIdentity, RegistrationSpawn, SupervisorHandle};
 use crate::{
     config_gate::runtime::{
-        delivery::{ResumeAdmissionSnapshot, ResumeDeliveryCommit},
+        delivery::{ResumeAdmissionSnapshot, ResumeDeliveryCommit, ResumeOwnerWait},
         DeliverySpawn, RuntimeOwner, SpawnAdmission,
     },
     ConnectionId, Frame, FrameSink,
@@ -280,6 +280,7 @@ impl PendingAdoptions {
             pending: self.clone(),
             spawn: entry.spawn.clone(),
             attempt: entry.attempt_id,
+            deadline: entry.deadline,
             needs_delivery: entry.delivery.is_some(),
         })
     }
@@ -289,10 +290,22 @@ pub(crate) struct ResumeAttempt {
     pending: PendingAdoptions,
     pub(crate) spawn: Arc<RegistrationSpawn>,
     attempt: AttemptId,
+    deadline: Instant,
     needs_delivery: bool,
 }
 
 impl ResumeAttempt {
+    /// Wait for a busy configuration owner no longer than the adoption may
+    /// still be accepted. The wait runs on a blocking thread, which measures it
+    /// with the system clock.
+    fn owner_wait(&self) -> ResumeOwnerWait {
+        ResumeOwnerWait {
+            until: std::time::Instant::now()
+                + self.deadline.saturating_duration_since(Instant::now()),
+            retry: super::config_delivery::CONFIG_ADMISSION_RETRY_DELAY,
+        }
+    }
+
     pub(super) fn accept<T>(
         self,
         commit: impl FnOnce(
@@ -464,7 +477,7 @@ pub(crate) struct HelloToken<'a> {
     pub(crate) spawn: &'a Arc<RegistrationSpawn>,
     pub(crate) connection: ConnectionId,
     pub(crate) primary_sink: Option<FrameSink>,
-    delivery: Option<(&'a RuntimeOwner, ResumeAdmissionSnapshot)>,
+    delivery: Option<(&'a RuntimeOwner, ResumeAdmissionSnapshot, ResumeOwnerWait)>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) resumed_origin: Option<&'a std::sync::OnceLock<ResumedOrigin>>,
     pub(crate) nonce: Option<&'a str>,
@@ -492,11 +505,14 @@ impl<'a> HelloToken<'a> {
                 Ok(None)
             };
         }
-        let delivery = if resume.as_ref().is_some_and(|resume| resume.needs_delivery) {
-            let owner = owner.ok_or(REFUSED)?;
-            Some((owner, owner.prepare_resume_delivery().map_err(|_| REFUSED)?))
-        } else {
-            None
+        let delivery = match resume.as_ref().filter(|resume| resume.needs_delivery) {
+            Some(resume) => {
+                let owner = owner.ok_or(REFUSED)?;
+                let wait = resume.owner_wait();
+                let snapshot = owner.prepare_resume_delivery(wait).map_err(|_| REFUSED)?;
+                Some((owner, snapshot, wait))
+            }
+            None => None,
         };
         let capabilities = hello.get("module_capabilities").and_then(Value::as_array);
         let has_capability = |capability| {
@@ -721,7 +737,11 @@ impl<'a> PersistedAck<'a> {
         self.token
             .as_ref()
             .and_then(|(token, _)| token.hello.delivery)
-            .map(|(owner, snapshot)| owner.lock_resume_delivery(snapshot).map_err(|_| REFUSED))
+            .map(|(owner, snapshot, wait)| {
+                owner
+                    .lock_resume_delivery(snapshot, wait)
+                    .map_err(|_| REFUSED)
+            })
             .transpose()
     }
 
@@ -941,6 +961,10 @@ mod tests {
         frame: Frame,
     ) -> Frame {
         write_frame(socket, &frame).await.unwrap();
+        read_reply(socket).await
+    }
+
+    async fn read_reply(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> Frame {
         tokio::time::timeout(WAIT, read_frame(socket))
             .await
             .unwrap()
@@ -1193,11 +1217,26 @@ mod tests {
         resume_hello_local(ResumeCase::StaleAdmission).await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_hello_waits_for_a_busy_configuration_owner() {
+        resume_hello_local(ResumeCase::OwnerBusy).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_hello_refuses_at_its_deadline_while_the_owner_stays_busy() {
+        resume_hello_local(ResumeCase::OwnerNeverFree).await;
+    }
+
     #[derive(PartialEq, Eq)]
     enum ResumeCase {
         Matching,
         OtherTracked,
         StaleAdmission,
+        /// Another task holds the configuration owner when the resume HELLO
+        /// arrives and releases it before the adoption deadline.
+        OwnerBusy,
+        /// The configuration owner stays held past the adoption deadline.
+        OwnerNeverFree,
     }
 
     async fn resume_hello_local(case: ResumeCase) {
@@ -1206,7 +1245,13 @@ mod tests {
         let roster = ChildRoster::default();
         roster.record_to(roster_path.clone());
         let handle = SupervisorHandle::default();
-        let (mut entry, mut accepted) = pending(&handle, Instant::now() + WAIT);
+        let deadline = Instant::now()
+            + if case == ResumeCase::OwnerNeverFree {
+                Duration::from_secs(3)
+            } else {
+                WAIT
+            };
+        let (mut entry, mut accepted) = pending(&handle, deadline);
         entry.pid = std::process::id();
         entry.start_time = crate::provenance::process_start_time(entry.pid).unwrap();
         let guard = attach_roster(&entry.spawn, &roster, entry.pid, entry.start_time);
@@ -1388,7 +1433,54 @@ mod tests {
             let _ = local.await;
             return;
         }
-        let token = ack_token(&exchange(&mut resumed, valid.clone()).await).unwrap();
+        let token = if matches!(case, ResumeCase::OwnerBusy | ResumeCase::OwnerNeverFree) {
+            // Hold the owner the way the daemon's own work can right after an
+            // upgrade, for example its first settings poll.
+            let (held, holding) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let holder_owner = owner.clone();
+            let holder = std::thread::spawn(move || {
+                holder_owner.with_owner_lock_for_test(|| {
+                    held.send(()).unwrap();
+                    let _ = released.recv();
+                })
+            });
+            holding.recv().unwrap();
+            write_frame(&mut resumed, &hello_frame(valid.clone()))
+                .await
+                .unwrap();
+            if case == ResumeCase::OwnerNeverFree {
+                assert_eq!(error_code(&read_reply(&mut resumed).await), REFUSED);
+                assert!(
+                    Instant::now() >= deadline,
+                    "the resume was refused before its deadline"
+                );
+                drop(release);
+                holder.join().unwrap();
+                assert!(!spawn.registered());
+                assert!(registry.get_module("sample").unwrap().is_none());
+                assert_eq!(read_hash(&roster_path).as_deref(), Some(old_hash.as_str()));
+                assert!(matches!(
+                    accepted.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                local.abort();
+                let _ = local.await;
+                return;
+            }
+            // Nothing has been read yet, so abandoning this read loses no data.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(500), read_frame(&mut resumed))
+                    .await
+                    .is_err(),
+                "the resume HELLO was answered while the configuration owner was busy"
+            );
+            drop(release);
+            holder.join().unwrap();
+            ack_token(&read_reply(&mut resumed).await).unwrap()
+        } else {
+            ack_token(&exchange(&mut resumed, valid.clone()).await).unwrap()
+        };
         let new_hash = hash_hex(&sha256(token.as_bytes()));
         assert_ne!(new_hash, old_hash);
         assert_eq!(read_hash(&roster_path).as_deref(), Some(new_hash.as_str()));

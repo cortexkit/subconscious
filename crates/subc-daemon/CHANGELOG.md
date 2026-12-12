@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.3
+
+- Keep a carried module running when its resume HELLO arrives while the configuration owner is briefly busy after an in-place daemon upgrade. The HELLO now waits for the owner until the adoption deadline instead of being refused, which restarted the module.
+
 ## 0.64.2
 
 - Keep carried modules running during an in-place daemon upgrade when configuration publication is briefly busy.

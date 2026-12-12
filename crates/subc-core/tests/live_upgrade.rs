@@ -333,6 +333,27 @@ impl Rig {
         logs
     }
 
+    /// The daemon's output and every file under its run folder's logs,
+    /// including per-day segments in subfolders, each under its path.
+    fn all_logs(&self) -> String {
+        let mut text = fs::read_to_string(self.root.join("launch.log")).unwrap_or_default();
+        let mut directories = vec![self.run_dir().join("logs")];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    directories.push(entry.path());
+                } else {
+                    text += &format!(
+                        "\n{}:\n{}",
+                        entry.path().display(),
+                        fs::read_to_string(entry.path()).unwrap_or_default()
+                    );
+                }
+            }
+        }
+        text
+    }
+
     fn upgrade(&self) -> Child {
         self.ck()
             .args(["--json", "daemon", "upgrade", "--in-place"])
@@ -457,8 +478,11 @@ async fn assert_carried_release_origin(
     assert_eq!(result["outcome"], "upgraded", "{result}");
     let acks = rig.wait_for_event(CARRY, "hello_ack", 2).await;
     assert_eq!(
-        acks[1]["pid"], pid,
-        "the process must resume without a restart"
+        acks[1]["pid"],
+        pid,
+        "the process must resume without a restart: {:?}\n{}",
+        rig.events(CARRY),
+        rig.all_logs()
     );
     let first_party = signed_at_launch && lists_module_at_resume && !format_3_recipient;
     if !first_party {

@@ -747,6 +747,19 @@ review when `base` is `null`; the workspace snapshot also carries `workspace_id`
 The plan binds exactly the changed tuples, including ones whose layer bytes or
 cutoffs change without an effective field delta.
 
+Settings module rows (`config.modules`, `config.watch`) and `config.show` carry
+`pending_plan` only for a capture plan: the newest plan without `edits` that
+targets that `(module_id, project_id)`. An edit plan, from this client or any
+other, never appears there; a client keeps the digest from its own `config.plan`
+reply. A capture and an edit plan never share a digest: only an edit plan's
+changeset carries `apply_plan.edit_plan` (its write-back), and the whole
+changeset is in the digest. Likewise, `config.status` carries
+`pending_settings_card` only for a card the daemon filed itself for changed
+settings files, never for a client's own plan. An explicit `config.apply` of
+another settings digest withdraws that card, clears the field and discards the
+daemon's capture plan, unless the plan is kept after a refused decline or is
+restoring a file.
+
 Before apply the daemon takes a fresh registry snapshot of affected readers and
 rechecks their membership, roots, and the reviewed files. Changes in that set
 refuse the apply with `config_changed_since_review`; unrelated registry changes

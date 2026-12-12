@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.63.1
+
+- Wait for the survivor fixture to exec `sleep` before checking its name in the group recovery test.
+
 ## 0.63.0
 
 - On unstamped installs, mark a ready supervised module as first-party after

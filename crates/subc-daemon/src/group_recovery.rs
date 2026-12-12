@@ -468,6 +468,19 @@ mod tests {
             let mut recorded = OwnedChild::spawn(0);
             let record = record(&recorded);
             let mut unrecorded = OwnedChild::spawn(recorded.id());
+            // Spawn can return before exec updates the child's process name.
+            let survivor = DiagnosticProcess::capture(unrecorded.id());
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let mut poll = tokio::time::interval(Duration::from_millis(10));
+                loop {
+                    poll.tick().await;
+                    if survivor.short_name().as_deref() == Some("sleep") {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("fixture pid {} did not exec /bin/sleep", unrecorded.id()));
             let pids = || Ok(vec![recorded.id(), unrecorded.id()]);
             let reason = if startup_sweep {
                 match sweep_candidates(record, bounds(), pids).await {

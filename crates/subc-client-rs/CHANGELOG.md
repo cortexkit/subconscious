@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.50.2
+
+- `operator.confirm` errors name the paired-device reasons. When the check runs on a
+  paired phone or desktop, `detail.reason` `no_key` decodes as
+  `OperatorConfirmError::PresenceNoKey`, `not_connected` as `PresenceNotConnected`,
+  `withdrawn` as `PresenceWithdrawn`, and `timed_out` as `PresenceTimedOut`. Before, all
+  four decoded as the bare `PresenceUnavailable`. Every variant still refuses the write.
+
 ## 0.50.1
 
 - `ConfigSafetyQuestionResponse` keeps the `default` level and the `never_changes` lines

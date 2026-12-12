@@ -1493,6 +1493,10 @@ impl ModuleHandle {
                             OperatorConfirmError::PresenceBusy
                         }
                         Some("app_only") => OperatorConfirmError::PresenceAppOnly,
+                        Some("no_key") => OperatorConfirmError::PresenceNoKey,
+                        Some("not_connected") => OperatorConfirmError::PresenceNotConnected,
+                        Some("timed_out") => OperatorConfirmError::PresenceTimedOut,
+                        Some("withdrawn") => OperatorConfirmError::PresenceWithdrawn,
                         _ => OperatorConfirmError::PresenceUnavailable,
                     },
                     error_codes::OPERATOR_SUMMARY_INVALID => OperatorConfirmError::SummaryInvalid,
@@ -1982,7 +1986,8 @@ pub enum OperatorConfirmError {
     Unsupported,
     /// The prompt was shown but nobody answered it before the daemon's
     /// deadline: `operator_presence_unavailable` with `detail.reason`
-    /// `timeout`. The write is refused like every other variant; the separate
+    /// `timeout`, or `timed_out` when a paired device was asked and didn't
+    /// answer in time. The write is refused like every other variant; the separate
     /// variant only lets a module tell the person that the prompt went
     /// unanswered rather than that it couldn't be shown.
     PresenceTimedOut,
@@ -2003,6 +2008,19 @@ pub enum OperatorConfirmError {
     /// lets a module tell the person to use the app. It comes last so the
     /// variants before it keep their discriminants.
     PresenceAppOnly,
+    /// The check had to run on a paired device (for a route Connected Devices
+    /// opened for a paired phone or desktop), and that device has no approval
+    /// key registered with this computer: `operator_presence_unavailable` with
+    /// `detail.reason` `no_key`. The person sets up approvals on that device
+    /// with this computer first.
+    PresenceNoKey,
+    /// The paired device that must answer isn't connected right now:
+    /// `operator_presence_unavailable` with `detail.reason` `not_connected`.
+    PresenceNotConnected,
+    /// Connected Devices withdrew the check before the paired device answered:
+    /// `operator_presence_unavailable` with `detail.reason` `withdrawn`. A
+    /// person's refusal arrives as [`OperatorConfirmError::Declined`] instead.
+    PresenceWithdrawn,
 }
 
 impl fmt::Display for OperatorConfirmError {
@@ -2024,6 +2042,11 @@ impl fmt::Display for OperatorConfirmError {
             Self::PresenceAppOnly => {
                 "this computer's safety level allows this action only from the Alfonso app"
             }
+            Self::PresenceNoKey => {
+                "the paired device has no approval key for this computer; set up approvals there first"
+            }
+            Self::PresenceNotConnected => "the paired device that must confirm isn't connected",
+            Self::PresenceWithdrawn => "the check on the paired device was withdrawn before an answer",
             Self::ConnectionLost => "lost the connection to the daemon before it answered",
             Self::SummaryInvalid => "operator confirmation summary is invalid",
             Self::OperationInvalid => "operator confirmation operation is invalid",

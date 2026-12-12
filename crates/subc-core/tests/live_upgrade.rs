@@ -15,7 +15,7 @@ use std::{
 use common::{connect_authed_client, kit::ShortRoot};
 use serde_json::{json, Value};
 use subc_client_rs::{CallOptions, SubcConsumer};
-use subc_control::ClientControlRequest;
+use subc_control::{ClientControlRequest, ConsumerIdentity};
 use subc_protocol::{BindIdentity, Flags, FrameType, Priority, RouteTarget};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -59,6 +59,7 @@ enum UpgradeFixture {
     Standard,
     ResumeBindGate,
     NonceConsumer,
+    ChannelNonceConsumer,
     ReleaseOrigin {
         signed_at_launch: bool,
         format_3_recipient: bool,
@@ -99,6 +100,9 @@ impl Rig {
             UpgradeFixture::ResumeBindGate => json!({}),
             UpgradeFixture::NonceConsumer => json!({
                 NONCE_CONSUMER:module("nonce-consumer", true, false),
+            }),
+            UpgradeFixture::ChannelNonceConsumer => json!({
+                NONCE_CONSUMER:module("channel-nonce-consumer", true, true),
             }),
             UpgradeFixture::ReleaseOrigin {
                 signed_at_launch, ..
@@ -674,6 +678,63 @@ async fn live_upgrade_keeps_loopback_ports_reserved_across_exec() {
         subc_transport::authenticate_client(&mut tcp, &current, WAIT)
             .await
             .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn live_upgrade_channel_registered_launch_nonce_opens_fresh_consumer_routes() {
+    let rig = Rig::start_with(UpgradeFixture::ChannelNonceConsumer).await;
+    let pid = rig.registered_pid(NONCE_CONSUMER, None).await;
+    let nonce = fs::read_to_string(rig.root.join(format!("{NONCE_CONSUMER}.nonce"))).unwrap();
+
+    // Send the consumer identity directly on a new socket, without using an SDK-minted claim.
+    async fn open(rig: &Rig, phase: &str, module: &str, nonce: &str) -> (FrameType, Value) {
+        let mut consumer = connect_authed_client(&rig.connection).await.unwrap();
+        let request = ClientControlRequest::RouteOpen {
+            target: RouteTarget::ToolProvider {
+                module_id: NONCE_CONSUMER.into(),
+            },
+            identity: BindIdentity::new(phase, "live-upgrade"),
+            consumer_identity: Some(ConsumerIdentity {
+                module_id: module.into(),
+                launch_nonce: nonce.into(),
+            }),
+            consumer_capabilities: None,
+            role_versions: None,
+            busy_refusals: None,
+            admission_facts: None,
+            scope: None,
+        };
+        timeout(WAIT, control(&mut consumer, &request))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    let (kind, body) = open(&rig, "before-exec", NONCE_CONSUMER, &nonce).await;
+    assert_eq!(kind, FrameType::Response, "before exec: {body}");
+    rig.stage().await;
+    let result = report(rig.upgrade_when_idle().await, 0);
+    assert_eq!(result["carried"], json!([NONCE_CONSUMER]));
+    assert_eq!(result["restarted"], json!([]));
+    assert_eq!(rig.registered_pid(NONCE_CONSUMER, None).await, pid);
+
+    let (kind, body) = open(&rig, "after-resume", NONCE_CONSUMER, &nonce).await;
+    assert_eq!(kind, FrameType::Response, "after resume: {body}");
+    let (kind, body) = open(&rig, "wrong-module", "other-stub", &nonce).await;
+    assert_eq!(kind, FrameType::Error, "wrong module: {body}");
+    assert_eq!(body["code"], "bad_consumer_identity");
+    let binds = rig.wait_for_event(NONCE_CONSUMER, "bind", 2).await;
+    assert_eq!(binds.len(), 2);
+    for (bind, phase) in binds.iter().zip(["before-exec", "after-resume"]) {
+        assert_eq!(
+            bind["principal"],
+            json!({"kind":"reserved","module_id":NONCE_CONSUMER})
+        );
+        assert_eq!(
+            bind["identity"],
+            serde_json::to_value(BindIdentity::new(phase, "live-upgrade")).unwrap()
+        );
     }
 }
 

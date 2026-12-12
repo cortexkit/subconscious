@@ -36,7 +36,9 @@
 //!     `cgroup` has `path` (string) and `device` and `inode` (both u64),
 //!     the Linux cgroup directory and its identity.
 //!   - `resume_token_sha256`, `launch_nonce_sha256`: 64-character lowercase
-//!     hex strings, the token and nonce hashes; omit the latter without a nonce.
+//!     hex strings. The optional nonce hash attests consumers for this carried
+//!     spawn, even if its primary registered over the inherited channel. It is
+//!     omitted when the spawn has no consumer nonce authority.
 //!   - `launch_spec_digest`: 64-character lowercase hex string, the launch inputs digest.
 //!   - `spawned_file_identity`: optional object with `device` and `inode`
 //!     (both u64), the launch file identity when known.

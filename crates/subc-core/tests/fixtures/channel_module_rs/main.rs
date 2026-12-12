@@ -259,6 +259,12 @@ async fn run() {
         }
     }
     let upgrade_fixture = std::env::var("CHANNEL_MODULE_UPGRADE_FIXTURE").ok();
+    let channel_nonce_consumer = upgrade_fixture.as_deref() == Some("channel-nonce-consumer");
+    if channel_nonce_consumer {
+        assert!(std::env::var_os("SUBC_REGISTRATION_FD").is_some());
+        let nonce = subc_client_rs::launch_nonce().unwrap().unwrap();
+        fs::write(root.join(format!("{id}.nonce")), nonce.value()).unwrap();
+    }
     let manifest = ModuleManifest::builder(&id, "1.0.0");
     let manifest = if upgrade_fixture.as_deref() == Some("release-carry") {
         manifest.hosts_third_party_code(false).ready(true)
@@ -283,10 +289,11 @@ async fn run() {
             }),
         )
         .build();
-    let live_upgrade = matches!(
-        upgrade_fixture.as_deref(),
-        Some("carry" | "e2e-carry" | "carry-helper" | "nonce-consumer" | "release-carry")
-    );
+    let live_upgrade = channel_nonce_consumer
+        || matches!(
+            upgrade_fixture.as_deref(),
+            Some("carry" | "e2e-carry" | "carry-helper" | "nonce-consumer" | "release-carry")
+        );
     let module = Module {
         root: root.clone(),
         id: id.clone(),

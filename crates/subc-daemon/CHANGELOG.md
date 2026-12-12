@@ -7,6 +7,7 @@
   refuse it. Merging and source attribution are unchanged.
 - Tests: pin how `config.plan` reports nested arrays, empty sections,
   overrides equal to the inherited value, and shadowed edits.
+- Preserve live launch-nonce consumer identity across in-place daemon upgrades for modules whose primary registered over the inherited channel.
 
 ## 0.64.3
 

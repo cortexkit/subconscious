@@ -632,6 +632,11 @@ owner sends `scope.sync` first. Then it reads its settings again and sends any
 `catalog.update` it normally sends. Everything that lived on the old
 connection, such as routes, watches and subscriptions, must be opened again.
 
+After the primary resumes, new consumer connections can still use the spawn's
+launch nonce to attest `route.open`, even if the primary originally registered
+over its inherited registration channel. This does not allow the launch nonce
+to replace the resume token in HELLO.
+
 On an unstamped install, a carried module can regain its first-party mark after
 the resume ACK if its launch evidence matches the adopted process and still
 qualifies under the new daemon's release index or development placement record.

@@ -395,7 +395,7 @@ fn canonical_declarations(hello: &Value) -> Result<Option<String>, &'static str>
 #[allow(dead_code)] // The daemon upgrade operation consumes these facts.
 pub(crate) struct ResumeWitnesses {
     pub(crate) resume_token_sha256: TokenHash,
-    pub(crate) launch_nonce_sha256: Option<TokenHash>,
+    launch_nonce_sha256: Option<TokenHash>,
     pub(crate) provider_declarations: Option<String>,
     pub(crate) opted_in: bool,
     connection: ConnectionId,
@@ -403,6 +403,26 @@ pub(crate) struct ResumeWitnesses {
     #[cfg(unix)]
     daemon_shutdown_ready: bool,
     resumed: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ResumeWitnesses {
+    pub(super) fn handover_nonce_hash(
+        &self,
+        supervisor: Option<&SupervisorHandle>,
+        spawn: &Arc<RegistrationSpawn>,
+    ) -> Option<TokenHash> {
+        if self.resumed {
+            // The recipient only has the hash, not the original launch nonce.
+            return self.launch_nonce_sha256;
+        }
+        // A fresh launch may have registered without presenting its nonce.
+        // Recheck the live nonce here so a withdrawn nonce is not carried.
+        let supervisor = supervisor?;
+        let nonce = supervisor.spawn_nonce(&spawn.module_id)?;
+        let owner = supervisor.nonce_hello_spawn(&spawn.module_id, &nonce)?;
+        (Arc::ptr_eq(&owner, spawn) && spawn.authority.alive()).then(|| sha256(nonce.as_bytes()))
+    }
 }
 
 impl SupervisorHandle {
@@ -442,8 +462,9 @@ impl SupervisorHandle {
             })
     }
 
-    /// Consumer identity may survive a resume only when the primary originally
-    /// registered by nonce. This hash never authorizes an ordinary HELLO.
+    /// A resumed primary can attest consumers with the launch nonce carried
+    /// for its spawn, regardless of how it first registered. The carried hash
+    /// never authorizes an ordinary HELLO.
     pub(super) fn resumed_nonce_consumer(
         &self,
         module: &str,
@@ -1412,6 +1433,9 @@ mod tests {
         );
         assert_eq!(read_hash(&roster_path).as_deref(), Some(old_hash.as_str()));
         assert!(!spawn.registered());
+        assert!(handle
+            .resumed_nonce_consumer("sample", "old-launch")
+            .is_none());
 
         let mut resumed = connect().await;
         if let Some(hold) = change_admission {
@@ -1521,6 +1545,10 @@ mod tests {
             super::super::NonceAttestation::Spawn(record) if Arc::ptr_eq(&record, &spawn.authority))
         );
         assert!(!handle.reserved_hello_authorized("sample", Some("old-launch")));
+        assert!(handle.nonce_hello_spawn("sample", "old-launch").is_none());
+        assert!(handle
+            .resumed_nonce_consumer("other", "old-launch")
+            .is_none());
         let registration = registry.get_module("sample").unwrap().unwrap();
         assert!(!registration.ready);
         assert!(Arc::ptr_eq(
@@ -1535,6 +1563,8 @@ mod tests {
             REFUSED
         );
         assert_eq!(read_hash(&roster_path).as_deref(), Some(new_hash.as_str()));
+        spawn.retire();
+        assert!(spawn.authority.capture().is_none());
         drop(resumed);
         local.abort();
         let _ = local.await;

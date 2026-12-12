@@ -1060,7 +1060,11 @@ mod unix {
         }
     }
 
-    fn select_child(child: &SupervisedChild, registry: &Registry) -> Option<ChildWitness> {
+    fn select_child(
+        child: &SupervisedChild,
+        registry: &Registry,
+        supervisor: Option<&SupervisorHandle>,
+    ) -> Option<ChildWitness> {
         let registration = child.registration_spawn.as_ref()?;
         // A module that registered by presenting its launch nonce, rather
         // than over the inherited registration channel, has closed that
@@ -1134,7 +1138,9 @@ mod unix {
             spawn_generation: registration.authority.spawn_number(),
             containment,
             resume_token_sha256: HexBytes(witnesses.resume_token_sha256),
-            launch_nonce_sha256: witnesses.launch_nonce_sha256.map(HexBytes),
+            launch_nonce_sha256: witnesses
+                .handover_nonce_hash(supervisor, registration)
+                .map(HexBytes),
             launch_spec_digest: HexBytes(child.launch_spec_digest.0),
             spawned_file_identity: child.spawned_file_identity.as_ref().map(|identity| {
                 FileIdentity {
@@ -1178,10 +1184,12 @@ mod unix {
                 let selected = child
                     .as_mut()
                     .map(|child| match child.child.try_wait() {
-                        Ok(None) => select_child(child, registry)
-                            .map_or(Selection::Restarting, |witness| {
-                                Selection::Carried(Box::new(witness))
-                            }),
+                        Ok(None) => {
+                            select_child(child, registry, runtime.supervisor_handle.as_ref())
+                                .map_or(Selection::Restarting, |witness| {
+                                    Selection::Carried(Box::new(witness))
+                                })
+                        }
                         _ => Selection::Restarting,
                     })
                     .or_else(|| {
@@ -5323,6 +5331,15 @@ mod unix {
 
         #[tokio::test]
         async fn a_promoted_candidate_is_carried_as_primary_and_resumes_after_retirement() {
+            promoted_candidate_resumes(None).await;
+        }
+
+        #[tokio::test]
+        async fn a_carried_child_does_not_regain_a_withdrawn_nonce() {
+            promoted_candidate_resumes(Some("candidate-launch-nonce")).await;
+        }
+
+        async fn promoted_candidate_resumes(nonce: Option<&str>) {
             use crate::{local_listener::BoundLocalListener, server::serve_local_listener};
             use subc_protocol::{FrameType, ModuleHelloAckBody};
             let scratch = ScratchDir::new("pu");
@@ -5361,8 +5378,9 @@ mod unix {
                 wire_hello(&mut incumbent_peer, id, None).await.header.ty,
                 FrameType::HelloAck
             );
-            old_handle.open_swap(id, String::new());
+            old_handle.open_swap(id, nonce.unwrap_or_default().into());
             let candidate = RegistrationSpawn::new(&old_handle, id, SpawnRole::SwapCandidate, None);
+            old_handle.record_nonce_launch(&candidate);
             let old_path = scratch.join("old-roster");
             let old_roster = ChildRoster::default();
             old_roster.record_to(old_path.clone());
@@ -5398,8 +5416,22 @@ mod unix {
             drop(incumbent_peer);
             old_handle.close_swap(id);
             child.registration_spawn = Some(candidate);
-            let carried = select_child(&child, &old_registry)
+            let selected = select_child(&child, &old_registry, Some(&old_handle))
                 .expect("a promoted, running child remains carryable");
+            assert_eq!(selected.launch_nonce_sha256.is_some(), nonce.is_some());
+            let replacement_nonce = "replacement-launch-nonce";
+            let _replacement = nonce.map(|nonce| {
+                // Rotate authority to a different generation without stopping the child.
+                old_handle.set_spawn_nonce(id, replacement_nonce.into());
+                let replacement = RegistrationSpawn::new(&old_handle, id, SpawnRole::Plain, None);
+                old_handle.record_nonce_launch(&replacement);
+                assert!(old_handle.spawned_consumer_authorized(id, replacement_nonce));
+                assert!(!old_handle.spawned_consumer_authorized(id, nonce));
+                replacement
+            });
+            let carried = select_child(&child, &old_registry, Some(&old_handle))
+                .expect("a promoted, running child remains carryable");
+            assert!(carried.launch_nonce_sha256.is_none());
             assert_eq!(
                 carried.registration_spawn_kind,
                 RegistrationSpawnKind::Plain
@@ -5460,6 +5492,12 @@ mod unix {
             std::fs::rename(staged, scratch.join("resume")).unwrap();
             wait_until(|| scratch.join("ack").is_file()).await;
             assert!(registry.get_module(id).unwrap().is_some());
+            for refused in [nonce.unwrap_or("no-launch-nonce"), replacement_nonce] {
+                assert!(matches!(
+                    handle.attest_spawned_consumer(id, refused),
+                    NonceAttestation::Refused
+                ));
+            }
             assert_eq!(
                 handle.get(id).unwrap().status().unwrap().pid,
                 Some(child.pid)

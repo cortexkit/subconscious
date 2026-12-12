@@ -14,7 +14,7 @@
 # and an allowed one must not be. If either control fails, or git can't list the tracked
 # files, the checker reports itself BLIND and exits 2 rather than passing.
 #
-# Exit 0 clean, 1 a disallowed file is tracked, 2 the ignore rules don't work.
+# Exit 0 clean, 1 a disallowed file is tracked or skills are ignored, 2 the ignore rules don't work.
 
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
@@ -26,6 +26,14 @@ fi
 if git check-ignore -q --no-index .cortexkit/release-notes/control.md; then
   echo "BLIND: .cortexkit/release-notes/ is ignored; the block's allow lines are missing" >&2
   exit 2
+fi
+
+# Skills live in .agents/skills/ and must stay tracked. --no-index asks the rules
+# themselves, so a skill already tracked at the probed path can't hide an ignore line.
+if git check-ignore -q --no-index .agents/skills/control/SKILL.md; then
+  echo "an ignore rule hides .agents/skills/; remove it so skills stay tracked:" >&2
+  git check-ignore -v --no-index .agents/skills/control/SKILL.md | sed 's/^/  /' >&2
+  exit 1
 fi
 
 if ! all="$(git ls-files -- .cortexkit)"; then

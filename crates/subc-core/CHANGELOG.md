@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.133
+
+- `ck <domain>` names why the managed bin folder looked empty instead of
+  reporting a missing binary: when the CortexKit bin folder cannot be listed,
+  or a `ck-<domain>` entry found there cannot be read, the unknown-command
+  error says so with the operating-system reason.
+
 ## 0.24.132
 
 - Use daemon 0.64.3, which keeps a carried module whose resume arrives while the configuration owner is busy.

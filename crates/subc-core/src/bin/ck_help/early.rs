@@ -3,7 +3,8 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::process;
 
-use super::super::{ck_setup_cli, dispatch_external, doctor_cli, inline_actions, setup};
+use super::super::ck_external::dispatch_external;
+use super::super::{ck_setup_cli, doctor_cli, inline_actions, setup};
 use super::schema::{CommandSpec, OptionSpec, COMMANDS, GLOBALS, HELP, ROOT, VERSION};
 use super::{discover_external_domains, is_builtin_domain, topic_help};
 

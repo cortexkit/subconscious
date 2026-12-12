@@ -1,0 +1,592 @@
+//! External `ck-<domain>` binaries: discovery, probing, and dispatch.
+//!
+//! Anything named `ck-<name>` on PATH can be an operator command, but only if
+//! it completes the `--ck-domain` handshake. This module finds those binaries,
+//! preferring the managed bin folder, and explains a missing command plainly,
+//! including when the managed folder itself could not be read.
+
+#[cfg(unix)]
+use std::io;
+use std::{
+    collections::BTreeMap,
+    env,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process, thread,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use subc_core::setup;
+
+use super::{display_home_path, module_command_ids, response_budget, CkError};
+
+pub(super) const DOMAIN_PROBE_CACHE_FILE: &str = "domain-probes.json";
+
+#[derive(Clone, Debug)]
+pub(super) struct ExternalDomainCandidate {
+    pub(super) name: String,
+    pub(super) path: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ExternalDomain {
+    pub(super) name: String,
+    pub(super) headline: String,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct DomainProbeCache {
+    entries: BTreeMap<String, DomainProbeCacheEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct DomainProbeCacheEntry {
+    size: u64,
+    modified_secs: u64,
+    modified_nanos: u32,
+    headline: Option<String>,
+}
+
+/// Why the managed bin folder could not explain a missing `ck-<domain>`.
+/// Only the data-home bin folder is reported here: a PATH directory that does not exist is normal, but the managed folder should always be listable.
+#[derive(Clone, Debug, Default)]
+struct ExternalDomainDiagnostics {
+    /// `fs::read_dir` on the data-home bin folder failed.
+    data_home_read_error: Option<String>,
+    /// A `ck-<name>` entry in the data-home bin folder could not be read
+    /// with `fs::metadata`, keyed by domain name.
+    unreadable: BTreeMap<String, String>,
+}
+
+struct ExternalDomainLookup {
+    candidates: BTreeMap<String, ExternalDomainCandidate>,
+    diagnostics: ExternalDomainDiagnostics,
+}
+
+/// Finds the first executable for each `ck-<name>`, preferring the managed bin
+/// directory over PATH when both contain a domain with the same name.
+pub(super) fn external_domain_candidates() -> BTreeMap<String, ExternalDomainCandidate> {
+    external_domain_lookup().candidates
+}
+
+/// The candidates plus the reason a data-home binary may look missing: a
+/// transient denial while listing the managed bin folder, or while reading
+/// a `ck-<domain>` entry found there, looks exactly like a missing binary
+/// unless it is reported.
+fn external_domain_lookup() -> ExternalDomainLookup {
+    // Setup and command lookup must agree on the data home where managed binaries live.
+    let data_home_bin = setup::data_directory()
+        .ok()
+        .map(|data_home| data_home.join("bin"));
+    let mut directories = data_home_bin
+        .clone()
+        .map(|bin| vec![bin])
+        .unwrap_or_default();
+    if let Some(path_var) = env::var_os("PATH") {
+        directories.extend(env::split_paths(&path_var));
+    }
+    external_domain_lookup_in(&directories, data_home_bin.as_deref())
+}
+
+fn external_domain_lookup_in(
+    directories: &[PathBuf],
+    data_home_bin: Option<&Path>,
+) -> ExternalDomainLookup {
+    // A renamed copy of this executable is not a domain: probing it would run
+    // ck again, and the new process would discover and probe the same copy.
+    let own_executable = env::current_exe()
+        .ok()
+        .and_then(|exe| fs::canonicalize(exe).ok());
+    let mut candidates = BTreeMap::new();
+    let mut diagnostics = ExternalDomainDiagnostics::default();
+    for directory in directories {
+        let is_data_home_bin = data_home_bin.is_some_and(|bin| directory.as_path() == bin);
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                // A missing folder is the normal first-run state, not news:
+                // only a folder that exists but cannot be listed explains a
+                // binary away.
+                if is_data_home_bin && error.kind() != std::io::ErrorKind::NotFound {
+                    diagnostics.data_home_read_error = Some(error.to_string());
+                }
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(name) = name.strip_prefix("ck-") else {
+                continue;
+            };
+            let name = name.strip_suffix(".exe").unwrap_or(name);
+            // A domain name has no dots. Placement tooling leaves rollback
+            // snapshots beside the live binary under names like
+            // `ck-broca.bak-20260914T004527` and `ck-aft.rollback-<stamp>`
+            // (275 of them, 3.6 GB, across the fleet on 2026-09-20); without
+            // this line every one is an executable `ck-*` on PATH and gets
+            // spawned once with `--ck-domain`, which runs an old module binary
+            // unsupervised. The probe cache hides the cost after the first
+            // run, which is why it went unnoticed.
+            if name.is_empty() || name.contains('.') || candidates.contains_key(name) {
+                continue;
+            }
+            let path = entry.path();
+            let executable = match fs::metadata(&path) {
+                Ok(metadata) => is_candidate_executable(&metadata),
+                Err(error) => {
+                    if is_data_home_bin {
+                        diagnostics
+                            .unreadable
+                            .entry(name.to_string())
+                            .or_insert_with(|| error.to_string());
+                    }
+                    false
+                }
+            };
+            if !executable {
+                continue;
+            }
+            // Resolved only to recognise ck itself. The candidate is probed and
+            // run by its discovered path, never by the file a symlink points
+            // to: one binary can carry several faces chosen by argv[0]
+            // (`ck-projects` and `ck-workspaces` both link to `ck-entorhinal`),
+            // and running the link target would hand every face the module's
+            // own name.
+            if own_executable.is_some() && own_executable == fs::canonicalize(&path).ok() {
+                continue;
+            }
+            let invoked = if path.is_absolute() {
+                path
+            } else {
+                env::current_dir()
+                    .map(|current| current.join(&path))
+                    .unwrap_or_else(|_| PathBuf::from(name))
+            };
+            candidates.insert(
+                name.to_string(),
+                ExternalDomainCandidate {
+                    name: name.to_string(),
+                    path: invoked,
+                },
+            );
+        }
+    }
+    ExternalDomainLookup {
+        candidates,
+        diagnostics,
+    }
+}
+
+#[cfg(unix)]
+fn is_candidate_executable(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_candidate_executable(metadata: &fs::Metadata) -> bool {
+    metadata.is_file()
+}
+
+pub(super) fn probe_external_domain(candidate: &ExternalDomainCandidate) -> Option<String> {
+    let Some(cache_path) = domain_probe_cache_path() else {
+        return run_domain_probe(&candidate.path);
+    };
+    let mut cache = read_domain_probe_cache(&cache_path);
+    let stamp = domain_probe_stamp(&candidate.path)?;
+    let key = candidate.path.to_string_lossy().into_owned();
+    if let Some(entry) = cache.entries.get(&key) {
+        if entry.size == stamp.size
+            && entry.modified_secs == stamp.modified_secs
+            && entry.modified_nanos == stamp.modified_nanos
+        {
+            return entry.headline.clone();
+        }
+    }
+
+    let headline = run_domain_probe(&candidate.path);
+    cache.entries.insert(
+        key,
+        DomainProbeCacheEntry {
+            size: stamp.size,
+            modified_secs: stamp.modified_secs,
+            modified_nanos: stamp.modified_nanos,
+            headline: headline.clone(),
+        },
+    );
+    let _ = write_domain_probe_cache(&cache_path, &cache);
+    headline
+}
+
+fn domain_probe_stamp(path: &Path) -> Option<DomainProbeCacheEntry> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(DomainProbeCacheEntry {
+        size: metadata.len(),
+        modified_secs: modified.as_secs(),
+        modified_nanos: modified.subsec_nanos(),
+        headline: None,
+    })
+}
+
+pub(super) fn run_domain_probe(path: &Path) -> Option<String> {
+    #[cfg(feature = "test-support")]
+    record_test_probe(path);
+    let mut child = process::Command::new(path)
+        .arg("--ck-domain")
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::BufReader::new(stdout), &mut bytes);
+        bytes
+    });
+    let deadline = Instant::now() + response_budget::domain_probe();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let output = reader.join().ok()?;
+    let status = status?;
+    if !status.success() {
+        return None;
+    }
+    let output = String::from_utf8(output).ok()?;
+    let mut lines = output.lines();
+    let headline = lines.next()?.trim();
+    if headline.is_empty() || lines.next().is_some() {
+        return None;
+    }
+    Some(headline.to_string())
+}
+
+/// Beside the update cache, so a test or operator that relocates one
+/// relocates both. `None` means no cache: probes run every time.
+fn domain_probe_cache_path() -> Option<PathBuf> {
+    if let Some(update_cache_path) =
+        env::var_os("CK_UPDATE_CACHE_PATH").filter(|path| !path.is_empty())
+    {
+        let update_cache_path = PathBuf::from(update_cache_path);
+        if let Some(parent) = update_cache_path.parent() {
+            return Some(parent.join(DOMAIN_PROBE_CACHE_FILE));
+        }
+    }
+    setup::cache_directory().map(|directory| directory.join(DOMAIN_PROBE_CACHE_FILE))
+}
+
+fn read_domain_probe_cache(path: &Path) -> DomainProbeCache {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_domain_probe_cache(path: &Path, cache: &DomainProbeCache) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("cache path {} has no parent", path.display()))?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let temporary = path.with_extension(format!("tmp-{}", process::id()));
+    let bytes = serde_json::to_vec(cache).map_err(|error| error.to_string())?;
+    fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+/// Test builds append one line to the file named by `CK_TEST_INVOCATION_LOG`
+/// for every domain probe this process launches, written by the parent at
+/// the moment it spawns. A test counts those lines to measure "did ck probe
+/// a copy of itself": timing bounds cannot separate a probe deadline from a
+/// loaded host, and a line written by the child on startup can be lost when
+/// the probe deadline kills a slow-starting debug binary before it gets
+/// there. The parent's own record cannot be lost that way. Production builds
+/// carry no such hook.
+#[cfg(feature = "test-support")]
+fn record_test_probe(path: &Path) {
+    if let Some(log) = env::var_os("CK_TEST_INVOCATION_LOG").filter(|value| !value.is_empty()) {
+        if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(log) {
+            use std::io::Write as _;
+            let _ = writeln!(file, "probe {}", path.display());
+        }
+    }
+}
+
+fn bin_folder_source() -> &'static str {
+    if cfg!(windows) {
+        "LOCALAPPDATA"
+    } else if env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .is_some()
+    {
+        "XDG_DATA_HOME"
+    } else {
+        "HOME"
+    }
+}
+
+fn unknown_external_command_error(domain: &str, diagnostics: &ExternalDomainDiagnostics) -> String {
+    unknown_external_command_error_with_home(domain, diagnostics, setup::data_directory())
+}
+
+/// The reason a missing `ck-<domain>` looked missing, told plainly: the
+/// managed bin folder could not be listed, or the entry found there could
+/// not be read. Anything else keeps the long-standing missing-binary hint.
+fn unknown_external_command_error_with_home(
+    domain: &str,
+    diagnostics: &ExternalDomainDiagnostics,
+    data_home: Result<PathBuf, String>,
+) -> String {
+    if let Some(detail) = diagnostics.unreadable.get(domain) {
+        if let Ok(data_home) = &data_home {
+            let path = data_home.join("bin").join(format!("ck-{domain}"));
+            return format!(
+                "unknown command '{domain}'. {} exists but could not be read ({detail}). Run ck --help.",
+                display_home_path(&path)
+            );
+        }
+    }
+    if let Some(detail) = &diagnostics.data_home_read_error {
+        if let Ok(data_home) = &data_home {
+            let source = bin_folder_source();
+            return format!(
+                "unknown command '{domain}'. No ck-{domain} was found: the CortexKit bin folder ({}, from {source}) could not be listed ({detail}). Run ck --help.",
+                display_home_path(&data_home.join("bin"))
+            );
+        }
+    }
+    let search_hint = match data_home {
+        Ok(data_home) => {
+            let source = bin_folder_source();
+            format!(
+                "No ck-{domain} in the CortexKit bin folder ({}, from {source}) or on PATH.",
+                display_home_path(&data_home.join("bin"))
+            )
+        }
+        Err(_) => format!(
+            "No ck-{domain} in the CortexKit bin folder (data home could not be resolved) or on PATH."
+        ),
+    };
+    format!("unknown command '{domain}'. {search_hint} Run ck --help.")
+}
+
+/// Runs a discovered domain binary so that stopping `ck` stops the domain's
+/// work too. On Unix, `ck` replaces itself with the binary: the binary keeps
+/// `ck`'s PID, so a signal sent to `ck` (by `kill`, `timeout` or a supervisor)
+/// reaches it, and its exit status, including death by a signal, becomes
+/// `ck`'s. Other platforms have no `exec`, so `ck` waits for the child; on
+/// Windows a console Ctrl-C reaches every process on the console and a tree
+/// kill (`taskkill /T`) ends the child with `ck`.
+fn run_external_domain(path: &Path, tail: &[OsString]) -> Result<(), CkError> {
+    let mut command = process::Command::new(path);
+    command.args(tail);
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::process::CommandExt;
+
+        let _ = io::stdout().flush();
+        let _ = io::stderr().flush();
+        Err(CkError::Message(format!(
+            "failed to run {}: {}",
+            path.display(),
+            command.exec()
+        )))
+    }
+    #[cfg(not(unix))]
+    {
+        // Console Ctrl-C reaches both processes, and taskkill /T ends the child tree.
+        let status = command.status().map_err(|error| {
+            CkError::Message(format!("failed to run {}: {error}", path.display()))
+        })?;
+        process::exit(status.code().unwrap_or(1));
+    }
+}
+
+/// Dispatch only a binary that completed the domain handshake. The handshake
+/// result is cached, but a changed executable gets a new stamp and is probed
+/// again before it can receive operator input.
+pub(super) fn dispatch_external(
+    domain: &str,
+    tail: &[OsString],
+    cache: bool,
+) -> Result<(), CkError> {
+    let module_ids = module_command_ids();
+    let mut lookup = external_domain_lookup();
+    let candidate = lookup.candidates.remove(domain);
+    let Some(candidate) = candidate else {
+        return if let Some(module_id) = module_ids.get(domain) {
+            Err(CkError::ModuleNotCommand {
+                command: domain.to_string(),
+                module_id: module_id.clone(),
+            })
+        } else {
+            Err(CkError::Message(unknown_external_command_error(
+                domain,
+                &lookup.diagnostics,
+            )))
+        };
+    };
+    let accepted = if cache {
+        probe_external_domain(&candidate).is_some()
+    } else {
+        run_domain_probe(&candidate.path).is_some()
+    };
+    if accepted {
+        return run_external_domain(&candidate.path, tail);
+    }
+    if let Some(module_id) = module_ids.get(domain) {
+        return Err(CkError::ModuleNotCommand {
+            command: domain.to_string(),
+            module_id: module_id.clone(),
+        });
+    }
+    // REACHING HERE MEANS THE BINARY EXISTS AND DECLINED THE HANDSHAKE, which is
+    // the opposite of "unknown command" -- and that was the message until an
+    // operator hit it: `ck-account` ran fine by name while `ck account` said the
+    // command did not exist, sending them to look for a typo in a name that was
+    // correct. We are holding `candidate.path` at this point, so the refusal knows
+    // more than it was saying.
+    //
+    // Both facts belong in it: the binary is there, and it has not opted in. The
+    // opt-in is deliberate -- an arbitrary `ck-*` on PATH must not receive
+    // operator input on the strength of its filename -- so this is a message to
+    // the BINARY'S AUTHOR delivered through the operator, and it names the exact
+    // contract rather than asking them to find it.
+    Err(CkError::Message(format!(
+        "'{domain}' is not a ck command, but {} exists.\n\
+         It did not complete the domain handshake, so ck will not hand it your arguments.\n\
+         To opt in, its author makes `{} --ck-domain` exit 0 with a single headline line\n\
+         within 2 seconds. Until then, run it directly by name.",
+        candidate.path.display(),
+        candidate
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy(),
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unknown_external_missing_binary_hint_is_unchanged() {
+        let diagnostics = super::ExternalDomainDiagnostics::default();
+        let message = super::unknown_external_command_error_with_home(
+            "models",
+            &diagnostics,
+            Ok(std::path::PathBuf::from("/tmp/ck-test-data-home")),
+        );
+        assert!(
+            message
+                .starts_with("unknown command 'models'. No ck-models in the CortexKit bin folder"),
+            "{message}"
+        );
+        assert!(message.contains("or on PATH. Run ck --help."), "{message}");
+        assert!(!message.contains("could not be listed"), "{message}");
+        assert!(!message.contains("could not be read"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_external_reports_unlistable_bin_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = cortexkit_test_support::ScratchDir::new("ck-unlistable-bin");
+        let data_home = root.join("data-home");
+        let bin = data_home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let lookup =
+            super::external_domain_lookup_in(std::slice::from_ref(&bin), Some(bin.as_path()));
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!lookup.candidates.contains_key("models"));
+        // Root can still list a mode 000 directory, so a passing list only
+        // proves the scan ran; the message wording is checked with the real
+        // denial below or with the denial the scan just recorded.
+        let detail = lookup.diagnostics.data_home_read_error.unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Operation not permitted",
+            )
+            .to_string()
+        });
+        let diagnostics = super::ExternalDomainDiagnostics {
+            data_home_read_error: Some(detail.clone()),
+            unreadable: Default::default(),
+        };
+        let message =
+            super::unknown_external_command_error_with_home("models", &diagnostics, Ok(data_home));
+        assert!(message.contains("could not be listed"), "{message}");
+        assert!(message.contains(&detail), "{message}");
+        assert!(message.contains("Run ck --help."), "{message}");
+    }
+
+    #[test]
+    fn unknown_external_missing_bin_folder_keeps_plain_hint() {
+        // A missing folder is the normal first-run state, not a denial: it
+        // must read as a plain missing binary.
+        let root = cortexkit_test_support::ScratchDir::new("ck-missing-bin");
+        let data_home = root.join("data-home");
+        let bin = data_home.join("bin");
+        assert!(!bin.exists());
+        let lookup =
+            super::external_domain_lookup_in(std::slice::from_ref(&bin), Some(bin.as_path()));
+        assert!(lookup.diagnostics.data_home_read_error.is_none());
+        assert!(lookup.diagnostics.unreadable.is_empty());
+        let message = super::unknown_external_command_error_with_home(
+            "models",
+            &lookup.diagnostics,
+            Ok(data_home),
+        );
+        assert!(message.contains("or on PATH. Run ck --help."), "{message}");
+        assert!(!message.contains("could not be listed"), "{message}");
+        assert!(!message.contains("could not be read"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_external_reports_unreadable_bin_entry() {
+        let root = cortexkit_test_support::ScratchDir::new("ck-unreadable-entry");
+        let data_home = root.join("data-home");
+        let bin = data_home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // A dangling symlink stays listed but fails `fs::metadata`, the same
+        // shape as a transient read denial on the entry itself.
+        std::os::unix::fs::symlink("/nonexistent-ck-models-target", bin.join("ck-models")).unwrap();
+        let lookup =
+            super::external_domain_lookup_in(std::slice::from_ref(&bin), Some(bin.as_path()));
+        assert!(!lookup.candidates.contains_key("models"));
+        let detail = lookup
+            .diagnostics
+            .unreadable
+            .get("models")
+            .cloned()
+            .expect("dangling ck-models entry should be recorded as unreadable");
+        let message = super::unknown_external_command_error_with_home(
+            "models",
+            &lookup.diagnostics,
+            Ok(data_home),
+        );
+        assert!(
+            message.contains("exists but could not be read"),
+            "{message}"
+        );
+        assert!(message.contains(&detail), "{message}");
+        assert!(message.contains("Run ck --help."), "{message}");
+    }
+}

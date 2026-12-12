@@ -1,8 +1,10 @@
+use super::ck_external::{
+    external_domain_candidates, probe_external_domain, run_domain_probe, ExternalDomain,
+};
 use super::{
-    activity, app_cli, ck_hub, config_cli, doctor_cli, external_domain_candidates, policy_root_cli,
-    probe_external_domain, run_domain_probe, safety_cli, stack_cli, ExternalDomain, CATALOG_HELP,
-    DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP,
-    SETUP_HELP, UPGRADE_HELP,
+    activity, app_cli, ck_hub, config_cli, doctor_cli, policy_root_cli, safety_cli, stack_cli,
+    CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP,
+    ROUTES_HELP, SETUP_HELP, UPGRADE_HELP,
 };
 
 mod early;

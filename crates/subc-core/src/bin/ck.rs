@@ -25,6 +25,7 @@ macro_rules! println {
 mod activity;
 mod app_cli;
 mod ck_dashboard_alerts;
+mod ck_external;
 mod ck_help;
 mod ck_hub;
 mod ck_hub_setup;
@@ -74,8 +75,8 @@ use std::{
     fmt, fs,
     io::{self, IsTerminal},
     path::{Path, PathBuf},
-    process, thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    process,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 // The health-metric rule and value wording `ck health` shares with the app.
@@ -96,7 +97,7 @@ use ck_ui::quota::{
 #[cfg(test)]
 use ck_ui::{metrics::format_minor_amount, quota::shorten_uuid_label};
 use cortexkit_log::ParsedLevel;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use subc_control::{CatalogEntry, ClientControlRequest, ClientControlResponse, NotReadyReason};
 #[cfg(test)]
@@ -134,8 +135,6 @@ const CK_BUILD_SHAPE: &str = "test-support: off";
 
 const DOMAIN_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-const DOMAIN_PROBE_CACHE_FILE: &str = "domain-probes.json";
-
 /// Names of installed module programs, derived from setup's component tables so
 /// the dispatcher cannot drift when a component gains another supported target.
 fn module_command_ids() -> BTreeMap<String, String> {
@@ -156,233 +155,6 @@ fn module_command_ids() -> BTreeMap<String, String> {
         }
     }
     modules
-}
-
-#[derive(Clone, Debug)]
-struct ExternalDomainCandidate {
-    name: String,
-    path: PathBuf,
-}
-
-#[derive(Clone, Debug)]
-struct ExternalDomain {
-    name: String,
-    headline: String,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-struct DomainProbeCache {
-    entries: BTreeMap<String, DomainProbeCacheEntry>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-struct DomainProbeCacheEntry {
-    size: u64,
-    modified_secs: u64,
-    modified_nanos: u32,
-    headline: Option<String>,
-}
-
-/// Finds the first executable for each `ck-<name>`, preferring the managed bin
-/// directory over PATH when both contain a domain with the same name.
-fn external_domain_candidates() -> BTreeMap<String, ExternalDomainCandidate> {
-    // Setup and command lookup must agree on the data home where managed binaries live.
-    let mut directories = setup::data_directory()
-        .ok()
-        .map(|data_home| vec![data_home.join("bin")])
-        .unwrap_or_default();
-    if let Some(path_var) = env::var_os("PATH") {
-        directories.extend(env::split_paths(&path_var));
-    }
-    // A renamed copy of this executable is not a domain: probing it would run
-    // ck again, and the new process would discover and probe the same copy.
-    let own_executable = env::current_exe()
-        .ok()
-        .and_then(|exe| fs::canonicalize(exe).ok());
-    let mut candidates = BTreeMap::new();
-    for directory in directories {
-        let Ok(entries) = fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let Some(name) = name.strip_prefix("ck-") else {
-                continue;
-            };
-            let name = name.strip_suffix(".exe").unwrap_or(name);
-            // A domain name has no dots. Placement tooling leaves rollback
-            // snapshots beside the live binary under names like
-            // `ck-broca.bak-20260914T004527` and `ck-aft.rollback-<stamp>`
-            // (275 of them, 3.6 GB, across the fleet on 2026-09-20); without
-            // this line every one is an executable `ck-*` on PATH and gets
-            // spawned once with `--ck-domain`, which runs an old module binary
-            // unsupervised. The probe cache hides the cost after the first
-            // run, which is why it went unnoticed.
-            if name.is_empty() || name.contains('.') || candidates.contains_key(name) {
-                continue;
-            }
-            let path = entry.path();
-            #[cfg(unix)]
-            let executable = {
-                use std::os::unix::fs::PermissionsExt;
-                fs::metadata(&path)
-                    .map(|metadata| {
-                        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-                    })
-                    .unwrap_or(false)
-            };
-            #[cfg(not(unix))]
-            let executable = fs::metadata(&path)
-                .map(|metadata| metadata.is_file())
-                .unwrap_or(false);
-            if !executable {
-                continue;
-            }
-            // Resolved only to recognise ck itself. The candidate is probed and
-            // run by its discovered path, never by the file a symlink points
-            // to: one binary can carry several faces chosen by argv[0]
-            // (`ck-projects` and `ck-workspaces` both link to `ck-entorhinal`),
-            // and running the link target would hand every face the module's
-            // own name.
-            if own_executable.is_some() && own_executable == fs::canonicalize(&path).ok() {
-                continue;
-            }
-            let invoked = if path.is_absolute() {
-                path
-            } else {
-                env::current_dir()
-                    .map(|current| current.join(&path))
-                    .unwrap_or_else(|_| PathBuf::from(name))
-            };
-            candidates.insert(
-                name.to_string(),
-                ExternalDomainCandidate {
-                    name: name.to_string(),
-                    path: invoked,
-                },
-            );
-        }
-    }
-    candidates
-}
-
-fn probe_external_domain(candidate: &ExternalDomainCandidate) -> Option<String> {
-    let Some(cache_path) = domain_probe_cache_path() else {
-        return run_domain_probe(&candidate.path);
-    };
-    let mut cache = read_domain_probe_cache(&cache_path);
-    let stamp = domain_probe_stamp(&candidate.path)?;
-    let key = candidate.path.to_string_lossy().into_owned();
-    if let Some(entry) = cache.entries.get(&key) {
-        if entry.size == stamp.size
-            && entry.modified_secs == stamp.modified_secs
-            && entry.modified_nanos == stamp.modified_nanos
-        {
-            return entry.headline.clone();
-        }
-    }
-
-    let headline = run_domain_probe(&candidate.path);
-    cache.entries.insert(
-        key,
-        DomainProbeCacheEntry {
-            size: stamp.size,
-            modified_secs: stamp.modified_secs,
-            modified_nanos: stamp.modified_nanos,
-            headline: headline.clone(),
-        },
-    );
-    let _ = write_domain_probe_cache(&cache_path, &cache);
-    headline
-}
-
-fn domain_probe_stamp(path: &Path) -> Option<DomainProbeCacheEntry> {
-    let metadata = fs::metadata(path).ok()?;
-    let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(DomainProbeCacheEntry {
-        size: metadata.len(),
-        modified_secs: modified.as_secs(),
-        modified_nanos: modified.subsec_nanos(),
-        headline: None,
-    })
-}
-
-fn run_domain_probe(path: &Path) -> Option<String> {
-    #[cfg(feature = "test-support")]
-    record_test_probe(path);
-    let mut child = process::Command::new(path)
-        .arg("--ck-domain")
-        .stdout(process::Stdio::piped())
-        .stderr(process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut std::io::BufReader::new(stdout), &mut bytes);
-        bytes
-    });
-    let deadline = Instant::now() + response_budget::domain_probe();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let output = reader.join().ok()?;
-    let status = status?;
-    if !status.success() {
-        return None;
-    }
-    let output = String::from_utf8(output).ok()?;
-    let mut lines = output.lines();
-    let headline = lines.next()?.trim();
-    if headline.is_empty() || lines.next().is_some() {
-        return None;
-    }
-    Some(headline.to_string())
-}
-
-/// Beside the update cache, so a test or operator that relocates one
-/// relocates both. `None` means no cache: probes run every time.
-fn domain_probe_cache_path() -> Option<PathBuf> {
-    if let Some(update_cache_path) =
-        env::var_os("CK_UPDATE_CACHE_PATH").filter(|path| !path.is_empty())
-    {
-        let update_cache_path = PathBuf::from(update_cache_path);
-        if let Some(parent) = update_cache_path.parent() {
-            return Some(parent.join(DOMAIN_PROBE_CACHE_FILE));
-        }
-    }
-    setup::cache_directory().map(|directory| directory.join(DOMAIN_PROBE_CACHE_FILE))
-}
-
-fn read_domain_probe_cache(path: &Path) -> DomainProbeCache {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-fn write_domain_probe_cache(path: &Path, cache: &DomainProbeCache) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("cache path {} has no parent", path.display()))?;
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let temporary = path.with_extension(format!("tmp-{}", process::id()));
-    let bytes = serde_json::to_vec(cache).map_err(|error| error.to_string())?;
-    fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    Ok(())
 }
 
 const MODULE_HELP: &str = "ck module — inspect and control supervised modules\n\nusage: ck [--json] [--verbose] module <verb> [<args>]\n\nverbs:\n  ck module check-script <file> [--runtime bun|python]  check with the installed runner\n    --runtime bun|python    override extension (.py/.pyz: python; otherwise bun)\n  ck module list            all modules with state and health\n  ck module status <id>     one module in detail
@@ -412,24 +184,6 @@ const HEALTH_HELP: &str = "ck health — module health\n\nusage: ck [--json] [--
 const MACHINE_HELP: &str = "ck machine — this machine's id, the name the daemon gives every module\n\nusage:\n  ck [--json] machine show\n  ck [--json] machine adopt <id> [--force]\n\n  show prints the id stored in <data home>/cortexkit/machine-id and the id the\n  running daemon serves, and says when they differ.\n  adopt replaces the stored id with <id> (32 lowercase hex characters), for\n  restoring a machine's identity. It takes effect at the next daemon start, and\n  every module on this machine then reports the new id. It refuses while the\n  daemon is running unless --force is given; even then the running daemon keeps\n  serving its current id until it restarts.";
 
 const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --undo [--list | --forget]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
-
-/// Test builds append one line to the file named by `CK_TEST_INVOCATION_LOG`
-/// for every domain probe this process launches, written by the parent at
-/// the moment it spawns. A test counts those lines to measure "did ck probe
-/// a copy of itself": timing bounds cannot separate a probe deadline from a
-/// loaded host, and a line written by the child on startup can be lost when
-/// the probe deadline kills a slow-starting debug binary before it gets
-/// there. The parent's own record cannot be lost that way. Production builds
-/// carry no such hook.
-#[cfg(feature = "test-support")]
-fn record_test_probe(path: &Path) {
-    if let Some(log) = env::var_os("CK_TEST_INVOCATION_LOG").filter(|value| !value.is_empty()) {
-        if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(log) {
-            use std::io::Write as _;
-            let _ = writeln!(file, "probe {}", path.display());
-        }
-    }
-}
 
 #[tokio::main]
 pub(crate) async fn main() {
@@ -501,7 +255,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
     }
     if let Command::External { domain, tail } = &args.command {
         let cache = ckni || !tail.iter().any(|arg| arg == "--help" || arg == "-h");
-        return dispatch_external(domain, tail, cache);
+        return ck_external::dispatch_external(domain, tail, cache);
     }
     if matches!(&args.command, Command::Dashboard) {
         // A bare `ck` typed at a terminal opens the app; piped or redirected,
@@ -1298,120 +1052,6 @@ fn display_home_path(path: &Path) -> String {
     } else {
         path.display().to_string()
     }
-}
-
-fn unknown_external_command_error(domain: &str) -> String {
-    let search_hint = match setup::data_directory() {
-        Ok(data_home) => {
-            let source = if cfg!(windows) {
-                "LOCALAPPDATA"
-            } else if env::var_os("XDG_DATA_HOME")
-                .filter(|value| !value.is_empty())
-                .is_some()
-            {
-                "XDG_DATA_HOME"
-            } else {
-                "HOME"
-            };
-            format!(
-                "No ck-{domain} in the CortexKit bin folder ({}, from {source}) or on PATH.",
-                display_home_path(&data_home.join("bin"))
-            )
-        }
-        Err(_) => format!(
-            "No ck-{domain} in the CortexKit bin folder (data home could not be resolved) or on PATH."
-        ),
-    };
-    format!("unknown command '{domain}'. {search_hint} Run ck --help.")
-}
-
-/// Runs a discovered domain binary so that stopping `ck` stops the domain's
-/// work too. On Unix, `ck` replaces itself with the binary: the binary keeps
-/// `ck`'s PID, so a signal sent to `ck` (by `kill`, `timeout` or a supervisor)
-/// reaches it, and its exit status, including death by a signal, becomes
-/// `ck`'s. Other platforms have no `exec`, so `ck` waits for the child; on
-/// Windows a console Ctrl-C reaches every process on the console and a tree
-/// kill (`taskkill /T`) ends the child with `ck`.
-fn run_external_domain(path: &Path, tail: &[OsString]) -> Result<(), CkError> {
-    let mut command = process::Command::new(path);
-    command.args(tail);
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::process::CommandExt;
-
-        let _ = io::stdout().flush();
-        let _ = io::stderr().flush();
-        Err(CkError::Message(format!(
-            "failed to run {}: {}",
-            path.display(),
-            command.exec()
-        )))
-    }
-    #[cfg(not(unix))]
-    {
-        // Console Ctrl-C reaches both processes, and taskkill /T ends the child tree.
-        let status = command.status().map_err(|error| {
-            CkError::Message(format!("failed to run {}: {error}", path.display()))
-        })?;
-        process::exit(status.code().unwrap_or(1));
-    }
-}
-
-/// Dispatch only a binary that completed the domain handshake. The handshake
-/// result is cached, but a changed executable gets a new stamp and is probed
-/// again before it can receive operator input.
-fn dispatch_external(domain: &str, tail: &[OsString], cache: bool) -> Result<(), CkError> {
-    let module_ids = module_command_ids();
-    let candidate = external_domain_candidates().remove(domain);
-    let Some(candidate) = candidate else {
-        return if let Some(module_id) = module_ids.get(domain) {
-            Err(CkError::ModuleNotCommand {
-                command: domain.to_string(),
-                module_id: module_id.clone(),
-            })
-        } else {
-            Err(CkError::Message(unknown_external_command_error(domain)))
-        };
-    };
-    let accepted = if cache {
-        probe_external_domain(&candidate).is_some()
-    } else {
-        run_domain_probe(&candidate.path).is_some()
-    };
-    if accepted {
-        return run_external_domain(&candidate.path, tail);
-    }
-    if let Some(module_id) = module_ids.get(domain) {
-        return Err(CkError::ModuleNotCommand {
-            command: domain.to_string(),
-            module_id: module_id.clone(),
-        });
-    }
-    // REACHING HERE MEANS THE BINARY EXISTS AND DECLINED THE HANDSHAKE, which is
-    // the opposite of "unknown command" -- and that was the message until an
-    // operator hit it: `ck-account` ran fine by name while `ck account` said the
-    // command did not exist, sending them to look for a typo in a name that was
-    // correct. We are holding `candidate.path` at this point, so the refusal knows
-    // more than it was saying.
-    //
-    // Both facts belong in it: the binary is there, and it has not opted in. The
-    // opt-in is deliberate -- an arbitrary `ck-*` on PATH must not receive
-    // operator input on the strength of its filename -- so this is a message to
-    // the BINARY'S AUTHOR delivered through the operator, and it names the exact
-    // contract rather than asking them to find it.
-    Err(CkError::Message(format!(
-        "'{domain}' is not a ck command, but {} exists.\n\
-         It did not complete the domain handshake, so ck will not hand it your arguments.\n\
-         To opt in, its author makes `{} --ck-domain` exit 0 with a single headline line\n\
-         within 2 seconds. Until then, run it directly by name.",
-        candidate.path.display(),
-        candidate
-            .path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy(),
-    )))
 }
 
 struct CkArgs {
@@ -6897,6 +6537,7 @@ fn reset_timestamp_display_labels_its_utc_timezone() {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
     #[test]
     fn script_module_status_reports_runner_digest_size_and_review_without_guessing_version() {
         let module = serde_json::json!({"script":{"path":"/example/bundle.js","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","size":3,"needs_review":true}});

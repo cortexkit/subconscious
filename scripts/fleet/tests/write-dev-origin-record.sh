@@ -91,7 +91,7 @@ output=$(run_writer)
 printf 'PASS: dry run\n%s\n' "$output"
 
 BUILD_COMMIT=$unpublished expect_refusal unpublished-commit \
-  "commit $unpublished is not published on origin/main (or origin/master) in repository '$owner'" --write
+  "commit $unpublished is not on any branch of origin in repository '$owner'" --write
 IMAGE_STATUS=mismatch expect_refusal mismatched-image \
   "'widget' running_image.status is 'mismatch', expected 'match'" --write
 RELEASE_DAEMON=1 expect_refusal stamped-release-daemon \
@@ -99,6 +99,16 @@ RELEASE_DAEMON=1 expect_refusal stamped-release-daemon \
 CHANGE_PID_MARKER="$TEST_ROOT/provenance-called" expect_refusal changed-running-pid \
   "running provenance for 'widget' changed while checking the program" --write
 expect_refusal unknown-argument "unknown argument '--unknown'" --write --unknown
+
+# A build published from a release branch rather than main counts as published.
+git -C "$owner" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  commit -qm release --allow-empty
+release_commit=$(git -C "$owner" rev-parse HEAD)
+git -C "$owner" push -q origin "HEAD:refs/heads/release/1.0"
+output=$(BUILD_COMMIT=$release_commit run_writer 2>&1) \
+  && [[ $output == *"commit: $release_commit"* && ! -e $record_dir ]] \
+  || fail "a commit on an origin release branch should be accepted: $output"
+printf 'PASS: release-branch commit\n'
 
 expected=$(printf '{"schema":1,"module_id":"widget","program_sha256":"%s","published_commit":"%s"}' \
   "$sha256" "$BUILD_COMMIT")

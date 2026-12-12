@@ -89,14 +89,15 @@ def verify_published(commit):
     # Do not accept a branch that was deleted upstream but still exists locally.
     if subprocess.run([*git, "fetch", "-q", "--prune", "origin"]).returncode != 0:
         refuse(f"cannot verify commit {commit} in repository '{repo}': fetching origin failed")
-    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    for branch in ("main", "master"):
-        ref = f"refs/remotes/origin/{branch}"
-        if subprocess.run([*git, "show-ref", "--verify", "--quiet", ref], **quiet).returncode == 0:
-            if subprocess.run([*git, "merge-base", "--is-ancestor", commit, ref], **quiet).returncode == 0:
-                return
-            break
-    refuse(f"commit {commit} is not published on origin/main (or origin/master) in repository '{repo}'")
+    # Owners publish module builds from release branches and module lines as well
+    # as the default branch, so any branch on origin counts as published.
+    branches = subprocess.run(
+        [*git, "for-each-ref", "--format=%(refname)", "--contains", commit, "refs/remotes/origin/"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if branches.returncode == 0 and any(
+            ref != "refs/remotes/origin/HEAD" for ref in branches.stdout.split()):
+        return
+    refuse(f"commit {commit} is not on any branch of origin in repository '{repo}'")
 
 
 def main():

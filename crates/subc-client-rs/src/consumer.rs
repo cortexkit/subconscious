@@ -9699,27 +9699,33 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn route_open_stops_after_one_refusal_when_the_module_is_not_expected_back() {
-        let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
-        let refusal = ErrorBody::new(error_codes::TARGET_UNAVAILABLE, "module is disabled")
+        let disabled = ErrorBody::new(error_codes::TARGET_UNAVAILABLE, "module is disabled")
             .with_detail(serde_json::json!({"state": "disabled", "expected_back": false}));
-        let mut task = tokio::spawn(async move {
-            consumer
-                .open_route(
-                    restart_target("disabled"),
-                    restart_identity(),
-                    CallOptions::default(),
-                )
-                .await
-        });
-        let mut opens = 0;
-        let result = answer_route_opens(&shared, &mut receiver, &mut task, |_| {
-            opens += 1;
-            (opens == 1).then(|| refusal.clone())
-        })
-        .await;
+        let role_not_provided = serde_json::from_str(include_str!(
+            "../../subc-protocol/tests/golden/error_body_role_not_provided.json"
+        ))
+        .unwrap();
+        for (module, refusal) in [("disabled", disabled), ("health-only", role_not_provided)] {
+            let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+            let mut task = tokio::spawn(async move {
+                consumer
+                    .open_route(
+                        restart_target(module),
+                        restart_identity(),
+                        CallOptions::default(),
+                    )
+                    .await
+            });
+            let mut opens = 0;
+            let result = answer_route_opens(&shared, &mut receiver, &mut task, |_| {
+                opens += 1;
+                (opens == 1).then(|| refusal.clone())
+            })
+            .await;
 
-        assert_eq!(opens, 1, "the daemon said the target would not recover");
-        assert_eq!(result.unwrap_err().route_open_refusal(), Some(&refusal));
+            assert_eq!(opens, 1, "{module}: the daemon said not to retry");
+            assert_eq!(result.unwrap_err().route_open_refusal(), Some(&refusal));
+        }
     }
 
     #[tokio::test(start_paused = true)]

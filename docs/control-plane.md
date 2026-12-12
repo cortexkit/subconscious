@@ -1336,6 +1336,13 @@ fails, later opens can report `failed` and `expected_back: false`.
 `expected_back`: recovery depends on another module. `unknown_module`,
 `module_removed` and `module_no_protocol` are unchanged.
 
+A live registration that does not provide the requested role is refused with
+`target_unavailable` and `detail: {"reason": "role_not_provided", "expected_back": false}`,
+whether or not the target is supervised. Clients return the refusal without
+retrying. A capability declaration does not substitute for a route role.
+Availability checks run first: a process being replaced can register with
+different roles, so the daemon returns its transient refusal instead.
+
 On macOS, the daemon checks a local peer whose app bundle identifies itself as
 Alfonso Desktop (`io.cortexkit.alfonso.desktop` or `dev.cortexkit.alfonso`)
 before it opens a route to any module. That includes modules that never ask the

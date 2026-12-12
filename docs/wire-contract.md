@@ -527,10 +527,13 @@ Retryable within the caller's own deadline unless the refusal reports
 | --- | --- |
 | `module_reloading` | The target is draining for a reload, restart or disable. On the data plane this is a pre-send guarantee: the module never received the request, so it may be re-sent once the route is reopened. Test: `supervisor_reload_rejects_new_work_during_drain` (`crates/subc-core/tests/forwarding.rs`). |
 | `module_warming` | The target is supervised and starting but not yet registered, has declared itself not ready, or is missing a required capability (`detail.reason: "required_capability_unprovided"`). |
-| `target_unavailable` | The target cannot take this route now: it is supervised but not live, it does not provide the requested role, it has no live connection, its bind admission is full, or the bind relay could not be sent or was abandoned. |
+| `target_unavailable` | The target is supervised but not live, it has no live connection, its bind admission is full, the bind relay could not be sent or was abandoned, or its live registration lacks the requested role. |
 | `module_timeout` | The target did not acknowledge `route.bind` within its relay budget (default 12 s, `route_bind_relay_timeout_ms`), or its bind-relay breaker is open after three consecutive timeouts (open for 20 s, then one probe is let through). |
 | `scope_not_synced` | The scope's owner has not synced since this daemon started. |
 | `scope_changed` | The scope changed between admission and the bind commit; nothing was sent. |
+
+When a live registration lacks the requested role, `target_unavailable` is
+terminal: the daemon sends `detail: {"reason": "role_not_provided", "expected_back": false}`.
 
 Every other code is terminal for the target as named, including any code this
 crate does not know. The terminal codes the daemon emits on `route.open` are

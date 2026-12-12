@@ -7607,15 +7607,17 @@ async fn route_open_keeps_failed_unregistered_supervised_module_unavailable() {
 }
 
 #[tokio::test]
-async fn route_open_role_mismatch_remains_target_unavailable() {
+async fn route_open_role_mismatch_is_final() {
     let registry = Arc::new(Registry::default());
     let handler = ControlHandler::new(Arc::clone(&registry));
-    handler
-        .handle_control(
-            ConnectionId::new(41),
-            non_routable_hello_frame_with_control_ops("health-only", 306, None),
-        )
-        .unwrap();
+    let (module_ctx, mut module_rx) = route_ctx(ConnectionId::new(41));
+    hello_via_sink(
+        &handler,
+        &module_ctx,
+        &mut module_rx,
+        non_routable_hello_frame_with_control_ops("health-only", 306, None),
+    )
+    .await;
 
     let (ctx, _rx) = route_ctx(ConnectionId::new(42));
     let response = handler
@@ -7626,11 +7628,52 @@ async fn route_open_role_mismatch_remains_target_unavailable() {
         .await
         .unwrap();
 
-    assert_eq!(parse_error(&response[0])["code"], "target_unavailable");
-    assert!(parse_error(&response[0])["message"]
-        .as_str()
-        .unwrap()
-        .contains("does not provide the requested target"));
+    assert_eq!(response[0].header.ty, FrameType::Error);
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../subc-protocol/tests/golden/error_body_role_not_provided.json"
+    ))
+    .unwrap();
+    assert_eq!(parse_error(&response[0]), expected);
+    assert!(module_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn route_open_role_mismatch_during_restart_is_retryable() {
+    struct Restarting;
+    impl ModuleProcessLiveness for Restarting {
+        fn process_live(&self, _module_id: &str) -> Option<bool> {
+            Some(false)
+        }
+
+        fn process_replacing(&self, _module_id: &str) -> bool {
+            true
+        }
+    }
+
+    let handler = ControlHandler::default().with_process_liveness(Arc::new(Restarting));
+    let (module_ctx, mut module_rx) = route_ctx(ConnectionId::new(41));
+    hello_via_sink(
+        &handler,
+        &module_ctx,
+        &mut module_rx,
+        non_routable_hello_frame_with_control_ops("health-only", 306, None),
+    )
+    .await;
+
+    let (ctx, _rx) = route_ctx(ConnectionId::new(42));
+    let response = handler
+        .handle_control_frame(
+            &ctx,
+            route_open_frame(307, "health-only", unique_project_root("role-restart")),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response[0].header.ty, FrameType::Error);
+    let error: ErrorBody = serde_json::from_slice(&response[0].body).unwrap();
+    assert_eq!(error.code, error_codes::MODULE_RELOADING);
+    assert!(error_codes::is_retryable_route_open_refusal(&error));
+    assert!(module_rx.try_recv().is_err());
 }
 
 #[tokio::test]

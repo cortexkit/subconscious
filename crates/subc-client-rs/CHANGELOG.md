@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.50.3
+
+- Tests only: verify managed routing returns a missing-role refusal after one
+  `route.open` and preserves the daemon's detail.
+
 ## 0.50.2
 
 - `operator.confirm` errors name the paired-device reasons. When the check runs on a

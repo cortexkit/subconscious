@@ -1432,14 +1432,20 @@ describe("tool provider calls", () => {
     }
   });
 
-  test("stops after one route.open refusal when the module is not expected back", async () => {
-    const { connFile } = tempConnectionFile();
-    const stats = newStats();
-    const refusal = {
+  test.each([
+    ["disabled", {
       code: "target_unavailable",
       message: "module is disabled",
       detail: { state: "disabled", expected_back: false },
-    };
+    }],
+    ["health-only", JSON.parse(readFileSync(new URL("../../../crates/subc-protocol/tests/golden/error_body_role_not_provided.json", import.meta.url), "utf8")) as {
+      code: string;
+      message: string;
+      detail: unknown;
+    }],
+  ])("stops after one route.open refusal for %s when expected_back is false", async (moduleId, refusal) => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
     const daemon = await startFakeDaemon({ stats, routeOpenFailFirst: { count: 1, ...refusal } });
     writeConnectionFile(connFile, daemon.port);
 
@@ -1450,8 +1456,9 @@ describe("tool provider calls", () => {
       sleep: async () => {},
     });
     try {
-      const result = await client.call("managed-provider", "echo", { n: 1 }).catch((error: unknown) => error);
+      const result = await rejectionOf(client.call(moduleId, "echo", { n: 1 }));
       expect(stats.routeOpens).toBe(1);
+      expect(stats.dataRequests).toBe(0);
       expect(result).toMatchObject({ kind: "terminal", code: refusal.code, detail: refusal.detail });
     } finally {
       client.close();

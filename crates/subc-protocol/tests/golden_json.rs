@@ -195,6 +195,15 @@ fn protocol_wire_shapes_match_golden_json_and_round_trip() {
         "error_body_capability_forbidden",
         &error_body_capability_forbidden(),
     );
+    let role_not_provided = ErrorBody::new(
+        error_codes::TARGET_UNAVAILABLE,
+        "module_id 'health-only' does not provide the requested target",
+    )
+    .with_detail(serde_json::json!({"reason": "role_not_provided", "expected_back": false}));
+    assert_golden("error_body_role_not_provided", &role_not_provided);
+    assert!(!error_codes::is_retryable_route_open_refusal(
+        &role_not_provided
+    ));
     assert_golden("principal_reserved", &principal_reserved());
     assert_golden("principal_direct", &Principal::Direct);
     assert_golden("principal_unverified", &Principal::Unverified);

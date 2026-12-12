@@ -856,6 +856,8 @@ impl ControlHandler {
         self.observe_route_open_refusal(ctx, caller, module_id, reason, code);
         let detail = if reason == "daemon_upgrade" {
             Some(serde_json::json!({"reason": "daemon_upgrade"}))
+        } else if reason == "role_not_provided" {
+            Some(serde_json::json!({"reason": reason, "expected_back": false}))
         } else if matches!(
             reason,
             "registration_not_active"
@@ -1317,7 +1319,7 @@ impl ControlHandler {
         // user -- and can read subc.jsonc for the module list and `ck module
         // status` for live state. The reply discloses nothing the caller cannot
         // read more easily from disk, while the precision is load-bearing:
-        // `unknown_module` is retryable and a missing role is not.
+        // a caller can distinguish temporary unavailability from a missing role.
         //
         // IF THE HANDSHAKE EVER ADMITS A PRINCIPAL THAT IS NOT THIS USER -- a
         // remote transport, a sandboxed caller, a shared-host mode -- THAT
@@ -1484,18 +1486,6 @@ impl ControlHandler {
             )?]);
         }
 
-        if !target_has_required_role(&target, &registration.roles) {
-            return Ok(vec![self.route_open_refusal_frame(
-                ctx,
-                &caller,
-                &frame,
-                &target_module_id,
-                "role_not_provided",
-                "target_unavailable",
-                format!("module_id '{target_module_id}' does not provide the requested target"),
-            )?]);
-        }
-
         if registration.state != ChannelState::Active {
             return Ok(vec![self.inactive_registration_refusal_frame(
                 ctx,
@@ -1578,7 +1568,8 @@ impl ControlHandler {
 
         // Teardown can remove or replace the registration after the snapshot,
         // even while its forwarding endpoint still looks live. An open must
-        // retry admission instead of treating a stale snapshot as a grant denial.
+        // retry admission instead of treating a stale snapshot as a missing role
+        // or a grant denial. A replacement process may register different roles.
         match self
             .registry
             .grants_control_op(&target_module_id, registration.connection_id, "route.bind")
@@ -1590,6 +1581,17 @@ impl ControlHandler {
                     &caller,
                     &frame,
                     &target_module_id,
+                )?]);
+            }
+            Some(_) if !target_has_required_role(&target, &registration.roles) => {
+                return Ok(vec![self.route_open_refusal_frame(
+                    ctx,
+                    &caller,
+                    &frame,
+                    &target_module_id,
+                    "role_not_provided",
+                    error_codes::TARGET_UNAVAILABLE,
+                    format!("module_id '{target_module_id}' does not provide the requested target"),
                 )?]);
             }
             Some(false) => {

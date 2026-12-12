@@ -1,0 +1,8 @@
+{
+  "code": "target_unavailable",
+  "detail": {
+    "expected_back": false,
+    "reason": "role_not_provided"
+  },
+  "message": "module_id 'health-only' does not provide the requested target"
+}

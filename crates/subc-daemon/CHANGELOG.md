@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.64.6
+
+- Return a final `target_unavailable` refusal with `reason: "role_not_provided"`
+  and `expected_back: false` when a live, registered target lacks the requested
+  role. Availability checks come first so a restarting target can still be
+  retried even if its old registration lacked the role.
+
 ## 0.64.5
 
 - Tests only: publish stamped project-layer settings edit plans for setting and removing a key.

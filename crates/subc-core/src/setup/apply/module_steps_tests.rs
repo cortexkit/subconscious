@@ -41,7 +41,9 @@ pub(super) fn crash_at(root: &Path, test: &str, cut: &str, extra_env: &[(&str, &
         .envs(extra_env.iter().copied())
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    // A hang guard only: the child must start the whole test binary and run the
+    // step up to `cut`, which took over 15 s on a loaded CI runner.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !marker.is_file() {
         assert!(
             child.try_wait().unwrap().is_none(),

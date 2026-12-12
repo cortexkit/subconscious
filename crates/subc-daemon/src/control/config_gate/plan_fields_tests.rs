@@ -45,6 +45,23 @@ fn fixture(document: &[u8]) -> Fixture {
         "x-ck-layers": ["user"], "x-ck-apply": "live",
         "properties": {
             "min_chars": {"type": "integer", "description": "Minimum characters", "default": 250},
+            "rules": {
+                "type": "object", "description": "Rules by name",
+                "unevaluatedProperties": false,
+                "patternProperties": {"^.+$": {
+                    "type": "object", "unevaluatedProperties": false,
+                    "properties": {
+                        "hosts": {
+                            "type": "array", "description": "Hosts in priority order",
+                            "x-ck-required": false,
+                            "items": {
+                                "type": "string", "description": "Host name",
+                                "x-ck-required": false
+                            }
+                        }
+                    }
+                }}
+            },
             "threshold": {
                 "type": "object", "description": "Threshold per model",
                 "unevaluatedProperties": false,
@@ -170,4 +187,64 @@ async fn config_plan_value_above_maximum_names_the_bound() {
     assert_eq!(view.refusals[0].code, "value_invalid");
     assert_eq!(view.refusals[0].path, "/threshold/model-a");
     assert_eq!(view.refusals[0].message, "must be at most 90");
+}
+
+fn assert_fields(view: &ConfigPlanView, expected: Value) {
+    assert!(view.refusals.is_empty(), "{:?}", view.refusals);
+    assert_eq!(
+        serde_json::to_value(&view.plan.changeset.fields).unwrap(),
+        expected
+    );
+}
+
+#[tokio::test]
+async fn config_plan_nested_array_reorder_reports_whole_array_at_escaped_path() {
+    let fixture = fixture(br#"{"rules":{"a/b~c":{"hosts":["x","y"]}}}"#);
+    let view = plan(&fixture, "/rules/a~1b~0c/hosts", json!({"set":["y","x"]})).await;
+    assert_fields(
+        &view,
+        json!([{
+            "module_id": "demo", "project_id": null, "path": "/rules/a~1b~0c/hosts",
+            "old": {"kind":"value","value":["x","y"]}, "old_source": "user",
+            "new": {"kind":"value","value":["y","x"]}, "new_source": "user",
+            "apply": "live", "reasons": []
+        }]),
+    );
+}
+
+#[tokio::test]
+async fn config_plan_populating_empty_object_reports_section_and_new_leaf() {
+    let fixture = fixture(br#"{"rules":{"k":{}}}"#);
+    let view = plan(&fixture, "/rules/k/hosts", json!({"set":["x"]})).await;
+    // The old empty section contributes its path, but the new object still
+    // exists at that pointer. Only the new child was absent before the edit.
+    assert_fields(
+        &view,
+        json!([{
+            "module_id": "demo", "project_id": null, "path": "/rules/k",
+            "old": {"kind":"value","value":{}}, "old_source": "default",
+            "new": {"kind":"value","value":{"hosts":["x"]}}, "new_source": "user",
+            "apply": "live", "reasons": []
+        }, {
+            "module_id": "demo", "project_id": null, "path": "/rules/k/hosts",
+            "old": {"kind":"value","value":null}, "old_source": "default",
+            "new": {"kind":"value","value":["x"]}, "new_source": "user",
+            "apply": "live", "reasons": []
+        }]),
+    );
+}
+
+#[tokio::test]
+async fn config_plan_explicit_default_value_reports_source_only_change() {
+    let fixture = fixture(br#"{}"#);
+    let view = plan(&fixture, "/min_chars", json!({"set":250})).await;
+    assert_fields(
+        &view,
+        json!([{
+            "module_id": "demo", "project_id": null, "path": "/min_chars",
+            "old": {"kind":"value","value":250}, "old_source": "default",
+            "new": {"kind":"value","value":250}, "new_source": "user",
+            "apply": "live", "reasons": []
+        }]),
+    );
 }

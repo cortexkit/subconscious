@@ -5,6 +5,8 @@
 - Accept `x-ck-inherits` in module settings schemas and return it to settings
   readers. Deploy this daemon before modules declare the hint; older daemons
   refuse it. Merging and source attribution are unchanged.
+- Tests: pin how `config.plan` reports nested arrays, empty sections,
+  overrides equal to the inherited value, and shadowed edits.
 
 ## 0.64.3
 

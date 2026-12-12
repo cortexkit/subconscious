@@ -312,6 +312,131 @@ fn status_handler(rig: &CaptureRig) -> ControlHandler {
     ControlHandler::new(Arc::new(crate::Registry::default())).with_config_runtime(rig.owner.clone())
 }
 
+async fn successful_plan_view(handler: &ControlHandler, body: Value) -> Value {
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let ctx = RouteCtx {
+        connection_id: ConnectionId::new(80),
+        egress: FrameSink::new(tx),
+    };
+    owner_connection(handler, ctx.connection_id);
+    let frames = request(handler, &ctx, 91, body).await;
+    assert_eq!(frames.len(), 1);
+    let reply: Value = serde_json::from_slice(&frames[0].body).unwrap();
+    assert_eq!(frames[0].header.ty, FrameType::Response, "{reply}");
+    assert_eq!(reply["op"], "config.plan");
+    let view = &reply["view"];
+    assert!(view.get("refusals").is_none(), "{view}");
+    assert!(view.get("skipped").is_none(), "{view}");
+    view.clone()
+}
+
+#[tokio::test]
+async fn config_plan_user_edit_shadowed_by_project_reports_only_global_field() {
+    let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
+    let project = root(&rig.project_scratch, "shadowing-project");
+    write_layer(&project, 9);
+    rig.set_projects(vec![member("A", None, &[&project])]);
+    std::fs::write(&rig.rig.declaration.user_file, br#"{"limit":2}"#).unwrap();
+    let project_view = show(&rig, "A", None).await.unwrap();
+    assert_eq!(project_view["effective"]["limit"], 9);
+    assert_eq!(project_view["sources"]["/limit"], "project");
+    assert_eq!(project_view["base_generation"], 0);
+
+    let view = successful_plan_view(
+        &status_handler(&rig),
+        json!({
+            "op":"config.plan", "base_generations":{"a":0},
+            "edits":[{"module_id":"a","layer":"user","path":"/limit","set":8}]
+        }),
+    )
+    .await;
+    // The global user view changes, but project A still gets 9 from its
+    // project layer. No field in the plan is scoped to project A.
+    assert_eq!(
+        view["plan"]["changeset"]["fields"],
+        json!([{
+            "module_id": "a", "project_id": null, "path": "/limit",
+            "old": {"kind":"value","value":2}, "old_source": "user",
+            "new": {"kind":"value","value":8}, "new_source": "user",
+            "apply": "live", "reasons": []
+        }])
+    );
+}
+
+#[tokio::test]
+async fn config_plan_stamped_workspace_edit_shadowed_by_all_readers_binds_write_and_tuples() {
+    let rig = CaptureRig::new();
+    let a = root(&rig.project_scratch, "shadowing-a");
+    let b = root(&rig.project_scratch, "shadowing-b");
+    rig.set_projects(vec![
+        member("A", Some("W"), &[&a]),
+        member("B", Some("W"), &[&b]),
+    ]);
+    write_layer(&rig.workspace, 4);
+    write_layer(&a, 9);
+    write_layer(&b, 10);
+    let initial = finish(&rig.owner, rig.prepare().await.unwrap());
+    let generation = rig.apply(&initial).await.unwrap();
+    assert_eq!(generation, 2);
+    for (project, limit) in [("A", 9), ("B", 10)] {
+        rig.ack(project, generation);
+        let full = show(&rig, project, None).await.unwrap();
+        assert_eq!(full["effective"]["limit"], limit);
+        assert_eq!(full["sources"]["/limit"], "project");
+        assert_eq!(full["base_generation"], generation);
+        let through_workspace = show(&rig, project, Some(ConfigThrough::Workspace))
+            .await
+            .unwrap();
+        assert_eq!(through_workspace["effective"]["limit"], 4);
+        assert_eq!(through_workspace["sources"]["/limit"], "workspace");
+    }
+
+    let mut handler = status_handler(&rig);
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![], vec![]));
+    let (review, mut reviews) = tokio::sync::mpsc::unbounded_channel();
+    handler.config_review_test_seen = Some(review);
+    let view = successful_plan_view(
+        &handler,
+        json!({
+            "op":"config.plan", "base_generations":{"a":generation},
+            "edits":[{"module_id":"a","layer":"workspace","workspace_id":"W","path":"/limit","set":8}]
+        }),
+    )
+    .await;
+    assert_eq!(reviews.try_recv().unwrap(), "a");
+    assert_eq!(reviews.try_recv().unwrap(), "a");
+    assert_eq!(reviews.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(view["unstamped"], false);
+
+    // Neither project's final effective value changes, but the value through
+    // the workspace layer changes for both. The plan binds both project tuples
+    // and the one physical file write.
+    let changeset = &view["plan"]["changeset"];
+    assert_eq!(changeset["fields"], json!([]));
+    assert_eq!(changeset["affected_projects"], json!(["A", "B"]));
+    let apply_plan = &changeset["apply_plan"];
+    assert_eq!(
+        apply_plan["tuple_targets"],
+        json!([{"module":"a","project":"A"}, {"module":"a","project":"B"}])
+    );
+    let writes = apply_plan["project_file_approvals"].as_array().unwrap();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    let write = &writes[0];
+    assert_eq!(write["operation"], "write");
+    assert_eq!(
+        write["candidate_digest"],
+        json!(subc_config::raw_digest(br#"{"limit":8}"#))
+    );
+    let target = &write["target"];
+    assert_eq!(target["module"], "a");
+    assert_eq!(target["layer"], "workspace");
+    assert_eq!(target["workspace_id"], "W");
+    assert_eq!(
+        target["relative_path"],
+        json!(std::path::Path::new(".cortexkit").join("a.jsonc"))
+    );
+}
+
 async fn config_status(handler: &ControlHandler) -> serde_json::Value {
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let ctx = RouteCtx {

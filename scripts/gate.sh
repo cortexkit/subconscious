@@ -223,6 +223,7 @@ fast_check() {
       step 'Module debuggable placement fixtures' bash scripts/fleet/tests/place-module-debuggable.sh
       step 'Module rollback fixtures' bash scripts/fleet/tests/place-module-rollback.sh
       step 'Module terminal placement fixtures' bash scripts/fleet/tests/place-module-terminal.sh
+      step 'Development placement record fixtures' bash scripts/fleet/tests/write-dev-origin-record.sh
       step 'Store snapshot fixtures' bash scripts/fleet/tests/snapshot-store.sh
       step 'Signing identity fixtures (stubbed tools)' bash scripts/release/test-macos-sign-notarize.sh
       step 'Runner entitlement allowlist' python3 scripts/release/test-runner-entitlements.py

@@ -330,6 +330,8 @@ case_config_gate_forward_and_install() {
     write_image "$STAGING/staged" '{"cli_faces":[]}' STAGED_IMAGE_BYTES
     # Execute the production placement tail with the already-passed arm inputs.
     # Signing and currency arms have their own fixtures; no daemon is contacted.
+    mkdir "$CASE_DIR/lib"
+    cp "$ROOT/scripts/fleet/lib/dev_origin_record.py" "$CASE_DIR/lib/"
     python3 - "$PLACE_SCRIPT" "$CASE_DIR/tail.sh" <<'PY'
 import pathlib,sys
 source=pathlib.Path(sys.argv[1]).read_text()

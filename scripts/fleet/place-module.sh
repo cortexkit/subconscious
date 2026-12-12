@@ -394,42 +394,7 @@ record_program_placement() {
 }
 
 update_dev_origin_record() {
-  if ! python3 - "$MODULE" "$1" "$2" <<'PY'
-import json, os, pathlib, sys, tempfile, unicodedata
-
-module, commit, digest = sys.argv[1:]
-if (module in ("", ".", "..") or "/" in module or "\\" in module
-        or any(unicodedata.category(c) == "Cc" for c in module)
-        or (os.name == "nt" and ":" in module)):
-    sys.exit("module id is not a single record filename")
-
-# Match subc-daemon's default_data_home, including empty environment values.
-home = os.environ.get("XDG_DATA_HOME")
-if not home and os.name == "nt":
-    home = os.environ.get("LOCALAPPDATA")
-    if not home and os.environ.get("USERPROFILE"):
-        home = pathlib.Path(os.environ["USERPROFILE"]) / "AppData" / "Local"
-if not home:
-    home = pathlib.Path(os.environ.get("HOME") or ".") / ".local" / "share"
-record = pathlib.Path(home) / "cortexkit" / "run" / "dev-origin" / (module + ".json")
-
-if not commit:
-    record.unlink(missing_ok=True)
-else:
-    record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Rename within the same directory so readers see only complete records.
-    fd, name = tempfile.mkstemp(dir=record.parent, prefix=".placement-")
-    temp = pathlib.Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as pending:
-            temp.chmod(0o600)
-            json.dump({"schema": 1, "module_id": module, "program_sha256": digest,
-                       "published_commit": commit}, pending, separators=(",", ":"))
-        temp.replace(record)
-    finally:
-        temp.unlink(missing_ok=True)
-PY
-  then
+  if ! python3 "$(dirname "$0")/lib/dev_origin_record.py" "$MODULE" "$1" "$2"; then
     refuse "could not update the development placement record; the new bytes are on disk and no restart was requested"
   fi
 }

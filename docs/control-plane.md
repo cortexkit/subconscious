@@ -757,6 +757,41 @@ write-back. Dirty targets or timed-out writes can report `write_back_behind`.
 Reconciliation adopts a late write only if the current bytes match the newest
 intent. Unstamped edits apply directly and can touch only one physical file.
 
+**What an edit plan shows.** A client that reviews an edit plan can rely on
+these members of `plan.changeset`. They are inside the digest. The samples in
+`vectors/config-settings-v1/` (`plan-edit.json`, `project-plan-edit.json`)
+show them.
+
+- `fields` has one row for each path where the effective value or its source
+  layer differs between the reviewed views. A row carries `module_id`,
+  `project_id` (for a project view), `path`, `old`, `new`, `old_source` and
+  `new_source`. `old` and `new` are `{"kind": "value", "value": ...}`, with
+  `null` for an absent side, or `{"kind": "redacted", "digest": ...}` for a
+  secret.
+  Setting a value equal to the inherited one still gives a row: the values
+  are equal and the source changes. An edit that a higher layer shadows in
+  every reviewed view changes nothing that view shows, so it gives no row for
+  that view. On a stamped install, a workspace edit that every project
+  reading that workspace file overrides has no field rows at all. Its plan
+  still lists the file write in `apply_plan.project_file_approvals`, each
+  reading project in `affected_projects`, and each changed
+  `(module, project)` pair in `apply_plan.tuple_targets`. A missing row does
+  not tell a client why it is missing.
+- Rows follow the settings tree down to the leaves of objects and map entries.
+  Map keys are escaped as JSON pointer segments (`~0`, `~1`). An array is one
+  row with the whole old and new array, so a reorder, an insert or a removal
+  is one row. An empty object, an opaque `x-ck-kind: "json"` value and a lone
+  `vault_ref` object are each one row at their own path.
+- `apply_plan.edit_plan.write_back` lists each user-layer file the plan writes:
+  `module_id`, `path`, `expected` (the state the file must still be in) and
+  `candidate_digest` (the bytes the apply writes).
+- `apply_plan.project_file_approvals` lists each workspace or project file the
+  plan approves, with `target.module`, `target.layer` and `target.workspace_id`
+  or `target.project_id`. Files of skipped projects and files held by a
+  skipped project are not listed.
+
+Other `apply_plan` members are the daemon's own records and can change.
+
 **Root I/O and refusals.** Registry-root work uses four dedicated workers and
 a FIFO queue of 16 jobs. Each root has at most one outstanding job. A single
 10-second deadline covers queueing and execution; expired queued jobs never

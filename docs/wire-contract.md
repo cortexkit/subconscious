@@ -483,6 +483,17 @@ pass an earlier queued watch. A refused request retried while another sender
 shares the route's credits may arrive after later submissions. Serial routes
 retain strict submission order; stateless-parallel routes remain unordered.
 
+A request holds its credit until the module sends its terminal frame
+(`RESPONSE`, `ERROR` or `STREAM_END`) or the route closes. A `CANCEL` does not
+release it. A module must answer every `CANCEL` it receives, watches
+included, with a terminal frame for that `corr`. Use an `ERROR` with code
+`cancelled`; the Rust SDK's serve loop sends that for a request cancelled
+before its handler starts. A module that stops silently
+leaves the credit (and for a watch, the watch credit) held for the life of the
+route. The daemon logs `cancelled module request has no terminal` 30 seconds
+after such a `CANCEL`. The client already settled the request when it sent the
+`CANCEL`, so it ignores the late terminal.
+
 ## 5. Error body and error codes
 
 Every daemon-authored `ERROR` frame carries this JSON body

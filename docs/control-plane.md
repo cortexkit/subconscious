@@ -759,8 +759,9 @@ intent. Unstamped edits apply directly and can touch only one physical file.
 
 **What an edit plan shows.** A client that reviews an edit plan can rely on
 these members of `plan.changeset`. They are inside the digest. The samples in
-`vectors/config-settings-v1/` (`plan-edit.json`, `project-plan-edit.json`)
-show them.
+`vectors/config-settings-v1/` show user (`plan-edit.json`), workspace
+(`project-plan-edit.json`) and project edits (`project-plan-edit-project.json`
+and `project-plan-edit-project-remove.json`).
 
 - `fields` has one row for each path where the effective value or its source
   layer differs between the reviewed views. A row carries `module_id`,
@@ -787,8 +788,11 @@ show them.
   `candidate_digest` (the bytes the apply writes).
 - `apply_plan.project_file_approvals` lists each workspace or project file the
   plan approves, with `target.module`, `target.layer` and `target.workspace_id`
-  or `target.project_id`. Files of skipped projects and files held by a
-  skipped project are not listed.
+  or `target.project_id`. `operation` is `write` for an edit (`set` or `remove`),
+  staged in [`runtime_project_edits.rs`](../crates/subc-daemon/src/config_gate/runtime_project_edits.rs).
+  `operation` is `adopt` only in a capture plan (no `edits`), staged in
+  [`capture_plan.rs`](../crates/subc-daemon/src/config_gate/capture_plan.rs).
+  Files of skipped projects and files held by a skipped project are not listed.
 
 Other `apply_plan` members are the daemon's own records and can change.
 

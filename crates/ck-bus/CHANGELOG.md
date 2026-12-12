@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.60
+
+- Test dependencies move to subc-daemon 0.64.5 and subc-core 0.24.134.
+
 ## 0.13.59
 
 - Provisions the per-computer spending totals hub bucket from cortexkit-bus-naming 0.5.20 and

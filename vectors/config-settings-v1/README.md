@@ -209,6 +209,8 @@ channel-0 handlers and watch/delivery workers. Most samples pair `request` and
 | `project-watch.change.json` | A project's bound violation reports the project file and path on that tuple only. |
 | `project-watch.drop.resync.json` | A replacement snapshot after a project leaves the registry, retaining the remaining project's workspace-file error. |
 | `project-plan-edit.json`, `project-apply-unstamped.json` | Edit one workspace file and apply its reviewed digest at generation zero. |
+| `project-plan-edit-project.json` | On a stamped daemon, set `/limit` in project `A`: one project field row and one `write` approval targeting its project file. |
+| `project-plan-edit-project-remove.json` | On a stamped daemon, remove project `A`'s `/limit` override: the field returns to its default and the approval is still a `write`. |
 | `project-plan-capture.json` | Review the healthy project tuple; an unavailable root is a `skipped` notice, not a blocking `refusals` row. |
 | `project-plan-root-refusals.json` | Blocking `layer_symlink`, `layer_not_regular`, `layer_hardlinked`, `layer_too_large`, `layer_root_invalid` and `layer_root_ambiguous` rows. |
 | `project-plan-apply-kind.json`, `project-plan-credentials.json` | Blocking `project_apply_kind_unsupported` and `credential_layer_unsupported` field rows. |

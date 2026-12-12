@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.5
+
+- Tests only: publish stamped project-layer settings edit plans for setting and removing a key.
+
 ## 0.64.4
 
 - Accept `x-ck-inherits` in module settings schemas and return it to settings

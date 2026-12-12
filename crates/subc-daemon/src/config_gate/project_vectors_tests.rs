@@ -232,6 +232,67 @@ async fn edit_samples() -> Vec<Sample> {
     samples
 }
 
+async fn stamped_project_edit_samples() -> Vec<Sample> {
+    let rig = CaptureRig::new();
+    let project = root(&rig.project_scratch, "project");
+    rig.set_projects(vec![member("A", None, &[&project])]);
+    write_layer(&project, 4);
+    let capture = finish(&rig.owner, rig.prepare().await.unwrap());
+    let base = rig.apply(&capture).await.unwrap();
+    rig.ack("A", base);
+
+    let set = edit("project", Some("A"), None);
+    let remove =
+        json!({"module_id":"a","layer":"project","project_id":"A","path":"/limit","remove":true});
+    let mut client = Client::new(&rig);
+    let mut samples = Vec::new();
+    for (name, edit, new_value, new_source) in [
+        ("project-plan-edit-project.json", set, 8, "project"),
+        (
+            "project-plan-edit-project-remove.json",
+            remove,
+            1,
+            "default",
+        ),
+    ] {
+        let prepared = rig
+            .owner
+            .prepare_control_edits(
+                BTreeMap::from([("a".into(), base)]),
+                vec![serde_json::from_value(edit.clone()).unwrap()],
+            )
+            .await
+            .unwrap();
+        let (tuple, review) = prepared.project_reviews().next().unwrap();
+        assert_eq!(tuple.project.as_deref(), Some("A"));
+        client.handler.config_review_test_reply = Some(reply(review));
+
+        let request = edits(base, vec![edit]);
+        let payload = client.call(&request, FrameType::Response).await;
+        let view = &payload["view"];
+        assert_eq!(view["unstamped"], false);
+        assert!(view.get("refusals").is_none());
+        let changeset = &view["plan"]["changeset"];
+        let fields = changeset["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0]["project_id"], "A");
+        assert_eq!(fields[0]["path"], "/limit");
+        assert_eq!(fields[0]["old"]["value"], 4);
+        assert_eq!(fields[0]["old_source"], "project");
+        assert_eq!(fields[0]["new"]["value"], new_value);
+        assert_eq!(fields[0]["new_source"], new_source);
+        let approvals = changeset["apply_plan"]["project_file_approvals"]
+            .as_array()
+            .unwrap();
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(approvals[0]["operation"], "write");
+        assert_eq!(approvals[0]["target"]["layer"], "project");
+        assert_eq!(approvals[0]["target"]["project_id"], "A");
+        samples.push((name, plan_sample(&rig, request, payload)));
+    }
+    samples
+}
+
 async fn root_refusals() -> Sample {
     let rig = CaptureRig::new();
     let new_root = |name| root(&rig.project_scratch, name);
@@ -529,6 +590,7 @@ fn normalize_status(mut reply: Value, rig: &CaptureRig) -> Value {
 #[tokio::test]
 async fn project_settings_vectors_match_real_handler_bytes() {
     let mut samples = edit_samples().await;
+    samples.extend(stamped_project_edit_samples().await);
     samples.push(root_refusals().await);
     samples.extend(field_refusals().await);
     samples.extend(capture_and_delivery_samples().await);

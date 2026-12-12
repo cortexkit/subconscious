@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.134
+
+- Requires subc-daemon 0.64.5 (published project-layer edit plan samples).
+
 ## 0.24.133
 
 - `ck <domain>` names why the managed bin folder looked empty instead of

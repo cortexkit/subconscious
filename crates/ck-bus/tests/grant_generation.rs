@@ -812,13 +812,20 @@ fn vendored_foundation_and_golden_match_their_source_record() {
         field("source_commit"),
         "b9e827c69d98fb0c1241925961ebb5184752a25a"
     );
-    // The golden is the naming crate's own reference at the pinned commons revision,
-    // so it moves with the pin in Cargo.toml.
+    // Keep the baseline for local NATS account permissions fixed and record additions separately.
     assert_eq!(
         field("golden_commit"),
         "30b83ace432a4e3700de7026d4e5cdc392bec3de"
     );
     assert_eq!(field("golden_crate_version"), "cortexkit-bus-naming 0.5.14");
+    assert_eq!(
+        field("hub_golden_commit"),
+        "949045ccec9d6f7b23b9b0d89d0b3d79e00b7ec7"
+    );
+    assert_eq!(
+        field("hub_golden_crate_version"),
+        "cortexkit-bus-naming 0.5.20"
+    );
     for (file, digest_field) in [
         ("nats-message-plane-foundation.md", "source_sha256"),
         ("permission_golden.txt", "golden_sha256"),

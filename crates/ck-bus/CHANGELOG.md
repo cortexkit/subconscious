@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.59
+
+- Provisions the per-computer spending totals hub bucket from cortexkit-bus-naming 0.5.20 and
+  issues the spending tracker's hub credential. The core test dependency moves to 0.24.133.
+
 ## 0.13.58
 
 - Update the daemon test dependency to 0.64.0 and the core test dependency to 0.24.130.

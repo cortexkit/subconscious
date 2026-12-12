@@ -300,7 +300,7 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
     expected["hub"] = expected_hub.clone();
     assert_eq!(answer, expected);
     reference_available.store(false, Ordering::Relaxed);
-    for module_id in ["claustrum", "plexus"] {
+    for module_id in ["claustrum", "plexus", "astrocyte"] {
         let issued = result(
             request(
                 &handler,
@@ -318,7 +318,37 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
             claims["nats"]["sub"]["allow"],
             json!([format!("ckdel.{box_id}.{module_id}.>")])
         );
-        let publish = claims["nats"]["pub"]["allow"].as_array().unwrap();
+        let publish = &claims["nats"]["pub"]["allow"];
+        if module_id == "astrocyte" {
+            assert_eq!(
+                *publish,
+                json!([
+                    "$JS.FC.KV_astrocyte-spend-totals.*.*",
+                    format!("$JS.hub.API.$KV.astrocyte-spend-totals.{box_id}"),
+                    "$JS.hub.API.CONSUMER.CREATE.KV_astrocyte-spend-totals",
+                    "$JS.hub.API.CONSUMER.CREATE.KV_astrocyte-spend-totals.>",
+                    "$JS.hub.API.CONSUMER.DELETE.KV_astrocyte-spend-totals.>",
+                    "$JS.hub.API.CONSUMER.INFO.KV_astrocyte-spend-totals.>",
+                    "$JS.hub.API.DIRECT.GET.KV_astrocyte-spend-totals",
+                    "$JS.hub.API.DIRECT.GET.KV_astrocyte-spend-totals.>",
+                    "$JS.hub.API.STREAM.INFO.KV_astrocyte-spend-totals",
+                ])
+            );
+            let record = box_plane
+                .census_get(&names, "hub.astrocyte")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&record.value).unwrap()["credential_public"],
+                issued["credential_public"]
+            );
+            continue;
+        }
+        let publish = publish.as_array().unwrap();
+        assert!(publish
+            .iter()
+            .all(|subject| !subject.as_str().unwrap().contains("astrocyte-spend-totals")));
         assert!(publish.contains(&json!("$JS.hub.API.DIRECT.GET.KV_vault-manifest-active")));
         assert!(!publish.contains(&json!(format!("$KV.vault-shared-logins.{box_id}.>"))));
         assert_eq!(

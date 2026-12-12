@@ -40,6 +40,7 @@ pub enum HubStream {
     VaultSharedLogins,
     VaultManifestActive,
     VaultRecoveryKey,
+    SpendTotals,
 }
 
 /// The hub instance, through ck-bus's own users on its loopback admin listener.

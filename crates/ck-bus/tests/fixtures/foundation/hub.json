@@ -27,6 +27,7 @@
       "$JS.hub.API.$KV.vault-shared-logins.0123456789abcdef0123456789abcdef.>",
       "$JS.hub.API.$KV.vault-manifest-active.0123456789abcdef0123456789abcdef",
       "$JS.hub.API.$KV.vault-recovery-key.0123456789abcdef0123456789abcdef",
+      "$JS.hub.API.$KV.astrocyte-spend-totals.0123456789abcdef0123456789abcdef",
       "$O.cuts.>",
       "ck.fleet.idlog",
       "ck.fleet.room.>",
@@ -93,6 +94,13 @@
       "$JS.hub.API.CONSUMER.CREATE.KV_vault-recovery-key.>",
       "$JS.hub.API.CONSUMER.INFO.KV_vault-recovery-key.>",
       "$JS.hub.API.CONSUMER.DELETE.KV_vault-recovery-key.>",
+      "$JS.hub.API.STREAM.INFO.KV_astrocyte-spend-totals",
+      "$JS.hub.API.DIRECT.GET.KV_astrocyte-spend-totals",
+      "$JS.hub.API.DIRECT.GET.KV_astrocyte-spend-totals.>",
+      "$JS.hub.API.CONSUMER.CREATE.KV_astrocyte-spend-totals",
+      "$JS.hub.API.CONSUMER.CREATE.KV_astrocyte-spend-totals.>",
+      "$JS.hub.API.CONSUMER.INFO.KV_astrocyte-spend-totals.>",
+      "$JS.hub.API.CONSUMER.DELETE.KV_astrocyte-spend-totals.>",
       "$JS.hub.API.STREAM.PURGE.OBJ_cuts"
     ],
     "subscribe": [

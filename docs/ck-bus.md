@@ -462,10 +462,11 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     `vault-recovery-key` KV buckets. It writes only keys under its own box id in
     `vault-shared-logins` and the one key equal to its box id in `vault-manifest-active`
     and `vault-recovery-key`. Leaf credentials also read `vault-recovery-key` and can
-    write only their own box id's key there. `plexus` reads `vault-manifest-active`
-    and has no KV write grant; creating a consumer to read the bucket's stream is not a
-    KV write. The legacy `prefrontal-core` id could also use the room grant, with its own
-    inbox prefix.
+    write only their own box id's key there. `astrocyte` and leaf credentials read
+    `astrocyte-spend-totals` and can write only their own box id's key there. `plexus`
+    reads `vault-manifest-active` and has no KV write grant; creating a consumer to
+    read the bucket's stream is not a KV write. The legacy `prefrontal-core` id could
+    also use the room grant, with its own inbox prefix.
     These users cannot publish or subscribe on per-machine federation subjects.
   - `ckbus.hub_credential_renew` takes `credential_public`, like `ckbus.credential_renew`.
     Both hub credential answers include `hub: {"id": "<64 lowercase hex>", "generation": "<decimal string>"}`

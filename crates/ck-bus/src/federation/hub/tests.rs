@@ -384,6 +384,7 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
             HubStream::VaultSharedLogins,
             HubStream::VaultManifestActive,
             HubStream::VaultRecoveryKey,
+            HubStream::SpendTotals,
         ]
     );
     assert_eq!(fixture.metric("fed.hub_setup"), json!("ready"));

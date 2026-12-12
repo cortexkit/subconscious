@@ -2856,17 +2856,32 @@ mod unix {
                 .config_delivery
                 .as_ref()
                 .map(|delivery| delivery.0.clone());
+            let preparation_expired = || {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "carried program preparation expired",
+                )
+            };
             let admission = tokio::time::timeout_at(deadline, async {
                 let admission = match &owner {
-                    Some(owner) => {
+                    Some(owner) => Some(loop {
+                        if Instant::now() >= deadline {
+                            return Err(preparation_expired());
+                        }
                         let spec = spec.clone();
-                        Some(
-                            owner
-                                .on_blocking(move |owner| owner.prepare_spawn(&spec))
-                                .await
-                                .map_err(io::Error::other)?,
-                        )
-                    }
+                        match owner
+                            .on_blocking(move |owner| owner.prepare_spawn(&spec))
+                            .await
+                        {
+                            Ok(admission) => break admission,
+                            Err(error) if error.code == "config_delivery_deferred" => {
+                                // The owner can be busy with other modules starting up.
+                                // A deferred check hasn't ruled out the carried program.
+                                tokio::time::sleep(CONFIG_ADMISSION_RETRY_DELAY).await;
+                            }
+                            Err(error) => return Err(io::Error::other(error)),
+                        }
+                    }),
                     None => None,
                 };
                 let base = admission
@@ -2891,12 +2906,7 @@ mod unix {
                 Ok((admission, base))
             })
             .await
-            .unwrap_or_else(|_| {
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "carried program preparation expired",
-                ))
-            });
+            .unwrap_or_else(|_| Err(preparation_expired()));
             #[cfg(test)]
             let _ = runtime.child_roster.admission_event_for_test(
                 module_id,
@@ -5456,6 +5466,111 @@ mod unix {
             );
             std::fs::write(scratch.join("finish"), []).unwrap();
             listener.abort();
+        }
+
+        #[tokio::test]
+        async fn an_adopted_child_keeps_its_pid_when_config_publication_is_busy() {
+            use crate::config_gate::runtime::RuntimeOwner;
+            use std::os::unix::process::CommandExt;
+
+            let scratch = ScratchDir::new("upgrade-busy-publication");
+            let log_path = scratch.join("adoption.log");
+            let _trace = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_writer(Mutex::new(std::fs::File::create(&log_path).unwrap()))
+                    .finish(),
+            );
+            let id = "sample";
+            let spec = spec(id, &scratch);
+            let old = AdoptionTestChild(
+                std::process::Command::new(&spec.program)
+                    .args(&spec.args)
+                    .envs(spec.env.iter().cloned())
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            );
+            let old_pid = old.0.id();
+            let record = recorded(old_pid, id);
+            let ReconciledChild::Adopt(prepared) =
+                reconcile_child(witness(&record), Some(&record)).unwrap()
+            else {
+                panic!("expected verified adoption");
+            };
+            let path = scratch.join("live-children.json");
+            live_children::write_record_with_reasons(&path, &[record], BTreeMap::new()).unwrap();
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, [id.to_owned()]);
+            let restart = RestartPolicy::new(0, Duration::from_secs(60));
+            let (_store, owner) = RuntimeOwner::unstamped_for_test();
+            let supervisor = Supervisor::new_for_test(Arc::new(Registry::default()), restart)
+                .with_handle(handle.clone())
+                .with_config_runtime(owner.clone());
+            supervisor.child_roster.record_to_with_adopted(
+                path,
+                &live_children::AdoptedPids::from_classes([old_pid], []),
+            );
+            let registered = supervisor
+                .register_configured_with_health(
+                    spec,
+                    false,
+                    HealthConfig::default(),
+                    None,
+                    restart,
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+
+            let (entered, busy) = oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let publisher = std::thread::spawn(move || {
+                owner.with_owner_lock_for_test(|| {
+                    entered.send(()).unwrap();
+                    let _ = released.recv();
+                });
+            });
+            busy.await.unwrap();
+            // A paused clock lets the blocking preparation finish while the
+            // lock is held, without spending the adoption deadline. Hold the
+            // lock on a regular thread so it doesn't prevent auto-advance.
+            tokio::time::pause();
+            let admission = supervisor.start_adopted_after_upgrade(
+                registered,
+                *prepared,
+                [None, None],
+                [1; 16],
+                Instant::now() + Duration::from_secs(10),
+                true,
+            );
+            tokio::pin!(admission);
+            let while_busy = timeout(Duration::from_millis(20), &mut admission).await;
+            drop(release);
+            publisher.join().unwrap();
+            tokio::time::resume();
+            match while_busy {
+                Ok(result) => result,
+                Err(_) => admission.await,
+            }
+            .unwrap();
+
+            let log = std::fs::read_to_string(&log_path).unwrap();
+            assert!(
+                !log.contains("carried program needs a fresh admission"),
+                "adoption fell back to fresh admission: {log}"
+            );
+            handle
+                .pending_adoptions
+                .remove_pending(id, [1; 16])
+                .expect("the carried process should be awaiting resume HELLO")
+                .accepted
+                .send(Ok(None))
+                .unwrap();
+            wait_until(|| handle.upgrade_state.disposition(id) == Some(Disposition::Resumed)).await;
+            let module = handle.get(id).unwrap();
+            let status = module.status().unwrap();
+            assert_eq!(status.pid, Some(old_pid));
+            assert_eq!(status.restart_count, 0);
+            module.stop().await.unwrap();
         }
 
         #[tokio::test]

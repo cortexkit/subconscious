@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.2
+
+- Keep carried modules running during an in-place daemon upgrade when configuration publication is briefly busy.
+
 ## 0.64.1
 
 - Wait for the added module's process to start before reading its status in the latched-failure reconcile test.

@@ -5,7 +5,8 @@
 //!
 //! The JSON object has these members:
 //!
-//! - `format`: unsigned integer, 3 for the writer.
+//! - `format`: unsigned integer, 4 for writers when the recipient supports it,
+//!   otherwise 3. Format 2 is read-only.
 //! - `old_image_sha256`: string, 64 lowercase hex characters of the old image's digest.
 //! - `verified_image`: object with `sha256` (64 lowercase hex characters), and on
 //!   macOS `cdhash` (40 lowercase hex characters), of the verified replacement.
@@ -22,6 +23,10 @@
 //!   string). Names the inherited IPv4 loopback listener, followed by the IPv6
 //!   loopback listener if present. Both use the same port. Format 2 omits this.
 //! - `children`: array of carried child witnesses, each with:
+//!   - `unstamped_origin`: optional launch evidence, only in format 4. It has
+//!     a pid, start time, executable device/inode and SHA-256, the original
+//!     resolved program path (base64 Unix bytes), the loader-variable check,
+//!     and optionally the development placement record. It contains no verdict.
 //!   - `module_id`: string, the configured module id.
 //!   - `pid`: u32, the child process id.
 //!   - `start_time`: u64, the process start value as recorded by the roster.
@@ -84,11 +89,18 @@ use sha2::Sha256;
 use crate::bootstrap::BootstrapConfig;
 
 pub(crate) const FORMAT: u32 = 3;
+pub(crate) const ORIGIN_FORMAT: u32 = 4;
 // Keep reading format 2 for upgrades from daemons that predate listener handover.
 // Remove that reader once no such daemons are running.
 const PRE_LISTENER_FORMAT: u32 = 2;
-pub(crate) const HANDOVER_VERSIONS: &[u32] = &[PRE_LISTENER_FORMAT, FORMAT];
+pub(crate) const HANDOVER_VERSIONS: &[u32] = &[PRE_LISTENER_FORMAT, FORMAT, ORIGIN_FORMAT];
 pub(crate) const HANDOVER_FILE_NAME: &str = "daemon-upgrade.handover";
+
+pub(crate) fn write_format(supported: &[u32]) -> Option<u32> {
+    [ORIGIN_FORMAT, FORMAT]
+        .into_iter()
+        .find(|version| supported.contains(version))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,7 +168,7 @@ impl Handover {
     fn check_schema(&self) -> Result<(), HandoverError> {
         match (self.format, self.listeners.as_deref()) {
             (PRE_LISTENER_FORMAT, None) => {}
-            (FORMAT, Some([v4, rest @ ..]))
+            (FORMAT | ORIGIN_FORMAT, Some([v4, rest @ ..]))
                 if v4.address.ip() == Ipv4Addr::LOCALHOST && v4.address.port() != 0 =>
             {
                 let expected = SocketAddrV6::new(Ipv6Addr::LOCALHOST, v4.address.port(), 0, 0);
@@ -167,6 +179,11 @@ impl Handover {
                 }
             }
             _ => return Err(HandoverError::Payload),
+        }
+        if self.format != ORIGIN_FORMAT
+            && self.children.iter().any(|c| c.unstamped_origin.is_some())
+        {
+            return Err(HandoverError::Payload);
         }
         check_declarations(self)
     }
@@ -289,6 +306,53 @@ pub(crate) struct ChildWitness {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) carried_container: Option<CarriedContainerWitness>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_unstamped_origin"
+    )]
+    pub(crate) unstamped_origin: Option<UnstampedOriginWitness>,
+}
+
+fn present_unstamped_origin<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<UnstampedOriginWitness>, D::Error> {
+    UnstampedOriginWitness::deserialize(deserializer).map(Some)
+}
+
+impl ChildWitness {
+    pub(crate) fn for_format(&self, format: u32) -> Self {
+        let mut witness = self.clone();
+        if format != ORIGIN_FORMAT {
+            witness.unstamped_origin = None;
+        }
+        witness
+    }
+}
+
+/// Launch observations, not the old daemon's origin decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UnstampedOriginWitness {
+    pub(crate) pid: u32,
+    pub(crate) start_time: u64,
+    pub(crate) image: FileIdentity,
+    pub(crate) sha256: HexBytes<32>,
+    #[serde(with = "base64_tail")]
+    pub(crate) resolved_program: Vec<u8>,
+    pub(crate) loader_variables_clear: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) placement: Option<PlacementWitness>,
+}
+
+// Release builds must be able to decode handovers from development builds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlacementWitness {
+    pub(crate) schema: u32,
+    pub(crate) module_id: String,
+    pub(crate) program_sha256: String,
+    pub(crate) published_commit: String,
 }
 
 /// The process group a module keeps across its own restarts. The group's
@@ -501,7 +565,7 @@ fn check_declarations(handover: &Handover) -> Result<(), HandoverError> {
 
 /// Encode a complete handover envelope. The caller owns the file and key pipe.
 pub(crate) fn encode(handover: &Handover, key: &[u8; 32]) -> Result<Vec<u8>, HandoverError> {
-    if handover.format != FORMAT {
+    if !matches!(handover.format, FORMAT | ORIGIN_FORMAT) {
         return Err(HandoverError::Format(handover.format));
     }
     handover.check_schema()?;
@@ -828,6 +892,7 @@ mod tests {
                     },
                     stderr: StreamWitness::Ended {},
                     carried_container: None,
+                    unstamped_origin: None,
                 },
                 ChildWitness {
                     module_id: "sample-two".into(),
@@ -858,9 +923,49 @@ mod tests {
                         tail: vec![],
                     },
                     carried_container: None,
+                    unstamped_origin: None,
                 },
             ],
         }
+    }
+
+    #[test]
+    fn carried_origin_handover_negotiates_and_downgrades_without_evidence() {
+        let key = [8; 32];
+        let old = sample();
+        let mut new = old.clone();
+        let child = &mut new.children[0];
+        child.unstamped_origin = Some(UnstampedOriginWitness {
+            pid: child.pid,
+            start_time: child.start_time,
+            image: FileIdentity {
+                device: 7,
+                inode: 9,
+            },
+            sha256: HexBytes([3; 32]),
+            resolved_program: b"/modules/sample".to_vec(),
+            loader_variables_clear: true,
+            placement: None,
+        });
+        new.format = write_format(HANDOVER_VERSIONS).unwrap();
+        assert_eq!(new.format, 4);
+        let wire = encode(&new, &key).unwrap();
+        assert_eq!(decode(&wire, &key).unwrap(), new);
+
+        // The format 3 bytes match what an older writer sent: strict readers
+        // on either side can consume the same document without the new field.
+        let old_wire = encode(&old, &key).unwrap();
+        assert_eq!(decode(&old_wire, &key).unwrap(), old);
+        new.format = write_format(&[2, 3]).unwrap();
+        assert_eq!(new.format, 3);
+        assert!(matches!(encode(&new, &key), Err(HandoverError::Payload)));
+        new.children = new
+            .children
+            .iter()
+            .map(|child| child.for_format(new.format))
+            .collect();
+        assert_eq!(encode(&new, &key).unwrap(), old_wire);
+        assert_eq!(write_format(&[2]), None);
     }
 
     fn signed(json: &str) -> Vec<u8> {
@@ -961,8 +1066,8 @@ mod tests {
     fn version_is_checked_after_authentication_before_schema() {
         assert_eq!(decode(LEGACY, KEY), Err(HandoverError::Format(1)));
         assert_eq!(
-            decode(&signed(r#"{"format":4,"future_member":true}"#), KEY),
-            Err(HandoverError::Format(4)),
+            decode(&signed(r#"{"format":5,"future_member":true}"#), KEY),
+            Err(HandoverError::Format(5)),
         );
         let false_version =
             std::str::from_utf8(GOLDEN)

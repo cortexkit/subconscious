@@ -43,7 +43,10 @@ impl Module {
     }
 
     fn e2e_carried(&self) -> bool {
-        self.upgrade_fixture.as_deref() == Some("e2e-carry")
+        matches!(
+            self.upgrade_fixture.as_deref(),
+            Some("e2e-carry" | "release-carry")
+        )
     }
 
     fn retains_nonce_consumer(&self) -> bool {
@@ -256,7 +259,13 @@ async fn run() {
         }
     }
     let upgrade_fixture = std::env::var("CHANNEL_MODULE_UPGRADE_FIXTURE").ok();
-    let manifest = ModuleManifest::builder(&id, "1.0.0")
+    let manifest = ModuleManifest::builder(&id, "1.0.0");
+    let manifest = if upgrade_fixture.as_deref() == Some("release-carry") {
+        manifest.hosts_third_party_code(false).ready(true)
+    } else {
+        manifest
+    };
+    let manifest = manifest
         .provides(vec![ProviderRole::ToolProvider {
             tools: vec![],
             identity_scope: vec![],
@@ -276,7 +285,7 @@ async fn run() {
         .build();
     let live_upgrade = matches!(
         upgrade_fixture.as_deref(),
-        Some("carry" | "e2e-carry" | "carry-helper" | "nonce-consumer")
+        Some("carry" | "e2e-carry" | "carry-helper" | "nonce-consumer" | "release-carry")
     );
     let module = Module {
         root: root.clone(),

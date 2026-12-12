@@ -1075,6 +1075,7 @@ mod unix {
         {
             return None;
         }
+        let unstamped_origin = registration.authority.carried_unstamped_origin();
         let witnesses = registration.resume_witnesses.lock().ok()?;
         let witnesses = witnesses.as_ref().filter(|witnesses| witnesses.opted_in)?;
         let start_time = child.process_start_time?;
@@ -1158,6 +1159,7 @@ mod unix {
             stdout: StreamWitness::Ended {},
             stderr: StreamWitness::Ended {},
             carried_container,
+            unstamped_origin,
         })
     }
 
@@ -3152,6 +3154,7 @@ mod unix {
                         admission,
                         register: runtime.register_timeout,
                         health: runtime.health.deadline,
+                        unstamped_origin: witness.unstamped_origin,
                     }),
                     carried: container.as_ref().map(Arc::downgrade),
                     accepted,
@@ -3249,6 +3252,7 @@ mod unix {
                 stdout: StreamWitness::Ended {},
                 stderr: StreamWitness::Ended {},
                 carried_container: None,
+                unstamped_origin: None,
             }
         }
 

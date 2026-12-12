@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.40
+
+- Update the daemon test dependency to 0.64.0.
+
 ## 0.2.39
 
 - Test against subc-daemon 0.63.0.

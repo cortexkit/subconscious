@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.130
+
+- Use daemon 0.64.0, which preserves qualifying first-party marks across in-place upgrades.
+
 ## 0.24.129
 
 - Setup and upgrade write one signed release index under the install home's

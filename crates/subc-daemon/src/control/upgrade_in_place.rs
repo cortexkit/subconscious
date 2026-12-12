@@ -1201,7 +1201,7 @@ mod unix {
                         Err(error) => return (Stage::FdFlags, error),
                     };
                     let document = Handover {
-                        format: handover::FORMAT,
+                        format: candidate.handover_format,
                         old_image_sha256: self
                             .boot
                             .digest()
@@ -1217,7 +1217,7 @@ mod unix {
                         children: progress
                             .parked
                             .iter()
-                            .map(|child| child.witness.clone())
+                            .map(|child| child.witness.for_format(candidate.handover_format))
                             .collect(),
                     };
                     let shutdown = self.shutdown.borrow();
@@ -1478,6 +1478,7 @@ mod unix {
         file: File,
         identity: VerifiedImage,
         build: BuildInfo,
+        handover_format: u32,
     }
 
     pub(crate) struct BootImage {
@@ -1639,11 +1640,11 @@ mod unix {
                 .ok()
                 .filter(|output| output.status.success())
                 .and_then(|output| serde_json::from_slice::<BuildInfo>(&output.stdout).ok())
-                .filter(|build| build.handover_versions.contains(&handover::FORMAT));
+                .and_then(|build| Some((handover::write_format(&build.handover_versions)?, build)));
             if !unchanged() {
                 return Err(mismatch());
             }
-            let build = build.ok_or_else(|| {
+            let (handover_format, build) = build.ok_or_else(|| {
                 ErrorBody::new(
                     UPGRADE_TARGET_INCOMPATIBLE,
                     "candidate build-info did not declare support for this handover version",
@@ -1656,6 +1657,7 @@ mod unix {
                     cdhash,
                 },
                 build,
+                handover_format,
             })
         }
     }

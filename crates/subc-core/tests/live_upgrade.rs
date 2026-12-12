@@ -59,6 +59,10 @@ enum UpgradeFixture {
     Standard,
     ResumeBindGate,
     NonceConsumer,
+    ReleaseOrigin {
+        signed_at_launch: bool,
+        format_3_recipient: bool,
+    },
 }
 
 impl Rig {
@@ -96,6 +100,17 @@ impl Rig {
             UpgradeFixture::NonceConsumer => json!({
                 NONCE_CONSUMER:module("nonce-consumer", true, false),
             }),
+            UpgradeFixture::ReleaseOrigin {
+                signed_at_launch, ..
+            } => {
+                if signed_at_launch {
+                    publish_release_origin(root.path(), true);
+                }
+                let mut carried = module("release-carry", true, true);
+                // The mark requires a health answer from this registration.
+                carried["health"] = json!({ "cadence_ms": 100 });
+                json!({ CARRY:carried })
+            }
         };
         fs::write(
             root.join("config/cortexkit/subc.jsonc"),
@@ -136,6 +151,34 @@ impl Rig {
                 command
                     .env("SUBC_TEST_RESUME_PAUSE_MODULE", CARRY)
                     .env("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER", "1");
+            } else if let UpgradeFixture::ReleaseOrigin {
+                format_3_recipient, ..
+            } = fixture
+            {
+                use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+                command
+                    .arg("--config-store-root")
+                    .arg(root.join("authority"))
+                    .env(
+                        "CK_TEST_RELEASE_INDEX_PUBKEY",
+                        STANDARD.encode(release_signing_key().verifying_key().to_bytes()),
+                    )
+                    .env("SUBC_TEST_CONFIG_GATE", "1")
+                    .env("CK_LOG", "info");
+                if format_3_recipient {
+                    command.env("SUBC_TEST_UPGRADE_FORMAT_3", "1");
+                }
+                // Cargo supplies a loader search path on macOS and Linux.
+                // Launch the fixture without ambient loader configuration.
+                for (name, _) in std::env::vars_os() {
+                    let bytes = name.as_encoded_bytes();
+                    if bytes.starts_with(b"DYLD_")
+                        || matches!(bytes, b"LD_PRELOAD" | b"LD_LIBRARY_PATH" | b"LD_AUDIT")
+                    {
+                        command.env_remove(name);
+                    }
+                }
             }
             let process = command
                 .env("SUBC_TEST_OPERATOR_SCRIPT", &approval)
@@ -213,6 +256,18 @@ impl Rig {
             assert_eq!(kind, FrameType::Response, "{body}");
             body
         })
+    }
+
+    async fn carried_origin_and_mark(&self) -> io::Result<(Value, Value)> {
+        let (_, catalog) = control(
+            &mut connect_authed_client(&self.connection).await?,
+            &ClientControlRequest::CatalogList {
+                module_id: Some(CARRY.into()),
+            },
+        )
+        .await?;
+        let entry = &catalog["modules"][0];
+        Ok((entry["origin"].clone(), entry["first_party"].clone()))
     }
 
     fn events(&self, module: &str) -> Vec<Value> {
@@ -295,6 +350,145 @@ fn report(output: Output, code: i32) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).expect("ck emits exactly one JSON document")
+}
+
+fn release_signing_key() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[18; 32])
+}
+
+fn publish_release_origin(root: &Path, lists_module: bool) {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use cortexkit_release_index::{current_target, kept};
+    use ed25519_dalek::Signer;
+    use sha2::{Digest, Sha256};
+
+    let program = Path::new(env!("CARGO_BIN_EXE_channel-module-rs"));
+    let name = program.file_name().unwrap().to_str().unwrap();
+    let digest = format!("{:x}", Sha256::digest(fs::read(program).unwrap()));
+    let target = current_target().unwrap();
+    let components = if lists_module {
+        json!({"fixture": {"release": "v1", "version": "1.0.0", "assets": {
+            target: { name: {
+                "url": "https://example.invalid/module",
+                "sha256": digest,
+                "executable_sha256": digest,
+            }}
+        }}})
+    } else {
+        json!({})
+    };
+    let bytes = serde_json::to_vec(
+        &json!({"schema": 1, "channel": "alpha", "generated_at_ms": 1, "components": components}),
+    )
+    .unwrap();
+    let signature = STANDARD.encode(release_signing_key().sign(&bytes).to_bytes());
+    let index = root.join("data/cortexkit/release-index");
+    let generation = kept::stage_generation(&index, &bytes, &signature).unwrap();
+    let staged = index.join("next-test-generation");
+    std::os::unix::fs::symlink(generation, &staged).unwrap();
+    fs::rename(staged, kept::current_path(&index)).unwrap();
+}
+
+async fn assert_carried_release_origin(
+    signed_at_launch: bool,
+    lists_module_at_resume: bool,
+    format_3_recipient: bool,
+) {
+    let rig = Rig::start_with(UpgradeFixture::ReleaseOrigin {
+        signed_at_launch,
+        format_3_recipient,
+    })
+    .await;
+    let pid = rig.registered_pid(CARRY, None).await;
+    rig.wait_for_event(CARRY, "connected", 1).await;
+    let wait_for_mark = |expected| {
+        let rig = &rig;
+        async move {
+            let expected_origin = if expected { "release" } else { "other" };
+            timeout(WAIT, async {
+                loop {
+                    if rig
+                        .carried_origin_and_mark()
+                        .await
+                        .is_ok_and(|(origin, mark)| origin == expected_origin && mark == expected)
+                    {
+                        break;
+                    }
+                    sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "expected origin={expected_origin}, first_party={expected}: {}",
+                    rig.logs()
+                )
+            });
+        }
+    };
+    wait_for_mark(signed_at_launch).await;
+    if signed_at_launch != lists_module_at_resume {
+        publish_release_origin(rig.root.path(), lists_module_at_resume);
+    }
+    rig.stage().await;
+    let output = timeout(WAIT, rig.upgrade().wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    let result = report(output, 0);
+    assert_eq!(result["outcome"], "upgraded", "{result}");
+    let acks = rig.wait_for_event(CARRY, "hello_ack", 2).await;
+    assert_eq!(
+        acks[1]["pid"], pid,
+        "the process must resume without a restart"
+    );
+    let first_party = signed_at_launch && lists_module_at_resume && !format_3_recipient;
+    if !first_party {
+        let message = "carried module has no qualifying unstamped launch evidence";
+        let logs = timeout(WAIT, async {
+            loop {
+                let logs = rig.logs();
+                if logs.contains(message) {
+                    break logs;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "resume must report missing or unmatched launch evidence: {}",
+                rig.logs()
+            )
+        });
+        assert_eq!(logs.matches(message).count(), 1, "{logs}");
+        assert!(
+            logs.lines()
+                .any(|line| line.contains(message) && line.contains(CARRY)),
+            "{logs}"
+        );
+    }
+    wait_for_mark(first_party).await;
+}
+
+#[tokio::test]
+async fn live_upgrade_carried_release_origin_is_marked_on_resume() {
+    assert_carried_release_origin(true, true, false).await;
+}
+
+#[tokio::test]
+async fn live_upgrade_carried_release_origin_is_other_after_withdrawal() {
+    assert_carried_release_origin(true, false, false).await;
+}
+
+#[tokio::test]
+async fn live_upgrade_carried_release_origin_is_other_without_launch_evidence() {
+    assert_carried_release_origin(false, true, false).await;
+}
+
+#[tokio::test]
+async fn live_upgrade_carried_release_origin_is_other_after_format_3_downgrade() {
+    assert_carried_release_origin(true, true, true).await;
 }
 
 fn host_cold_starts() -> usize {

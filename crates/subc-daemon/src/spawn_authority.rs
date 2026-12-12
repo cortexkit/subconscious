@@ -595,6 +595,45 @@ impl SpawnAuthorityRecord {
             )
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn carried_unstamped_origin(
+        &self,
+    ) -> Option<crate::supervise::handover::UnstampedOriginWitness> {
+        use crate::supervise::handover::{FileIdentity, HexBytes, UnstampedOriginWitness};
+        use std::os::unix::ffi::OsStrExt;
+
+        let state = self.lock();
+        let launch = &state.unstamped_launch;
+        if !state.alive || !matches!(launch.image_proof, UnstampedImageProof::Verified(_)) {
+            return None;
+        }
+        let birth = launch.birth?;
+        let program = launch.program.as_ref()?;
+        Some(UnstampedOriginWitness {
+            pid: birth.pid,
+            start_time: birth.start_time,
+            image: FileIdentity {
+                device: program.identity.device,
+                inode: program.identity.inode,
+            },
+            sha256: HexBytes(program.sha256),
+            resolved_program: program.resolved.as_os_str().as_bytes().to_vec(),
+            loader_variables_clear: launch.eligible_for_origin,
+            #[cfg(feature = "dev-placement")]
+            placement: launch.development.as_ref().map(|evidence| {
+                let record = &evidence.record;
+                crate::supervise::handover::PlacementWitness {
+                    schema: record.schema,
+                    module_id: record.module_id.clone(),
+                    program_sha256: record.program_sha256.clone(),
+                    published_commit: record.published_commit.clone(),
+                }
+            }),
+            #[cfg(not(feature = "dev-placement"))]
+            placement: None,
+        })
+    }
+
     pub(crate) fn unstamped_origin_is_visible(&self) -> bool {
         let state = self.lock();
         state.alive

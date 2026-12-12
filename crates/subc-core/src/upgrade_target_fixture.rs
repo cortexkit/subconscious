@@ -3,6 +3,14 @@
 use std::{ffi::OsString, os::unix::fs::FileTypeExt};
 
 pub(crate) fn run(args: &[OsString]) -> bool {
+    if args == ["--build-info"] && std::env::var_os("SUBC_TEST_UPGRADE_FORMAT_3").is_some() {
+        // Keep the real daemon identity, but negotiate as if the replacement
+        // only knew the pre-evidence schema. Still run real resume on exec.
+        let mut info = super::build_info();
+        info["handover_versions"] = serde_json::json!([2, 3]);
+        println!("{info}");
+        return true;
+    }
     let Some(marker) = std::env::var_os("SUBC_TEST_UPGRADE_TARGET_MARKER") else {
         return false;
     };

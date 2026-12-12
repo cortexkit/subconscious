@@ -106,6 +106,96 @@ async fn origin_and_stop(mut child: SupervisedChild) -> CallerOrigin {
     origin
 }
 
+async fn carried_launch_evidence(
+    sandbox: &std::path::Path,
+) -> (
+    impl Drop,
+    SupervisedChild,
+    super::handover::UnstampedOriginWitness,
+) {
+    let executable = sandbox.join("program");
+    fs::copy(
+        crate::config_gate::program::native_fixture_for_test(),
+        &executable,
+    )
+    .unwrap();
+    sign(sandbox, &executable);
+    let (rig, owner, supervisor) = launch_rig();
+    let child = launch(&supervisor, &image_spec(executable, vec!["60".into()])).await;
+    #[cfg(target_os = "macos")]
+    let child = {
+        let mut child = child;
+        child.confirm_privacy_exec().await;
+        child
+    };
+    let authority = mark_image_for_recheck(&owner, &child).await;
+    let evidence = authority.carried_unstamped_origin().unwrap();
+    (rig, child, evidence)
+}
+
+#[tokio::test]
+async fn carried_origin_rejects_mismatched_pid_start_time_and_loader_check() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::carried_origin_rejects_mismatched_pid_start_time_and_loader_check"
+    )) else {
+        return;
+    };
+    let (_rig, mut child, evidence) = carried_launch_evidence(&sandbox).await;
+    let birth = child.process_identity.unwrap();
+    let derive = |evidence| running_image::derive_resumed("release-image", birth, evidence);
+    assert_eq!(
+        derive(evidence.clone()).unwrap().candidate,
+        Some(CallerOrigin::Release)
+    );
+    let mut wrong_pid = evidence.clone();
+    wrong_pid.pid ^= 1;
+    assert!(derive(wrong_pid).is_none(), "must reject a different pid");
+    let mut wrong_start = evidence.clone();
+    wrong_start.start_time ^= 1;
+    assert!(
+        derive(wrong_start).is_none(),
+        "must reject a different start time"
+    );
+    let mut loader_variables_present = evidence;
+    loader_variables_present.loader_variables_clear = false;
+    assert!(
+        derive(loader_variables_present).is_none(),
+        "must reject a failed loader check"
+    );
+    let _ = child.start_admission_kill();
+    child.wait().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn carried_origin_rejects_mismatched_running_image() {
+    let Some(sandbox) = release_test_sandbox(concat!(
+        module_path!(),
+        "::carried_origin_rejects_mismatched_running_image"
+    )) else {
+        return;
+    };
+    let (_rig, mut child, evidence) = carried_launch_evidence(&sandbox).await;
+    let birth = child.process_identity.unwrap();
+    let derive = |evidence| running_image::derive_resumed("release-image", birth, evidence);
+    let replacement = sandbox.join("replacement");
+    fs::copy(sandbox.join("program"), &replacement).unwrap();
+    fs::rename(replacement, sandbox.join("program")).unwrap();
+    let replacement = subc_os::file_identity(&sandbox.join("program")).unwrap();
+    // The path now names a byte-identical copy, but the live child still runs
+    // its original inode. Only evidence about that original inode qualifies.
+    assert_eq!(
+        derive(evidence.clone()).unwrap().candidate,
+        Some(CallerOrigin::Release)
+    );
+    let mut wrong_image = evidence;
+    wrong_image.image.inode = replacement.inode;
+    assert!(derive(wrong_image).is_none());
+    let _ = child.start_admission_kill();
+    child.wait().await.unwrap();
+}
+
 #[tokio::test]
 async fn origin_recheck_floor_lowers_v1_after_replacing_its_program_but_not_running_v2() {
     let Some(sandbox) = release_test_sandbox(concat!(

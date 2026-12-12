@@ -891,6 +891,8 @@ impl ControlHandler {
                     .and_then(|nonce| self.supervisor.nonce_hello_spawn(module, nonce))
             })
             .flatten();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let resumed_origin = std::sync::OnceLock::new();
         let token = match channel_spawn
             .as_ref()
             .or(nonce_spawn.as_ref())
@@ -916,6 +918,11 @@ impl ControlHandler {
                 )?])
             }
         };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let token = token.map(|mut token| {
+            token.resumed_origin = Some(&resumed_origin);
+            token
+        });
         // Encoding precedes insertion; minting waits for duplicate, publication,
         // and ACK egress checks below.
         let hello_ack = PreparedAck::prepare(
@@ -1283,6 +1290,17 @@ impl ControlHandler {
         if let Some(hold) = &self.hello_inside_publication_hold {
             hold.wait();
             hold.wait();
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some((origin, owner)) = resumed_origin
+            .into_inner()
+            .zip(self.config_runtime.as_ref())
+        {
+            // Evidence reads must not delay retirement. The late proof belongs
+            // to this exact spawn and cannot revive it if retirement wins.
+            drop(_registration_publication);
+            origin.publish(owner);
         }
 
         Ok(reply)

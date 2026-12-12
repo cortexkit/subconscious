@@ -73,6 +73,8 @@ pub(crate) struct PendingDelivery {
     pub(crate) admission: SpawnAdmission,
     pub(crate) register: Duration,
     pub(crate) health: Duration,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) unstamped_origin: Option<super::handover::UnstampedOriginWitness>,
 }
 
 #[derive(Clone, Default)]
@@ -463,6 +465,8 @@ pub(crate) struct HelloToken<'a> {
     pub(crate) connection: ConnectionId,
     pub(crate) primary_sink: Option<FrameSink>,
     delivery: Option<(&'a RuntimeOwner, ResumeAdmissionSnapshot)>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) resumed_origin: Option<&'a std::sync::OnceLock<ResumedOrigin>>,
     pub(crate) nonce: Option<&'a str>,
     pub(crate) declarations: Option<String>,
     pub(crate) opted_in: bool,
@@ -506,6 +510,8 @@ impl<'a> HelloToken<'a> {
             connection,
             primary_sink,
             delivery,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            resumed_origin: None,
             nonce: launch_nonce,
             declarations: canonical_declarations(hello)?,
             opted_in: has_capability(LIVE_UPGRADE_CAPABILITY),
@@ -543,6 +549,22 @@ struct PersistedHelloToken<'a> {
     hello: HelloToken<'a>,
     token: String,
     hash: TokenHash,
+}
+
+/// A successful reservation supplies the exact delivery spawn. Its origin
+/// proof is consumed only after the router queues the ACK and publishes HELLO.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) struct ResumedOrigin {
+    pub(super) spawn: DeliverySpawn,
+    pub(super) birth: ProcessIdentity,
+    pub(super) evidence: Option<super::handover::UnstampedOriginWitness>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ResumedOrigin {
+    pub(crate) fn publish(self, owner: &Arc<RuntimeOwner>) {
+        super::running_image::publish_resumed_origin(self, owner);
+    }
 }
 
 impl PersistedHelloToken<'_> {
@@ -586,6 +608,21 @@ impl PersistedHelloToken<'_> {
                             .map_err(|_| REFUSED)?,
                     ),
                 };
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(((slot, spawn), pending)) = hello
+                    .resumed_origin
+                    .zip(delivery.as_ref().filter(|spawn| spawn.admitted_unstamped()))
+                    .zip(entry.delivery.as_ref())
+                {
+                    let _ = slot.set(ResumedOrigin {
+                        spawn: spawn.clone(),
+                        birth: ProcessIdentity {
+                            pid: entry.pid,
+                            start_time: entry.start_time,
+                        },
+                        evidence: pending.unstamped_origin.clone(),
+                    });
+                }
                 update_witness(entry.launch_nonce_sha256, true);
                 hello.spawn.bind(hello.connection);
                 if let Some(sink) = hello.primary_sink {
@@ -1230,6 +1267,8 @@ mod tests {
             admission: owner.prepare_spawn(&spec).unwrap(),
             register: Duration::from_secs(2),
             health: Duration::from_secs(3),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            unstamped_origin: None,
         });
         let unrelated = (case == ResumeCase::OtherTracked).then(|| {
             let mut unrelated = spec.clone();

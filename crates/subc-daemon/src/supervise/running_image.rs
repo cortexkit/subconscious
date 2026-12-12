@@ -78,6 +78,110 @@ impl ProofPublication {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn publish_resumed_origin(
+    resumed: super::resume_hello::ResumedOrigin,
+    owner: &std::sync::Arc<crate::config_gate::runtime::RuntimeOwner>,
+) {
+    let Some(record) = resumed.spawn.authority() else {
+        return;
+    };
+    let module_id = resumed.spawn.module();
+    let Some(derived) = resumed
+        .evidence
+        .and_then(|evidence| derive_resumed(module_id, resumed.birth, evidence))
+    else {
+        tracing::info!(
+            module_id,
+            "carried module has no qualifying unstamped launch evidence"
+        );
+        return;
+    };
+    record.record_unstamped_admission();
+    record.record_spawn_birth(Some(resumed.birth));
+    record.record_unstamped_origin(
+        &owner.origin_rechecks,
+        derived.program,
+        derived.eligible,
+        derived.release,
+        #[cfg(feature = "dev-placement")]
+        derived.development,
+        derived.candidate,
+    );
+    if let Some(publication) =
+        ProofPublication::candidate(Some(&ConfigDelivery(owner.clone())), Some(&resumed.spawn))
+    {
+        publication.finish(true);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn derive_resumed(
+    module: &str,
+    birth: ProcessIdentity,
+    evidence: super::handover::UnstampedOriginWitness,
+) -> Option<OriginDerivation> {
+    use crate::program_origin::unstamped;
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
+
+    if evidence.pid != birth.pid
+        || evidence.start_time != birth.start_time
+        || !evidence.loader_variables_clear
+    {
+        return None;
+    }
+    let identity = subc_os::FileIdentity {
+        device: evidence.image.device,
+        inode: evidence.image.inode,
+    };
+    // macOS proves the image in the launch trampoline. A lookup by name
+    // during resume would only identify whatever file is now at that path.
+    if !observe_birth(birth, crate::provenance::process_start_time, || {
+        #[cfg(target_os = "linux")]
+        return subc_os::opened_process_executable_identity(birth.pid).ok() == Some(identity);
+        #[cfg(target_os = "macos")]
+        true
+    }) {
+        return None;
+    }
+    let resolved = PathBuf::from(OsString::from_vec(evidence.resolved_program));
+    let program = CapturedProgram {
+        path: resolved.clone(),
+        resolved,
+        sha256: evidence.sha256.0,
+        identity,
+    };
+    if !unstamped::eligible_for_origin(module, false, Some(&program), Default::default()) {
+        return None;
+    }
+    let release =
+        unstamped::release_index_root().and_then(|root| unstamped::derive_release(&root, &program));
+    let candidate = release.as_ref().map(|_| CallerOrigin::Release);
+    #[cfg(feature = "dev-placement")]
+    let development = evidence
+        .placement
+        .filter(|_| release.is_none())
+        .and_then(|prior| {
+            let current =
+                crate::program_origin::dev_placement::derive_development(module, program.sha256)?;
+            (current.record.schema == prior.schema
+                && current.record.module_id == prior.module_id
+                && current.record.program_sha256 == prior.program_sha256
+                && current.record.published_commit == prior.published_commit)
+                .then_some(current)
+        });
+    #[cfg(feature = "dev-placement")]
+    let candidate = candidate.or(development.as_ref().map(|_| CallerOrigin::Development));
+    candidate.map(|candidate| OriginDerivation {
+        program: Some(program),
+        eligible: true,
+        release,
+        #[cfg(feature = "dev-placement")]
+        development,
+        candidate: Some(candidate),
+    })
+}
+
 /// The spawn birth is an independent witness; two agreeing samples alone
 /// could both describe a new process that reused the PID.
 pub(super) fn observe_birth(

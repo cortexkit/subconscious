@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.0
+
+- Carry unstamped launch evidence in handover format 4 and re-evaluate it after resume so eligible modules can keep their first-party mark across an in-place daemon upgrade. Send format 3 without evidence to older recipients.
+
 ## 0.63.1
 
 - Wait for the survivor fixture to exec `sleep` before checking its name in the group recovery test.

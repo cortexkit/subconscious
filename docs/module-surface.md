@@ -632,6 +632,10 @@ owner sends `scope.sync` first. Then it reads its settings again and sends any
 `catalog.update` it normally sends. Everything that lived on the old
 connection, such as routes, watches and subscriptions, must be opened again.
 
+On an unstamped install, a carried module can regain its first-party mark after
+the resume ACK if its launch evidence matches the adopted process and still
+qualifies under the new daemon's release index or development placement record.
+
 While the switch is in progress, the daemon refuses new requests with
 `module_reloading` and `detail.reason: "daemon_upgrade"`, a code that proves
 the request was never delivered, so it is safe to resend. A call that was

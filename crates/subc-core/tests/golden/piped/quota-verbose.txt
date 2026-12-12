@@ -27,9 +27,6 @@ Codex — 1 account
       ● 5h   ██░░░░░░░░░░░░░░  12.5% used · resets Jan 01 05:00 UTC
       ○ 30d  ················  no data
 
-Jetbrains — 1 account
-  ○ account — no quota reported
-
 Kimi — 1 account
   ○ account [quota-module defect] — the quota module crashed
 

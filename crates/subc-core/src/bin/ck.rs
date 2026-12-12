@@ -403,7 +403,7 @@ const ROUTES_HELP: &str = "ck routes — inspect live route consumers and opener
 
 const PROVENANCE_HELP: &str = "ck provenance — inspect source-tagged module provenance\n\nusage: ck [--json] [--verbose] provenance <module-id>\n\n  ck provenance <id>  daemon-attested process facts beside module declarations";
 
-const QUOTA_HELP: &str = "ck quota - AI-provider quota and usage windows\n\nusage: ck [--json] quota [--verbose] [--redact] [<provider-id>]\n\n  ck quota              connected providers and their usage windows\n  ck quota --verbose    all tracked providers, including unavailable ones\n  ck quota claude       one provider's windows and status in detail\n  ck quota --redact     hide emails and org names for screenshots; not with --json";
+const QUOTA_HELP: &str = "ck quota - AI-provider quota and usage windows\n\nusage: ck [--json] quota [--verbose] [--redact] [<provider-id>]\n\n  ck quota              connected providers and their usage windows\n  ck quota --verbose    include unavailable accounts, but omit accounts without a quota plan\n  ck quota claude       one provider's windows and status in detail\n  ck quota --redact     hide emails and org names for screenshots; not with --json";
 
 const QUOTA_REDACT_JSON_REFUSAL: &str = "--redact cannot be used with --json. Omit --json for redacted text output, or omit --redact for unredacted JSON.";
 
@@ -4018,6 +4018,7 @@ fn quota_entries_for_table<'a>(
             // configured, or a producer predating errorClass -- stay summary-
             // only so an idle fleet does not render as a wall of alarms.
             matches_filter
+                && entry.get("errorClass").and_then(Value::as_str) != Some("no_quota_reported")
                 && (filter.is_some()
                     || verbose
                     || quota_entry_is_connected(entry)
@@ -4067,30 +4068,27 @@ fn print_quota_table(
         grouped.entry(id).or_default().push(entry);
     }
 
-    // An empty provider array is never "nothing configured": a host with no
-    // usable credentials still returns a full array of unavailable entries, so
-    // the only way to reach zero is a cold module or a structural failure
-    // upstream. Saying so beats printing a bare header that reads as "all
-    // quiet".
     if order.is_empty() {
-        let reason = quota_empty_reason(providers.is_empty(), filter.is_some());
+        // Verbose can reveal unavailable accounts, but never accounts with no
+        // quota plan. Don't suggest a command that would print the same list.
+        let show_verbose = !verbose
+            && filter.is_none()
+            && !quota_entries_for_table(providers, None, true).is_empty();
+        let reason = quota_empty_reason(providers.is_empty(), filter.is_some(), show_verbose);
         println!("{}", dim_text(reason, color_enabled));
-        let next_step = if providers.is_empty() {
-            next_step(
+        if providers.is_empty() {
+            print_help_footer(&[next_step(
                 "ck module status <module-id>",
                 "to check the quota module",
                 subc,
-            )
-        } else if filter.is_some() {
-            next_step(
-                "ck quota --verbose <provider-id>",
-                "to list unavailable accounts",
+            )]);
+        } else if show_verbose {
+            print_help_footer(&[next_step(
+                "ck quota --verbose",
+                "to list unavailable providers",
                 subc,
-            )
-        } else {
-            next_step("ck quota --verbose", "to list unavailable providers", subc)
-        };
-        print_help_footer(&[next_step]);
+            )]);
+        }
         return;
     }
 
@@ -4216,14 +4214,14 @@ fn quota_entry_worst_used(entry: &Value) -> Option<f64> {
         })
 }
 
-/// Why the table came out empty. Separated from rendering so the three cases
-/// stay distinguishable: an empty wire array means the module answered with
-/// nothing at all, which is cold-or-structural rather than a quiet host.
-fn quota_empty_reason(wire_array_empty: bool, filtered: bool) -> &'static str {
-    match (wire_array_empty, filtered) {
-        (true, _) => "no providers reported - the quota module may still be starting",
-        (false, true) => "no accounts matched that provider",
-        (false, false) => "no connected accounts (--verbose to list unavailable providers)",
+/// An empty array from the quota module means it reported nothing at all,
+/// not that every reported row was hidden.
+fn quota_empty_reason(empty_reply: bool, filtered: bool, show_verbose: bool) -> &'static str {
+    match (empty_reply, filtered, show_verbose) {
+        (true, _, _) => "no providers reported - the quota module may still be starting",
+        (false, true, _) => "no accounts matched that provider",
+        (false, false, true) => "no connected accounts (--verbose to list unavailable providers)",
+        (false, false, false) => "no connected accounts",
     }
 }
 
@@ -9270,9 +9268,9 @@ mod tests {
         // unavailable entries. So an empty wire array can only be a cold module
         // or a structural failure, and it must not share a message with the
         // case where every provider answered and none were connected.
-        let silent_module = quota_empty_reason(true, false);
-        let all_unavailable = quota_empty_reason(false, false);
-        let filtered_miss = quota_empty_reason(false, true);
+        let silent_module = quota_empty_reason(true, false, false);
+        let all_unavailable = quota_empty_reason(false, false, true);
+        let filtered_miss = quota_empty_reason(false, true, false);
 
         assert_ne!(
             silent_module, all_unavailable,
@@ -9547,6 +9545,27 @@ mod tests {
             !ids.contains(&"idle".to_string()),
             "an inert never-configured provider stays summary-only, got {ids:?}"
         );
+    }
+
+    #[test]
+    fn quota_hides_no_plan_rows_even_when_verbose_or_filtered() {
+        let providers = [
+            json!({"provider": "claude", "account": "no-plan", "errorClass": "no_quota_reported"}),
+            json!({"provider": "claude", "account": "rejected", "errorClass": "credential_rejected"}),
+            json!({"provider": "claude", "account": "unusable", "errorClass": "credential_unusable"}),
+            json!({"provider": "claude", "account": "absent", "errorClass": "credential_absent"}),
+            json!({"provider": "jetbrains", "errorClass": "no_quota_reported"}),
+        ];
+        for (filter, verbose, expected) in [
+            (None, false, &providers[1..3]),
+            (None, true, &providers[1..4]),
+            (Some("claude"), false, &providers[1..4]),
+            (Some("jetbrains"), false, &providers[0..0]),
+        ] {
+            let entries = quota_entries_for_table(&providers, filter, verbose);
+            let expected = expected.iter().collect::<Vec<_>>();
+            assert_eq!(entries, expected, "filter={filter:?}, verbose={verbose}");
+        }
     }
 
     /// A producer predating the field must render exactly as it did before, or

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.35
+
+- Pin the Usage screen's behavior: accounts without a quota plan stay hidden, and rejected credentials still show their sign-in error.
+
 ## 0.9.34
 
 - Use the client and control releases that support confirmation before approving a request from another computer.

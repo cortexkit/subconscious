@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.132
+
+- Use daemon 0.64.3, which keeps a carried module whose resume arrives while the configuration owner is busy.
+- Keep accounts without a quota plan out of all `ck quota` tables, including verbose and provider-specific views. They still count as not configured, and JSON output is unchanged.
+
 ## 0.24.131
 
 - Tests only: the doctor full-retry timeout test gives its first full check 5 s to finish, so a

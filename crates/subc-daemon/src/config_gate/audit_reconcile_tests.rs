@@ -346,6 +346,9 @@ async fn approval_reconcile_latched_module_does_not_withhold_generation_completi
     assert!(!error.detail.contains("b:"), "{error}");
     let a = fixture.handle.get("a").unwrap();
     let b = fixture.handle.get("b").unwrap();
+    // b starts on its own supervisor actor, which may still be spawning its
+    // process when the reconcile returns with a's failure, so wait for it.
+    until(|| b.status().unwrap().process_alive).await;
     let b_before = b.status().unwrap();
     assert_eq!(a.state().unwrap(), ModuleState::Failed);
     assert!(a.has_approved_start_failure(&identity));

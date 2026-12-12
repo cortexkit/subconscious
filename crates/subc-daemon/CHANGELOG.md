@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.1
+
+- Wait for the added module's process to start before reading its status in the latched-failure reconcile test.
+
 ## 0.64.0
 
 - Carry unstamped launch evidence in handover format 4 and re-evaluate it after resume so eligible modules can keep their first-party mark across an in-place daemon upgrade. Send format 3 without evidence to older recipients.

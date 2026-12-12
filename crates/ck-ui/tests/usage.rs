@@ -263,6 +263,26 @@ fn usage_sentence_is_shown_on_usage_and_home() {
 }
 
 #[test]
+fn usage_hides_no_plan_accounts_but_keeps_rejected_credentials() {
+    let reply = json!({"result": [
+        {"provider": "jetbrains", "errorClass": "no_quota_reported"},
+        {"provider": "claude", "account": "no-plan-account", "errorClass": "no_quota_reported"},
+        {"provider": "claude", "account": "rejected-account", "errorClass": "credential_rejected", "error": "Sign in to Claude"},
+        {"provider": "claude", "account": "absent-account", "errorClass": "credential_absent"}
+    ]});
+    let providers = ck_ui::live::map::usage(&reply, now()).unwrap();
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0].accounts.len(), 1);
+    let snap = live_with(providers);
+    let usage = screen(&render(&usage_app(), &snap, 120, 36));
+    assert!(usage.contains("rejected-account"), "{usage}");
+    assert!(usage.contains("Sign in to Claude"), "{usage}");
+    for hidden in ["Jetbrains", "no-plan-account", "absent-account"] {
+        assert!(!usage.contains(hidden), "{usage}");
+    }
+}
+
+#[test]
 fn a_failing_account_shows_as_failing_never_as_zero_percent() {
     let mut codex = provider(
         "Codex",

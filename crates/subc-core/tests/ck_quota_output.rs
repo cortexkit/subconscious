@@ -1,13 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! `ck quota` prints exactly what it printed before the quota module's row
-//! parsing moved into `ck_ui::quota` (shared with the app's Usage panel):
-//! the default table and `--verbose`, for recorded `usage.get` rows covering
-//! every window shape (the three slots and `extraRateWindows`, whose numbers
-//! sit under `window`), spend pools, a failing account, and disconnected
-//! rows of each class. Accounts are invented; reset times are in the past so
-//! the output doesn't move with the clock. The expected text was captured
-//! from the code as it was before the move.
+//! `ck quota` prints pinned default and verbose tables for recorded `usage.get`
+//! rows covering every window shape (the three slots and `extraRateWindows`,
+//! whose numbers sit under `window`), spend pools, a failing account, and
+//! disconnected rows. Accounts are invented; reset times are in the past so
+//! the output doesn't move with the clock.
 //!
 //! The same rows also check `--redact`: no email, account id or organization
 //! name reaches its output, error text included, and `--json --redact` is
@@ -187,10 +184,10 @@ fn boot() -> Daemon {
 }
 
 const QUOTA_DEFAULT: &str = "Antigravity — 1 account\n  ● ag@example.test\n      ● Gemini Models weekly          ████████████████  100% used · resets Jan 03 22:00 UTC\n      ● Claude and GPT models weekly  ████████████████  100% used · resets Jan 01 21:23 UTC\n\nClaude — 2 accounts\n  ● ops@example.test · Ops Example Org · plan: max\n      ● 5h           ████░░░░░░░░░░░░  25% used · resets Jan 01 05:00 UTC\n      ● week         ██████████░░░░░░  60% used (40% eff · resets banked) · resets Jan 07 00:00 UTC\n      ● Opus weekly  ███████████░░░░░  70% used · resets Jan 07 00:00 UTC\n  ○ dev@example.test [credential_expired] — token expired for dev@example.test\n\nKimi — 1 account\n  ○ account [quota-module defect] — the quota module crashed\n\nClaude Console — 1 account\n  ● 0f1e2d3c\n      API credit (Max 20x)  196.63 of 200.00 USD left · expires 2020-01-25 · included in subscription\n      Bought credit  5.00 USD left · bought credit\n\nDeepseek — 1 account\n  ● account\n      Balance  24.02 CNY left\n\n2 providers not configured\n";
-const QUOTA_VERBOSE: &str = "Antigravity — 1 account\n  ● ag@example.test\n      ● Gemini Models weekly          ████████████████  100% used · resets Jan 03 22:00 UTC\n      ● Claude and GPT models weekly  ████████████████  100% used · resets Jan 01 21:23 UTC\n\nClaude — 2 accounts\n  ● ops@example.test · Ops Example Org · plan: max\n      ● 5h           ████░░░░░░░░░░░░  25% used · resets Jan 01 05:00 UTC\n      ● week         ██████████░░░░░░  60% used (40% eff · resets banked) · resets Jan 07 00:00 UTC\n      ● Opus weekly  ███████████░░░░░  70% used · resets Jan 07 00:00 UTC\n  ○ dev@example.test [credential_expired] — token expired for dev@example.test\n\nCodebuff — 1 account\n  ○ account — no session\n\nJetbrains — 1 account\n  ○ account — no quota reported\n\nKimi — 1 account\n  ○ account [quota-module defect] — the quota module crashed\n\nClaude Console — 1 account\n  ● 0f1e2d3c\n      API credit (Max 20x)  196.63 of 200.00 USD left · expires 2020-01-25 · included in subscription\n      Bought credit  5.00 USD left · bought credit\n\nDeepseek — 1 account\n  ● account\n      Balance  24.02 CNY left\n";
+const QUOTA_VERBOSE: &str = "Antigravity — 1 account\n  ● ag@example.test\n      ● Gemini Models weekly          ████████████████  100% used · resets Jan 03 22:00 UTC\n      ● Claude and GPT models weekly  ████████████████  100% used · resets Jan 01 21:23 UTC\n\nClaude — 2 accounts\n  ● ops@example.test · Ops Example Org · plan: max\n      ● 5h           ████░░░░░░░░░░░░  25% used · resets Jan 01 05:00 UTC\n      ● week         ██████████░░░░░░  60% used (40% eff · resets banked) · resets Jan 07 00:00 UTC\n      ● Opus weekly  ███████████░░░░░  70% used · resets Jan 07 00:00 UTC\n  ○ dev@example.test [credential_expired] — token expired for dev@example.test\n\nCodebuff — 1 account\n  ○ account — no session\n\nKimi — 1 account\n  ○ account [quota-module defect] — the quota module crashed\n\nClaude Console — 1 account\n  ● 0f1e2d3c\n      API credit (Max 20x)  196.63 of 200.00 USD left · expires 2020-01-25 · included in subscription\n      Bought credit  5.00 USD left · bought credit\n\nDeepseek — 1 account\n  ● account\n      Balance  24.02 CNY left\n";
 
 #[test]
-fn ck_quota_prints_the_same_text_after_the_row_parser_moved() {
+fn ck_quota_prints_pinned_default_and_verbose_text() {
     let daemon = boot();
     let cases = [
         (["quota"].as_slice(), QUOTA_DEFAULT),
@@ -204,6 +201,21 @@ fn ck_quota_prints_the_same_text_after_the_row_parser_moved() {
         }
     }
     assert!(report.is_empty(), "{report}");
+}
+
+#[test]
+fn ck_quota_keeps_the_no_plan_provider_id_but_hides_its_rows() {
+    let daemon = boot();
+    for args in [
+        ["quota", "jetbrains"].as_slice(),
+        ["quota", "--verbose", "jetbrains"].as_slice(),
+    ] {
+        assert_eq!(daemon.ck(args), "no accounts matched that provider\n");
+    }
+    assert_eq!(
+        daemon.ck(&["quota", "codebuff"]),
+        "Codebuff — 1 account\n  ○ account — no session\n"
+    );
 }
 
 /// For these rows, default and verbose `--redact` output omit the known email,

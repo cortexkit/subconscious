@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.131
+
+- Keep accounts without a quota plan out of all `ck quota` tables, including verbose and provider-specific views. They still count as not configured, and JSON output is unchanged.
+
 ## 0.24.130
 
 - Use daemon 0.64.0, which preserves qualifying first-party marks across in-place upgrades.

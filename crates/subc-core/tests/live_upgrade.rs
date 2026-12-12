@@ -339,6 +339,27 @@ impl Rig {
             .spawn()
             .unwrap()
     }
+
+    /// Run an in-place upgrade once the daemon accepts it. The daemon answers
+    /// `upgrade_busy` (exit 3) while module lifecycle or background work it
+    /// started at launch is still running, and the person is told to try again;
+    /// do the same here instead of racing that work.
+    async fn upgrade_when_idle(&self) -> Output {
+        timeout(WAIT, async {
+            loop {
+                let output = self.upgrade().wait_with_output().await.unwrap();
+                let busy = output.status.code() == Some(3)
+                    && serde_json::from_slice::<Value>(&output.stdout)
+                        .is_ok_and(|reply| reply["reason"] == "upgrade_busy");
+                if !busy {
+                    break output;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the daemon stayed busy for an upgrade: {}", self.logs()))
+    }
 }
 
 fn report(output: Output, code: i32) -> Value {
@@ -431,10 +452,7 @@ async fn assert_carried_release_origin(
         publish_release_origin(rig.root.path(), lists_module_at_resume);
     }
     rig.stage().await;
-    let output = timeout(WAIT, rig.upgrade().wait_with_output())
-        .await
-        .unwrap()
-        .unwrap();
+    let output = rig.upgrade_when_idle().await;
     let result = report(output, 0);
     assert_eq!(result["outcome"], "upgraded", "{result}");
     let acks = rig.wait_for_event(CARRY, "hello_ack", 2).await;
@@ -651,10 +669,7 @@ async fn live_upgrade_retained_nonce_consumer_opens_routes_as_the_reserved_modul
     assert_route(&before[0], "before-exec", 1);
 
     rig.stage().await;
-    let output = timeout(WAIT, rig.upgrade().wait_with_output())
-        .await
-        .unwrap()
-        .unwrap();
+    let output = rig.upgrade_when_idle().await;
     let result = report(output, 0);
     assert_eq!(result["carried"], json!([NONCE_CONSUMER]));
     assert_eq!(result["restarted"], json!([]));

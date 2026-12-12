@@ -697,6 +697,13 @@ is listed under “No checks yet”.
   Whatever is still running when the drain budget ends is killed
   (`request_graceful_stop` in `crates/subc-daemon/src/supervise/drain.rs`). Test:
   `protocol_none_teardown_sigterms_first_and_only_kills_a_child_that_ignores_it` (`crates/subc-core/tests/forwarding.rs`).
+  A module registered over the daemon-provided registration channel cannot
+  reconnect on that channel, so the Rust SDK ends the process after the daemon's
+  module `GOODBYE`: it awaits `ModuleHandler::on_connection_end`, flushes
+  replies, then exits, and `serve` never returns. Put shutdown work such as a
+  final report or last writes in `on_connection_end`, not after `serve`, and keep
+  it to a few seconds. The SDK sets no limit of its own; on daemon shutdown, a
+  child still running 29 s after the drain started is signalled.
 - **Swap.** `supervisor.swap` starts a second process with
   `SUBC_SPAWN_ROLE=swap_candidate` and its own nonce. The candidate registers
   beside the running process but receives no routes until it reports ready

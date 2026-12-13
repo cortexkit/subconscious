@@ -61,6 +61,7 @@ mod catalog_declarations {
     mod installed {
         use super::*;
         include!("catalog_installed_tests.rs");
+        include!("catalog_state_vectors_tests.rs");
     }
 }
 mod activity_read {

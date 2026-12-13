@@ -161,6 +161,12 @@ unresponsive module is not ready even while registered. A daemon-wide drain or
 shutdown can still refuse new binds to a ready module. Being listed does not
 change `route.open` admission.
 
+The [`catalog-state-v1` vectors](../vectors/catalog-state-v1/) record the same
+module before, during, and after a replacement drain. They show that a
+`restarting` entry may still accept routes before cutoff, the `module_warming`
+refusal after the old registration is gone, and the opening and advancing
+`catalog.watch` pushes.
+
 A module that is not running shows its last accepted manifest, retained across
 daemon restarts. The private `catalog-manifests.json` file in the daemon's data
 directory has a 4 MiB limit per record and a 16 MiB limit for the file. At the

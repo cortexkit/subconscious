@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.9
+
+- Tests only: record catalog list and watch vectors across a supervised replacement drain, including the route refusal while the replacement warms.
+
 ## 0.64.8
 
 - Tests only: two bootstrap tests wait up to 30 s, sleeping between checks, for the daemon to publish its connection file, so a cold Windows runner no longer times them out at 5 s.

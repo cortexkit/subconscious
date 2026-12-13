@@ -1,0 +1,1 @@
+{"op":"route.open","target":{"kind":"tool_provider","module_id":"sample-reader"},"identity":{"harness":"test","session":"catalog-state"}}

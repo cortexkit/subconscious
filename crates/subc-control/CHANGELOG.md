@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.50.1
+
+- Add `CatalogEntry::is_present()`: true for `running`, `starting` and `restarting` (and for older daemons that send no `state`). A starting or restarting entry carries no attestation marks; keep those from the module's last running entry.
+
 ## 0.50.0
 
 - Add `AppConfirmAction::ApproveForComputer`. The action enum is no longer `Copy` because the new variant owns strings. The `delete_account` request wire format is unchanged.

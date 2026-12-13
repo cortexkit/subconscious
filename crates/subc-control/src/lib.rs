@@ -2766,6 +2766,19 @@ impl CatalogEntry {
         matches!(&self.state, None | Some(CatalogState::Running))
     }
 
+    /// Whether the module counts as present: running, starting or restarting
+    /// (including an accepting drain before a replacement registers).
+    /// A starting or restarting entry carries no `first_party`, `nonce_verified`,
+    /// `origin` or `incarnation`; keep those from the module's last running
+    /// entry, and give none to a module first seen while not running.
+    /// Older daemons omit `state` and list only connected modules.
+    pub fn is_present(&self) -> bool {
+        matches!(
+            &self.state,
+            None | Some(CatalogState::Running | CatalogState::Starting | CatalogState::Restarting)
+        )
+    }
+
     /// Sets the optional module-declared display name.
     #[must_use]
     pub fn with_display_name(mut self, display_name: Option<String>) -> Self {
@@ -4692,6 +4705,27 @@ mod reader_skew_tests {
         assert_eq!(entry.state, Some(CatalogState::Unknown("paused".into())));
         assert!(!entry.is_running());
         assert_eq!(serde_json::to_value(entry).unwrap()["state"], "paused");
+    }
+
+    #[test]
+    fn catalog_present_covers_running_starting_restarting_and_older_daemons() {
+        for (state, present) in [
+            (None, true),
+            (Some("running"), true),
+            (Some("starting"), true),
+            (Some("restarting"), true),
+            (Some("stopped"), false),
+            (Some("disabled"), false),
+            (Some("failed"), false),
+            (Some("paused"), false),
+        ] {
+            let mut body = catalog();
+            if let Some(state) = state {
+                body["state"] = json!(state);
+            }
+            let entry: CatalogEntry = serde_json::from_value(body).unwrap();
+            assert_eq!(entry.is_present(), present, "{state:?}");
+        }
     }
 
     #[test]

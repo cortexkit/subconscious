@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.7
+
+- Tests only: pin user-layer `pending_plan` samples showing a capture plan in `config.modules`, `config.watch` and `config.show`, the absence of the marker for edit plans, and capture-wins when both are pending.
+
 ## 0.64.6
 
 - Return a final `target_unavailable` refusal with `reason: "role_not_provided"`

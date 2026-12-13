@@ -1,0 +1,44 @@
+{
+  "base_generation": 1,
+  "effective": {
+    "credential": {
+      "vault_ref": "sample-reference"
+    },
+    "group": {
+      "enabled": true
+    },
+    "limit": 4
+  },
+  "layers": [
+    {
+      "document": {
+        "group": {
+          "enabled": false
+        },
+        "limit": 2
+      },
+      "layer": "default"
+    },
+    {
+      "document": {
+        "credential": {
+          "vault_ref": "sample-reference"
+        },
+        "group": {
+          "enabled": true
+        },
+        "limit": 4
+      },
+      "layer": "user"
+    }
+  ],
+  "module_id": "sample-reader",
+  "op": "config.show",
+  "pending_plan": "sha256:d21117f62f4095786da6708f395d5e0702a90f676a59f44f6e5576b4c580d7b8",
+  "sources": {
+    "/credential": "user",
+    "/group/enabled": "user",
+    "/limit": "user"
+  },
+  "stamped": true
+}

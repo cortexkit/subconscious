@@ -98,6 +98,329 @@ async fn event(rx: &mut tokio::sync::mpsc::Receiver<crate::router::OutboundFrame
     serde_json::from_slice(&frame.body).unwrap()
 }
 
+fn normalize_pending_capture(
+    value: serde_json::Value,
+    root: &str,
+    fingerprints: bool,
+) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let file_id = map.get("platform").and_then(serde_json::Value::as_str) == Some("unix");
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            serde_json::Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| {
+                        let value = if fingerprints && key == "digest" {
+                            json!(format!("sha256:{}", "a".repeat(64)))
+                        } else if file_id && matches!(key.as_str(), "device" | "inode") {
+                            json!("1")
+                        } else {
+                            normalize_pending_capture(
+                                value,
+                                root,
+                                fingerprints
+                                    || matches!(
+                                        key.as_str(),
+                                        "state" | "expected" | "input_vector" | "reviewed_programs"
+                                    ),
+                            )
+                        };
+                        (key.replace(root, "/home/example"), value)
+                    })
+                    .collect(),
+            )
+        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(|value| normalize_pending_capture(value, root, fingerprints))
+                .collect(),
+        ),
+        serde_json::Value::String(value) if fingerprints && value.starts_with("sha256:") => {
+            json!(format!("sha256:{}", "a".repeat(64)))
+        }
+        serde_json::Value::String(value) => {
+            serde_json::Value::String(value.replace(root, "/home/example"))
+        }
+        other => other,
+    }
+}
+
+fn normalized_pending_view(
+    view: subc_control::config::ConfigPlanView,
+    root: &str,
+) -> subc_control::config::ConfigPlanView {
+    let mut plan: subc_config::Plan = serde_json::from_value(normalize_pending_capture(
+        serde_json::to_value(view.plan).unwrap(),
+        root,
+        false,
+    ))
+    .unwrap();
+    plan.daemon_incarnation = "example-daemon".into();
+    let mut normalized = subc_control::config::ConfigPlanView::new(plan).unwrap();
+    normalized.unstamped = view.unstamped;
+    normalized.tightening_only = view.tightening_only;
+    normalized.field_directions = Vec::new();
+    normalized.refusals = view.refusals;
+    normalized.settings_file_change = view.settings_file_change.map(|change| {
+        serde_json::from_value(normalize_pending_capture(
+            serde_json::to_value(change).unwrap(),
+            root,
+            false,
+        ))
+        .unwrap()
+    });
+    normalized
+}
+
+async fn pending_plan_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
+    use subc_config::{ApplyKind, FieldChange, Layer, RecordedValue};
+    use subc_protocol::config::ConfigReviewReply;
+
+    async fn call(handler: &ControlHandler, ctx: &RouteCtx, body: Value) -> Value {
+        let replies = Box::pin(handler.handle_control_frame(ctx, request(body)))
+            .await
+            .unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].header.ty, FrameType::Response);
+        serde_json::from_slice(&replies[0].body).unwrap()
+    }
+
+    let mut samples = Vec::new();
+
+    let rig = SettingsRig::new();
+    rig.stamp();
+    rig.activate();
+    rig.write(
+        br#"{"limit":5,"group":{"enabled":true},"credential":{"vault_ref":"sample-reference"}}"#,
+    );
+    let mut capture_handler = handler(&rig);
+    let mut field = FieldChange::new(
+        "sample-reader",
+        "/limit",
+        RecordedValue::new(json!(4)),
+        RecordedValue::new(json!(5)),
+        ApplyKind::Live,
+    );
+    field.old_source = Layer::User;
+    field.new_source = Layer::User;
+    capture_handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![field], vec![]));
+    let plan_request = json!({"op":"config.plan"});
+    let plan_reply = call(&capture_handler, ctx, plan_request.clone()).await;
+    assert!(plan_reply["view"]["plan"]["changeset"]["apply_plan"]
+        .get("edit_plan")
+        .is_none());
+    let raw_capture: subc_control::config::ConfigPlanView =
+        serde_json::from_value(plan_reply["view"].clone()).unwrap();
+    assert!(!raw_capture.unstamped);
+    let root = rig.root.to_string_lossy().to_string();
+    let capture = normalized_pending_view(raw_capture.clone(), &root);
+    let capture_digest = serde_json::to_value(&capture.digest).unwrap();
+    let capture_view = serde_json::to_value(&capture).unwrap();
+    assert!(capture_view.get("field_directions").is_none());
+    samples.push((
+        "pending-capture-plan.json".to_string(),
+        json!({"request": plan_request, "reply": {"op": "config.plan", "view": capture_view}}),
+    ));
+
+    let modules_request = json!({"op":"config.modules"});
+    let mut modules_reply = call(&capture_handler, ctx, modules_request.clone()).await;
+    let row = modules_reply["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["module_id"] == "sample-reader")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        row["pending_plan"],
+        serde_json::to_value(&raw_capture.digest).unwrap()
+    );
+    assert_eq!(row["status"], "pending_proposal");
+    for row in modules_reply["modules"].as_array_mut().unwrap() {
+        if row["module_id"] == "sample-reader" {
+            row["pending_plan"] = capture_digest.clone();
+        }
+    }
+    samples.push((
+        "pending-capture-modules.request.json".to_string(),
+        modules_request,
+    ));
+    samples.push((
+        "pending-capture-modules.reply.json".to_string(),
+        modules_reply,
+    ));
+
+    let show_request = json!({"op":"config.show","module_id":"sample-reader"});
+    let mut show_reply = call(&capture_handler, ctx, show_request.clone()).await;
+    assert_eq!(
+        show_reply["pending_plan"],
+        serde_json::to_value(&raw_capture.digest).unwrap()
+    );
+    show_reply["pending_plan"] = capture_digest.clone();
+    samples.push((
+        "pending-capture-show.request.json".to_string(),
+        show_request,
+    ));
+    samples.push(("pending-capture-show.reply.json".to_string(), show_reply));
+
+    let (watch_ctx, mut watch_rx) = context();
+    let watch_request = json!({"op":"config.watch","modules":["sample-reader"]});
+    assert!(capture_handler
+        .handle_control_frame(&watch_ctx, request_with_corr(watch_request.clone(), 92))
+        .await
+        .unwrap()
+        .is_empty());
+    let frame = tokio::time::timeout(Duration::from_secs(5), watch_rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .frame;
+    assert_eq!(frame.header.ty, FrameType::StreamData);
+    assert_eq!(frame.header.corr, 92);
+    let mut resync: Value = serde_json::from_slice(&frame.body).unwrap();
+    assert_eq!(resync["event"], "resync");
+    let row = resync["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["module_id"] == "sample-reader")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        row["pending_plan"],
+        serde_json::to_value(&raw_capture.digest).unwrap()
+    );
+    for row in resync["modules"].as_array_mut().unwrap() {
+        if row["module_id"] == "sample-reader" {
+            row["pending_plan"] = capture_digest.clone();
+        }
+    }
+    samples.push((
+        "pending-capture-watch.request.json".to_string(),
+        watch_request,
+    ));
+    samples.push(("pending-capture-watch.resync.json".to_string(), resync));
+    assert!(capture_handler.cancel_config_settings_subscription(watch_ctx.connection_id, 92));
+
+    let edit_rig = SettingsRig::new();
+    edit_rig.stamp();
+    edit_rig.activate();
+    let mut edit_handler = handler(&edit_rig);
+    let mut edit_field = FieldChange::new(
+        "sample-reader",
+        "/limit",
+        RecordedValue::new(json!(4)),
+        RecordedValue::new(json!(8)),
+        ApplyKind::Live,
+    );
+    edit_field.old_source = Layer::User;
+    edit_field.new_source = Layer::User;
+    edit_handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![edit_field], vec![]));
+    let edit_request = json!({"op":"config.plan","base_generations":{"sample-reader":1},"edits":[{"module_id":"sample-reader","layer":"user","path":"/limit","set":8}]});
+    let edit_reply = call(&edit_handler, ctx, edit_request.clone()).await;
+    assert!(edit_reply["view"]["plan"]["changeset"]["apply_plan"]["edit_plan"].is_object());
+    let raw_edit: subc_control::config::ConfigPlanView =
+        serde_json::from_value(edit_reply["view"].clone()).unwrap();
+    assert_ne!(raw_edit.digest, raw_capture.digest);
+    let edit_root = edit_rig.root.to_string_lossy().to_string();
+    let edit = normalized_pending_view(raw_edit.clone(), &edit_root);
+    let edit_view = serde_json::to_value(&edit).unwrap();
+    samples.push((
+        "pending-edit-plan.json".to_string(),
+        json!({"request": edit_request, "reply": {"op": "config.plan", "view": edit_view}}),
+    ));
+    let edit_modules_request = json!({"op":"config.modules"});
+    let edit_modules = call(&edit_handler, ctx, edit_modules_request.clone()).await;
+    let edit_row = edit_modules["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["module_id"] == "sample-reader")
+        .unwrap();
+    assert!(edit_row.get("pending_plan").is_none());
+    assert_eq!(edit_row["status"], "adopted");
+    samples.push((
+        "pending-edit-modules.request.json".to_string(),
+        edit_modules_request,
+    ));
+    samples.push(("pending-edit-modules.reply.json".to_string(), edit_modules));
+    let edit_show_request = json!({"op":"config.show","module_id":"sample-reader"});
+    let edit_show = call(&edit_handler, ctx, edit_show_request.clone()).await;
+    assert!(edit_show.get("pending_plan").is_none());
+    samples.push((
+        "pending-edit-show.request.json".to_string(),
+        edit_show_request,
+    ));
+    samples.push(("pending-edit-show.reply.json".to_string(), edit_show));
+    edit_handler.cleanup_connection(ctx.connection_id).unwrap();
+
+    let mut both_field = FieldChange::new(
+        "sample-reader",
+        "/limit",
+        RecordedValue::new(json!(4)),
+        RecordedValue::new(json!(8)),
+        ApplyKind::Live,
+    );
+    both_field.old_source = Layer::User;
+    both_field.new_source = Layer::User;
+    capture_handler.config_review_test_reply =
+        Some(ConfigReviewReply::new(vec![both_field], vec![]));
+    let both_request = json!({"op":"config.plan","base_generations":{"sample-reader":1},"edits":[{"module_id":"sample-reader","layer":"user","path":"/limit","set":8}]});
+    let both_reply = call(&capture_handler, ctx, both_request.clone()).await;
+    assert!(both_reply["view"]["plan"]["changeset"]["apply_plan"]["edit_plan"].is_object());
+    let both_edit: subc_control::config::ConfigPlanView =
+        serde_json::from_value(both_reply["view"].clone()).unwrap();
+    assert_ne!(both_edit.digest, raw_capture.digest);
+    let mut both_modules = call(&capture_handler, ctx, json!({"op":"config.modules"})).await;
+    let both_row = both_modules["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["module_id"] == "sample-reader")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        both_row["pending_plan"],
+        serde_json::to_value(&raw_capture.digest).unwrap()
+    );
+    for row in both_modules["modules"].as_array_mut().unwrap() {
+        if row["module_id"] == "sample-reader" {
+            row["pending_plan"] = capture_digest.clone();
+        }
+    }
+    samples.push((
+        "pending-both-modules.request.json".to_string(),
+        json!({"op":"config.modules"}),
+    ));
+    samples.push(("pending-both-modules.reply.json".to_string(), both_modules));
+    let mut both_show = call(
+        &capture_handler,
+        ctx,
+        json!({"op":"config.show","module_id":"sample-reader"}),
+    )
+    .await;
+    assert_eq!(
+        both_show["pending_plan"],
+        serde_json::to_value(&raw_capture.digest).unwrap()
+    );
+    both_show["pending_plan"] = capture_digest.clone();
+    samples.push((
+        "pending-both-show.request.json".to_string(),
+        json!({"op":"config.show","module_id":"sample-reader"}),
+    ));
+    samples.push(("pending-both-show.reply.json".to_string(), both_show));
+    capture_handler
+        .cleanup_connection(ctx.connection_id)
+        .unwrap();
+    capture_handler
+        .cleanup_connection(watch_ctx.connection_id)
+        .unwrap();
+    samples
+}
+
 #[tokio::test]
 async fn config_bad_number_watch_keeps_healthy_modules() {
     bad_number_rows().await;
@@ -1550,6 +1873,12 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     samples.extend(settings_dependency_samples(&ctx).await);
     samples.extend(settings_inherits_samples(&ctx).await);
     samples.extend(safety::samples(&ctx).await);
+    // The pending-plan captures record file identities and paths that the
+    // sample normalizer maps only in their Unix form. The samples are
+    // platform-neutral fixtures generated on Linux, so Windows skips them.
+    if cfg!(unix) {
+        samples.extend(pending_plan_samples(&ctx).await);
+    }
 
     let (modules, watch) = bad_number_rows().await;
     samples.push(("modules.declaration-error.reply.json".into(), modules));

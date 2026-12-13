@@ -1,0 +1,259 @@
+{
+  "reply": {
+    "op": "config.plan",
+    "view": {
+      "base_revision": 1,
+      "digest": "sha256:d21117f62f4095786da6708f395d5e0702a90f676a59f44f6e5576b4c580d7b8",
+      "plan": {
+        "active_generations": {
+          "{\"module\":\"sample-reader\",\"project\":null}": 1
+        },
+        "base_generation": 1,
+        "base_revision": 1,
+        "changeset": {
+          "affected_projects": [],
+          "apply_plan": {
+            "module_transitions": {
+              "sample-reader": {
+                "deferred_live_fields": [],
+                "explanation": "The complete generation activates only after every required transition and readiness check finishes.",
+                "transition": "live",
+                "waits_for_daemon_restart": false,
+                "waits_for_next_start": false,
+                "whole_generation": true
+              }
+            },
+            "operation": "change",
+            "previous": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {},
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"sample-reader\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "credential": {
+                            "description": "Credential reference",
+                            "type": "object",
+                            "x-ck-kind": "credential_ref",
+                            "x-ck-required": true
+                          },
+                          "group": {
+                            "properties": {
+                              "enabled": {
+                                "default": false,
+                                "description": "Enable group",
+                                "type": "boolean"
+                              }
+                            },
+                            "type": "object",
+                            "unevaluatedProperties": false
+                          },
+                          "limit": {
+                            "default": 2,
+                            "description": "Result limit",
+                            "type": "integer"
+                          }
+                        },
+                        "title": "Sample reader",
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/sample-reader.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"sample-reader\",\"path\":\"/home/example/cortexkit/sample-reader.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "credential": {
+                        "digest": "sha256:55735e6a2a4c85e8ca645b82c0fb9461fc56eccef11968c026edc65f4ec0cc0b",
+                        "kind": "redacted",
+                        "redacted": true
+                      },
+                      "group": {
+                        "enabled": true
+                      },
+                      "limit": 4
+                    }
+                  }
+                }
+              }
+            },
+            "review": null,
+            "reviewed_programs": {
+              "sample-reader": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "rollback_to": null,
+            "snapshot": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {},
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"sample-reader\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "credential": {
+                            "description": "Credential reference",
+                            "type": "object",
+                            "x-ck-kind": "credential_ref",
+                            "x-ck-required": true
+                          },
+                          "group": {
+                            "properties": {
+                              "enabled": {
+                                "default": false,
+                                "description": "Enable group",
+                                "type": "boolean"
+                              }
+                            },
+                            "type": "object",
+                            "unevaluatedProperties": false
+                          },
+                          "limit": {
+                            "default": 2,
+                            "description": "Result limit",
+                            "type": "integer"
+                          }
+                        },
+                        "title": "Sample reader",
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/sample-reader.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"sample-reader\",\"path\":\"/home/example/cortexkit/sample-reader.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "credential": {
+                        "digest": "sha256:55735e6a2a4c85e8ca645b82c0fb9461fc56eccef11968c026edc65f4ec0cc0b",
+                        "kind": "redacted",
+                        "redacted": true
+                      },
+                      "group": {
+                        "enabled": true
+                      },
+                      "limit": 5
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "fields": [
+            {
+              "apply": "live",
+              "module_id": "sample-reader",
+              "new": {
+                "kind": "value",
+                "value": 5
+              },
+              "new_source": "user",
+              "old": {
+                "kind": "value",
+                "value": 4
+              },
+              "old_source": "user",
+              "path": "/limit",
+              "project_id": null,
+              "reasons": []
+            }
+          ],
+          "launch_manifests": {},
+          "policy_changes": []
+        },
+        "daemon_incarnation": "example-daemon",
+        "input_vector": {
+          "inputs": {
+            "module:\"sample-reader\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "subc.jsonc": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            }
+          }
+        }
+      },
+      "unstamped": false
+    }
+  },
+  "request": {
+    "op": "config.plan"
+  }
+}

@@ -50,7 +50,29 @@ invented. The credential reference is a reference, never a secret.
 | `watch.declaration-error.resync.json` | Initial state with a declaration diagnostic on just the affected row |
 | `watch.change.json` | Activation changed the row's fields |
 | `watch.file-error.json` | A settled user-file failure without ending the watch |
+| `pending-capture-plan.json` | Capture plan (`config.plan` with no edits) for the drifted sample module; its digest is the `pending_plan` below |
+| `pending-capture-modules.request.json` | List modules while the capture plan is pending |
+| `pending-capture-modules.reply.json` | Sample-reader row carries `pending_plan` equal to the capture digest with `pending_proposal` status |
+| `pending-capture-show.request.json` | Show the sample module while the capture plan is pending |
+| `pending-capture-show.reply.json` | `pending_plan` equal to the capture digest |
+| `pending-capture-watch.request.json` | Watch the sample module while the capture plan is pending |
+| `pending-capture-watch.resync.json` | Resync row carries `pending_plan` equal to the capture digest |
+| `pending-edit-plan.json` | User edit plan for the same module; its `apply_plan` carries `edit_plan` |
+| `pending-edit-modules.request.json` | List modules while only the edit plan is pending |
+| `pending-edit-modules.reply.json` | No `pending_plan`: an edit plan never marks module rows |
+| `pending-edit-show.request.json` | Show the sample module while only the edit plan is pending |
+| `pending-edit-show.reply.json` | No `pending_plan` |
+| `pending-both-modules.request.json` | List modules while a capture and an edit plan are both pending |
+| `pending-both-modules.reply.json` | Row still names only the capture digest |
+| `pending-both-show.request.json` | Show the sample module while both plans are pending |
+| `pending-both-show.reply.json` | Still names only the capture digest |
 | `SHA256SUMS` | SHA-256 of every JSON sample in this directory |
+
+These pending markers are the user-layer form: `pending_plan` is per module
+with no `project_id`. Project tuples carry their own per-tuple `pending_plan`
+(`crates/subc-daemon/src/config_gate/settings_projects.rs`): only a capture
+plan (no edits, hence no `apply_plan.edit_plan`) ever sets it, the newest plan
+wins, and a capture and an edit plan never share a digest.
 
 ## Safety level reads and plans
 

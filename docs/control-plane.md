@@ -806,6 +806,19 @@ and `project-plan-edit-project-remove.json`).
   `operation` is `adopt` only in a capture plan (no `edits`), staged in
   [`capture_plan.rs`](../crates/subc-daemon/src/config_gate/capture_plan.rs).
   Files of skipped projects and files held by a skipped project are not listed.
+- Every edit plan built through review carries `apply_plan.edit_plan` as an
+  object whose `write_back` is always an explicit array: it lists the
+  user-layer files the plan writes and is empty when the edit writes no file
+  through that path (a workspace or project edit still binds its files in
+  `project_file_approvals`). Edit refusals found during review add
+  `apply_plan.edit_refusals` alongside it. A project or workspace edit refused
+  before any module review (`capture_refusal` in
+  [`runtime_capture.rs`](../crates/subc-daemon/src/config_gate/runtime_capture.rs),
+  `CapturePlan::refused_view`) instead returns a view whose whole `apply_plan`
+  is `{"project_refusals": [...]}` with the same rows in `refusals` — see
+  `project-plan-apply-kind.json` and `project-plan-credentials.json` in
+  `vectors/config-settings-v1/`. That view is never stored, so nothing can be
+  applied from it.
 
 Other `apply_plan` members are the daemon's own records and can change.
 

@@ -125,6 +125,10 @@ On an unstamped install, the separate first-party mark means the daemon
 verified the running image of a ready, supervised module as an admitted
 CortexKit release, or as a verified development placement on a development
 daemon. The spawn's own HELLO must say `hosts_third_party_code: false`.
+A module that runs code inside its own reviewed sandbox can still say so,
+as long as no code outside the reviewed program runs with the module's
+authority (see `hosts_third_party_code` in
+[Module surface](module-surface.md)).
 An origin of `release` or `development` alone is not the mark.
 
 For either origin, activation approves exactly the declarations that spawn

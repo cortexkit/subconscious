@@ -221,7 +221,13 @@ the daemon predates it, never that the machine has none.
   present and not dropped. Older daemons ignore `routine_operations`.
 - Optional `hosts_third_party_code`: `false` declares that the module does not
   host third-party code. The daemon treats `true`, omission, and non-boolean
-  values as hosting. A module declaring `phone_operations` must also declare
+  values as hosting. Code a module runs inside its own reviewed sandbox counts as
+  the module's own code when no code outside the reviewed program runs with the
+  module's authority: the sandboxed code reaches only what the module's own
+  reviewed host functions give it, under limits the module enforces. Code the
+  module loads or runs any other way (a plugin in its process, a child program,
+  an interpreter with the module's file or network access) is third-party code.
+  A module declaring `phone_operations` must also declare
   `hosts_third_party_code: false` to have its requested operations published for
   device grants, and its HELLO must be bound to a supervised spawn. See
   [Provider declarations for paired devices](control-plane.md#provider-declarations-for-paired-devices).

@@ -703,8 +703,8 @@ Ownership of acts.
     `ck.{acct}.room.*.post`.
   - Every `EVENT_CONSUMERS` row on EVENT, using its explicit durable and filters.
     A module may own several rows: astrocyte owns `m_astrocyte`,
-    `m_astrocyte_payer`, `m_astrocyte_media_usage`, `m_astrocyte_catalog` and
-    `m_astrocyte_attribution`;
+    `m_astrocyte_payer`, `m_astrocyte_media_usage`, `m_astrocyte_catalog`,
+    `m_astrocyte_attribution` and `m_astrocyte_runs`;
     thalamus-harness owns `m_thalamus-harness` and
     `m_thalamus-harness_late_results`. Names are owner-namespaced as
     `m_{module}` or `m_{module}_{suffix}`. Each module receives pull, ack and info

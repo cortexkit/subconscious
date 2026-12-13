@@ -334,6 +334,19 @@
     },
     {
       "ack_wait_secs": 30,
+      "durable": "m_astrocyte_runs",
+      "filter_subjects": [
+        "ck.box_upgradegolden.event.broca.run.started.v1",
+        "ck.box_upgradegolden.event.broca.run.ended.v1",
+        "ck.box_upgradegolden.event.thalamus-harness.turn_started.v1",
+        "ck.box_upgradegolden.event.thalamus-harness.turn_ended.v1"
+      ],
+      "max_ack_pending": 1000,
+      "max_deliver": -1,
+      "stream": "CK_BOX_UPGRADEGOLDEN_EVENT"
+    },
+    {
+      "ack_wait_secs": 30,
       "durable": "m_aft_sendstate",
       "filter_subjects": [
         "ck.box_upgradegolden.event.thalamus-harness.send_state.v1.aft",

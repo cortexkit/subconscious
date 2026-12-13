@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.61
+
+- Adopts cortexkit-bus-naming 0.5.21: the spending tracker's run ledger reader `m_astrocyte_runs`
+  (Model Runner run start/end and Third-Party Harnesses turn start/end events) is planned and granted.
+
 ## 0.13.60
 
 - Test dependencies move to subc-daemon 0.64.5 and subc-core 0.24.134.

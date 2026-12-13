@@ -43,6 +43,7 @@ pub mod call_mode;
 pub mod claim;
 pub mod config;
 pub mod consent;
+pub mod fleet_settings;
 pub mod frame;
 pub mod framed_body;
 pub mod machine_id;

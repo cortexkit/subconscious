@@ -6,6 +6,7 @@ mod admission;
 mod daemon_readers;
 pub(super) use daemon_readers::preview_approved_daemon;
 mod delivery_worker;
+mod fleet;
 mod pending_settings;
 mod phone;
 mod recovery;
@@ -38,6 +39,7 @@ pub(super) fn is_config_op(op: &str) -> bool {
             | "config.modules"
             | "config.schema"
             | "config.show"
+            | "config.fleet_status"
             | "config.watch"
             | "config.safety_levels"
             | "config.safety_question"
@@ -1044,6 +1046,14 @@ impl ControlHandler {
                     status.warnings.push(problem);
                 }
                 Ok(ConfigControlResponse::Status { status })
+            }
+            ConfigControlRequest::FleetStatus { module_id } => {
+                self.execute_fleet_status(runtime, module_id).await
+            }
+            ConfigControlRequest::Plan {
+                edits: Some(edits), ..
+            } if fleet::is_fleet_plan(Some(&edits)) => {
+                self.execute_fleet_plan(runtime, edits).await
             }
             ConfigControlRequest::History {} => {
                 let (generations, pruned) =

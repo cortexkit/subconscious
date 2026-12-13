@@ -13,6 +13,8 @@ mod daemon_readers;
 mod declaration_fallback;
 #[path = "edit_tests.rs"]
 mod edit_plans;
+#[path = "fleet_runtime_tests.rs"]
+mod fleet_runtime;
 #[path = "key_access_tests.rs"]
 mod key_access;
 #[path = "plan_rows_tests.rs"]
@@ -699,6 +701,7 @@ impl Rig {
                 StoreRoot::from_service_definition(self.path.join("store")).unwrap(),
             ),
             ConfigCapturer {
+                fleet: Default::default(),
                 daemon_path: self.path.join("subc.jsonc"),
                 config_home: self.path.clone(),
                 projects: std::sync::Arc::new(super::super::capture::OfflineProjectRegistry),

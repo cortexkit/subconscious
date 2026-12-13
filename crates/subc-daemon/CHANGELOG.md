@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.64.14
+
+- A held fleet setting that waits for its module (`guard_unavailable`) now
+  applies once the module declares its settings, or once an approval approves
+  its declaration, without waiting for another `config.fleet_deliver`. A
+  module's held fleet settings are checked again at those points, without
+  verifying their signatures again, and are published only when a state
+  changed.
+
+## 0.64.13
+
+- Fleet-wide settings. `config.fleet_deliver` (from the reserved fleet key
+  registry module only) verifies fleet setting records against the delivered
+  device keys and keeps the newest valid record per subject in the sealed
+  configuration store. Applying or removing a value commits a generation with
+  approval channel `fleet_record` and sends `config.changed`; modules whose
+  schema marks a setting with `x-ck-fleet` receive a `fleet` layer under their
+  user settings. `config.plan` with a `fleet` edit returns the unsigned record
+  to sign, and `config.fleet_status` reports what this computer did with each
+  record. A store holding fleet generations raises its version floor to 0.64.13.
+
 ## 0.64.12
 
 - Confirm fleet grants and settings through `app.confirm` with a daemon-written prompt for this computer, every computer, or a fixed list of up to 64 computers.
@@ -1021,6 +1042,7 @@ Fixes from a review of the router and forwarding code:
   shortening their per-spawn identity suffix.
 - Count automatic crash-budget replacements when they spawn, so backoff or a
   configuration publication cannot age a restart out of the window before it starts.
+
 ## 0.50.20
 
 - Refuse a rollback plan whose target was approved for a different build of a

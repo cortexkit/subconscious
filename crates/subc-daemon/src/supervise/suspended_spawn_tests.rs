@@ -99,6 +99,7 @@ pub(super) fn gated_owner(
             crate::config_store::StoreRoot::from_service_definition(root.join("store")).unwrap(),
         ),
         ConfigCapturer {
+            fleet: Default::default(),
             daemon_path,
             config_home: root,
             projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

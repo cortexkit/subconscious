@@ -8,7 +8,7 @@ are not included. All module identities, settings and credential references are
 invented. The credential reference is a reference, never a secret.
 
 `fleet-layer.get.reply.json` is an example constructed for the Rust protocol and
-TypeScript SDK tests. The daemon does not yet produce fleet layers.
+TypeScript SDK tests. The daemon's own fleet samples are under "Fleet settings".
 
 | File | Body |
 | --- | --- |
@@ -280,3 +280,27 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- \
   project_settings_status_attributes_forbidden_workspace_field \
   --test-threads=1
 ```
+
+## Fleet settings
+
+These bodies come from the daemon's fleet settings code: the record builder
+behind `config.plan` for a `fleet` edit, the decision behind
+`config.fleet_deliver`, and the runtime owner's `config.show` and
+`config.fleet_status`. Records are signed with fixed P-256 test keys, whose
+signatures are deterministic, at a fixed time. The planned record's id and time
+are fixed too; the daemon draws a random id and uses the current time. Fleet,
+module and machine ids are invented. A sample with `held_records` was answered
+while the daemon already held those records for the subject.
+
+| File | Body |
+| --- | --- |
+| `fleet-plan.json` | A fleet edit on a marked setting and the unsigned record to sign, chained to the held first generation |
+| `fleet-deliver-applied.json` | A valid setting signed by a registered device: `applied` |
+| `fleet-deliver-stale-generation.json` | A first-generation record after the second holds the subject: `superseded` |
+| `fleet-deliver-removed-signer.json` | A record issued before its device key was removed: `refused` with `signer_removed` |
+| `fleet-deliver-unmarked-subject.json` | A record for a setting the schema doesn't mark: `refused` with `not_fleet_setting` |
+| `fleet-deliver-module-missing.json` | A record for a module that isn't installed: `waiting` with `guard_unavailable`, kept for a later install |
+| `fleet-deliver-overridden.json` | A valid setting that this computer's user settings also set: `applied_overridden` |
+| `fleet-deliver-clear.json` | A second-generation `{"clear": true}` record: `applied`, and the fleet value is removed |
+| `fleet-show.json` | Effective settings with the `fleet` layer document and a `fleet` source |
+| `fleet-status.json` | The held record for one subject, its state and the pointers this computer overrides |

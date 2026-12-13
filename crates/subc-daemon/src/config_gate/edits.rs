@@ -253,7 +253,9 @@ pub(super) fn loaded_write_back_status(state: &OwnerState) -> Result<BTreeMap<St
                     if intent.module_id == policy_root::DAEMON {
                         delivery.daemon.as_ref()
                     } else {
-                        delivery.modules.get(&intent.module_id)?.layers.first()
+                        crate::config_gate::fleet::layers::user_layer(
+                            delivery.modules.get(&intent.module_id)?,
+                        )
                     }
                 })
                 .and_then(|layer| layer.bytes.clone());
@@ -473,12 +475,14 @@ impl RuntimeOwner {
                 let mut document = captured.file.parse()?;
                 patch(&mut document, &keys, &edit.action)?;
                 crate::config_gate::strict_json::check_canonical(&document, "")?;
+                let fleet = crate::config_gate::fleet::layers::view_document(&captured.view);
+                let mut inputs: Vec<_> = crate::config_gate::fleet::layers::input(fleet.as_ref())
+                    .into_iter()
+                    .collect();
+                inputs.push(LayerValue::new(Layer::User, document.clone()));
                 let reviewed = captured
                     .schema
-                    .review_tuple(
-                        &[LayerValue::new(Layer::User, document.clone())],
-                        &ValidationContext::new(&edit.module_id, None),
-                    )
+                    .review_tuple(&inputs, &ValidationContext::new(&edit.module_id, None))
                     .map_err(|refusal| {
                         GateError::new(
                             super::super::capture::refusal_code(refusal.code),
@@ -496,12 +500,17 @@ impl RuntimeOwner {
                     0,
                     reviewed.effective,
                     reviewed.sources,
-                    vec![ConfigLayerSnapshot::file(
+                    crate::config_gate::fleet::layers::with_fleet(
                         &edit.module_id,
-                        subc_protocol::config::ConfigLayer::User,
-                        captured.file.path.to_string_lossy(),
-                        Some(bytes),
-                    )],
+                        &[ConfigLayerSnapshot::file(
+                            &edit.module_id,
+                            subc_protocol::config::ConfigLayer::User,
+                            captured.file.path.to_string_lossy(),
+                            Some(bytes),
+                        )],
+                        fleet.as_ref(),
+                        None,
+                    )?,
                     ConfigStatus::Pending,
                 );
                 let key = InputKey::Layer {
@@ -541,7 +550,8 @@ impl RuntimeOwner {
             } else {
                 (
                     &candidate.modules[&module].file,
-                    bases[&module].layers[0].bytes.as_deref(),
+                    crate::config_gate::fleet::layers::user_layer(&bases[&module])
+                        .and_then(|layer| layer.bytes.as_deref()),
                 )
             };
             let mut disk = match CapturedFile::open(&file.path) {

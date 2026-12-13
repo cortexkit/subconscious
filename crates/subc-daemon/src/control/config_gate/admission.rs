@@ -98,6 +98,7 @@ mod dual_path_tests {
                         .unwrap(),
                 ),
                 ConfigCapturer {
+                    fleet: Default::default(),
                     daemon_path: path.clone(),
                     config_home: root.to_path_buf(),
                     projects: Arc::new(OfflineProjectRegistry),

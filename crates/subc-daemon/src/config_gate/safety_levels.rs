@@ -285,7 +285,7 @@ impl RuntimeOwner {
             } else if body.stamped {
                 let layer = approved
                     .and_then(|delivery| delivery.modules.get(module))
-                    .and_then(|view| view.layers.first());
+                    .and_then(crate::config_gate::fleet::layers::user_layer);
                 self.capturer
                     .capture_module(module, declaration, |path| {
                         let bytes = layer.and_then(|layer| layer.bytes.clone());

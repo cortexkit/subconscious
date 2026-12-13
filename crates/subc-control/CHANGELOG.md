@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.50.3
+
+- Add fleet settings to the settings wire: `ConfigFleetPlan`, the reply to a
+  `config.plan` edit on the `fleet` layer (decode it with
+  `ConfigFleetPlan::from_reply`, since it shares the `config.plan` op), and
+  `config.fleet_status` with `ConfigFleetSubject` rows.
+
 ## 0.50.2
 
 - Add `AppConfirmAction::ApproveGrant` with typed targets for this computer, every computer, or a fixed list specified by name or by count.

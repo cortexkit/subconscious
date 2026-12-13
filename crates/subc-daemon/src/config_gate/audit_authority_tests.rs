@@ -40,6 +40,7 @@ fn sealed_owner(rig: &Rig, key: crate::config_store::TestStoreKey) -> RuntimeOwn
             key,
         ),
         ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: rig.path.join("subc.jsonc"),
             config_home: rig.path.clone(),
             projects: std::sync::Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

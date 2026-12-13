@@ -360,6 +360,10 @@ pub enum ApprovalChannel {
     DevelopmentPlacement,
     /// The active settings policy allowed the commit without a check.
     NoCheckBySetting,
+    /// A fleet setting record, signed by a person's registered device, was
+    /// verified and applied. The generation's approval id names the record.
+    /// (Serde requires the `other` variant below to stay last.)
+    FleetRecord,
     /// A channel from a newer writer. This is not a valid channel for new approvals.
     #[serde(other)]
     Unrecognized,
@@ -375,6 +379,7 @@ impl ApprovalChannel {
             Self::DevelopmentPlacement => "development placement (no approval)",
             Self::NoCheckBySetting => "no check by setting",
             Self::Unrecognized => "unrecognized",
+            Self::FleetRecord => "fleet setting record",
         }
     }
 }
@@ -448,6 +453,11 @@ mod approval_channel_tests {
                 ApprovalChannel::NoCheckBySetting,
                 "no_check_by_setting",
                 "no check by setting",
+            ),
+            (
+                ApprovalChannel::FleetRecord,
+                "fleet_record",
+                "fleet setting record",
             ),
         ] {
             assert_eq!(serde_json::to_value(channel).unwrap(), wire);

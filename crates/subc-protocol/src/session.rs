@@ -400,6 +400,10 @@ pub enum ModuleControlRequestFromModule {
         #[serde(rename = "ref")]
         scope_ref: String,
     },
+    /// Deliver fleet setting records with the fleet's device keys. The reply
+    /// is a [`crate::fleet_settings::FleetDeliverResponse`].
+    #[serde(rename = "config.fleet_deliver")]
+    FleetDeliver(crate::fleet_settings::FleetDeliverRequest),
 }
 
 /// A command's PID and kernel start time in milliseconds since the Unix epoch.

@@ -11,6 +11,7 @@ mod approval;
 pub mod capture;
 mod capture_plan;
 pub mod daemon_settings;
+pub mod fleet;
 pub(crate) mod program;
 pub mod project_layers;
 pub mod project_registry;

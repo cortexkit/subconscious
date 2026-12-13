@@ -147,6 +147,7 @@ async fn config_plan_proceeds_without_an_unavailable_rereview_and_keeps_it_owed(
             crate::config_store::StoreRoot::from_service_definition(root.join("store")).unwrap(),
         ),
         ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: path,
             config_home: root.to_path_buf(),
             projects: Arc::new(OfflineProjectRegistry),

@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.64.12"
+version = "0.64.14"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -53,6 +53,7 @@ required-features = ["test-support"]
 base64 = "0.22"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
+cortexkit-fleet-records = "0.2.0"
 cortexkit-project-identity = "=0.1.6"
 cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.2.0" }
 ed25519-dalek = "2"
@@ -63,15 +64,16 @@ memchr = "2"
 regex = "1"
 rlimit = "0.11"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 semver = "1.0.28"
+serde_jcs = "0.2"
 sha2 = "0.10"
 subtle = "2"
-subc-config = { path = "../subc-config", version = "0.2.3" }
-subc-control = { path = "../subc-control", version = "0.50.2" }
+subc-config = { path = "../subc-config", version = "0.2.4" }
+subc-control = { path = "../subc-control", version = "0.50.3" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.4" }
 subc-os = { path = "../subc-os", version = "0.1.65", features = ["tokio"] }
-subc-protocol = { path = "../subc-protocol", version = "0.40.1" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.2" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.0" }
 tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
@@ -101,6 +103,8 @@ rustix = { version = "1", default-features = false, features = ["event", "proces
 [dev-dependencies]
 subc-os = { path = "../subc-os", version = "0.1.65", features = ["test-support"] }
 cortexkit-test-support = "0.1.3"
+# Signs fleet setting records in tests with a fixed P-256 device key.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 loom = "0.7"
 tokio = { version = "1", features = ["test-util"] }

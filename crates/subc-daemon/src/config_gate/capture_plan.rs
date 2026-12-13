@@ -420,9 +420,9 @@ impl ModuleRoots {
         let module = &self.revision.module;
         let schema = ProjectLayerSchema::new(captured.schema.clone());
         let approved_files = approved_files(body, approved, module);
-        let user_snapshot = &captured.view.layers[0];
+        let user_snapshot = crate::config_gate::fleet::layers::user_layer(&captured.view);
         let user_changed =
-            previous_user.and_then(|view| view.layers.first()) != Some(user_snapshot);
+            previous_user.and_then(crate::config_gate::fleet::layers::user_layer) != user_snapshot;
         let build = super::reviewed_build::active(body, module)?
             .map(Digest::try_from)
             .transpose()
@@ -546,7 +546,9 @@ impl ModuleRoots {
             if base.is_none() && layers.is_empty() {
                 continue;
             }
-            let mut snapshots = vec![user_snapshot.clone()];
+            let mut snapshots = vec![user_snapshot
+                .cloned()
+                .ok_or_else(|| GateError::new("config_unavailable", "user layer is missing"))?];
             snapshots[0].project_id = Some(id.clone());
             snapshots.extend(layers);
             let candidate_review = build_review(
@@ -752,9 +754,11 @@ pub(super) fn build_review(
             schema.record_layer(kind, bytes, module)
         })
         .collect::<Result<Vec<_>>>()?;
+    let fleet = super::fleet::layers::view_document(&captured.view);
     let reviewed = schema.review_tuple(
         module,
         project,
+        fleet.clone(),
         user.clone(),
         &recorded,
         base_schema.as_ref().zip(base.as_ref()),
@@ -768,27 +772,38 @@ pub(super) fn build_review(
         1
     };
     let present_workspace = usize::from(workspace_end == 2 && layers[1].bytes.is_some());
-    let prefix =
-        schema.review_tuple(module, project, user, &recorded[..present_workspace], None)?;
-    let view = |reviewed: subc_config::ReviewedTuple, layers| {
+    let prefix = schema.review_tuple(
+        module,
+        project,
+        fleet.clone(),
+        user,
+        &recorded[..present_workspace],
+        None,
+    )?;
+    let view = |reviewed: subc_config::ReviewedTuple, layers: Vec<ConfigLayerSnapshot>| {
         let mut view = ConfigView::new(
             0,
             reviewed.effective,
             reviewed.sources,
-            layers,
+            super::fleet::layers::with_fleet(module, &layers, fleet.as_ref(), Some(project))?,
             ConfigStatus::Pending,
         );
         view.project_id = Some(project.into());
-        view
+        Ok::<_, GateError>(view)
     };
     let mut user = captured.view.clone();
     user.project_id = Some(project.into());
-    user.layers.truncate(1);
-    user.layers[0].project_id = Some(project.into());
-    let workspace = view(prefix, layers[..workspace_end].to_vec());
+    // The user cutoff keeps the user view's own layers: the fleet layer, when
+    // there is one, and the user file.
+    user.layers
+        .retain(|layer| matches!(layer.layer, ConfigLayer::Fleet | ConfigLayer::User));
+    for layer in &mut user.layers {
+        layer.project_id = Some(project.into());
+    }
+    let workspace = view(prefix, layers[..workspace_end].to_vec())?;
     Ok(CaptureReview {
         approval: ProjectReview {
-            view: view(reviewed, layers),
+            view: view(reviewed, layers)?,
             cutoffs: ProjectCutoffs { user, workspace },
             declaration: captured.declaration.clone(),
             reviewed_build,
@@ -866,7 +881,11 @@ pub(super) fn retained_user_files(
             .inputs
             .get(&key)
             .map_or(InputState::Absent, |input| input.state.clone());
-        let bytes = approved_user(body, module).and_then(|view| view.layers.first()?.bytes.clone());
+        let bytes = approved_user(body, module).and_then(|view| {
+            crate::config_gate::fleet::layers::user_layer(view)?
+                .bytes
+                .clone()
+        });
         files.insert(
             path.into(),
             CapturedFile::retained(path.into(), bytes, state),

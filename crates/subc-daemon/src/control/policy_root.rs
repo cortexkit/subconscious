@@ -28,9 +28,15 @@ impl ControlHandler {
     }
 
     fn policy_root_vault(&self, connection: ConnectionId) -> bool {
-        let nonce = self.supervisor.spawn_launch_nonce_for(VAULT);
+        self.reserved_module_launched(VAULT, connection)
+    }
+
+    /// `connection` is the current supervised launch of the reserved module
+    /// `module`, holding that reserved identity.
+    pub(super) fn reserved_module_launched(&self, module: &str, connection: ConnectionId) -> bool {
+        let nonce = self.supervisor.spawn_launch_nonce_for(module);
         let launched = matches!(
-            self.connection_is_current_launch(VAULT, connection, nonce.as_deref()),
+            self.connection_is_current_launch(module, connection, nonce.as_deref()),
             crate::scopes::LaunchStanding::Current
         );
         let reserved = if self.supervisor.registration_spawn(connection).is_some() {
@@ -38,13 +44,13 @@ impl ControlHandler {
                 rescan
                     .module_entries
                     .lock()
-                    .is_ok_and(|entries| entries.reserved(VAULT))
+                    .is_ok_and(|entries| entries.reserved(module))
             })
         } else {
             nonce.is_some()
                 && self
                     .supervisor
-                    .reserved_hello_verification(VAULT, nonce.as_deref())
+                    .reserved_hello_verification(module, nonce.as_deref())
                     .is_ok_and(|proof| proof.nonce_verified && proof.prefix_owner.is_none())
         };
         launched && reserved
@@ -263,6 +269,7 @@ mod tests {
                     StoreRoot::from_service_definition(root.join("store")).unwrap(),
                 ),
                 ConfigCapturer {
+                    fleet: Default::default(),
                     daemon_path: settings,
                     config_home: root.to_path_buf(),
                     projects: Arc::new(OfflineProjectRegistry),

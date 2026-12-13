@@ -512,6 +512,7 @@ impl ShowView {
         }
         for layer in &self.view.layers {
             let layer_name = match layer.layer {
+                subc_protocol::config::ConfigLayer::Fleet => Layer::Fleet,
                 subc_protocol::config::ConfigLayer::User => Layer::User,
                 subc_protocol::config::ConfigLayer::Workspace => Layer::Workspace,
                 subc_protocol::config::ConfigLayer::Project => Layer::Project,
@@ -547,10 +548,11 @@ impl ShowView {
         }
         layers.sort_by_key(|layer| match layer.layer {
             Layer::Default => 0,
-            Layer::User => 1,
-            Layer::Workspace => 2,
-            Layer::Project => 3,
-            _ => 4,
+            Layer::Fleet => 1,
+            Layer::User => 2,
+            Layer::Workspace => 3,
+            Layer::Project => 4,
+            _ => 5,
         });
         let (effective, sources) = if let Some(defaults) = defaults {
             (defaults.effective, defaults.sources)
@@ -692,7 +694,7 @@ pub(super) fn approved_entry<'a>(body: &'a StoreBody, module: &str) -> Option<&'
 fn included(layer: Layer, through: Option<ConfigThrough>) -> bool {
     match through {
         Some(ConfigThrough::Default) => layer == Layer::Default,
-        Some(ConfigThrough::User) => matches!(layer, Layer::Default | Layer::User),
+        Some(ConfigThrough::User) => matches!(layer, Layer::Default | Layer::Fleet | Layer::User),
         Some(ConfigThrough::Workspace) => layer != Layer::Project,
         None => true,
     }

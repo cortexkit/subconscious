@@ -140,6 +140,8 @@ pub(crate) use super::project_registry::OfflineProjectRegistry;
 pub use super::project_registry::{ProjectRegistry, RegistryRevision};
 
 pub struct ConfigCapturer {
+    /// Applying fleet values, kept in step with the store by the runtime owner.
+    pub fleet: super::fleet::FleetLayers,
     pub daemon_path: PathBuf,
     pub config_home: PathBuf,
     pub projects: Arc<dyn ProjectRegistry>,
@@ -628,7 +630,14 @@ impl ConfigCapturer {
             if module == DAEMON_SETTINGS_MODULE {
                 continue;
             }
-            let [layer] = view.layers.as_slice() else {
+            // The fleet layer is not retained input: it is merged again from
+            // the held fleet rows when the user file is captured.
+            let [layer] = view
+                .layers
+                .iter()
+                .filter(|layer| layer.layer != ConfigLayer::Fleet)
+                .collect::<Vec<_>>()[..]
+            else {
                 return Err(invalid());
             };
             if layer.layer != ConfigLayer::User
@@ -936,11 +945,13 @@ impl ConfigCapturer {
         let recorded = schema
             .record(&value)
             .map_err(|error| at_user_file(GateError::invalid(error)))?;
-        let layers = if file.bytes.is_some() {
-            vec![LayerValue::new(Layer::User, value)]
-        } else {
-            Vec::new()
-        };
+        let fleet = self.fleet.document(module, &schema);
+        let mut layers: Vec<_> = super::fleet::layers::input(fleet.as_ref())
+            .into_iter()
+            .collect();
+        if file.bytes.is_some() {
+            layers.push(LayerValue::new(Layer::User, value));
+        }
         let reviewed = schema
             .review_tuple_attributed(&layers, &ValidationContext::new(module, None))
             .map_err(|error| {
@@ -964,7 +975,7 @@ impl ConfigCapturer {
             0,
             reviewed.effective,
             reviewed.sources,
-            vec![layer],
+            super::fleet::layers::with_fleet(module, &[layer], fleet.as_ref(), None)?,
             ConfigStatus::Unstamped,
         );
         let input = CapturedInput {
@@ -1248,6 +1259,7 @@ mod tests {
             );
             Self {
                 capturer: ConfigCapturer {
+                    fleet: Default::default(),
                     daemon_path,
                     config_home: root.clone(),
                     projects: Arc::new(OfflineProjectRegistry),

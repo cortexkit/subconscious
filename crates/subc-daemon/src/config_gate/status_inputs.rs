@@ -162,6 +162,8 @@ mod tests {
             ("bootstrap/resume.rs", 1),
             // The isolated process CPU/memory reader fixture is test-only.
             ("child_resources.rs", 1),
+            // Test-only: regenerating the fleet settings vectors.
+            ("config_gate/fleet/test_support.rs", 2),
             ("config_gate/program.rs", 1),
             ("config_gate/runtime.rs", 1),
             // LOCALAPPDATA locates the existing per-user safety answer on Windows.

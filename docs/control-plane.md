@@ -897,6 +897,64 @@ keychain deletion, old-binary and program-identity platform gaps. Release builds
 currently cannot approve a stamp; development approval does not enable release
 surfaces.
 
+### Fleet-wide settings
+
+A module opts a named setting into fleet-wide values with `"x-ck-fleet": true`
+in its schema. A fleet value is a setting record signed by one of the person's
+registered devices; every computer in the fleet verifies it and applies it as a
+`fleet` layer below its own user settings, so this computer's own value wins.
+
+**Planning.** `config.plan` with exactly one edit whose `layer` is `"fleet"`
+plans a fleet value instead of a local change. `path` must be the marked
+setting itself; `set` proposes a value and `remove: true` clears the fleet value
+(each computer falls back to its own value or the default). `base_generations`
+is required by the request shape but not consulted. The caller is admitted as
+for any `config.plan`. A `set` value must validate with the rest of the
+module's fleet layer and this computer's user settings in place. The reply keeps
+`op: "config.plan"` but carries no plan view:
+
+```json
+{"op":"config.plan","record":{"kind":"fleet-setting/v1","id":"…","fleet_id":"…","issuer":"<machine id>","subject":{"guard":"<module>","key":"/limit"},"value_digest":"…","supersedes":null,"generation":1,"issued_at_ms":0},"record_b64url":"…","payload_b64url":"…","subject_key":"…"}
+```
+
+`record` is the complete unsigned `fleet-setting/v1` record; `record_b64url` is
+its canonical (RFC 8785) bytes. `payload_b64url` is the detached value,
+canonical `{"set": <value>}` or `{"clear": true}`, and `value_digest` is its
+SHA-256. `id` is 128 random bits; `issuer` is this computer's machine id;
+`supersedes` and `generation` chain to the newest record this computer holds for
+the subject (generation 1 when it holds none). `subject_key` names the fleet
+bucket entry `setting.<subject_key>`. The person's device signs the record and
+the app publishes it; planning changes nothing here. Refusals:
+`invalid_params` (not exactly one fleet edit, or a workspace or project selector),
+`unknown_module`, `layer_forbidden` (the pointer is not a marked setting),
+`value_invalid`, `fleet_unavailable` (no fleet records have been delivered yet,
+so the fleet id is unknown) and `config_unavailable` (no machine id).
+
+**Delivery.** The reserved fleet key registry module delivers signed records
+with `config.fleet_deliver` (section 5). Applying or removing a fleet value on a
+stamped install commits one generation per changed subject with approval
+channel `fleet_record`; its approval id is the record id (or `fleet:<id>` when a
+new fleet's delivery drops an earlier fleet's values). The generation carries
+the approved files of the last approved generation unchanged, never pending
+file edits, and the module receives `config.changed` as for any approved
+change. A store holding such a generation records a minimum daemon version of
+0.64.13. On an unstamped install the values apply to live views at once, and the
+module is told to fetch its view again.
+
+**Reads.** `config.show` lists the `fleet` layer document in `layers`, between
+`default` and `user`, and maps pointers whose effective value comes from it to
+`fleet` in `sources`. `through: "user"` includes the fleet layer.
+`config.fleet_status {module_id?}` is admitted like `config.show` and replies:
+
+```json
+{"op":"config.fleet_status","subjects":[{"module_id":"a","pointer":"/limit","subject_key":"…","record_id":"…","generation":1,"state":"applied","overridden":[]}]}
+```
+
+Each subject names the record this computer holds, its generation and state
+(`applied`, `applied_overridden`, `waiting`, `refused`), the `reason` when
+there is one, and `overridden`: the pointers inside the subject that this
+computer's own settings set. An empty list means the fleet value applies in full.
+
 ### Agent policy trust root
 
 These channel-0 requests reject unknown fields. `server.describe` advertises the
@@ -1564,6 +1622,7 @@ to a module that lists it.
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
  | `policy_root.get` | Request | Read the current agent policy trust root and its generation. |
  | `policy_root.rotate` | Request | Propose a signed trust-root rotation from the launch-verified vault. |
+ | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |
@@ -1743,6 +1802,58 @@ Refusals:
 
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.
+
+
+### 5.2 `config.fleet_deliver`
+
+Only the current, launch-verified process of the reserved module `callosum`
+(principal `reserved:callosum`, the fleet's device key registry) may send this;
+any other caller is refused `fleet_caller_not_permitted`. The body:
+
+```json
+{"op":"config.fleet_deliver","fleet_id":"…",
+ "devices":[{"fingerprint":"…","form":"p256","key_b64url":"…","registered_at_ms":0,"removed_after_ms":1}],
+ "records":[{"container_b64url":"…","payload_b64url":"…"}]}
+```
+
+`devices` is the registry's key book for this computer, including removed keys
+with their latest removal time (`removed_after_ms`, omitted when never
+removed). Each row's `fingerprint` must be the lowercase SHA-256 of its key
+bytes, `form` must match them (`p256`: 65-byte uncompressed SEC1; `rsa`:
+294-byte DER), and no fingerprint may repeat; otherwise the whole call is refused
+`invalid_control_body`. At most 64 records, in record-id order. A container may
+leave out its value (the record's detached payload) or carry exactly the
+delivered one.
+
+The daemon verifies each record itself with the fleet record format
+(`cortexkit-fleet-records`): kind, fleet id, the device signature against
+`devices` only (never a computer key), issue time, and the payload digest. It
+then checks the subject: the module is known, its schema still marks the
+pointer, and a `set` value still validates with this computer's settings in
+place. Per subject it keeps the highest generation; at equal generations the
+greater id wins. A record it already holds, delivered again byte for byte, is
+not verified again: its answer reflects its current subject check, so a later
+signer removal does not undo it. When `fleet_id` differs from the held fleet,
+the earlier fleet's values stop applying.
+
+The reply is `{"op":"config.fleet_deliver","results":[{"record_id","state","reason"?}]}`
+in request order. A record whose id cannot be read is left out, which means
+not answered. States and reasons:
+
+| `state` | `reason` | Meaning |
+| --- | --- | --- |
+| `applied` | | The value (or clear) applies. |
+| `applied_overridden` | | Applied, but this computer's own user settings set a pointer inside the subject. |
+| `waiting` | `signer_unknown` | No listed device key matches the signer. |
+| `waiting` | `guard_unavailable` | The module isn't installed or hasn't declared its settings yet; the record is kept and applies later. |
+| `refused` | a record format code, such as `signer_removed`, `signature_invalid`, `payload_digest_mismatch` | Verification failed. |
+| `refused` | `not_fleet_setting` | The schema doesn't mark the pointer, or names the daemon's own settings. |
+| `refused` | `value_invalid` | The payload isn't `{"set": …}` or `{"clear": true}`, or the value doesn't validate. |
+| `superseded` | | A newer generation holds the subject. |
+| `superseded` | `generation_conflict` | Another record of the same generation won. |
+
+Whole-call refusals (nothing changes): `invalid_control_body`,
+`config_gate_inactive`, `config_gated` (the store is in recovery).
 
 ## 6. Advertised capabilities
 

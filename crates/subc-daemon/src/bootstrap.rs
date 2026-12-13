@@ -1546,6 +1546,7 @@ async fn serve_bound_daemon(
                     incarnation,
                     store,
                     crate::config_gate::capture::ConfigCapturer {
+                        fleet: Default::default(),
                         daemon_path: path,
                         config_home,
                         projects,

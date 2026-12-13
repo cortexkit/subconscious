@@ -2194,6 +2194,9 @@ pub(super) fn module_control_request_op(request: &ModuleControlRequestFromModule
             subc_protocol::scope::ROUTE_AUTHORIZE_OP
         }
         ModuleControlRequestFromModule::AgentCommands { .. } => "supervisor.agent_commands",
+        ModuleControlRequestFromModule::FleetDeliver(_) => {
+            subc_protocol::fleet_settings::FLEET_DELIVER_OP
+        }
         _ => "unsupported",
     }
 }

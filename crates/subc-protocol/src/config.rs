@@ -120,7 +120,9 @@ impl ConfigApplyResult {
 /// Immutable raw input, never an instruction to open a mutable path.
 ///
 /// Exactly one of `path` and `proposal_id` identifies the input; the daemon
-/// validates that location against the approved declaration. `bytes` and `digest`
+/// validates that location against the approved declaration. A `fleet` layer
+/// has neither: its bytes are the fleet settings document the daemon
+/// assembled from verified fleet records. `bytes` and `digest`
 /// are either both present or both absent (a missing file, not an empty file).
 /// Bytes serialize as canonical RFC 4648 padded base64. Decoding checks both the
 /// encoding and the SHA-256 of the exact bytes, including BOMs and line endings.

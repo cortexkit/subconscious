@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4
+
+- Add `ApprovalChannel::FleetRecord` (`fleet_record`) for a settings generation
+  created by applying a verified fleet setting record. Older readers decode it as
+  `Unrecognized`.
+
 ## 0.2.3
 
 - Add the `fleet` layer between defaults and local user settings. Fleet values

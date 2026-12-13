@@ -16,6 +16,7 @@ fn config_admission_gate_capability_requires_explicit_store_activation() {
             crate::config_store::StoreRoot::from_service_definition(path.clone()).unwrap(),
         ),
         crate::config_gate::capture::ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: path.join("subc.jsonc"),
             config_home: path.clone(),
             projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),
@@ -88,6 +89,7 @@ async fn config_settings_capabilities_are_advertised_in_module_hello() {
                     .unwrap(),
             ),
             crate::config_gate::capture::ConfigCapturer {
+                fleet: Default::default(),
                 daemon_path: root.join("subc.jsonc"),
                 config_home: root.to_path_buf(),
                 projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),
@@ -161,6 +163,7 @@ async fn config_admission_production_reviewer_requires_the_active_live_child_non
             crate::config_store::StoreRoot::from_service_definition(path.join("store")).unwrap(),
         ),
         crate::config_gate::capture::ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: path.join("subc.jsonc"),
             config_home: path.clone(),
             projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

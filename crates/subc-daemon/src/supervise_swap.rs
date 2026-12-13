@@ -1477,6 +1477,7 @@ mod tests {
                 crate::config_store::StoreRoot::from_service_definition(dir.join("store")).unwrap(),
             ),
             crate::config_gate::capture::ConfigCapturer {
+                fleet: Default::default(),
                 daemon_path: dir.join("subc.jsonc"),
                 config_home: dir.to_path_buf(),
                 projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

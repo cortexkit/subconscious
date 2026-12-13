@@ -84,17 +84,20 @@ impl ProjectLayerSchema {
     }
 
     /// Validate ordered layers without deriving any credential destinations.
+    /// `fleet` is the module's fleet document, merged under the user layer.
     pub fn review_tuple(
         &self,
         module: &str,
         project: &str,
+        fleet: Option<Value>,
         user: Option<Value>,
         layers: &[RecordedProjectLayer],
         base: Option<(&Schema, &ConfigView)>,
     ) -> Result<ReviewedTuple> {
-        let mut inputs: Vec<_> = user
+        let mut inputs: Vec<_> = fleet
+            .map(|value| LayerValue::new(Layer::Fleet, value))
             .into_iter()
-            .map(|value| LayerValue::new(Layer::User, value))
+            .chain(user.map(|value| LayerValue::new(Layer::User, value)))
             .collect();
         for layer in layers {
             self.check_credentials(&layer.input.value)

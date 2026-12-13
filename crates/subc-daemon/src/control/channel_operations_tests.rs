@@ -191,6 +191,7 @@ async fn channel_operations_config_row_serves_current_and_candidate_not_draining
             crate::config_store::StoreRoot::from_service_definition(path.join("store")).unwrap(),
         ),
         crate::config_gate::capture::ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: path.join("subc.jsonc"),
             config_home: path.clone(),
             projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

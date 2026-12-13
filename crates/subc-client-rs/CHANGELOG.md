@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.50.5
+
+- Add `config_plan_fleet`, which plans a fleet-wide value for a setting marked
+  `x-ck-fleet` and returns the unsigned record to sign, and
+  `config_fleet_status`, which reports what this computer did with each held
+  fleet setting record.
+
 ## 0.50.4
 
 - Support `AppConfirmAction::ApproveGrant` through `SubcConsumer::app_confirm` and re-export the target enum.

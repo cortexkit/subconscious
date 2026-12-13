@@ -588,7 +588,8 @@ fn observe_project_files(
             .collect();
         let layers = read_layers(module, project, &revision)?;
         files.present = !layers.is_empty();
-        let user_layer = user.and_then(|(user, _)| user.view.layers.first());
+        let user_layer =
+            user.and_then(|(user, _)| crate::config_gate::fleet::layers::user_layer(&user.view));
         files.layers = Some(
             user_layer
                 .into_iter()

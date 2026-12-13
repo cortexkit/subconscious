@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use subc_config::{Digest, Generation, GenerationState, RecordedValue};
 use subc_protocol::config::ConfigView;
 
+mod fleet_settings;
 mod project_files;
+pub use fleet_settings::*;
 pub use project_files::*;
 
 /// Other than the active, recovery and pending versions, retained per tuple.
@@ -312,6 +314,10 @@ pub struct StoreBody {
     pub registry_membership: Option<RegistryMembership>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_write_back: BTreeMap<std::path::PathBuf, ProjectWriteBackIntent>,
+    /// Verified fleet setting records, one per subject. Older daemons ignore
+    /// this member; a fleet generation raises the store's version floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_settings: Option<FleetSettings>,
 }
 
 /// Some field of this generation only takes effect when the daemon restarts:

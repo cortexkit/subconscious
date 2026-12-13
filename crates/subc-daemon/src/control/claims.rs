@@ -3036,6 +3036,7 @@ pub(crate) mod tests {
                     .unwrap(),
             ),
             ConfigCapturer {
+                fleet: Default::default(),
                 daemon_path,
                 config_home: root.clone(),
                 projects: Arc::new(OfflineProjectRegistry),

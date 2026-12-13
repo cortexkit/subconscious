@@ -481,7 +481,9 @@ fn plan_module<'a>(
             if layers.is_empty() && base.is_none() {
                 return Ok(None);
             }
-            let mut user = captured.view.layers[0].clone();
+            let mut user = crate::config_gate::fleet::layers::user_layer(&captured.view)
+                .cloned()
+                .ok_or_else(|| GateError::new("config_unavailable", "user layer is missing"))?;
             user.project_id = Some(id.clone());
             capture_plan::build_review(
                 module,
@@ -516,7 +518,11 @@ fn plan_module<'a>(
                     Ok(location.file.as_ref().map(|file| file.bytes.clone()))
                 })
                 .and_then(|layers| {
-                    let mut user = captured.view.layers[0].clone();
+                    let mut user = crate::config_gate::fleet::layers::user_layer(&captured.view)
+                        .cloned()
+                        .ok_or_else(|| {
+                            GateError::new("config_unavailable", "user layer is missing")
+                        })?;
                     user.project_id = Some(id.clone());
                     capture_plan::build_review(
                         module,

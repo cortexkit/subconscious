@@ -1,10 +1,11 @@
 use super::{
-    control_error_frame, control_response_body_frame, ControlHandler, RouteCtx, RouterError,
+    control_error_body_frame, control_error_frame, control_response_body_frame, ControlHandler,
+    RouteCtx, RouterError,
 };
 use crate::{operator_apps::COMPILED_APP, operator_confirm::DeclineKey};
 use subc_config::safety_line_forbidden;
-use subc_control::{ops, AppConfirmAction, AppConfirmReply, AppConfirmRequest};
-use subc_protocol::{error_codes, Frame};
+use subc_control::{ops, AppConfirmAction, AppConfirmReply, AppConfirmRequest, AppConfirmTargets};
+use subc_protocol::{error_codes, ErrorBody, Frame};
 
 impl ControlHandler {
     pub(super) async fn handle_app_confirm(
@@ -37,6 +38,12 @@ impl ControlHandler {
                 if valid_prompt_value(&computer, 64) && valid_prompt_value(&summary, 200) =>
             {
                 format!("approve a request from {computer}: {summary}")
+            }
+            AppConfirmAction::ApproveGrant { targets, summary } => {
+                match grant_prompt(&targets, &summary) {
+                    Ok(text) => text,
+                    Err(refusal) => return Ok(vec![refusal.frame(&frame)?]),
+                }
             }
             _ => return Ok(vec![invalid_action(&frame)?]),
         };
@@ -74,9 +81,80 @@ impl ControlHandler {
 }
 
 fn valid_prompt_value(value: &str, max_chars: usize) -> bool {
-    value.trim() == value
-        && (1..=max_chars).contains(&value.chars().count())
-        && !value.chars().any(safety_line_forbidden)
+    valid_prompt_text(value) && value.chars().count() <= max_chars
+}
+
+fn valid_prompt_text(value: &str) -> bool {
+    !value.is_empty() && value.trim() == value && !value.chars().any(safety_line_forbidden)
+}
+
+fn grant_prompt(targets: &AppConfirmTargets, summary: &str) -> Result<String, GrantRefusal> {
+    if !valid_prompt_text(summary) {
+        return Err(GrantRefusal::Malformed);
+    }
+    let target_text = match targets {
+        AppConfirmTargets::ThisComputer => "this computer".into(),
+        AppConfirmTargets::EveryComputer => "every computer".into(),
+        AppConfirmTargets::Names(names) => {
+            let Some((last, first)) = names.split_last() else {
+                return Err(GrantRefusal::Malformed);
+            };
+            if names.iter().any(|name| !valid_prompt_text(name)) {
+                return Err(GrantRefusal::Malformed);
+            }
+            if names.len() > 6 {
+                return Err(GrantRefusal::TooManyTargets);
+            }
+            if names.iter().any(|name| name.chars().count() > 64) {
+                return Err(GrantRefusal::TargetTooLong);
+            }
+            if first.is_empty() {
+                last.clone()
+            } else {
+                format!("{} and {last}", first.join(", "))
+            }
+        }
+        AppConfirmTargets::Count {
+            count: count @ 7..=64,
+        } => {
+            format!("the {count} computers listed in the app")
+        }
+        AppConfirmTargets::Count { count: 65.. } => return Err(GrantRefusal::TooManyTargets),
+        _ => return Err(GrantRefusal::Malformed),
+    };
+    if summary.chars().count() > 200 {
+        return Err(GrantRefusal::SummaryTooLong);
+    }
+    Ok(format!("Approve on {target_text}: {summary}"))
+}
+
+enum GrantRefusal {
+    Malformed,
+    TooManyTargets,
+    TargetTooLong,
+    SummaryTooLong,
+}
+
+impl GrantRefusal {
+    fn frame(self, frame: &Frame) -> Result<Frame, RouterError> {
+        let (reason, message) = match self {
+            Self::Malformed => return invalid_action(frame),
+            Self::TooManyTargets => (
+                "too_many_targets",
+                "Too many computers for app confirmation.",
+            ),
+            Self::TargetTooLong => ("target_too_long", "A computer name is too long."),
+            Self::SummaryTooLong => ("summary_too_long", "The summary is too long."),
+        };
+        control_error_body_frame(
+            frame,
+            ErrorBody {
+                code: error_codes::INVALID_REQUEST.into(),
+                message: message.into(),
+                detail: Some(serde_json::json!({"reason": reason})),
+            },
+        )
+    }
 }
 
 fn invalid_action(frame: &Frame) -> Result<Frame, RouterError> {

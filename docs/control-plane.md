@@ -1239,19 +1239,44 @@ Desktop asks for local presence with:
 Both must be printable single-line text without control characters or bidi
 formatting characters. Leading or trailing whitespace is refused, not trimmed.
 
+Before signing a fleet grant or setting, Alfonso Desktop uses `approve_grant`:
+
+```json
+{"op":"app.confirm","action":"approve_grant","targets":"this_computer","summary":"Add a shared workspace"}
+{"op":"app.confirm","action":"approve_grant","targets":"every_computer","summary":"Add a shared workspace"}
+{"op":"app.confirm","action":"approve_grant","targets":["Büro PC","Laptop (ab12)","Studio PC"],"summary":"Add a shared workspace"}
+{"op":"app.confirm","action":"approve_grant","targets":{"count":7},"summary":"Add a shared workspace"}
+```
+
+Use the name list for one to six named computers, with the same display text
+rules as `computer` above. A name can include a short ID to disambiguate it.
+Use the count object for a fixed list of seven to 64 computers whose names
+are shown in the app. It does not mean every computer. The same `summary`
+rules apply as for `approve_for_computer`.
+
+An `approve_grant` request with more than six names or a count over 64 is
+refused with `invalid_request` and `detail.reason: "too_many_targets"`. A name
+over 64 Unicode scalars uses `"target_too_long"`; a summary over 200 uses
+`"summary_too_long"`. Nothing is truncated. An empty list or string, a count
+below seven, or otherwise malformed text or targets receives
+`invalid_control_body`. Those refusals never show a prompt.
+
 The daemon requires a current `operator_app` mark for `alfonso-desktop`. A
 marked release or a marked development build approved with `ck app trust` can
 call it. Check the mark with `connection.describe` on the same connection.
 Removing trust revokes the mark; clients without the mark and module
 connections receive `operator_carrier_required`. A missing or unknown action
-or invalid action field receives `invalid_control_body`. Those refusals show no
-prompt.
+or malformed action field receives `invalid_control_body`. Those refusals show
+no prompt.
 
 The daemon owns the prompt text. For `approve_for_computer`, it shows
-`approve a request from {computer}: {summary}` followed by
-`Requested by: Alfonso Desktop` on the next line. It uses the same local
-presence check as `ck app trust`: Touch ID, Windows Hello, or the polkit
-password dialog on Linux.
+`approve a request from {computer}: {summary}`. For `approve_grant`, it shows
+`Approve on this computer: {summary}`, `Approve on every computer: {summary}`,
+`Approve on {A}, {B} and {C}: {summary}`, or
+`Approve on the {count} computers listed in the app: {summary}`. Each prompt
+adds `Requested by: Alfonso Desktop` on the next line. It uses the same local
+presence check as `ck app trust`: Touch ID, Windows Hello, or the polkit password
+dialog on Linux.
 Without a polkit agent, Linux returns `operator_presence_unavailable`. Neither
 desktop trust nor a safety setting skips the prompt. Wait up to 290 seconds.
 Closing the connection or cancelling the request withdraws a
@@ -1263,8 +1288,8 @@ and sends cancellation when its pending future is dropped.
 ```
 
 Only `confirmed` lets the app send the deletion request to the account server
-or sign the approval for the other computer. The daemon neither performs the
-action nor issues a token. Refusals are daemon-origin errors:
+or sign the approval, fleet grant, or fleet setting. The daemon neither performs
+the action nor issues a token. Presence refusals are daemon-origin errors:
 `operator_declined` with `detail.reason: "person"`, or
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
 the same caller. `operator_presence_unavailable` carries an open

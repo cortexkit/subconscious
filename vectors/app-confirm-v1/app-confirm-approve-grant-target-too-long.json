@@ -1,0 +1,7 @@
+{
+  "code": "invalid_request",
+  "message": "A computer name is too long.",
+  "detail": {
+    "reason": "target_too_long"
+  }
+}

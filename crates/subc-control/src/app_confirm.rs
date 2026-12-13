@@ -1,7 +1,7 @@
 //! Standalone channel-0 bodies for asking the person at this computer to
 //! confirm an action from trusted Alfonso Desktop.
 
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Deserializer, Serialize};
 
 /// A daemon-defined action. The daemon owns the corresponding prompt text.
 #[non_exhaustive]
@@ -12,6 +12,72 @@ pub enum AppConfirmAction {
     DeleteAccount,
     /// Approve a request from another computer.
     ApproveForComputer { computer: String, summary: String },
+    /// Approve signing a fleet grant or setting.
+    ApproveGrant {
+        targets: AppConfirmTargets,
+        summary: String,
+    },
+}
+
+/// The scope of an approval requested with `AppConfirmAction::ApproveGrant`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppConfirmTargets {
+    ThisComputer,
+    EveryComputer,
+    /// A fixed list of one to six computer names.
+    #[serde(untagged)]
+    Names(Vec<String>),
+    /// A fixed list of seven to 64 computers whose names are shown in the app.
+    #[serde(untagged)]
+    Count {
+        count: u64,
+    },
+}
+
+impl<'de> Deserialize<'de> for AppConfirmTargets {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TargetsVisitor;
+
+        impl<'de> de::Visitor<'de> for TargetsVisitor {
+            type Value = AppConfirmTargets;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a computer scope, a list of names, or an object with a count")
+            }
+
+            fn visit_str<E: de::Error>(self, scope: &str) -> Result<Self::Value, E> {
+                match scope {
+                    "this_computer" => Ok(AppConfirmTargets::ThisComputer),
+                    "every_computer" => Ok(AppConfirmTargets::EveryComputer),
+                    _ => Err(E::unknown_variant(
+                        scope,
+                        &["this_computer", "every_computer"],
+                    )),
+                }
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Vec::deserialize(de::value::SeqAccessDeserializer::new(seq))
+                    .map(AppConfirmTargets::Names)
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Count {
+                    count: u64,
+                }
+
+                let Count { count } =
+                    Count::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(AppConfirmTargets::Count { count })
+            }
+        }
+
+        deserializer.deserialize_any(TargetsVisitor)
+    }
 }
 
 /// Request local interactive presence. Wait up to 290 seconds for the reply.

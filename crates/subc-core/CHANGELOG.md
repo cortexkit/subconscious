@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.138
+
+- Requires subc-daemon 0.64.12, subc-control 0.50.2 and subc-client-rs 0.50.4 (`app.confirm` `approve_grant`). No change of its own.
+
 ## 0.24.137
 
 - `ck daemon upgrade --in-place` reports `failed` (exit 4) with reason

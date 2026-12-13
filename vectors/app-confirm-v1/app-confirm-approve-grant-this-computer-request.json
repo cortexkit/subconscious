@@ -1,0 +1,6 @@
+{
+  "op": "app.confirm",
+  "action": "approve_grant",
+  "targets": "this_computer",
+  "summary": "Add a shared workspace"
+}

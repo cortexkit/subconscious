@@ -1,0 +1,7 @@
+{
+  "code": "invalid_request",
+  "message": "Too many computers for app confirmation.",
+  "detail": {
+    "reason": "too_many_targets"
+  }
+}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.50.2
+
+- Add `AppConfirmAction::ApproveGrant` with typed targets for this computer, every computer, or a fixed list specified by name or by count.
+
 ## 0.50.1
 
 - Add `CatalogEntry::is_present()`: true for `running`, `starting` and `restarting` (and for older daemons that send no `state`). A starting or restarting entry carries no attestation marks; keep those from the module's last running entry.

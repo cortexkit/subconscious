@@ -1,0 +1,10 @@
+{
+  "op": "app.confirm",
+  "action": "approve_grant",
+  "targets": [
+    "Büro PC",
+    "Laptop (ab12)",
+    "Studio PC"
+  ],
+  "summary": "Add a shared workspace"
+}

@@ -1,0 +1,7 @@
+{
+  "code": "invalid_request",
+  "message": "The summary is too long.",
+  "detail": {
+    "reason": "summary_too_long"
+  }
+}

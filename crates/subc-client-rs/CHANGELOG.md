@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.50.4
+
+- Support `AppConfirmAction::ApproveGrant` through `SubcConsumer::app_confirm` and re-export the target enum.
+
 ## 0.50.3
 
 - Tests only: verify managed routing returns a missing-role refusal after one

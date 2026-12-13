@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.64.12
+
+- Confirm fleet grants and settings through `app.confirm` with a daemon-written prompt for this computer, every computer, or a fixed list of up to 64 computers.
+- Tests only: settings watch tests wait up to 30 s for each event, so a loaded Windows runner no longer times them out at 5 s.
+
 ## 0.64.11
 
 - A daemon resumed by an in-place upgrade no longer exits on one failed

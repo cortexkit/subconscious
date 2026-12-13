@@ -238,6 +238,46 @@ async fn app_confirm_approve_for_computer_sends_flat_request_fields() {
 }
 
 #[tokio::test]
+async fn app_confirm_approve_grant_sends_each_target_form() {
+    use crate::{AppConfirmAction, AppConfirmTargets};
+
+    let summary = "Add a shared workspace";
+    for (targets, wire_targets) in [
+        (AppConfirmTargets::ThisComputer, json!("this_computer")),
+        (AppConfirmTargets::EveryComputer, json!("every_computer")),
+        (
+            AppConfirmTargets::Names(vec!["Büro PC".into(), "Laptop (ab12)".into()]),
+            json!(["Büro PC", "Laptop (ab12)"]),
+        ),
+        (AppConfirmTargets::Count { count: 7 }, json!({"count": 7})),
+    ] {
+        let (consumer, mut rx) = fake_consumer();
+        let caller = consumer.clone();
+        let call = tokio::spawn(async move {
+            caller
+                .app_confirm(AppConfirmAction::ApproveGrant {
+                    targets,
+                    summary: summary.into(),
+                })
+                .await
+        });
+        let request = rx.recv().await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&request.frame.body).unwrap(),
+            json!({"op":"app.confirm", "action":"approve_grant", "targets":wire_targets, "summary":summary})
+        );
+        answer(
+            &consumer,
+            request,
+            FrameType::Response,
+            json!({"op":"app.confirm", "outcome":"confirmed"}),
+        )
+        .await;
+        assert_eq!(call.await.unwrap().unwrap(), AppConfirmOutcome::Confirmed);
+    }
+}
+
+#[tokio::test]
 async fn app_confirm_drop_cancels_only_accepted_requests_even_with_a_full_writer() {
     use subc_control::AppConfirmAction::DeleteAccount;
 

@@ -1,0 +1,8 @@
+{
+  "op": "app.confirm",
+  "action": "approve_grant",
+  "targets": {
+    "count": 65
+  },
+  "summary": "Add a shared workspace"
+}

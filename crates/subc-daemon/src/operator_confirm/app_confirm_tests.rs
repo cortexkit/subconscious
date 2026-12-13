@@ -3,7 +3,7 @@ use crate::operator_apps::OperatorAppStamp;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use subc_control::{AppConfirmAction, AppConfirmReply, AppConfirmRequest};
+use subc_control::{AppConfirmAction, AppConfirmReply, AppConfirmRequest, AppConfirmTargets};
 
 const APP: &str = "alfonso-desktop";
 const PROMPT: &str = "delete your CortexKit account.\nRequested by: Alfonso Desktop";
@@ -21,6 +21,9 @@ macro_rules! sample {
         ))
     };
 }
+
+#[path = "app_confirm_grant_tests.rs"]
+mod approve_grant;
 
 struct Counted {
     calls: AtomicUsize,
@@ -88,6 +91,21 @@ fn approval_request(corr: u64) -> Frame {
     )
 }
 
+fn grant_action(targets: AppConfirmTargets, summary: &str) -> AppConfirmAction {
+    AppConfirmAction::ApproveGrant {
+        targets,
+        summary: summary.into(),
+    }
+}
+
+fn grant_request(corr: u64) -> Frame {
+    request_from_sample(
+        corr,
+        sample!("approve-grant-this-computer-request"),
+        grant_action(AppConfirmTargets::ThisComputer, SUMMARY),
+    )
+}
+
 fn request_from_sample(corr: u64, sample: &[u8], action: AppConfirmAction) -> Frame {
     let body: AppConfirmRequest = serde_json::from_slice(sample).unwrap();
     assert_eq!(body, AppConfirmRequest::new(action));
@@ -140,7 +158,7 @@ async fn app_confirm_refuses_unmarked_revoked_and_module_connections() {
     let module = f.module("module-caller", 103, "test-nonce").await;
     mark(&f, module.ctx.connection_id);
     for client in [&unmarked, &revoked, &module.ctx] {
-        for request in [request(91), approval_request(92)] {
+        for request in [request(91), approval_request(92), grant_request(93)] {
             let response = reply(&f, client, request).await;
             assert_sample::<ErrorBody>(
                 &response,
@@ -265,23 +283,35 @@ async fn app_confirm_presence_replies_match_vectors() {
         ProviderResult::Declined,
         ProviderResult::NoPresence,
     ] {
-        let (f, provider) = rig(result.clone());
-        let (client, _rx) = ctx_fn(101);
-        mark(&f, client.connection_id);
-        let reply = reply(&f, &client, request(91)).await;
-        match result {
-            ProviderResult::Approved => {
-                assert_sample::<AppConfirmReply>(&reply, FrameType::Response, sample!("confirmed"))
+        for (request, prompt) in [
+            (request(91), PROMPT),
+            (
+                grant_request(92),
+                "Approve on this computer: Add a shared workspace\nRequested by: Alfonso Desktop",
+            ),
+        ] {
+            let (f, provider) = rig_with_prompt(result.clone(), prompt);
+            let (client, _rx) = ctx_fn(101);
+            mark(&f, client.connection_id);
+            let reply = reply(&f, &client, request).await;
+            match result {
+                ProviderResult::Approved => assert_sample::<AppConfirmReply>(
+                    &reply,
+                    FrameType::Response,
+                    sample!("confirmed"),
+                ),
+                ProviderResult::Declined => assert_sample::<ErrorBody>(
+                    &reply,
+                    FrameType::Error,
+                    sample!("operator-declined"),
+                ),
+                ProviderResult::NoPresence => {
+                    assert_sample::<ErrorBody>(&reply, FrameType::Error, sample!("no-presence"))
+                }
+                _ => unreachable!(),
             }
-            ProviderResult::Declined => {
-                assert_sample::<ErrorBody>(&reply, FrameType::Error, sample!("operator-declined"))
-            }
-            ProviderResult::NoPresence => {
-                assert_sample::<ErrorBody>(&reply, FrameType::Error, sample!("no-presence"))
-            }
-            _ => unreachable!(),
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         }
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     }
 }
 
@@ -299,6 +329,8 @@ async fn app_confirm_three_declines_back_off_only_that_caller() {
     assert_sample::<ErrorBody>(&backoff, FrameType::Error, sample!("backoff"));
     let approval_backoff = reply(&f, &client, approval_request(97)).await;
     assert_sample::<ErrorBody>(&approval_backoff, FrameType::Error, sample!("backoff"));
+    let grant_backoff = reply(&f, &client, grant_request(98)).await;
+    assert_sample::<ErrorBody>(&grant_backoff, FrameType::Error, sample!("backoff"));
     assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
 
     let (other, _rx) = ctx_fn(102);

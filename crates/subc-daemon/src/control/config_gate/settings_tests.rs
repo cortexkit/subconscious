@@ -83,7 +83,9 @@ fn context() -> (
 }
 
 async fn event(rx: &mut tokio::sync::mpsc::Receiver<crate::router::OutboundFrame>) -> Value {
-    let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    // A loaded Windows runner can take several seconds to deliver a watch
+    // event; the wait is a ceiling, not a timing assertion.
+    let frame = tokio::time::timeout(Duration::from_secs(30), rx.recv())
         .await
         .unwrap()
         .unwrap()

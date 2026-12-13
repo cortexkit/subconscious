@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.139
+
+- Requires subc-daemon 0.64.13 and subc-jobobject 0.2.6 for Windows operator-app launches from the daemon's root job.
+
 ## 0.24.138
 
 - Requires subc-daemon 0.64.12, subc-control 0.50.2 and subc-client-rs 0.50.4 (`app.confirm` `approve_grant`). No change of its own.

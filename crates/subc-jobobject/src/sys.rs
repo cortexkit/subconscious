@@ -34,7 +34,7 @@ use windows_sys::Win32::{
             JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
             TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
             JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         Threading::{
@@ -82,17 +82,17 @@ const JOB_OBJECT_QUERY: u32 = 0x0004;
 /// allocation.
 const PROCESS_ID_LIST_WIDTH: usize = 256;
 
-/// A job object that owns one supervised module's whole process tree.
+/// A job object that owns a supervised process tree.
 ///
 /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` is set at creation, so dropping the last
 /// handle kills every member. That is what makes containment survive a daemon
 /// crash, where no code runs to call [`JobObject::terminate`] — the handle closes
 /// with the process and the kernel reaps the tree.
 ///
-/// Breakaway is deliberately NOT permitted: leaving `JOB_OBJECT_LIMIT_BREAKAWAY_OK`
-/// unset is what stops a child from calling `CreateProcess` with
-/// `CREATE_BREAKAWAY_FROM_JOB` and escaping. A module that could leave the job
-/// could leave its grandchildren behind, which is the whole defect.
+/// Per-module jobs leave both breakaway limits unset. Windows checks the
+/// innermost job first, so a module cannot break its children out of either job
+/// even though the [daemon's root job](crate::ensure_root_job) sets
+/// `JOB_OBJECT_LIMIT_BREAKAWAY_OK` for explicit breakaway.
 #[derive(Debug)]
 pub struct JobObject {
     handle: HANDLE,
@@ -144,8 +144,16 @@ impl JobObject {
         Ok(())
     }
 
-    /// Create a job object whose members die with it.
+    /// Create a per-module job whose members die with it and cannot break away.
     pub fn new() -> io::Result<Self> {
+        Self::with_limits(0)
+    }
+
+    pub(crate) fn new_root() -> io::Result<Self> {
+        Self::with_limits(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+    }
+
+    fn with_limits(additional_flags: u32) -> io::Result<Self> {
         // A null `SECURITY_ATTRIBUTES` gives the default descriptor and a null
         // name means unnamed, so no other process can open it to interfere.
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -153,9 +161,9 @@ impl JobObject {
             return Err(io::Error::last_os_error());
         }
 
-        // Breakaway is left unset deliberately, per the type documentation.
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | additional_flags;
         let applied = unsafe {
             SetInformationJobObject(
                 handle,

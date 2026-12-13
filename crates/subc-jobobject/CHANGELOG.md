@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6
+
+- Allow explicit Windows breakaway from the daemon root job for operator apps. Ordinary children still inherit the root job, and nested module jobs still forbid breakaway and are killed when the root closes.
+
 ## 0.2.5
 
 - Accept a protected Windows child's creation handle for suspended job assignment.

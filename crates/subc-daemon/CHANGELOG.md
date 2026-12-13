@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.13
+
+- Fix Windows `app.open` failing with access denied when the daemon's root job is installed. Requires subc-jobobject 0.2.6; supervised modules still cannot break away.
+
 ## 0.64.12
 
 - Confirm fleet grants and settings through `app.confirm` with a daemon-written prompt for this computer, every computer, or a fixed list of up to 64 computers.

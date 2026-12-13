@@ -7,13 +7,15 @@ async fn activity_bootstrap_installs_the_run_directory_ledger() {
     let config = BootstrapConfig::new(&connection_path, 0)
         .with_terminal_journal_path(scratch.path().join("terminals.jsonl"));
     let daemon = tokio::spawn(run_with_config(config));
-    tokio::time::timeout(Duration::from_secs(5), async {
+    // A cold Windows runner can take several seconds to publish, and a busy yield loop
+    // competes with the daemon's own startup tasks on this two-thread runtime.
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !connection_path.exists() {
             assert!(
                 !daemon.is_finished(),
                 "daemon must publish its connection file"
             );
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await

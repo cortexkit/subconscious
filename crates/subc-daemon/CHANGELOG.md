@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.8
+
+- Tests only: two bootstrap tests wait up to 30 s, sleeping between checks, for the daemon to publish its connection file, so a cold Windows runner no longer times them out at 5 s.
+
 ## 0.64.7
 
 - Tests only: pin user-layer `pending_plan` samples showing a capture plan in `config.modules`, `config.watch` and `config.show`, the absence of the marker for edit plans, and capture-wins when both are pending.

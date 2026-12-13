@@ -3713,13 +3713,15 @@ mod tests {
             .unwrap();
         let connection_path = config.connection_file_path.clone();
         let daemon = AbortOnDrop::new(tokio::spawn(run_with_config(config)));
-        tokio::time::timeout(Duration::from_secs(5), async {
+        // A cold Windows runner can take several seconds to publish, and a busy yield loop
+        // competes with the daemon's own startup tasks on this two-thread runtime.
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !connection_path.exists() {
                 assert!(
                     !daemon.handle.is_finished(),
                     "daemon exited before publishing"
                 );
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await

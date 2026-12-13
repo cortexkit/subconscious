@@ -9081,6 +9081,11 @@ async fn swap_cuts_new_routes_over_to_a_ready_candidate_and_drains_the_incumbent
     assert_eq!(events_of_kind(&incumbent_events, "attach"), 2);
     assert_eq!(events_of_kind(&candidate_events, "attach"), 0);
 
+    // Let the incumbent record the notice before the idle drain reaches its
+    // bounded exit wait. The daemon does not wait for a receipt, so the 25 ms
+    // fixture budget could otherwise expire before the stub is scheduled.
+    let release_closing = server.forwarding.hold_route_closing_for_test();
+
     // Ready: the swap cuts over and answers.
     fs::write(&ready_gate, b"ready").unwrap();
     assert!(read_supervisor_ack_on_stream(&mut control, 2, module_id).await);
@@ -9095,6 +9100,12 @@ async fn swap_cuts_new_routes_over_to_a_ready_candidate_and_drains_the_incumbent
     assert_eq!(events_of_kind(&incumbent_events, "attach"), 2);
 
     // The incumbent is drained as a restart, by its endpoint, and exits.
+    wait_for_stub_event(&incumbent_events, SETUP_TIMEOUT, |event| {
+        event["kind"] == "draining" && event["reason"] == "restart"
+    })
+    .await;
+    release_closing.send(()).unwrap();
+
     let closing = read_frame_timeout(&mut before_client).await;
     assert_route_lifecycle_push(
         &closing,
@@ -9113,10 +9124,6 @@ async fn swap_cuts_new_routes_over_to_a_ready_candidate_and_drains_the_incumbent
     let goodbye = read_frame_timeout(&mut before_client).await;
     assert_eq!(goodbye.header.ty, FrameType::Goodbye);
     assert_eq!(goodbye.header.channel, before.route_channel);
-    wait_for_stub_event(&incumbent_events, SETUP_TIMEOUT, |event| {
-        event["kind"] == "draining" && event["reason"] == "restart"
-    })
-    .await;
     let deadline = Instant::now() + SETUP_TIMEOUT;
     while server
         .registry

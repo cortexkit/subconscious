@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.136
+
+- Tests only: observe the swap drain notice before the fixture's short child
+  exit budget can end, without changing daemon behavior or timeouts.
+
 ## 0.24.135
 
 - On Linux, setup and upgrade install the Alfonso Desktop PDF helper when the

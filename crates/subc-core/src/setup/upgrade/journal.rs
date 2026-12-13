@@ -302,7 +302,7 @@ impl SystemUpgradeBackend {
         let destination = new_destination.as_path();
         #[cfg(target_os = "linux")]
         if target.component == Component::AlfonsoDesktop {
-            super::super::desktop::place_helper(
+            super::super::desktop::place_helpers(
                 &mut self.inventory,
                 destination,
                 &prepared.candidate,

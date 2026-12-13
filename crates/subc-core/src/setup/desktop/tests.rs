@@ -25,6 +25,7 @@ use cortexkit_release_index::{
 use cortexkit_test_support::ScratchDir;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -38,6 +39,8 @@ const PLATFORM: AlphaTarget = if cfg!(target_arch = "aarch64") {
 } else {
     AlphaTarget::LinuxX64
 };
+const PAGE_VIEW_HELPER: &str = "alfonso-desktop-page-view";
+const PDF_HELPER: &str = "alfonso-desktop-pdf";
 
 fn key() -> SigningKey {
     let seed = base64::engine::general_purpose::STANDARD
@@ -59,16 +62,33 @@ fn test_app(marker: &Path, version: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn release(root: &Path, marker: &Path, version: &str, digest: Option<&str>) -> SignedIndex {
+fn release(
+    root: &Path,
+    marker: &Path,
+    version: &str,
+    digest: Option<&str>,
+    pdf: bool,
+) -> SignedIndex {
     use zip::{write::SimpleFileOptions, ZipWriter};
     let archive = root.join(format!("{version}.zip"));
     let mut zip = ZipWriter::new(fs::File::create(&archive).unwrap());
     for (name, contents) in [
         (LINUX_APP_ID, test_app(marker, version)),
-        (HELPER, format!("helper for {version}").into_bytes()),
+        (
+            PAGE_VIEW_HELPER,
+            format!("helper for {version}").into_bytes(),
+        ),
     ] {
         zip.start_file(name, SimpleFileOptions::default()).unwrap();
         zip.write_all(&contents).unwrap();
+    }
+    if pdf {
+        zip.start_file(
+            PDF_HELPER,
+            SimpleFileOptions::default().unix_permissions(0o600),
+        )
+        .unwrap();
+        write!(zip, "PDF helper for {version}").unwrap();
     }
     zip.finish().unwrap();
     let now = SystemTime::now()
@@ -117,19 +137,31 @@ fn release(root: &Path, marker: &Path, version: &str, digest: Option<&str>) -> S
     fetched
 }
 
-fn signed_release(root: &Path, marker: &Path, version: &str) -> SignedIndex {
-    use sha2::{Digest as _, Sha256};
+fn signed_release(root: &Path, marker: &Path, version: &str, pdf: bool) -> SignedIndex {
     release(
         root,
         marker,
         version,
         Some(&format!("{:x}", Sha256::digest(test_app(marker, version)))),
+        pdf,
     )
 }
 
 fn setup(paths: &LinuxPaths, index: SignedIndex) -> Result<(), String> {
     crate::setup::SetupBackend::current(paths.ck_path())?
         .apply_desktop_fixture(ReleaseArtifactSource::from_signed_index(index, PLATFORM))
+}
+
+fn assert_helper(manifest: &Path, helper: &Path, expected: &[u8]) {
+    assert_eq!(fs::read(helper).unwrap(), expected, "{}", helper.display());
+    assert_eq!(
+        fs::metadata(helper).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    let inventory = Inventory::load(manifest, PLATFORM.label()).unwrap();
+    let row = inventory.entry_for_path("managed-binary", helper).unwrap();
+    assert_eq!(row["component"], LINUX_APP_ID);
+    assert_eq!(row["sha256"], format!("{:x}", Sha256::digest(expected)));
 }
 
 fn assert_pair(paths: &LinuxPaths, expected: &SignedIndex) {
@@ -257,6 +289,16 @@ fn desktop_requires_an_explicit_linux_request() {
 }
 
 #[test]
+fn desktop_still_requires_the_page_view_helper() {
+    let staging = ScratchDir::new("desktop-required-helper");
+    fs::write(staging.join(PDF_HELPER), b"PDF helper").unwrap();
+    assert_eq!(
+        validate_helpers(&staging.join(LINUX_APP_ID)).unwrap_err(),
+        "the Alfonso Desktop archive has no alfonso-desktop-page-view at its root"
+    );
+}
+
+#[test]
 fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     const CHILD: &str = "CK_DESKTOP_TRANSACTION_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -284,23 +326,26 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     }
     let paths = LinuxPaths::from_env().unwrap();
     let app = paths.app_install_path();
+    let page_view = app.with_file_name(PAGE_VIEW_HELPER);
+    let pdf = app.with_file_name(PDF_HELPER);
     let data = paths.data_directory();
     fs::create_dir_all(paths.ck_path().parent().unwrap()).unwrap();
     fs::write(paths.ck_path(), b"bootstrapped ck fixture").unwrap();
     let guard = ScratchDir::new("desktop-releases");
     let marker = guard.join("app-was-run");
-    let v1 = signed_release(guard.path(), &marker, "1.0.0");
-    let v2 = signed_release(guard.path(), &marker, "2.0.0");
+    let v1 = signed_release(guard.path(), &marker, "1.0.0", true);
+    let v2 = signed_release(guard.path(), &marker, "2.0.0", true);
     let manifest = data.join("installer-manifest.json");
     let hold = InstallHold::take(&manifest, "desktop test", WAIT).unwrap();
     let root = paths.release_index_dir();
 
     for digest in [None, Some("11")] {
-        let invalid = release(guard.path(), &marker, "0.1.0", digest);
+        let invalid = release(guard.path(), &marker, "0.1.0", digest, true);
         assert!(setup(&paths, invalid.clone())
             .unwrap_err()
             .contains("executable_sha256"));
-        assert!(!app.exists() && !helper_path(&app).exists() && !paths.launcher_path().exists());
+        assert!(!app.exists() && !page_view.exists() && !pdf.exists());
+        assert!(!paths.launcher_path().exists());
         assert!(!current_path(&root).exists() && !manifest.exists());
         fs::write(&app, test_app(&marker, "0.1.0")).unwrap();
         fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
@@ -308,7 +353,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
             .unwrap_err()
             .contains("executable_sha256"));
         assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "0.1.0"));
-        assert!(!helper_path(&app).exists() && !manifest.exists());
+        assert!(!page_view.exists() && !pdf.exists() && !manifest.exists());
         fs::remove_file(&app).unwrap();
     }
 
@@ -320,12 +365,14 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
             error.contains(&format!("injected desktop failure at {stage}")),
             "{error}"
         );
-        assert!(!app.exists() && !helper_path(&app).exists() && !paths.launcher_path().exists());
+        assert!(!app.exists() && !page_view.exists() && !pdf.exists());
+        assert!(!paths.launcher_path().exists());
         assert!(!current_path(&root).exists() && !manifest.exists());
     }
     setup(&paths, v1.clone()).unwrap();
     assert_pair(&paths, &v1);
-    assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 1.0.0");
+    assert_helper(&manifest, &page_view, b"helper for 1.0.0");
+    assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
     let launcher = fs::read_to_string(paths.launcher_path()).unwrap();
     assert_eq!(
         launcher.lines().find(|line| line.starts_with("Exec=")),
@@ -370,14 +417,15 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     fs::write(paths.launcher_path(), old_launcher).unwrap();
     let assert_restored = || {
         assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "1.0.0"));
-        assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 1.0.0");
+        assert_helper(&manifest, &page_view, b"helper for 1.0.0");
+        assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
         assert_eq!(fs::read(paths.launcher_path()).unwrap(), old_launcher);
         assert_eq!(fs::read(&manifest).unwrap(), old_inventory);
         assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
         assert_pair(&paths, &v1);
     };
     for digest in [None, Some("23")] {
-        let invalid = release(guard.path(), &marker, "1.5.0", digest);
+        let invalid = release(guard.path(), &marker, "1.5.0", digest, true);
         assert!(staged_upgrade(&paths, invalid, false)
             .unwrap_err()
             .contains("executable_sha256"));
@@ -396,7 +444,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
 
     staged_upgrade(&paths, v2.clone(), true).unwrap();
     assert_pair(&paths, &v2);
-    assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 2.0.0");
+    assert_helper(&manifest, &page_view, b"helper for 2.0.0");
+    assert_helper(&manifest, &pdf, b"PDF helper for 2.0.0");
     assert_eq!(fs::read_to_string(paths.launcher_path()).unwrap(), launcher);
     #[cfg(feature = "test-support")]
     let hold = {
@@ -424,7 +473,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         let undo = crate::window::UndoReport::run(None, crate::window::UndoAction::Undo);
         assert_eq!(undo.exit(), 0, "{}", undo.human());
         assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "1.0.0"));
-        assert_eq!(fs::read(helper_path(&app)).unwrap(), b"helper for 1.0.0");
+        assert_helper(&manifest, &page_view, b"helper for 1.0.0");
+        assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
         assert_eq!(fs::read_link(current_path(&root)).unwrap(), generation);
         assert_pair(&paths, &v1);
         let hold = InstallHold::take(&manifest, "desktop test", WAIT).unwrap();
@@ -453,7 +503,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     inventory.start_transaction().unwrap();
     super::super::uninstall::remove_desktop(&mut inventory, &mut Default::default()).unwrap();
     inventory.commit_transaction(&mut recovery).unwrap();
-    assert!(!app.exists() && !helper_path(&app).exists() && !paths.launcher_path().exists());
+    assert!(!app.exists() && !page_view.exists() && !pdf.exists());
+    assert!(!paths.launcher_path().exists());
     assert_eq!(
         current_generation(&root).unwrap(),
         current,
@@ -475,24 +526,50 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     .unwrap();
     super::super::index_publication::unpublish(&mut inventory).unwrap();
     inventory.commit_transaction(&mut recovery).unwrap();
-    assert!(!app.exists() && !helper_path(&app).exists() && !paths.launcher_path().exists());
+    assert!(!app.exists() && !page_view.exists() && !pdf.exists());
+    assert!(!paths.launcher_path().exists());
     super::super::index_publication::remove_after_uninstall(&manifest).unwrap();
     assert!(!root.exists());
 
-    fs::write(&app, test_app(&marker, "1.0.0")).unwrap();
+    let legacy = signed_release(guard.path(), &marker, "0.9.0", false);
+    fs::write(&app, test_app(&marker, "0.9.0")).unwrap();
     fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
     let unowned = observe_unowned_binaries(
         Component::AlfonsoDesktop,
         &data.join("bin"),
         &inventory,
-        &v1,
+        &legacy,
         PLATFORM,
     );
     assert_eq!(unowned.len(), 1);
     assert_eq!(unowned[0].path, app);
     assert_eq!(unowned[0].version, None);
-    setup(&paths, v1.clone()).unwrap();
-    assert_pair(&paths, &v1);
+    setup(&paths, legacy.clone()).unwrap();
+    assert_pair(&paths, &legacy);
+    assert_helper(&manifest, &page_view, b"helper for 0.9.0");
+    let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
+    assert!(!pdf.exists());
+    assert!(!inventory.owns_path("managed-binary", &pdf));
+
+    fs::write(&pdf, b"unowned PDF helper").unwrap();
+    let refusal = super::super::text::unowned_binary_refusal(&pdf);
+    let legacy_inventory = fs::read(&manifest).unwrap();
+    assert!(staged_upgrade(&paths, v2.clone(), false)
+        .unwrap_err()
+        .contains(&refusal));
+    assert_pair(&paths, &legacy);
+    assert_helper(&manifest, &page_view, b"helper for 0.9.0");
+    assert_eq!(fs::read(&manifest).unwrap(), legacy_inventory);
+    assert_eq!(fs::read(&pdf).unwrap(), b"unowned PDF helper");
+
+    inventory.start_transaction().unwrap();
+    super::super::uninstall::remove_desktop(&mut inventory, &mut Default::default()).unwrap();
+    inventory.commit_transaction(&mut recovery).unwrap();
+    assert!(!app.exists() && !page_view.exists());
+    assert_eq!(fs::read(&pdf).unwrap(), b"unowned PDF helper");
+    assert!(setup(&paths, v2).unwrap_err().contains(&refusal));
+    assert!(!app.exists() && !page_view.exists());
+    assert_eq!(fs::read(&pdf).unwrap(), b"unowned PDF helper");
     assert!(!marker.exists(), "setup or upgrade ran the app");
     drop(hold);
 }

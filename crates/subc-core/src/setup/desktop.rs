@@ -22,21 +22,49 @@ use super::{
 #[cfg(test)]
 mod tests;
 
-pub(super) const HELPER: &str = "alfonso-desktop-page-view";
 pub(super) const LAUNCHER_KIND: &str = "desktop-launcher";
 
-pub(super) fn helper_path(app: &Path) -> PathBuf {
-    app.with_file_name(HELPER)
+struct Helper {
+    name: &'static str,
+    missing_error: Option<&'static str>,
 }
 
-pub(super) fn validate_helper(candidate: &Path) -> Result<(), String> {
-    let helper = helper_path(candidate);
-    if !helper.is_file() {
-        return Err(format!(
-            "the Alfonso Desktop archive has no {HELPER} at its root"
-        ));
+const HELPERS: [Helper; 2] = [
+    Helper {
+        name: "alfonso-desktop-page-view",
+        missing_error: Some("the Alfonso Desktop page view helper is missing"),
+    },
+    Helper {
+        name: "alfonso-desktop-pdf",
+        missing_error: None,
+    },
+];
+
+pub(super) fn helper_paths(app: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    HELPERS.iter().map(|helper| app.with_file_name(helper.name))
+}
+
+pub(super) fn validate_helpers(candidate: &Path) -> Result<(), String> {
+    for helper in HELPERS {
+        let path = candidate.with_file_name(helper.name);
+        if helper.missing_error.is_some() {
+            if !path.is_file() {
+                return Err(format!(
+                    "the Alfonso Desktop archive has no {} at its root",
+                    helper.name
+                ));
+            }
+        } else if !path.try_exists().map_err(|error| {
+            format!(
+                "could not inspect staged helper {}: {error}",
+                path.display()
+            )
+        })? {
+            continue;
+        }
+        file_modes::set_new_file_mode(&path, 0o755)?;
     }
-    file_modes::set_new_file_mode(&helper, 0o755)
+    Ok(())
 }
 
 fn owns_binary(inventory: &Inventory, path: &Path) -> bool {
@@ -67,7 +95,7 @@ pub(super) fn install(
                 .ok_or("Alfonso Desktop placement requires an install transaction")?
                 .replace(&app, &fetched.candidate)?;
         }
-        place_helper(inventory, &app, &fetched.candidate)?;
+        place_helpers(inventory, &app, &fetched.candidate)?;
         fault("placement")?;
         let acceptance = source.acceptance(component, LINUX_APP_ID)?;
         source.verify(&app, &acceptance)?;
@@ -102,32 +130,47 @@ pub(super) fn install(
     )
 }
 
-pub(super) fn place_helper(
+pub(super) fn place_helpers(
     inventory: &mut Inventory,
     app: &Path,
     candidate: &Path,
 ) -> Result<(), String> {
-    let destination = helper_path(app);
-    let source = helper_path(candidate);
-    let digest =
-        files::digest(&source)?.ok_or("the Alfonso Desktop page view helper is missing")?;
-    let installed = files::digest(&destination)?;
+    for helper in HELPERS {
+        let source = candidate.with_file_name(helper.name);
+        let digest = match (files::digest(&source)?, helper.missing_error) {
+            (Some(digest), _) => digest,
+            (None, Some(error)) => return Err(error.into()),
+            (None, None) => continue,
+        };
+        let destination = app.with_file_name(helper.name);
+        place_helper(inventory, &destination, &source, digest)?;
+    }
+    Ok(())
+}
+
+fn place_helper(
+    inventory: &mut Inventory,
+    destination: &Path,
+    source: &Path,
+    digest: String,
+) -> Result<(), String> {
+    let installed = files::digest(destination)?;
     if installed.is_some()
         && installed.as_ref() != Some(&digest)
-        && !owns_binary(inventory, &destination)
+        && !owns_binary(inventory, destination)
     {
-        return Err(super::text::unowned_binary_refusal(&destination));
+        return Err(super::text::unowned_binary_refusal(destination));
     }
     inventory
         .transaction()
         .ok_or("Alfonso Desktop placement requires an install transaction")?
-        .replace(&destination, &source)?;
-    if inventory.owns_path("managed-binary", &destination) {
-        return inventory.update_owned_string("managed-binary", &destination, "sha256", digest);
+        .replace(destination, source)?;
+    if inventory.owns_path("managed-binary", destination) {
+        return inventory.update_owned_string("managed-binary", destination, "sha256", digest);
     }
     inventory.record(
         "managed-binary",
-        &destination,
+        destination,
         Map::from_iter([
             ("component".into(), Value::String(LINUX_APP_ID.into())),
             ("sha256".into(), Value::String(digest)),

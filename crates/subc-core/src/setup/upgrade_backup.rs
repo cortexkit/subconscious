@@ -260,7 +260,9 @@ pub fn plan_backup(
         }
         #[cfg(target_os = "linux")]
         if target.component == super::model::Component::AlfonsoDesktop {
-            backup.file(super::desktop::helper_path(&found.destination), false, true);
+            for path in super::desktop::helper_paths(&found.destination) {
+                backup.file(path, false, true);
+            }
         }
         if target.is_self_replacing() {
             backup.file(super::ckni::link_path(&found.destination), false, false);

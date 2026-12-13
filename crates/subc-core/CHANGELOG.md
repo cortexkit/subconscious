@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.135
+
+- On Linux, setup and upgrade install the Alfonso Desktop PDF helper when the
+  release archive includes it. Archives without it still work, and upgrade
+  undo restores the previous helper state.
+
 ## 0.24.134
 
 - Requires subc-daemon 0.64.5 (published project-layer edit plan samples).

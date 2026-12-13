@@ -287,7 +287,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
     })?;
     #[cfg(target_os = "linux")]
     if target.component == super::model::Component::AlfonsoDesktop {
-        super::desktop::validate_helper(&candidate).map_err(|reason| {
+        super::desktop::validate_helpers(&candidate).map_err(|reason| {
             UpgradeAssetError::Extraction {
                 asset: names.archive.clone(),
                 reason,

@@ -154,9 +154,9 @@ pub(super) fn remove_desktop(
     let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
         .map_err(|error| error.to_string())?;
     let app = paths.app_install_path();
-    for path in [&app, &super::desktop::helper_path(&app)] {
+    for path in std::iter::once(app.clone()).chain(super::desktop::helper_paths(&app)) {
         for kind in super::components::OWNED_BINARY_KINDS {
-            remove_owned_path(kind, path, inventory, report)?;
+            remove_owned_path(kind, &path, inventory, report)?;
         }
     }
     remove_desktop_launchers(inventory, report)

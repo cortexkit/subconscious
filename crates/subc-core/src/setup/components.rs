@@ -470,7 +470,7 @@ impl ReleaseArtifactSource {
         file_modes::set_new_file_mode(&candidate, 0o755)?;
         #[cfg(target_os = "linux")]
         if component == Component::AlfonsoDesktop {
-            super::desktop::validate_helper(&candidate)?;
+            super::desktop::validate_helpers(&candidate)?;
         }
         fetched.candidate = candidate;
         fetched.archive_sha256 = expected;

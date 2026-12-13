@@ -1026,7 +1026,9 @@ or the kept index pair.
 On Linux, `ck setup alfonso-desktop` is opt-in. It installs the per-user app
 and a desktop entry that reopens it through `ck app open alfonso-desktop`.
 `ck upgrade` updates the app. The install path is
-`<install home>/apps/alfonso-desktop/alfonso-desktop`. Trust comes from the
+`<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and upgrade place
+the required `alfonso-desktop-page-view` and, when included in the release
+archive, `alfonso-desktop-pdf` alongside the app. Trust comes from the
 signature and the executable digest, not the paths or their ownership. After a
 module-only upgrade the installed app can still match an older generation in
 the shared kept index, subject to the same current admission and app policy.

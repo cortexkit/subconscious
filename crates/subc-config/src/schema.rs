@@ -121,6 +121,7 @@ impl Schema {
             HintLocation::Other,
             None,
             false,
+            None,
         )?;
         validate_table_groups(&normalized, "", &mut BTreeMap::new())?;
         let result = Self { normalized };
@@ -190,6 +191,9 @@ impl Schema {
         if layer == Layer::Default {
             return Err(refusal(RefusalCode::LayerForbidden, "", context));
         }
+        if layer == Layer::Fleet {
+            validate_fleet(&self.normalized, value, "", context)?;
+        }
         validate(&self.normalized, value, "", Some(layer), true, context)
     }
     /// Module-side helper for the normative merge table. Call separately for
@@ -224,6 +228,9 @@ impl Schema {
                 return Err(at_layer(refusal(RefusalCode::LayerForbidden, "", context)));
             }
             previous = proposal.layer;
+            if proposal.layer == Layer::Fleet {
+                validate_fleet(&self.normalized, &proposal.value, "", context).map_err(at_layer)?;
+            }
             validate(
                 &overlay_schema(&self.normalized, &effective, &proposal.value),
                 &proposal.value,
@@ -678,9 +685,23 @@ fn validate_setting_hints(
     location: HintLocation,
     inherited: Option<u8>,
     ancestor_hidden: bool,
+    ancestor_fleet: Option<&str>,
 ) -> Result<(), Refusal> {
     let setting = location == HintLocation::Setting;
     let hidden = ancestor_hidden || node.get("x-ck-hidden").is_some();
+    let fleet = if let Some(mark) = node.get("x-ck-fleet") {
+        if !setting || mark != true || ancestor_fleet.is_some() {
+            return Err(schema_error(path));
+        }
+        Some(path)
+    } else {
+        ancestor_fleet
+    };
+    if let Some(marked_path) = fleet {
+        if credential(node) || node.get("x-ck-bound").is_some() {
+            return Err(schema_error(marked_path));
+        }
+    }
     if let Some(mark) = node.get("x-ck-safety") {
         if !setting || hidden {
             return Err(schema_error(path));
@@ -793,7 +814,7 @@ fn validate_setting_hints(
                 } else {
                     HintLocation::Other
                 };
-                validate_setting_hints(root, child, &path, location, level, hidden)?;
+                validate_setting_hints(root, child, &path, location, level, hidden, fleet)?;
             }
         }
     }
@@ -819,6 +840,7 @@ fn validate_setting_hints(
                     location,
                     level,
                     hidden,
+                    fleet,
                 )?;
             }
         }
@@ -854,6 +876,7 @@ fn validate_setting_hints(
                 location,
                 level,
                 hidden,
+                fleet,
             )?;
         }
     }
@@ -1212,6 +1235,36 @@ fn schema_contains_credential(s: &Value) -> bool {
             .is_some_and(|branches| branches.iter().any(schema_contains_credential))
 }
 
+fn validate_fleet(
+    s: &Value,
+    value: &Value,
+    path: &str,
+    c: &ValidationContext,
+) -> Result<(), Refusal> {
+    if s["x-ck-fleet"] == true {
+        return Ok(());
+    }
+    // Structural ancestors carry the overlay to a named setting. An empty root
+    // has no edits; an empty object at a setting can create that object.
+    if let Some(object) = value
+        .as_object()
+        .filter(|object| can_contain_named_settings(s) && (path.is_empty() || !object.is_empty()))
+    {
+        // Report the same first forbidden key even in builds using preserve_order.
+        for (key, value) in object.iter().collect::<BTreeMap<_, _>>() {
+            validate_fleet(
+                child_schema(s, key).unwrap_or(&Value::Null),
+                value,
+                &pointer(path, key),
+                c,
+            )?;
+        }
+        Ok(())
+    } else {
+        Err(refusal(RefusalCode::LayerForbidden, path, c))
+    }
+}
+
 fn validate(
     s: &Value,
     value: &Value,
@@ -1240,7 +1293,8 @@ fn validate(
     if contains_expansion(value) {
         return Err(broke(RefusalRule::Expansion));
     }
-    if let Some(layer) = layer.filter(|&layer| layer != Layer::Default) {
+    // Fleet uses x-ck-fleet, not the file-layer allowlist.
+    if let Some(layer) = layer.filter(|&layer| !matches!(layer, Layer::Default | Layer::Fleet)) {
         if let Some(layers) = s.get("x-ck-layers").and_then(Value::as_array) {
             if !layers.contains(&serde_json::to_value(layer).expect("layer enum")) {
                 return Err(refusal(RefusalCode::LayerForbidden, path, c));
@@ -1590,16 +1644,17 @@ fn merge(
             && higher.get(&key).is_some()
             && lower.get(&key) != higher.get(&key)
         {
-            // Editing any field in a variant fixes it for higher layers, even
-            // when that edit inherits the discriminator from the default.
+            // Editing any field fixes the variant, even without an explicit
+            // discriminator. User can still replace a fleet-supplied variant.
+            let fixes_variant = |&source| {
+                source != Layer::Default && (layer != Layer::User || source != Layer::Fleet)
+            };
             let prefix = format!("{path}/");
-            if sources
-                .get(path)
-                .is_some_and(|&source| source != Layer::Default)
+            if sources.get(path).is_some_and(fixes_variant)
                 || sources
                     .range(prefix.clone()..)
                     .take_while(|(p, _)| p.starts_with(&prefix))
-                    .any(|(_, &source)| source != Layer::Default)
+                    .any(|(_, source)| fixes_variant(source))
             {
                 return Err(refusal(RefusalCode::ValueInvalid, &pointer(path, &key), c));
             }
@@ -2048,6 +2103,209 @@ mod tests {
         let refusal = Schema::new(declaration).unwrap_err();
         assert_eq!(refusal.code, RefusalCode::SchemaInvalid);
         assert_eq!(refusal.path, path);
+    }
+
+    #[test]
+    fn fleet_overlay_sets_only_marked_settings_and_user_wins() {
+        let mut leaf = field("integer", json!(1));
+        leaf["x-ck-fleet"] = json!(true);
+        leaf["x-ck-layers"] = json!(["user"]);
+        leaf["x-ck-apply"] = json!("module_restart");
+        let mut group = object(json!({"value": field("integer", json!(2))}));
+        group["x-ck-fleet"] = json!(true);
+        let s = schema(json!({"group": {
+            "type":"object", "unevaluatedProperties":false,
+            "properties":{
+                "marked/leaf~": leaf, "shared": group,
+                "local": field("integer", json!(3)), "z": field("boolean", json!(false))
+            }
+        }}));
+        let c = context();
+        let fleet = LayerValue::new(
+            Layer::Fleet,
+            json!({"group":{"marked/leaf~": 10, "shared":{"value":20}}}),
+        );
+        s.validate_layer(Layer::Fleet, &fleet.value, &c).unwrap();
+        let reviewed = s.review_tuple(std::slice::from_ref(&fleet), &c).unwrap();
+        assert_eq!(reviewed.effective["group"]["marked/leaf~"], 10);
+        assert_eq!(reviewed.sources["/group/marked~1leaf~0"], Layer::Fleet);
+
+        let user = LayerValue::new(Layer::User, json!({"group":{"marked/leaf~":11,"local":4}}));
+        let reviewed = s.review_tuple(&[fleet.clone(), user.clone()], &c).unwrap();
+        assert_eq!(
+            reviewed.effective,
+            json!({"group":{"marked/leaf~":11,"shared":{"value":20},"local":4,"z":false}})
+        );
+        assert_eq!(reviewed.sources["/group/marked~1leaf~0"], Layer::User);
+        assert_eq!(reviewed.sources["/group/shared/value"], Layer::Fleet);
+        assert_eq!(reviewed.sources["/group/z"], Layer::Default);
+        assert_eq!(
+            s.review_tuple(&[user, fleet], &c).unwrap_err().code,
+            RefusalCode::LayerForbidden
+        );
+
+        let bad = json!({"group":{"marked/leaf~":10, "z":true, "local":4}});
+        let error = s
+            .review_tuple_attributed(&[LayerValue::new(Layer::Fleet, bad.clone())], &c)
+            .unwrap_err();
+        assert_eq!(error.layer, Some(Layer::Fleet));
+        assert_eq!(error.refusal.code, RefusalCode::LayerForbidden);
+        assert_eq!(error.refusal.path, "/group/local");
+        assert_eq!(s.validate_layer(Layer::Fleet, &bad, &c), Err(error.refusal));
+
+        let invalid = LayerValue::new(Layer::Fleet, json!({"group":{"shared":{"value":false}}}));
+        let error = s.review_tuple(&[invalid], &c).unwrap_err();
+        assert_eq!(error.code, RefusalCode::ValueInvalid);
+        assert_eq!(error.path, "/group/shared/value");
+    }
+
+    #[test]
+    fn fleet_hint_changes_schema_digest_and_resolves_named_use_sites() {
+        let mut declaration = display_schema(json!({"limit":{"$ref":"#/$defs/limit"}}));
+        declaration["$defs"] = json!({"limit":field("integer", json!(1))});
+        let baseline = Schema::new(declaration.clone()).unwrap();
+        declaration["$defs"]["limit"]["x-ck-fleet"] = json!(true);
+        let marked = Schema::new(declaration).unwrap();
+        assert_eq!(
+            marked.normalized()["properties"]["limit"]["x-ck-fleet"],
+            true
+        );
+        assert_ne!(baseline.digest().unwrap(), marked.digest().unwrap());
+        assert_eq!(baseline.settings_defaults(), marked.settings_defaults());
+    }
+
+    #[test]
+    fn fleet_hint_requires_true_on_a_named_setting() {
+        let mut leaf = field("integer", json!(1));
+        for value in [json!(false), json!("true"), Value::Null] {
+            leaf["x-ck-fleet"] = value;
+            display_refused_at(display_schema(json!({"limit":leaf})), "/limit");
+        }
+        let mut root = display_schema(json!({}));
+        root["x-ck-fleet"] = json!(true);
+        display_refused_at(root, "");
+
+        leaf["x-ck-fleet"] = json!(true);
+        let mut list = field("array", json!([]));
+        list["items"] = leaf.clone();
+        display_refused_at(display_schema(json!({"list": list})), "/list/items");
+        let map =
+            json!({"type":"object","unevaluatedProperties":false,"patternProperties":{"^a":leaf}});
+        display_refused_at(
+            display_schema(json!({"map":map})),
+            "/map/patternProperties/^a",
+        );
+
+        let mut group = object(json!({"nested":leaf}));
+        group["x-ck-fleet"] = json!(true);
+        display_refused_at(display_schema(json!({"group":group})), "/group/nested");
+    }
+
+    #[test]
+    fn fleet_hint_refuses_credentials_and_bounds_on_or_below_the_mark() {
+        let mut bounded = field("integer", json!(1));
+        bounded["x-ck-bound"] = json!("raise_only");
+        for mut field in [credential_field(), bounded] {
+            let mut list = self::field("array", json!([]));
+            list["items"] = object(json!({"restricted":field}));
+            list["x-ck-fleet"] = json!(true);
+            display_refused_at(display_schema(json!({"list":list})), "/list");
+
+            field["x-ck-fleet"] = json!(true);
+            display_refused_at(display_schema(json!({"restricted":field})), "/restricted");
+        }
+    }
+
+    #[test]
+    fn fleet_opaque_setting_is_validated_as_a_whole() {
+        let mut opaque = field("object", json!({"number":1}));
+        opaque["x-ck-kind"] = json!("json");
+        opaque["x-ck-fleet"] = json!(true);
+        opaque["properties"] = json!({"number":{"type":"integer"}});
+        let s = schema(json!({"opaque":opaque}));
+        let good = LayerValue::new(Layer::Fleet, json!({"opaque":{"number":2}}));
+        let result = s.review_tuple(&[good], &context()).unwrap();
+        assert_eq!(result.effective["opaque"], json!({"number":2}));
+        assert_eq!(result.sources["/opaque"], Layer::Fleet);
+        let bad = LayerValue::new(Layer::Fleet, json!({"opaque":{"number":"bad"}}));
+        assert_eq!(
+            s.review_tuple(&[bad], &context()).unwrap_err().code,
+            RefusalCode::ValueInvalid
+        );
+        opaque["properties"]["number"]["x-ck-fleet"] = json!(true);
+        display_refused_at(
+            display_schema(json!({"opaque":opaque})),
+            "/opaque/properties/number",
+        );
+    }
+
+    #[test]
+    fn fleet_variant_can_be_replaced_by_user_but_not_workspace_or_project() {
+        let branch = |tag: &str, member: &str| {
+            let mut kind = field("string", json!(tag));
+            kind["const"] = json!(tag);
+            let mut b = object(json!({"kind":kind, member:field("integer", json!(1))}));
+            b["required"] = json!(["kind"]);
+            b
+        };
+        let s = schema(json!({"choice":{
+            "oneOf":[branch("a", "left"), branch("b", "right")],
+            "default":{"kind":"a","left":1}, "x-ck-fleet":true
+        }}));
+        let fleet = LayerValue::new(Layer::Fleet, json!({"choice":{"kind":"b","right":2}}));
+        let replacement = json!({"choice":{"kind":"a","left":3}});
+        let user = LayerValue::new(Layer::User, replacement.clone());
+        let reviewed = s
+            .review_tuple(&[fleet.clone(), user.clone()], &context())
+            .unwrap();
+        assert_eq!(reviewed.effective, replacement);
+        assert_eq!(reviewed.sources["/choice/kind"], Layer::User);
+        assert!(!reviewed.sources.contains_key("/choice/right"));
+
+        for layer in [Layer::Workspace, Layer::Project] {
+            for lower in [
+                fleet.clone(),
+                LayerValue::new(Layer::User, fleet.value.clone()),
+            ] {
+                let error = s
+                    .review_tuple_attributed(
+                        &[lower, LayerValue::new(layer, replacement.clone())],
+                        &context(),
+                    )
+                    .unwrap_err();
+                assert_eq!(error.layer, Some(layer));
+                assert_eq!(error.refusal.code, RefusalCode::ValueInvalid);
+                assert_eq!(error.refusal.path, "/choice/kind");
+            }
+        }
+    }
+
+    #[test]
+    fn fleet_preserves_workspace_and_project_credential_checks() {
+        let mut enabled = field("boolean", json!(false));
+        enabled["x-ck-fleet"] = json!(true);
+        let s = schema(json!({"enabled":enabled, "key":credential_field()}));
+        let fleet = LayerValue::new(Layer::Fleet, json!({"enabled":true}));
+        let key = json!({"vault_ref":"user-key"});
+        let user = LayerValue::new(Layer::User, json!({"key":key}));
+        let mut c = context();
+        c.project_credentials
+            .insert(digest(PURPOSE_VALUE, &key).unwrap());
+        for layer in [Layer::Workspace, Layer::Project] {
+            let error = s
+                .review_tuple_attributed(
+                    &[
+                        fleet.clone(),
+                        user.clone(),
+                        LayerValue::new(layer, user.value.clone()),
+                    ],
+                    &c,
+                )
+                .unwrap_err();
+            assert_eq!(error.layer, Some(layer));
+            assert_eq!(error.refusal.code, RefusalCode::CredentialShared);
+            assert_eq!(error.refusal.path, "/key");
+        }
     }
 
     fn inherits_field() -> Value {

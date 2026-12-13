@@ -265,6 +265,23 @@ test("review refuses unknown layers rather than passing them to a merger", async
   expect(r.config.state).toEqual({ state: "unknown", rawState: "future_layer", view: undefined });
 });
 
+test("fleet snapshots and sources are known to review and delivery", async () => {
+  const views: ConfigView[] = [];
+  const r = rig({ review: (request) => {
+    if (request.base) views.push(request.base);
+    expect(request.layers[0]?.layer).toBe("fleet");
+    return { op: "config.review", fields: [], refusals: [] };
+  } });
+  const { active }: { active: ConfigView } = JSON.parse(readFileSync(join(import.meta.dir,
+    "../../../vectors/config-settings-v1/fleet-layer.get.reply.json"), "utf8"));
+  await r.config.review({ op: "config.review", base_generation: 3, base: active, layers: active.layers });
+  expect(views).toEqual([active]);
+  r.reply(active);
+  await r.config.refresh();
+  expect(r.applied).toEqual([active]);
+  expect(r.config.state?.state).toBe("active");
+});
+
 test("not_delivery_target keeps the view without gating or retrying until config.changed refresh", async () => {
   const r = rig();
   r.fail("config.applied", "not_delivery_target");

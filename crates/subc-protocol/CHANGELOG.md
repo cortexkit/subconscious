@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.1
+
+- Recognize `fleet` as a known layer in configuration snapshots and sources.
+
 ## 0.40.0
 
 - Declare which operations are routine without changing the encoding for

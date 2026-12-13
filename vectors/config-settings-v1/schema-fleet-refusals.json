@@ -1,0 +1,91 @@
+{
+  "bound_below_mark": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-fleet: /limits"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "limits": {
+          "properties": {
+            "daily": {
+              "default": 10,
+              "description": "Daily limit",
+              "type": "integer",
+              "x-ck-bound": "raise_only"
+            }
+          },
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-fleet": true
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "false_mark": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-fleet: /limits"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "limits": {
+          "properties": {
+            "daily": {
+              "default": 10,
+              "description": "Daily limit",
+              "type": "integer"
+            }
+          },
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-fleet": false
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "nested_mark": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-fleet: /limits/daily"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "limits": {
+          "properties": {
+            "daily": {
+              "default": 10,
+              "description": "Daily limit",
+              "type": "integer",
+              "x-ck-fleet": true
+            }
+          },
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-fleet": true
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  }
+}

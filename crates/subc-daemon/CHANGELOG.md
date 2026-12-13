@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.64.10
+
+- Validate and preserve the `x-ck-fleet` hint in module declarations. The daemon
+  does not send a fleet settings layer yet.
+
 ## 0.64.9
 
 - Tests only: record catalog list and watch vectors across a supervised replacement drain, including the route refusal while the replacement warms.

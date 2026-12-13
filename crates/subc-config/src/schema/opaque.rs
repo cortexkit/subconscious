@@ -20,6 +20,7 @@ pub(super) fn normalize(
         let bad = || schema_error(&here);
         match key.as_str() {
             "x-ck-absent" => return Err(bad()),
+            "x-ck-fleet" if !leaf => return Err(schema_error(path)),
             "x-ck-kind" | "x-ck-bound" | "x-ck-options" | "x-ck-action" | "x-ck-level" if !leaf => {
                 return Err(bad());
             }
@@ -27,7 +28,7 @@ pub(super) fn normalize(
             | "x-ck-apply" | "x-ck-required" | "x-ck-ordering" | "x-ck-setup" | "x-ck-section"
             | "x-ck-order" | "x-ck-level" | "default" | "const" => {}
             "x-ck-requires" | "x-ck-platforms" | "x-ck-shown-when" | "x-ck-hidden"
-            | "x-ck-needs-fleet" | "x-ck-safety" | "x-ck-inherits"
+            | "x-ck-fleet" | "x-ck-needs-fleet" | "x-ck-safety" | "x-ck-inherits"
                 if leaf => {}
             "description" | "title" | "$comment" if value.is_string() => {}
             "deprecated" | "readOnly" | "writeOnly" if value.is_boolean() => {}

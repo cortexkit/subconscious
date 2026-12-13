@@ -260,6 +260,20 @@ fn config_wire_applied_and_changed_golden() {
 }
 
 #[test]
+fn config_wire_fleet_snapshot_and_source_round_trip() {
+    let wire: Value = serde_json::from_str(include_str!(
+        "../../../vectors/config-settings-v1/fleet-layer.get.reply.json"
+    ))
+    .unwrap();
+    let reply: ConfigGetReply = serde_json::from_value(wire.clone()).unwrap();
+    let active = reply.active.as_ref().unwrap();
+    assert_eq!(active.layers[0].layer, ConfigLayer::Fleet);
+    assert_eq!(active.layers[0].layer.known_layer(), Some(Layer::Fleet));
+    assert_eq!(active.sources["/limit"], Layer::Fleet);
+    assert_eq!(serde_json::to_value(reply).unwrap(), wire);
+}
+
+#[test]
 fn config_wire_unknown_result_layer_and_status_never_grant() {
     let request = ConfigAppliedRequest::new(
         4,

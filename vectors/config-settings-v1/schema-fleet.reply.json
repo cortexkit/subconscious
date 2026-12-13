@@ -1,0 +1,36 @@
+{
+  "module_id": "sample-fleet",
+  "op": "config.schema",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "limits": {
+        "properties": {
+          "daily": {
+            "default": 10,
+            "description": "Daily limit",
+            "type": "integer",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        },
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "live",
+        "x-ck-fleet": true,
+        "x-ck-layers": [
+          "user"
+        ]
+      }
+    },
+    "type": "object",
+    "unevaluatedProperties": false,
+    "x-ck-apply": "live",
+    "x-ck-layers": [
+      "user"
+    ]
+  },
+  "schema_digest": "sha256:296e590d76c7260720a273588f179d22b1f78fb5f7ee616442f8d114eedebb79"
+}

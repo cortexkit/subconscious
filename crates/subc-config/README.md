@@ -52,7 +52,7 @@ neither `null` nor an empty array means absent.
 Structural policies propagate; children may narrow layers, not widen them.
 Apply transitions must agree or increase disruption (live to a deferred transition, or a
 transition to daemon restart). `new_sessions` counts as `live` here: either may hold children of
-any kind. Process-wide restart fields are user-only.
+any kind. Of the file layers, only `user` can set process-wide restart fields.
 
 The apply kinds are `live`, `module_restart`, `daemon_restart`, `next_supervision`, `route_rebind`,
 `new_sessions`. A `new_sessions` change is delivered at once, exactly like `live`, but the module
@@ -116,11 +116,28 @@ must match exactly, including their presence and the order of array entries.
 For a scalar override without a default, declare `x-ck-required: false` to
 allow it to be absent.
 
-Allowed layers are user, workspace, project, in that order; defaults sit below user. There is no
-agent layer. Canonical project/workspace root identity, registry mappings, shared-root deduplication
-and completeness of the affected project set are snapshot responsibilities of the caller, not path
-lookups performed by this crate. Re-review **every affected approved project tuple** when a lower
-layer changes, even when the changeset does not edit that project's file.
+`x-ck-fleet: true` allows a named setting, including an entire object, to receive a
+fleet-wide value. Only `true` is accepted. Do not mark the root, anonymous item/map
+schemas or union branches, a setting inside an already marked object, or anything
+that is or contains a credential reference or a node with `x-ck-bound`. The hint is
+part of the schema digest and is independent of `x-ck-layers`, which lists only file
+layers. Older readers refuse the hint, so declare it only once the running core accepts it.
+
+Layers in ascending precedence:
+
+| Layer | Source |
+| --- | --- |
+| `default` | Schema defaults |
+| `fleet` | All computers, for settings marked `x-ck-fleet` |
+| `user` | The computer's own settings file |
+| `workspace` | A workspace settings file |
+| `project` | A project settings file |
+
+There is no agent layer. When building a snapshot, the caller resolves canonical
+project and workspace roots, maps registered projects to workspaces, includes a shared
+root only once, and enumerates all affected projects. This crate does not look up paths.
+Re-review **the approved settings for every affected project** when a lower layer
+changes, even when the changeset does not edit that project's file.
 
 Layer overlays inherit absent keys and source attribution. Objects/maps deep-merge; `{}` does not
 clear them. Arrays replace in order, including `[]`, with complete items and no id-based merge.
@@ -132,7 +149,8 @@ either list titled string values (below) or describe tagged object variants. Eac
 must have a unique required const discriminator. The first layer to set a tagged union
 may select a different variant and replace the schema default wholesale, or deep-merge into the
 default's variant. A lower layer's edits to any field in a variant fix it for higher layers, even
-if the lower layer does not set the discriminator explicitly.
+if the lower layer does not set the discriminator explicitly. The `user` layer can still replace
+a variant set only by `fleet`.
 
 For a string picker with human-readable labels, declare `type: "string"` and put at least two
 titled constants in `oneOf`. Each branch has a unique string `const`, a `title`, and optionally
@@ -159,7 +177,8 @@ Full effective schema and cross-field checks remain mandatory in the module's re
 shared helper's type/enum/range/required checks do not replace a full draft 2020-12 validator.
 
 Declare `"x-ck-kind": "json"` to treat a value as one opaque field. The settings key is still
-managed, but the module owns the value's inner keys. The user layer replaces the whole value;
+managed, but the module owns the value's inner keys. The user layer (or fleet for a marked field)
+replaces the whole value;
 workspace and project writes give `layer_forbidden` at the field. Review diffs likewise report
 one field with the whole old and new values. Defaults are allowed and validated. The field itself
 cannot be `null`, but nested JSON may contain nulls. Literal `{env:` and `{file:` tokens are still
@@ -174,8 +193,8 @@ lengths and regex patterns, numeric ranges, object properties, patterns, names, 
 keys, and array items, prefix items, lengths and uniqueness. Boolean subschemas and acyclic local
 JSON Pointer `$ref`s are supported. Unsupported keywords refuse the schema at the keyword's path.
 Do not put `x-ck-kind`, `x-ck-bound`, `x-ck-options`, `x-ck-action`, `x-ck-table`, `x-ck-key-kind`,
-`x-ck-path`, `x-ck-ordered`, or `x-ck-level` inside the opaque schema. `x-ck-level` is allowed on
-the opaque setting itself.
+`x-ck-path`, `x-ck-ordered`, `x-ck-fleet`, or `x-ck-level` inside the opaque schema. `x-ck-level`
+and `x-ck-fleet` are allowed on the opaque setting itself.
 
 `x-ck-bound` restricts only workspace and project writes. Each is compared against the effective
 value from lower layers, or the schema default if no lower layer supplied a value. An optional

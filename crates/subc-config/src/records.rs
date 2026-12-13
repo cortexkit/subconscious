@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// A settings layer. Later layers in precedence order win: default, fleet,
+/// user, workspace, project. Precedence comes from [`Layer::rank`], not from
+/// declaration order, so adding a layer keeps existing variants' discriminants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Layer {
@@ -11,6 +14,33 @@ pub enum Layer {
     User,
     Workspace,
     Project,
+    /// A value set for every computer; below this computer's own value.
+    Fleet,
+}
+
+impl Layer {
+    /// Merge precedence: a higher rank overrides a lower one.
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Default => 0,
+            Self::Fleet => 1,
+            Self::User => 2,
+            Self::Workspace => 3,
+            Self::Project => 4,
+        }
+    }
+}
+
+impl PartialOrd for Layer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Layer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank().cmp(&other.rank())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -500,5 +530,32 @@ mod tests {
         assert!(serde_json::from_value::<Plan>(wire).is_ok());
         let request = json!({"digest":plan.digest().unwrap(), "future":true});
         assert!(serde_json::from_value::<ApplyRequest>(request).is_err());
+    }
+}
+
+#[cfg(test)]
+mod layer_order_tests {
+    use super::Layer;
+
+    #[test]
+    fn layers_order_by_precedence_not_declaration() {
+        let mut layers = vec![
+            Layer::Project,
+            Layer::Fleet,
+            Layer::Workspace,
+            Layer::Default,
+            Layer::User,
+        ];
+        layers.sort();
+        assert_eq!(
+            layers,
+            [
+                Layer::Default,
+                Layer::Fleet,
+                Layer::User,
+                Layer::Workspace,
+                Layer::Project
+            ]
+        );
     }
 }

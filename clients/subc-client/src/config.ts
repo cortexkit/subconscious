@@ -207,7 +207,7 @@ export interface ModuleConfigTransport {
   checkSendAllowed?(): void;
 }
 
-const layers = new Set(["default", "user", "workspace", "project"]);
+const layers = new Set(["default", "fleet", "user", "workspace", "project"]);
 const statuses = new Set(["unstamped", "pending", "active", "failed", "gated"]);
 
 function record(value: unknown): Record<string, unknown> {

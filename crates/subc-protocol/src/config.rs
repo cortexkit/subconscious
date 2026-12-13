@@ -76,13 +76,15 @@ pub(crate) use open_string_enum;
 open_string_enum! {
     /// Snapshot layer identity. An unknown layer must not be merged or delivered.
     ConfigLayer {
-        Default => "default", User => "user", Workspace => "workspace", Project => "project"
+        Default => "default", Fleet => "fleet", User => "user", Workspace => "workspace",
+        Project => "project"
     }
 }
 impl ConfigLayer {
     pub fn known_layer(&self) -> Option<Layer> {
         match self {
             Self::Default => Some(Layer::Default),
+            Self::Fleet => Some(Layer::Fleet),
             Self::User => Some(Layer::User),
             Self::Workspace => Some(Layer::Workspace),
             Self::Project => Some(Layer::Project),

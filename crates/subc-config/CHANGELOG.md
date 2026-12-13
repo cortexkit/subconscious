@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+
+- Add the `fleet` layer between defaults and local user settings. Fleet values
+  are accepted only at named settings opted in with `x-ck-fleet: true`.
+
 ## 0.2.2
 
 - Validate and preserve `x-ck-inherits`, a display hint for settings that fall

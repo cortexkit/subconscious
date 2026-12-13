@@ -1872,6 +1872,7 @@ async fn config_settings_vectors_match_real_handler_bytes() {
 
     samples.extend(settings_dependency_samples(&ctx).await);
     samples.extend(settings_inherits_samples(&ctx).await);
+    samples.extend(settings_fleet_samples(&ctx).await);
     samples.extend(safety::samples(&ctx).await);
     // The pending-plan captures record file identities and paths that the
     // sample normalizer maps only in their Unix form. The samples are
@@ -2034,6 +2035,69 @@ async fn settings_inherits_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
             "schema-inherits-refusals.json".into(),
             Value::Object(refusals),
         ),
+    ]
+}
+
+async fn settings_fleet_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
+    let rig = SettingsRig::new();
+    let module = "sample-fleet";
+    let declaration = json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "type":"object","unevaluatedProperties":false,
+        "x-ck-layers":["user"],"x-ck-apply":"live",
+        "properties":{"limits":{
+            "type":"object","unevaluatedProperties":false,"x-ck-fleet":true,
+            "properties":{"daily":{"type":"integer","description":"Daily limit","default":10}}
+        }}
+    });
+    let path = rig.root.join("cortexkit/sample-fleet.jsonc");
+    let declare = |schema| {
+        rig.owner.declare(
+            ConnectionId::new(19),
+            module,
+            subc_protocol::config::ConfigDeclareRequest::new(
+                schema,
+                path.to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+    };
+
+    let mut refusals = serde_json::Map::new();
+    for (name, path) in [
+        ("false_mark", "/limits"),
+        ("nested_mark", "/limits/daily"),
+        ("bound_below_mark", "/limits"),
+    ] {
+        let mut bad = declaration.clone();
+        let limits = &mut bad["properties"]["limits"];
+        match name {
+            "false_mark" => limits["x-ck-fleet"] = json!(false),
+            "nested_mark" => limits["properties"]["daily"]["x-ck-fleet"] = json!(true),
+            _ => limits["properties"]["daily"]["x-ck-bound"] = json!("raise_only"),
+        }
+        let error = declare(bad.clone()).unwrap_err();
+        assert_eq!(error.code, "schema_invalid", "{name}");
+        assert_eq!(error.detail, format!("{module}: {path}"), "{name}");
+        refusals.insert(
+            name.into(),
+            json!({"schema":bad,"refusal":{"code":error.code,"detail":error.detail}}),
+        );
+    }
+    declare(declaration).unwrap();
+    let body = json!({"op":"config.schema","module_id":module});
+    let reply = handler(&rig)
+        .handle_control_frame(ctx, request(body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let reply: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_eq!(reply["schema"]["properties"]["limits"]["x-ck-fleet"], true);
+    vec![
+        ("schema-fleet.request.json".into(), body),
+        ("schema-fleet.reply.json".into(), reply),
+        ("schema-fleet-refusals.json".into(), Value::Object(refusals)),
     ]
 }
 

@@ -1,0 +1,18 @@
+{
+  "active": {
+    "effective": {"limit": 12},
+    "generation": 3,
+    "layers": [
+      {
+        "bytes": "eyJsaW1pdCI6MTJ9",
+        "digest": "sha256:dd752d3829d7f1a088ae165ef64035f7e61adb0b39a6ba7d3d782eae0dc960fb",
+        "layer": "fleet",
+        "module_id": "sample",
+        "proposal_id": "sample-fleet"
+      }
+    ],
+    "sources": {"/limit": "fleet"},
+    "status": "active"
+  },
+  "op": "config.get"
+}

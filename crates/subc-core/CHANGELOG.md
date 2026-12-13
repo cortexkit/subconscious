@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.137
+
+- `ck daemon upgrade --in-place` reports `failed` (exit 4) with reason
+  `daemon_restarted_cold`, the old and new daemon pids and the attempt id when
+  a new daemon started after the call, instead of waiting 60 s and printing
+  `unknown`. When the outcome is `unknown` it prints what it last saw: daemon
+  pid, `last_upgrade` and elapsed time.
+- Requires subc-daemon 0.64.10 (cold restart after an unfinished resume).
+
 ## 0.24.136
 
 - Tests only: observe the swap drain notice before the fixture's short child

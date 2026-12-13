@@ -289,6 +289,9 @@ struct UpgradeStateInner {
     attempt: watch::Sender<Option<Arc<()>>>,
     background: Mutex<usize>,
     dispositions: Mutex<Option<UpgradeReport>>,
+    /// Set by a cold boot that found an unfinished resume; reported as
+    /// `last_upgrade` when this image ran no resume of its own.
+    unfinished_resume: Mutex<Option<serde_json::Value>>,
     #[cfg(test)]
     disposition_changed: tokio::sync::Notify,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -301,6 +304,7 @@ impl Default for UpgradeState {
             attempt: watch::channel(None).0,
             background: Mutex::default(),
             dispositions: Mutex::new(None),
+            unfinished_resume: Mutex::new(None),
             #[cfg(test)]
             disposition_changed: tokio::sync::Notify::new(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -603,6 +607,18 @@ impl SupervisorHandle {
         }
     }
 
+    /// A cold boot that found a fresh record of an unfinished resume reports
+    /// it here, so `server.describe` can name the attempt as `last_upgrade`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn record_unfinished_resume(&self, report: serde_json::Value) {
+        *self
+            .upgrade_state
+            .0
+            .unfinished_resume
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(report);
+    }
+
     /// The resume bootstrap initializes the whole cohort before accepting traffic.
     #[allow(dead_code)]
     pub(crate) fn begin_resume_report(
@@ -635,7 +651,15 @@ impl SupervisorHandle {
             .dispositions
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let report = report.as_ref()?;
+        let Some(report) = report.as_ref() else {
+            return self
+                .upgrade_state
+                .0
+                .unfinished_resume
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+        };
         let pending = report
             .modules
             .values()
@@ -665,6 +689,12 @@ impl SupervisorHandle {
 impl super::Supervisor {
     pub(crate) fn retained_children(&self) -> crate::child_roster::RetainedView {
         self.child_roster.retained_view()
+    }
+
+    /// The roster a cold boot's hold on an unfinished resume's carried
+    /// children settles its rows through.
+    pub(crate) fn roster(&self) -> crate::child_roster::ChildRoster {
+        self.child_roster.clone()
     }
 }
 

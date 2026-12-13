@@ -106,11 +106,33 @@ struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     attempt_id: Option<String>,
     daemon_pid: u32,
+    /// The pid of a daemon that started cold in place of `daemon_pid`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restarted_daemon_pid: Option<u32>,
     carried: Vec<String>,
     restarted: Vec<String>,
     stopped: Vec<String>,
     blocked: Vec<String>,
     build: Option<Build>,
+    /// What the last successful poll saw, printed when the outcome is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_seen: Option<LastSeen>,
+}
+
+#[derive(Serialize)]
+struct LastSeen {
+    daemon_pid: Option<u32>,
+    last_upgrade: Option<Value>,
+    /// Milliseconds after the upgrade call that this was seen.
+    elapsed_ms: u64,
+}
+
+/// A daemon with another pid that started after the upgrade call: the
+/// resumed image exited and a cold daemon replaced it.
+#[derive(Debug, PartialEq)]
+struct ColdRestart {
+    pid: u32,
+    attempt_id: Option<String>,
 }
 
 impl Report {
@@ -120,11 +142,13 @@ impl Report {
             reason: None,
             attempt_id: None,
             daemon_pid,
+            restarted_daemon_pid: None,
             carried: vec![],
             restarted: vec![],
             stopped: vec![],
             blocked: vec![],
             build,
+            last_seen: None,
         }
     }
 
@@ -153,19 +177,28 @@ impl Report {
         }
     }
 
-    fn print(self, json: JsonOutput) -> Result<(), CkError> {
+    fn print(mut self, json: JsonOutput) -> Result<(), CkError> {
         let (label, exit_code) = match self.outcome {
             Outcome::Upgraded => ("upgraded", 0),
             Outcome::Refused => ("refused before any change", 3),
             Outcome::Failed => ("failed", 4),
             Outcome::Unknown => ("unknown", 5),
         };
+        if !matches!(self.outcome, Outcome::Unknown) {
+            self.last_seen = None;
+        }
         if json.enabled {
             json.print(&serde_json::to_value(&self)?)?;
         } else {
             println!("daemon upgrade: {label}");
             if let Some(reason) = self.reason {
                 println!("reason: {reason}");
+            }
+            if let Some(pid) = self.restarted_daemon_pid {
+                println!(
+                    "daemon restarted cold: pid {} -> {pid}; carried modules were not resumed",
+                    self.daemon_pid
+                );
             }
             if let Some(attempt) = self.attempt_id {
                 println!("attempt: {attempt}");
@@ -178,6 +211,19 @@ impl Report {
             ] {
                 if !ids.is_empty() {
                     println!("{name}: {}", ids.join(", "));
+                }
+            }
+            if matches!(self.outcome, Outcome::Unknown) {
+                match self.last_seen {
+                    Some(seen) => println!(
+                        "last seen {} ms after the call: daemon pid {}, last_upgrade {}",
+                        seen.elapsed_ms,
+                        seen.daemon_pid
+                            .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string()),
+                        seen.last_upgrade
+                            .map_or_else(|| "none".to_owned(), |value| value.to_string()),
+                    ),
+                    None => println!("last seen: no daemon answered after the call"),
                 }
             }
         }
@@ -323,7 +369,27 @@ async fn poll(
         return false;
     };
     let counters = &described["counters"];
-    let Some(identity) = read::<Identity>(&counters["daemon_identity"]) else {
+    let identity = read::<Identity>(&counters["daemon_identity"]);
+    let seen_pid = identity
+        .as_ref()
+        .map(|identity| identity.pid)
+        .or_else(|| read(&described["pid"]));
+    let now_ms = unix_ms();
+    report.last_seen = Some(LastSeen {
+        daemon_pid: seen_pid,
+        last_upgrade: counters.get("last_upgrade").cloned(),
+        elapsed_ms: now_ms.saturating_sub(called_at_ms),
+    });
+    if let Some(cold) = restarted_cold(report.daemon_pid, &described, now_ms, called_at_ms) {
+        report.outcome = Outcome::Failed;
+        report.reason = Some("daemon_restarted_cold".into());
+        report.restarted_daemon_pid = Some(cold.pid);
+        if cold.attempt_id.is_some() {
+            report.attempt_id = cold.attempt_id;
+        }
+        return true;
+    }
+    let Some(identity) = identity else {
         return false;
     };
     let Some(attempt) = read::<Attempt>(&counters["last_upgrade"]) else {
@@ -367,6 +433,30 @@ async fn poll(
         return true;
     }
     false
+}
+
+/// Whether `described` is a daemon other than `old_pid` that started after
+/// the upgrade call. Its start is estimated from its uptime; a reply without
+/// one is not classified. A cold daemon that found the attempt's own record
+/// names that attempt in `last_upgrade`.
+fn restarted_cold(
+    old_pid: u32,
+    described: &Value,
+    now_ms: u64,
+    called_at_ms: u64,
+) -> Option<ColdRestart> {
+    let counters = &described["counters"];
+    let pid = read::<u32>(&described["pid"])
+        .or_else(|| read::<Identity>(&counters["daemon_identity"]).map(|identity| identity.pid))?;
+    let uptime_ms = read::<u64>(&described["uptime_ms"])?;
+    if pid == old_pid || now_ms.saturating_sub(uptime_ms) < called_at_ms {
+        return None;
+    }
+    let upgrade = &counters["last_upgrade"];
+    let attempt_id = (upgrade["stage"] == "daemon_restarted_cold")
+        .then(|| read::<String>(&upgrade["attempt_id"]))
+        .flatten();
+    Some(ColdRestart { pid, attempt_id })
 }
 
 fn matches_attempt(
@@ -419,6 +509,79 @@ mod tests {
         attempt.attempt_id = "prior".into();
         assert!(!matches_attempt(&attempt, None, Some("prior"), 42));
         assert!(!matches_attempt(&attempt, Some("receipt"), None, 0));
+    }
+
+    #[test]
+    fn a_new_daemon_started_after_the_call_is_a_cold_restart() {
+        let called_at_ms = 10_000;
+        let now_ms = 15_000;
+        let described = |pid: u32, uptime_ms: u64, last_upgrade: Value| {
+            serde_json::json!({
+                "pid": pid,
+                "uptime_ms": uptime_ms,
+                "counters": {"last_upgrade": last_upgrade},
+            })
+        };
+        let cold_report = serde_json::json!({
+            "attempt_id": "abc",
+            "started_at_ms": 9_000,
+            "outcome": "failed",
+            "stage": "daemon_restarted_cold",
+        });
+
+        // Another pid, started 1 s after the call, naming the attempt.
+        assert_eq!(
+            restarted_cold(
+                7,
+                &described(8, 4_000, cold_report.clone()),
+                now_ms,
+                called_at_ms
+            ),
+            Some(ColdRestart {
+                pid: 8,
+                attempt_id: Some("abc".into())
+            })
+        );
+        // Another pid without the attempt's record still is a cold restart.
+        assert_eq!(
+            restarted_cold(7, &described(8, 4_000, Value::Null), now_ms, called_at_ms),
+            Some(ColdRestart {
+                pid: 8,
+                attempt_id: None
+            })
+        );
+        // An ordinary last_upgrade does not name the attempt.
+        let upgraded = serde_json::json!({"attempt_id": "abc", "outcome": "upgraded"});
+        assert_eq!(
+            restarted_cold(7, &described(8, 4_000, upgraded), now_ms, called_at_ms)
+                .and_then(|cold| cold.attempt_id),
+            None
+        );
+        // The same pid is the resumed image, still in progress or upgraded.
+        assert_eq!(
+            restarted_cold(
+                7,
+                &described(7, 4_000, cold_report.clone()),
+                now_ms,
+                called_at_ms
+            ),
+            None
+        );
+        // Another daemon that was already running before the call is not
+        // this upgrade's restart.
+        assert_eq!(
+            restarted_cold(
+                7,
+                &described(8, 6_000, cold_report.clone()),
+                now_ms,
+                called_at_ms
+            ),
+            None
+        );
+        // Without an uptime its start is unknown: keep polling.
+        let mut no_uptime = described(8, 0, cold_report);
+        no_uptime["uptime_ms"] = Value::Null;
+        assert_eq!(restarted_cold(7, &no_uptime, now_ms, called_at_ms), None);
     }
 
     #[test]

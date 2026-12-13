@@ -1965,6 +1965,13 @@ mod unix {
                 phases.mark("handover_fsync_started");
                 file.sync_all()?;
                 phases.mark("handover_synced");
+                // Survives the handover's deletion during resume validation,
+                // so a cold boot after a failed resume can hold the carried
+                // children instead of ending them.
+                crate::resume_tombstone::write(
+                    &crate::resume_tombstone::path_beside(path),
+                    &crate::resume_tombstone::Tombstone::from_handover(&document),
+                )?;
                 Ok(unlink)
             };
             let _handover = match write() {
@@ -2048,6 +2055,9 @@ mod unix {
             if let Err(error) = fs::remove_file(&self.0) {
                 warn!(%error, "failed to remove daemon upgrade handover after unwind");
             }
+            // This image keeps its children after an unwind, so no later cold
+            // boot may hold them on behalf of the attempt.
+            crate::resume_tombstone::remove(&crate::resume_tombstone::path_beside(&self.0));
         }
     }
 

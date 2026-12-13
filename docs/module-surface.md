@@ -656,6 +656,23 @@ wait on this path. Client route notices for that stop still carry `disable`.
 If verification rejects a selected child after the switch, the new daemon has
 no registered connection to send a drain notice on. A module that misses the
 deadline is restarted as before.
+
+The new daemon proves it is serving before it publishes its connection file:
+its local socket must be accepting, and it retries an authenticated TCP
+probe until the reconnect deadline, so a crowd of reconnecting clients does
+not end the resume. If it still fails, or exits for another reason before
+publishing, the process exits and the service manager starts a cold daemon.
+That daemon finds the attempt's record in the run directory and holds every
+carried module process whose pid, start time and executable still match:
+it is not signalled, and its module does not start a second copy. The
+module's resume HELLO is refused with `RESUME_REFUSED`, so it ends the way a
+missed deadline ends it and exits by itself; the module then starts fresh. A
+process still running 15 seconds after `reconnect_by_ms` is ended like any
+leftover child, and members left in a carried process group keep blocking a
+fresh start until they exit. That daemon's `server.describe` reports the
+attempt in `counters.last_upgrade` with `outcome: "failed"`,
+`stage: "daemon_restarted_cold"` and the held module ids in `held`.
+
 A connection that ends without `module.upgrading` is
 still a stop. The Rust and TypeScript SDKs implement this reconnect when the
 module declares the capability.

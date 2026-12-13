@@ -1520,6 +1520,54 @@ impl ChildRoster {
         })
     }
 
+    /// End the hold a cold boot placed on a child that an unfinished daemon
+    /// resume had carried. `outcome` is `None` once that exact process (or
+    /// container) is gone, which removes its row and lets the module start
+    /// again. Otherwise the row stays as an ordinary retained instance with
+    /// that reason, so the usual rechecks decide when fresh starts resume.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn settle_cold_hold(
+        &self,
+        row: &crate::live_children::LiveChild,
+        outcome: Option<RetainedReason>,
+    ) -> std::io::Result<bool> {
+        self.inner.without_stalling_runtime(|| {
+            let _write = lock(&self.inner.record_write);
+            let changed = {
+                let mut retained = lock(&self.inner.retained);
+                let matches = |entry: &RetainedEntry| {
+                    let child = &entry.recorded.child;
+                    entry.protection == Some(ProtectedChild::Held)
+                        && child.pid == row.pid
+                        && child.module_id == row.module_id
+                        && child.start_time == row.start_time
+                        && child.is_group_container() == row.is_group_container()
+                };
+                let before = retained.len();
+                match outcome {
+                    None => {
+                        retained.retain(|entry| !matches(entry));
+                        retained.len() != before
+                    }
+                    Some(reason) => {
+                        let mut changed = false;
+                        for entry in retained.iter_mut().filter(|entry| matches(entry)) {
+                            entry.protection = None;
+                            entry.reason = Some(reason.clone());
+                            changed = true;
+                        }
+                        changed
+                    }
+                }
+            };
+            if changed {
+                let live = lock(&self.inner.live).clone();
+                self.inner.write_record(&live)?;
+            }
+            Ok(changed)
+        })
+    }
+
     /// A handle on a handed-over carried container's retained row, which holds
     /// back the module's fresh start until that container is settled.
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -57,6 +57,7 @@ mod provenance;
 pub mod registry;
 mod resource_history;
 mod resource_totals;
+mod resume_tombstone;
 mod route_outage;
 pub mod router;
 mod run_dir_lock;

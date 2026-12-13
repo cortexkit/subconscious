@@ -1308,6 +1308,45 @@ fn current_verdict(entry: &LiveChild, process: &subc_os::Process) -> Option<Iden
     ))
 }
 
+/// Whether the recorded process is running now as exactly the process the
+/// record describes: the same pid, start time and executable, the identity
+/// the sweep requires before it signals.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn verified_running(entry: &LiveChild) -> bool {
+    matches!(subc_os::Process::open(entry.pid), Ok(Some(process))
+        if current_verdict(entry, &process).is_some_and(IdentityVerdict::permits_signal))
+}
+
+/// Whether the recorded process has exited, or its pid now names another
+/// process. A process that cannot be inspected is not proven gone.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn recorded_process_gone(entry: &LiveChild) -> bool {
+    match subc_os::Process::open(entry.pid) {
+        Ok(None) => true,
+        Ok(Some(process)) => match current_verdict(entry, &process) {
+            None => true,
+            Some(verdict) if verdict.permits_signal() => false,
+            Some(verdict) => matches!(verdict.refusal(), SweepDecision::Mismatched(_)),
+        },
+        Err(_) => false,
+    }
+}
+
+/// End record entries outside the boot sweep, with the same verified
+/// SIGTERM, grace and SIGKILL (or, for a container row, the same recovery of
+/// its recorded anchor), and log each decision as the sweep does.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn end_recorded(
+    entries: Vec<RecordedChild>,
+    bounds: SweepBounds,
+) -> Vec<(RecordedChild, SweepDecision)> {
+    let decisions = sweep_entries(entries, bounds).await;
+    for (entry, decision) in &decisions {
+        log_decision(&entry.child, decision);
+    }
+    decisions
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn verdict_with_executable_access(
     entry: &LiveChild,

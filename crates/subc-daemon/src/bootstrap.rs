@@ -1449,10 +1449,32 @@ async fn serve_bound_daemon(
         })
         .transpose()?;
     let no_protected = crate::live_children::AdoptedPids::none();
+    // A cold boot can follow a resume that adopted carried children and then
+    // failed before publishing. Its record names those children so they are
+    // held, not ended, while they notice the refused resume and exit.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let protected = adoption
+    let cold_hold = match (&adoption, &run_dir_lock) {
+        (None, Some(owner)) => crate::resume_tombstone::ColdHold::load(owner),
+        _ => None,
+    };
+    // A resumed image removes the attempt's record once it has published.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let resumed_tombstone = match (&adoption, &run_dir_lock) {
+        (Some(_), Some(owner)) => Some(crate::resume_tombstone::path_beside(
+            owner.live_children_record(),
+        )),
+        _ => None,
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let cold_protected = cold_hold
         .as_ref()
-        .map_or(&no_protected, |adoption| &adoption.protected);
+        .map(crate::resume_tombstone::ColdHold::protected);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let protected = match (&adoption, &cold_protected) {
+        (Some(adoption), _) => &adoption.protected,
+        (None, Some(held)) => held,
+        (None, None) => &no_protected,
+    };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let protected = &no_protected;
     if let Some(owner) = &run_dir_lock {
@@ -1479,6 +1501,11 @@ async fn serve_bound_daemon(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(adoption) = &adoption {
         adoption.begin_report(&supervisor_handle);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(hold) = &cold_hold {
+        hold.log_start();
+        supervisor_handle.record_unfinished_resume(hold.report());
     }
     let _host_health_task = AbortOnDrop::new(supervisor_handle.spawn_host_health_monitor());
     let (disk_status, disk_monitor_task) =
@@ -1636,6 +1663,15 @@ async fn serve_bound_daemon(
         Some(owner) => supervisor.with_owned_live_children_record(owner, protected),
         None => supervisor,
     };
+    // The hold settles its rows through the roster seeded just above, so the
+    // module actors see each release as their previous instance going away.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let _cold_hold_task = cold_hold.map(|hold| {
+        AbortOnDrop::new(tokio::spawn(hold.run(
+            supervisor.roster(),
+            crate::live_children::SweepBounds::default(),
+        )))
+    });
     #[cfg(target_os = "linux")]
     let supervisor = supervisor.with_cgroup_placement(cgroup_placement);
     #[cfg(target_os = "linux")]
@@ -1879,17 +1915,47 @@ async fn serve_bound_daemon(
     let _local_serve_task = local_serve_task;
     // The connection file promises clients can authenticate immediately, even
     // while individual modules are still preparing to resume.
-    verify_serving(&bound.connection_info).await?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Some(ready) = local_ready {
-        timeout(PROBE_AUTH_DEADLINE, ready)
-            .await
-            .map_err(|_| BootstrapError::StartupNotServing)?
-            .map_err(|_| BootstrapError::StartupNotServing)?;
+    let resume_deadline = adoption
+        .as_ref()
+        .map(|plan| tokio::time::Instant::from_std(plan.deadline()));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let resume_deadline: Option<tokio::time::Instant> = None;
+    match resume_deadline {
+        // A resumed image has already adopted carried children, and every
+        // client the old image disconnected may be reconnecting to the
+        // inherited TCP listener at this moment. One failed probe must not
+        // end the resume (and with it those children): first wait for the
+        // local socket's accept loop, which carried children reconnect to,
+        // then retry the TCP probe until the children's reconnect deadline.
+        Some(deadline) => {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(ready) = local_ready {
+                match tokio::time::timeout_at(deadline, ready).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => {
+                        warn!("the resumed local listener stopped before it started accepting");
+                        return Err(BootstrapError::StartupNotServing);
+                    }
+                    Err(_) => {
+                        warn!("the resumed local listener did not start accepting before the resume deadline");
+                        return Err(BootstrapError::StartupNotServing);
+                    }
+                }
+            }
+            retry_until_serving(deadline, || verify_serving(&bound.connection_info)).await?;
+        }
+        None => verify_serving(&bound.connection_info).await?,
     }
     let (published, lock) = publish(publication_lock.take()).await;
     published?;
     publication_lock = lock.flatten();
+    // Published: from here a failure is this daemon's own, and a cold boot
+    // after it must not hold the children it has now taken over.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(path) = &resumed_tombstone {
+        crate::resume_tombstone::remove(path);
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let planned = if let Some(adoption) = adoption {
         if let Some(runtime) = &upgrade_runtime {
@@ -2358,7 +2424,7 @@ async fn probe_existing(path: &Path) -> Result<Probe, BootstrapError> {
     };
 
     for endpoint in &info.endpoints {
-        if matches!(probe_endpoint(&info, endpoint).await, Probe::Live) {
+        if probe_endpoint(&info, endpoint).await.is_ok() {
             return Ok(Probe::Live);
         }
     }
@@ -2366,45 +2432,140 @@ async fn probe_existing(path: &Path) -> Result<Probe, BootstrapError> {
     Ok(Probe::StaleOrAbsent)
 }
 
-async fn probe_endpoint(info: &ConnectionInfo, endpoint: &Endpoint) -> Probe {
+/// Why one authenticated probe of a daemon endpoint did not succeed. Every
+/// variant means the endpoint is not proven live; the variants only exist so
+/// a failed readiness check can say which step failed.
+#[derive(Debug)]
+enum ProbeFailure {
+    /// The endpoint's host is not a loopback IP address.
+    NotLoopback,
+    Connect(io::Error),
+    ConnectTimeout,
+    Auth(AuthError),
+}
+
+impl ProbeFailure {
+    /// A short, stable name for the failed step and error, for log fields.
+    fn kind(&self) -> String {
+        match self {
+            Self::NotLoopback => "not_loopback".into(),
+            Self::Connect(error) => format!("connect: {:?}", error.kind()),
+            Self::ConnectTimeout => "connect: timed out".into(),
+            Self::Auth(error) => {
+                let variant = match error {
+                    AuthError::Io { .. } => "Io",
+                    AuthError::Timeout { .. } => "Timeout",
+                    AuthError::UnexpectedEof { .. } => "UnexpectedEof",
+                    AuthError::MessageTooLarge { .. } => "MessageTooLarge",
+                    AuthError::JsonEncode { .. } => "JsonEncode",
+                    AuthError::JsonDecode { .. } => "JsonDecode",
+                    AuthError::Random(_) => "Random",
+                    AuthError::KeyTooShort { .. } => "KeyTooShort",
+                    AuthError::InvalidServerProof => "InvalidServerProof",
+                    AuthError::DaemonIdMismatch => "DaemonIdMismatch",
+                    AuthError::InvalidClientAuth => "InvalidClientAuth",
+                };
+                format!("auth: {variant}")
+            }
+        }
+    }
+}
+
+async fn probe_endpoint(info: &ConnectionInfo, endpoint: &Endpoint) -> Result<(), ProbeFailure> {
     let Ok(ip) = endpoint.host.parse::<IpAddr>() else {
-        return Probe::StaleOrAbsent;
+        return Err(ProbeFailure::NotLoopback);
     };
     if !ip.is_loopback() {
-        return Probe::StaleOrAbsent;
+        return Err(ProbeFailure::NotLoopback);
     }
     let addr = SocketAddr::new(ip, endpoint.port);
 
     let mut stream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
         Ok(Ok(stream)) => stream,
-        Ok(Err(_)) | Err(_) => return Probe::StaleOrAbsent,
+        Ok(Err(error)) => return Err(ProbeFailure::Connect(error)),
+        Err(_) => return Err(ProbeFailure::ConnectTimeout),
     };
 
-    match authenticate_client(&mut stream, info, PROBE_AUTH_DEADLINE).await {
-        Ok(()) => Probe::Live,
-        Err(AuthError::DaemonIdMismatch)
-        | Err(AuthError::InvalidServerProof)
-        | Err(AuthError::UnexpectedEof { .. })
-        | Err(AuthError::Timeout { .. })
-        | Err(AuthError::JsonEncode { .. })
-        | Err(AuthError::JsonDecode { .. })
-        | Err(AuthError::Io { .. })
-        | Err(AuthError::MessageTooLarge { .. })
-        | Err(AuthError::KeyTooShort { .. })
-        | Err(AuthError::Random(_))
-        | Err(AuthError::InvalidClientAuth) => Probe::StaleOrAbsent,
-    }
+    authenticate_client(&mut stream, info, PROBE_AUTH_DEADLINE)
+        .await
+        .map_err(ProbeFailure::Auth)
 }
 
 async fn verify_serving(info: &ConnectionInfo) -> Result<(), BootstrapError> {
     // Scheduling a server task is not a readiness barrier. Authenticate once
     // against the mandatory IPv4 listener before exposing discovery to peers.
     // This uses the normal probe deadline, with no retries or widened budget.
-    if let Some(endpoint) = info.endpoints.first() {
-        if matches!(probe_endpoint(info, endpoint).await, Probe::Live) {
-            return Ok(());
+    let Some(endpoint) = info.endpoints.first() else {
+        warn!("daemon readiness probe failed: the connection info names no endpoint");
+        return Err(BootstrapError::StartupNotServing);
+    };
+    let started = std::time::Instant::now();
+    match probe_endpoint(info, endpoint).await {
+        Ok(()) => Ok(()),
+        Err(failure) => {
+            // Without this line a failed startup check leaves no trace of
+            // which step failed or how quickly.
+            warn!(
+                endpoint = %format_args!("{}:{}", endpoint.host, endpoint.port),
+                error_kind = %failure.kind(),
+                error = ?failure,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "daemon readiness probe failed"
+            );
+            Err(BootstrapError::StartupNotServing)
         }
     }
+}
+
+/// The first pause between readiness probes of a resumed daemon. Each retry
+/// doubles it up to [`RESUME_PROBE_MAX_RETRY`], so a backlog of reconnecting
+/// clients on the inherited listener has time to drain.
+const RESUME_PROBE_FIRST_RETRY: Duration = Duration::from_millis(50);
+const RESUME_PROBE_MAX_RETRY: Duration = Duration::from_secs(1);
+
+/// Run `probe` until it succeeds or `deadline` passes, pausing with a short,
+/// growing backoff between attempts. An attempt still running at the deadline
+/// is abandoned. Only a resumed daemon uses this: a cold start keeps its single
+/// probe.
+async fn retry_until_serving<F, Fut>(
+    deadline: tokio::time::Instant,
+    mut probe: F,
+) -> Result<(), BootstrapError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), BootstrapError>>,
+{
+    let started = std::time::Instant::now();
+    let mut delay = RESUME_PROBE_FIRST_RETRY;
+    let mut attempts = 0u32;
+    loop {
+        attempts += 1;
+        match tokio::time::timeout_at(deadline, probe()).await {
+            Ok(Ok(())) => {
+                if attempts > 1 {
+                    info!(
+                        attempts,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "resumed daemon passed its readiness probe after retrying"
+                    );
+                }
+                return Ok(());
+            }
+            Ok(Err(_)) => {}
+            Err(_) => break,
+        }
+        let next = tokio::time::Instant::now() + delay;
+        if next >= deadline {
+            break;
+        }
+        tokio::time::sleep_until(next).await;
+        delay = (delay * 2).min(RESUME_PROBE_MAX_RETRY);
+    }
+    warn!(
+        attempts,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "resumed daemon did not pass its readiness probe before the resume deadline"
+    );
     Err(BootstrapError::StartupNotServing)
 }
 
@@ -4138,6 +4299,54 @@ mod tests {
             verify_serving(&bound.connection_info).await,
             Err(BootstrapError::StartupNotServing)
         ));
+    }
+
+    /// A resumed daemon must survive readiness probes that fail at first, as
+    /// they do while reconnecting clients crowd the inherited listener.
+    #[tokio::test]
+    async fn resumed_readiness_retries_failed_probes_until_one_succeeds() {
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let result = retry_until_serving(deadline, || {
+            let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if call < 3 {
+                    Err(BootstrapError::StartupNotServing)
+                } else {
+                    Ok(())
+                }
+            }
+        })
+        .await;
+        assert!(
+            result.is_ok(),
+            "a later successful probe lets the resume continue"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn resumed_readiness_gives_up_at_the_resume_deadline() {
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let started = tokio::time::Instant::now();
+        let deadline = started + Duration::from_millis(400);
+        let result = retry_until_serving(deadline, || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(BootstrapError::StartupNotServing) }
+        })
+        .await;
+        assert!(matches!(result, Err(BootstrapError::StartupNotServing)));
+        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        // An attempt still running at the deadline is abandoned.
+        let started = tokio::time::Instant::now();
+        let result = retry_until_serving(started + Duration::from_millis(200), || {
+            std::future::pending::<Result<(), BootstrapError>>()
+        })
+        .await;
+        assert!(matches!(result, Err(BootstrapError::StartupNotServing)));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[cfg(unix)]

@@ -70,6 +70,12 @@ impl ResumeBootstrap {
             Err(error) => {
                 tracing::warn!(%error, "running image did not match the upgrade target; starting cold");
                 eprintln!("ck-subc: running image did not match the upgrade target; starting cold: {error}");
+                // This process stays the carried children's parent, so its
+                // cold boot ends them as before rather than holding them for
+                // a resume it has just declined.
+                if let Some(record) = &self.config.live_children_path {
+                    crate::resume_tombstone::remove(&crate::resume_tombstone::path_beside(record));
+                }
                 None
             }
         };
@@ -327,6 +333,8 @@ fn verify_running_image(_config: &BootstrapConfig, expected: &VerifiedImage) -> 
 }
 
 /// Cold cleanup is only callable with ownership of the same run directory.
+/// The resume-attempt record beside the handover is left in place: the cold
+/// boot reads it to hold an unfinished resume's carried children.
 pub(super) fn discard_leftover(owner: &RunDirLock) {
     let path = owner
         .live_children_record()
@@ -535,6 +543,11 @@ impl AdoptionPlan {
             .iter()
             .chain(&self.cohort.restarting)
             .chain(&self.cohort.stopped)
+    }
+
+    /// The carried children's reconnect deadline, as a monotonic instant.
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
     }
 
     pub(super) fn begin_report(&self, supervisor: &SupervisorHandle) {

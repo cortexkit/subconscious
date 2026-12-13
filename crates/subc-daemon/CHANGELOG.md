@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.64.11
+
+- A daemon resumed by an in-place upgrade no longer exits on one failed
+  readiness probe. It waits for its local socket to accept, then retries the
+  TCP probe with a short backoff until the carried children's reconnect
+  deadline. A cold start keeps its single probe. A failed probe now logs its
+  endpoint, error kind and elapsed time at WARN.
+- The old image writes a small record of the resume attempt beside the
+  handover; the resumed image removes it once it has published its connection
+  file. A cold boot that finds a fresh record holds the carried children it
+  names (after checking pid, start time and executable) instead of ending
+  them, blocks their modules' fresh starts until each exits, ends any still
+  running at the hold deadline with the usual verified signals, and reports
+  the attempt in `server.describe` `last_upgrade` with
+  `stage: "daemon_restarted_cold"`.
+
 ## 0.64.10
 
 - Validate and preserve the `x-ck-fleet` hint in module declarations. The daemon

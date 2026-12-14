@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.145
+
+- Requires subc-daemon 0.66.0 (fleet-wide settings).
+- Tests only: `subc-probe`'s byte-for-byte test keeps a witness when the
+  workspace enables serde_json's `float_roundtrip`, which the fleet record
+  format needs.
+
 ## 0.24.144
 
 - `ck doctor` identifies saved settings a module's declaration refuses and names the file to edit when known.

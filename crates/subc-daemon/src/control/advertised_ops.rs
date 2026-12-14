@@ -56,6 +56,7 @@ pub(super) const SUBC_UNADVERTISED_CONTROL_OPS: &[&str] = &[
     "config.modules",
     "config.schema",
     "config.show",
+    "config.fleet_status",
     "config.watch",
     "config.status",
     "config.safety_levels",
@@ -86,4 +87,5 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     "operator.confirm",
     subc_protocol::policy_root::GET_OP,
     subc_protocol::policy_root::ROTATE_OP,
+    subc_protocol::fleet_settings::FLEET_DELIVER_OP,
 ];

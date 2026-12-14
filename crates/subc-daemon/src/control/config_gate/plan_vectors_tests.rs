@@ -120,6 +120,7 @@ fn edit_plan_handler(
             crate::config_store::StoreRoot::from_service_definition(root.join("store")).unwrap(),
         ),
         ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: root.join("subc.jsonc"),
             config_home: root.to_path_buf(),
             projects: Arc::new(OfflineProjectRegistry),

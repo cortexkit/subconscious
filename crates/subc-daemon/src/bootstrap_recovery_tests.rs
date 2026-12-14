@@ -829,6 +829,7 @@ fn config_recovery_fixture() {
                     "seed".into(),
                     store,
                     crate::config_gate::capture::ConfigCapturer {
+                        fleet: Default::default(),
                         daemon_path: root.join("subc.jsonc"),
                         config_home: root.join("config"),
                         projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

@@ -82,6 +82,7 @@ async fn recovery_slow_retry_roundtrip(
             crate::config_store::StoreRoot::from_service_definition(dir.join("store")).unwrap(),
         ),
         crate::config_gate::capture::ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: path,
             config_home: dir.path().to_path_buf(),
             projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

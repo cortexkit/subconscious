@@ -11,10 +11,11 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use subc_control::config::{ConfigControlRequest, ConfigControlResponse, ConfigWatchResponse};
 pub use subc_control::config::{
-    ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer, ConfigModule,
-    ConfigPlanRefusal, ConfigPlanView, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry,
-    ConfigSafetyLevelText, ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingsLayer,
-    ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest, SafetyLevel,
+    ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer, ConfigFleetPlan,
+    ConfigFleetSubject, ConfigModule, ConfigPlanRefusal, ConfigPlanView,
+    ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
+    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingsLayer, ConfigStatus,
+    ConfigThrough, ConfigWatchEvent, Digest, FleetRecordState, SafetyLevel,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -115,6 +116,19 @@ impl SubcConsumer {
         retry: bool,
     ) -> Result<ConfigControlResponse, CallError> {
         let op = request.op();
+        let body = self.config_request_body(request, retry).await?;
+        serde_json::from_slice(&body).map_err(|err| {
+            CallError::invalid_response(format!("failed to decode {op} response: {err}"))
+        })
+    }
+
+    /// Send one settings request and return the raw reply body.
+    async fn config_request_body(
+        &self,
+        request: ConfigControlRequest,
+        retry: bool,
+    ) -> Result<Vec<u8>, CallError> {
+        let op = request.op();
         let timeout = if matches!(request, ConfigControlRequest::Apply { .. }) {
             self.shared
                 .opts
@@ -130,15 +144,7 @@ impl SubcConsumer {
         loop {
             attempt = attempt.saturating_add(1);
             match self.shared.control_call(body.clone(), deadline).await {
-                Ok(TerminalFrame::Response { body, .. }) => {
-                    let response: ConfigControlResponse =
-                        serde_json::from_slice(&body).map_err(|err| {
-                            CallError::invalid_response(format!(
-                                "failed to decode {op} response: {err}"
-                            ))
-                        })?;
-                    return Ok(response);
-                }
+                Ok(TerminalFrame::Response { body, .. }) => return Ok(body),
                 Ok(TerminalFrame::Error { body, .. }) => return Err(CallError::Module(body)),
                 Ok(TerminalFrame::StreamEnd) => {
                     return Err(CallError::invalid_response(format!(
@@ -350,6 +356,47 @@ impl SubcConsumer {
         {
             ConfigControlResponse::Plan { view } => Ok(view),
             _ => Err(unexpected("config.plan")),
+        }
+    }
+
+    /// Plan a fleet-wide value for one setting marked `x-ck-fleet`
+    /// (`config.plan` with one edit on the `fleet` layer). `edit.layer` must be
+    /// `"fleet"` and `edit.path` the marked setting itself; `remove: true`
+    /// clears the fleet value. The reply is the unsigned setting record: sign
+    /// it with the person's device and publish it to the fleet. Planning
+    /// changes nothing on this computer. `fleet_unavailable` means the daemon
+    /// has not received the fleet's records yet. Sent once, never retried.
+    pub async fn config_plan_fleet(
+        &self,
+        base_generations: BTreeMap<String, u64>,
+        edit: ConfigEdit,
+    ) -> Result<ConfigFleetPlan, CallError> {
+        let body = self
+            .config_request_body(
+                ConfigControlRequest::Plan {
+                    base_generations: Some(base_generations),
+                    edits: Some(vec![edit]),
+                },
+                false,
+            )
+            .await?;
+        ConfigFleetPlan::from_reply(&body).map_err(|err| {
+            CallError::invalid_response(format!("failed to decode config.plan fleet reply: {err}"))
+        })
+    }
+
+    /// What this computer did with each fleet setting record it holds
+    /// (`config.fleet_status`), for one module or all modules.
+    pub async fn config_fleet_status(
+        &self,
+        module_id: Option<String>,
+    ) -> Result<Vec<ConfigFleetSubject>, CallError> {
+        match self
+            .config_request(ConfigControlRequest::FleetStatus { module_id }, true)
+            .await?
+        {
+            ConfigControlResponse::FleetStatus { subjects } => Ok(subjects),
+            _ => Err(unexpected("config.fleet_status")),
         }
     }
 
@@ -855,6 +902,48 @@ mod tests {
             };
             assert_eq!(&reply.unwrap(), expected_reply, "{}", path.display());
         }
+    }
+
+    #[tokio::test]
+    async fn config_fleet_plan_and_status_replay_the_daemon_samples() {
+        let plan: Value = serde_json::from_str(include_str!(
+            "../../../../vectors/config-settings-v1/fleet-plan.json"
+        ))
+        .unwrap();
+        let status: Value = serde_json::from_str(include_str!(
+            "../../../../vectors/config-settings-v1/fleet-status.json"
+        ))
+        .unwrap();
+        let (consumer, mut rx) = consumer();
+        let shared = consumer.shared.clone();
+        let expected_plan = plan.clone();
+        let call = tokio::spawn(async move {
+            let edit: ConfigEdit =
+                serde_json::from_value(expected_plan["request"]["edits"][0].clone()).unwrap();
+            let reply = consumer
+                .config_plan_fleet(BTreeMap::from([("spend".into(), 3)]), edit)
+                .await
+                .unwrap();
+            assert_eq!(reply.record, expected_plan["reply"]["record"]);
+            assert_eq!(reply.subject_key, expected_plan["reply"]["subject_key"]);
+            let subjects = consumer
+                .config_fleet_status(Some("a".into()))
+                .await
+                .unwrap();
+            assert_eq!(subjects.len(), 1);
+            assert_eq!(subjects[0].state, FleetRecordState::Applied);
+            assert_eq!(subjects[0].pointer, "/limit");
+            let pending = subjects[0].pending.as_ref().unwrap();
+            assert_eq!(
+                (pending.state, pending.reason.as_deref()),
+                (FleetRecordState::Refused, Some("value_invalid"))
+            );
+        });
+        let req = request(&mut rx, plan["request"].clone()).await;
+        respond(&shared, &req, plan["reply"].clone()).await;
+        let req = request(&mut rx, status["request"].clone()).await;
+        respond(&shared, &req, status["reply"].clone()).await;
+        call.await.unwrap();
     }
 
     #[tokio::test]

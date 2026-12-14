@@ -907,6 +907,173 @@ keychain deletion, old-binary and program-identity platform gaps. Release builds
 currently cannot approve a stamp; development approval does not enable release
 surfaces.
 
+### Fleet-wide settings
+
+A module opts a named setting into fleet-wide values with `"x-ck-fleet": true`
+in its schema. A fleet value is a setting record signed by one of the person's
+registered devices; every computer in the fleet verifies it and applies it as a
+`fleet` layer below its own user settings, so this computer's own value wins.
+
+**One unit per marked setting.** A marked setting takes either the fleet value
+or this computer's own values, never a mix. When this computer's user,
+workspace or project settings (for the project being viewed) set anything at or
+under the marked setting, the fleet value is not used for it at all: the local
+layers merge over the setting's defaults as they would without a fleet, and the
+record reports `applied_overridden`. Otherwise the setting's value is the fleet
+value merged over the setting's defaults, and the record reports `applied`. An
+empty object sets nothing only where the object always exists (the defaults
+hold it); an empty map entry, or an optional object without a default, is
+created by the merge, so it counts as setting something. So a fleet value is valid
+or invalid on its own, against the marked setting's schema, whatever else this
+computer has, and this computer's settings never make a fleet value fail. An
+app that edits one field of a setting that takes a fleet value writes a copy of
+the shared value with the edit (see plan binding below). A schema may mark only
+named settings, never a union variant, list item or map entry, and not under an
+object with `dependencies`, `dependentRequired`, `dependentSchemas`, `if`/`then`/`else`,
+`minProperties`, `maxProperties`, `enum` or `const`, so a marked setting's
+validity never depends on a sibling. A mark is also refused on or above a
+credential, a bounded setting, a path (`x-ck-kind: "path"`) or a setting whose
+`x-ck-layers` leaves out `user`: a fleet value is the same on every computer.
+A required setting (named
+in its parent's `required`, or `x-ck-required: true`) can be marked only when
+it has a `default` of its own, so clearing the fleet value never leaves this
+computer's settings without it.
+
+**Planning.** `config.plan` with exactly one edit whose `layer` is `"fleet"`
+plans a fleet value instead of a local change. `path` must be the marked
+setting itself; `set` proposes a value and `remove: true` clears the fleet value
+(each computer falls back to its own value or the default). `base_generations`
+is required by the request shape but not consulted. The caller is admitted as
+for any `config.plan`. A `set` value must be valid on its own for the marked
+setting, merged over the setting's defaults. The reply keeps
+`op: "config.plan"` but carries no plan view:
+
+```json
+{"op":"config.plan","record":{"kind":"fleet-setting/v1","id":"…","fleet_id":"…","issuer":"<machine id>","subject":{"guard":"<module>","key":"/limit"},"value_digest":"…","supersedes":null,"generation":1,"issued_at_ms":0},"record_b64url":"…","payload_b64url":"…","subject_key":"…"}
+```
+
+`record` is the complete unsigned `fleet-setting/v1` record; `record_b64url` is
+its canonical (RFC 8785) bytes. `payload_b64url` is the detached value,
+canonical `{"set": <value>}` or `{"clear": true}`, and `value_digest` is its
+SHA-256. `id` is 128 random bits; `issuer` is this computer's machine id;
+`supersedes` and `generation` chain to the newest record this computer knows for
+the subject: the held record, a newer pending record (see `config.fleet_status`),
+or the record of a dropped row (generation 1 when there is none). `subject_key` names the fleet
+bucket entry `setting.<subject_key>`. The person's device signs the record and
+the app publishes it; planning changes nothing here. Refusals:
+`invalid_params` (not exactly one fleet edit, or a workspace or project selector),
+`unknown_module`, `layer_forbidden` (the pointer is not a marked setting),
+`value_invalid` (the value isn't valid for the setting, or the payload would be
+over 64 KiB), `fleet_unavailable` (no fleet records have been delivered yet,
+so the fleet id is unknown) and `config_unavailable` (no machine id, or the
+module's settings can't be read).
+
+**Delivery.** The reserved fleet key registry module delivers signed records
+with `config.fleet_deliver` (section 5). Applying or removing a fleet value on a
+stamped install commits one generation per changed module and delivery with
+approval channel `fleet_record`; its approval id is the id of each changed
+record, joined with commas in subject-key order (or `fleet:<id>` when a new
+fleet's delivery drops an earlier fleet's values). A value that is removed,
+for example because its module became reserved, also commits a generation for
+its module. The generation carries the approved files of the last approved
+generation unchanged, never pending file edits, and the module receives
+`config.changed` as for any approved change. The rows and every generation of
+one delivery are published together: if any module's views can't take its new
+fleet values, nothing is published and the call answers `config_unavailable`.
+Fleet rows, the fleet generations the store keeps and the summaries of pruned
+fleet generations may take at most 24 MiB of the store between them; the oldest
+summaries go first, then the oldest fleet generations the store doesn't need,
+and a delivery that still doesn't fit is refused the same way, so this
+computer's own settings history keeps the rest. Fleet values copied into the
+person's own later generations aren't counted: they can't be dropped without
+dropping the person's history, and each is at most the module's fleet
+document. Fleet generations have a recent-history allowance of their own
+(20 per settings tuple), so fleet changes never push the person's own
+generations out of rollback history. A module whose applying fleet values don't
+change gets no generation, so a record that waits for a module never holds up
+the others. A module whose approved schema this daemon can't parse (for
+example one an earlier release approved with a mark this release refuses) gets
+no new fleet values, but a removal, such as a fleet switch, still takes the old
+values out of its views: they are merged again with no fleet layer, under the
+approved schema with its `x-ck-fleet` marks taken out, which gives the views a
+healthy schema would. If even that fails, its views keep the old values, the
+delivery still goes ahead for every other module, and `config.fleet_status`
+says so (`schema_damaged`, below). A
+store holding fleet rows records a minimum daemon version of 0.66.0, the first
+release with the one-unit merge. On an
+unstamped install the values apply to live views at once, and the module is
+told to fetch its view again. Edits to this computer's own settings never
+change which fleet record is held; they change only what the merge uses and
+what `config.fleet_status` reports.
+
+**Plan binding.** A `config.plan` whose user, workspace or project edits touch a
+marked setting (the
+setting itself, something inside it, or an object that holds it) records the
+fleet record this computer holds for that setting in the apply plan, which the
+plan's digest covers, at `plan.changeset.apply_plan.fleet_records`:
+
+```json
+[{"module_id":"a","pointer":"/limit","fleet_id":"…","record_id":"…","generation":1,"record_digest":"…","applies":true}]
+```
+
+`fleet_id` is the fleet whose records this computer held (`null` when it held
+none); `record_id`, `generation` and `record_digest` (the SHA-256, in hex, of
+the record's container as delivered, which tells apart two records with the
+same generation and id) are `null` when no record is held. Approving or
+applying the plan refuses `plan_stale` when any of these changed (a newer
+record, a clear, a refusal, or a different fleet), so an app that copied
+the shared value into the user settings plans again rather than putting an old
+shared value back. The list also tells the app which shared version it copied.
+A project settings write runs after the check, on the registry-root I/O
+workers; until it ends (however it ends, even after its caller stopped
+waiting), a fleet delivery or check leaves the bound subjects exactly as they
+are, so the write lands against the records it was checked against. The
+bound subjects still count toward the row limits below, and are never dropped
+to make room. When the write ends, the daemon checks the bound modules again
+on its own, so a record a check couldn't take meanwhile isn't left waiting
+for the next delivery. Records delivered for a bound subject while it is
+frozen are not kept (they are answered `waiting`, `guard_unavailable`), so the
+registry must deliver them again after the write ends. Overlapping writes on
+the same setting keep it frozen until the last one ends; the delivery still
+verifies the subject's held records and keeps the verdict on them.
+
+**Reads.** `config.show` lists the `fleet` layer document in `layers`, between
+`default` and `user`, and maps pointers whose effective value comes from it to
+`fleet` in `sources`. `through: "user"` includes the fleet layer.
+`config.fleet_status {module_id?}` is admitted like `config.show` and replies:
+
+```json
+{"op":"config.fleet_status","subjects":[{"module_id":"a","pointer":"/limit","subject_key":"…","record_id":"…","generation":1,"state":"applied","overridden":[],"pending":{"record_id":"…","generation":2,"state":"refused","reason":"value_invalid"}}]}
+```
+
+Each subject names the marked setting by `pointer` (a map or object marked as
+one unit is named by its own pointer), the record this computer holds, its
+generation and state (`applied`, `applied_overridden`, `waiting`, `refused`),
+the `reason` when there is one, and `overridden`: the pointers inside the
+subject that this computer's user settings set. The state follows those
+settings as they are now: a local value saved before the first record arrived
+reports `applied_overridden` as soon as it does, and removing the last local
+value inside the setting reports `applied` again without a new record.
+`applied_overridden` reflects only the user layer: a workspace or project edit
+inside the setting takes the setting in that project without being reported
+here. `pending`, when present, is a newer record this computer keeps but
+couldn't take yet: its value was refused here (`refused`, with the reason), or
+its module isn't installed or can't be read while the held value applies
+(`waiting`, `guard_unavailable`). It is checked again whenever the subject is
+settled (a delivery, a declare, an approval of the module's declaration), and
+replaces the held record once it passes; a record that waits because its
+signer can't be checked here shows `waiting` with `signer_unknown`.
+The subjects of a module whose approved schema can't be parsed carry the reason
+`schema_damaged`. When such a module's views still hold fleet values that no
+held record gives (an earlier fleet's, which couldn't be taken out), each is
+listed with its pointer, state `applied`, reason `schema_damaged`, an empty
+`record_id` and `subject_key`, and generation 0: those values still apply
+there, but they aren't this fleet's.
+The list covers every subject this computer holds, including those of modules
+that aren't installed or haven't declared their settings here (state
+`waiting`, reason `guard_unavailable`); `module_id` narrows it to one module,
+installed or not.
+
 ### Agent policy trust root
 
 These channel-0 requests reject unknown fields. `server.describe` advertises the
@@ -1574,6 +1741,7 @@ to a module that lists it.
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
  | `policy_root.get` | Request | Read the current agent policy trust root and its generation. |
  | `policy_root.rotate` | Request | Propose a signed trust-root rotation from the launch-verified vault. |
+ | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |
@@ -1753,6 +1921,143 @@ Refusals:
 
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.
+
+
+### 5.2 `config.fleet_deliver`
+
+Only the current, launch-verified process of the reserved module `callosum`
+(principal `reserved:callosum`, the fleet's device key registry) may send this;
+any other caller is refused `fleet_caller_not_permitted`. The body:
+
+```json
+{"op":"config.fleet_deliver","fleet_id":"…",
+ "devices":[{"fingerprint":"…","form":"p256","key_b64url":"…","registered_at_ms":0,"removed_after_ms":1}],
+ "records":[{"container_b64url":"…","payload_b64url":"…"}]}
+```
+
+`devices` is the registry's key book for this computer, including removed keys
+with their latest removal time (`removed_after_ms`, omitted when never
+removed). Each row's `fingerprint` must be the lowercase SHA-256 of its key
+bytes, `form` must match them (`p256`: 65-byte uncompressed SEC1; `rsa`:
+294-byte DER), and no fingerprint may repeat; otherwise the whole call is refused
+`invalid_control_body`. `fleet_id` must be 1 to 128 printable ASCII characters
+without spaces, even when `records` is empty. At most 64 records. By
+convention the registry sends them in record-id order; the daemon doesn't depend
+on the order and doesn't check it. A container may leave out its value (the record's detached payload) or
+carry exactly the delivered one, of at most 64 KiB. A container may be at most
+8 KiB as delivered (base64url), so a value carried inline must be small.
+
+The daemon verifies each record itself with the fleet record format
+(`cortexkit-fleet-records`): kind, fleet id, the device signature against
+`devices` only (never a computer key), issue time, and the payload digest. It
+then checks the record on its own: its module's schema marks the pointer, and a
+`set` value merged over the setting's defaults is valid for the setting. This
+computer's own settings are never consulted; see the one-unit rule in section 2.
+
+Per subject the daemon keeps the newest record that passes, among the record it
+holds, its pending record and the records newer than the held one (at equal
+generations the greater id is newer). A record older than the held one never
+replaces it. When nothing passes, the newest record is kept as `refused`, so an
+older record can't take its place. A newer record that fails is answered
+`refused` and the value held before stays; the record is kept as the subject's
+pending record (one per subject; a newer one replaces it), so a later check can
+take it once it passes and a plan chains past it. When the module isn't
+installed, hasn't declared its settings, or its settings can't be read,
+nothing can be checked: a held value that applies stays as it is and a newer
+record is answered `waiting` (`guard_unavailable`) and kept as pending;
+otherwise the newest record is kept as `waiting`. Waiting and pending records
+are checked when the module declares its settings, once an approval approves
+its declaration, and at every delivery. A check that finds the store or a
+declaration moving (`config_busy`) is tried again up to four times, waiting
+longer each time. A record may be at most 2^32 generations past the held one for
+its subject (or past 0). A held record that applies is not verified again, only
+checked, so a later signer removal does not undo a value that applied, but a
+schema that no longer accepts it stops it applying.
+
+A held record that doesn't apply (a `waiting` or `refused` row, or a pending
+record) is promoted only after it is verified again against the newest device
+keys: every delivery verifies it with the delivered `devices`, and one whose
+device was removed (`signer_removed`) is dropped, leaving a tombstone, and
+answered `signer_removed` if it is delivered again. One that fails for another
+reason (its device isn't listed, or was removed before the record was issued)
+is kept but not promoted; a pending record in that state shows `waiting` with
+`signer_unknown`. The verdict is kept with the record, and anything the row
+limits put back carries this delivery's verdict. Only a record whose own
+signer was removed is buried. When a row is dropped because its signer was
+removed and the pending record behind it can't be promoted (its own signer is
+only left out), that pending record leaves the rows without a tombstone, so it
+can be delivered again once its signer is listed. If it was delivered again in
+that same call, it gets no answer. A check without a
+delivery (at declare, or after an approval) has no device keys; it promotes
+only a record the last delivery verified, so a device that delivery removed
+or left out keeps the record from applying.
+
+Setting records never expire. So when the daemon drops a record (a row evicted
+to make room, dropped by a fleet switch or because its module became reserved,
+a pending record dropped to make room, or a record whose own device was
+removed, including a held row dropped for that reason),
+it keeps a tombstone with the fleet id and the highest generation and id it
+held, and answers a record of that fleet and subject at or below it
+`superseded`; a plan chains past it. Tombstones are kept only for the current
+fleet and the one before it, so switching back and forth between many fleets
+doesn't pile them up; returning to a fleet two or more switches back finds no
+tombstones for it. They take at most 512 KiB, which is about 1,900 to 3,800
+tombstones depending on the fleet id's length (the 4096-entry limit never binds
+first), dropping the oldest first; the 8 MiB row limit leaves room for them.
+Two full fleets can need more than that (a switch away from a fleet of 1024
+subjects buries every row), so even the previous fleet's tombstones can be cut
+short. Once a subject's tombstone is dropped, a record older than the one it
+named is taken as new again, as is every record after a store recovery:
+leaving recovery starts a new store with no rows or tombstones, so every record
+the registry
+delivers is checked as new (an older one, if the registry still sends it, can
+apply until the newest arrives).
+
+The daemon holds at most 1024 subjects and 8 MiB of rows per fleet, counting
+each row by an upper bound of its encoded size, and at most 128 subjects per
+module, on every path that writes rows. While the byte limit is broken it
+first drops pending records this call added (each leaving a tombstone). Then,
+while any limit is broken, it turns away records of this call whose value
+doesn't apply; then, for a record whose value applies, it drops the oldest held
+rows that don't apply and that the delivery doesn't name (`waiting` rows of
+modules unknown here, then `refused` rows, then clears), and only then turns
+that record away. Rows stored before
+these limits are trimmed, oldest first, the next time rows are written.
+Subjects of the daemon's own settings and of reserved modules (and ids under
+their reserved prefixes) are never held. When `fleet_id` differs from the held
+fleet, the earlier fleet's values stop applying, and the daemon logs the
+switch.
+
+The reply is `{"op":"config.fleet_deliver","results":[{"record_id","state","reason"?}]}`
+in request order. A record whose id cannot be read is left out, which means
+not answered. States and reasons:
+
+| `state` | `reason` | Meaning |
+| --- | --- | --- |
+| `applied` | | The value (or clear) applies. |
+| `applied_overridden` | | Kept, but this computer's user settings set something inside the setting, so they are used instead. |
+| `waiting` | `signer_unknown` | No listed device key matches the signer. |
+| `waiting` | `guard_unavailable` | The module isn't installed, hasn't declared its settings yet, or its settings can't be read right now; the record is kept and checked later. When a value already applies for the subject, that value stays and the record waits as pending. Also: a project settings write planned against the subject's record is still running; the subject stays exactly as it is and this record isn't kept, so the registry delivers it again. |
+| `refused` | a record format code, such as `signer_removed`, `signature_invalid`, `payload_digest_mismatch` | Verification failed. |
+| `refused` | `not_fleet_setting` | The schema doesn't mark the pointer, or the subject names the daemon's own settings or a reserved module. |
+| `refused` | `value_invalid` | The payload isn't `{"set": …}` or `{"clear": true}`, or the value merged over the setting's defaults isn't valid for the setting. A value that applied before stays, and a newer record waits as pending. |
+| `refused` | `payload_too_large` | The detached value is larger than 64 KiB. Not held. |
+| `refused` | `record_too_large` | The container is larger than 8 KiB as delivered. Not held. |
+| `refused` | `fleet_rows_full` | This computer holds 1024 subjects or 8 MiB of rows for the fleet, or 128 subjects for the module, and the record's value wouldn't apply or nothing could be dropped to make room. Not held; a value that applied before stays. |
+| `refused` | `generation_out_of_range` | The generation is more than 2^32 past the held record's (or past 0). Not held. |
+| `superseded` | | A newer generation holds the subject, or the record is at or below the tombstone of a dropped row. |
+| `superseded` | `generation_conflict` | Another record of the same generation won. |
+
+Whole-call refusals (nothing changes): `invalid_control_body`,
+`config_gate_inactive`, `config_gated` (the store is in recovery),
+`config_unavailable` (this computer has no machine id, the daemon
+configuration can't be read, a module's views can't take its new fleet values,
+or the fleet's share of the store is full), `config_busy` (on an unstamped
+install the store or a declaration changed twice while the call read the
+modules, or the delivery switches fleets while a project settings write planned
+against one of the held records is still running; retry). A module whose settings can't be read keeps
+its held rows as they are rather than failing the call. Holding any fleet
+record or tombstone raises the store's minimum daemon version to 0.66.0.
 
 ## 6. Advertised capabilities
 

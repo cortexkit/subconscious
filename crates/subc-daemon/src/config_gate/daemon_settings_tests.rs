@@ -30,6 +30,7 @@ impl Rig {
                     .unwrap(),
             ),
             ConfigCapturer {
+                fleet: Default::default(),
                 daemon_path: root.join("subc.jsonc"),
                 config_home: root.to_path_buf(),
                 projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

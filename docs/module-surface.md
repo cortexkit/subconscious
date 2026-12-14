@@ -76,6 +76,19 @@ root, are in [`daemon-config.md`](daemon-config.md).
   `ck upgrade` adds it to existing managed subc entries that lack it. Neither
   command changes an existing value.
 
+### Fleet-wide settings
+
+A module can let a setting take one value across the person's computers by
+marking it `"x-ck-fleet": true` in its settings schema (a named setting, never a
+credential). Its `config.get` view may then carry a `fleet` layer before the
+user layer: a snapshot with `layer: "fleet"`, no `path`, and the fleet document
+as `bytes`. Read `effective` as usual; this computer's own user settings still
+win. Only modules whose declared schema contains the mark receive the layer.
+The reserved key registry module (`callosum`) delivers the signed records with
+`config.fleet_deliver`
+([control-plane.md](control-plane.md#52-configfleet_deliver)); no other module
+may send it.
+
 ## 2. Start-up
 
 The daemon starts a `protocol: "subc"` module as

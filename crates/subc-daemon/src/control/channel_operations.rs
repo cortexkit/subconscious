@@ -67,6 +67,7 @@ pub(super) const REGISTRATION_OPERATIONS: &[&str] = &[
     "supervisor.agent_commands",
     subc_control::SCOPE_SERVED_BY_OP,
     subc_protocol::session::MODULE_DRAIN_READY_OP,
+    subc_protocol::fleet_settings::FLEET_DELIVER_OP,
 ];
 
 /// Whose authority an activity read carries, taken from the connection

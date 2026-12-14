@@ -191,6 +191,7 @@ async fn channel_operations_config_row_serves_current_and_candidate_not_draining
             crate::config_store::StoreRoot::from_service_definition(path.join("store")).unwrap(),
         ),
         crate::config_gate::capture::ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: path.join("subc.jsonc"),
             config_home: path.clone(),
             projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),
@@ -569,6 +570,7 @@ const MODULE_TO_DAEMON_OPERATIONS: &[(&str, bool)] = &[
     ("policy_root.get", true),
     ("policy_root.rotate", true),
     ("module.drain_ready", true),
+    ("config.fleet_deliver", true),
     // Connection setup, and reads a module makes as a client.
     ("claim.present", false),
     ("activity.query", false),

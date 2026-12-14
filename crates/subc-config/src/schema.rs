@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
+mod fleet;
 mod opaque;
 mod safety;
 mod titled_values;
@@ -124,6 +125,7 @@ impl Schema {
             None,
         )?;
         validate_table_groups(&normalized, "", &mut BTreeMap::new())?;
+        fleet::check_independent_marks(&normalized, "", false, false)?;
         let result = Self { normalized };
         // A malformed or out-of-picker default is a declaration error, not a late
         // runtime surprise. Dynamic closed sets are checked when supplied to review.
@@ -213,6 +215,28 @@ impl Schema {
         layers: &[LayerValue],
         context: &ValidationContext,
     ) -> Result<ReviewedTuple, AttributedRefusal> {
+        // A marked setting takes the fleet value or this computer's own
+        // values, never both; see the `fleet` module.
+        let locals: Vec<&Value> = layers
+            .iter()
+            .filter(|layer| matches!(layer.layer, Layer::User | Layer::Workspace | Layer::Project))
+            .map(|layer| &layer.value)
+            .collect();
+        let one_unit: Vec<LayerValue>;
+        let layers = if locals.is_empty() || !layers.iter().any(|l| l.layer == Layer::Fleet) {
+            layers
+        } else {
+            one_unit = layers
+                .iter()
+                .map(|layer| match layer.layer {
+                    Layer::Fleet => {
+                        LayerValue::new(Layer::Fleet, self.fleet_for_tuple(&layer.value, &locals))
+                    }
+                    _ => layer.clone(),
+                })
+                .collect();
+            &one_unit
+        };
         let mut effective = self.defaults();
         let mut sources = self.default_sources(&effective);
         let mut previous = Layer::Default;
@@ -698,7 +722,15 @@ fn validate_setting_hints(
         ancestor_fleet
     };
     if let Some(marked_path) = fleet {
-        if credential(node) || node.get("x-ck-bound").is_some() {
+        // A fleet value is the same on every computer, so it may not set a
+        // credential, a bounded setting, a path on this computer's disk, or a
+        // setting only workspace or project files may set.
+        let local_only = node["x-ck-kind"] == "path"
+            || node
+                .get("x-ck-layers")
+                .and_then(Value::as_array)
+                .is_some_and(|layers| !layers.iter().any(|layer| layer == "user"));
+        if credential(node) || node.get("x-ck-bound").is_some() || local_only {
             return Err(schema_error(marked_path));
         }
     }
@@ -1645,10 +1677,9 @@ fn merge(
             && lower.get(&key) != higher.get(&key)
         {
             // Editing any field fixes the variant, even without an explicit
-            // discriminator. User can still replace a fleet-supplied variant.
-            let fixes_variant = |&source| {
-                source != Layer::Default && (layer != Layer::User || source != Layer::Fleet)
-            };
+            // discriminator. A fleet value never meets a local layer here: the
+            // one-unit merge leaves it out of any setting a local layer sets.
+            let fixes_variant = |&source| source != Layer::Default;
             let prefix = format!("{path}/");
             if sources.get(path).is_some_and(fixes_variant)
                 || sources
@@ -2240,7 +2271,7 @@ mod tests {
     }
 
     #[test]
-    fn fleet_variant_can_be_replaced_by_user_but_not_workspace_or_project() {
+    fn fleet_variant_can_be_replaced_by_every_local_layer() {
         let branch = |tag: &str, member: &str| {
             let mut kind = field("string", json!(tag));
             kind["const"] = json!(tag);
@@ -2263,20 +2294,29 @@ mod tests {
         assert!(!reviewed.sources.contains_key("/choice/right"));
 
         for layer in [Layer::Workspace, Layer::Project] {
-            for lower in [
-                fleet.clone(),
-                LayerValue::new(Layer::User, fleet.value.clone()),
-            ] {
-                let error = s
-                    .review_tuple_attributed(
-                        &[lower, LayerValue::new(layer, replacement.clone())],
-                        &context(),
-                    )
-                    .unwrap_err();
-                assert_eq!(error.layer, Some(layer));
-                assert_eq!(error.refusal.code, RefusalCode::ValueInvalid);
-                assert_eq!(error.refusal.path, "/choice/kind");
-            }
+            // Workspace and project values win over a fleet-chosen variant.
+            let reviewed = s
+                .review_tuple(
+                    &[fleet.clone(), LayerValue::new(layer, replacement.clone())],
+                    &context(),
+                )
+                .unwrap();
+            assert_eq!(reviewed.effective, replacement);
+            assert_eq!(reviewed.sources["/choice/kind"], layer);
+            assert!(!reviewed.sources.contains_key("/choice/right"));
+            // A variant the user chose stays fixed for the layers above it.
+            let error = s
+                .review_tuple_attributed(
+                    &[
+                        LayerValue::new(Layer::User, fleet.value.clone()),
+                        LayerValue::new(layer, replacement.clone()),
+                    ],
+                    &context(),
+                )
+                .unwrap_err();
+            assert_eq!(error.layer, Some(layer));
+            assert_eq!(error.refusal.code, RefusalCode::ValueInvalid);
+            assert_eq!(error.refusal.path, "/choice/kind");
         }
     }
 

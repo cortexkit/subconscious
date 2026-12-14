@@ -20,6 +20,7 @@ fn audit2_gated_handle() -> (
             crate::config_store::StoreRoot::from_service_definition(root.join("store")).unwrap(),
         ),
         ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: path,
             config_home: root.to_path_buf(),
             projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

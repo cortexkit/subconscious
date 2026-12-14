@@ -1492,3 +1492,71 @@ fn registration_declaration_loaded_status_matches_checked_status_without_io() {
 
 #[path = "boot_tests.rs"]
 mod boot;
+
+#[test]
+fn config_store_fleet_generations_never_push_the_person_s_history_out() {
+    let mut body = StoreBody::default();
+    // Five of the person's own generations for a module, then thirty fleet
+    // generations for the same module.
+    for id in 1..=35 {
+        let mut entry = daemon_byte_limit_entry(CommitKind::Approved, "A", 0);
+        entry.generation.id = id;
+        entry.tuples.insert(tuple());
+        if id > 5 {
+            entry.generation.approval_channel = subc_config::ApprovalChannel::FleetRecord;
+        }
+        body.generations.insert(id, entry);
+    }
+    body.prune(50);
+    for id in 1..=5 {
+        assert!(body.generations.contains_key(&id), "person generation {id}");
+    }
+    // The fleet keeps its own recent allowance, newest first.
+    let fleet_kept = (6..=35)
+        .filter(|id| body.generations.contains_key(id))
+        .count();
+    assert!(
+        fleet_kept >= RECENT_HISTORY_LIMIT,
+        "{fleet_kept} fleet generations kept"
+    );
+    for id in 6..=10 {
+        assert!(!body.generations.contains_key(&id), "fleet generation {id}");
+    }
+}
+
+#[test]
+fn config_store_fleet_share_counts_and_drops_pruned_fleet_summaries() {
+    let mut body = StoreBody::default();
+    let summary = |id: u64, channel| PrunedGeneration {
+        generation: id,
+        approval_channel: channel,
+        plan_digest: subc_config::raw_digest(b"plan"),
+        approval_id: "a".repeat(200),
+        outcome: "approved".into(),
+        pruned_at_ms: 0,
+    };
+    for id in 1..=50 {
+        body.pruned
+            .insert(id, summary(id, subc_config::ApprovalChannel::FleetRecord));
+    }
+    body.pruned
+        .insert(51, summary(51, subc_config::ApprovalChannel::OsPrompt));
+    super::FLEET_STORE_BYTES_FOR_TEST.with(|limit| limit.set(Some(4096)));
+    let fitted = super::fleet::fit_fleet_share(&mut body, 0);
+    super::FLEET_STORE_BYTES_FOR_TEST.with(|limit| limit.set(None));
+    fitted.unwrap();
+    let fleet_bytes: usize = body
+        .pruned
+        .values()
+        .filter(|pruned| pruned.approval_channel == subc_config::ApprovalChannel::FleetRecord)
+        .map(|pruned| serde_json::to_vec(pruned).unwrap().len())
+        .sum();
+    assert!(
+        fleet_bytes <= 4096,
+        "{fleet_bytes} bytes of fleet summaries"
+    );
+    // The oldest go first; the person's own summaries stay.
+    assert!(!body.pruned.contains_key(&1));
+    assert!(body.pruned.contains_key(&50));
+    assert!(body.pruned.contains_key(&51));
+}

@@ -696,6 +696,7 @@ pub(super) fn live_view(
                 })
         })
         .collect::<Result<Vec<_>>>()?;
+    let fleet = crate::config_gate::fleet::layers::view_document(&view);
     let user = user.file.bytes.as_deref().map(parse_layer).transpose()?;
     let locate = |error: GateError| {
         error.with_settings_path(|source| {
@@ -708,7 +709,14 @@ pub(super) fn live_view(
         })
     };
     let mut reviewed = schema
-        .review_tuple(module, project, user.clone(), &recorded, None)
+        .review_tuple(
+            module,
+            project,
+            fleet.clone(),
+            user.clone(),
+            &recorded,
+            None,
+        )
         .map_err(locate)?;
     let mut keep = layers.len();
     match through {
@@ -720,7 +728,7 @@ pub(super) fn live_view(
             }
             if keep < layers.len() {
                 reviewed = schema
-                    .review_tuple(module, project, user, &recorded[..keep], None)
+                    .review_tuple(module, project, fleet, user, &recorded[..keep], None)
                     .map_err(locate)?;
             }
         }
@@ -728,7 +736,9 @@ pub(super) fn live_view(
     }
     view.effective = reviewed.effective;
     view.sources = reviewed.sources;
-    view.layers[0].project_id = view.project_id.clone();
+    for layer in &mut view.layers {
+        layer.project_id = view.project_id.clone();
+    }
     view.layers.extend(layers.into_iter().take(keep));
     Ok(view)
 }

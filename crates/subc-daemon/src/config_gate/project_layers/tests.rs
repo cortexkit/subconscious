@@ -74,7 +74,7 @@ fn project_layers_restrict_named_and_pattern_credential_sections_before_review()
         assert_eq!(allowed.recorded, json!({"limit":5,"env-public":"allowed"}));
         let user = json!({"s":{"nested":{"credential":{"vault_ref":"user-reference"}}}});
         let reviewed = schema
-            .review_tuple("module", "p", Some(user), &[allowed], None)
+            .review_tuple("module", "p", None, Some(user), &[allowed], None)
             .unwrap();
         assert_eq!(reviewed.effective["limit"], 5);
         assert_eq!(reviewed.sources["/limit"], layer);
@@ -87,13 +87,20 @@ fn project_layers_refuse_non_live_base_or_candidate_sources_but_allow_user_sourc
     let user =
         json!({"next":1,"route":1,"s":{"nested":{"credential":{"vault_ref":"user-reference"}}}});
     let inherited = schema
-        .review_tuple("module", "p", Some(user.clone()), &[], None)
+        .review_tuple("module", "p", None, Some(user.clone()), &[], None)
         .unwrap();
     for (field, layer) in [("next", Layer::Workspace), ("route", Layer::Project)] {
         let bytes = serde_json::to_vec(&json!({field: 2})).unwrap();
         let layer_value = schema.record_layer(layer, &bytes, "module").unwrap();
         let error = schema
-            .review_tuple("module", "p", Some(user.clone()), &[layer_value], None)
+            .review_tuple(
+                "module",
+                "p",
+                None,
+                Some(user.clone()),
+                &[layer_value],
+                None,
+            )
             .unwrap_err();
         assert_eq!(error.code, "project_apply_kind_unsupported");
         assert_eq!(error.detail, format!("/{field} can't be set in a project or workspace file, because changing it restarts the module or reconnects its routes"));
@@ -119,7 +126,7 @@ fn project_layers_refusal_names_setting_and_code_without_identity_prefix() {
         .record_layer(Layer::Project, br#"{"limit":"wrong"}"#, "module")
         .unwrap();
     let error = schema
-        .review_tuple("module", "project", None, &[layer], None)
+        .review_tuple("module", "project", None, None, &[layer], None)
         .unwrap_err();
     assert_eq!(error.code, "value_invalid");
     assert_eq!(error.detail, "/limit is not valid here (value_invalid)");
@@ -137,7 +144,7 @@ fn project_layers_forbidden_field_names_its_file_kind() {
             .record_layer(layer, br#"{"limit":1}"#, "module")
             .unwrap();
         let error = schema
-            .review_tuple("module", "project", None, &[layer], None)
+            .review_tuple("module", "project", None, None, &[layer], None)
             .unwrap_err();
         assert_eq!(error.code, "layer_forbidden");
         assert_eq!(

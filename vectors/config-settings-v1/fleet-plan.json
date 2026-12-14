@@ -1,0 +1,36 @@
+{
+  "reply": {
+    "op": "config.plan",
+    "payload_b64url": "eyJzZXQiOjEyfQ",
+    "record": {
+      "fleet_id": "fleet-test",
+      "generation": 2,
+      "id": "ffffffffffffffffffffffffffffffff",
+      "issued_at_ms": 1700000000000,
+      "issuer": "0123456789abcdef0123456789abcdef",
+      "kind": "fleet-setting/v1",
+      "subject": {
+        "guard": "spend",
+        "key": "/limit"
+      },
+      "supersedes": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "value_digest": "dd966adc87ed04f3ed90fa35fe24a1fc37510b09e28fec2c5309e5372266fb70"
+    },
+    "record_b64url": "eyJmbGVldF9pZCI6ImZsZWV0LXRlc3QiLCJnZW5lcmF0aW9uIjoyLCJpZCI6ImZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpc3N1ZXIiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImtpbmQiOiJmbGVldC1zZXR0aW5nL3YxIiwic3ViamVjdCI6eyJndWFyZCI6InNwZW5kIiwia2V5IjoiL2xpbWl0In0sInN1cGVyc2VkZXMiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsInZhbHVlX2RpZ2VzdCI6ImRkOTY2YWRjODdlZDA0ZjNlZDkwZmEzNWZlMjRhMWZjMzc1MTBiMDllMjhmZWMyYzUzMDllNTM3MjI2NmZiNzAifQ",
+    "subject_key": "bfd6dac74de8b24618f044aebff89998"
+  },
+  "request": {
+    "base_generations": {
+      "spend": 3
+    },
+    "edits": [
+      {
+        "layer": "fleet",
+        "module_id": "spend",
+        "path": "/limit",
+        "set": 12
+      }
+    ],
+    "op": "config.plan"
+  }
+}

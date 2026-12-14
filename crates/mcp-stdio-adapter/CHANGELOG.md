@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.30
+
+- Tests build against subc-daemon 0.66.0. No runtime change.
+
 ## 0.8.29
 
 - Build against the client 0.51 release line and daemon 0.65 test dependency.

@@ -23,6 +23,9 @@ pub(crate) struct EditPlan {
     pub policy_root: Option<crate::policy_root::Change>,
     pub level_plan: Option<SafetyLevel>,
     pub replaces_invalid_daemon_layer: Option<String>,
+    /// The fleet records held for the settings marked `x-ck-fleet` that the
+    /// edits touch.
+    pub fleet_records: Vec<crate::config_gate::fleet::binding::FleetBinding>,
 }
 
 impl EditPlan {
@@ -253,7 +256,9 @@ pub(super) fn loaded_write_back_status(state: &OwnerState) -> Result<BTreeMap<St
                     if intent.module_id == policy_root::DAEMON {
                         delivery.daemon.as_ref()
                     } else {
-                        delivery.modules.get(&intent.module_id)?.layers.first()
+                        crate::config_gate::fleet::layers::user_layer(
+                            delivery.modules.get(&intent.module_id)?,
+                        )
                     }
                 })
                 .and_then(|layer| layer.bytes.clone());
@@ -430,6 +435,8 @@ impl RuntimeOwner {
                 None
             };
         let mut accepted: BTreeMap<String, Vec<ConfigEdit>> = BTreeMap::new();
+        let mut fleet_records = Vec::new();
+        let held_fleet = state.store.loaded_fleet_settings().cloned();
         for edit in edits {
             let result: Result<()> = (|| {
                 if edit.module_id == "subc" {
@@ -464,6 +471,16 @@ impl RuntimeOwner {
                         "the module has no admitted settings schema",
                     )
                 })?;
+                for binding in crate::config_gate::fleet::binding::for_edit(
+                    &captured.schema,
+                    &edit.module_id,
+                    &edit.path,
+                    held_fleet.as_ref(),
+                ) {
+                    if !fleet_records.contains(&binding) {
+                        fleet_records.push(binding);
+                    }
+                }
                 schema_path(
                     captured.schema.normalized(),
                     Some(&captured.view.effective),
@@ -473,12 +490,14 @@ impl RuntimeOwner {
                 let mut document = captured.file.parse()?;
                 patch(&mut document, &keys, &edit.action)?;
                 crate::config_gate::strict_json::check_canonical(&document, "")?;
+                let fleet = crate::config_gate::fleet::layers::view_document(&captured.view);
+                let mut inputs: Vec<_> = crate::config_gate::fleet::layers::input(fleet.as_ref())
+                    .into_iter()
+                    .collect();
+                inputs.push(LayerValue::new(Layer::User, document.clone()));
                 let reviewed = captured
                     .schema
-                    .review_tuple(
-                        &[LayerValue::new(Layer::User, document.clone())],
-                        &ValidationContext::new(&edit.module_id, None),
-                    )
+                    .review_tuple(&inputs, &ValidationContext::new(&edit.module_id, None))
                     .map_err(|refusal| {
                         GateError::new(
                             super::super::capture::refusal_code(refusal.code),
@@ -496,12 +515,17 @@ impl RuntimeOwner {
                     0,
                     reviewed.effective,
                     reviewed.sources,
-                    vec![ConfigLayerSnapshot::file(
+                    crate::config_gate::fleet::layers::with_fleet(
                         &edit.module_id,
-                        subc_protocol::config::ConfigLayer::User,
-                        captured.file.path.to_string_lossy(),
-                        Some(bytes),
-                    )],
+                        &[ConfigLayerSnapshot::file(
+                            &edit.module_id,
+                            subc_protocol::config::ConfigLayer::User,
+                            captured.file.path.to_string_lossy(),
+                            Some(bytes),
+                        )],
+                        fleet.as_ref(),
+                        None,
+                    )?,
                     ConfigStatus::Pending,
                 );
                 let key = InputKey::Layer {
@@ -541,7 +565,8 @@ impl RuntimeOwner {
             } else {
                 (
                     &candidate.modules[&module].file,
-                    bases[&module].layers[0].bytes.as_deref(),
+                    crate::config_gate::fleet::layers::user_layer(&bases[&module])
+                        .and_then(|layer| layer.bytes.as_deref()),
                 )
             };
             let mut disk = match CapturedFile::open(&file.path) {
@@ -631,6 +656,7 @@ impl RuntimeOwner {
                 policy_root,
                 level_plan,
                 replaces_invalid_daemon_layer,
+                fleet_records,
             }),
         })
     }
@@ -800,6 +826,7 @@ impl RuntimeOwner {
             ));
         }
         let base_revision = plan.view.base_revision;
+        let apply_plan = plan.view.plan.changeset.apply_plan.clone();
         Self::check_authority(&mut state, false)?;
         let status = state.store.status();
         if status.state != StoreState::Unstamped || status.base_revision != base_revision {
@@ -811,6 +838,10 @@ impl RuntimeOwner {
         for file in &edit.files {
             file.unchanged()?;
         }
+        crate::config_gate::fleet::binding::check(
+            &apply_plan,
+            state.store.loaded_fleet_settings(),
+        )?;
         if let Some(change) = &edit.policy_root {
             if !presence {
                 return Err(GateError::new(

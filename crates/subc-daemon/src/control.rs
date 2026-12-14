@@ -1294,6 +1294,11 @@ impl ControlHandler {
                 if let Some(probe) = op.as_ref().filter(|probe| policy_root::is_op(&probe.op)) {
                     return self.handle_policy_root(ctx, frame, &probe.op).await;
                 }
+                if op.as_ref().is_some_and(|probe| {
+                    probe.op == subc_protocol::fleet_settings::FLEET_DELIVER_OP
+                }) {
+                    return self.handle_fleet_deliver(ctx, frame).await;
+                }
                 if op
                     .as_ref()
                     .is_some_and(|probe| probe.op == ops::CATALOG_WATCH)

@@ -8,6 +8,8 @@ pub use subc_protocol::config::ConfigDeclarationPending;
 
 mod safety_levels;
 pub use safety_levels::*;
+mod fleet;
+pub use fleet::*;
 
 pub const CONFIG_GATE_CAPABILITY: &str = "config.gate";
 pub const CONFIG_SETTINGS_CAPABILITY: &str = "config.settings/v1";
@@ -153,6 +155,13 @@ pub enum ConfigControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         manifest: Option<serde_json::Value>,
     },
+    /// What this computer did with the fleet setting records it holds, for
+    /// one module or all modules.
+    #[serde(rename = "config.fleet_status")]
+    FleetStatus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        module_id: Option<String>,
+    },
 }
 
 impl ConfigControlRequest {
@@ -177,6 +186,7 @@ impl ConfigControlRequest {
             Self::History {} => "config.history",
             Self::Rollback { .. } => "config.rollback",
             Self::PlaceProgram { .. } => "config.place_program",
+            Self::FleetStatus { .. } => "config.fleet_status",
         }
     }
 }
@@ -768,6 +778,13 @@ pub enum ConfigControlResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         generation: Option<u64>,
     },
+    /// The reply to a fleet edit in `config.plan`. It shares the `config.plan`
+    /// op with [`Self::Plan`], so this enum only encodes it; decode the body
+    /// with [`ConfigFleetPlan::from_reply`].
+    #[serde(rename = "config.plan", skip_deserializing)]
+    FleetPlan(ConfigFleetPlan),
+    #[serde(rename = "config.fleet_status")]
+    FleetStatus { subjects: Vec<ConfigFleetSubject> },
 }
 
 impl ConfigControlResponse {
@@ -916,6 +933,33 @@ mod tests {
         assert_wire_bytes::<ConfigWatchResponse>(
             r#"{"op":"config.watch","event":"change","module_id":"demo","status":"adopted"}"#,
         );
+    }
+
+    #[test]
+    fn config_wire_fleet_bodies_match_expected_bytes() {
+        use super::*;
+        assert_wire_bytes::<ConfigControlRequest>(r#"{"op":"config.fleet_status"}"#);
+        assert_wire_bytes::<ConfigControlRequest>(
+            r#"{"op":"config.fleet_status","module_id":"demo"}"#,
+        );
+        assert_wire_bytes::<ConfigControlRequest>(
+            r#"{"op":"config.plan","base_generations":{"demo":3},"edits":[{"module_id":"demo","layer":"fleet","path":"/limit","remove":true}]}"#,
+        );
+        assert_wire_bytes::<ConfigControlResponse>(
+            r#"{"op":"config.fleet_status","subjects":[{"module_id":"demo","pointer":"/limit","subject_key":"00","record_id":"11","generation":2,"state":"applied_overridden","overridden":["/limit"],"pending":{"record_id":"44","generation":3,"state":"refused","reason":"value_invalid"}},{"module_id":"demo","pointer":"/other","subject_key":"22","record_id":"33","generation":1,"state":"waiting","reason":"guard_unavailable","overridden":[]}]}"#,
+        );
+
+        // The fleet plan reply shares the `config.plan` op with a plan view.
+        let wire = r#"{"op":"config.plan","record":{"kind":"fleet-setting/v1"},"record_b64url":"e30","payload_b64url":"e30","subject_key":"00"}"#;
+        let plan = ConfigFleetPlan::from_reply(wire.as_bytes()).unwrap();
+        assert_eq!(
+            serde_json::to_string(&ConfigControlResponse::FleetPlan(plan)).unwrap(),
+            wire
+        );
+        assert!(ConfigFleetPlan::from_reply(
+            br#"{"op":"config.show","record":{},"record_b64url":"","payload_b64url":"","subject_key":""}"#
+        )
+        .is_err());
     }
 
     fn assert_wire_bytes<T: serde::de::DeserializeOwned + Serialize>(wire: &str) {

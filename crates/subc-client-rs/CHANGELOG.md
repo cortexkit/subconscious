@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.51.1
+
+- Add `config_plan_fleet`, which plans a fleet-wide value for a setting marked
+  `x-ck-fleet` and returns the unsigned record to sign, and
+  `config_fleet_status`, which reports what this computer did with each held
+  fleet setting record.
+
 ## 0.51.0
 
 - **Breaking for Rust crate users:** use `subc-control` 0.51 so the SDK's re-exported Settings watch types include the new `problems` field on `ConfigWatchEvent::Change`. Use the same `subc-control` release line when passing control types between crates.

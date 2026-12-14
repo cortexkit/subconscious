@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.51.1
+
+- Add fleet settings to the settings wire: `ConfigFleetPlan`, the reply to a
+  `config.plan` edit on the `fleet` layer (decode it with
+  `ConfigFleetPlan::from_reply`, since it shares the `config.plan` op), and
+  `config.fleet_status` with `ConfigFleetSubject` rows. A subject's optional
+  `pending` (`ConfigFleetPending`) names a newer record this computer keeps
+  but couldn't take yet.
+
 ## 0.51.0
 
 - Carry saved settings view diagnostics in `config.modules` and `config.watch`.

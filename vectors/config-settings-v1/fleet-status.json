@@ -1,0 +1,26 @@
+{
+  "reply": {
+    "op": "config.fleet_status",
+    "subjects": [
+      {
+        "generation": 1,
+        "module_id": "a",
+        "overridden": [],
+        "pending": {
+          "generation": 2,
+          "reason": "value_invalid",
+          "record_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "state": "refused"
+        },
+        "pointer": "/limit",
+        "record_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "state": "applied",
+        "subject_key": "46002466ced20c024f7a55f0e7fa06c6"
+      }
+    ]
+  },
+  "request": {
+    "module_id": "a",
+    "op": "config.fleet_status"
+  }
+}

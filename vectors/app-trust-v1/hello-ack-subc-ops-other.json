@@ -52,5 +52,6 @@
   "route.authorize",
   "operator.confirm",
   "policy_root.get",
-  "policy_root.rotate"
+  "policy_root.rotate",
+  "config.fleet_deliver"
 ]

@@ -246,6 +246,7 @@ async fn windows_channel_gated_spawn_withholds_nonce() {
             StoreRoot::from_service_definition(path.join("store")).unwrap(),
         ),
         ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: path.join("subc.jsonc"),
             config_home: path.clone(),
             projects: Arc::new(OfflineProjectRegistry),

@@ -563,6 +563,7 @@ mod tests {
             "SafetyQuestion",
             "SafetyAsked",
             "PlanLevel",
+            "FleetStatus",
         ];
         let config_source = include_str!("../../../../subc-control/src/config.rs");
         for name in outside_ck_config {

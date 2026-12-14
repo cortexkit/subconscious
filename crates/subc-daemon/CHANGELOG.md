@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.66.0
+
+- Breaking for crate users: `StoreBody` and `ConfigCapturer` gain fleet fields,
+  and `ProjectLayerSchema::review_tuple` takes the fleet layer.
+- Fleet-wide settings. `config.fleet_deliver` (from the reserved fleet key
+  registry module only) verifies fleet setting records against the delivered
+  device keys and keeps, per subject, the newest record whose value passes its
+  own check, in the sealed configuration store. A newer record that can't be
+  taken yet (refused here, or its module isn't installed) is kept as the
+  subject's pending record and taken once it passes; a record older than the
+  held one, or at or below the tombstone of a dropped row, is answered
+  `superseded`. Applying or removing a value commits a generation with approval
+  channel `fleet_record` and sends `config.changed`; modules whose schema marks
+  a setting with `x-ck-fleet` receive a `fleet` layer under their user
+  settings. A marked setting takes the fleet value or this computer's own
+  values as one unit, never a mix (subc-config 0.2.5).
+- A held record that doesn't apply yet (waiting, refused or pending) is
+  verified again against each delivery's device keys before it can apply; one
+  whose device was removed is dropped with a tombstone. A check without a
+  delivery promotes it only when the last delivery verified it, so a device that
+  delivery removed or left out keeps it from applying.
+- A module whose approved schema this release can't parse gets no new fleet
+  values, but a fleet switch still takes the old fleet's values out of its
+  views (merged again under the schema with its `x-ck-fleet` hints taken out of
+  schema positions only, never out of defaults or other values).
+  `config.fleet_status` reports its subjects with reason `schema_damaged`, and
+  lists any old values its views still carry.
+- While a project settings write planned against fleet records is running,
+  deliveries and checks leave those subjects exactly as they are (their records
+  answer `waiting`, `guard_unavailable`), they still count toward the row
+  limits, and a fleet switch answers `config_busy`. Their records are still
+  verified against each delivery's device keys; one whose device was removed
+  is marked and dropped once the subject can change, so it never applies.
+  Every delivery writes its verdict on each held record before the row limits
+  can put one back, so a record put back carries this delivery's verdict.
+  Only a record whose own signer was removed is buried. A pending record whose
+  signer is only left out, behind a row dropped for its removed signer, leaves
+  the rows without a tombstone and can be delivered again. When the write ends, the
+  daemon checks those modules again. The plan's binding also names the fleet
+  and the record's digest, so a same-generation record with other bytes, or
+  another fleet, makes the plan stale.
+- `config.plan` with a `fleet` edit returns the unsigned record to sign,
+  chained past any pending record or tombstone. `config.fleet_status` reports
+  each subject's held record, its state (`applied_overridden` while the user
+  settings set something inside the setting), and its pending record. A user,
+  workspace or project edit inside a fleet setting binds the record it was
+  planned against (`apply_plan.fleet_records`), and approving or applying the
+  plan refuses `plan_stale` once that record changed.
+- Limits: 64 records per delivery, 8 KiB containers, 64 KiB values, 1024
+  subjects and 8 MiB of rows per fleet, 128 subjects per module, tombstones
+  for the current and previous fleet only, within 512 KiB, and a 24 MiB share of the store for rows, fleet
+  generations and their pruned summaries. Fleet generations have their own
+  recent-history allowance, so they never push the person's own generations
+  out of rollback history.
+- A store holding fleet rows or tombstones raises its version floor to 0.66.0.
+- Open: fleet values copied into the views of the person's own generations are
+  not counted in the fleet's share (they are bounded by the row limit and the
+  history allowance); a recheck still busy after four tries is logged, and the
+  record waits for the next declare, approval or delivery; once a subject's
+  tombstone is dropped (or after a store recovery), a record older than its
+  last one is taken as new.
+- Tests only: `config.show` reports defaults for a referenced optional object,
+  and removing an override with `config.plan` reports the default value and its
+  layer.
+
 ## 0.65.1
 
 - Tests only: verify that `config.show` reports defaults for a referenced

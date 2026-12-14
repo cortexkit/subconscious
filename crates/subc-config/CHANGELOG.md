@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.5
+
+- Fleet values merge as one unit per marked setting. When a user, workspace or
+  project layer sets anything at or under a setting marked `x-ck-fleet`, the
+  fleet value is left out of the tuple for that setting and the local layers
+  merge over its defaults; otherwise the fleet value merges over the setting's
+  defaults. Fleet and local values are never mixed inside one marked setting.
+- `Schema::review_fleet_value` checks a fleet value on its own: the setting's
+  defaults with the value merged over them must be valid for the setting.
+  `Schema::fleet_settings` lists the marked settings, and
+  `Schema::set_pointers_within` and `Schema::sets_within` say what a layer
+  document sets inside one. An empty object counts as setting something unless
+  the object always exists: an empty map entry or an optional object without a
+  default is created by the merge.
+- A declaration is refused when it marks a setting under an object with
+  `dependencies`, `dependentRequired`, `dependentSchemas`, `if`/`then`/`else`,
+  `minProperties`, `maxProperties`, `enum` or `const`, so a marked setting's
+  validity never depends on a sibling; when it marks a path
+  (`x-ck-kind: "path"`) or a setting whose `x-ck-layers` leaves out `user`, on
+  or below the mark; or when it marks a required
+  setting (named in its parent's `required`, or `x-ck-required: true`) that has
+  no `default` of its own, so clearing a fleet value can't leave the settings
+  invalid.
+- A tagged-union variant chosen by the fleet layer no longer gets special
+  treatment in the merge: the one-unit rule means no local layer ever edits a
+  setting whose value came from the fleet.
+- Add `ApprovalChannel::FleetRecord` (`fleet_record`) for a settings generation
+  created by applying a verified fleet setting record. Older readers decode it as
+  `Unrecognized`.
+
 ## 0.2.4
 
 - Tests only: cover default-layer sources when a layer creates an optional

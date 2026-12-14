@@ -473,6 +473,8 @@ async fn config_pending_settings_workspace_capture_excludes_a_sibling_newly_in_q
         .all(|field| field.module_id == "a"));
 }
 
+#[path = "fleet_project_edit_tests.rs"]
+mod fleet_project_edit_tests;
 #[path = "project_edit_tests.rs"]
 mod project_edit_tests;
 #[path = "project_settings_tests.rs"]

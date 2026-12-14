@@ -113,6 +113,8 @@ pub struct RuntimeOwner {
     settings_projects: settings::projects::ProjectObservations,
     live_settings_layers: std::sync::Arc<super::project_registry::live::LiveLayerCache>,
     live_project_daemon: Mutex<Option<unstamped_projects::DaemonPoll>>,
+    /// The fleet records that project writes in flight were planned against.
+    pub(crate) fleet_bound_writes: super::fleet::binding::BoundWrites,
     #[cfg(test)]
     project_write_hook: std::sync::Mutex<Option<ProjectWriteHook>>,
     #[cfg(test)]
@@ -806,6 +808,8 @@ impl<'a> OwnerGuard<'a> {
 }
 impl Drop for OwnerGuard<'_> {
     fn drop(&mut self) {
+        // Keep the capturer's fleet values in step with what this guard published.
+        self.owner.capturer.fleet.refresh(&self.state.store);
         // Clear the outside-change flag even when this guard publishes anyway.
         let stale = self
             .owner
@@ -989,6 +993,8 @@ mod status_inputs;
 
 #[path = "runtime_capture.rs"]
 mod runtime_capture;
+#[path = "runtime_fleet.rs"]
+mod runtime_fleet;
 pub(crate) use approval_request::{ApprovalRequest, ApprovalRequestGuard, CancelApprovalRequest};
 pub(crate) use runtime_capture::CaptureApply;
 pub(crate) use settings_observation::{
@@ -1087,6 +1093,7 @@ impl RuntimeOwner {
             None => store.body().map(|body| body.last_generation).unwrap_or(0),
         };
         let admission = admission::AdmissionCache::from_store(&store);
+        capturer.fleet.refresh(&store);
         let approved_daemon =
             ApprovedDaemonView::from_store(&store, false, &ApprovedDaemonView::Unavailable);
         let settings_credentials =
@@ -1213,6 +1220,7 @@ impl RuntimeOwner {
             settings_projects: Default::default(),
             live_settings_layers: Default::default(),
             live_project_daemon: Mutex::default(),
+            fleet_bound_writes: Default::default(),
             #[cfg(test)]
             project_write_hook: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -1440,6 +1448,11 @@ impl RuntimeOwner {
         state.delivery.declared(connection, module, active);
         if active {
             state.active_declarations.insert(module.into(), connection);
+        }
+        drop(state);
+        if active {
+            // A fleet setting that waited for this module may apply now.
+            self.fleet_recheck_retrying(module);
         }
         self.notify_delivery_changed();
         Ok(())
@@ -2698,6 +2711,34 @@ impl RuntimeOwner {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finish_approval_with_commit_window(
+        &self,
+        attempt: u64,
+        facts: &ApprovalFacts,
+        reply: impl Into<ApplyReply>,
+        now_ms: u64,
+        window: Option<std::sync::Arc<ApprovalCommitWindow>>,
+        cancellation: std::sync::Arc<ApprovalRequest>,
+        project_apply: Option<CaptureApply>,
+    ) -> Result<u64> {
+        let generation = self.finish_approval_committed(
+            attempt,
+            facts,
+            reply,
+            now_ms,
+            window,
+            cancellation,
+            project_apply,
+        )?;
+        // An approval can approve a module's settings declaration, which may
+        // let a fleet setting that waited for that module apply now.
+        if let Err(error) = self.fleet_recheck_all() {
+            tracing::warn!(code = %error.code, "fleet settings could not be checked again after an approval");
+        }
+        Ok(generation)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_approval_committed(
         &self,
         attempt: u64,
         facts: &ApprovalFacts,

@@ -280,6 +280,30 @@ impl RuntimeOwner {
                     writes,
                 )?;
             }
+            // Workspace and project edits inside a fleet setting bind its
+            // record as user edits do: a copy of the shared value in a project
+            // file must not be written once the shared value changed.
+            let held = state.store.loaded_fleet_settings();
+            let mut bindings = Vec::new();
+            for (_, edits) in selected.values() {
+                for edit in edits {
+                    if let Some(captured) = prepared.candidate.modules.get(&edit.module_id) {
+                        bindings.extend(crate::config_gate::fleet::binding::for_edit(
+                            &captured.schema,
+                            &edit.module_id,
+                            &edit.path,
+                            held,
+                        ));
+                    }
+                }
+            }
+            if let Some(edit_plan) = prepared.edits.as_mut() {
+                for binding in bindings {
+                    if !edit_plan.fleet_records.contains(&binding) {
+                        edit_plan.fleet_records.push(binding);
+                    }
+                }
+            }
             prepared.project_capture = Some(project_plan);
             Ok(prepared)
         })
@@ -481,7 +505,9 @@ fn plan_module<'a>(
             if layers.is_empty() && base.is_none() {
                 return Ok(None);
             }
-            let mut user = captured.view.layers[0].clone();
+            let mut user = crate::config_gate::fleet::layers::user_layer(&captured.view)
+                .cloned()
+                .ok_or_else(|| GateError::new("config_unavailable", "user layer is missing"))?;
             user.project_id = Some(id.clone());
             capture_plan::build_review(
                 module,
@@ -516,7 +542,11 @@ fn plan_module<'a>(
                     Ok(location.file.as_ref().map(|file| file.bytes.clone()))
                 })
                 .and_then(|layers| {
-                    let mut user = captured.view.layers[0].clone();
+                    let mut user = crate::config_gate::fleet::layers::user_layer(&captured.view)
+                        .cloned()
+                        .ok_or_else(|| {
+                            GateError::new("config_unavailable", "user layer is missing")
+                        })?;
                     user.project_id = Some(id.clone());
                     capture_plan::build_review(
                         module,
@@ -637,11 +667,24 @@ impl RuntimeOwner {
                 {
                     return Err(capture_plan::changed());
                 }
+                let apply_plan = &plan.view.plan.changeset.apply_plan;
+                crate::config_gate::fleet::binding::check(
+                    apply_plan,
+                    state.store.loaded_fleet_settings(),
+                )?;
+                // The write runs after the lock is released; until it ends, a
+                // fleet change to these records waits (`config_busy`).
+                let bindings = crate::config_gate::fleet::binding::of_plan(apply_plan)?;
                 let intent = plan.project_files[0]
                     .clone()
                     .into_intent(0)
                     .ok_or_else(capture_plan::changed)?;
-                let job = owner.submit_project_write(&revisions, intent, settings)?;
+                let job = owner.submit_project_write(
+                    &revisions,
+                    intent,
+                    settings,
+                    (!bindings.is_empty()).then(|| owner.fleet_hold(bindings)),
+                )?;
                 state.gate.expire_plan(&digest);
                 state.plan_deadlines.remove(&digest);
                 state.retained_plan_files.remove(&digest);
@@ -662,6 +705,7 @@ impl RuntimeOwner {
         revisions: &BTreeMap<String, RegistryRevision>,
         intent: crate::config_store::ProjectWriteBackIntent,
         settings: Option<crate::control::upgrade_in_place::SettingsPermit>,
+        fleet: Option<crate::config_gate::fleet::binding::HoldRequest>,
     ) -> Result<crate::config_gate::root_io::RootIoJob<Result<()>>> {
         let pool = self.capturer.projects.root_io().ok_or_else(|| {
             GateError::new("config_unavailable", "registry root I/O is unavailable")
@@ -673,6 +717,7 @@ impl RuntimeOwner {
             pool,
             intent,
             settings,
+            fleet,
             #[cfg(test)]
             self.project_write_hook.lock().unwrap().clone(),
         )
@@ -717,7 +762,9 @@ impl RuntimeOwner {
                             .filter(|intent| intent.generation == generation);
                         intent
                             .cloned()
-                            .map(|intent| owner.submit_project_write(&revisions, intent, settings))
+                            .map(|intent| {
+                                owner.submit_project_write(&revisions, intent, settings, None)
+                            })
                             .transpose()
                     }
                 })

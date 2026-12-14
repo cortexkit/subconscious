@@ -39,6 +39,12 @@ for l in sys.stdin:
 }
 helpers=$(cargo build --locked -p subc-core -p subc-daemon -p subc-os --bins \
   --features subc-core/test-support,subc-daemon/test-support --message-format=json | artifacts)
+# ck-subc and ck-subc-under-test share src/main.rs, so `--bins` can build only
+# one of them. Build the daemon fixture binary by name, as CI does: some
+# config gate tests read it from the build profile folder.
+under_test=$(cargo build --locked -p subc-core --bin ck-subc-under-test \
+  --features test-support --message-format=json | artifacts)
+helpers=$(printf '%s\n%s\n' "$helpers" "$under_test")
 test_binary=$(cargo test --locked -p subc-daemon --lib --features "$FEATURES" --no-run \
   --message-format=json | artifacts | awk '$1=="subc_daemon" && $2=="True" {print $3}' | tail -1)
 [ -n "$test_binary" ] || { echo "the subc-daemon library test binary was not built" >&2; exit 2; }

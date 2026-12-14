@@ -636,9 +636,12 @@ impl From<serde_json::Error> for ProbeError {
 mod tests {
     use super::render_tool_response;
 
-    /// A float whose default serde_json parse differs from the exact one, found
-    /// among f32 values widened to f64 (the shape of a search score). Found at
-    /// run time so the test cannot pass vacuously on a value that parses fine.
+    /// A number whose parse and re-encode changes its text, so the test cannot
+    /// pass vacuously. Prefer a float whose default serde_json parse differs
+    /// from the exact one, found among f32 values widened to f64 (the shape of
+    /// a search score). When the build enables serde_json's `float_roundtrip`
+    /// (a workspace build unifies features across crates), no such float
+    /// exists; then a trailing zero, which re-encoding drops, is the witness.
     fn lossy_float_literal() -> String {
         (0x3c00_0000u32..0x4300_0000)
             .step_by(997)
@@ -649,7 +652,7 @@ mod tests {
                 let default: f64 = serde_json::from_str(text).unwrap();
                 exact.to_bits() != default.to_bits()
             })
-            .expect("some f32-exact value parses inexactly without float_roundtrip")
+            .unwrap_or_else(|| "0.250".to_owned())
     }
 
     #[test]

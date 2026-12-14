@@ -94,7 +94,7 @@ impl PendingPlan {
                     .modules
                     .get(module);
                 let layers = match old
-                    .and_then(|view| view.layers.first())
+                    .and_then(crate::config_gate::fleet::layers::user_layer)
                     .and_then(|layer| layer.bytes.as_deref())
                 {
                     Some(bytes) => vec![subc_config::LayerValue::new(

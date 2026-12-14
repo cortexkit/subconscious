@@ -11,6 +11,7 @@ mod approval;
 pub mod capture;
 mod capture_plan;
 pub mod daemon_settings;
+pub mod fleet;
 pub(crate) mod program;
 pub mod project_layers;
 pub mod project_registry;
@@ -830,6 +831,11 @@ impl ConfigGate {
             if let Some(level) = edit.level_plan {
                 changeset.apply_plan["level_plan"] = serde_json::json!(level);
             }
+            if !edit.fleet_records.is_empty() {
+                // Bound to the digest; apply refuses when one of them changed.
+                changeset.apply_plan[fleet::binding::APPLY_PLAN_KEY] =
+                    serde_json::json!(edit.fleet_records);
+            }
             if let Some(error) = &edit.replaces_invalid_daemon_layer {
                 changeset.apply_plan["replaces_invalid_layer"] = serde_json::json!({
                     "module_id": daemon_settings::DAEMON_SETTINGS_MODULE,
@@ -1057,6 +1063,10 @@ impl ConfigGate {
         if let Some(edit) = &plan.edits {
             edit.check_level_files()?;
         }
+        fleet::binding::check(
+            &plan.view.plan.changeset.apply_plan,
+            store.loaded_fleet_settings(),
+        )?;
         Ok(())
     }
 

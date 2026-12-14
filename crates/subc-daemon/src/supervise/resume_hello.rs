@@ -1324,6 +1324,7 @@ mod tests {
                     .unwrap(),
             ),
             crate::config_gate::capture::ConfigCapturer {
+                fleet: Default::default(),
                 daemon_path: dir.path().join("subc.jsonc"),
                 config_home: dir.path().to_owned(),
                 projects: Arc::new(crate::config_gate::capture::OfflineProjectRegistry),

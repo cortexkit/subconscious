@@ -11,6 +11,9 @@
 //! older store file, remain the documented digest-only limitation.
 
 pub(crate) mod disk;
+mod fleet;
+#[cfg(test)]
+pub(crate) use fleet::FLEET_STORE_BYTES_FOR_TEST;
 mod writer_lock;
 pub use writer_lock::{StoreWriterLock, WriterLockError};
 mod records;
@@ -999,6 +1002,7 @@ fn approval_version_floor(channel: ApprovalChannel) -> Result<Option<&'static st
             "unrecognized approval channel for this commit",
         )),
         ApprovalChannel::NoCheckBySetting => Ok(Some(FIRST_RELEASE_READING_NO_CHECK_BY_SETTING)),
+        ApprovalChannel::FleetRecord => Ok(Some(fleet::FIRST_RELEASE_READING_FLEET_RECORD)),
         _ => Ok(None),
     }
 }
@@ -1060,9 +1064,15 @@ impl ConfigStore {
                 .as_deref()
                 .map(hash);
         }
-        // Recovery can rebuild history, but must not clear a floor already recorded.
+        // Recovery can rebuild history, but must not clear or lower a floor already recorded.
         if let Some(floor) = &self.envelope.body.min_daemon_version {
-            body.min_daemon_version = Some(floor.clone());
+            if body
+                .min_daemon_version
+                .as_deref()
+                .is_none_or(|next| fleet::version_below(next, floor))
+            {
+                body.min_daemon_version = Some(floor.clone());
+            }
         }
         let sealed = self.envelope.integrity == IntegrityMode::Sealed;
         let revision = self.next_revision(sealed, fresh)?;

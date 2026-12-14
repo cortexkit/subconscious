@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.64
+
+- Tests build against subc-daemon 0.66.0. No runtime change.
+
 ## 0.13.63
 
 - Build against the client 0.51 release line and matching control and test dependencies.

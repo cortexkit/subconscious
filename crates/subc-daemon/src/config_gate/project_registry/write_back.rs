@@ -167,13 +167,21 @@ impl RegistryRevision {
         pool: &RootIoPool,
         intent: ProjectWriteBackIntent,
         settings: Option<crate::control::upgrade_in_place::SettingsPermit>,
+        fleet: Option<crate::config_gate::fleet::binding::HoldRequest>,
         #[cfg(test)] hook: Option<super::super::runtime::ProjectWriteHook>,
     ) -> Result<RootIoJob<Result<()>>> {
         let revision = self.clone();
+        // Held from before the job is queued until it is dropped with the job.
+        let fleet = fleet.map(|hold| {
+            hold.writes
+                .hold(hold.bindings, pool.deadline(), hold.on_release)
+        });
         let job = pool.submit(intent.target.root.clone(), move || {
             // The root worker keeps writing if its waiter reaches the deadline.
-            // Exclude upgrades until this writer actually returns.
+            // Exclude upgrades, and fleet changes to the records this write
+            // was checked against, until this writer actually returns.
             let _settings = settings;
+            let _fleet = fleet;
             revision.write_retained(
                 &intent,
                 #[cfg(test)]

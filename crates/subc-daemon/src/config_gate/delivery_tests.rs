@@ -511,6 +511,7 @@ fn sealed_owner(
             key.clone(),
         ),
         ConfigCapturer {
+            fleet: Default::default(),
             daemon_path: rig.path.join("subc.jsonc"),
             config_home: rig.path.clone(),
             projects: std::sync::Arc::new(super::super::super::capture::OfflineProjectRegistry),

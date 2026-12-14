@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.40.3
+
+- Add the `config.fleet_deliver` module request
+  (`ModuleControlRequestFromModule::FleetDeliver`) and its reply
+  `fleet_settings::FleetDeliverResponse`, which carry fleet setting records,
+  the fleet's device keys and one result per record.
+
 ## 0.40.2
 
 - Add optional saved settings view diagnostics to the `config.declare` receipt. Receipts without diagnostics retain their existing bytes.

@@ -119,9 +119,23 @@ allow it to be absent.
 `x-ck-fleet: true` allows a named setting, including an entire object, to receive a
 fleet-wide value. Only `true` is accepted. Do not mark the root, anonymous item/map
 schemas or union branches, a setting inside an already marked object, or anything
-that is or contains a credential reference or a node with `x-ck-bound`. The hint is
-part of the schema digest and is independent of `x-ck-layers`, which lists only file
+that is or contains a credential reference, a node with `x-ck-bound`, a path
+(`x-ck-kind: "path"`) or a setting whose `x-ck-layers` leaves out `user`. A required
+setting (named in its parent's `required`, or `x-ck-required: true`) can be marked only
+with a `default` of its own, and no object above a mark may carry `dependencies`, `dependentRequired`,
+`dependentSchemas`, `if`/`then`/`else`, `minProperties`, `maxProperties`, `enum` or
+`const`, so a marked setting is valid or invalid on its own. The hint is part of the
+schema digest and is otherwise independent of `x-ck-layers`, which lists only file
 layers. Older readers refuse the hint, so declare it only once the running core accepts it.
+
+A marked setting is one unit. When a `user`, `workspace` or `project` layer sets anything
+at or under it, the `fleet` value is left out for that setting and the local layers merge
+over its defaults as if there were no fleet value; otherwise the `fleet` value merges over
+the setting's defaults. Fleet and local values are never mixed inside one marked setting.
+An empty object sets nothing only where the object always exists (the defaults hold it); an
+empty map entry or an optional object without a default is created by the merge, so it
+counts. `Schema::review_fleet_value` checks a fleet value on its own against its setting,
+and `Schema::set_pointers_within` lists what a layer sets inside one.
 
 Layers in ascending precedence:
 
@@ -149,8 +163,8 @@ either list titled string values (below) or describe tagged object variants. Eac
 must have a unique required const discriminator. The first layer to set a tagged union
 may select a different variant and replace the schema default wholesale, or deep-merge into the
 default's variant. A lower layer's edits to any field in a variant fix it for higher layers, even
-if the lower layer does not set the discriminator explicitly. The `user` layer can still replace
-a variant set only by `fleet`.
+if the lower layer does not set the discriminator explicitly. A variant set by `fleet` never
+meets a local layer: a local layer that sets anything in a marked union takes the whole setting.
 
 For a string picker with human-readable labels, declare `type: "string"` and put at least two
 titled constants in `oneOf`. Each branch has a unique string `const`, a `title`, and optionally

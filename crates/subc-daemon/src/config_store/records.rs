@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use subc_config::{Digest, Generation, GenerationState, RecordedValue};
 use subc_protocol::config::ConfigView;
 
+mod fleet_settings;
 mod project_files;
+pub use fleet_settings::*;
 pub use project_files::*;
 
 /// Other than the active, recovery and pending versions, retained per tuple.
@@ -312,6 +314,10 @@ pub struct StoreBody {
     pub registry_membership: Option<RegistryMembership>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_write_back: BTreeMap<std::path::PathBuf, ProjectWriteBackIntent>,
+    /// Verified fleet setting records, one per subject. Older daemons ignore
+    /// this member; a fleet generation raises the store's version floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_settings: Option<FleetSettings>,
 }
 
 /// Some field of this generation only takes effect when the daemon restarts:
@@ -561,6 +567,8 @@ impl StoreBody {
 
     /// The empty-tuple bucket also bounds daemon-only history; protected daemon
     /// active/recovery carriers do not consume its recent-history allowance.
+    /// Fleet generations have an allowance of their own, so fleet changes
+    /// never push the person's own generations out of the recent history.
     pub(super) fn prune(&mut self, now_ms: u64) {
         let protected = self.protected_generations();
         let mut keep = protected.clone();
@@ -570,7 +578,8 @@ impl StoreBody {
             .flat_map(|e| e.tuples.iter().cloned())
             .collect();
         for tuple in tuples.into_iter().map(Some).chain(std::iter::once(None)) {
-            let mut recent = 0;
+            // Recent generations seen so far: the person's own, and the fleet's.
+            let mut recent = [0usize; 2];
             for (&id, entry) in self.generations.iter().rev() {
                 let belongs = match &tuple {
                     Some(tuple) => entry.tuples.contains(tuple),
@@ -579,10 +588,13 @@ impl StoreBody {
                 if !belongs || protected.contains(&id) {
                     continue;
                 }
-                if recent < RECENT_HISTORY_LIMIT {
+                let fleet = usize::from(
+                    entry.generation.approval_channel == subc_config::ApprovalChannel::FleetRecord,
+                );
+                if recent[fleet] < RECENT_HISTORY_LIMIT {
                     keep.insert(id);
                 }
-                recent += 1;
+                recent[fleet] += 1;
             }
         }
         let removed: Vec<_> = self
@@ -610,7 +622,7 @@ impl StoreBody {
         true
     }
 
-    fn prune_generation(&mut self, id: u64, now_ms: u64) {
+    pub(super) fn prune_generation(&mut self, id: u64, now_ms: u64) {
         if let Some(entry) = self.generations.remove(&id) {
             self.pruned.insert(
                 id,

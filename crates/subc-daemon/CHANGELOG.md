@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.15
+
+- Tests only: add a `config.plan` sample for the first user override of an optional nested opaque JSON setting without a default. No runtime change.
+
 ## 0.64.14
 
 - Tests only: add two opaque JSON `config.plan` samples, for the first user override and for changing an amount in an existing rule array. No runtime change.

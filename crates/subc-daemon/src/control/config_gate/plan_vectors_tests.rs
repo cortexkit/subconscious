@@ -844,7 +844,7 @@ fn stamp_and_activate(handler: &ControlHandler, ctx: &RouteCtx) -> u64 {
     generation
 }
 
-async fn opaque_json_edits() -> [(&'static str, Value); 2] {
+async fn opaque_json_edits() -> [(&'static str, Value); 3] {
     let rules = |amount_nanos: u64| json!([{"id": "preview-1", "category": "illustration", "amount_nanos": amount_nanos}]);
     let sample = |user_rules: Option<Value>, new_rules: Value| async move {
         let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-opaque-json");
@@ -904,6 +904,74 @@ async fn opaque_json_edits() -> [(&'static str, Value); 2] {
         );
         json!({"request":request,"reply":{"op":"config.plan","view":normalized}})
     };
+    let no_default = {
+        let root =
+            cortexkit_test_support::ScratchDir::new("config-plan-vectors-opaque-json-nested");
+        let (mut handler, ctx, _rx) = edit_plan_handler(
+            &root,
+            b"{}",
+            json!({"budget": {
+                "type": "object",
+                "unevaluatedProperties": false,
+                "properties": {
+                    "when_unreachable": {
+                        "type": "string",
+                        "description": "What to do when the budget is unreachable.",
+                        "default": "keep_going"
+                    },
+                    "rules": {
+                        "type": "array",
+                        "description": "Rules for the preview budget.",
+                        "x-ck-kind": "json",
+                        "x-ck-required": false,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["category", "limit"],
+                            "properties": {
+                                "category": {"type": "string"},
+                                "limit": {"type": "integer", "minimum": 0}
+                            }
+                        }
+                    }
+                }
+            }}),
+        );
+        let path = "/budget/rules";
+        let new_rules = json!([{"category": "illustration", "limit": 2}]);
+        let mut field = subc_config::FieldChange::new(
+            "demo",
+            path,
+            subc_config::RecordedValue::new(Value::Null),
+            subc_config::RecordedValue::new(new_rules.clone()),
+            subc_config::ApplyKind::Live,
+        );
+        field.old_source = subc_config::Layer::Default;
+        field.new_source = subc_config::Layer::User;
+        handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![field], vec![]));
+        let request = json!({
+            "op": "config.plan",
+            "base_generations": {"demo": 0},
+            "edits": [{"module_id": "demo", "layer": "user", "path": path, "set": new_rules}],
+        });
+        let reply = call(&handler, &ctx, request.clone()).await;
+        let view = &reply["view"];
+        assert!(view.get("refusals").is_none(), "{reply}");
+        let fields = &view["plan"]["changeset"]["fields"];
+        let Some([row]) = fields.as_array().map(Vec::as_slice) else {
+            panic!("expected one field row, got {fields}");
+        };
+        assert_eq!(row["path"], path);
+        assert_eq!(row["old"], json!({"kind": "value", "value": null}));
+        assert_eq!(row["old_source"], "default");
+        assert_eq!(row["new"], json!({"kind": "value", "value": new_rules}));
+        assert_eq!(row["new_source"], "user");
+        let normalized = normalized_view(
+            serde_json::from_value(view.clone()).unwrap(),
+            root.to_str().unwrap(),
+        );
+        json!({"request":request,"reply":{"op":"config.plan","view":normalized}})
+    };
     let first = rules(2_000_000_000);
     [
         (
@@ -914,6 +982,7 @@ async fn opaque_json_edits() -> [(&'static str, Value); 2] {
             "plan-edit-opaque-json-amount.json",
             sample(Some(first), rules(3_000_000_000)).await,
         ),
+        ("plan-edit-opaque-json-no-default.json", no_default),
     ]
 }
 

@@ -154,6 +154,9 @@ and immutable baseline. No module process is started.
 - `plan-edit-opaque-json-amount.json`: change only the rule's `amount_nanos`,
   recording the whole old and new user arrays in one row at `/preview_rules`.
   Both edits set the entire opaque JSON value, not an array item.
+- `plan-edit-opaque-json-no-default.json`: first set of optional `/budget/rules`
+  in an empty user file, recording one row from a default `null` to the whole
+  one-rule user array. Neither the parent nor its defaulted sibling gets a row.
 - `plan-edit-tightening-only.json`: a stamped user edit that only tightens a
   `raise_only` bound (`/limit` from `1` to `4`), reporting `tightening_only: true`
   outside the approval digest. `plan-edit.json` shows the non-tightening case:

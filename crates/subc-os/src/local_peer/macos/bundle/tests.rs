@@ -1,5 +1,5 @@
 use super::*;
-use crate::local_peer::fixture::SignedAppFixture;
+use crate::local_peer::fixture::{SignedAppFixture, SignedPeerFixture};
 use crate::local_peer::CodeRequirementOutcome;
 use cortexkit_test_support::ScratchDir;
 use std::{fs, os::unix::fs::symlink, process::Command};
@@ -39,6 +39,212 @@ fn bundle_static_validation_binds_resources_to_the_running_process() {
     assert_eq!(peer.check_sealed_app(REQUIREMENT), Err(InvalidBundleSeal));
     drop(process);
     assert!(peer.check_sealed_app(REQUIREMENT).is_err());
+}
+
+/// A verdict store holding at most one verdict, keyed only on the bundle path
+/// and fingerprint, that counts full static checks.
+#[derive(Default)]
+struct OneVerdict {
+    kept: Option<(PathBuf, BundleFingerprint, SignedAppBundle)>,
+    full_checks: usize,
+    /// A file whose timestamps `verifying` rewrites, to change the bundle
+    /// while a full check runs without invalidating its seal.
+    touch_while_verifying: Option<PathBuf>,
+}
+
+impl SealVerdicts for OneVerdict {
+    fn reuse(&mut self, bundle: &Path, fingerprint: &BundleFingerprint) -> Option<SignedAppBundle> {
+        let (path, kept, verdict) = self.kept.as_ref()?;
+        (path == bundle && kept == fingerprint).then(|| verdict.clone())
+    }
+
+    fn store(&mut self, bundle: &Path, fingerprint: BundleFingerprint, verdict: &SignedAppBundle) {
+        self.kept = Some((bundle.into(), fingerprint, verdict.clone()));
+    }
+
+    fn verifying(&mut self, _: &Path) {
+        self.full_checks += 1;
+        if let Some(path) = self.touch_while_verifying.take() {
+            touch(&path);
+        }
+    }
+}
+
+/// Change a file's ctime, not its contents: the seal stays valid.
+fn touch(path: &Path) {
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+}
+
+struct Settled {
+    fixture: SignedAppFixture,
+    process: SignedPeerFixture,
+    _socket: std::os::unix::net::UnixStream,
+    peer: crate::local_peer::CapturedPeer,
+}
+
+/// A running fixture whose files are older than the racy window, so a verdict
+/// for it may be kept. It waits after launch in case launching the app writes
+/// metadata (such as extended attributes) into the bundle.
+fn settled(root: &Path) -> Settled {
+    let fixture = SignedAppFixture::new(root, ID, Some("1.2.3"), true, None);
+    let mut process = fixture.launch();
+    let (socket, peer) = process.connect();
+    std::thread::sleep(RACY_WINDOW + Duration::from_millis(200));
+    Settled {
+        fixture,
+        process,
+        _socket: socket,
+        peer,
+    }
+}
+
+#[test]
+fn reusing_check_skips_static_validation_of_an_unchanged_bundle() {
+    let root = ScratchDir::new("sealed-reuse");
+    let Settled {
+        fixture,
+        process: _process,
+        _socket,
+        peer,
+    } = settled(&root);
+    let sealed = check_dev_app_bundle(fixture.bundle(), ID).unwrap();
+    let mut verdicts = OneVerdict::default();
+
+    assert_eq!(
+        peer.check_dev_app_reusing(ID, &mut verdicts),
+        Some(Ok(sealed.clone()))
+    );
+    assert_eq!(verdicts.full_checks, 1);
+    assert!(
+        verdicts.kept.is_some(),
+        "a settled bundle's verdict is kept"
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            peer.check_dev_app_reusing(ID, &mut verdicts),
+            Some(Ok(sealed.clone()))
+        );
+        assert_eq!(
+            peer.check_sealed_app_reusing(REQUIREMENT, &mut verdicts),
+            Ok(sealed.clone())
+        );
+    }
+    assert_eq!(
+        verdicts.full_checks, 1,
+        "an unchanged bundle is not hashed again"
+    );
+
+    // The kept verdict is what a hit returns, so a changed copy shows reuse.
+    verdicts.kept.as_mut().unwrap().2.short_version = Some("7.7.7".into());
+    let reused = peer
+        .check_sealed_app_reusing(REQUIREMENT, &mut verdicts)
+        .unwrap();
+    assert_eq!(reused.short_version.as_deref(), Some("7.7.7"));
+    // A verdict for other code is never reused, even for the same files.
+    verdicts.kept.as_mut().unwrap().2.cdhash = [0; 20];
+    assert_eq!(
+        peer.check_sealed_app_reusing(REQUIREMENT, &mut verdicts),
+        Ok(sealed.clone())
+    );
+    assert_eq!(verdicts.full_checks, 2);
+    assert_eq!(
+        verdicts.kept.as_ref().unwrap().2,
+        sealed,
+        "the fresh verdict replaced it"
+    );
+
+    fs::write(fixture.bundle().join(RESOURCE), "changed resource").unwrap();
+    assert_eq!(
+        peer.check_dev_app_reusing(ID, &mut verdicts),
+        Some(Err(InvalidBundleSeal))
+    );
+    assert_eq!(
+        peer.check_sealed_app_reusing(REQUIREMENT, &mut verdicts),
+        Err(InvalidBundleSeal)
+    );
+    assert_eq!(
+        verdicts.full_checks, 4,
+        "a changed bundle is checked in full every time"
+    );
+}
+
+#[test]
+fn reusing_check_still_validates_the_running_process() {
+    let root = ScratchDir::new("sealed-reuse-dynamic");
+    let Settled {
+        process,
+        _socket,
+        peer,
+        ..
+    } = settled(&root);
+    let mut verdicts = OneVerdict::default();
+    let sealed = peer
+        .check_sealed_app_reusing(REQUIREMENT, &mut verdicts)
+        .unwrap();
+    assert!(verdicts.kept.is_some());
+
+    // The store would hand back its verdict, but the live process must meet
+    // the requirement asked for now and still be running.
+    assert_eq!(
+        peer.check_sealed_app_reusing("identifier \"other.id\"", &mut verdicts),
+        Err(InvalidSignature)
+    );
+    assert_eq!(peer.check_dev_app_reusing("other.id", &mut verdicts), None);
+    assert_eq!(
+        peer.check_sealed_app_reusing(REQUIREMENT, &mut verdicts),
+        Ok(sealed)
+    );
+    drop(process);
+    assert!(peer
+        .check_sealed_app_reusing(REQUIREMENT, &mut verdicts)
+        .is_err());
+    assert_eq!(verdicts.full_checks, 1);
+}
+
+#[test]
+fn reusing_check_keeps_no_verdict_for_a_recently_changed_bundle() {
+    let root = ScratchDir::new("sealed-reuse-racy");
+    let Settled {
+        fixture,
+        process: _process,
+        _socket,
+        peer,
+    } = settled(&root);
+    let plist = fixture.bundle().join("Contents/Info.plist");
+
+    // Changed within the racy window before the check began.
+    touch(&plist);
+    let mut verdicts = OneVerdict::default();
+    assert!(peer
+        .check_dev_app_reusing(ID, &mut verdicts)
+        .unwrap()
+        .is_ok());
+    assert!(
+        verdicts.kept.is_none(),
+        "a racy fingerprint can't vouch for the verdict"
+    );
+
+    // Changed while the full check ran.
+    std::thread::sleep(RACY_WINDOW + Duration::from_millis(200));
+    let mut verdicts = OneVerdict {
+        touch_while_verifying: Some(plist),
+        ..Default::default()
+    };
+    assert!(peer
+        .check_dev_app_reusing(ID, &mut verdicts)
+        .unwrap()
+        .is_ok());
+    assert_eq!(verdicts.full_checks, 1);
+    assert!(
+        verdicts.kept.is_none(),
+        "the bundle changed during verification"
+    );
 }
 
 fn run(command: &mut Command) {

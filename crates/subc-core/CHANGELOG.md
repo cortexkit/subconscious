@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.141
+
+- Requires subc-daemon 0.64.18 and subc-os 0.1.68 (the operator app's bundle-seal verdict is reused while the bundle is unchanged).
+
 ## 0.24.140
 
 - Install-journal crash tests wait up to 60 s, not 10 s, for their child test process to reach the crash point. Several child starts at once took longer than 10 s on a Windows CI runner. No change outside tests.

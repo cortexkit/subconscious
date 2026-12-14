@@ -1,6 +1,6 @@
 [package]
 name = "subc-os"
-version = "0.1.67"
+version = "0.1.68"
 edition = "2021"
 license = "MIT"
 publish = true
@@ -38,12 +38,15 @@ subc-os = { path = ".", features = ["test-support"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# sha2 hashes the directory-tree fingerprint in `bundle_fingerprint`.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", default-features = false, features = ["event", "fs", "param", "process", "std", "time"] }
+sha2 = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = { version = "1", default-features = false }
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
+sha2 = "0.10"
 
 # The daemon's Windows local listener is tokio's named-pipe server, which needs
 # tokio's `net` feature. Optional like the main tokio entry, so `tokio` enables

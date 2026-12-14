@@ -80,6 +80,8 @@ pub use user_home::{effective_uid, real_user_home_dir};
 #[cfg(unix)]
 pub mod admission_gate;
 pub mod boot_id;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod bundle_fingerprint;
 #[cfg(unix)]
 pub mod child_exit;
 pub mod child_spawn;

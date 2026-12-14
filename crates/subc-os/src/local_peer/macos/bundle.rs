@@ -1,10 +1,17 @@
 //! Bind strict on-disk bundle verification to audit-token process identity.
 
 use super::*;
-use crate::local_peer::{AppBundleError, AppBundleError::*, SignedAppBundle};
+use crate::local_peer::{
+    AppBundleError, AppBundleError::*, BundleFingerprint, SealVerdicts, SignedAppBundle,
+};
 use std::io::{Cursor, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How close to the start of a verification a bundle change makes its
+/// fingerprint untrustworthy: generous against coarse filesystem timestamps.
+const RACY_WINDOW: Duration = Duration::from_secs(2);
 
 // SecStaticCode.h: all architectures, nested code, strict validation, and
 // restrict symlinks. These are not flags for SecCodeCheckValidity.
@@ -109,16 +116,18 @@ pub(in crate::local_peer) fn check_dev_app_bundle(
 pub(in crate::local_peer) fn check_sealed_app(
     token: Option<AuditToken>,
     requirement: &str,
+    verdicts: Option<&mut dyn SealVerdicts>,
 ) -> Result<SignedAppBundle, AppBundleError> {
     let api = api().ok_or(VerifierUnavailable)?;
     let requirement = make_requirement(api, requirement).ok_or(VerifierUnavailable)?;
     let guest = token.and_then(guest_code).ok_or(InvalidSignature)?;
-    running_bundle(&guest, Some(&requirement))
+    running_bundle(&guest, Some(&requirement), verdicts)
 }
 
 pub(in crate::local_peer) fn check_dev_app(
     token: Option<AuditToken>,
     identifier: &str,
+    verdicts: Option<&mut dyn SealVerdicts>,
 ) -> Option<Result<SignedAppBundle, AppBundleError>> {
     let guest = guest_code(token?)?;
     if signing_identifier(&guest).as_deref() != Some(identifier) {
@@ -130,7 +139,7 @@ pub(in crate::local_peer) fn check_dev_app(
     Some(
         requirement
             .ok_or(VerifierUnavailable)
-            .and_then(|req| running_bundle(&guest, Some(&req))),
+            .and_then(|req| running_bundle(&guest, Some(&req), verdicts)),
     )
 }
 
@@ -148,6 +157,7 @@ fn identifier_requirement(api: &'static Api, identifier: &str) -> Option<Owned> 
 fn running_bundle(
     guest: &Owned,
     requirement: Option<&Owned>,
+    verdicts: Option<&mut dyn SealVerdicts>,
 ) -> Result<SignedAppBundle, AppBundleError> {
     // Dynamic validation compares the kernel's cdhash with this process's
     // static code. It does not check the resource envelope or nested code.
@@ -165,7 +175,10 @@ fn running_bundle(
     let code = Owned::new(api, code)
         .filter(|_| status == ERR_SEC_SUCCESS)
         .ok_or(InvalidSignature)?;
-    let bundle = sealed_bundle(&code, requirement)?;
+    let bundle = match verdicts {
+        Some(verdicts) => reused_or_sealed_bundle(&code, requirement, verdicts)?,
+        None => sealed_bundle(&code, requirement)?,
+    };
     // Recheck the process after the disk scan rather than accepting an exited
     // or replaced guest based on the disk signature alone.
     if unsafe { (api.sec_code_check_validity)(guest.value, 0, req) } != ERR_SEC_SUCCESS {
@@ -180,6 +193,58 @@ fn is_app_bundle(path: &Path) -> bool {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
         && path.is_dir()
+}
+
+/// [`sealed_bundle`], or a verdict kept from an earlier full check of the
+/// same bundle when no file in it has changed since.
+///
+/// The caller has just validated the live process against the requirement,
+/// which ties the kernel's cdhash for it to `code`, and validates it again
+/// afterwards. The kept verdict stands in only for the static check of the
+/// files on disk. The fingerprint detects any change to them because ctime is
+/// set by the kernel on every content or metadata change, and a program can't
+/// set it back (see `bundle_fingerprint`).
+fn reused_or_sealed_bundle(
+    code: &Owned,
+    requirement: Option<&Owned>,
+    verdicts: &mut dyn SealVerdicts,
+) -> Result<SignedAppBundle, AppBundleError> {
+    let Some(path) = code_path(code).filter(|path| is_app_bundle(path)) else {
+        return sealed_bundle(code, requirement);
+    };
+    let started = SystemTime::now();
+    // None when the bundle is too large or changes during the walk: then
+    // every check is a full one.
+    let before = BundleFingerprint::take(&path);
+    if let Some(before) = &before {
+        if let Some(verdict) = verdicts.reuse(&path, before) {
+            // Unchanged files imply an unchanged main executable, but compare
+            // its hash anyway, so a verdict can only ever describe this code.
+            let running = signing_info(code, 0).and_then(|info| {
+                hash(
+                    code.api,
+                    dictionary_value(code.api, info.value, code.api.code_info_unique),
+                )
+            });
+            if running == Some(verdict.cdhash) {
+                return Ok(verdict);
+            }
+        }
+    }
+    verdicts.verifying(&path);
+    let verdict = sealed_bundle(code, requirement)?;
+    if let Some(before) = before {
+        // A change in the last moments before verification began could be
+        // followed by another within the same timestamp tick that leaves every
+        // time unchanged, so such a fingerprint can't vouch for the verdict.
+        let racy = before.changed_since(started.checked_sub(RACY_WINDOW).unwrap_or(UNIX_EPOCH));
+        // A change during verification shows in the second fingerprint, and
+        // the verdict may describe either version of the files.
+        if !racy && BundleFingerprint::take(&path).as_ref() == Some(&before) {
+            verdicts.store(&path, before, &verdict);
+        }
+    }
+    Ok(verdict)
 }
 
 fn sealed_bundle(

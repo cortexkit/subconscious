@@ -23,6 +23,8 @@ use tokio::sync::watch;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod dev_builds;
+#[cfg(target_os = "macos")]
+mod seal_verdicts;
 
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod checksum_builds;
@@ -549,10 +551,27 @@ impl OperatorAppStamp {
 
     #[cfg(target_os = "macos")]
     fn check_requirement(&self) -> RouteStampResult {
+        self.check_requirement_with(seal_verdicts::SealVerdictCache::shared())
+    }
+
+    /// Check the live process and, unless `cache` holds a verdict for its
+    /// unchanged bundle under the same rule, the bundle's seal on disk.
+    #[cfg(target_os = "macos")]
+    fn check_requirement_with(&self, cache: &seal_verdicts::SealVerdictCache) -> RouteStampResult {
         use subc_os::local_peer::AppBundleError::VerifierUnavailable;
-        match &self.macos_rule {
-            MacStampRule::Release { requirement, floor } => {
-                match self.peer.check_sealed_app(requirement) {
+        match self.macos_rule {
+            MacStampRule::Release {
+                requirement,
+                ref floor,
+            } => {
+                let mut verdicts = cache.lookup(seal_verdicts::SealRule::Release {
+                    requirement,
+                    floor: floor.clone(),
+                });
+                match self
+                    .peer
+                    .check_sealed_app_reusing(requirement, &mut verdicts)
+                {
                     Ok(code) => Ok(meets_release_floor(code.short_version.as_deref(), floor)),
                     Err(VerifierUnavailable) => Err(RouteStampFailure::CheckFailed),
                     Err(_) => Ok(false),
@@ -561,14 +580,20 @@ impl OperatorAppStamp {
             MacStampRule::Dev {
                 cdhash,
                 opened,
-                trusted_builds,
-            } => match self.peer.check_dev_app(dev_builds::IDENTIFIER) {
-                Some(Err(VerifierUnavailable)) => Err(RouteStampFailure::CheckFailed),
-                Some(Ok(code)) if code.cdhash == *cdhash => trusted_builds
-                    .was_trusted_at(&dev_builds::format_hash(*cdhash), *opened)
-                    .map_err(|_| RouteStampFailure::CheckFailed),
-                _ => Ok(false),
-            },
+                ref trusted_builds,
+            } => {
+                let mut verdicts = cache.lookup(seal_verdicts::dev_rule(cdhash, trusted_builds));
+                match self
+                    .peer
+                    .check_dev_app_reusing(dev_builds::IDENTIFIER, &mut verdicts)
+                {
+                    Some(Err(VerifierUnavailable)) => Err(RouteStampFailure::CheckFailed),
+                    Some(Ok(code)) if code.cdhash == cdhash => trusted_builds
+                        .was_trusted_at(&dev_builds::format_hash(cdhash), opened)
+                        .map_err(|_| RouteStampFailure::CheckFailed),
+                    _ => Ok(false),
+                }
+            }
         }
     }
 }

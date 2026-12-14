@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.68
+
+- Add `bundle_fingerprint::BundleFingerprint` (Linux and macOS): a bounded, symlink-safe hash of every entry's path, type, device, inode, size, mtime, ctime and link target in a directory tree, for detecting any change to an app bundle.
+- On macOS, `CapturedPeer::check_sealed_app_reusing` and `check_dev_app_reusing` accept a caller's `SealVerdicts` store and reuse its static bundle-seal verdict while the bundle's fingerprint is unchanged. The running process is still validated on every call; a verdict is offered for keeping only when the bundle was unchanged across verification and for two seconds before it.
+
 ## 0.1.67
 
 - Add scoped Unix process-table walks that distinguish individual PID lookups, descendant trees, and session-inclusive trees.

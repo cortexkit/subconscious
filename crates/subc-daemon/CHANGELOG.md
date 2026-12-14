@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.18
+
+- On macOS, keep the static bundle-seal verdict of the operator app's last successful full check and reuse it for route binds, `connection.describe`, operator shortcuts and settings review while no file in the bundle has changed, for up to ten minutes. The live process, trust and release floor are still checked every time; a dev-build untrust forces a full check.
+
 ## 0.64.17
 
 - Agent-command declarations probe only the declaring module's accounting scope and the processes needed to verify the batch. A declaration that needs a full walk no longer widens pending scoped validations. The sampler no longer serves a narrowed cached table to a full-walk request.

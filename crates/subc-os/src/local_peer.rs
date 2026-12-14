@@ -236,7 +236,7 @@ impl CapturedPeer {
     /// passes strict resource and nested-code validation at the time of check.
     #[cfg(target_os = "macos")]
     pub fn check_sealed_app(&self, requirement: &str) -> Result<SignedAppBundle, AppBundleError> {
-        macos::check_sealed_app(self.token, requirement)
+        macos::check_sealed_app(self.token, requirement, None)
     }
 
     /// Checks the running process named by the captured audit token, not the
@@ -248,7 +248,31 @@ impl CapturedPeer {
         &self,
         identifier: &str,
     ) -> Option<Result<SignedAppBundle, AppBundleError>> {
-        macos::check_dev_app(self.token, identifier)
+        macos::check_dev_app(self.token, identifier, None)
+    }
+
+    /// [`Self::check_sealed_app`], reusing a static bundle-seal verdict that
+    /// `verdicts` kept from an earlier check of the same unchanged bundle.
+    /// The running process is still validated against the requirement on
+    /// every call; see [`SealVerdicts`] for what may be reused.
+    #[cfg(target_os = "macos")]
+    pub fn check_sealed_app_reusing(
+        &self,
+        requirement: &str,
+        verdicts: &mut dyn SealVerdicts,
+    ) -> Result<SignedAppBundle, AppBundleError> {
+        macos::check_sealed_app(self.token, requirement, Some(verdicts))
+    }
+
+    /// [`Self::check_dev_app`], reusing a static bundle-seal verdict as
+    /// [`Self::check_sealed_app_reusing`] does.
+    #[cfg(target_os = "macos")]
+    pub fn check_dev_app_reusing(
+        &self,
+        identifier: &str,
+        verdicts: &mut dyn SealVerdicts,
+    ) -> Option<Result<SignedAppBundle, AppBundleError>> {
+        macos::check_dev_app(self.token, identifier, Some(verdicts))
     }
 
     /// Resolve the executable of the process named by the captured audit
@@ -279,6 +303,53 @@ pub struct SignedAppBundle {
     pub short_version: Option<String>,
     pub build_time: Option<String>,
 }
+
+/// Successful static bundle-seal verdicts that a caller keeps between checks
+/// of a running app, so an unchanged bundle is not hashed again on every
+/// check.
+///
+/// A check of a running app has two parts. The dynamic part validates the
+/// live process named by the audit token against the requirement and ties
+/// its kernel-recorded code hash (cdhash) to the code on disk; it is cheap and
+/// runs on every call. The static part validates the whole bundle on disk:
+/// every sealed resource, nested code, hardened runtime and entitlements. It
+/// hashes every file, and is the only part a verdict can stand in for.
+///
+/// The checker passes the bundle path and a [`BundleFingerprint`] taken
+/// before the static part. It reuses a verdict only when the implementation
+/// returns one for that path and fingerprint and the verdict's cdhash equals
+/// the running code's. It offers a verdict to [`Self::store`] only when the
+/// bundle had no change in the two seconds before verification began (see
+/// [`BundleFingerprint::changed_since`]) and a second fingerprint taken after
+/// verification equals the first. Failed checks are never offered.
+///
+/// The implementation must key verdicts on everything else its caller
+/// compares, such as the requirement, and should bound their age.
+#[cfg(target_os = "macos")]
+pub trait SealVerdicts {
+    /// A verdict previously stored for `bundle` with exactly this fingerprint.
+    fn reuse(
+        &mut self,
+        bundle: &std::path::Path,
+        fingerprint: &BundleFingerprint,
+    ) -> Option<SignedAppBundle>;
+
+    /// Keep a verdict from a full static verification of an unchanged bundle.
+    fn store(
+        &mut self,
+        bundle: &std::path::Path,
+        fingerprint: BundleFingerprint,
+        verdict: &SignedAppBundle,
+    );
+
+    /// Called just before a full static verification of `bundle` starts.
+    fn verifying(&mut self, bundle: &std::path::Path) {
+        let _ = bundle;
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::bundle_fingerprint::BundleFingerprint;
 
 #[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq)]

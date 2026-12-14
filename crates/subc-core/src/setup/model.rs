@@ -171,7 +171,7 @@ impl Component {
     }
 
     pub(super) const fn stops_before_upgrade(self) -> bool {
-        matches!(self, Self::Basal)
+        matches!(self, Self::Basal | Self::Cerebellum)
     }
 
     pub fn plan_name(self) -> String {

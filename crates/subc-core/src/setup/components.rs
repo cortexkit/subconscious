@@ -43,6 +43,12 @@ pub trait ArtifactSource {
         Ok(Default::default())
     }
 
+    /// Required programs plus the optional companions this source's chosen
+    /// release actually publishes for its target.
+    fn release_binaries(&mut self, component: Component) -> Result<Vec<&'static str>, String> {
+        Ok(component_binaries(component).to_vec())
+    }
+
     fn install(
         &mut self,
         component: Component,
@@ -207,8 +213,8 @@ impl ReleaseArtifactSource {
         component: Component,
     ) -> Result<ComponentReleaseSummary, String> {
         let target = self.target;
-        let binaries = component_binaries_for_target(component, target);
         let index = self.loaded_index()?;
+        let binaries = component_release_binaries_for_target(component, target, index);
         let entry = index
             .components
             .get(component.label())
@@ -331,7 +337,6 @@ impl Drop for FetchedCandidate {
 }
 
 impl ReleaseArtifactSource {
-    #[cfg(target_os = "linux")]
     pub(super) fn target(&self) -> AlphaTarget {
         self.target
     }
@@ -342,7 +347,7 @@ impl ReleaseArtifactSource {
         binary_home: &Path,
         inventory: &Inventory,
     ) -> Result<(), String> {
-        for &binary in component_binaries(component) {
+        for binary in self.release_binaries(component)? {
             let destination = desired_binary_path(binary_home, binary);
             if destination.is_file()
                 && OWNED_BINARY_KINDS
@@ -479,6 +484,14 @@ impl ReleaseArtifactSource {
 }
 
 impl ArtifactSource for ReleaseArtifactSource {
+    fn release_binaries(&mut self, component: Component) -> Result<Vec<&'static str>, String> {
+        let target = self.target;
+        let index = self.loaded_index()?;
+        Ok(component_release_binaries_for_target(
+            component, target, index,
+        ))
+    }
+
     fn store_formats(
         &mut self,
         component: Component,
@@ -721,10 +734,13 @@ pub(super) fn has_checklist_build(component: Component, target: AlphaTarget) -> 
 }
 
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";
+const CEREBELLUM_PIM: &str = "ck-cerebellum-pim";
+const CEREBELLUM_FDA: &str = "ck-cerebellum-fda";
 const DESKTOP_BINARIES: &[&str] = &[Component::AlfonsoDesktop.label()];
 
 pub(super) fn digest_only_binary(binary: &str) -> bool {
-    binary == NATIVE_HOST || binary == Component::AlfonsoDesktop.label()
+    matches!(binary, NATIVE_HOST | CEREBELLUM_PIM | CEREBELLUM_FDA)
+        || binary == Component::AlfonsoDesktop.label()
 }
 
 pub(super) fn is_new_component_module(component: Component, binary: &str) -> bool {
@@ -737,6 +753,46 @@ fn extra_required_assets(component: Component, target: AlphaTarget) -> &'static 
         (Component::Plexus, _) => &[super::plexus_catalog::ASSET],
         _ => &[],
     }
+}
+
+/// Programs a target may ship beside its component's required programs. Their
+/// absence from a release asset map is supported and never makes that release
+/// incomplete.
+pub fn component_optional_binaries_for_target(
+    component: Component,
+    target: AlphaTarget,
+) -> &'static [&'static str] {
+    match (component, target) {
+        (Component::Cerebellum, AlphaTarget::DarwinArm64) => &[CEREBELLUM_PIM, CEREBELLUM_FDA],
+        _ => &[],
+    }
+}
+
+pub(super) fn is_optional_companion(component: Component, binary: &str) -> bool {
+    AlphaTarget::ALL
+        .into_iter()
+        .any(|target| component_optional_binaries_for_target(component, target).contains(&binary))
+}
+
+fn component_release_binaries_for_target(
+    component: Component,
+    target: AlphaTarget,
+    index: &ReleaseIndex,
+) -> Vec<&'static str> {
+    let listed = index
+        .components
+        .get(component.label())
+        .and_then(|entry| entry.assets.get(target.label()));
+    component_binaries_for_target(component, target)
+        .iter()
+        .copied()
+        .chain(
+            component_optional_binaries_for_target(component, target)
+                .iter()
+                .copied()
+                .filter(|binary| listed.is_some_and(|assets| assets.contains_key(*binary))),
+        )
+        .collect()
 }
 
 /// Release asset sets are data, not filesystem discovery, so setup never loses
@@ -865,8 +921,19 @@ pub(super) fn installation_binary_paths(component: Component, binary_home: &Path
         .collect()
 }
 
-/// Core can add later companions from the index without replacing the daemon.
-/// Other components add commands only from their owned module's release.
+/// Every destination a component removal may own, including companions that
+/// the current release no longer publishes.
+pub(super) fn removal_binary_paths(component: Component, binary_home: &Path) -> Vec<PathBuf> {
+    component_binaries(component)
+        .iter()
+        .chain(component_optional_binaries_for_target(
+            component,
+            host_alpha_target(),
+        ))
+        .map(|binary| desired_binary_path(binary_home, binary))
+        .collect()
+}
+
 pub(super) fn partial_install(
     component: Component,
     binary_home: &Path,
@@ -884,7 +951,8 @@ pub(super) fn partial_install(
     ) {
         return None;
     }
-    let (program, commands) = component_binaries_for_target(component, target).split_first()?;
+    let binaries = component_release_binaries_for_target(component, target, index);
+    let (program, commands) = binaries.split_first()?;
     let path = installed_binary_path(binary_home, program);
     if !path.is_file() {
         return None;
@@ -904,7 +972,20 @@ pub(super) fn partial_install(
                     .any(|kind| inventory.owns_path(kind, &path))
         })
         .collect::<Vec<_>>();
-    if missing_commands.is_empty() {
+    // An optional companion left by an earlier release is also a partial
+    // installation when the selected release no longer lists it. Returning a
+    // partial plan lets setup remove it in the same component transaction.
+    let has_retired_companion = component_optional_binaries_for_target(component, target)
+        .iter()
+        .filter(|binary| !binaries.contains(binary))
+        .any(|binary| {
+            let path = installed_binary_path(binary_home, binary);
+            fs::symlink_metadata(&path).is_ok()
+                || OWNED_BINARY_KINDS
+                    .iter()
+                    .any(|kind| inventory.owns_path(kind, &path))
+        });
+    if missing_commands.is_empty() && !has_retired_companion {
         return None;
     }
     let release = index
@@ -927,35 +1008,40 @@ pub(super) fn observe_unowned_binaries(
     target: AlphaTarget,
 ) -> Vec<UnownedBinary> {
     let entry = index.components.get(component.label());
-    unowned_binary_paths(
-        component_binaries_for_target(component, target),
-        binary_home,
-        inventory,
-    )
-    .into_iter()
-    .map(|(binary, path)| {
-        let release_version = entry.and_then(|entry| {
-            entry
-                .assets
-                .get(target.label())
-                .and_then(|assets| assets.get(binary))
-                .and_then(|asset| asset.reports.clone())
-                .or_else(|| entry.version.clone())
-        });
-        UnownedBinary {
-            version: if digest_only_binary(binary)
-                || binary == "ck-bus"
-                || (component == Component::Account && !is_real_file(&path))
-            {
-                None
-            } else {
-                observed_binary_version(&path)
-            },
-            path,
-            release_version,
-        }
-    })
-    .collect()
+    let binaries = component_binaries_for_target(component, target)
+        .iter()
+        .copied()
+        .chain(
+            component_optional_binaries_for_target(component, target)
+                .iter()
+                .copied(),
+        )
+        .collect::<Vec<_>>();
+    unowned_binary_paths(&binaries, binary_home, inventory)
+        .into_iter()
+        .map(|(binary, path)| {
+            let release_version = entry.and_then(|entry| {
+                entry
+                    .assets
+                    .get(target.label())
+                    .and_then(|assets| assets.get(binary))
+                    .and_then(|asset| asset.reports.clone())
+                    .or_else(|| entry.version.clone())
+            });
+            UnownedBinary {
+                version: if digest_only_binary(binary)
+                    || binary == "ck-bus"
+                    || (component == Component::Account && !is_real_file(&path))
+                {
+                    None
+                } else {
+                    observed_binary_version(&path)
+                },
+                path,
+                release_version,
+            }
+        })
+        .collect()
 }
 
 /// Ownership checks use directory entries, including broken symlinks. An
@@ -1015,7 +1101,7 @@ pub fn owned_binary_paths(inventory: &Inventory) -> Vec<PathBuf> {
 /// Companions added after the original component release are not prerequisites
 /// for recognizing an older installation. Setup still requires the full set.
 pub(super) fn is_later_companion(component: Component, binary: &str) -> bool {
-    component == Component::Core
+    (component == Component::Core
         && matches!(
             binary,
             "ck-script-runner-bun"
@@ -1023,7 +1109,8 @@ pub(super) fn is_later_companion(component: Component, binary: &str) -> bool {
                 | "ck-nats-engine"
                 | "ck-nats-server"
                 | "ck-bus"
-        )
+        ))
+        || is_optional_companion(component, binary)
 }
 
 /// Whether the original binaries of `component` are on disk and inventory-owned.
@@ -1113,9 +1200,13 @@ pub fn upgrade_roster(
         if !installed.contains(&component) {
             continue;
         }
-        for binary in component_binaries(component) {
+        for binary in component_binaries(component).iter().copied().chain(
+            component_optional_binaries_for_target(component, host_alpha_target())
+                .iter()
+                .copied(),
+        ) {
             if component == Component::Core
-                && matches!(*binary, "ck-subc" | "ck-nats-engine" | "ck-nats-server")
+                && matches!(binary, "ck-subc" | "ck-nats-engine" | "ck-nats-server")
             {
                 continue;
             }
@@ -1144,14 +1235,32 @@ pub fn upgrade_roster(
     roster
 }
 
+#[cfg(test)]
 pub fn install_component<S: ArtifactSource>(
     component: Component,
     binary_home: &Path,
     inventory: &mut Inventory,
     source: &mut S,
 ) -> Result<(), String> {
+    install_component_for_target(
+        component,
+        host_alpha_target(),
+        binary_home,
+        inventory,
+        source,
+    )
+}
+
+pub(super) fn install_component_for_target<S: ArtifactSource>(
+    component: Component,
+    target: AlphaTarget,
+    binary_home: &Path,
+    inventory: &mut Inventory,
+    source: &mut S,
+) -> Result<(), String> {
     let stores = source.store_formats(component)?;
-    for binary in component_binaries(component) {
+    let binaries = source.release_binaries(component)?;
+    for binary in &binaries {
         let destination = desired_binary_path(binary_home, binary);
         if cfg!(target_os = "macos") && *binary == "ck-subc" {
             super::daemon_bundle::check_destination(&destination, inventory)?;
@@ -1225,10 +1334,72 @@ pub fn install_component<S: ArtifactSource>(
         )?;
         println!("  placed {}", display_home_path(&destination));
     }
-    for binary in component_binaries(component) {
+    for binary in &binaries {
         if supervised_module_id(binary).is_some() {
             super::cli_faces::place(component, binary_home, binary, inventory)?;
         }
+    }
+    remove_retired_optional_companions(component, target, &binaries, binary_home, inventory)
+}
+
+fn remove_retired_optional_companions(
+    component: Component,
+    target: AlphaTarget,
+    release_binaries: &[&str],
+    binary_home: &Path,
+    inventory: &mut Inventory,
+) -> Result<(), String> {
+    for &binary in component_optional_binaries_for_target(component, target) {
+        if release_binaries.contains(&binary) {
+            continue;
+        }
+        let destination = desired_binary_path(binary_home, binary);
+        let owned = OWNED_BINARY_KINDS
+            .map(|kind| (kind, inventory.entry_for_path(kind, &destination).is_some()));
+        if !owned.iter().any(|(_, owned)| *owned) {
+            if fs::symlink_metadata(&destination).is_ok() {
+                return Err(format!(
+                    "refusal: retired companion {} exists without inventory ownership",
+                    display_home_path(&destination)
+                ));
+            }
+            continue;
+        }
+        let digest = fs::symlink_metadata(&destination)
+            .is_ok()
+            .then(|| digest_file(&destination))
+            .transpose()?;
+        for (kind, _) in owned.iter().filter(|(_, owned)| *owned) {
+            if let (Some(row), Some(digest)) = (
+                inventory.entry_for_path(kind, &destination),
+                digest.as_ref(),
+            ) {
+                if row.get("sha256").and_then(Value::as_str) != Some(digest.as_str()) {
+                    return Err(format!(
+                        "refusal: retired companion {} differs from the inventory",
+                        display_home_path(&destination)
+                    ));
+                }
+            }
+        }
+        if digest.is_some() {
+            if let Some(transaction) = inventory.transaction() {
+                transaction.remove(&destination)?;
+            } else {
+                fs::remove_file(&destination).map_err(|error| {
+                    format!(
+                        "could not remove retired companion {}: {error}",
+                        destination.display()
+                    )
+                })?;
+            }
+        }
+        for (kind, owned) in owned {
+            if owned {
+                inventory.remove_owned_path(kind, &destination);
+            }
+        }
+        println!("  removed {}", display_home_path(&destination));
     }
     Ok(())
 }
@@ -3248,6 +3419,271 @@ mod tests {
                 observe(&reloaded),
                 Some((vec!["ck-cerebellum-native-host"], same_release))
             );
+        }
+    }
+
+    struct CompanionSource {
+        release: Vec<&'static str>,
+        fail_download: Option<&'static str>,
+    }
+
+    impl CompanionSource {
+        fn release(release: &[&'static str]) -> Self {
+            Self {
+                release: release.to_vec(),
+                fail_download: None,
+            }
+        }
+    }
+
+    impl ArtifactSource for CompanionSource {
+        fn release_binaries(&mut self, _component: Component) -> Result<Vec<&'static str>, String> {
+            Ok(self.release.clone())
+        }
+
+        fn install(
+            &mut self,
+            component: Component,
+            binary: &str,
+            destination: &Path,
+        ) -> Result<PlacementDigests, String> {
+            if self.fail_download == Some(binary) {
+                return Err(format!(
+                    "simulated download or checksum failure for {binary}"
+                ));
+            }
+            FakeSource.install(component, binary, destination)
+        }
+
+        fn install_recorded(
+            &mut self,
+            component: Component,
+            binary: &str,
+            destination: &Path,
+            inventory: &mut Inventory,
+        ) -> Result<PlacementDigests, String> {
+            if self.fail_download == Some(binary) {
+                return Err(format!(
+                    "simulated download or checksum failure for {binary}"
+                ));
+            }
+            FakeSource.install_recorded(component, binary, destination, inventory)
+        }
+
+        fn acceptance(
+            &mut self,
+            _component: Component,
+            binary: &str,
+        ) -> Result<Acceptance, String> {
+            if digest_only_binary(binary) {
+                Ok(Acceptance::DigestOnly)
+            } else {
+                Ok(Acceptance::Reports("1.2.3".into()))
+            }
+        }
+
+        #[cfg(windows)]
+        fn verify(&mut self, destination: &Path, acceptance: &Acceptance) -> Result<(), String> {
+            if *acceptance == Acceptance::DigestOnly {
+                Ok(())
+            } else {
+                FakeSource.verify(destination, acceptance)
+            }
+        }
+    }
+
+    #[test]
+    fn cerebellum_release_lists_optional_companions_without_requiring_them() {
+        for with_helpers in [false, true] {
+            let mut index = darwin_cerebellum_index();
+            let assets = index
+                .components
+                .get_mut("cerebellum")
+                .unwrap()
+                .assets
+                .get_mut("darwin-arm64")
+                .unwrap();
+            assets.insert("ck-cerebellum-extension".into(), asset(None));
+            if with_helpers {
+                assets.insert(CEREBELLUM_PIM.into(), asset(None));
+                assets.insert(CEREBELLUM_FDA.into(), asset(None));
+            }
+            let mut source = ReleaseArtifactSource::from_index(index, AlphaTarget::DarwinArm64);
+            assert_eq!(
+                source.release_availability(Component::Cerebellum).unwrap(),
+                ReleaseAvailability::Available
+            );
+            let summary = source.release_summary(Component::Cerebellum).unwrap();
+            let names = summary
+                .assets
+                .into_iter()
+                .map(|(binary, _)| binary)
+                .collect::<Vec<_>>();
+            let mut expected = vec!["ck-cerebellum", NATIVE_HOST];
+            if with_helpers {
+                expected.extend([CEREBELLUM_PIM, CEREBELLUM_FDA]);
+            }
+            assert_eq!(names, expected, "with_helpers={with_helpers}");
+            for helper in [CEREBELLUM_PIM, CEREBELLUM_FDA] {
+                assert!(digest_only_binary(helper));
+            }
+        }
+        for target in [
+            AlphaTarget::LinuxX64,
+            AlphaTarget::LinuxArm64,
+            AlphaTarget::WindowsX64,
+            AlphaTarget::WindowsArm64,
+        ] {
+            assert!(
+                component_optional_binaries_for_target(Component::Cerebellum, target).is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn cerebellum_release_with_helpers_places_and_uninstalls_every_program() {
+        use super::super::{
+            runtime::{RuntimePaths, RuntimePlatform, SystemCommandRunner},
+            uninstall::uninstall,
+        };
+
+        let root = fixture_dir("cerebellum-companions-install");
+        let binary_home = root.join("bin");
+        fs::create_dir_all(&binary_home).unwrap();
+        let manifest = root.join("installer-manifest.json");
+        let mut inventory = Inventory::load(manifest, "darwin-arm64").unwrap();
+        let release = ["ck-cerebellum", NATIVE_HOST, CEREBELLUM_PIM, CEREBELLUM_FDA];
+        install_component_for_target(
+            Component::Cerebellum,
+            AlphaTarget::DarwinArm64,
+            &binary_home,
+            &mut inventory,
+            &mut CompanionSource::release(&release),
+        )
+        .unwrap();
+        for binary in release {
+            let path = desired_binary_path(&binary_home, binary);
+            assert!(path.is_file(), "missing {}", path.display());
+            assert_eq!(
+                path.parent(),
+                desired_binary_path(&binary_home, "ck-cerebellum").parent()
+            );
+            assert!(inventory.owns_path("managed-binary", &path), "{binary}");
+        }
+        let report = uninstall(
+            RuntimePlatform::Linux,
+            &RuntimePaths {
+                definition: root.join("unit"),
+                daemon: binary_home.join("ck-subc"),
+                config_store_root: root.join("config-store"),
+            },
+            None,
+            &mut SystemCommandRunner,
+            &mut inventory,
+            &root.join("subc.jsonc"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(report.removed.len(), release.len());
+        for binary in release {
+            assert!(!desired_binary_path(&binary_home, binary).exists());
+        }
+        assert!(inventory.paths_for_kind("managed-binary").is_empty());
+    }
+
+    #[test]
+    fn cerebellum_release_without_helpers_places_only_the_existing_programs() {
+        let root = fixture_dir("cerebellum-no-companions-install");
+        let binary_home = root.join("bin");
+        fs::create_dir_all(&binary_home).unwrap();
+        let mut inventory =
+            Inventory::load(root.join("installer-manifest.json"), "darwin-arm64").unwrap();
+        install_component_for_target(
+            Component::Cerebellum,
+            AlphaTarget::DarwinArm64,
+            &binary_home,
+            &mut inventory,
+            &mut CompanionSource::release(&["ck-cerebellum", NATIVE_HOST]),
+        )
+        .unwrap();
+        for binary in ["ck-cerebellum", NATIVE_HOST] {
+            assert!(desired_binary_path(&binary_home, binary).is_file());
+        }
+        for binary in [CEREBELLUM_PIM, CEREBELLUM_FDA] {
+            assert!(!desired_binary_path(&binary_home, binary).exists());
+        }
+        assert_eq!(inventory.paths_for_kind("managed-binary").len(), 2);
+    }
+
+    #[test]
+    fn failed_companion_download_rolls_back_every_new_cerebellum_program() {
+        use crate::setup::install_journal::bootstrap::FileRecovery;
+
+        let root = fixture_dir("cerebellum-companion-download-failure");
+        let binary_home = root.join("bin");
+        fs::create_dir_all(&binary_home).unwrap();
+        let mut inventory =
+            Inventory::load(root.join("installer-manifest.json"), "darwin-arm64").unwrap();
+        let release = ["ck-cerebellum", NATIVE_HOST, CEREBELLUM_PIM, CEREBELLUM_FDA];
+        let mut source = CompanionSource::release(&release);
+        source.fail_download = Some(CEREBELLUM_PIM);
+        inventory.start_transaction().unwrap();
+        let error = install_component_for_target(
+            Component::Cerebellum,
+            AlphaTarget::DarwinArm64,
+            &binary_home,
+            &mut inventory,
+            &mut source,
+        )
+        .unwrap_err();
+        assert!(error.contains("download or checksum"), "{error}");
+        assert!(
+            desired_binary_path(&binary_home, "ck-cerebellum").is_file(),
+            "the fixture must reach the helper after placing the main program"
+        );
+        inventory.undo_transaction(&mut FileRecovery).unwrap();
+        for binary in release {
+            let path = desired_binary_path(&binary_home, binary);
+            assert!(!path.exists(), "rolled-back program remains: {binary}");
+            assert!(!inventory.owns_path("managed-binary", &path));
+        }
+    }
+
+    #[test]
+    fn setup_removes_companions_omitted_by_the_selected_release() {
+        let root = fixture_dir("cerebellum-companions-retired-by-setup");
+        let binary_home = root.join("bin");
+        fs::create_dir_all(&binary_home).unwrap();
+        let mut inventory =
+            Inventory::load(root.join("installer-manifest.json"), "darwin-arm64").unwrap();
+        install_component_for_target(
+            Component::Cerebellum,
+            AlphaTarget::DarwinArm64,
+            &binary_home,
+            &mut inventory,
+            &mut CompanionSource::release(&[
+                "ck-cerebellum",
+                NATIVE_HOST,
+                CEREBELLUM_PIM,
+                CEREBELLUM_FDA,
+            ]),
+        )
+        .unwrap();
+        install_component_for_target(
+            Component::Cerebellum,
+            AlphaTarget::DarwinArm64,
+            &binary_home,
+            &mut inventory,
+            &mut CompanionSource::release(&["ck-cerebellum", NATIVE_HOST]),
+        )
+        .unwrap();
+        for binary in [CEREBELLUM_PIM, CEREBELLUM_FDA] {
+            let path = desired_binary_path(&binary_home, binary);
+            assert!(!path.exists(), "retired program remains: {binary}");
+            assert!(!inventory.owns_path("managed-binary", &path));
+        }
+        for binary in ["ck-cerebellum", NATIVE_HOST] {
+            assert!(desired_binary_path(&binary_home, binary).is_file());
         }
     }
 

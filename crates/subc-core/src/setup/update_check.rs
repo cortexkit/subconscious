@@ -452,6 +452,27 @@ pub fn observed_from_metadata(
             continue;
         }
         let Some(release_digest) = release.sha256.as_deref() else {
+            if super::components::is_optional_companion(target.component, target.binary) {
+                observed
+                    .releases
+                    .insert(target.label().into(), ReleaseAvailability::NotRequired);
+                if installed.get(target.label()).is_some_and(|installed| {
+                    installed.archive_sha256.is_some() || !installed.version.is_empty()
+                }) {
+                    observed.targets.insert(
+                        target.label().into(),
+                        UpgradeState::UpdateAvailable {
+                            from: String::new(),
+                            to: release.version.clone(),
+                            reason: Some(
+                                "release no longer lists this optional companion; removing it with its module"
+                                    .into(),
+                            ),
+                        },
+                    );
+                }
+                continue;
+            }
             if let Some(expected_asset) = expected_asset_name(target, &platform) {
                 observed.releases.insert(
                     target.label().to_string(),

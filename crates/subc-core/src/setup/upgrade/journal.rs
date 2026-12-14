@@ -350,26 +350,37 @@ impl SystemUpgradeBackend {
             .module_id()
             .ok_or("placement target is not a module")?;
         let destination = self.target(target)?.destination.clone();
-        let worker = self
+        let workers = self
             .targets
             .values()
-            .find(|item| {
-                item.target.component == target.component && item.target.module_id().is_none()
+            .filter(|item| {
+                item.target.component == target.component
+                    && item.target.module_id().is_none()
+                    && self.prepared.contains_key(item.target.label())
             })
-            .ok_or("placement target has no managed worker")?;
-        if worker.destination.parent() != destination.parent() {
+            .collect::<Vec<_>>();
+        if workers.is_empty() {
+            return Err("placement target has no managed worker".into());
+        }
+        if workers
+            .iter()
+            .any(|worker| worker.destination.parent() != destination.parent())
+        {
             return Err(format!(
-                "{target} and its worker must be installed in the same folder"
+                "{target} and its workers must be installed in the same folder"
             ));
         }
-        if [target, worker.target].into_iter().any(|member| {
-            self.prepared
-                .get(member.label())
-                .and_then(|prepared| prepared.replacement_step)
-                .is_none()
-        }) {
+        if std::iter::once(&target)
+            .chain(workers.iter().map(|worker| &worker.target))
+            .any(|member| {
+                self.prepared
+                    .get(member.label())
+                    .and_then(|prepared| prepared.replacement_step)
+                    .is_none()
+            })
+        {
             return Err(format!(
-                "{target} and its worker must both be ready for replacement before stopping"
+                "{target} and its workers must all be ready for replacement before stopping"
             ));
         }
         let candidate = &self
@@ -470,13 +481,36 @@ impl SystemUpgradeBackend {
         self.retire_owned_bin_file("ck-subc")
     }
 
+    pub(super) fn retire_unlisted_optional_companions(
+        &mut self,
+        component: Component,
+    ) -> Result<(), String> {
+        for &binary in components::component_optional_binaries_for_target(component, self.platform)
+        {
+            let listed = self
+                .assets
+                .signed_index()
+                .components
+                .get(component.label())
+                .and_then(|entry| entry.assets.get(self.platform.label()))
+                .is_some_and(|assets| assets.contains_key(binary));
+            if !listed {
+                self.retire_owned_bin_file(binary)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn retire_owned_bin_file(&mut self, binary: &str) -> Result<(), String> {
         let root = self
             .inventory
             .manifest()
             .parent()
             .ok_or("installer manifest has no parent")?;
-        let path = root.join("bin").join(components::platform_binary(binary));
+        let path = self.targets.get(binary).map_or_else(
+            || root.join("bin").join(components::platform_binary(binary)),
+            |target| target.destination.clone(),
+        );
         for kind in components::OWNED_BINARY_KINDS {
             if let Some(row) = self.inventory.entry_for_path(kind, &path) {
                 let expected = row.get("sha256").and_then(Value::as_str);
@@ -555,6 +589,188 @@ mod retirement_tests {
         backend.inventory.start_transaction().unwrap();
         backend.finish_verified(target).unwrap();
         assert_eq!(fs::read(&managed).unwrap(), b"operator's program");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cerebellum_upgrade_removes_unlisted_helpers_and_undo_restores_them() {
+        use crate::{
+            setup::{planner::plan_upgrade, upgrade_backup::plan_backup_at, UpgradeOperation},
+            window::{RevertOutcome, Windows},
+        };
+
+        let root = ScratchDir::new("cerebellum-companion-upgrade-undo");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let module = UpgradeTarget {
+            component: Component::Cerebellum,
+            binary: "ck-cerebellum",
+            module_id: Some("cerebellum"),
+        };
+        let native = UpgradeTarget {
+            component: Component::Cerebellum,
+            binary: "ck-cerebellum-native-host",
+            module_id: None,
+        };
+        let pim = UpgradeTarget {
+            component: Component::Cerebellum,
+            binary: "ck-cerebellum-pim",
+            module_id: None,
+        };
+        let fda = UpgradeTarget {
+            component: Component::Cerebellum,
+            binary: "ck-cerebellum-fda",
+            module_id: None,
+        };
+        let roster = [module, native, pim, fda];
+        let main_path = bin.join(module.binary);
+        fs::write(&main_path, b"old cerebellum").unwrap();
+        let mut backend = super::super::tests::managed_backend(&root, module, &main_path);
+        backend.platform = AlphaTarget::DarwinArm64;
+        for target in roster.iter().copied().skip(1) {
+            let path = bin.join(target.binary);
+            fs::write(&path, format!("old {}", target.binary)).unwrap();
+            backend.inventory.record(
+                "managed-binary",
+                &path,
+                serde_json::Map::from_iter([
+                    (
+                        "sha256".into(),
+                        Value::String(files::digest(&path).unwrap().unwrap()),
+                    ),
+                    ("archive_sha256".into(), Value::String("old-archive".into())),
+                ]),
+            );
+            backend.targets.insert(
+                target.label().into(),
+                ManagedUpgradeTarget {
+                    target,
+                    destination: path,
+                    installed_version: "version not reported".into(),
+                    installed_archive_sha256: Some("old-archive".into()),
+                    registration_channel_missing: false,
+                },
+            );
+        }
+        let config = root.join("subc.jsonc");
+        fs::write(&config, r#"{"version":1}"#).unwrap();
+        backend
+            .inventory
+            .record("configuration", &config, serde_json::Map::new());
+        backend.inventory.save().unwrap();
+        let index: ReleaseIndex = serde_json::from_value(serde_json::json!({
+            "schema": 1,
+            "channel": "alpha",
+            "generated_at_ms": 0,
+            "components": {
+                "cerebellum": {
+                    "release": "cerebellum-v2.0.0",
+                    "version": "2.0.0",
+                    "assets": {"darwin-arm64": {
+                        "ck-cerebellum": {
+                            "url": "https://example.invalid/ck-cerebellum.zip",
+                            "sha256": "11".repeat(64)
+                        },
+                        "ck-cerebellum-native-host": {
+                            "url": "https://example.invalid/ck-cerebellum-native-host.zip",
+                            "sha256": "22".repeat(64)
+                        }
+                    }}
+                }
+            }
+        }))
+        .unwrap();
+        backend.assets = ReleaseUpgradeAssetFetcher::from_index(index.clone());
+        let mut observed = UpgradeObserved::for_roster(roster.to_vec());
+        observed.platform =
+            super::super::super::model::PlatformObservation::Supported(AlphaTarget::DarwinArm64);
+        for target in [module, pim, fda] {
+            observed.targets.insert(
+                target.label().into(),
+                UpgradeState::UpdateAvailable {
+                    from: String::new(),
+                    to: "2.0.0".into(),
+                    reason: None,
+                },
+            );
+        }
+        for target in [pim, fda] {
+            observed
+                .releases
+                .insert(target.label().into(), ReleaseAvailability::NotRequired);
+        }
+        let plan = plan_upgrade(&observed);
+        assert!(plan.is_authorized(), "{plan:?}");
+        for target in [pim, fda] {
+            assert!(!plan.operations.iter().any(|operation| matches!(
+                operation,
+                UpgradeOperation::ReplaceDestination { target: candidate } if *candidate == target
+            )));
+        }
+        let discovered = roster
+            .iter()
+            .map(|target| backend.targets[target.label()].clone())
+            .collect::<Vec<_>>();
+        let backup = plan_backup_at(
+            root.path().to_owned(),
+            &backend.inventory,
+            &plan,
+            &discovered,
+            &index,
+            None,
+            false,
+        )
+        .unwrap();
+        let new_main = root.join("new-main");
+        let new_native = root.join("new-native");
+        fs::write(&new_main, b"new cerebellum").unwrap();
+        fs::write(&new_native, b"new native host").unwrap();
+        backup
+            .apply(None, true, || {
+                backend.inventory.start_transaction().unwrap();
+                let transaction = backend.inventory.transaction().unwrap();
+                transaction.replace(&main_path, &new_main).unwrap();
+                transaction
+                    .replace(&bin.join(native.binary), &new_native)
+                    .unwrap();
+                backend.finish_verified(module).unwrap();
+            })
+            .unwrap();
+        assert_eq!(fs::read(&main_path).unwrap(), b"new cerebellum");
+        assert_eq!(
+            fs::read(bin.join(native.binary)).unwrap(),
+            b"new native host"
+        );
+        for target in [pim, fda] {
+            assert!(!bin.join(target.binary).exists());
+            assert!(!backend
+                .inventory
+                .owns_path("managed-binary", &bin.join(target.binary)));
+        }
+        drop(backend);
+
+        let result = Windows::at(&root, None).unwrap().undo_with_test_stack();
+        assert_eq!(
+            result.outcome,
+            RevertOutcome::Reverted,
+            "{}",
+            result.human()
+        );
+        assert_eq!(fs::read(&main_path).unwrap(), b"old cerebellum");
+        assert_eq!(
+            fs::read(bin.join(native.binary)).unwrap(),
+            b"old ck-cerebellum-native-host"
+        );
+        let inventory =
+            Inventory::load_snapshot(root.join("installer-manifest.json"), "test").unwrap();
+        for target in [pim, fda] {
+            let path = bin.join(target.binary);
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                format!("old {}", target.binary).as_bytes()
+            );
+            assert!(inventory.owns_path("managed-binary", &path));
+        }
     }
 }
 

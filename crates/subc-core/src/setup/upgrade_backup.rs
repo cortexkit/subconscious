@@ -222,7 +222,19 @@ pub fn plan_backup(
 ) -> Result<UpgradeBackupPlan, String> {
     let root = upgrade::load_current_inventory_root()?;
     let inventory = upgrade::load_current_inventory()?;
-    let config = upgrade::upgrade_config_path(&inventory);
+    plan_backup_at(root, &inventory, plan, discovered, index, connection, check)
+}
+
+pub(super) fn plan_backup_at(
+    root: PathBuf,
+    inventory: &Inventory,
+    plan: &UpgradePlan,
+    discovered: &[ManagedUpgradeTarget],
+    index: &ReleaseIndex,
+    connection: Option<&Path>,
+    check: bool,
+) -> Result<UpgradeBackupPlan, String> {
+    let config = upgrade::upgrade_config_path(inventory);
     let mut backup = UpgradeBackupPlan {
         root,
         files: BTreeMap::new(),
@@ -274,7 +286,7 @@ pub fn plan_backup(
                         && candidate.target.module_id() == Some(module)
                 });
                 if let Err(error) =
-                    backup.plan_module_stores(index, &inventory, found, primary, &config, module)
+                    backup.plan_module_stores(index, inventory, found, primary, &config, module)
                 {
                     backup.capture_error.get_or_insert(error);
                 }
@@ -302,7 +314,7 @@ pub fn plan_backup(
                 backup.file(config.clone(), false, false);
             }
             UpgradeOperation::ConfigureMessageBus { .. } => {
-                if super::bus::may_write_config(&inventory, &backup.root.join("nats"), &config)? {
+                if super::bus::may_write_config(inventory, &backup.root.join("nats"), &config)? {
                     backup.names.insert("message bus".into());
                     backup.file(config.clone(), false, false);
                 }
@@ -322,7 +334,7 @@ pub fn plan_backup(
                 #[cfg(unix)]
                 if platform == super::runtime::RuntimePlatform::Linux {
                     if let Some(old) =
-                        super::systemd_unit::recorded_elsewhere(&paths.definition, &inventory)
+                        super::systemd_unit::recorded_elsewhere(&paths.definition, inventory)
                     {
                         backup.file(old, false, false);
                     }

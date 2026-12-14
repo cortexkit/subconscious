@@ -217,7 +217,7 @@ impl SetupBackend {
 
     fn check_removal_binaries(&self, removals: &BTreeSet<Component>) -> Result<(), String> {
         for &component in removals {
-            for path in components::installation_binary_paths(component, &self.paths.binary_home) {
+            for path in components::removal_binary_paths(component, &self.paths.binary_home) {
                 let mut entries = components::OWNED_BINARY_KINDS
                     .iter()
                     .filter_map(|kind| self.inventory.entry_for_path(kind, &path))
@@ -730,7 +730,7 @@ impl SetupBackend {
                 &mut Default::default(),
             );
         }
-        for path in components::installation_binary_paths(component, &self.paths.binary_home) {
+        for path in components::removal_binary_paths(component, &self.paths.binary_home) {
             debug_assert!(super::super::daemon_bundle::containing_bundle(&path).is_none());
             let owned =
                 components::OWNED_BINARY_KINDS.map(|kind| self.inventory.owns_path(kind, &path));

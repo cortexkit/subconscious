@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.143
+
+- On Apple silicon macOS, setup and upgrade place `ck-cerebellum-pim` and
+  `ck-cerebellum-fda` when the signed release lists them. The helpers share
+  Cerebellum's atomic update and undo, are removed when a release omits them,
+  and are included in managed program inventory and removal.
+
 ## 0.24.142
 
 - `ck setup` refuses to install a component whose `requires_core` floor exceeds the CortexKit version the same setup would install.

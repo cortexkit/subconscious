@@ -531,8 +531,9 @@ impl SetupBackend {
             } && !(component == Component::Core && nats_pending);
             let binary_ok =
                 components::is_installed(component, &self.paths.binary_home, &self.inventory);
-            if !request.uninstall && selected.contains(&component) && !binary_ok {
-                if component.stops_before_upgrade()
+            if !request.uninstall && selected.contains(&component) {
+                if !binary_ok
+                    && component.stops_before_upgrade()
                     && (registered_modules
                         .as_ref()
                         .is_some_and(|modules| modules.contains(component.label()))
@@ -552,15 +553,15 @@ impl SetupBackend {
                     configuration_refusals.insert(component, format!("{component} has an incomplete managed installation; restore both binaries from its original release before upgrading"));
                 }
                 if let PlatformObservation::Supported(target) = PlatformObservation::current() {
-                    if let Some((missing_commands, module_matches_release)) =
-                        components::partial_install(
-                            component,
-                            &self.paths.binary_home,
-                            &self.inventory,
-                            &release_index,
-                            target,
-                        )
-                    {
+                    let partial = components::partial_install(
+                        component,
+                        &self.paths.binary_home,
+                        &self.inventory,
+                        &release_index,
+                        target,
+                    );
+                    let observe_unowned = !binary_ok || partial.is_some();
+                    if let Some((missing_commands, module_matches_release)) = partial {
                         partial_installs.insert(
                             component,
                             PartialInstall {
@@ -575,16 +576,18 @@ impl SetupBackend {
                             },
                         );
                     }
-                    unowned_binaries.insert(
-                        component,
-                        components::observe_unowned_binaries(
+                    if observe_unowned {
+                        unowned_binaries.insert(
                             component,
-                            &self.paths.binary_home,
-                            &self.inventory,
-                            &release_index,
-                            target,
-                        ),
-                    );
+                            components::observe_unowned_binaries(
+                                component,
+                                &self.paths.binary_home,
+                                &self.inventory,
+                                &release_index,
+                                target,
+                            ),
+                        );
+                    }
                 }
             }
             components.insert(
@@ -1870,8 +1873,9 @@ impl SetupExecutor for SetupBackend {
                     release.release,
                     release.target
                 );
-                components::install_component(
+                components::install_component_for_target(
                     *component,
+                    self.artifacts.target(),
                     &self.paths.binary_home,
                     &mut self.inventory,
                     &mut self.artifacts,

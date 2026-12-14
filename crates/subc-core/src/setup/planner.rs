@@ -1416,12 +1416,18 @@ fn plan_stopped_module_upgrade(
     module: UpgradeTarget,
 ) {
     let component = module.component;
-    let Some(worker) = observed
+    let members = observed
         .roster
         .iter()
         .copied()
-        .find(|target| target.component == component && target.module_id().is_none())
-    else {
+        .filter(|target| target.component == component)
+        .collect::<Vec<_>>();
+    let workers = members
+        .iter()
+        .copied()
+        .filter(|target| target.module_id().is_none())
+        .collect::<Vec<_>>();
+    if workers.is_empty() {
         plan.outcomes.push(PlanOutcome::TargetRefused {
             component,
             reason: format!(
@@ -1429,11 +1435,18 @@ fn plan_stopped_module_upgrade(
             ),
         });
         return;
-    };
-    let targets = [worker, module];
-    for target in targets {
-        match observed.release(target) {
-            ReleaseAvailability::Available => {}
+    }
+    let targets = workers.into_iter().chain([module]).collect::<Vec<_>>();
+    let mut placed = Vec::new();
+    for target in &targets {
+        match observed.release(*target) {
+            ReleaseAvailability::Available => placed.push(*target),
+            ReleaseAvailability::NotRequired
+                if super::components::is_optional_companion(component, target.binary) =>
+            {
+                // The module's finish step removes this formerly published
+                // companion inside the same journal as the replacements.
+            }
             ReleaseAvailability::Incomplete { missing_asset } => {
                 plan.outcomes.push(PlanOutcome::ReleaseIncomplete {
                     component,
@@ -1458,7 +1471,7 @@ fn plan_stopped_module_upgrade(
     }) {
         append_registration_channel(plan, module, observed);
         plan.outcomes.push(PlanOutcome::Noop {
-            scope: format!("{component} and its worker are already current"),
+            scope: format!("{component} and its workers are already current"),
         });
         return;
     }
@@ -1476,35 +1489,50 @@ fn plan_stopped_module_upgrade(
         });
         return;
     }
-    for target in targets {
-        if let UpgradeState::UpdateAvailable { from, to, reason } = observed.target_state(target) {
+    for target in &targets {
+        if let UpgradeState::UpdateAvailable { from, to, reason } = observed.target_state(*target) {
             plan.outcomes.push(PlanOutcome::UpgradeAvailable {
-                target,
+                target: *target,
                 from,
                 to,
                 reason,
             });
         }
     }
-    // The module finds its worker by name whenever it needs one. It cannot
-    // run while the destinations may hold binaries from different releases.
-    plan.operations
-        .extend(targets.map(|target| UpgradeOperation::DownloadAndVerify { target }));
-    plan.operations
-        .extend(targets.map(|target| UpgradeOperation::CreateRollbackCopy { target }));
+    // The module finds its workers by name. It cannot run while any destination
+    // may hold a program from a different release.
+    plan.operations.extend(
+        placed
+            .iter()
+            .map(|target| UpgradeOperation::DownloadAndVerify { target: *target }),
+    );
+    plan.operations.extend(
+        placed
+            .iter()
+            .map(|target| UpgradeOperation::CreateRollbackCopy { target: *target }),
+    );
     plan.operations
         .push(UpgradeOperation::StopModule { target: module });
-    plan.operations
-        .extend(targets.map(|target| UpgradeOperation::ReplaceDestination { target }));
-    plan.operations
-        .extend(targets.map(|target| UpgradeOperation::WarmExecute { target }));
+    plan.operations.extend(
+        placed
+            .iter()
+            .map(|target| UpgradeOperation::ReplaceDestination { target: *target }),
+    );
+    plan.operations.extend(
+        placed
+            .iter()
+            .map(|target| UpgradeOperation::WarmExecute { target: *target }),
+    );
     append_registration_channel(plan, module, observed);
     plan.operations.extend([
         UpgradeOperation::StartModule { target: module },
         UpgradeOperation::PollModuleRestartCompletion { target: module },
     ]);
-    plan.operations
-        .extend(targets.map(|target| UpgradeOperation::PostVerify { target }));
+    plan.operations.extend(
+        placed
+            .iter()
+            .map(|target| UpgradeOperation::PostVerify { target: *target }),
+    );
 }
 
 fn plan_plexus_upgrade(plan: &mut UpgradePlan, observed: &UpgradeObserved, module: UpgradeTarget) {

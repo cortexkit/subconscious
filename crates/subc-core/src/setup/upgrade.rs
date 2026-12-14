@@ -351,12 +351,20 @@ fn ownership_outcomes(
         let mut left_alone = Vec::new();
         let owned = components::owned_binary_paths(inventory);
         for component in Component::ALL {
-            let binaries = components::component_binaries_for_target(component, target);
+            let binaries = components::component_binaries_for_target(component, target)
+                .iter()
+                .copied()
+                .chain(
+                    components::component_optional_binaries_for_target(component, target)
+                        .iter()
+                        .copied(),
+                )
+                .collect::<Vec<_>>();
             let is_new = component.plain_name().is_some();
             let any_owned = binaries
                 .iter()
                 .any(|binary| owned_program(&owned, binary).is_some());
-            let paths = components::unowned_binary_paths(binaries, binary_home, inventory);
+            let paths = components::unowned_binary_paths(&binaries, binary_home, inventory);
             if is_new && !any_owned {
                 left_alone.extend(paths.into_iter().map(|(_, path)| path));
             } else {
@@ -365,6 +373,7 @@ fn ownership_outcomes(
             if is_new && owned_module_program(&owned, component).is_some() {
                 for binary in binaries
                     .iter()
+                    .filter(|binary| !components::is_optional_companion(component, binary))
                     .filter(|binary| owned_program(&owned, binary).is_none())
                 {
                     outcomes.push(super::PlanOutcome::SetupNote {
@@ -641,19 +650,28 @@ fn discover_with_catalog(
         });
         let Some(destination) = destination else {
             if super::components::is_later_companion(target.component, target.binary) {
-                if let Some(daemon) = owned.iter().find(|path| {
-                    path.file_name().is_some_and(|name| {
-                        name == super::components::platform_binary("ck-subc").as_str()
-                    })
-                }) {
-                    let binary_home = if cfg!(target_os = "macos") {
-                        super::daemon_bundle::binary_home(daemon)?
-                    } else {
-                        daemon
-                            .parent()
-                            .expect("owned daemon has a parent")
-                            .to_path_buf()
-                    };
+                let anchor = if target.component == Component::Core {
+                    owned
+                        .iter()
+                        .find(|path| {
+                            path.file_name().is_some_and(|name| {
+                                name == super::components::platform_binary("ck-subc").as_str()
+                            })
+                        })
+                        .map(PathBuf::as_path)
+                } else {
+                    owned_module_program(&owned, target.component)
+                };
+                if let Some(anchor) = anchor {
+                    let binary_home =
+                        if cfg!(target_os = "macos") && target.component == Component::Core {
+                            super::daemon_bundle::binary_home(anchor)?
+                        } else {
+                            anchor
+                                .parent()
+                                .expect("owned program has a parent")
+                                .to_path_buf()
+                        };
                     let destination =
                         binary_home.join(super::components::platform_binary(target.binary));
                     // An occupied path is never adopted or executed by upgrade.
@@ -1707,6 +1725,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.core_cut.nats = None;
         } else if target.component == Component::Synapse {
             self.retire_owned_bin_file("ck-synapse-opctl")?;
+        } else if target.component == Component::Cerebellum {
+            self.retire_unlisted_optional_companions(target.component)?;
         }
         self.close_upgrade_journal(true)
     }
@@ -1907,6 +1927,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if components::digest_only_binary(target.binary) {
             return Ok(if target.component == Component::AlfonsoDesktop {
                 "no version probe: the release is verified by digest"
+            } else if components::is_optional_companion(target.component, target.binary) {
+                "no version probe: the companion is verified by digest"
             } else {
                 "no version probe: the native host only accepts --register"
             }
@@ -2779,6 +2801,165 @@ pub(super) mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn cerebellum_helpers_upgrade_in_the_module_transaction() {
+        use crate::setup::UpgradeOperation;
+
+        let root = fixture_dir("cerebellum-helper-upgrade");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let module = UpgradeTarget {
+            component: Component::Cerebellum,
+            binary: "ck-cerebellum",
+            module_id: Some("cerebellum"),
+        };
+        let native = UpgradeTarget {
+            component: Component::Cerebellum,
+            binary: NATIVE_HOST,
+            module_id: None,
+        };
+        let pim = UpgradeTarget {
+            component: Component::Cerebellum,
+            binary: "ck-cerebellum-pim",
+            module_id: None,
+        };
+        let fda = UpgradeTarget {
+            component: Component::Cerebellum,
+            binary: "ck-cerebellum-fda",
+            module_id: None,
+        };
+        let main_path = bin.join(module.binary);
+        version_binary(&main_path, "0.1.0");
+        let mut backend = managed_backend(&root, module, &main_path);
+        backend.platform = AlphaTarget::DarwinArm64;
+        let native_path = bin.join(NATIVE_HOST);
+        fs::write(&native_path, b"old native host").unwrap();
+        backend.inventory.record(
+            "managed-binary",
+            &native_path,
+            Map::from_iter([(
+                "sha256".into(),
+                Value::String(super::super::upgrade_assets::sha256_file(&native_path).unwrap()),
+            )]),
+        );
+        for target in [native, pim, fda] {
+            backend.targets.insert(
+                target.label().into(),
+                ManagedUpgradeTarget {
+                    target,
+                    destination: bin.join(target.binary),
+                    installed_version: if target == native {
+                        "version not reported".into()
+                    } else {
+                        String::new()
+                    },
+                    installed_archive_sha256: None,
+                    registration_channel_missing: false,
+                },
+            );
+        }
+        backend
+            .new_companions
+            .extend([pim.label().to_string(), fda.label().to_string()]);
+        backend.inventory.save().unwrap();
+        let index: ReleaseIndex = serde_json::from_value(serde_json::json!({
+            "schema": 1,
+            "channel": "alpha",
+            "generated_at_ms": 0,
+            "components": {
+                "cerebellum": {
+                    "release": "cerebellum-v0.2.0",
+                    "version": "0.2.0",
+                    "assets": {"darwin-arm64": {
+                        "ck-cerebellum": {
+                            "url": "https://example.invalid/ck-cerebellum.zip",
+                            "sha256": "11",
+                            "reports": "0.2.0"
+                        },
+                        "ck-cerebellum-native-host": {
+                            "url": "https://example.invalid/ck-cerebellum-native-host.zip",
+                            "sha256": "22"
+                        },
+                        "ck-cerebellum-pim": {
+                            "url": "https://example.invalid/ck-cerebellum-pim.zip",
+                            "sha256": "33"
+                        },
+                        "ck-cerebellum-fda": {
+                            "url": "https://example.invalid/ck-cerebellum-fda.zip",
+                            "sha256": "44"
+                        }
+                    }}
+                }
+            }
+        }))
+        .unwrap();
+        backend.assets = ReleaseUpgradeAssetFetcher::from_index(index);
+        let mut observed = UpgradeObserved::for_roster(vec![module, native, pim, fda]);
+        observed.platform =
+            super::super::model::PlatformObservation::Supported(AlphaTarget::DarwinArm64);
+        observed.targets.insert(
+            module.label().into(),
+            UpgradeState::UpdateAvailable {
+                from: "0.1.0".into(),
+                to: "0.2.0".into(),
+                reason: None,
+            },
+        );
+        let plan = plan_upgrade(&observed);
+        let replacements = plan
+            .operations
+            .iter()
+            .filter_map(|operation| match operation {
+                UpgradeOperation::ReplaceDestination { target } => Some(*target),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(replacements, [native, pim, fda, module]);
+        let last_download = plan
+            .operations
+            .iter()
+            .rposition(|operation| matches!(operation, UpgradeOperation::DownloadAndVerify { .. }))
+            .unwrap();
+        let first_replacement = plan
+            .operations
+            .iter()
+            .position(|operation| matches!(operation, UpgradeOperation::ReplaceDestination { .. }))
+            .unwrap();
+        assert!(last_download < first_replacement);
+        for target in [module, native, pim, fda] {
+            if target == module {
+                let candidate = root.join("main-candidate");
+                version_binary(&candidate, "0.2.0");
+                stage_candidate(&mut backend, &root, target, &fs::read(candidate).unwrap());
+            } else {
+                stage_candidate(
+                    &mut backend,
+                    &root,
+                    target,
+                    format!("new {}", target.binary).as_bytes(),
+                );
+            }
+            backend.create_rollback_copy(target).unwrap();
+            backend.replace_destination(target).unwrap();
+            backend.warm_execute(target).unwrap();
+        }
+        assert!(backend.inventory.transaction_is_open());
+        for target in [native, pim, fda, module] {
+            backend.post_verify(target).unwrap();
+            backend.finish_verified(target).unwrap();
+        }
+        assert!(!backend.inventory.transaction_is_open());
+        for target in [module, native, pim, fda] {
+            let path = bin.join(target.binary);
+            assert!(path.is_file(), "missing {}", path.display());
+            assert_eq!(path.parent(), main_path.parent());
+            assert!(components::OWNED_BINARY_KINDS
+                .iter()
+                .any(|kind| backend.inventory.owns_path(kind, &path)));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn upgrade_tightens_existing_modes_only_on_owned_files() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -3141,9 +3322,12 @@ pub(super) mod tests {
         target: UpgradeTarget,
         bytes: &[u8],
     ) {
-        let workspace = root.join("candidate-workspace");
+        let workspace = root.join(format!("candidate-workspace-{}", target.label()));
         fs::create_dir(&workspace).unwrap();
         let candidate = workspace.join("candidate");
+        #[cfg(unix)]
+        write_executable(&candidate, bytes);
+        #[cfg(not(unix))]
         fs::write(&candidate, bytes).unwrap();
         backend.prepared.insert(
             target.label().into(),

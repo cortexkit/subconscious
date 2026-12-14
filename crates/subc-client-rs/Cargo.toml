@@ -1,6 +1,6 @@
 [package]
 name = "subc-client-rs"
-version = "0.51.2"
+version = "0.52.0"
 edition = "2021"
 publish = true
 description = "Shared serve + consume client for Rust subc modules."
@@ -19,8 +19,8 @@ async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-subc-config = { path = "../subc-config", version = "0.2.5" }
-subc-control = { path = "../subc-control", version = "0.51.2" }
+subc-config = { path = "../subc-config", version = "0.2.6" }
+subc-control = { path = "../subc-control", version = "0.52.0" }
 subc-os = { path = "../subc-os", version = "0.1.54", features = ["tokio"] }
 subc-protocol = { path = "../subc-protocol", version = "0.40.3" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }

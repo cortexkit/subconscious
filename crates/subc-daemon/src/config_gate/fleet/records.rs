@@ -12,9 +12,23 @@ use cortexkit_fleet_records::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use sha2::{digest::Output, Digest as _, Sha256};
 use subc_protocol::fleet_settings::{FleetDeliverDevice, FleetDeviceKeyForm};
 
 use super::super::GateError;
+use crate::config_store::FleetSettingRow;
+
+/// Hash the canonical record itself, independently of its signing container.
+pub(super) fn record_digest(setting: &Setting) -> Result<Output<Sha256>, Refusal> {
+    let bytes = Record::Setting(setting.clone()).canonical_bytes()?;
+    Ok(Sha256::digest(bytes))
+}
+
+/// The lookup digest for a held record, if its stored container can be read.
+pub(crate) fn held_record_digest(row: &FleetSettingRow) -> Option<String> {
+    let decoded = Delivered::decode(&row.container_b64url, &row.payload_b64url).ok()?;
+    Some(format!("{:x}", record_digest(&decoded.record).ok()?))
+}
 
 /// Device keys from one delivery, indexed by fingerprint.
 pub(crate) struct DeviceBook(BTreeMap<String, DeviceKey>);

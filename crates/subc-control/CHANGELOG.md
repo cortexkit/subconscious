@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.0
+
+- Add `ConfigThrough::Fleet` (`"fleet"` on the wire) to preview defaults plus the applied fleet layer without local settings. `ConfigThrough` is now non-exhaustive; downstream matches need a wildcard arm.
+- Add optional `record_digest` to held and pending `config.fleet_status` records so clients can look them up by their fleet-records digest.
+
 ## 0.51.2
 
 - Add optional `CatalogEntry.configured_enabled` and its builder. It reports the settings-file enabled value independently of runtime stops, decodes as `None` when older daemons omit it, and preserves legacy bytes when unset.

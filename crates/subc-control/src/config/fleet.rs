@@ -84,6 +84,9 @@ pub struct ConfigFleetSubject {
     pub pointer: String,
     pub subject_key: String,
     pub record_id: String,
+    /// Hex SHA-256 of the held record in canonical JSON (RFC 8785), not its container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_digest: Option<String>,
     pub generation: u64,
     pub state: FleetRecordState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +106,9 @@ pub struct ConfigFleetSubject {
 #[non_exhaustive]
 pub struct ConfigFleetPending {
     pub record_id: String,
+    /// Hex SHA-256 of the pending record in canonical JSON (RFC 8785), not its container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_digest: Option<String>,
     pub generation: u64,
     /// `refused` or `waiting`.
     pub state: FleetRecordState,
@@ -119,14 +125,25 @@ impl ConfigFleetPending {
     ) -> Self {
         Self {
             record_id,
+            record_digest: None,
             generation,
             state,
             reason,
         }
     }
+
+    pub fn with_record_digest(mut self, record_digest: Option<String>) -> Self {
+        self.record_digest = record_digest;
+        self
+    }
 }
 
 impl ConfigFleetSubject {
+    pub fn with_record_digest(mut self, record_digest: Option<String>) -> Self {
+        self.record_digest = record_digest;
+        self
+    }
+
     /// Name the newer record waiting behind the held one.
     pub fn with_pending(mut self, pending: Option<ConfigFleetPending>) -> Self {
         self.pending = pending;
@@ -149,11 +166,31 @@ impl ConfigFleetSubject {
             pointer,
             subject_key,
             record_id,
+            record_digest: None,
             generation,
             state,
             reason,
             overridden,
             pending: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn fleet_status_without_record_digests_round_trips() {
+        let body = json!({
+            "module_id":"a", "pointer":"/limit", "subject_key":"subject",
+            "record_id":"held", "generation":1, "state":"applied", "overridden":[],
+            "pending":{"record_id":"pending", "generation":2, "state":"waiting"}
+        });
+        let subject: ConfigFleetSubject = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(subject.record_digest, None);
+        assert_eq!(subject.pending.as_ref().unwrap().record_digest, None);
+        assert_eq!(serde_json::to_value(subject).unwrap(), body);
     }
 }

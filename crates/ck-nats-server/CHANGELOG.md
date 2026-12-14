@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.20
+
+- Build against the client 0.52 release line.
+
 ## 0.1.19
 
 - Build against the client 0.51 release line.

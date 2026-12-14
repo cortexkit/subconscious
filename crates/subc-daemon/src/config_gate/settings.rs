@@ -6,7 +6,7 @@ use crate::config_gate::daemon_settings::{self, DAEMON_SETTINGS_MODULE};
 use crate::config_gate::{reviewed_build, GateSnapshot, InputKey};
 use crate::config_store::{HistoryEntry, StoreBody};
 use serde_json::Value;
-use subc_config::{Layer, Schema};
+use subc_config::{Layer, Schema, ValidationContext};
 use subc_control::config::{
     ConfigControlResponse, ConfigModule, ConfigSettingDependency, ConfigSettingProvider,
     ConfigSettingsLayer, ConfigThrough,
@@ -565,6 +565,18 @@ impl ShowView {
         });
         let (effective, sources) = if let Some(defaults) = defaults {
             (defaults.effective, defaults.sources)
+        } else if through == Some(ConfigThrough::Fleet) {
+            let fleet = layers.iter().find(|layer| layer.layer == Layer::Fleet);
+            let context = ValidationContext::new(&module, project_id.clone());
+            let preview = schema
+                .settings_through_fleet(fleet.map(|layer| &layer.document), &context)
+                .map_err(|refusal| {
+                    GateError::new(
+                        "config_gated",
+                        format!("{module}: fleet settings no longer fit: {}", refusal.path),
+                    )
+                })?;
+            (preview.effective, preview.sources)
         } else {
             let documents: Vec<_> = layers
                 .iter()
@@ -703,8 +715,10 @@ pub(super) fn approved_entry<'a>(body: &'a StoreBody, module: &str) -> Option<&'
 fn included(layer: Layer, through: Option<ConfigThrough>) -> bool {
     match through {
         Some(ConfigThrough::Default) => layer == Layer::Default,
+        Some(ConfigThrough::Fleet) => matches!(layer, Layer::Default | Layer::Fleet),
         Some(ConfigThrough::User) => matches!(layer, Layer::Default | Layer::Fleet | Layer::User),
         Some(ConfigThrough::Workspace) => layer != Layer::Project,
+        Some(_) => false,
         None => true,
     }
 }

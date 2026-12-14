@@ -1,0 +1,49 @@
+{
+  "reply": {
+    "base_generation": 2,
+    "effective": {
+      "limit": 1,
+      "limits": {
+        "hard": 10,
+        "soft": 7
+      },
+      "local": 1
+    },
+    "layers": [
+      {
+        "document": {
+          "limit": 1,
+          "limits": {
+            "hard": 10,
+            "soft": 1
+          },
+          "local": 1
+        },
+        "layer": "default"
+      },
+      {
+        "document": {
+          "limits": {
+            "soft": 7
+          }
+        },
+        "layer": "fleet"
+      }
+    ],
+    "module_id": "a",
+    "op": "config.show",
+    "sources": {
+      "/limit": "default",
+      "/limits/hard": "default",
+      "/limits/soft": "fleet",
+      "/local": "default"
+    },
+    "stamped": true,
+    "through": "fleet"
+  },
+  "request": {
+    "module_id": "a",
+    "op": "config.show",
+    "through": "fleet"
+  }
+}

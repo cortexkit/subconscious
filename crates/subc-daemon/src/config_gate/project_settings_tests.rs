@@ -161,6 +161,7 @@ async fn project_settings_stamped_show_retains_cutoffs_for_a_dropped_project() {
     let enumerations = rig.registry.enumerations.load(Ordering::Relaxed);
     for (cutoff, value, source, layers) in [
         (Some(ConfigThrough::Default), 1, "default", 0),
+        (Some(ConfigThrough::Fleet), 1, "default", 0),
         (Some(ConfigThrough::User), 2, "user", 1),
         (Some(ConfigThrough::Workspace), 4, "workspace", 2),
         (None, 9, "project", 3),
@@ -246,6 +247,10 @@ async fn project_settings_unstamped_show_reads_cutoffs_fresh() {
     assert_eq!(latest["sources"]["/limit"], "workspace");
     assert_eq!(latest["base_generation"], 0);
     assert_eq!(latest["stamped"], false);
+    let inherited = show(&rig, "A", Some(ConfigThrough::Fleet)).await.unwrap();
+    assert_eq!(inherited["effective"]["limit"], 1);
+    assert_eq!(inherited["sources"]["/limit"], "default");
+    assert_eq!(inherited["layers"], json!([]));
     assert_eq!(
         show(&rig, "A", None).await.unwrap()["effective"]["limit"],
         9

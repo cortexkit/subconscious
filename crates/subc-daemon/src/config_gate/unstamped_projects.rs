@@ -670,6 +670,10 @@ pub(super) fn live_view(
     use subc_control::config::ConfigThrough;
     let mut view = user.view.clone();
     view.project_id = Some(project.into());
+    // The response uses only the captured fleet document for this preview.
+    if through == Some(ConfigThrough::Fleet) {
+        return Ok(view);
+    }
     // The bare user result is the fallback only after both locations have
     // been read successfully and no workspace or project file is present.
     if layers.is_empty() {
@@ -720,7 +724,6 @@ pub(super) fn live_view(
         .map_err(locate)?;
     let mut keep = layers.len();
     match through {
-        Some(ConfigThrough::Default | ConfigThrough::User) => return Ok(view),
         Some(ConfigThrough::Workspace) => {
             keep = usize::from(layers[0].layer == ConfigLayer::Workspace);
             if keep == 0 {
@@ -732,6 +735,7 @@ pub(super) fn live_view(
                     .map_err(locate)?;
             }
         }
+        Some(_) => return Ok(view),
         None => {}
     }
     view.effective = reviewed.effective;

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.0
+
+- Use `subc-control` 0.52 so settings readers can pass `ConfigThrough::Fleet` to preview defaults plus fleet settings. This re-exported enum is now non-exhaustive.
+- `config_fleet_status` exposes the optional fleet-records digest on held and pending records.
+
 ## 0.51.2
 
 - Use `subc-control` 0.51.2 so the typed catalog exposed by `CatalogEntry` retains optional `configured_enabled`. A row without the member decodes it as `None`.

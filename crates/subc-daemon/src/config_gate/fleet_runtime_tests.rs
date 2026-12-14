@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config_gate::fleet::test_support::{request, TestDevice, MACHINE};
-use subc_control::config::{ConfigEdit, ConfigFleetPlan, ConfigPlanView};
+use subc_control::config::{ConfigControlRequest, ConfigEdit, ConfigFleetPlan, ConfigPlanView};
 use subc_protocol::config::ConfigLayer;
 use subc_protocol::fleet_settings::{FleetDeliverResponse, FleetRecordState};
 
@@ -293,32 +293,124 @@ fn config_fleet_views_without_fleet_values_are_unchanged() {
     assert_eq!(serde_json::to_vec(&module_view(&owner)).unwrap(), before);
 }
 
+fn show_through_fleet_sample(owner: &RuntimeOwner) -> serde_json::Value {
+    let request = json!({"op":"config.show", "module_id":"a", "through":"fleet"});
+    let ConfigControlRequest::Show {
+        module_id,
+        project_id: None,
+        through,
+    } = serde_json::from_value(request.clone()).unwrap()
+    else {
+        panic!("expected a module settings request");
+    };
+    let reply = owner
+        .settings_show(
+            BTreeSet::from([module_id.clone()]),
+            module_id,
+            through,
+            &BTreeSet::new(),
+            "linux",
+        )
+        .unwrap();
+    json!({"request": request, "reply": reply})
+}
+
+#[test]
+fn config_show_through_fleet_includes_applied_value_over_defaults() {
+    use crate::config_gate::fleet::{subject::FleetValue, test_support::vector};
+    let mut rig = rig();
+    rig.declaration.schema["properties"]["limits"] = json!({
+        "type":"object", "description":"Limits", "x-ck-fleet":true,
+        "unevaluatedProperties":false,
+        "properties":{
+            "soft":{"type":"integer", "description":"Soft limit", "default":1},
+            "hard":{"type":"integer", "description":"Hard limit", "default":10}
+        }
+    });
+    std::fs::write(user_file(&rig), br#"{"local":2}"#).unwrap();
+    let owner = rig.owner("show-through-fleet-applied");
+    rig.declare(&owner, 10);
+    rig.stamp(&owner);
+    assert_eq!(
+        deliver_one(
+            &owner,
+            "/limits",
+            FleetValue::Set(json!({"soft":7})),
+            1,
+            None,
+            'a'
+        )
+        .unwrap(),
+        (FleetRecordState::Applied, None)
+    );
+
+    let sample = show_through_fleet_sample(&owner);
+    let reply = &sample["reply"];
+    assert_eq!(reply["effective"]["limits"], json!({"soft":7,"hard":10}));
+    assert_eq!(
+        reply["effective"]["limits"],
+        module_view(&owner).effective["limits"]
+    );
+    assert_eq!(reply["effective"]["local"], 1);
+    assert_eq!(reply["sources"]["/limits/soft"], "fleet");
+    assert_eq!(reply["sources"]["/limits/hard"], "default");
+    assert_eq!(reply["layers"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["layers"][0]["layer"], "default");
+    assert_eq!(
+        reply["layers"][1],
+        json!({"layer":"fleet", "document":{"limits":{"soft":7}}})
+    );
+    vector("fleet-show-through-fleet.json", &sample);
+}
+
+#[test]
+fn config_show_through_fleet_without_applied_value_shows_default() {
+    use crate::config_gate::fleet::test_support::vector;
+    let rig = rig();
+    std::fs::write(user_file(&rig), br#"{"limit":9}"#).unwrap();
+    let owner = rig.owner("show-through-fleet-default");
+    rig.declare(&owner, 10);
+    rig.stamp(&owner);
+    assert_eq!(module_view(&owner).effective["limit"], 9);
+
+    let sample = show_through_fleet_sample(&owner);
+    let reply = &sample["reply"];
+    assert_eq!(reply["effective"]["limit"], 1);
+    assert_eq!(reply["sources"]["/limit"], "default");
+    assert_eq!(reply["layers"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["layers"][0]["layer"], "default");
+    vector("fleet-show-through-fleet-default.json", &sample);
+}
+
 #[test]
 fn config_fleet_show_and_status_vectors_match_the_samples() {
-    use crate::config_gate::fleet::{subject::FleetValue, test_support};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use cortexkit_fleet_records::Record;
+    use sha2::{Digest as _, Sha256};
+
+    use crate::config_gate::fleet::{plan, subject::FleetValue, test_support};
     let rig = rig();
     std::fs::write(user_file(&rig), br#"{"local":2}"#).unwrap();
     let owner = rig.owner("fleet-vectors");
     rig.declare(&owner, 10);
     rig.stamp(&owner);
     let device = TestDevice::new(1);
-    let (record, payload) = test_support::setting(
-        "a",
-        "/limit",
-        &FleetValue::Set(json!(9)),
-        1,
+    let planned = plan::plan(
+        plan::PlannedSetting {
+            fleet_id: test_support::FLEET,
+            machine_id: MACHINE,
+            module: "a",
+            pointer: "/limit",
+            value: FleetValue::Set(json!(9)),
+            issued_at_ms: test_support::NOW_MS,
+            id: test_support::id('a'),
+        },
         None,
-        &test_support::id('a'),
-    );
-    let response = owner
-        .fleet_deliver(
-            Some(MACHINE),
-            request(
-                vec![device.row(1, None)],
-                vec![device.sign(&record, &payload)],
-            ),
-        )
-        .unwrap();
+    )
+    .unwrap();
+    let planned_bytes = URL_SAFE_NO_PAD.decode(&planned.record_b64url).unwrap();
+    let held_digest = format!("{:x}", Sha256::digest(planned_bytes));
+    let response = deliver(&owner, &device, &[&planned]);
     assert_eq!(state(&response), (FleetRecordState::Applied, None));
     let show = owner
         .settings_show(
@@ -342,13 +434,13 @@ fn config_fleet_show_and_status_vectors_match_the_samples() {
         Some(&test_support::id('a')),
         &test_support::id('b'),
     );
+    let signed = device.sign(&newer, &newer_payload);
+    let pending_bytes = Record::Setting(newer).canonical_bytes().unwrap();
+    let pending_digest = format!("{:x}", Sha256::digest(pending_bytes));
     let response = owner
         .fleet_deliver(
             Some(MACHINE),
-            request(
-                vec![device.row(1, None)],
-                vec![device.sign(&newer, &newer_payload)],
-            ),
+            request(vec![device.row(1, None)], vec![signed]),
         )
         .unwrap();
     assert_eq!(
@@ -356,7 +448,14 @@ fn config_fleet_show_and_status_vectors_match_the_samples() {
         (FleetRecordState::Refused, Some("value_invalid".into()))
     );
     let subjects = owner.fleet_status(Some("a".into())).unwrap();
-    assert!(subjects[0].pending.is_some());
+    let [held] = subjects.as_slice() else {
+        panic!("expected one held fleet subject");
+    };
+    assert_eq!(held.record_digest, Some(held_digest));
+    assert_eq!(
+        held.pending.as_ref().unwrap().record_digest,
+        Some(pending_digest)
+    );
     test_support::vector(
         "fleet-status.json",
         &json!({

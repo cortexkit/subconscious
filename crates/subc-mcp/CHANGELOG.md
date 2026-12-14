@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.43
+
+- Build against the control and client 0.52 release lines and the matching daemon test dependency.
+
 ## 0.2.42
 
 - Tests build against subc-daemon 0.66.0. No runtime change.

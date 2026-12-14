@@ -194,8 +194,11 @@ impl ConfigControlRequest {
 /// An inclusive upper bound on the layers merged by `config.show`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ConfigThrough {
     Default,
+    /// Schema defaults and the applied fleet layer, without local layers.
+    Fleet,
     User,
     Workspace,
 }

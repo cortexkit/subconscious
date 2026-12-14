@@ -315,4 +315,14 @@ while the daemon already held those records for the subject.
 | `fleet-deliver-overridden.json` | A valid setting that this computer's user settings also set: `applied_overridden` |
 | `fleet-deliver-clear.json` | A second-generation `{"clear": true}` record: `applied`, and the fleet value is removed |
 | `fleet-show.json` | Effective settings with the `fleet` layer document and a `fleet` source |
-| `fleet-status.json` | The held record for one subject, its state and the pointers this computer overrides |
+| `fleet-show-through-fleet.json` | `config.show` through `fleet`: an applied fleet value and defaults in a marked object, without the local settings layer |
+| `fleet-show-through-fleet-default.json` | `config.show` through `fleet`: a marked setting with no applied fleet value falls back to `default` even though the user set it locally |
+| `fleet-status.json` | The held and pending records for a subject, with state and fleet-records digests of their canonical JSON bytes (RFC 8785) |
+
+Regenerate the inheritance previews and status sample on Linux from the repository root:
+
+```sh
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_show_through_fleet
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_show_and_status_vectors_match_the_samples
+(cd vectors/config-settings-v1 && LC_ALL=C sha256sum *.json > SHA256SUMS)
+```

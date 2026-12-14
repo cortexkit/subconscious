@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6
+
+- Add a settings preview of defaults with the applied fleet document overlaid, without requiring values supplied only by local layers.
+
 ## 0.2.5
 
 - Fleet values merge as one unit per marked setting. When a user, workspace or

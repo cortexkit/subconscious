@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.0
+
+- Use the `subc-control` and `subc-client-rs` 0.52 release lines. Callers sharing subc types with these helpers need matching dependency versions.
+
 ## 0.15.0
 
 - **Breaking for Rust crate users:** use the `subc-control` and `subc-client-rs` 0.51 lines. The control crate adds a field to `ConfigWatchEvent::Change`; callers sharing subc types with test helpers need matching dependency versions.

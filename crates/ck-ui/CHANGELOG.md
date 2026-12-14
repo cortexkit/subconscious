@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.37
+
+- Build against the control and client 0.52 release lines.
+
 ## 0.9.36
 
 - Build against the control and client 0.51 release lines.

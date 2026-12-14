@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.67.0
+
+- Support `config.show` with `through: "fleet"` to preview an inherited fleet setting without user, workspace or project values. Requires the `subc-control` 0.52 release line.
+- Include the fleet-records digest of the canonical record on held and pending `config.fleet_status` records, distinguishing records that share an id and generation.
+
 ## 0.66.1
 
 - Report optional `configured_enabled` on live and installed `catalog.list` rows from the loaded module configuration. Runtime `supervisor.set_enabled` changes do not overwrite it, and configuration-only changes invalidate cached catalog bodies. `supervisor.list` already exposes the same distinction.

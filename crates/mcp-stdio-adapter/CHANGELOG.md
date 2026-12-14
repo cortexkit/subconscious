@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.32
+
+- Build against the client 0.52 release line and the daemon 0.67 test dependency.
+
 ## 0.8.31
 
 - Add per-server `access` and `folders` settings with directional review bounds and live restart.

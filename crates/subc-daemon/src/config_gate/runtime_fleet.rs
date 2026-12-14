@@ -21,7 +21,9 @@ use subc_protocol::fleet_settings::{FleetDeliverRequest, FleetDeliverResponse, F
 use super::*;
 use crate::config_gate::fleet::{
     decide::{self, ModuleFacts, Modules},
-    layers, plan, subject,
+    layers, plan,
+    records::held_record_digest,
+    subject,
 };
 use crate::config_gate::project_layers::ProjectLayerSchema;
 use crate::config_store::{
@@ -743,6 +745,7 @@ fn status_subjects(
                         pending.state,
                         pending.reason.clone(),
                     )
+                    .with_record_digest(held_record_digest(pending))
                 });
                 ConfigFleetSubject::new(
                     row.module_id.clone(),
@@ -754,6 +757,7 @@ fn status_subjects(
                     reason,
                     overridden,
                 )
+                .with_record_digest(held_record_digest(row))
                 .with_pending(pending)
             }),
     );

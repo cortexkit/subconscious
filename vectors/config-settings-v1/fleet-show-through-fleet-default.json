@@ -1,0 +1,31 @@
+{
+  "reply": {
+    "base_generation": 1,
+    "effective": {
+      "limit": 1,
+      "local": 1
+    },
+    "layers": [
+      {
+        "document": {
+          "limit": 1,
+          "local": 1
+        },
+        "layer": "default"
+      }
+    ],
+    "module_id": "a",
+    "op": "config.show",
+    "sources": {
+      "/limit": "default",
+      "/local": "default"
+    },
+    "stamped": true,
+    "through": "fleet"
+  },
+  "request": {
+    "module_id": "a",
+    "op": "config.show",
+    "through": "fleet"
+  }
+}

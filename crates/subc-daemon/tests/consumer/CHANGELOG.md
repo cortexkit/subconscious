@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.15
+
+- Test against the daemon 0.67 release line.
+
 ## 0.0.14
 
 - Test against subc-daemon 0.64.0.

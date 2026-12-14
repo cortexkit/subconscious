@@ -11,12 +11,11 @@
 //! is dropped, leaving a tombstone; one that doesn't verify is kept but not
 //! promoted.
 
-use cortexkit_fleet_records::{Record, Setting};
-use sha2::{Digest as _, Sha256};
+use cortexkit_fleet_records::Setting;
 use subc_protocol::fleet_settings::FleetRecordState;
 
 use super::decide::{own_refusal, ModuleFacts, REASON_GUARD_UNAVAILABLE, REASON_SIGNER_UNKNOWN};
-use super::records::{Delivered, Standing};
+use super::records::{record_digest, Delivered, Standing};
 use super::subject::FleetValue;
 use crate::config_store::FleetSettingRow;
 
@@ -46,7 +45,7 @@ impl Candidate {
         received_at_ms: u64,
     ) -> Self {
         Self {
-            digest: record_digest(&setting),
+            digest: record_digest(&setting).unwrap_or_default().into(),
             setting,
             container_b64url,
             payload_b64url,
@@ -159,13 +158,6 @@ pub(super) fn held_subject(
         prior.pending = None;
     }
     held
-}
-
-fn record_digest(setting: &Setting) -> [u8; 32] {
-    Record::Setting(setting.clone())
-        .canonical_bytes()
-        .map(|bytes| Sha256::digest(bytes).into())
-        .unwrap_or_default()
 }
 
 /// A candidate's own check: `None` when its module couldn't be checked here,

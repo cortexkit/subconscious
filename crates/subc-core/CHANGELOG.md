@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.147
+
+- Use subc-daemon 0.67 with fleet inheritance previews, and the control and client 0.52 release lines.
+
 ## 0.24.146
 
 - Tests only: send a terminal prompt answer and Enter in one write to avoid

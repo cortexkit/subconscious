@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.51.0"
+version = "0.52.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.3"
+version = "0.2.6"
 dependencies = [
  "regex",
  "ryu",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.51.0"
+version = "0.52.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.2"
+version = "0.40.3"
 dependencies = [
  "base64 0.22.1",
  "serde",

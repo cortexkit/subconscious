@@ -527,12 +527,14 @@ workspace members can still read it as their workspace layer. `layers` lists
 present files: user layers carry no IDs, workspace layers carry `workspace_id`,
 and project layers carry `project_id`.
 
-An optional `through` (`default`, `user`, or `workspace`) selects an inclusive
-cutoff. On stamped installs these views come from the project's own approval,
-not the module's current user generation. A dropped project still shows its
-stored tuple, even during a registry outage. Without a stored tuple, a known
-layerless project shows the user view. Without `project_id`, show keeps its
-user-only behavior, including for `through: "workspace"`.
+An optional `through` (`default`, `fleet`, `user`, or `workspace`) selects an
+inclusive cutoff. `default` shows only schema defaults; `fleet` shows defaults
+plus the applied fleet layer, without user, workspace, or project values.
+After a person approves a configuration stamp, these views come from the
+project's own approval, not the module's current user generation. A dropped
+project still shows its stored tuple, even during a registry outage. Without a
+stored tuple, a known layerless project shows the user view. Without
+`project_id`, show keeps its user-only behavior, including for `through: "workspace"`.
 
 ### Configuration plans and approval
 
@@ -1046,11 +1048,15 @@ verifies the subject's held records and keeps the verdict on them.
 
 **Reads.** `config.show` lists the `fleet` layer document in `layers`, between
 `default` and `user`, and maps pointers whose effective value comes from it to
-`fleet` in `sources`. `through: "user"` includes the fleet layer.
+`fleet` in `sources`. `through: "user"` includes the fleet layer. To preview
+resetting a marked setting to its inherited value, use `through: "fleet"`:
+the fleet value is merged over the setting's defaults without mixing in any
+local values. If the setting has no fleet value, the preview shows its default
+with source `default`.
 `config.fleet_status {module_id?}` is admitted like `config.show` and replies:
 
 ```json
-{"op":"config.fleet_status","subjects":[{"module_id":"a","pointer":"/limit","subject_key":"…","record_id":"…","generation":1,"state":"applied","overridden":[],"pending":{"record_id":"…","generation":2,"state":"refused","reason":"value_invalid"}}]}
+{"op":"config.fleet_status","subjects":[{"module_id":"a","pointer":"/limit","subject_key":"…","record_id":"…","record_digest":"…","generation":1,"state":"applied","overridden":[],"pending":{"record_id":"…","record_digest":"…","generation":2,"state":"refused","reason":"value_invalid"}}]}
 ```
 
 Each subject names the marked setting by `pointer` (a map or object marked as
@@ -1070,6 +1076,13 @@ its module isn't installed or can't be read while the held value applies
 settled (a delivery, a declare, an approval of the module's declaration), and
 replaces the held record once it passes; a record that waits because its
 signer can't be checked here shows `waiting` with `signer_unknown`.
+
+Each held or pending record carries `record_digest`: the fleet-records digest,
+lowercase SHA-256 hex of the record's canonical JSON bytes (RFC 8785). Those
+are the base64url-decoded `record_b64url` bytes from a fleet plan, not the signed
+container. Use the digest to match the exact record in the hub's record store
+even when records share an id and generation. Older daemons omit it, as do
+synthesized rows with no held record.
 The subjects of a module whose approved schema can't be parsed carry the reason
 `schema_damaged`. When such a module's views still hold fleet values that no
 held record gives (an earlier fleet's, which couldn't be taken out), each is

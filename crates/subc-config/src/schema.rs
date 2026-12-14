@@ -158,6 +158,32 @@ impl Schema {
         ReviewedTuple::new(effective, sources)
     }
 
+    /// Overlay an already applied fleet document on the defaults for a settings
+    /// preview. This is not a validated tuple: required settings may be supplied
+    /// only by the local layers that the preview excludes.
+    pub fn settings_through_fleet(
+        &self,
+        fleet: Option<&Value>,
+        context: &ValidationContext,
+    ) -> Result<ReviewedTuple, Refusal> {
+        let Some(fleet) = fleet else {
+            return Ok(self.settings_defaults());
+        };
+        let mut effective = self.defaults();
+        let mut sources = self.default_sources(&effective);
+        merge(
+            &self.normalized,
+            &mut effective,
+            fleet,
+            "",
+            Layer::Fleet,
+            &mut sources,
+            context,
+        )?;
+        let sources = self.settings_sources(&effective, &[(Layer::Fleet, fleet)], sources);
+        Ok(ReviewedTuple::new(effective, sources))
+    }
+
     /// Add empty-object attribution for display only. `layers` contains the
     /// contributing documents in ascending precedence. Do not use the returned
     /// map for review or approval digests.
@@ -2188,6 +2214,35 @@ mod tests {
         let error = s.review_tuple(&[invalid], &c).unwrap_err();
         assert_eq!(error.code, RefusalCode::ValueInvalid);
         assert_eq!(error.path, "/group/shared/value");
+    }
+
+    #[test]
+    fn settings_through_fleet_excludes_required_local_settings() {
+        let mut marked = object(json!({
+            "limit": field("integer", json!(1)),
+            "enabled": field("boolean", json!(true))
+        }));
+        marked["x-ck-fleet"] = json!(true);
+        let mut name = field("string", Value::Null);
+        name.as_object_mut().unwrap().remove("default");
+        name["x-ck-required"] = json!(true);
+        let s = schema(json!({
+            "marked": marked,
+            "name": name
+        }));
+        let c = context();
+        let fleet = LayerValue::new(Layer::Fleet, json!({"marked":{"limit":7}}));
+        let preview = s.settings_through_fleet(Some(&fleet.value), &c).unwrap();
+        let user = LayerValue::new(Layer::User, json!({"name":"local"}));
+        let full = s.review_tuple(&[fleet, user], &c).unwrap();
+
+        assert_eq!(
+            preview.effective,
+            json!({"marked":{"limit":7,"enabled":true}})
+        );
+        assert_eq!(preview.effective["marked"], full.effective["marked"]);
+        assert_eq!(preview.sources["/marked/limit"], Layer::Fleet);
+        assert_eq!(preview.sources["/marked/enabled"], Layer::Default);
     }
 
     #[test]

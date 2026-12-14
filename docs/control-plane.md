@@ -459,6 +459,16 @@ example, the registry drops a project), a `resync` replaces the old rows.
 Without `projects: true`, both the rows and events stay user-only, as does
 `config.modules`.
 
+The module row (the one without `project_id`) and its `change` events may
+include `view_problems`, `more_view_problems` and `project_scan_incomplete`,
+with the same shape and 16-entry limit as the
+[declaration receipt](module-surface.md#2-start-up). This diagnostic covers
+the user and project views even when project rows were not requested. An
+incomplete project scan can fill in on a later read or watch event. On a
+stamped store this checks approved layers against the current declaration;
+it does not report whether an unapproved proposal would pass. A watch change
+without these members clears the previous declaration diagnostics for that row.
+
 Module rows, watch changes and successful `config.show` replies may carry
 `file_error: {code, message}`. It describes a file observation failure, for
 example `value_invalid` or `input_unavailable`, and does not change the row's

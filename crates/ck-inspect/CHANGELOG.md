@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.26
+
+- Build against the control and client 0.51 release lines.
+
 ## 0.5.25
 
 - Use the client and control releases that support confirmation before approving a request from another computer.

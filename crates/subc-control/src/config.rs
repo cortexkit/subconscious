@@ -231,6 +231,8 @@ impl ConfigFileError {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConfigModule {
+    #[serde(flatten)]
+    pub problems: subc_protocol::config::ConfigViewProblems,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declaration_pending: Option<ConfigDeclarationPending>,
     pub module_id: String,
@@ -294,6 +296,8 @@ pub enum ConfigWatchEvent {
     },
     Change {
         module_id: String,
+        #[serde(flatten)]
+        problems: subc_protocol::config::ConfigViewProblems,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,6 +324,7 @@ impl ConfigWatchEvent {
     pub fn change(row: &ConfigModule) -> Self {
         Self::Change {
             module_id: row.module_id.clone(),
+            problems: row.problems.clone(),
             project_id: row.project_id.clone(),
             workspace_id: row.workspace_id.clone(),
             declaration_pending: row.declaration_pending.clone(),
@@ -799,6 +804,31 @@ impl ConfigControlResponse {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn config_wire_view_problems_reach_settings_changes() {
+        use super::*;
+
+        let samples = serde_json::json!({"op":"config.modules","stamped":false,"modules":[{
+            "module_id":"sample","gated":true,"status":"active",
+            "view_problems":[{"scope":"user","code":"value_invalid","pointer":"/old_key","future":true}],
+            "project_scan_incomplete":true,"future":true
+        }]});
+        let ConfigControlResponse::Modules { modules, .. } =
+            serde_json::from_value(samples).unwrap()
+        else {
+            panic!("expected a modules reply")
+        };
+        let reply = ConfigWatchResponse::new(ConfigWatchEvent::change(&modules[0]));
+        let mut wire = serde_json::to_value(&reply).unwrap();
+        assert_eq!(wire["view_problems"][0]["pointer"], "/old_key");
+        assert_eq!(wire["project_scan_incomplete"], true);
+        wire["future"] = true.into();
+        assert_eq!(
+            serde_json::from_value::<ConfigWatchResponse>(wire).unwrap(),
+            reply
+        );
+    }
+
     #[test]
     fn config_wire_declaration_pending_reaches_settings_watch() {
         use super::*;

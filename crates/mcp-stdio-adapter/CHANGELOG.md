@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.29
+
+- Build against the client 0.51 release line and daemon 0.65 test dependency.
+
 ## 0.8.28
 
 - Update the daemon test dependency to 0.64.0.

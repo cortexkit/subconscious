@@ -367,6 +367,7 @@ struct FakeDaemon {
     list_gate: Option<Arc<Gate>>,
     health: Reply,
     health_data: Vec<SupervisorHealthEntry>,
+    settings: Vec<subc_control::config::ConfigModule>,
     callosum_devices: Option<serde_json::Value>,
     terminal: Reply,
     exits: Vec<TerminalEntry>,
@@ -414,6 +415,10 @@ impl DoctorDaemon for FakeDaemon {
     fn health(&self, _: Instant) -> RpcResult<Vec<SupervisorHealthEntry>> {
         self.record("health", "");
         self.health.with(|| self.health_data.clone())
+    }
+
+    fn config_modules(&self, _: Instant) -> RpcResult<Vec<subc_control::config::ConfigModule>> {
+        Ok(self.settings.clone())
     }
 
     fn doctor_capabilities(&self, _: Instant) -> RpcResult<std::collections::BTreeSet<String>> {
@@ -604,6 +609,35 @@ fn usage(user: u64, system: u64, memory_bytes: u64) -> ResourceUsage {
         memory_kind: MemoryKind::ResidentSet,
         swap_bytes: None,
     }
+}
+
+#[test]
+fn doctor_reports_declared_view_problem_with_manual_fix_and_incomplete_scan() {
+    let mut host = Fixture::new("doctor-config-view-problem");
+    host.set_daemon(FakeDaemon {
+        modules: vec![module("sample", "running")],
+        settings: vec![serde_json::from_value(json!({
+            "module_id":"sample", "gated":true, "status":"active",
+            "view_problems":[{"scope":"user","code":"value_invalid","pointer":"/old_key",
+                "rule":"undeclared","file":"/config/cortexkit/sample.jsonc"}],
+            "project_scan_incomplete":true
+        }))
+        .unwrap()],
+        ..FakeDaemon::default()
+    });
+    let result = execute(host);
+    let problem = finding(&result, "module.config_view_problem");
+    assert_eq!(problem.owner, "sample");
+    assert_eq!(problem.severity, Severity::Warning);
+    assert!(problem
+        .summary
+        .contains("remove or rename `/old_key` in `/config/cortexkit/sample.jsonc`"));
+    assert_eq!(problem.evidence["code"], "value_invalid");
+    assert!(problem.stream_fix().is_none());
+    let coverage = finding(&result, "module.config_view_problems_partial");
+    assert!(coverage
+        .summary
+        .contains("some project settings could not be checked"));
 }
 
 #[test]

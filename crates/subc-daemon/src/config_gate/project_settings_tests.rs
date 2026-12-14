@@ -838,6 +838,17 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     // The limit may only increase across layers. Raising W's limit to 7
     // invalidates B's override of 6, but A inherits 7 and remains valid.
     std::fs::write(&workspace, br#"{"limit":7}"#).unwrap();
+    let user_change = event(&mut opted_rx).await;
+    assert_eq!(user_change["event"], "change");
+    assert!(user_change.get("project_id").is_none());
+    assert_eq!(
+        user_change["view_problems"],
+        json!([{
+            "scope":"project", "project_id":"B", "code":"bound_violated", "pointer":"/limit",
+            "rule":"bound", "file": project_file
+        }])
+    );
+    assert_eq!(event(&mut legacy_rx).await, user_change);
     let invalid_b = event(&mut opted_rx).await;
     assert_eq!(invalid_b["event"], "change");
     assert_eq!(invalid_b["project_id"], "B");
@@ -850,6 +861,10 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     assert!(matches!(legacy_rx.try_recv(), Err(TryRecvError::Empty)));
 
     std::fs::write(&workspace, b"not jsonc").unwrap();
+    let user_change = event(&mut opted_rx).await;
+    assert!(user_change.get("project_id").is_none());
+    assert_eq!(user_change["view_problems"].as_array().unwrap().len(), 2);
+    assert_eq!(event(&mut legacy_rx).await, user_change);
     for project in ["A", "B"] {
         let invalid_file = event(&mut opted_rx).await;
         assert_eq!(invalid_file["event"], "change");
@@ -868,6 +883,14 @@ async fn project_settings_watch_projects_isolate_validation_and_resync_on_drop()
     assert_eq!(dropped["modules"].as_array().unwrap().len(), 3);
     assert_eq!(dropped["modules"][1]["project_id"], "A");
     assert_eq!(dropped["modules"][2]["module_id"], "daemon");
+    let user_change = event(&mut legacy_rx).await;
+    assert!(user_change.get("project_id").is_none());
+    assert_eq!(
+        user_change["view_problems"],
+        dropped["modules"][0]["view_problems"]
+    );
+    assert_eq!(user_change["view_problems"][0]["project_id"], "A");
+    assert_eq!(user_change["view_problems"].as_array().unwrap().len(), 1);
     assert!(matches!(legacy_rx.try_recv(), Err(TryRecvError::Empty)));
     handler.cleanup_connection(opted.connection_id).unwrap();
     handler.cleanup_connection(legacy.connection_id).unwrap();

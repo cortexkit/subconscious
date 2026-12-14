@@ -15,6 +15,7 @@ TypeScript SDK tests. The daemon does not yet produce fleet layers.
 | `modules.request.json` | List settings modules |
 | `modules.reply.json` | Built-in daemon settings and a stamped module row before activation |
 | `modules.declaration-error.reply.json` | Built-in daemon settings and a healthy module beside a stored declaration that cannot be encoded |
+| `modules.view-problems.reply.json`, `watch.view-problems.resync.json` | A saved user key absent from the module's new schema, diagnosed without reflecting its value |
 | `schema.request.json` | Read the sample module's schema |
 | `schema.reply.json` | Normalized admitted schema and digest |
 | `schema-empty.reply.json` | A declared module with no settings fields |

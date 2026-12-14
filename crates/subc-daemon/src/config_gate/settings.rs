@@ -297,6 +297,15 @@ impl RuntimeOwner {
             }
             row.pending_plan = snapshot.pending.get(module).cloned();
             row.declaration_pending = snapshot.declaration_pending.get(module).cloned();
+            if module != DAEMON_SETTINGS_MODULE {
+                if let Some(declaration) = snapshot.declarations.get(module) {
+                    row.problems = if snapshot.stamped {
+                        self.approved_view_problems(body, module, declaration)
+                    } else {
+                        self.live_settings_view_problems(&state, module, declaration, &captured)
+                    };
+                }
+            }
             row.file_error = if module == DAEMON_SETTINGS_MODULE {
                 state.daemon_file_error.clone()
             } else {

@@ -107,6 +107,7 @@ export {
   type ConfigReviewRequest, type ConfigReviewReply, type ConfigFieldChange, type ConfigRecordedValue,
   type ConfigGetReply, type ConfigDeclarationPending, type ConfigAppliedRequest, type ConfigRefusal,
   type ConfigFileError, type ConfigWatchFileErrorRow, type ConfigStatusFileError,
+  type ConfigViewProblem, type ConfigViewProblems,
   type ConfigPendingSettingsStatus, type ConfigSettingsFileChange, type ConfigPlanView, type ConfigPlanRefusal,
   type ConfigRevertRequest, type ConfigRevertReply, type ConfigRevertFile,
   type ConfigAvailability, type ModuleConfigState, type ModuleConfigOptions,

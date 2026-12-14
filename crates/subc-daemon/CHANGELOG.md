@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.65.0
+
+- **Breaking for Rust crate users:** the daemon uses `subc-control` 0.51, whose `ConfigWatchEvent::Change` adds a `problems` field. Build integrations that share control types against this release line. Existing JSON readers can still decode Settings responses.
+- Compare native Settings file paths in Windows tests and use portable paths in the sample vectors.
+- Report saved settings conflicts at declaration and in Settings without refusing the declaration or changing settings delivery. Log refusal pointers and rule names without values.
+
 ## 0.64.18
 
 - On macOS, keep the static bundle-seal verdict of the operator app's last successful full check and reuse it for route binds, `connection.describe`, operator shortcuts and settings review while no file in the bundle has changed, for up to ten minutes. The live process, trust and release floor are still checked every time; a dev-build untrust forces a full check.

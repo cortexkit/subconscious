@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.36
+
+- Build against the control and client 0.51 release lines.
+
 ## 0.9.35
 
 - Pin the Usage screen's behavior: accounts without a quota plan stay hidden, and rejected credentials still show their sign-in error.

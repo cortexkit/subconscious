@@ -7,9 +7,15 @@ use subc_protocol::config::ConfigGetReply;
 type Sample = (&'static str, Value);
 
 pub(super) fn assert_samples(samples: impl IntoIterator<Item = Sample>) {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1");
-    let manifest = directory.join("SHA256SUMS");
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    let directory = update
+        .then(|| std::env::var_os("CONFIG_SETTINGS_VECTOR_OUTPUT"))
+        .flatten()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1")
+        });
+    let manifest = directory.join("SHA256SUMS");
     let saved = std::fs::read_to_string(&manifest).unwrap();
     let mut checksums: BTreeMap<_, _> = saved
         .lines()

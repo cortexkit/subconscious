@@ -98,6 +98,12 @@ pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse>;
     fn doctor_capabilities(&self, deadline: Instant) -> RpcResult<BTreeSet<String>>;
     fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthEntry>>;
+    fn config_modules(
+        &self,
+        _deadline: Instant,
+    ) -> RpcResult<Vec<subc_control::config::ConfigModule>> {
+        Ok(Vec::new())
+    }
     /// The names modules declare for people (`display_name` in the module
     /// catalog), keyed by module id. Modules that declare none are absent.
     /// A daemon that can't answer leaves every name to the built-in fallback.
@@ -382,6 +388,8 @@ impl ConnectionFence {
 
 struct SystemDaemon {
     consumer: Arc<SubcConsumer>,
+    connection_file: PathBuf,
+    consumer_options: ConsumerOptions,
     fence: Arc<ConnectionFence>,
     runtime: Handle,
     _stay_open: oneshot::Sender<()>,
@@ -431,10 +439,11 @@ impl SystemDaemon {
             call_timeout,
             ..ConsumerOptions::default()
         };
-        let consumer = tokio::time::timeout_at(deadline.into(), SubcConsumer::connect(path, opts))
-            .await
-            .map_err(|_| RpcError::TimedOut)?
-            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let consumer =
+            tokio::time::timeout_at(deadline.into(), SubcConsumer::connect(path, opts.clone()))
+                .await
+                .map_err(|_| RpcError::TimedOut)?
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
         let fence = Arc::new(ConnectionFence::default());
         let observed = Arc::clone(&fence);
         // The SDK may reconnect in the background. This pass never uses that
@@ -449,6 +458,8 @@ impl SystemDaemon {
         Ok((
             Self {
                 consumer: Arc::new(consumer),
+                connection_file: path.to_owned(),
+                consumer_options: opts,
                 fence,
                 runtime: Handle::current(),
                 _stay_open: stay_open,
@@ -513,6 +524,26 @@ impl DoctorDaemon for SystemDaemon {
                 .supervisor_health()
                 .await
                 .map(|response| response.modules)
+        })
+    }
+
+    fn config_modules(
+        &self,
+        deadline: Instant,
+    ) -> RpcResult<Vec<subc_control::config::ConfigModule>> {
+        // Settings reads check that the caller has the daemon owner's user ID.
+        // Only the local socket or pipe provides that identity, not TCP.
+        let path = self.connection_file.clone();
+        let opts = self.consumer_options.clone();
+        self.request(deadline, move |_| async move {
+            let local = SubcConsumer::connect_local(&path, opts)
+                .await
+                .map_err(|error| error.to_string())?;
+            local
+                .config_modules()
+                .await
+                .map(|response| response.modules)
+                .map_err(|error| error.to_string())
         })
     }
 

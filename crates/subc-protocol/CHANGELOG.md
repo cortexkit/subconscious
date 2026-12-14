@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.2
+
+- Add optional saved settings view diagnostics to the `config.declare` receipt. Receipts without diagnostics retain their existing bytes.
+
 ## 0.40.1
 
 - Recognize `fleet` as a known layer in configuration snapshots and sources.

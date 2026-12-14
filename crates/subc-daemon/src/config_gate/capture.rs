@@ -306,6 +306,7 @@ pub(crate) struct SettingsCapture {
     pub file_errors: BTreeMap<String, ConfigFileError>,
     pub(super) refused_file_digests: BTreeMap<String, Digest>,
     pub module_errors: BTreeMap<String, GateError>,
+    pub(super) view_problems: BTreeMap<String, subc_protocol::config::ConfigViewProblem>,
 }
 
 impl SettingsCapture {
@@ -815,6 +816,7 @@ impl ConfigCapturer {
         let mut file_errors = BTreeMap::new();
         let mut refused_file_digests = BTreeMap::new();
         let mut module_errors = BTreeMap::new();
+        let mut view_problems = BTreeMap::new();
         let mut daemon_file_error = None;
         for (module, declaration) in declarations {
             if selected.is_some_and(|modules| !modules.contains(module)) {
@@ -840,6 +842,7 @@ impl ConfigCapturer {
                     continue;
                 }
                 Err(error) if REPORT_MODULE_ERRORS && !error.is_capture_race() => {
+                    view_problems.insert(module.clone(), error.view_problem(None));
                     if module == DAEMON_SETTINGS_MODULE {
                         daemon_file_error = Some(error.clone());
                     }
@@ -887,6 +890,7 @@ impl ConfigCapturer {
             file_errors,
             refused_file_digests,
             module_errors,
+            view_problems,
         })
     }
 
@@ -965,7 +969,7 @@ impl ConfigCapturer {
                     refusal_code(error.refusal.code),
                     format!("{module}: {}", error.refusal.path),
                 )
-                .with_settings_pointer(error.refusal.path);
+                .with_settings_refusal(error.refusal);
                 match error.layer {
                     Some(Layer::User) => at_user_file(refusal),
                     _ => refusal,

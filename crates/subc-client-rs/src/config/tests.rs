@@ -260,6 +260,27 @@ async fn declared(rig: &mut Rig) {
 }
 
 #[tokio::test]
+async fn config_sdk_declared_problems_survive_refused_get() {
+    let (handler, mut rx) = sample();
+    let (mut rig, _) = Rig::new(handler, true).await;
+    let request = rig.request(CONFIG_DECLARE_OP).await;
+    rig.ok(request, json!({
+        "op":"config.declare", "project_scan_incomplete":true,
+        "view_problems":[{"scope":"user","code":"value_invalid","pointer":"/old_key","rule":"undeclared"}]
+    })).await;
+    let request = rig.request(CONFIG_GET_OP).await;
+    rig.refuse(request, "value_invalid").await;
+    assert!(matches!(seen(&mut rx).await, Seen::Error(_)));
+    let problems = rig.handle.config_declaration_problems().unwrap();
+    assert!(problems.project_scan_incomplete);
+    assert_eq!(
+        problems.view_problems[0].pointer.as_deref(),
+        Some("/old_key")
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn config_sdk_declaration_pending_keeps_approved_digest_and_ack() {
     let (handler, mut rx) = sample();
     let (mut rig, _) = Rig::new(handler, true).await;

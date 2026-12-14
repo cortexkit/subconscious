@@ -51,7 +51,7 @@ impl PreparedPlan {
         };
         vec![ConfigPlanRefusal {
             module_id: DAEMON_SETTINGS_MODULE.into(),
-            path: error.settings_pointer.clone().unwrap_or_default(),
+            path: error.settings_pointer().unwrap_or_default().to_owned(),
             code: error.code.clone(),
             message,
             project_id: None,

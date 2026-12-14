@@ -24,7 +24,9 @@ use std::{
 use subc_control::config::{
     ConfigFileError, ConfigFileErrorsIncomplete, ConfigStatus, ConfigStatusFileError,
 };
-use subc_protocol::config::ConfigDeclarationPending;
+use subc_protocol::config::{
+    ConfigDeclarationPending, ConfigViewProblem, ConfigViewProblems, ConfigViewScope,
+};
 
 // Leave room within ck's 10-second wait to report a stalled project folder.
 const STATUS_PROJECT_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -303,7 +305,7 @@ fn read_layers(module: &str, id: &str, revision: &RegistryRevision) -> Result<La
 pub(in crate::config_gate::runtime) struct ProjectObservations {
     refresh: tokio::sync::Mutex<Refresh>,
     cached: Mutex<Option<ProjectObservationsSnapshot>>,
-    users: Mutex<[Option<CachedUsers>; 2]>,
+    users: Mutex<[Option<CachedUsers>; 3]>,
     schemas: Mutex<BTreeMap<Digest, Arc<ProjectLayerSchema>>>,
     watches: Arc<AtomicUsize>,
     #[cfg(test)]
@@ -346,6 +348,32 @@ struct ProjectUser {
     schema: Option<Arc<ProjectLayerSchema>>,
 }
 
+type ProjectUserCapture = (Arc<SettingsCapture>, Arc<BTreeMap<String, ProjectUser>>);
+
+fn project_user_digest(
+    capture: &SettingsCapture,
+    module: &str,
+    declaration: &ConfigDeclareRequest,
+) -> Digest {
+    // Raw bytes affect formatting proposals even if the parsed value is equal.
+    // A failed user observation also changes what the project views can serve.
+    let raw = capture
+        .configuration
+        .modules
+        .get(module)
+        .and_then(|user| user.view.layers.first())
+        .and_then(|layer| layer.digest.as_ref());
+    subc_config::raw_digest(
+        &serde_json::to_vec(&serde_json::json!([
+            declaration,
+            raw,
+            capture.file_errors.get(module),
+            capture.view_problems.get(module),
+        ]))
+        .expect("user observation is JSON"),
+    )
+}
+
 #[derive(Clone, PartialEq)]
 struct ProjectFingerprint {
     project: ProjectInputVersion,
@@ -363,6 +391,7 @@ struct ProjectObservationsSnapshot {
     incarnation: Arc<()>,
     rows: Arc<BTreeMap<Tuple, ProjectFiles>>,
     fingerprints: Arc<BTreeMap<Tuple, ProjectFingerprint>>,
+    full_scan_declarations: Arc<BTreeMap<String, ConfigDeclareRequest>>,
     incomplete: bool,
 }
 
@@ -371,6 +400,8 @@ struct ProjectFileScan {
     registered: BTreeSet<String>,
     enumerated: bool,
     files: BTreeMap<Tuple, (Option<ProjectFingerprint>, ProjectFiles)>,
+    track_reused: bool,
+    reused: BTreeSet<Tuple>,
     incomplete: bool,
 }
 
@@ -384,6 +415,8 @@ struct ProjectFiles {
     // set of file digests until the paths can be read again.
     layers: Option<BTreeMap<String, LayerDigest>>,
     error: Option<ConfigFileError>,
+    problem: Option<ConfigViewProblem>,
+    user_basis: Option<Digest>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,13 +447,23 @@ impl RuntimeOwner {
         &self,
         declarations: Arc<BTreeMap<String, ConfigDeclareRequest>>,
     ) -> Result<Arc<SettingsCapture>> {
+        let slot = usize::from(declarations.contains_key(DAEMON_SETTINGS_MODULE));
+        self.capture_polled_settings_slot(declarations, slot)
+            .map(|(capture, _)| capture)
+    }
+
+    fn capture_polled_settings_slot(
+        &self,
+        declarations: Arc<BTreeMap<String, ConfigDeclareRequest>>,
+        slot: usize,
+    ) -> Result<ProjectUserCapture> {
         let mut caches = self.settings_projects.users.lock().map_err(|_| {
             GateError::new(
                 "config_unavailable",
                 "user settings observations are unavailable",
             )
         })?;
-        let users = &mut caches[usize::from(declarations.contains_key(DAEMON_SETTINGS_MODULE))];
+        let users = &mut caches[slot];
         if let Some(users) = users.as_ref().filter(|users| {
             users.declarations == declarations
                 && !users.capture.configuration.daemon_uses_script()
@@ -430,7 +473,7 @@ impl RuntimeOwner {
                         .is_some_and(|version| version.matches(path))
                 })
         }) {
-            return Ok(users.capture.clone());
+            return Ok((users.capture.clone(), users.project.clone()));
         }
         let mut versions = BTreeMap::new();
         let mut capture = self
@@ -447,7 +490,6 @@ impl RuntimeOwner {
         drop(capture.configuration.take_handles());
         let capture = Arc::new(capture);
         let mut schemas = self.settings_projects.schemas.lock().unwrap();
-        let mut used = BTreeSet::new();
         let mut project = BTreeMap::new();
         for (module, declaration) in declarations.iter() {
             let user = capture.configuration.modules.get(module);
@@ -455,36 +497,133 @@ impl RuntimeOwner {
                 let digest = subc_config::raw_digest(
                     &serde_json::to_vec(&declaration.schema).expect("schema is JSON"),
                 );
-                used.insert(digest.clone());
+                if schemas.len() == 128 && !schemas.contains_key(&digest) {
+                    schemas.pop_first();
+                }
                 schemas
                     .entry(digest)
                     .or_insert_with(|| Arc::new(ProjectLayerSchema::new(user.schema.clone())))
                     .clone()
             });
-            // Raw bytes affect formatting proposals even if the parsed value
-            // is equal. The error is also an input when the user layer failed.
-            let digest = subc_config::raw_digest(
-                &serde_json::to_vec(&serde_json::json!([
-                    declaration.schema,
-                    user.map(|user| (&user.view.effective, user.view.layers.first())),
-                    capture.file_errors.get(module),
-                ]))
-                .expect("user observation is JSON"),
-            );
+            let digest = project_user_digest(&capture, module, declaration);
             project.insert(module.clone(), ProjectUser { digest, schema });
         }
-        schemas.retain(|digest, _| used.contains(digest));
+        let project = Arc::new(project);
         *users = Some(CachedUsers {
             declarations,
             versions,
             capture: capture.clone(),
-            project: Arc::new(project),
+            project: project.clone(),
         });
-        Ok(capture)
+        Ok((capture, project))
+    }
+
+    pub(crate) async fn declared_view_problems(
+        self: &Arc<Self>,
+        module: String,
+        declaration: ConfigDeclareRequest,
+    ) -> ConfigViewProblems {
+        let declarations = Arc::new(BTreeMap::from([(module.clone(), declaration.clone())]));
+        let basis = self
+            .on_blocking({
+                let module = module.clone();
+                let declarations = declarations.clone();
+                move |owner| {
+                    let incarnation = {
+                        let state = owner.lock()?;
+                        let (_, body) = state.store.loaded_admission_state();
+                        if body.stamped {
+                            return Ok((
+                                owner.approved_view_problems(body, &module, &declaration),
+                                None,
+                            ));
+                        }
+                        state.authority_incarnation.clone()
+                    };
+                    let (settings, users) = owner.capture_polled_settings_slot(declarations, 2)?;
+                    let problems = settings.view_problems.get(&module).cloned();
+                    let mut result = ConfigViewProblems::default();
+                    result.view_problems.extend(problems);
+                    Ok((result, Some((incarnation, settings, users))))
+                }
+            })
+            .await;
+        let (mut problems, basis) = match basis {
+            Ok(basis) => basis,
+            Err(error) => {
+                let mut problems = ConfigViewProblems::default();
+                problems.view_problems.push(error.view_problem(None));
+                problems.project_scan_incomplete = self.project_settings_enabled();
+                return problems;
+            }
+        };
+        let Some((incarnation, settings, users)) =
+            basis.filter(|_| self.project_settings_enabled())
+        else {
+            return problems;
+        };
+        problems.project_scan_incomplete = true;
+        let mut scan = ProjectFileScan {
+            track_reused: true,
+            ..Default::default()
+        };
+        let mut previous_rows = Arc::default();
+        let deadline = tokio::time::Instant::now() + STATUS_PROJECT_SCAN_BUDGET;
+        let Ok(_refresh) =
+            tokio::time::timeout_at(deadline, self.settings_projects.refresh.lock()).await
+        else {
+            return problems;
+        };
+        let previous = self
+            .settings_projects
+            .cached
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|snapshot| Arc::ptr_eq(&snapshot.incarnation, &incarnation))
+            .map(|snapshot| {
+                previous_rows = snapshot.rows.clone();
+                snapshot.fingerprints.clone()
+            })
+            .unwrap_or_default();
+        let result = tokio::time::timeout_at(
+            deadline,
+            self.scan_project_settings(&declarations, (settings, users), None, previous, &mut scan),
+        )
+        .await;
+        problems.project_scan_incomplete = !matches!(result, Ok(Ok(()))) || scan.incomplete;
+        for project in &scan.registered {
+            let tuple = key(&module, project);
+            let files = scan.files.get(&tuple).map(|(_, files)| files).or_else(|| {
+                scan.reused
+                    .contains(&tuple)
+                    .then(|| previous_rows.get(&tuple))
+                    .flatten()
+            });
+            if let Some(problem) = files.and_then(|files| files.problem.clone()) {
+                super::super::view_problems::retain_problem(&mut problems, problem);
+            }
+        }
+        // A replacement process may declare its schema while the old process
+        // is still active. Only cache results for the declaration Settings displays.
+        if scan.enumerated {
+            let _ = tokio::time::timeout_at(
+                deadline,
+                self.publish_project_settings(incarnation, declarations, scan, false),
+            )
+            .await;
+        }
+        problems
     }
 
     pub(crate) async fn refresh_settings_projects(self: &Arc<Self>, all: bool) -> Result<()> {
         self.refresh_settings_projects_inner(all, true).await
+    }
+
+    pub(crate) async fn refresh_project_watch_initial(self: &Arc<Self>) -> Result<()> {
+        // A preceding user-only watch may have scanned just before a project
+        // file was created. An initial project resync needs its own observation.
+        self.refresh_settings_projects_inner(true, false).await
     }
 
     pub(in crate::config_gate::runtime) async fn refresh_settings_projects_inner(
@@ -538,16 +677,8 @@ impl RuntimeOwner {
             .on_blocking({
                 let declarations = Arc::clone(&declarations);
                 move |owner| {
-                    let settings = owner.capture_polled_settings(declarations.clone())?;
-                    let users = owner.settings_projects.users.lock().unwrap();
-                    let project = users
-                        .iter()
-                        .flatten()
-                        .find(|users| Arc::ptr_eq(&users.capture, &settings))
-                        .ok_or_else(GateError::capture_race)?
-                        .project
-                        .clone();
-                    Ok((settings, project))
+                    let slot = usize::from(declarations.contains_key(DAEMON_SETTINGS_MODULE));
+                    owner.capture_polled_settings_slot(declarations, slot)
                 }
             })
             .await?;
@@ -580,7 +711,7 @@ impl RuntimeOwner {
     async fn scan_project_settings(
         self: &Arc<Self>,
         declarations: &BTreeMap<String, ConfigDeclareRequest>,
-        users: (Arc<SettingsCapture>, Arc<BTreeMap<String, ProjectUser>>),
+        users: ProjectUserCapture,
         only: Option<&BTreeSet<Tuple>>,
         previous: Arc<BTreeMap<Tuple, ProjectFingerprint>>,
         scan: &mut ProjectFileScan,
@@ -621,6 +752,9 @@ impl RuntimeOwner {
                         revision.matches_live_input(&project, &before.project)
                     })
             }) {
+                if scan.track_reused {
+                    scan.reused.insert(tuple);
+                }
                 continue;
             }
             let fingerprint = revision.as_ref().ok().and_then(|revision| {
@@ -637,7 +771,7 @@ impl RuntimeOwner {
                         .settings_projects
                         .parses
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    Ok(observe_project_files(
+                    let mut files = observe_project_files(
                         &module,
                         &project,
                         revision,
@@ -648,7 +782,10 @@ impl RuntimeOwner {
                             .get(&module)
                             .zip(users.1.get(&module).and_then(|user| user.schema.as_deref())),
                         users.0.file_errors.get(&module),
-                    ))
+                        users.0.view_problems.get(&module),
+                    );
+                    files.user_basis = users.1.get(&module).map(|user| user.digest.clone());
+                    Ok(files)
                 })
                 .await?;
             scan.incomplete |= observed.read_unavailable();
@@ -690,10 +827,17 @@ impl RuntimeOwner {
                 incarnation,
                 rows: Arc::default(),
                 fingerprints: Arc::default(),
+                full_scan_declarations: Arc::default(),
                 incomplete: true,
             });
             if all {
+                changed |= snapshot.full_scan_declarations != declarations;
+                snapshot.full_scan_declarations = declarations.clone();
+                changed |= snapshot.incomplete != scan.incomplete;
                 snapshot.incomplete = scan.incomplete;
+            } else if scan.incomplete && !snapshot.incomplete {
+                snapshot.incomplete = true;
+                changed = true;
             }
             let keep = |tuple: &Tuple| {
                 (!scan.enumerated
@@ -827,6 +971,7 @@ fn observe_project_files(
     revision: Result<RegistryRevision>,
     user: Option<(&CapturedModule, &ProjectLayerSchema)>,
     user_error: Option<&ConfigFileError>,
+    user_problem: Option<&ConfigViewProblem>,
 ) -> ProjectFiles {
     let mut files = ProjectFiles::default();
     let result: Result<()> = (|| {
@@ -857,15 +1002,64 @@ fn observe_project_files(
         }
         Ok(())
     })();
-    files.error = match result {
-        Err(error) => Some(error.into_settings_file_error()),
-        Ok(()) => user_error.cloned(),
-    };
+    match result {
+        Err(error) => {
+            if error.code != "config_unavailable" {
+                files.problem = Some(error.view_problem(Some(project.into())));
+            }
+            files.error = Some(error.into_settings_file_error());
+        }
+        Ok(()) => {
+            files.error = user_error.cloned();
+            files.problem = user_problem.cloned().map(|mut problem| {
+                problem.scope = ConfigViewScope::Project;
+                problem.project_id = Some(project.into());
+                problem
+            });
+        }
+    }
     files.read_failed = files.layers.is_none();
     files
 }
 
 impl RuntimeOwner {
+    pub(super) fn live_settings_view_problems(
+        &self,
+        state: &OwnerState,
+        module: &str,
+        declaration: &ConfigDeclareRequest,
+        captured: &SettingsCapture,
+    ) -> ConfigViewProblems {
+        let mut problems = ConfigViewProblems::default();
+        problems
+            .view_problems
+            .extend(captured.view_problems.get(module).cloned());
+        if self.project_settings_enabled() {
+            let cached = self.settings_projects.cached.lock().unwrap();
+            let snapshot = cached.as_ref().filter(|snapshot| {
+                Arc::ptr_eq(&snapshot.incarnation, &state.authority_incarnation)
+            });
+            problems.project_scan_incomplete = snapshot.is_none_or(|snapshot| {
+                snapshot.incomplete
+                    || snapshot.full_scan_declarations.get(module) != Some(declaration)
+            });
+            if let Some(snapshot) = snapshot {
+                let basis = project_user_digest(captured, module, declaration);
+                for (tuple, files) in snapshot.rows.range(key(module, "")..) {
+                    if tuple.module != module {
+                        break;
+                    }
+                    if files.user_basis.as_ref() != Some(&basis) {
+                        problems.project_scan_incomplete = true;
+                    } else if let Some(problem) = files.problem.clone() {
+                        super::super::view_problems::retain_problem(&mut problems, problem);
+                    }
+                }
+            }
+        }
+        problems
+    }
+
     pub(super) fn append_project_settings_rows(
         &self,
         state: &OwnerState,
@@ -970,6 +1164,8 @@ impl RuntimeOwner {
                 snapshot.declarations.get(&tuple.module),
             );
             let mut row = (*user).clone();
+            // The module row already aggregates problems across scopes.
+            row.problems = ConfigViewProblems::default();
             row.project_id = tuple.project.clone();
             row.workspace_id = workspace_id;
             row.approved_generation = if snapshot.stamped {

@@ -806,6 +806,10 @@ fn online(
         let daemon = daemon.clone();
         move |deadline| daemon.health(deadline)
     });
+    let settings = launch_rpc(limits.rpc, {
+        let daemon = daemon.clone();
+        move |deadline| daemon.config_modules(deadline)
+    });
 
     let mut module_findings = Vec::new();
     let mut first_loss = None;
@@ -875,6 +879,11 @@ fn online(
     let mut module = reads.findings(&modules, &health, now_ms());
     module.lost_at = first_loss.or(module.lost_at);
     module.findings.extend(module_findings);
+    if let Ok(rows) = check_rpc(settings.receive()) {
+        module
+            .findings
+            .extend(module_checks::settings_view_problems(rows));
+    }
     // Names only change how findings read, so a failed catalog read leaves
     // the built-in names in place rather than adding a finding of its own.
     let names = check_rpc(names.receive()).unwrap_or_default();

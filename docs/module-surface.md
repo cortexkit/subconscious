@@ -104,6 +104,30 @@ and restarts the module for a user settings edit whose strongest
 [`x-ck-apply` policy](control-plane.md#module-settings) is `module_restart`, so
 the running process does not need to refuse those new values at runtime.
 
+For modules using the [settings gate](control-plane.md#module-settings), a
+successful `config.declare` is a receipt, not approval of the declaration or
+of saved settings. Its optional `view_problems` array identifies settings views
+the new schema cannot use. Each problem has `scope` (`user` or `project`),
+`project_id` for a project, and the refusal `code`. When known, `pointer` names
+the key as a JSON pointer, `rule` names the failed validation rule, and `file`
+names the settings file to edit. No setting values or raw bytes are included.
+
+The daemon checks the user view, then project views in project-id order, using
+live files on an unstamped install and immutable approved layers on a stamped
+one. At most 16 problems are returned. `more_view_problems` counts confirmed
+problems beyond that limit. `project_scan_incomplete: true` means not all
+project views could be checked, for example because a root was busy or the
+project scan reached its time budget. These members are omitted when not needed.
+An old daemon can return just `{"op":"config.declare"}`.
+
+Rust modules can read the diagnostics through
+`ModuleHandle::config_declaration_problems()`; TypeScript providers use
+`config.getDeclarationProblems()`. `config.get` still governs delivery. Do not
+wait forever on a refused `config.get`: retain the last approved settings if
+available and report the problem in health. If no approved settings are
+available, report the refusal and remain unavailable for work that needs them.
+Never treat a refusal as permission to fall back to unapproved files.
+
 ## 3. Registration: `HELLO` and `HELLO_ACK`
 
 After the transport handshake, the module sends `HELLO` on channel 0 with a

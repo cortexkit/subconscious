@@ -493,9 +493,79 @@ macro_rules! empty_reply {
         impl Default for $name { fn default() -> Self { Self::new() } }
     };
 }
-empty_reply! {
-    /// Receipt of a declaration does not approve its schema or locations.
-    ConfigDeclareReply, DeclareOp
+open_string_enum! {
+    /// Scope of a settings view checked against a declaration.
+    ConfigViewScope { User => "user", Project => "project" }
+}
+
+/// A refusal of a saved settings view, without any setting values or raw bytes.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigViewProblem {
+    pub scope: ConfigViewScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub code: String,
+    /// JSON pointer of the offending setting, when the refusal names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<String>,
+    /// The validation rule's name, not its schema parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// Absolute path of the saved settings file, when the source is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+impl ConfigViewProblem {
+    pub fn new(project_id: Option<String>, code: impl Into<String>) -> Self {
+        Self {
+            scope: if project_id.is_some() {
+                ConfigViewScope::Project
+            } else {
+                ConfigViewScope::User
+            },
+            project_id,
+            code: code.into(),
+            pointer: None,
+            rule: None,
+            file: None,
+        }
+    }
+}
+
+/// Diagnostic fields shared by declare replies and module Settings rows.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigViewProblems {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub view_problems: Vec<ConfigViewProblem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_view_problems: Option<u64>,
+    /// Some project views could not be checked within the scan budget.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_scan_incomplete: bool,
+}
+
+/// Receipt of a declaration does not approve its schema or locations.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigDeclareReply {
+    op: DeclareOp,
+    #[serde(flatten)]
+    pub problems: ConfigViewProblems,
+}
+impl ConfigDeclareReply {
+    pub fn new() -> Self {
+        Self {
+            op: DeclareOp::Op,
+            problems: ConfigViewProblems::default(),
+        }
+    }
+}
+impl Default for ConfigDeclareReply {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 empty_reply! {
     /// Receipt of an outcome; refusals travel in an ERROR frame instead.

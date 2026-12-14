@@ -62,7 +62,7 @@ pub struct GateError {
     capture_race: bool,
     restore_installed: bool,
     settings_file: Option<Box<SettingsFile>>,
-    settings_pointer: Option<String>,
+    settings_field: Option<Box<SettingsField>>,
     pub(crate) wire_detail: Option<Box<serde_json::Value>>,
     pub(crate) settings_review_paths: Vec<std::path::PathBuf>,
 }
@@ -72,6 +72,12 @@ struct SettingsFile {
     layer: Layer,
     path: Option<String>,
     content_digest: Option<Digest>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SettingsField {
+    pointer: Option<String>,
+    rule: Option<&'static str>,
 }
 type Result<T> = std::result::Result<T, GateError>;
 
@@ -91,7 +97,7 @@ impl GateError {
             capture_race: false,
             restore_installed: false,
             settings_file: None,
-            settings_pointer: None,
+            settings_field: None,
             wire_detail: None,
             settings_review_paths: Vec::new(),
         }
@@ -160,13 +166,77 @@ impl GateError {
 
     fn with_settings_pointer(mut self, pointer: String) -> Self {
         // An empty pointer means the refusal is about the document as a whole.
-        self.settings_pointer = (!pointer.is_empty()).then_some(pointer);
+        if !pointer.is_empty() {
+            self.settings_field
+                .get_or_insert_with(Default::default)
+                .pointer = Some(pointer);
+        }
         self
+    }
+
+    fn settings_pointer(&self) -> Option<&str> {
+        self.settings_field.as_ref()?.pointer.as_deref()
+    }
+
+    fn with_settings_refusal(mut self, refusal: Refusal) -> Self {
+        use RefusalRule::*;
+        let rule = match refusal.rule.as_deref() {
+            Some(Type { .. }) => Some("type"),
+            Some(Const { .. }) => Some("const"),
+            Some(Enum { .. }) => Some("enum"),
+            Some(ClosedOption) => Some("closed_option"),
+            Some(Credential) => Some("credential"),
+            Some(Variant) => Some("one_of"),
+            Some(Expansion | Reference) => Some("no_expansion"),
+            Some(MinLength { .. }) => Some("min_length"),
+            Some(MaxLength { .. }) => Some("max_length"),
+            Some(Pattern { .. }) => Some("pattern"),
+            Some(Minimum {
+                exclusive: true, ..
+            }) => Some("exclusive_minimum"),
+            Some(Minimum { .. }) => Some("minimum"),
+            Some(Maximum {
+                exclusive: true, ..
+            }) => Some("exclusive_maximum"),
+            Some(Maximum { .. }) => Some("maximum"),
+            Some(MinItems { .. }) => Some("min_items"),
+            Some(MaxItems { .. }) => Some("max_items"),
+            Some(UniqueItems) => Some("unique_items"),
+            Some(DuplicateId) => Some("duplicate_id"),
+            Some(Undeclared) => Some("undeclared"),
+            Some(Required { .. }) => Some("required"),
+            Some(Bound { .. }) => Some("bound"),
+            _ => None,
+        };
+        if let Some(rule) = rule {
+            self.settings_field
+                .get_or_insert_with(Default::default)
+                .rule = Some(rule);
+        }
+        self.with_settings_pointer(refusal.path)
+    }
+
+    pub(crate) fn view_problem(
+        &self,
+        project: Option<String>,
+    ) -> subc_protocol::config::ConfigViewProblem {
+        let mut problem = subc_protocol::config::ConfigViewProblem::new(project, &self.code);
+        problem.pointer = self.settings_pointer().map(str::to_owned);
+        problem.rule = self
+            .settings_field
+            .as_ref()
+            .and_then(|field| field.rule)
+            .map(str::to_owned);
+        problem.file = self
+            .settings_file
+            .as_ref()
+            .and_then(|file| file.path.clone());
+        problem
     }
 
     fn into_settings_file_error(self) -> ConfigFileError {
         let mut error = ConfigFileError::new(self.code, self.detail);
-        error.pointer = self.settings_pointer;
+        error.pointer = self.settings_field.and_then(|field| field.pointer);
         if let Some(file) = self.settings_file {
             error.layer = match file.layer {
                 Layer::Project => Some(ConfigFileErrorLayer::Project),

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.51.0
+
+- **Breaking for Rust crate users:** use `subc-control` 0.51 so the SDK's re-exported Settings watch types include the new `problems` field on `ConfigWatchEvent::Change`. Use the same `subc-control` release line when passing control types between crates.
+
+## 0.50.5
+
+- Expose the declaration receipt's saved settings diagnostics on `ModuleHandle`.
+
 ## 0.50.4
 
 - Support `AppConfirmAction::ApproveGrant` through `SubcConsumer::app_confirm` and re-export the target enum.

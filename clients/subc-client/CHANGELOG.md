@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.2
+
+- Expose the declaration receipt's saved settings diagnostics on `ModuleConfig`.
+
 ## 0.29.1
 
 - Read optional `CatalogEntry.state` without discarding unknown values. Use

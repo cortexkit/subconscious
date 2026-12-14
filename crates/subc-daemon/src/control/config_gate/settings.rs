@@ -119,9 +119,14 @@ impl ControlHandler {
             .map_err(|error| RouterError::backend(0, frame.header.corr, error.to_string()))?;
         let mut settings_version = *changes.borrow_and_update();
         let mut catalog_version = *catalog.borrow_and_update();
-        let project_watch = projects.then(|| runtime.begin_project_settings_watch());
-        if projects {
-            let _ = runtime.refresh_settings_projects(true).await;
+        let scan_projects = runtime.project_settings_enabled();
+        let project_watch = scan_projects.then(|| runtime.begin_project_settings_watch());
+        if scan_projects {
+            let _ = if projects {
+                runtime.refresh_project_watch_initial().await
+            } else {
+                runtime.refresh_settings_projects(true).await
+            };
             settings_version = *changes.borrow_and_update();
         }
         let mut initial = match self
@@ -145,7 +150,7 @@ impl ControlHandler {
         if settling {
             tokio::time::sleep(crate::config_gate::runtime::unstamped::USER_FILE_POLL_INTERVAL)
                 .await;
-            if projects {
+            if scan_projects {
                 let _ = runtime.refresh_settings_projects(true).await;
                 settings_version = *changes.borrow_and_update();
             }
@@ -219,7 +224,7 @@ impl ControlHandler {
                     result = changes.changed(), if !retry_capture => if result.is_err() { return; },
                     result = catalog.changed(), if !retry_capture => if result.is_err() { return; },
                     _ = poll.tick() => {},
-                    _ = tokio::time::sleep_until(next_project_capture), if projects => {},
+                    _ = tokio::time::sleep_until(next_project_capture), if scan_projects => {},
                 }
                 if let Some(at) = next_capture {
                     tokio::time::sleep_until(at).await;
@@ -227,7 +232,7 @@ impl ControlHandler {
                 if sink.is_closed() {
                     return;
                 }
-                if projects && tokio::time::Instant::now() >= next_project_capture {
+                if scan_projects && tokio::time::Instant::now() >= next_project_capture {
                     let _ = runtime.refresh_settings_projects(true).await;
                     next_project_capture = tokio::time::Instant::now() + project_interval;
                 }

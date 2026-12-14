@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.63
+
+- Build against the client 0.51 release line and matching control and test dependencies.
+
 ## 0.13.62
 
 - Adopts cortexkit-bus-naming 0.5.23. Automations (`basal`) may read the `entorhinal.changes`

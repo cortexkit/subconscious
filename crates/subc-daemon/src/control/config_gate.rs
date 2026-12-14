@@ -1,5 +1,7 @@
 use subc_control::config::{ConfigControlRequest, ConfigControlResponse};
-use subc_protocol::config::{ConfigGetRequest, ConfigView};
+use subc_protocol::config::{
+    ConfigDeclareReply, ConfigDeclareRequest, ConfigGetRequest, ConfigView, ConfigViewProblem,
+};
 
 use super::*;
 mod admission;
@@ -72,18 +74,48 @@ struct ModuleConfigLog<'a> {
 
 impl ModuleConfigLog<'_> {
     fn refused(&mut self, code: &str, message: &str) {
+        self.refused_view(code, message, None);
+    }
+
+    fn refused_view(&mut self, code: &str, message: &str, problem: Option<&ConfigViewProblem>) {
         if code != "anchor_pending" {
             warn!(
                 target: "control",
                 op = self.op,
                 module_id = self.module_id.as_str(),
                 code,
+                scope = (self.op == "config.get").then(|| self.scope_name()),
+                project_id = self.scope.as_deref(),
+                pointer = problem.and_then(|problem| problem.pointer.as_deref()),
+                rule = problem.and_then(|problem| problem.rule.as_deref()),
                 message = (self.op == "config.applied").then_some(tracing::field::debug(message)),
                 connection_id = self.connection_id.get(),
                 "module config op refused"
             );
         }
         self.outcome(code, None);
+    }
+
+    fn scope_name(&self) -> &'static str {
+        if self.scope.is_some() {
+            "project"
+        } else {
+            "user"
+        }
+    }
+
+    fn declare_problem(&self, problem: &ConfigViewProblem) {
+        warn!(
+            target: "control",
+            op = self.op,
+            module_id = self.module_id.as_str(),
+            scope = problem.scope.as_str(),
+            project_id = problem.project_id.as_deref(),
+            pointer = problem.pointer.as_deref(),
+            rule = problem.rule.as_deref(),
+            code = problem.code.as_str(),
+            "module settings declaration found a view problem"
+        );
     }
 
     fn outcome(&mut self, result: &str, view: Option<&ConfigView>) {
@@ -345,16 +377,33 @@ impl ControlHandler {
         let mut delivered_view = None;
         let result = match op {
             "config.declare" => {
-                let declaration = serde_json::from_slice(&body).map_err(|_| {
-                    GateError::new("invalid_control_body", "malformed config.declare request")
-                });
+                let declaration =
+                    serde_json::from_slice::<ConfigDeclareRequest>(&body).map_err(|_| {
+                        GateError::new("invalid_control_body", "malformed config.declare request")
+                    });
                 match declaration {
                     Ok(declaration) => {
-                        config_work(runtime.clone(), ConfigWake::None, move |owner| {
-                            owner.declare(connection, &module, declaration, active)?;
-                            Ok(serde_json::json!({"op":"config.declare"}))
-                        })
-                        .await
+                        let proposal = declaration.clone();
+                        let declared_module = module.clone();
+                        let admitted =
+                            config_work(runtime.clone(), ConfigWake::None, move |owner| {
+                                owner.declare(connection, &declared_module, proposal, active)
+                            })
+                            .await;
+                        match admitted {
+                            Ok(()) => {
+                                // The registry and project roots must not hold up module cutover.
+                                drop(module_guard.take());
+                                let mut reply = ConfigDeclareReply::new();
+                                reply.problems =
+                                    runtime.declared_view_problems(module, declaration).await;
+                                for problem in &reply.problems.view_problems {
+                                    log.declare_problem(problem);
+                                }
+                                Ok(serde_json::to_value(reply).expect("declare reply is JSON"))
+                            }
+                            Err(error) => Err(error),
+                        }
                     }
                     Err(error) => Err(error),
                 }
@@ -600,7 +649,8 @@ impl ControlHandler {
                     })
                     .await;
                 }
-                log.refused(&error.code, &error.detail);
+                let problem = (op == "config.get").then(|| error.view_problem(log.scope.clone()));
+                log.refused_view(&error.code, &error.detail, problem.as_ref());
                 Ok(vec![
                     self.config_request_error_frame(&frame, op, true, error)?
                 ])
@@ -911,6 +961,9 @@ impl ControlHandler {
         match request {
             ConfigControlRequest::Modules {} => {
                 let known = self.config_settings_known_modules()?;
+                if runtime.project_settings_enabled() {
+                    let _ = runtime.refresh_settings_projects(true).await;
+                }
                 config_work(runtime, ConfigWake::None, move |owner| {
                     owner.settings_modules(known)
                 })

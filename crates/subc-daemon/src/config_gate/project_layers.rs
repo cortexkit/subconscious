@@ -137,7 +137,7 @@ impl ProjectLayerSchema {
                     )
                 };
                 let error = GateError::new(capture::refusal_code(refusal.code), detail)
-                    .with_settings_pointer(refusal.path);
+                    .with_settings_refusal(refusal);
                 match attributed.layer {
                     Some(layer) => error.at_settings_layer(layer),
                     None => error,

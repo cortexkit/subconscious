@@ -490,6 +490,41 @@ impl SettingsRig {
     }
 }
 
+#[tokio::test]
+async fn declared_stamped_view_diagnoses_approved_bytes_not_live_file_or_old_defaults() {
+    let rig = SettingsRig::new();
+    rig.stamp();
+    rig.activate();
+    let mut declaration = rig.owner.lock().unwrap().declarations[&ConnectionId::new(10)]
+        .1
+        .clone();
+    declaration.schema["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("limit");
+    // The disk proposal already removed the key but the approved file has it.
+    rig.write(br#"{"group":{"enabled":true},"credential":{"vault_ref":"sample-reference"}}"#);
+    let connection = ConnectionId::new(11);
+    rig.owner
+        .declare(connection, "sample-reader", declaration.clone(), true)
+        .unwrap();
+    let problems = rig
+        .owner
+        .declared_view_problems("sample-reader".into(), declaration)
+        .await;
+    let [problem] = problems.view_problems.as_slice() else {
+        panic!("{problems:?}")
+    };
+    assert_eq!(problem.pointer.as_deref(), Some("/limit"));
+    assert_eq!(problem.code, "value_invalid");
+    let reply = rig
+        .owner
+        .module_get(connection, "sample-reader", ConfigGetRequest::new())
+        .unwrap();
+    assert!(reply.declaration_pending.is_some());
+    assert_eq!(reply.active.unwrap().effective["limit"], 4);
+}
+
 #[test]
 fn config_settings_missing_review_record_requires_rereview() {
     let rig = SettingsRig::new();

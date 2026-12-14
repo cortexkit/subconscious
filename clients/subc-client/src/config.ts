@@ -16,6 +16,23 @@ export interface ConfigDeclarationPending {
   plan_digest?: string;
 }
 
+/** A refused settings view. No setting values or raw bytes are included. */
+export interface ConfigViewProblem {
+  scope: string;
+  project_id?: string;
+  code: string;
+  pointer?: string;
+  rule?: string;
+  file?: string;
+}
+
+/** Diagnostics shared by the declaration receipt and Settings rows. */
+export interface ConfigViewProblems {
+  view_problems?: readonly Readonly<ConfigViewProblem>[];
+  more_view_problems?: number;
+  project_scan_incomplete?: boolean;
+}
+
 /** A failure to read or validate a settings file. */
 export interface ConfigFileError {
   code: string;
@@ -28,7 +45,7 @@ export interface ConfigFileError {
 }
 
 /** File diagnostic fields on a config.watch change or resync module row. */
-export interface ConfigWatchFileErrorRow {
+export interface ConfigWatchFileErrorRow extends ConfigViewProblems {
   module_id: string;
   project_id?: string;
   workspace_id?: string;
@@ -285,6 +302,7 @@ export class ModuleConfig {
   private readonly tuples = new Map<string | undefined, ConfigTuple>();
   private readonly queued = new Map<string, { epoch: number; done: Promise<void> }>();
   private declaredEpoch = 0;
+  private declarationProblems: Readonly<ConfigViewProblems> | undefined;
   private tail: Promise<void> = Promise.resolve();
   private stopped = false;
   private upgradePaused = false;
@@ -297,6 +315,11 @@ export class ModuleConfig {
 
   getState(projectId?: string): ModuleConfigState | undefined {
     return projectId === undefined ? this.state : this.tuples.get(projectId)?.state;
+  }
+
+  /** Settings diagnostics from the current connection's config.declare receipt. */
+  getDeclarationProblems(): Readonly<ConfigViewProblems> | undefined {
+    return this.declaredEpoch === this.transport.epoch() ? this.declarationProblems : undefined;
   }
 
   /** Queue a refresh; the returned promise does not confirm activation.
@@ -388,8 +411,10 @@ export class ModuleConfig {
       if (gated && this.declaredEpoch !== epoch) {
         // The daemon permits only one declaration per connection, including a refused one.
         this.declaredEpoch = epoch;
-        await this.transport.request({ ...this.options.declaration, op: "config.declare" });
+        this.declarationProblems = undefined;
+        const reply = await this.transport.request({ ...this.options.declaration, op: "config.declare" });
         if (!this.live(epoch)) return;
+        this.declarationProblems = declarationProblems(reply);
       }
       if (tuple.report) {
         await this.sendReport(epoch, tuple, tuple.report.request);
@@ -507,5 +532,30 @@ export class ModuleConfig {
       else if (this.options.onError) this.options.onError(error);
       else console.warn("Module config failed", error);
     } catch (callbackError) { console.warn("Module config error callback failed", callbackError); }
+  }
+}
+
+function declarationProblems(body: unknown): Readonly<ConfigViewProblems> | undefined {
+  try {
+    const reply = record(body);
+    if (reply.op !== "config.declare") return undefined;
+    const problems: ConfigViewProblems = {};
+    if (Array.isArray(reply.view_problems)) {
+      problems.view_problems = reply.view_problems.map((raw: unknown) => {
+        const row = record(raw);
+        if (typeof row.scope !== "string" || typeof row.code !== "string") throw new Error("invalid view problem");
+        const problem: ConfigViewProblem = { scope: row.scope, code: row.code };
+        for (const key of ["project_id", "pointer", "rule", "file"] as const) {
+          if (typeof row[key] === "string") problem[key] = row[key];
+        }
+        return problem;
+      });
+    }
+    if (typeof reply.more_view_problems === "number") problems.more_view_problems = reply.more_view_problems;
+    if (typeof reply.project_scan_incomplete === "boolean") problems.project_scan_incomplete = reply.project_scan_incomplete;
+    return immutable(problems);
+  } catch {
+    // Diagnostics are optional and do not decide whether a view can be fetched.
+    return undefined;
   }
 }

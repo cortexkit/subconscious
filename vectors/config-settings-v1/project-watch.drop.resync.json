@@ -7,7 +7,15 @@
       "gated": true,
       "module_id": "a",
       "schema_digest": "sha256:50f4d8ad093176c1878045c8a9819005b09492f01ca2c3fc2342d0a2394e3ef4",
-      "status": "adopted"
+      "status": "adopted",
+      "view_problems": [
+        {
+          "code": "value_invalid",
+          "file": "/home/example/repos/workspace/.cortexkit/a.jsonc",
+          "project_id": "A",
+          "scope": "project"
+        }
+      ]
     },
     {
       "active_generation": 0,

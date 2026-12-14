@@ -332,6 +332,27 @@ fn extensible_fixed_tag<T: Serialize + DeserializeOwned + PartialEq + Debug>(
 }
 
 #[test]
+fn config_wire_declare_receipt_keeps_exact_legacy_bytes_without_diagnostics() {
+    let mut reply = ConfigDeclareReply::new();
+    assert_eq!(
+        serde_json::to_vec(&reply).unwrap(),
+        br#"{"op":"config.declare"}"#
+    );
+    let mut problem = ConfigViewProblem::new(Some("sample-project".into()), "value_invalid");
+    problem.pointer = Some("/old_key".into());
+    problem.rule = Some("undeclared".into());
+    reply.problems.view_problems.push(problem);
+    reply.problems.more_view_problems = Some(2);
+    reply.problems.project_scan_incomplete = true;
+    let mut json = serde_json::to_value(&reply).unwrap();
+    json["view_problems"][0]["future_field"] = true.into();
+    assert_eq!(
+        serde_json::from_value::<ConfigDeclareReply>(json).unwrap(),
+        reply
+    );
+}
+
+#[test]
 fn config_wire_readers_ignore_extensions_but_require_operation_tags() {
     extensible_fixed_tag::<ConfigReviewRequest>("config_review_request", "op");
     extensible_fixed_tag::<ConfigReviewReply>("config_review_reply", "op");

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.41
+
+- Build against the control and client 0.51 release lines and the matching daemon test dependency.
+
 ## 0.2.40
 
 - Update the daemon test dependency to 0.64.0.

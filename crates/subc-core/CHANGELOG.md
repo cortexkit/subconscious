@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.144
+
+- `ck doctor` identifies saved settings a module's declaration refuses and names the file to edit when known.
+- Use the new Rust control, client and daemon release lines for Settings watch diagnostics. The JSON wire is unchanged by the version correction.
+
 ## 0.24.143
 
 - On Apple silicon macOS, setup and upgrade place `ck-cerebellum-pim` and

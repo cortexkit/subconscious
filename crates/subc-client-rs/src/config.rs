@@ -159,6 +159,7 @@ impl Error for ConfigError {}
 #[derive(Default)]
 pub(crate) struct Session {
     pub(crate) declaration: OnceLock<ConfigDeclareRequest>,
+    declaration_problems: OnceLock<ConfigViewProblems>,
     changed: Notify,
     projects: std::sync::Mutex<BTreeSet<Option<String>>>,
     pub(crate) stop: tokio_util::sync::CancellationToken,
@@ -175,6 +176,12 @@ impl Session {
 }
 
 impl ModuleHandle {
+    /// Settings diagnostics from `config.declare` on this connection, once received.
+    /// An older daemon's empty receipt has no problems or coverage information.
+    pub fn config_declaration_problems(&self) -> Option<ConfigViewProblems> {
+        self.shared().config.declaration_problems.get().cloned()
+    }
+
     /// Queue a configuration refresh for a named project on this connection.
     ///
     /// Returns `false` if the module has no config declaration, the connection
@@ -249,7 +256,14 @@ async fn run<H: ModuleHandler>(
     // A declaration refusal still consumes the one declaration on this
     // connection. Future hints fetch again, never declare a second time.
     match call(&handle, &declaration, CONFIG_DECLARE_OP).await {
-        Ok(_) => delivery.refresh(&handle, &*handler, None).await,
+        Ok(body) => {
+            // Optional diagnostics must not stop delivery if a peer sends an
+            // unrecognized shape. The call already checked the operation tag.
+            if let Ok(reply) = decode::<ConfigDeclareReply>(body) {
+                let _ = shared.config.declaration_problems.set(reply.problems);
+            }
+            delivery.refresh(&handle, &*handler, None).await;
+        }
         Err(error) => delivery.error(&*handler, None, error).await,
     }
     loop {

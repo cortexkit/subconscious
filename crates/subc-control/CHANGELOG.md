@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.51.0
+
+- Carry saved settings view diagnostics in `config.modules` and `config.watch`.
+- **Breaking for Rust crate users:** `ConfigWatchEvent::Change` adds a `problems` field. Exhaustive field matches must include `problems` or use `..`. The JSON change is additive; existing wire readers ignore the new optional members.
+
 ## 0.50.2
 
 - Add `AppConfirmAction::ApproveGrant` with typed targets for this computer, every computer, or a fixed list specified by name or by count.

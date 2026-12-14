@@ -1886,6 +1886,7 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     let (modules, watch) = bad_number_rows().await;
     samples.push(("modules.declaration-error.reply.json".into(), modules));
     samples.push(("watch.declaration-error.resync.json".into(), watch));
+    samples.extend(user_view_problem_samples().await);
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
     let directory = if update {
         std::env::var_os("CONFIG_SETTINGS_VECTOR_OUTPUT").map(std::path::PathBuf::from)
@@ -2258,4 +2259,123 @@ async fn module_config_declare_refusal_logs_warn_with_code() {
     ] {
         assert!(outcomes[0].contains(field), "missing {field} in {logs}");
     }
+}
+
+#[tokio::test]
+async fn declared_user_view_problem_reaches_get_log_and_settings() {
+    user_view_problem_samples().await;
+}
+
+async fn user_view_problem_samples() -> Vec<(String, Value)> {
+    use crate::router::test_log::{captured_logs, log_capture};
+
+    let rig = SettingsRig::new();
+    let handler = handler(&rig);
+    let (owner, mut watch_rx) = context();
+    let (mut module, mut module_rx) = context();
+    module.connection_id = ConnectionId::new(78);
+    let hello = ModuleHelloBody {
+        module_capabilities: None,
+        resume_token: None,
+        manifest: ModuleManifest::builder("sample-rename", "2.0.0").build(),
+        protocol_ver: PROTOCOL_VERSION,
+        control_ops: None,
+        launch_nonce: None,
+    };
+    let hello = Frame::build(
+        FrameType::Hello,
+        control_flags(),
+        0,
+        0,
+        1,
+        serde_json::to_vec(&hello).unwrap(),
+    )
+    .unwrap();
+    assert!(handler
+        .handle_control_frame(&module, hello)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        module_rx.try_recv().unwrap().frame.header.ty,
+        FrameType::HelloAck
+    );
+    let file = rig.root.join("cortexkit").join("sample-rename.jsonc");
+    std::fs::write(&file, br#"{"old_key":"sample-value-not-in-diagnostics"}"#).unwrap();
+    let (output, _guard) = log_capture(tracing::Level::INFO);
+    let declaration = json!({
+        "op":"config.declare", "user_file":file, "project_dirs":[],
+        "schema":{"$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object",
+                  "unevaluatedProperties":false, "properties":{}}
+    });
+    let reply = handler
+        .handle_control_frame(&module, request(declaration))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let receipt: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    let expected = json!([{"scope":"user","code":"value_invalid","pointer":"/old_key","rule":"undeclared","file":file}]);
+    assert_eq!(receipt["view_problems"], expected);
+    let reply = handler
+        .handle_control_frame(&module, request(json!({"op":"config.get"})))
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Error);
+    let get: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_eq!(get["code"], "value_invalid");
+    assert_eq!(get["message"], "sample-rename: /old_key");
+    let logs = captured_logs(&output);
+    for event in [
+        "module settings declaration found a view problem",
+        "module config op refused",
+    ] {
+        let line = logs
+            .lines()
+            .find(|line| line.contains(event))
+            .unwrap_or_else(|| panic!("missing {event}: {logs}"));
+        for field in [
+            "module_id=\"sample-rename\"",
+            "scope=\"user\"",
+            "pointer=\"/old_key\"",
+            "rule=\"undeclared\"",
+            "code=\"value_invalid\"",
+        ] {
+            assert!(line.contains(field), "missing {field}: {line}");
+        }
+    }
+    assert!(!logs.contains("sample-value-not-in-diagnostics"));
+    drop(_guard);
+    let reply = handler
+        .handle_control_frame(&owner, request(json!({"op":"config.modules"})))
+        .await
+        .unwrap();
+    let mut list: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    let row = list["modules"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["module_id"] == "sample-rename")
+        .unwrap();
+    assert_eq!(row["view_problems"], expected);
+    let watch = json!({"op":"config.watch","modules":["sample-rename"]});
+    assert!(handler
+        .handle_control_frame(&owner, request(watch))
+        .await
+        .unwrap()
+        .is_empty());
+    let mut resync = event(&mut watch_rx).await;
+    assert_eq!(resync["modules"][0]["view_problems"], expected);
+    assert!(handler.cancel_config_settings_subscription(owner.connection_id, 91));
+    // Keep the native path checks above, but use the same portable file name
+    // in both Settings vectors regardless of the temp root or OS separator.
+    let sample_path = json!("/config/cortexkit/sample-rename.jsonc");
+    for row in [row, &mut resync["modules"][0]] {
+        assert_eq!(row["file_error"]["path"], json!(file));
+        row["view_problems"][0]["file"] = sample_path.clone();
+        row["file_error"]["path"] = sample_path.clone();
+    }
+    vec![
+        ("modules.view-problems.reply.json".into(), list),
+        ("watch.view-problems.resync.json".into(), resync),
+    ]
 }

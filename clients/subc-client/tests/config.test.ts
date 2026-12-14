@@ -16,6 +16,7 @@ function rig(options: Partial<ModuleConfigOptions> = {}) {
   let capabilities = ["config.gate"];
   let response: { active: ConfigView | null; pending?: ConfigView; declaration_pending?: { plan_digest?: string } } = { active: null, pending: sampleView(1) };
   let fail: { op: string; code: string } | undefined;
+  let declarationReply: Record<string, unknown> = {};
   let beforeGet: (() => Promise<void>) | undefined;
   const calls: Array<Record<string, unknown>> = [], applied: ConfigView[] = [], errors: unknown[] = [], states: ModuleConfigState[] = [];
   let filesRead = 0;
@@ -25,6 +26,7 @@ function rig(options: Partial<ModuleConfigOptions> = {}) {
       const request = body as Record<string, unknown>;
       calls.push(request);
       if (fail && fail.op === request.op) throw refusal(fail.code);
+      if (request.op === "config.declare") return { op: request.op, ...declarationReply };
       if (request.op !== "config.get") return { op: request.op };
       await beforeGet?.();
       return { op: "config.get", ...response };
@@ -39,11 +41,25 @@ function rig(options: Partial<ModuleConfigOptions> = {}) {
   });
   sessions.push(config);
   return { config, calls, applied, errors, states, filesRead: () => filesRead,
+    declarationReply: (reply: Record<string, unknown>) => { declarationReply = reply; },
     beforeGet: (hook: () => Promise<void>) => { beforeGet = hook; },
     reply: (active: ConfigView | null, pending?: ConfigView, declaration_pending?: { plan_digest?: string }) => { response = { active, pending, declaration_pending }; },
     fail: (op: string, code: string) => { fail = { op, code }; }, recover: () => { fail = undefined; },
     reconnect: () => { epoch++; }, legacy: () => { capabilities = []; } };
 }
+
+test("declared settings problems remain visible after a refused get", async () => {
+  const r = rig();
+  const problem = { scope: "user", code: "value_invalid", pointer: "/old_key", rule: "undeclared" };
+  r.declarationReply({ view_problems: [{ ...problem, future_field: 42 }], project_scan_incomplete: true });
+  r.fail("config.get", "value_invalid");
+  await r.config.refresh();
+  expect(r.config.getDeclarationProblems()).toEqual({ view_problems: [problem], project_scan_incomplete: true });
+  expect(r.errors).toHaveLength(1);
+  expect(r.filesRead()).toBe(0);
+  r.reconnect();
+  expect(r.config.getDeclarationProblems()).toBeUndefined();
+});
 
 test("config declares once, applies pending N+1 rather than active N, and ACKs its exact attempt", async () => {
   const r = rig();

@@ -23,6 +23,85 @@ fn request(project: Option<&str>) -> ConfigGetRequest {
 }
 
 #[tokio::test]
+async fn declared_project_view_problem_matches_get_and_reuses_warm_project_capture() {
+    let rig = unstamped();
+    let project = root(&rig.project_scratch, "private");
+    rig.set_projects(vec![member("P", None, &[&project])]);
+    let file = write_layer(&project, 9);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(10)),
+        )
+        .unwrap();
+    assert_eq!(
+        get(&rig, CONNECTION, "P").await.unwrap().effective["limit"],
+        9
+    );
+    rig.owner.refresh_settings_projects(true).await.unwrap();
+    let mut declaration = rig.rig.declaration.clone();
+    declaration.schema["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("limit");
+    std::fs::write(&declaration.user_file, b"{}").unwrap();
+    rig.owner.disconnected(CONNECTION);
+    let mut wire = Wire::new(&rig);
+    let frame = Frame::build(
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        1,
+        serde_json::to_vec(&declaration).unwrap(),
+    )
+    .unwrap();
+    let reply = wire
+        .handler
+        .handle_control_frame(&wire.context, frame)
+        .await
+        .unwrap();
+    assert_eq!(reply[0].header.ty, FrameType::Response);
+    let reply: subc_protocol::config::ConfigDeclareReply =
+        serde_json::from_slice(&reply[0].body).unwrap();
+    assert!(!reply.problems.project_scan_incomplete);
+    let [problem] = reply.problems.view_problems.as_slice() else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(
+        problem.scope,
+        subc_protocol::config::ConfigViewScope::Project
+    );
+    assert_eq!(problem.project_id.as_deref(), Some("P"));
+    assert_eq!(problem.code, "value_invalid");
+    assert_eq!(problem.pointer.as_deref(), Some("/limit"));
+    assert_eq!(problem.file.as_deref(), file.to_str());
+    assert_eq!(problem.rule.as_deref(), Some("undeclared"));
+    let refused = wire.get_frame(Some("P")).await;
+    assert_eq!(refused.header.ty, FrameType::Error);
+    let refused: subc_protocol::ErrorBody = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(refused.code, problem.code);
+    assert!(refused.message.contains("/limit"));
+
+    let counts = rig.owner.settings_project_poll_counts();
+    assert_eq!(
+        rig.owner
+            .declared_view_problems("a".into(), declaration)
+            .await,
+        reply.problems
+    );
+    let after = rig.owner.settings_project_poll_counts();
+    assert_eq!(
+        (after.1, after.2),
+        (counts.1, counts.2),
+        "unchanged project files and validation must be reused"
+    );
+}
+
+#[tokio::test]
 async fn unstamped_projects_workspace_layer_requires_approval_on_each_pass() {
     use cortexkit_project_identity::{Approval, ApprovalState};
 

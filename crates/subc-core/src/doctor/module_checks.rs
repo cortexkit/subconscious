@@ -29,6 +29,65 @@ const TERMINALS: &str = "supervisor.terminals";
 const TAIL: &str = "supervisor.stderr_tail";
 const LOG_FALLBACK: &str = "log fallback";
 
+pub(super) fn settings_view_problems(
+    rows: Vec<subc_control::config::ConfigModule>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for row in rows {
+        let module = &row.module_id;
+        let mut sources = std::collections::BTreeSet::new();
+        for problem in row.problems.view_problems {
+            // Inherited problems can repeat across many project views.
+            if let Some(file) = &problem.file {
+                if !sources.insert((file.clone(), problem.pointer.clone(), problem.code.clone())) {
+                    continue;
+                }
+            }
+            let scope = problem.project_id.as_ref().map_or_else(
+                || problem.scope.as_str().to_owned(),
+                |project| format!("project {project}"),
+            );
+            let summary = match (problem.pointer.as_deref(), problem.file.as_deref()) {
+                (Some(key), Some(file)) => format!(
+                    "{module}: saved {scope} setting `{key}` no longer fits ({code}); remove or rename `{key}` in `{file}`.",
+                    code = problem.code,
+                ),
+                (Some(key), None) => format!(
+                    "{module}: saved {scope} setting `{key}` no longer fits ({code}); check the saved settings.",
+                    code = problem.code,
+                ),
+                (None, file) => format!(
+                    "{module}: saved {scope} settings were refused ({code}); check {file}.",
+                    code = problem.code,
+                    file = file.unwrap_or("the saved settings file"),
+                ),
+            };
+            findings.push(
+                Finding::new(
+                    "module.config_view_problem",
+                    Layer::Module,
+                    Severity::Warning,
+                    summary,
+                    problem,
+                )
+                .for_module(module),
+            );
+        }
+        if row.problems.project_scan_incomplete || row.problems.more_view_problems.is_some() {
+            findings.push(Finding::new(
+                "module.config_view_problems_partial", Layer::Module, Severity::Warning,
+                if row.problems.project_scan_incomplete {
+                    format!("{module}: some project settings could not be checked; check Settings again when the project folders are available.")
+                } else {
+                    format!("{module}: not all settings problems fit in the report; fix the listed problems and check again.")
+                },
+                json!({"project_scan_incomplete": row.problems.project_scan_incomplete, "more_view_problems": row.problems.more_view_problems}),
+            ).for_module(module));
+        }
+    }
+    findings
+}
+
 pub(super) fn missing_hub(
     daemon: &dyn DoctorDaemon,
     deadline: Instant,

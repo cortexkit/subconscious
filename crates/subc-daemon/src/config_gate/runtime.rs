@@ -31,6 +31,8 @@ mod pending_settings;
 pub(super) mod policy_root;
 #[path = "runtime_project_edits.rs"]
 pub(super) mod project_edits;
+#[path = "view_problems.rs"]
+mod view_problems;
 
 #[cfg(test)]
 pub(super) type ProjectWriteHook = std::sync::Arc<dyn Fn(bool) -> Result<()> + Send + Sync>;
@@ -1408,9 +1410,9 @@ impl RuntimeOwner {
         }
         super::strict_json::check_canonical(&declaration.schema, "/schema")
             .map_err(|error| GateError::new(&error.code, format!("{module}: {}", error.detail)))?;
-        let schema = subc_config::Schema::new(declaration.schema.clone()).map_err(|refusal| {
-            GateError::invalid_declaration_schema(module, &declaration.schema, &refusal)
-        })?;
+        let schema = super::settings_fingerprint::normalized_schema(&declaration.schema).map_err(
+            |refusal| GateError::invalid_declaration_schema(module, &declaration.schema, &refusal),
+        )?;
         let live_schema = self
             .project_settings_enabled()
             .then(|| std::sync::Arc::new(super::project_layers::ProjectLayerSchema::new(schema)));

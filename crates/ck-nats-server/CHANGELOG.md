@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.19
+
+- Build against the client 0.51 release line.
+
 ## 0.1.18
 
 - Use the client release that supports confirmation before approving a request from another computer.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.140
+
+- Install-journal crash tests wait up to 60 s, not 10 s, for their child test process to reach the crash point. Several child starts at once took longer than 10 s on a Windows CI runner. No change outside tests.
+
 ## 0.24.139
 
 - Requires subc-daemon 0.64.13 and subc-jobobject 0.2.6 for Windows operator-app launches from the daemon's root job.

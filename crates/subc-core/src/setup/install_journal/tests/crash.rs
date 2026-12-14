@@ -4,6 +4,12 @@ use super::super::files::{self as disk, Content, Kind};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// How long a test waits for its child test process to reach the crash point.
+/// The child re-runs this whole test binary, and on a busy Windows runner
+/// several of those starts at once took more than 10 s. The loop returns as
+/// soon as the marker appears, so this only bounds a child that hangs.
+const CHILD_START_LIMIT: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 struct Disk {
     pause: Option<(PathBuf, &'static str)>,
@@ -173,7 +179,7 @@ fn kill_at(point: &str) -> Fixture {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + CHILD_START_LIMIT;
     while !root.join("at-crash-point").exists() && Instant::now() < deadline {
         assert!(
             child.try_wait().unwrap().is_none(),
@@ -539,7 +545,7 @@ fn map_ck(target: &Path, root: &Path) -> std::process::Child {
         .spawn()
         .unwrap();
     let marker = root.join("at-crash-point");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + CHILD_START_LIMIT;
     while !marker.exists() && Instant::now() < deadline && child.try_wait().unwrap().is_none() {
         std::thread::sleep(Duration::from_millis(10));
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.14
+
+- Tests only: add two opaque JSON `config.plan` samples, for the first user override and for changing an amount in an existing rule array. No runtime change.
+
 ## 0.64.13
 
 - Fix Windows `app.open` failing with access denied when the daemon's root job is installed. Requires subc-jobobject 0.2.6; supervised modules still cannot break away.

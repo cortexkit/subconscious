@@ -148,6 +148,12 @@ and immutable baseline. No module process is started.
   `live` module transition that waits for neither a next start nor a daemon restart.
 - `plan-edit-titled-values.json`: set `/flow_install/self` to `"allow"`, recording
   a single scalar field change from `"ask"`.
+- `plan-edit-opaque-json-first.json`: set `/preview_rules` at the user layer
+  for the first time, recording one row from the default empty array to the
+  whole one-rule array.
+- `plan-edit-opaque-json-amount.json`: change only the rule's `amount_nanos`,
+  recording the whole old and new user arrays in one row at `/preview_rules`.
+  Both edits set the entire opaque JSON value, not an array item.
 - `plan-edit-tightening-only.json`: a stamped user edit that only tightens a
   `raise_only` bound (`/limit` from `1` to `4`), reporting `tightening_only: true`
   outside the approval digest. `plan-edit.json` shows the non-tightening case:

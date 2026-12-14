@@ -527,6 +527,7 @@ async fn config_plan_vectors_match_real_handler_bytes() {
     cases.insert("plan-edit-new-sessions.json", new_sessions_edit().await);
     cases.insert("plan-edit-field-directions.json", directions);
     cases.extend(titled_value_edits().await);
+    cases.extend(opaque_json_edits().await);
     cases.extend(tightening_edits().await);
     cases.insert(
         "plan-edit-tightening-map-entry.json",
@@ -841,6 +842,79 @@ fn stamp_and_activate(handler: &ControlHandler, ctx: &RouteCtx) -> u64 {
         )
         .unwrap();
     generation
+}
+
+async fn opaque_json_edits() -> [(&'static str, Value); 2] {
+    let rules = |amount_nanos: u64| json!([{"id": "preview-1", "category": "illustration", "amount_nanos": amount_nanos}]);
+    let sample = |user_rules: Option<Value>, new_rules: Value| async move {
+        let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-opaque-json");
+        let user_config = match &user_rules {
+            Some(rules) => json!({"preview_rules": rules}),
+            None => json!({}),
+        };
+        let (mut handler, ctx, _rx) = edit_plan_handler(
+            &root,
+            &serde_json::to_vec(&user_config).unwrap(),
+            json!({"preview_rules": {
+                "type": "array",
+                "description": "Rules for illustration previews.",
+                "x-ck-kind": "json",
+                "default": [],
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "category", "amount_nanos"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "category": {"type": "string"},
+                        "amount_nanos": {"type": "integer", "minimum": 0}
+                    }
+                }
+            }}),
+        );
+        let path = "/preview_rules";
+        let old_source = if user_rules.is_some() {
+            subc_config::Layer::User
+        } else {
+            subc_config::Layer::Default
+        };
+        let mut field = subc_config::FieldChange::new(
+            "demo",
+            path,
+            subc_config::RecordedValue::new(user_rules.unwrap_or_else(|| json!([]))),
+            subc_config::RecordedValue::new(new_rules.clone()),
+            subc_config::ApplyKind::Live,
+        );
+        field.old_source = old_source;
+        field.new_source = subc_config::Layer::User;
+        handler.config_review_test_reply =
+            Some(ConfigReviewReply::new(vec![field.clone()], vec![]));
+        let request = json!({
+            "op": "config.plan",
+            "base_generations": {"demo": 0},
+            "edits": [{"module_id": "demo", "layer": "user", "path": path, "set": new_rules}],
+        });
+        let reply = call(&handler, &ctx, request.clone()).await;
+        let view = &reply["view"];
+        assert!(view.get("refusals").is_none(), "{reply}");
+        assert_eq!(view["plan"]["changeset"]["fields"], json!([field]));
+        let normalized = normalized_view(
+            serde_json::from_value(view.clone()).unwrap(),
+            root.to_str().unwrap(),
+        );
+        json!({"request":request,"reply":{"op":"config.plan","view":normalized}})
+    };
+    let first = rules(2_000_000_000);
+    [
+        (
+            "plan-edit-opaque-json-first.json",
+            sample(None, first.clone()).await,
+        ),
+        (
+            "plan-edit-opaque-json-amount.json",
+            sample(Some(first), rules(3_000_000_000)).await,
+        ),
+    ]
 }
 
 async fn tightening_edits() -> [(&'static str, Value); 2] {

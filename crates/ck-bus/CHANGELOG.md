@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.62
+
+- Adopts cortexkit-bus-naming 0.5.23. Automations (`basal`) may read the `entorhinal.changes`
+  bucket, so it can watch the `catalog.install` marker. From 0.5.22: the `fleet-records` and
+  `fleet-record-results` hub buckets are provisioned (Connected Devices stays idle until the
+  vault can sign fleet records); a module listed as an event kind's reader may fetch that event's
+  body by id; routing's unused step live-hint grant is removed.
+
 ## 0.13.61
 
 - Adopts cortexkit-bus-naming 0.5.21: the spending tracker's run ledger reader `m_astrocyte_runs`

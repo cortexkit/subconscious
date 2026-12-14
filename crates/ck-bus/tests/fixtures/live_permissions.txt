@@ -58,6 +58,11 @@ allow bus publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_READ_M
 allow bus publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS
 allow bus publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
 allow bus publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_PREFRONTAL_SESSION_LIVENESS
+allow flow-engine publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
+allow flow-engine publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
+allow flow-engine publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
+allow flow-engine publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
+allow flow-engine publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow flow-engine publish ck.box_goldenfixture.live.basal.>
 allow flow-engine subscribe ck.box_goldenfixture.live.>
 allow aft publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes.>
@@ -110,6 +115,29 @@ allow astrocyte subscribe ck.box_goldenfixture.live.thalamus-harness.step.finish
 allow astrocyte subscribe ck.box_goldenfixture.live.thalamus-harness.turn_ended.v1
 allow astrocyte subscribe ck.box_goldenfixture.live.thalamus-harness.turn_started.v1
 allow astrocyte subscribe ck.box_goldenfixture.live.thalamus.step.finished.v1
+allow basal publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_basal.>
+allow basal publish $JS.API.CONSUMER.CREATE.CK_BOX_GOLDENFIXTURE_EVENT
+allow basal publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_CENSUS
+allow basal publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
+allow basal publish $JS.API.CONSUMER.DELETE.KV_CK_BOX_GOLDENFIXTURE_CENSUS.>
+allow basal publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.*
+allow basal publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_basal
+allow basal publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_basal
+allow basal publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_CENSUS.>
+allow basal publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
+allow basal publish $JS.API.STREAM.INFO.CK_BOX_GOLDENFIXTURE_EVENT
+allow basal publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_CENSUS
+allow basal publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
+allow basal publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_CENSUS
+allow basal publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES
+allow basal publish $JS.FC.CK_BOX_GOLDENFIXTURE_EVENT.>
+allow basal publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
+allow basal publish ck.box_goldenfixture.effect.dead
+allow basal publish ck.box_goldenfixture.event.basal.>
+allow basal publish ck.box_goldenfixture.live.basal.>
+allow basal subscribe $KV.CK_BOX_GOLDENFIXTURE_CENSUS.>
+allow basal subscribe _INBOX.basal.>
+allow basal subscribe ck.box_goldenfixture.live.>
 allow broca publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes.>
 allow broca publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes
 allow broca publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes
@@ -240,14 +268,12 @@ allow striatum publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_
 allow striatum publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_MULTIPLIER.>
 allow striatum publish ck.box_goldenfixture.live.striatum.>
 allow striatum subscribe ck.box_goldenfixture.live.broca.route_fact.v1
-allow striatum subscribe ck.box_goldenfixture.live.broca.step.finished.v1
 allow striatum subscribe ck.box_goldenfixture.live.colliculus.route_fact.v1
 allow striatum subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
 allow striatum subscribe ck.box_goldenfixture.live.insula.>
 allow striatum subscribe ck.box_goldenfixture.live.plexus.route_fact.v1
 allow striatum subscribe ck.box_goldenfixture.live.prefrontal.route_fact.v1
 allow striatum subscribe ck.box_goldenfixture.live.thalamus-harness.route_fact.v1
-allow striatum subscribe ck.box_goldenfixture.live.thalamus-harness.step.finished.v1
 allow thalamus-harness publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_READ_MARKS
 allow thalamus-harness publish $JS.API.DIRECT.GET.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_READ_MARKS.>
 allow thalamus-harness publish $JS.API.STREAM.INFO.KV_CK_BOX_GOLDENFIXTURE_ASTROCYTE_READ_MARKS
@@ -471,6 +497,10 @@ expect-refused cerebellum publish $KV.CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.ke
 expect-refused cerebellum publish $JS.API.CONSUMER.DELETE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.watch module-bucket-admin
 expect-refused cerebellum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.watch module-bucket-admin
 expect-refused cerebellum publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES module-bucket-admin
+expect-refused basal publish $KV.CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.key module-bucket-write
+expect-refused basal publish $JS.API.CONSUMER.DELETE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.watch module-bucket-admin
+expect-refused basal publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.watch module-bucket-admin
+expect-refused basal publish $JS.API.STREAM.UPDATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES module-bucket-admin
 expect-refused participant publish $KV.CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.key module-bucket-nonreader
 expect-refused participant publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES module-bucket-nonreader
 expect-refused participant publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES module-bucket-nonreader

@@ -412,14 +412,12 @@ fn live_subscriptions_preserve_event_reader_boundaries() {
         ),
         (
             &routing,
-            vec![
-                "ck.box_livefixture.live.insula.quota_sampled.v1",
-                "ck.box_livefixture.live.broca.step.finished.v1",
-                "ck.box_livefixture.live.thalamus-harness.step.finished.v1",
-            ],
+            vec!["ck.box_livefixture.live.insula.quota_sampled.v1"],
             vec![
                 "ck.box_livefixture.live.broca.run.v1",
                 "ck.box_livefixture.live.thalamus-harness.run.v1",
+                "ck.box_livefixture.live.broca.step.finished.v1",
+                "ck.box_livefixture.live.thalamus-harness.step.finished.v1",
                 "ck.box_livefixture.live.thalamus.step.finished.v1",
                 "ck.box_livefixture.live.thalamus-pi.step.finished.v1",
                 "ck.box_livefixture.live.magic-context.compaction.started.v1",
@@ -459,7 +457,7 @@ fn live_subscriptions_preserve_event_reader_boundaries() {
 }
 
 #[test]
-fn striatum_live_hints_grant_no_step_durable_rights() {
+fn striatum_has_no_step_live_hints_or_durable_rights() {
     let account = grants::derive_account("box_livefixture").unwrap();
     let routing = grants::issued_grant(&account, "striatum", "credential", &[]).unwrap();
     assert_eq!(
@@ -468,14 +466,12 @@ fn striatum_live_hints_grant_no_step_durable_rights() {
             "$KV.CK_BOX_LIVEFIXTURE_CENSUS.>".to_owned(),
             "_INBOX.credential.>".to_owned(),
             "ck.box_livefixture.live.broca.route_fact.v1".to_owned(),
-            "ck.box_livefixture.live.broca.step.finished.v1".to_owned(),
             "ck.box_livefixture.live.colliculus.route_fact.v1".to_owned(),
             "ck.box_livefixture.live.fusiform.catalog_changed.v1".to_owned(),
             "ck.box_livefixture.live.insula.>".to_owned(),
             "ck.box_livefixture.live.plexus.route_fact.v1".to_owned(),
             "ck.box_livefixture.live.prefrontal.route_fact.v1".to_owned(),
             "ck.box_livefixture.live.thalamus-harness.route_fact.v1".to_owned(),
-            "ck.box_livefixture.live.thalamus-harness.step.finished.v1".to_owned(),
         ])
     );
     let permits = |subject: &str| {
@@ -492,11 +488,11 @@ fn striatum_live_hints_grant_no_step_durable_rights() {
         "$JS.ACK.CK_BOX_LIVEFIXTURE_EVENT.m_broca.1",
         "$JS.ACK.CK_BOX_LIVEFIXTURE_EVENT.m_thalamus-harness.1",
     ] {
-        assert!(!permits(subject), "live hint must not grant {subject}");
+        assert!(!permits(subject), "routing must not be granted {subject}");
     }
 
-    // ACK subjects name a durable, not an event subject. A routing ACK is safe only
-    // when the durable's filters exclude every step event the live reader observes.
+    // ACK subjects name a durable, not an event subject. Routing must only be able
+    // to ACK its own durable, whose filters must exclude step events.
     let readers = cortexkit_bus_naming::event_consumer_specs(&account).unwrap();
     for reader in readers {
         let ack = format!(
@@ -598,6 +594,13 @@ fn grant_generation_emits_each_role_set_from_the_pinned_literals() {
         fixture.flow_engine_module,
     )
     .expect("flow-engine grant");
+    let basal = grants::issued_grant(
+        &account,
+        fixture.flow_engine_module,
+        fixture.flow_engine_module,
+        &[],
+    )
+    .expect("basal's issued flow-engine grant");
     let astrocyte = grants::issued_grant(&account, "astrocyte", "astrocyte", &[])
         .expect("astrocyte's issued participant grant");
     let broca = grants::issued_grant(&account, "broca", "broca", &[])
@@ -625,6 +628,7 @@ fn grant_generation_emits_each_role_set_from_the_pinned_literals() {
         (Principal::System, &system),
         (Principal::FlowEngine, &flow_engine),
         (Principal::EventConsumer("astrocyte"), &astrocyte),
+        (Principal::EventConsumer("basal"), &basal),
         (Principal::EventConsumer("broca"), &broca),
         (Principal::EventConsumer("magic-context"), &magic_context),
         (Principal::EventConsumer("striatum"), &routing),
@@ -820,11 +824,11 @@ fn vendored_foundation_and_golden_match_their_source_record() {
     assert_eq!(field("golden_crate_version"), "cortexkit-bus-naming 0.5.14");
     assert_eq!(
         field("hub_golden_commit"),
-        "949045ccec9d6f7b23b9b0d89d0b3d79e00b7ec7"
+        "28f8d089b887da9c6846f2abb2b7e52d79ac042f"
     );
     assert_eq!(
         field("hub_golden_crate_version"),
-        "cortexkit-bus-naming 0.5.20"
+        "cortexkit-bus-naming 0.5.23"
     );
     for (file, digest_field) in [
         ("nats-message-plane-foundation.md", "source_sha256"),

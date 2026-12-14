@@ -28,6 +28,10 @@
       "$JS.hub.API.$KV.vault-manifest-active.0123456789abcdef0123456789abcdef",
       "$JS.hub.API.$KV.vault-recovery-key.0123456789abcdef0123456789abcdef",
       "$JS.hub.API.$KV.astrocyte-spend-totals.0123456789abcdef0123456789abcdef",
+      "$JS.hub.API.$KV.fleet-records.grant.*",
+      "$JS.hub.API.$KV.fleet-records.revoke.*",
+      "$JS.hub.API.$KV.fleet-records.setting.*",
+      "$JS.hub.API.$KV.fleet-record-results.*.0123456789abcdef0123456789abcdef",
       "$O.cuts.>",
       "ck.fleet.idlog",
       "ck.fleet.room.>",
@@ -101,6 +105,20 @@
       "$JS.hub.API.CONSUMER.CREATE.KV_astrocyte-spend-totals.>",
       "$JS.hub.API.CONSUMER.INFO.KV_astrocyte-spend-totals.>",
       "$JS.hub.API.CONSUMER.DELETE.KV_astrocyte-spend-totals.>",
+      "$JS.hub.API.STREAM.INFO.KV_fleet-records",
+      "$JS.hub.API.DIRECT.GET.KV_fleet-records",
+      "$JS.hub.API.DIRECT.GET.KV_fleet-records.>",
+      "$JS.hub.API.CONSUMER.CREATE.KV_fleet-records",
+      "$JS.hub.API.CONSUMER.CREATE.KV_fleet-records.>",
+      "$JS.hub.API.CONSUMER.INFO.KV_fleet-records.>",
+      "$JS.hub.API.CONSUMER.DELETE.KV_fleet-records.>",
+      "$JS.hub.API.STREAM.INFO.KV_fleet-record-results",
+      "$JS.hub.API.DIRECT.GET.KV_fleet-record-results",
+      "$JS.hub.API.DIRECT.GET.KV_fleet-record-results.>",
+      "$JS.hub.API.CONSUMER.CREATE.KV_fleet-record-results",
+      "$JS.hub.API.CONSUMER.CREATE.KV_fleet-record-results.>",
+      "$JS.hub.API.CONSUMER.INFO.KV_fleet-record-results.>",
+      "$JS.hub.API.CONSUMER.DELETE.KV_fleet-record-results.>",
       "$JS.hub.API.STREAM.PURGE.OBJ_cuts"
     ],
     "subscribe": [
@@ -140,6 +158,102 @@
         "$O.cuts.M.>"
       ],
       "work_queue": false
+    },
+    "fleet_record_results_hosted": {
+      "backing_stream": {
+        "allow_direct": true,
+        "allow_rollup_hdrs": false,
+        "deny_delete": true,
+        "discard": "new",
+        "duplicate_window_seconds": null,
+        "kind": "kv_fleet_record_results",
+        "max_age_seconds": 0,
+        "max_bytes": 67108864,
+        "max_consumers": 256,
+        "max_message_size": 8192,
+        "max_msgs_per_subject": 1,
+        "name": "KV_fleet-record-results",
+        "replicas": 3,
+        "storage": "file",
+        "subjects": [
+          "$KV.fleet-record-results.>"
+        ],
+        "work_queue": false
+      },
+      "bucket": "fleet-record-results",
+      "history": 1
+    },
+    "fleet_record_results_self_hosted": {
+      "backing_stream": {
+        "allow_direct": true,
+        "allow_rollup_hdrs": false,
+        "deny_delete": true,
+        "discard": "new",
+        "duplicate_window_seconds": null,
+        "kind": "kv_fleet_record_results",
+        "max_age_seconds": 0,
+        "max_bytes": 67108864,
+        "max_consumers": 256,
+        "max_message_size": 8192,
+        "max_msgs_per_subject": 1,
+        "name": "KV_fleet-record-results",
+        "replicas": 1,
+        "storage": "file",
+        "subjects": [
+          "$KV.fleet-record-results.>"
+        ],
+        "work_queue": false
+      },
+      "bucket": "fleet-record-results",
+      "history": 1
+    },
+    "fleet_records_hosted": {
+      "backing_stream": {
+        "allow_direct": true,
+        "allow_rollup_hdrs": false,
+        "deny_delete": true,
+        "discard": "new",
+        "duplicate_window_seconds": null,
+        "kind": "kv_fleet_records",
+        "max_age_seconds": 0,
+        "max_bytes": 268435456,
+        "max_consumers": 256,
+        "max_message_size": 131072,
+        "max_msgs_per_subject": 1,
+        "name": "KV_fleet-records",
+        "replicas": 3,
+        "storage": "file",
+        "subjects": [
+          "$KV.fleet-records.>"
+        ],
+        "work_queue": false
+      },
+      "bucket": "fleet-records",
+      "history": 1
+    },
+    "fleet_records_self_hosted": {
+      "backing_stream": {
+        "allow_direct": true,
+        "allow_rollup_hdrs": false,
+        "deny_delete": true,
+        "discard": "new",
+        "duplicate_window_seconds": null,
+        "kind": "kv_fleet_records",
+        "max_age_seconds": 0,
+        "max_bytes": 268435456,
+        "max_consumers": 256,
+        "max_message_size": 131072,
+        "max_msgs_per_subject": 1,
+        "name": "KV_fleet-records",
+        "replicas": 1,
+        "storage": "file",
+        "subjects": [
+          "$KV.fleet-records.>"
+        ],
+        "work_queue": false
+      },
+      "bucket": "fleet-records",
+      "history": 1
     },
     "hub_idlog": {
       "allow_direct": true,

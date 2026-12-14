@@ -346,6 +346,13 @@ impl SettingsCapture {
 }
 
 impl CapturedConfiguration {
+    pub(super) fn daemon_uses_script(&self) -> bool {
+        self.diagnostic.inputs.iter().any(|(key, input)| {
+            matches!(key, InputKey::Entry(_))
+                && matches!(&input.value, RecordedValue::Value { value } if value.get("script").is_some())
+        })
+    }
+
     /// Edit candidates bind content before the replacement file has an identity.
     /// For drift reporting, equal written bytes satisfy that approved digest;
     /// keep the original capture fingerprints for review and compare-and-swap.
@@ -468,6 +475,15 @@ impl ConfigCapturer {
         self.capture_layers_observed::<true>(daemon, declarations, None, false, layer_file)
     }
 
+    pub(super) fn capture_settings_files(
+        &self,
+        declarations: &BTreeMap<String, ConfigDeclareRequest>,
+        mut layer_file: impl FnMut(&Path) -> Result<CapturedFile>,
+    ) -> Result<SettingsCapture> {
+        let daemon = layer_file(&self.daemon_path)?;
+        self.capture_layers_observed::<true>(daemon, declarations, None, false, layer_file)
+    }
+
     pub(super) fn capture_status(
         &self,
         declarations: &BTreeMap<String, ConfigDeclareRequest>,
@@ -512,15 +528,16 @@ impl ConfigCapturer {
         )
     }
 
-    pub(super) fn project_daemon_digest(&self) -> Result<Option<subc_config::Digest>> {
+    pub(super) fn project_daemon_digest(&self) -> Result<(Option<subc_config::Digest>, bool)> {
         let daemon = CapturedFile::open(&self.daemon_path)?;
         let captured =
             self.capture_layers(daemon, &BTreeMap::new(), None, false, CapturedFile::open)?;
-        Ok(captured
+        let digest = captured
             .daemon
             .bytes
             .as_deref()
-            .map(subc_config::raw_digest))
+            .map(subc_config::raw_digest);
+        Ok((digest, captured.daemon_uses_script()))
     }
 
     pub(super) fn capture_project_user(
@@ -912,9 +929,9 @@ impl ConfigCapturer {
         layer_file: impl FnOnce(&Path) -> Result<CapturedFile>,
     ) -> Result<(CapturedModule, CapturedInput)> {
         let expected = self.module_settings_path(module, declaration)?;
-        let schema = Schema::new(declaration.schema.clone()).map_err(|refusal| {
-            GateError::invalid_declaration_schema(module, &declaration.schema, &refusal)
-        })?;
+        let schema = super::settings_fingerprint::normalized_schema(&declaration.schema).map_err(
+            |refusal| GateError::invalid_declaration_schema(module, &declaration.schema, &refusal),
+        )?;
         let file_context = |mut error: GateError| {
             error.detail = format!("{module}: {}: {}", expected.display(), error.detail);
             error

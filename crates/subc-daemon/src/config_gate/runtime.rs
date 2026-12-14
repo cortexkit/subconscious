@@ -109,6 +109,8 @@ pub struct RuntimeOwner {
     // unscoped config.plan must not return project targets or diagnostics.
     project_capture_enabled: bool,
     settings_projects: settings::projects::ProjectObservations,
+    live_settings_layers: std::sync::Arc<super::project_registry::live::LiveLayerCache>,
+    live_project_daemon: Mutex<Option<unstamped_projects::DaemonPoll>>,
     #[cfg(test)]
     project_write_hook: std::sync::Mutex<Option<ProjectWriteHook>>,
     #[cfg(test)]
@@ -1207,6 +1209,8 @@ impl RuntimeOwner {
             policy_root_fail_after_append: std::sync::atomic::AtomicBool::new(false),
             project_capture_enabled: false,
             settings_projects: Default::default(),
+            live_settings_layers: Default::default(),
+            live_project_daemon: Mutex::default(),
             #[cfg(test)]
             project_write_hook: std::sync::Mutex::new(None),
             #[cfg(test)]

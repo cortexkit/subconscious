@@ -4,6 +4,7 @@ use super::*;
 use crate::config_gate::{
     capture::{SettingsCapture, UserFileMetadata},
     review::expected_fields,
+    settings_fingerprint::ReadVersion,
     Transition,
 };
 use std::path::Path;
@@ -16,6 +17,7 @@ pub(crate) const USER_FILE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub(crate) struct UserFileWatch {
     // The outer None means no successful observation yet; the inner None is absence.
     metadata: Option<Option<UserFileMetadata>>,
+    version: Option<ReadVersion>,
     served: Option<Arc<ConfigView>>,
     restart: Option<UnstampedRestart>,
     // Only the active connection is watched. Its replacement starts a new watch.
@@ -30,6 +32,7 @@ impl UserFileWatch {
     fn stop(&mut self) -> UserFilePoll {
         // A temporary loss of authority must not release a queued command.
         self.metadata = None;
+        self.version = None;
         self.served = None;
         self.restart = None;
         UserFilePoll::Stopped
@@ -120,8 +123,8 @@ impl RuntimeOwner {
 
     /// Called on a blocking worker, before acquiring the module's delivery gate.
     /// Anything but `Stopped` means the connection still needs an unstamped
-    /// polling timer. An unchanged file costs one plain read of the owner's state and one
-    /// bounded file read. It takes no `OwnerGuard` (whose drop rebuilds the admission
+    /// polling timer. An unchanged file costs one plain read of the owner's state and a
+    /// metadata check. It takes no `OwnerGuard` (whose drop rebuilds the admission
     /// snapshot and wakes the delivery worker) and publishes nothing.
     pub(crate) fn poll_user_file(
         &self,
@@ -156,19 +159,29 @@ impl RuntimeOwner {
             )
         };
         let path = Path::new(&declaration.user_file);
-        let metadata = UserFileMetadata::read(path)?;
+        let same_view = match (&watch.served, &served) {
+            (Some(before), Some(after)) => std::sync::Arc::ptr_eq(before, after),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_view
+            && watch
+                .version
+                .as_ref()
+                .is_some_and(|version| version.matches(path))
+        {
+            return Ok(UserFilePoll::Unchanged);
+        }
+        let (metadata, version) = ReadVersion::observe(path, || UserFileMetadata::read(path));
+        let metadata = metadata?;
         if metadata
             .as_ref()
             .is_some_and(|metadata| !metadata.has_content_digest())
         {
             return Ok(UserFilePoll::Observed);
         }
-        let same_view = match (&watch.served, &served) {
-            (Some(before), Some(after)) => std::sync::Arc::ptr_eq(before, after),
-            (None, None) => true,
-            _ => false,
-        };
         if watch.metadata.as_ref() == Some(&metadata) && same_view {
+            watch.version = version;
             return Ok(UserFilePoll::Unchanged);
         }
         let declarations = BTreeMap::from([(module.to_owned(), declaration.clone())]);
@@ -263,6 +276,7 @@ impl RuntimeOwner {
             return Ok(UserFilePoll::Observed);
         }
         watch.metadata = Some(metadata);
+        watch.version = version;
         watch.served = served.clone();
         self.log_user_file_observation(module, path, refusal);
         if change.is_some() && watch.restarting.strong_count() == 0 {

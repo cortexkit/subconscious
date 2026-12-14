@@ -6,7 +6,11 @@ use crate::config_gate::{
     capture::{parse_layer, CapturedFile, CapturedModule},
     capture_plan,
     project_layers::ProjectLayerSchema,
-    project_registry::{live::LiveProjectCapture, RegistryRevision, RegistryScope},
+    project_registry::{
+        live::{LiveProjectCapture, ProjectInputVersion},
+        RegistryRevision, RegistryScope,
+    },
+    settings_fingerprint::ReadVersion,
 };
 use std::sync::{Arc, OnceLock};
 use subc_config::{raw_digest, Layer};
@@ -39,6 +43,19 @@ struct Slot {
     sequence: u64,
     observation: Option<UnstampedProjectObservation>,
     fingerprint: Option<ObservationFingerprint>,
+    inputs: Option<PollInputs>,
+}
+
+#[derive(Clone, PartialEq)]
+struct PollInputs {
+    project: ProjectInputVersion,
+    user: ReadVersion,
+    daemon: Option<Digest>,
+}
+
+pub(super) struct DaemonPoll {
+    version: ReadVersion,
+    digest: Option<Digest>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -77,6 +94,7 @@ pub(crate) struct UnstampedProjectRead {
     declaration: Declaration,
     incarnation: Arc<()>,
     sequence: u64,
+    previous: Option<PollInputs>,
 }
 
 pub(crate) struct UnstampedProjectHint {
@@ -91,6 +109,7 @@ struct Observation {
     workspace_id: Option<String>,
     present: Option<bool>,
     result: Result<(ConfigView, ObservationFingerprint)>,
+    inputs: Option<PollInputs>,
 }
 
 impl RuntimeOwner {
@@ -172,6 +191,7 @@ impl RuntimeOwner {
             declaration,
             incarnation,
             sequence,
+            previous: None,
         }))
     }
 
@@ -216,7 +236,12 @@ impl RuntimeOwner {
         let pool = registry.root_io().ok_or_else(|| {
             GateError::new("config_unavailable", "registry capture worker stopped")
         })?;
-        let mut capture = LiveProjectCapture::new(pool, &reply, requests.keys().cloned());
+        let mut capture = LiveProjectCapture::new(
+            pool,
+            &reply,
+            requests.keys().cloned(),
+            self.live_settings_layers.clone(),
+        );
         let daemon = Arc::new(OnceLock::new());
         while let Some((key, revision)) = capture.next().await {
             let Some(reads) = requests.remove(&key) else {
@@ -265,7 +290,7 @@ impl RuntimeOwner {
             let Some((module, _)) = state.declarations.get(&connection) else {
                 continue;
             };
-            for project in projects.keys() {
+            for (project, slot) in projects {
                 let Some(declaration) = declaration(&state, connection, module) else {
                     continue;
                 };
@@ -279,6 +304,7 @@ impl RuntimeOwner {
                         declaration,
                         incarnation: state.authority_incarnation.clone(),
                         sequence,
+                        previous: slot.inputs.clone(),
                     });
             }
         }
@@ -287,6 +313,30 @@ impl RuntimeOwner {
 }
 
 impl RuntimeOwner {
+    fn daemon_project_poll(&self) -> Result<Option<Digest>> {
+        let path = &self.capturer.daemon_path;
+        let mut cached = self.live_project_daemon.lock().unwrap();
+        if let Some(previous) = cached
+            .as_ref()
+            .filter(|previous| previous.version.matches(path))
+        {
+            return Ok(previous.digest.clone());
+        }
+        *cached = None;
+        let (current, version) =
+            ReadVersion::observe(path, || self.capturer.project_daemon_digest());
+        let (digest, uses_script) = current?;
+        // A script declaration also resolves runtime paths against process and
+        // OS state. File metadata alone cannot validate those inputs.
+        if let (false, Some(version)) = (uses_script, version) {
+            *cached = Some(DaemonPoll {
+                version,
+                digest: digest.clone(),
+            });
+        }
+        Ok(digest)
+    }
+
     fn observe_live_project(
         &self,
         read: &UnstampedProjectRead,
@@ -302,11 +352,45 @@ impl RuntimeOwner {
             workspace_id: None,
             present: None,
             result: Err(superseded()),
+            inputs: None,
         };
         observation.result = (|| {
             let revision = revision?;
             let project = revision.project(&read.project)?;
             observation.workspace_id.clone_from(&project.workspace_id);
+            let request = &read.declaration.request;
+            let path = self.capturer.module_settings_path(&read.module, request);
+            let version = (!poll_reads.is_empty())
+                .then(|| revision.live_input_version(&read.project))
+                .flatten();
+            if let (Some(version), Ok(path)) = (&version, &path) {
+                let equivalent = poll_reads
+                    .iter()
+                    .filter(|read| &read.declaration.request == request);
+                if equivalent.clone().all(|read| {
+                    read.previous.as_ref().is_some_and(|previous| {
+                        previous.project == *version && previous.user.matches(path)
+                    })
+                }) && daemon
+                    .get_or_init(|| self.daemon_project_poll())
+                    .as_ref()
+                    .is_ok_and(|digest| {
+                        equivalent.clone().all(|read| {
+                            read.previous
+                                .as_ref()
+                                .is_some_and(|previous| previous.daemon == *digest)
+                        })
+                    })
+                    && self.confirm_unchanged_live_project(
+                        poll_reads,
+                        request,
+                        |slot, read| slot.inputs == read.previous,
+                        None,
+                    )
+                {
+                    return Ok(None);
+                }
+            }
             let layers = capture_plan::tuple_layers(&read.module, project, |root, path, layer| {
                 let file = revision.observed_layer_file(&read.project, root, path, layer)?;
                 if file.is_some() {
@@ -315,15 +399,31 @@ impl RuntimeOwner {
                 Ok(file)
             })?;
             observation.present = Some(!layers.is_empty());
-            // Daemon validation can resolve process and OS paths. Recheck it
-            // once each poll, even when the document itself hasn't changed.
-            let daemon = daemon.get_or_init(|| self.capturer.project_daemon_digest());
+            let daemon = daemon.get_or_init(|| {
+                if poll_reads.is_empty() {
+                    self.capturer
+                        .project_daemon_digest()
+                        .map(|(digest, _)| digest)
+                } else {
+                    self.daemon_project_poll()
+                }
+            });
             let daemon = daemon.as_ref().map_err(Clone::clone)?;
-            let request = &read.declaration.request;
-            let user = self
-                .capturer
-                .module_settings_path(&read.module, request)
-                .and_then(|path| CapturedFile::open(&path));
+            let user = path.and_then(|path| {
+                if let Some(project) = version {
+                    let (file, user) = ReadVersion::observe(&path, || CapturedFile::open(&path));
+                    if let (Ok(_), Some(user)) = (&file, user) {
+                        observation.inputs = Some(PollInputs {
+                            project,
+                            user,
+                            daemon: daemon.clone(),
+                        });
+                    }
+                    file
+                } else {
+                    CapturedFile::open(&path)
+                }
+            });
             let fingerprint = user.as_ref().ok().map(|user| -> Result<_> {
                 let hint = subc_config::digest(
                     subc_config::PURPOSE_SNAPSHOT,
@@ -353,7 +453,12 @@ impl RuntimeOwner {
                     .as_ref()
                     .and_then(|fingerprint| fingerprint.as_ref().ok())
                     .is_some_and(|fingerprint| {
-                        self.confirm_unchanged_live_project(poll_reads, request, fingerprint)
+                        self.confirm_unchanged_live_project(
+                            poll_reads,
+                            request,
+                            |slot, _| slot.fingerprint.as_ref() == Some(fingerprint),
+                            observation.inputs.as_ref(),
+                        )
                     })
             {
                 return Ok(None);
@@ -386,7 +491,8 @@ impl RuntimeOwner {
         &self,
         reads: &[UnstampedProjectRead],
         request: &ConfigDeclareRequest,
-        fingerprint: &ObservationFingerprint,
+        matches: impl Fn(&Slot, &UnstampedProjectRead) -> bool,
+        inputs: Option<&PollInputs>,
     ) -> bool {
         let Ok(mut state) = self.lock() else {
             return false;
@@ -402,23 +508,23 @@ impl RuntimeOwner {
                     .slots
                     .get(&read.connection)
                     .and_then(|slots| slots.get(&read.project))
-                    .is_some_and(|slot| {
-                        read.sequence >= slot.sequence
-                            && slot.fingerprint.as_ref() == Some(fingerprint)
-                    })
+                    .is_some_and(|slot| read.sequence >= slot.sequence && matches(slot, read))
         }) {
             return false;
         }
         let projects = &mut state.state.delivery.live_projects;
         // Even an unchanged poll supersedes older reads that are still in flight.
         for read in equivalent {
-            projects
+            let slot = projects
                 .slots
                 .get_mut(&read.connection)
                 .unwrap()
                 .get_mut(&read.project)
-                .unwrap()
-                .sequence = read.sequence;
+                .unwrap();
+            slot.sequence = read.sequence;
+            if let Some(inputs) = inputs {
+                slot.inputs = Some(inputs.clone());
+            }
         }
         true
     }
@@ -490,6 +596,7 @@ impl RuntimeOwner {
                 }
             });
         slot.fingerprint = new_fingerprint.cloned();
+        slot.inputs = new_fingerprint.and(observed.inputs.as_ref()).cloned();
         if slot.observation != observation {
             slot.observation = observation;
             projects.settings_revision = projects.settings_revision.wrapping_add(1);

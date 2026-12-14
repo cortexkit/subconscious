@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.16
+
+- Reuse unchanged settings file observations across daemon polls and desktop watches instead of rereading and revalidating their contents.
+
 ## 0.64.15
 
 - Tests only: add a `config.plan` sample for the first user override of an optional nested opaque JSON setting without a default. No runtime change.

@@ -1,5 +1,6 @@
 use super::{GateError, Result};
 use crate::config_gate::capture::CapturedFile;
+use crate::config_gate::settings_fingerprint::ReadVersion;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{collections::BTreeSet, time::Duration};
@@ -12,10 +13,11 @@ pub(crate) struct SettingsObservation {
     pub(crate) files: SettingsFiles,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default)]
 pub(crate) struct SettingsFiles {
     // Keep only the identity and digest from each bounded read, never file bytes.
     observed: BTreeMap<PathBuf, std::result::Result<InputState, (String, String)>>,
+    versions: std::sync::Mutex<BTreeMap<PathBuf, ReadVersion>>,
     pub(super) write_back_pending: bool,
     incomplete: bool,
     pub(super) immediate_path: Option<PathBuf>,
@@ -23,7 +25,12 @@ pub(crate) struct SettingsFiles {
 
 impl SettingsFiles {
     pub(super) fn merge(&mut self, other: Self) {
+        let versions = self.versions.get_mut().unwrap();
+        for path in other.observed.keys() {
+            versions.remove(path);
+        }
         self.observed.extend(other.observed);
+        versions.extend(other.versions.into_inner().unwrap());
         self.write_back_pending |= other.write_back_pending;
         self.incomplete |= other.incomplete;
     }
@@ -71,13 +78,20 @@ impl SettingsFiles {
     }
 
     pub(super) fn capture(&mut self, path: &Path) -> Result<CapturedFile> {
-        let file = CapturedFile::open(path);
+        let (file, version) = ReadVersion::observe(path, || CapturedFile::open(path));
         self.record(path, &file);
+        if let (Ok(_), Some(version)) = (&file, version) {
+            self.versions
+                .get_mut()
+                .unwrap()
+                .insert(path.to_owned(), version);
+        }
         file
     }
 
     pub(super) fn record(&mut self, path: &Path, file: &Result<CapturedFile>) {
         self.observed.insert(path.to_owned(), fingerprint(file));
+        self.versions.get_mut().unwrap().remove(path);
     }
 
     pub(crate) fn needs_observation(&self) -> bool {
@@ -85,9 +99,23 @@ impl SettingsFiles {
         // Only a full observation can write, with freshly verified authority.
         self.write_back_pending
             || self.observed.iter().any(|(path, previous)| {
-                let current = CapturedFile::open(path);
-                current.as_ref().is_err_and(GateError::is_capture_race)
+                let mut versions = self.versions.lock().unwrap();
+                if versions
+                    .get(path)
+                    .is_some_and(|version| version.matches(path))
+                {
+                    return false;
+                }
+                let (current, version) = ReadVersion::observe(path, || CapturedFile::open(path));
+                if current.as_ref().is_err_and(GateError::is_capture_race)
                     || fingerprint(&current) != *previous
+                {
+                    return true;
+                }
+                if let (Ok(_), Some(version)) = (current, version) {
+                    versions.insert(path.clone(), version);
+                }
+                false
             })
     }
 }

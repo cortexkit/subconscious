@@ -80,6 +80,68 @@ fn owner_peer(handler: &ControlHandler, connection: ConnectionId) {
     );
 }
 
+#[cfg(not(feature = "dev-desktop-approval"))]
+#[tokio::test]
+async fn config_desktop_status_does_not_revalidate_approval_stamp() {
+    let (_scratch, owner, _) = review_fixture();
+    let handler = ControlHandler::new(Arc::new(Registry::default())).with_config_runtime(owner);
+    #[cfg(target_os = "macos")]
+    let (handler, checks) = {
+        use crate::peer_identity_lane::{CheckPoint, PeerIdentityLane};
+        let mut handler = handler;
+        let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = checks.clone();
+        handler.operator_app_policy.test_lane = Some(Arc::new(
+            PeerIdentityLane::start().with_check_probe(move |point| {
+                if point == CheckPoint::RevalidationStarted {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+            }),
+        ));
+        (handler, checks)
+    };
+    let connection = ConnectionId::new(701);
+    owner_peer(&handler, connection);
+    handler.captured_peers.lock().unwrap().remove(&connection);
+    handler.config_desktop_stamps.lock().unwrap().insert(
+        connection,
+        crate::operator_apps::OperatorAppStamp::fixture("desktop-fixture", std::process::id()),
+    );
+    let ctx = RouteCtx {
+        connection_id: connection,
+        egress: crate::FrameSink::new(tokio::sync::mpsc::channel(8).0),
+    };
+    let status = handler
+        .handle_control_frame(
+            &ctx,
+            Frame::build(
+                FrameType::Request,
+                control_flags(),
+                0,
+                0,
+                91,
+                br#"{"op":"config.status"}"#.to_vec(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status[0].header.ty, FrameType::Response);
+    let response: serde_json::Value = serde_json::from_slice(&status[0].body).unwrap();
+    let missing = response["status"]["missing_approval_surfaces"]
+        .as_array()
+        .unwrap();
+    assert!(!missing.contains(&serde_json::json!("desktop (required for stamp)")));
+    #[cfg(target_os = "macos")]
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+    // The test stamp has no attestable process. Approval must not reuse the
+    // advisory positive answer that the same connection gets from status.
+    assert!(!handler.config_approval_facts(&ctx).await.desktop_app);
+    #[cfg(target_os = "macos")]
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+}
+
 #[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
 impl ControlHandler {
     pub(crate) fn record_config_desktop_for_test(&self, connection: ConnectionId, stamped: bool) {

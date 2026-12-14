@@ -1,6 +1,6 @@
 //! Retained-root and layer observations. All filesystem calls run in a root I/O job.
 
-use std::{ffi::OsStr, fs::File, io::Read, path::Path};
+use std::{ffi::OsStr, fs::File, io::Read, path::Path, sync::Arc, time::SystemTime};
 
 use subc_config::{raw_digest, Digest};
 use subc_os::OpenRetainedError;
@@ -8,6 +8,7 @@ use subc_os::OpenRetainedError;
 use super::{layer_unavailable, RegistryFileId, RootCheckFailure};
 use crate::config_gate::{
     capture::{file_object_id, FileObjectId, CONFIG_FILE_LIMIT},
+    settings_fingerprint::FileVersion,
     GateError, Result,
 };
 
@@ -15,6 +16,15 @@ pub(super) struct OpenedRoot {
     pub id: RegistryFileId,
     pub handle: std::sync::Arc<File>,
     pub layer: Option<Result<LayerLocation>>,
+    pub live_layer: Option<Result<Arc<LiveLayer>>>,
+}
+
+/// A polling observation owns no handles and cannot be used for write-back.
+pub(super) struct LiveLayer {
+    directory: Option<FileObjectId>,
+    version: Option<FileVersion>,
+    read_started: SystemTime,
+    pub bytes: Option<Vec<u8>>,
 }
 
 /// One observation of a physical layer location, even when several tuples read
@@ -78,7 +88,66 @@ pub(super) fn open_root(
         id,
         handle: std::sync::Arc::new(handle),
         layer,
+        live_layer: None,
     })
+}
+
+pub(super) fn live_layer(
+    directory: Option<(&File, &FileObjectId)>,
+    leaf: &OsStr,
+    previous: Option<&Arc<LiveLayer>>,
+    on_read: impl FnOnce(),
+) -> Result<Arc<LiveLayer>> {
+    let handle = directory
+        .map(|(dir, _)| subc_os::open_single_link_file_nofollow_at(dir, leaf).map_err(open_error))
+        .transpose()?
+        .flatten();
+    let directory = directory.map(|(_, id)| id);
+    let version = handle.as_ref().map(FileVersion::from_handle).transpose();
+    if let (Some(previous), Ok(version)) = (previous, &version) {
+        if directory == previous.directory.as_ref()
+            && handle.is_some() == previous.bytes.is_some()
+            && *version == previous.version
+            && version
+                .as_ref()
+                .is_none_or(|version| version.is_clean(previous.read_started))
+        {
+            return Ok(previous.clone());
+        }
+    }
+    let read_started = SystemTime::now();
+    let mut confirmed = None;
+    let bytes = handle
+        .map(|handle| {
+            on_read();
+            let file = read_file(handle)?;
+            confirmed = FileVersion::from_handle(&file.handle).ok();
+            Ok::<_, GateError>(file.bytes)
+        })
+        .transpose()?;
+    // Keep the observation but do not reuse bytes unless the version was
+    // established on both sides of the read.
+    let version = confirmed.filter(|after| {
+        version
+            .as_ref()
+            .is_ok_and(|before| before.as_ref() == Some(after))
+    });
+    Ok(Arc::new(LiveLayer {
+        directory: directory.cloned(),
+        version,
+        read_started,
+        bytes,
+    }))
+}
+
+pub(super) fn live_layer_directory(root: &File) -> Result<Option<(File, FileObjectId)>> {
+    subc_os::open_directory_nofollow_at(root, OsStr::new(".cortexkit"))
+        .map_err(open_error)?
+        .map(|directory| {
+            let id = file_object_id(&directory).map_err(layer_unavailable)?;
+            Ok((directory, id))
+        })
+        .transpose()
 }
 
 pub(super) fn read_layer(root: &File, leaf: &OsStr) -> Result<LayerLocation> {

@@ -455,7 +455,7 @@ async fn config_status(handler: &ControlHandler) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn project_settings_status_reports_fresh_file_errors_without_owner_lock() {
+async fn project_settings_status_reports_file_errors_without_owner_lock() {
     let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
     let private = root(&rig.project_scratch, "private");
     write_layer(&rig.workspace, 4);
@@ -493,6 +493,7 @@ async fn project_settings_status_reports_fresh_file_errors_without_owner_lock() 
     );
 
     std::fs::write(file, br#"{"limit":5}"#).unwrap();
+    tokio::time::sleep(crate::config_gate::runtime::unstamped::USER_FILE_POLL_INTERVAL).await;
     let valid = config_status(&handler).await;
     assert!(valid["status"].get("file_errors").is_none());
     assert!(valid["status"].get("file_errors_incomplete").is_none());
@@ -941,7 +942,10 @@ async fn project_settings_stamped_proposal_and_activation_leave_legacy_reads_unc
     assert_eq!(pending[1].approved_generation, Some(generation));
     assert_eq!(pending[1].active_generation, None);
     std::fs::write(&path, b"not jsonc").unwrap();
-    rig.owner.refresh_settings_projects(true).await.unwrap();
+    rig.owner
+        .refresh_settings_projects_inner(true, false)
+        .await
+        .unwrap();
     let invalid = rows();
     assert_eq!(invalid[1].status, "pending_activation");
     assert_eq!(
@@ -960,4 +964,282 @@ async fn project_settings_stamped_proposal_and_activation_leave_legacy_reads_unc
             expected
         );
     }
+}
+
+fn settings_test_file(path: &std::path::Path, value: &[u8], age: u64) {
+    std::fs::write(path, value).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(age)),
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn project_settings_poll_reuses_only_unchanged_nonracy_inputs() {
+    let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
+    let a = root(&rig.project_scratch, "a");
+    let b = root(&rig.project_scratch, "b");
+    let set = |workspace| {
+        rig.set_projects(vec![
+            member("A", workspace, &[&a]),
+            member("B", None, &[&b]),
+        ])
+    };
+    set(None);
+    let a_file = root(&a, ".cortexkit").join("a.jsonc");
+    let b_file = root(&b, ".cortexkit").join("a.jsonc");
+    settings_test_file(&a_file, br#"{"limit":4}"#, 10);
+    settings_test_file(
+        &rig.rig.path.join("subc.jsonc"),
+        &std::fs::read(rig.rig.path.join("subc.jsonc")).unwrap(),
+        10,
+    );
+    settings_test_file(
+        std::path::Path::new(&rig.rig.declaration.user_file),
+        br#"{"limit":1}"#,
+        10,
+    );
+    let scan = || rig.owner.refresh_settings_projects_inner(true, false);
+    let counts = || rig.owner.settings_project_poll_counts();
+    scan().await.unwrap();
+    let first = counts();
+    assert!(first.0 > 0);
+    assert_eq!(first.1, 1);
+    assert!(first.2 >= 2);
+    let mut changes = rig.owner.subscribe_settings();
+    scan().await.unwrap();
+    assert_eq!(counts(), first, "idle tick must not read or parse inputs");
+    assert!(!changes.has_changed().unwrap());
+
+    settings_test_file(&a_file, br#"{"limit":5}"#, 20);
+    scan().await.unwrap();
+    assert_eq!(counts(), (first.0, first.1 + 1, first.2 + 1));
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+
+    settings_test_file(&a_file, br#"{"limit":6}"#, 0);
+    scan().await.unwrap();
+    let recent = counts();
+    changes.borrow_and_update();
+    // Nothing changes in metadata between these reads. A version recorded
+    // near the write must still be read again because an edit can leave its metadata unchanged.
+    scan().await.unwrap();
+    assert_eq!(counts(), (recent.0, recent.1 + 1, recent.2 + 1));
+    assert!(!changes.has_changed().unwrap());
+    let mtime = a_file.metadata().unwrap().modified().unwrap();
+    std::fs::write(&a_file, br#"{"limit":7}"#).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&a_file)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(mtime))
+        .unwrap();
+    scan().await.unwrap();
+    assert!(changes.has_changed().unwrap());
+
+    settings_test_file(&a_file, br#"{"limit":7}"#, 20);
+    scan().await.unwrap();
+    changes.borrow_and_update();
+    let before = counts();
+    settings_test_file(&b_file, br#"{"limit":2}"#, 20);
+    scan().await.unwrap();
+    assert_eq!(counts(), (before.0, before.1 + 1, before.2 + 1));
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    std::fs::remove_file(b_file).unwrap();
+    scan().await.unwrap();
+    assert!(changes.has_changed().unwrap());
+
+    changes.borrow_and_update();
+    let before = counts();
+    set(Some("W"));
+    scan().await.unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(
+        (counts().0, counts().1),
+        (before.0, before.1),
+        "registry edits need not reread unchanged bytes"
+    );
+    assert!(counts().2 > before.2);
+
+    let mut declaration = rig.rig.declaration.clone();
+    declaration.schema["properties"]["limit"]["maximum"] = json!(5);
+    rig.owner
+        .declare(ConnectionId::new(44), "a", declaration, true)
+        .unwrap();
+    scan().await.unwrap();
+    let response = rig
+        .owner
+        .observe_settings_rows(BTreeSet::new(), true, true)
+        .unwrap()
+        .unwrap()
+        .response;
+    let ConfigControlResponse::Modules { modules, .. } = response else {
+        panic!("expected modules")
+    };
+    let row = modules
+        .iter()
+        .find(|row| row.module_id == "a" && row.project_id.as_deref() == Some("A"))
+        .unwrap();
+    assert_eq!(
+        row.file_error.as_ref().unwrap().pointer.as_deref(),
+        Some("/limit")
+    );
+}
+
+#[tokio::test]
+async fn project_settings_watch_both_scopes_are_silent_on_idle_ticks() {
+    let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
+    let project = root(&rig.project_scratch, "quiet");
+    let layer = root(&project, ".cortexkit").join("a.jsonc");
+    settings_test_file(&layer, br#"{"limit":4}"#, 10);
+    rig.set_projects(vec![member("quiet", None, &[&project])]);
+    let enumerations = || {
+        rig.registry
+            .enumerations
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = enumerations();
+    let watch = rig.owner.begin_project_settings_watch();
+    let (delivery, first, second) = tokio::join!(
+        rig.owner.refresh_settings_projects(false),
+        rig.owner.refresh_settings_projects(true),
+        rig.owner.refresh_settings_projects(true),
+    );
+    for result in [delivery, first, second] {
+        result.unwrap();
+    }
+    assert_eq!(
+        enumerations() - before,
+        1,
+        "delivery and both watches must share a scan"
+    );
+    drop(watch);
+    let handler = status_handler(&rig);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let ctx = RouteCtx {
+        connection_id: ConnectionId::new(73),
+        egress: FrameSink::new(tx),
+    };
+    owner_connection(&handler, ctx.connection_id);
+    for (corr, projects) in [(31, true), (32, false)] {
+        assert!(request(
+            &handler,
+            &ctx,
+            corr,
+            json!({"op":"config.watch", "projects": projects})
+        )
+        .await
+        .is_empty());
+        let frame = event_frame(&mut rx).await;
+        assert_eq!(frame.header.corr, corr);
+        let event: Value = serde_json::from_slice(&frame.body).unwrap();
+        assert_eq!(event["event"], "resync");
+    }
+    let before = rig
+        .registry
+        .enumerations
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let changes = rig.owner.subscribe_settings();
+    let extra = tokio::time::timeout(Duration::from_millis(6500), rx.recv()).await;
+    assert!(
+        extra.is_err(),
+        "unexpected watch event: {:?}",
+        extra.ok().flatten().map(|frame| frame.frame)
+    );
+    assert!(
+        rig.registry
+            .enumerations
+            .load(std::sync::atomic::Ordering::Relaxed)
+            >= before + 2
+    );
+    assert!(
+        !changes.has_changed().unwrap(),
+        "idle refresh published an owner change"
+    );
+    handler.cleanup_connection(ctx.connection_id).unwrap();
+}
+
+#[tokio::test]
+async fn project_settings_poll_cost_twenty_seven_by_fifty() {
+    let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
+    let template = rig.rig.declaration.clone();
+    let mut modules = vec!["a".to_owned()];
+    for i in 1..27 {
+        let module = format!("mod-{i}");
+        let mut declaration = template.clone();
+        declaration.user_file = rig
+            .rig
+            .path
+            .join("cortexkit")
+            .join(format!("{module}.jsonc"))
+            .to_string_lossy()
+            .into_owned();
+        rig.owner
+            .declare(ConnectionId::new(100 + i), &module, declaration, true)
+            .unwrap();
+        modules.push(module);
+    }
+    for module in &modules {
+        settings_test_file(
+            &rig.rig
+                .path
+                .join("cortexkit")
+                .join(format!("{module}.jsonc")),
+            br#"{"limit":1}"#,
+            10,
+        );
+    }
+    let daemon = rig.rig.path.join("subc.jsonc");
+    settings_test_file(&daemon, &std::fs::read(&daemon).unwrap(), 10);
+    let mut projects = Vec::new();
+    for i in 0..50 {
+        let id = format!("project-{i}");
+        let directory = root(&rig.project_scratch, &id);
+        let layers = root(&directory, ".cortexkit");
+        for module in &modules {
+            settings_test_file(
+                &layers.join(format!("{module}.jsonc")),
+                br#"{"limit":4}"#,
+                10,
+            );
+        }
+        projects.push(member(&id, None, &[&directory]));
+    }
+    rig.set_projects(projects);
+
+    let measure = std::time::Instant::now();
+    rig.owner
+        .refresh_settings_projects_inner(true, false)
+        .await
+        .unwrap();
+    let cold_tick = measure.elapsed();
+    let first = rig.owner.settings_project_poll_counts();
+    assert_eq!(first.1, 1350);
+    let measure = std::time::Instant::now();
+    rig.owner
+        .refresh_settings_projects_inner(true, false)
+        .await
+        .unwrap();
+    let warm_tick = measure.elapsed();
+    assert_eq!(rig.owner.settings_project_poll_counts(), first);
+
+    rig.owner.reset_settings_project_poll().await;
+    let handler = status_handler(&rig);
+    let measure = std::time::Instant::now();
+    let cold = config_status(&handler).await;
+    let cold_status = measure.elapsed();
+    let first = rig.owner.settings_project_poll_counts();
+    let measure = std::time::Instant::now();
+    let warm = config_status(&handler).await;
+    let warm_status = measure.elapsed();
+    assert_eq!(rig.owner.settings_project_poll_counts(), first);
+    assert!(cold["status"].get("file_errors_incomplete").is_none());
+    assert_eq!(cold["status"]["file_errors"], warm["status"]["file_errors"]);
+    eprintln!("27 x 50: tick cold={cold_tick:?} warm={warm_tick:?}; status cold={cold_status:?} warm={warm_status:?}");
 }

@@ -1026,7 +1026,7 @@ impl ControlHandler {
                 let phone = self
                     .config_phone_surface_checked(false, Some(&snapshot))
                     .await;
-                let facts = self.config_approval_facts_with_phone(ctx, phone).await;
+                let facts = self.config_status_approval_facts(ctx, phone).await;
                 status
                     .missing_approval_surfaces
                     .extend(crate::config_gate::missing_surfaces(
@@ -1766,6 +1766,41 @@ impl ControlHandler {
         ctx: &RouteCtx,
         phone: Option<crate::config_gate::PhoneSurface>,
     ) -> ApprovalFacts {
+        let os_policy = self.config_surface_os_policy();
+        let desktop = self
+            .config_desktop_identity(ctx.connection_id)
+            .await
+            .unwrap_or(false);
+        self.config_surface_facts(ctx, phone, desktop, os_policy)
+            .await
+    }
+
+    async fn config_status_approval_facts(
+        &self,
+        ctx: &RouteCtx,
+        phone: Option<crate::config_gate::PhoneSurface>,
+    ) -> ApprovalFacts {
+        let os_policy = self.config_surface_os_policy();
+        #[cfg(feature = "dev-desktop-approval")]
+        let desktop = self
+            .config_desktop_identity(ctx.connection_id)
+            .await
+            .unwrap_or(false);
+        #[cfg(not(feature = "dev-desktop-approval"))]
+        let desktop = self.config_owner_connection(ctx.connection_id) && {
+            #[cfg(test)]
+            let trusted = self.config_runtime.as_ref().is_some_and(|owner| {
+                owner.has_trusted_review_connection_for_test(ctx.connection_id)
+            });
+            #[cfg(not(test))]
+            let trusted = false;
+            trusted || self.has_cached_config_desktop_stamp_for_status(ctx.connection_id)
+        };
+        self.config_surface_facts(ctx, phone, desktop, os_policy)
+            .await
+    }
+
+    fn config_surface_os_policy(&self) -> bool {
         let os_policy = crate::config_gate::os_prompt_policy_present();
         #[cfg(any(test, feature = "test-support"))]
         let os_policy = os_policy
@@ -1773,10 +1808,16 @@ impl ControlHandler {
                 .config_runtime
                 .as_ref()
                 .is_some_and(|owner| owner.os_prompt_policy_for_tests());
-        let desktop = self
-            .config_desktop_identity(ctx.connection_id)
-            .await
-            .unwrap_or(false);
+        os_policy
+    }
+
+    async fn config_surface_facts(
+        &self,
+        ctx: &RouteCtx,
+        phone: Option<crate::config_gate::PhoneSurface>,
+        desktop: bool,
+        os_policy: bool,
+    ) -> ApprovalFacts {
         ApprovalFacts {
             connection: ctx.connection_id.get(),
             owner_uid: self.config_owner_connection(ctx.connection_id),

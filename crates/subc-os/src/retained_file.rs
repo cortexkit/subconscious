@@ -301,6 +301,51 @@ pub fn retained_file_index(file: &File) -> io::Result<WindowsFileIndexIdentity> 
     })
 }
 
+/// File identity and timestamps for comparing observations of a retained file.
+/// The timestamps are in 100 ns units; change time is not creation time.
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsFileVersion {
+    pub identity: WindowsFileIndexIdentity,
+    pub len: u64,
+    pub last_write_time: i64,
+    pub change_time: i64,
+}
+
+/// Query the data used to detect changes without reading the file's contents.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn retained_file_version(file: &File) -> io::Result<WindowsFileVersion> {
+    use std::{mem::size_of, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+
+    let info = retained_file_information(file)?.0;
+    let mut basic = FILE_BASIC_INFO::default();
+    // SAFETY: file owns the live handle and basic is a correctly sized writable buffer.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&mut basic as *mut FILE_BASIC_INFO).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(WindowsFileVersion {
+        identity: WindowsFileIndexIdentity {
+            volume_serial: info.dwVolumeSerialNumber,
+            file_index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        },
+        len: (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
+        last_write_time: basic.LastWriteTime,
+        change_time: basic.ChangeTime,
+    })
+}
+
 /// Identify an already-open file using the complete Windows file-object id.
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -332,6 +377,33 @@ pub fn retained_file_identity(file: &File) -> io::Result<RetainedFileIdentity> {
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn retained_file_version_reports_identity_and_change_time() {
+        use std::{io::Write, time::Duration};
+        let scratch = cortexkit_test_support::ScratchDir::new("retained-file-version");
+        let path = scratch.join("file");
+        std::fs::write(&path, b"one").unwrap();
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        let modified = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let set_time = |file: &File| {
+            file.set_times(std::fs::FileTimes::new().set_modified(modified))
+                .unwrap()
+        };
+        set_time(&file);
+        let before = retained_file_version(&file).unwrap();
+        assert_eq!(before.identity, retained_file_index(&file).unwrap());
+        assert_eq!(before.len, 3);
+        std::thread::sleep(Duration::from_millis(32));
+        (&file).write_all(b"two").unwrap();
+        set_time(&file);
+        let after = retained_file_version(&file).unwrap();
+        assert_eq!(before.identity, after.identity);
+        assert_eq!(before.len, after.len);
+        assert_eq!(before.last_write_time, after.last_write_time);
+        assert_ne!(before.change_time, after.change_time);
+    }
 
     #[cfg(windows)]
     #[test]

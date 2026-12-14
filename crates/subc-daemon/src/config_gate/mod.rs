@@ -23,6 +23,7 @@ mod root_io;
 pub mod runtime;
 mod safety_asked;
 mod safety_texts;
+mod settings_fingerprint;
 mod snapshot;
 mod strict_json;
 pub(crate) mod targets;

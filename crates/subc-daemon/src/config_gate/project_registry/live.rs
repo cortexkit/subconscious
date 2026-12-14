@@ -1,7 +1,15 @@
 //! One live polling pass over a single registry enumeration.
 
-use super::{layers::read_layer, *};
-use std::{collections::VecDeque, ffi::OsString};
+use super::{
+    layers::{live_layer, live_layer_directory, LiveLayer},
+    *,
+};
+use std::{
+    collections::VecDeque,
+    ffi::OsString,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use tokio::task::JoinSet;
 
 pub(in crate::config_gate) type ProjectKey = (String, String);
@@ -10,6 +18,94 @@ type Allowed = BTreeMap<String, Vec<Option<RegistryFileId>>>;
 type Ready = (ProjectKey, Result<RegistryRevision>);
 type RootResult = std::result::Result<Probes, RootIoError>;
 type CompletedRoot = (PathBuf, Vec<ProjectKey>, RootResult);
+type RootLayers = BTreeMap<String, Arc<LiveLayer>>;
+
+/// A registry entry and the exact versions observed at its authorized roots.
+#[derive(Clone)]
+pub(in crate::config_gate) struct ProjectInputVersion {
+    entry: RegistryProject,
+    layers: Vec<Arc<LiveLayer>>,
+}
+
+impl PartialEq for ProjectInputVersion {
+    fn eq(&self, other: &Self) -> bool {
+        self.entry == other.entry
+            && self.layers.len() == other.layers.len()
+            && self
+                .layers
+                .iter()
+                .zip(&other.layers)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+}
+
+impl RegistryRevision {
+    pub(in crate::config_gate) fn matches_live_input(
+        &self,
+        id: &str,
+        previous: &ProjectInputVersion,
+    ) -> bool {
+        let Ok(entry) = self.project(id) else {
+            return false;
+        };
+        entry == &previous.entry
+            && !self.metadata_errors.contains_key(id)
+            && entry.roots().zip(&previous.layers).all(|(root, old)| {
+                self.live_layer_version(root)
+                    .is_some_and(|new| Arc::ptr_eq(old, new))
+            })
+    }
+
+    fn live_layer_version(&self, root: &RegistryRoot) -> Option<&Arc<LiveLayer>> {
+        self.opened_root(root, false)
+            .ok()?
+            .live_layer
+            .as_ref()?
+            .as_ref()
+            .ok()
+    }
+
+    pub(in crate::config_gate) fn live_input_version(
+        &self,
+        id: &str,
+    ) -> Option<ProjectInputVersion> {
+        let entry = self.project(id).ok()?;
+        if self.metadata_errors.contains_key(id) {
+            return None;
+        }
+        let layers = entry
+            .roots()
+            .map(|root| self.live_layer_version(root).cloned())
+            .collect::<Option<_>>()?;
+        Some(ProjectInputVersion {
+            entry: entry.clone(),
+            layers,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(in crate::config_gate) struct LiveLayerCache {
+    roots: Mutex<BTreeMap<PathBuf, (Instant, Arc<RootLayers>)>>,
+    #[cfg(test)]
+    pub(in crate::config_gate) reads: std::sync::atomic::AtomicUsize,
+}
+
+impl LiveLayerCache {
+    #[cfg(test)]
+    pub(in crate::config_gate) fn clear(&self) {
+        self.roots.lock().unwrap().clear();
+    }
+
+    fn prune(&self) {
+        // A tuple may be shared by the watch and delivery poll. Keep recent
+        // inputs across both scans without retaining departed projects forever.
+        self.roots
+            .lock()
+            .unwrap()
+            .retain(|_, (used, _)| used.elapsed() < Duration::from_secs(30));
+    }
+}
 
 #[derive(Default)]
 struct RootWork {
@@ -32,6 +128,7 @@ pub(in crate::config_gate) struct LiveProjectCapture<'a> {
     pending: BTreeMap<ProjectKey, Pending>,
     ready: VecDeque<Ready>,
     jobs: JoinSet<CompletedRoot>,
+    cache: Arc<LiveLayerCache>,
 }
 
 impl<'a> LiveProjectCapture<'a> {
@@ -39,7 +136,9 @@ impl<'a> LiveProjectCapture<'a> {
         pool: &'a RootIoPool,
         reply: &EnumerateReply,
         requested: impl IntoIterator<Item = ProjectKey>,
+        cache: Arc<LiveLayerCache>,
     ) -> Self {
+        cache.prune();
         let mut roots = BTreeMap::<PathBuf, RootWork>::new();
         let mut pending = BTreeMap::new();
         let mut ready = VecDeque::new();
@@ -48,17 +147,29 @@ impl<'a> LiveProjectCapture<'a> {
             .iter()
             .map(|p| p.project_id.as_str())
             .collect();
+        let mut revisions = BTreeMap::new();
         for key in requested {
             let (module, id) = &key;
-            let revision = RegistryRevision::parse_enumeration(
-                reply,
-                module,
-                &registered
-                    .contains(id.as_str())
-                    .then(|| id.clone())
-                    .into_iter()
-                    .collect(),
-            );
+            let revision = validate_module(module).and_then(|()| {
+                // Root records are per project, not per module. Parse them
+                // once, then give each reader its own module and root probes.
+                let mut revision = revisions
+                    .entry(id.clone())
+                    .or_insert_with(|| {
+                        RegistryRevision::parse_enumeration(
+                            reply,
+                            module,
+                            &registered
+                                .contains(id.as_str())
+                                .then(|| id.clone())
+                                .into_iter()
+                                .collect(),
+                        )
+                    })
+                    .clone()?;
+                revision.module.clone_from(module);
+                Ok(revision)
+            });
             let revision = match revision {
                 Ok(revision) => revision,
                 Err(error) => {
@@ -98,6 +209,7 @@ impl<'a> LiveProjectCapture<'a> {
             pending,
             ready,
             jobs: JoinSet::new(),
+            cache,
         }
     }
 
@@ -108,9 +220,10 @@ impl<'a> LiveProjectCapture<'a> {
                     break;
                 };
                 let path = root.clone();
+                let cache = self.cache.clone();
                 let job = self
                     .pool
-                    .submit(root.clone(), move || probe(&path, work.allowed));
+                    .submit(root.clone(), move || probe(&path, work.allowed, &cache));
                 match job {
                     Ok(job) => {
                         self.jobs
@@ -164,9 +277,26 @@ impl<'a> LiveProjectCapture<'a> {
     }
 }
 
-fn probe(root: &Path, allowed: Allowed) -> Probes {
+fn probe(root: &Path, allowed: Allowed, cache: &LiveLayerCache) -> Probes {
     let opened = open_root(root, None, &[]);
-    allowed
+    let directory = opened
+        .as_ref()
+        .ok()
+        .filter(|root| {
+            allowed
+                .values()
+                .flatten()
+                .any(|id| id.as_ref().is_none_or(|id| id == &root.id))
+        })
+        .map(|root| live_layer_directory(&root.handle));
+    let previous = cache
+        .roots
+        .lock()
+        .unwrap()
+        .get(root)
+        .map(|(_, layers)| layers.clone());
+    let mut current = RootLayers::new();
+    let probes: Probes = allowed
         .into_iter()
         .map(|(module, allowed)| {
             let probe = match &opened {
@@ -175,17 +305,49 @@ fn probe(root: &Path, allowed: Allowed) -> Probes {
                         .iter()
                         .any(|expected| expected.as_ref().is_none_or(|id| id == &opened.id))
                         .then(|| {
-                            read_layer(&opened.handle, &OsString::from(format!("{module}.jsonc")))
+                            let directory = directory
+                                .as_ref()
+                                .expect("opened root was probed")
+                                .as_ref()
+                                .map_err(Clone::clone)?;
+                            let layer = live_layer(
+                                directory.as_ref().map(|(dir, id)| (dir, id)),
+                                &OsString::from(format!("{module}.jsonc")),
+                                previous.as_ref().and_then(|layers| layers.get(&module)),
+                                || {
+                                    #[cfg(test)]
+                                    cache
+                                        .reads
+                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                },
+                            )?;
+                            current.insert(module.clone(), layer.clone());
+                            Ok(layer)
                         });
                     Ok(OpenedRoot {
                         id: opened.id.clone(),
                         handle: opened.handle.clone(),
-                        layer,
+                        layer: None,
+                        live_layer: layer,
                     })
                 }
                 Err(error) => Err(error.clone()),
             };
             (module, Arc::new(probe))
         })
-        .collect()
+        .collect();
+    if let Some(previous) = previous {
+        // A delivery scan is usually narrower than a watch scan.
+        for (module, layer) in previous.iter() {
+            if !probes.contains_key(module) {
+                current.insert(module.clone(), layer.clone());
+            }
+        }
+    }
+    cache
+        .roots
+        .lock()
+        .unwrap()
+        .insert(root.to_owned(), (Instant::now(), Arc::new(current)));
+    probes
 }

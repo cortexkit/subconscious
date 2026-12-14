@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.66
+
+- Expose Windows retained-file identity, length, last-write time and change time for metadata-only change detection.
+
 ## 0.1.65
 
 - On Linux, `DescriptorExecutable` lets callers launch the file they opened

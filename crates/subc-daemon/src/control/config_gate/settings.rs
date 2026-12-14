@@ -119,8 +119,10 @@ impl ControlHandler {
             .map_err(|error| RouterError::backend(0, frame.header.corr, error.to_string()))?;
         let mut settings_version = *changes.borrow_and_update();
         let mut catalog_version = *catalog.borrow_and_update();
+        let project_watch = projects.then(|| runtime.begin_project_settings_watch());
         if projects {
             let _ = runtime.refresh_settings_projects(true).await;
+            settings_version = *changes.borrow_and_update();
         }
         let mut initial = match self
             .config_settings_initial_rows(runtime.clone(), &modules, projects)
@@ -145,6 +147,7 @@ impl ControlHandler {
                 .await;
             if projects {
                 let _ = runtime.refresh_settings_projects(true).await;
+                settings_version = *changes.borrow_and_update();
             }
             initial = match self
                 .config_settings_initial_rows(runtime.clone(), &modules, projects)
@@ -174,6 +177,7 @@ impl ControlHandler {
         let handler = self.clone();
         let sink = ctx.egress.clone();
         let task = tokio::spawn(async move {
+            let _project_watch = project_watch;
             let push = |event| -> Result<Frame, RouterError> {
                 let body =
                     serde_json::to_vec(&ConfigWatchResponse::new(event)).map_err(|error| {
@@ -248,6 +252,10 @@ impl ControlHandler {
                         .on_blocking(move |_| Ok(probe.needs_observation()))
                         .await
                     {
+                        Ok(false) if file_grace.pending.is_empty() => {
+                            poll.reset();
+                            continue;
+                        }
                         Ok(false) => Ok(Some((latest.clone(), stamped, Arc::clone(&files)))),
                         Ok(true) => {
                             handler

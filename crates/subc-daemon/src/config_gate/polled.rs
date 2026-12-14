@@ -1,6 +1,5 @@
 //! Polling clones a verified memory projection; only owner work refreshes it.
 use super::*;
-use crate::config_gate::capture::SettingsCapture;
 use std::sync::Arc;
 use subc_control::config::ConfigStatus;
 
@@ -9,6 +8,9 @@ pub(super) struct Projection {
     pub status: subc_control::config::ConfigStatus,
     pub phone: Option<(ConnectionId, crate::daemon_config::ConfiguredModule)>,
     pub config_declarations: BTreeMap<String, ConfigDeclareRequest>,
+    pub(super) daemon_declaration: Option<ConfigDeclareRequest>,
+    pub(super) authority_incarnation: Arc<()>,
+    pub(super) project_tuples: BTreeSet<crate::config_store::Tuple>,
     pub approved: super::super::GateSnapshot,
     pub channel_cutover_pending: bool,
 }
@@ -35,13 +37,9 @@ impl RuntimeOwner {
         let (mut status, captured) = self
             .on_blocking(move |owner| owner.poll_status_settings(&published))
             .await?;
-        if let Some(captured) = captured {
-            self.report_project_settings_file_errors(
-                &snapshot.projection.config_declarations,
-                captured,
-                &mut status,
-            )
-            .await;
+        if captured {
+            self.report_project_settings_file_errors(&snapshot.projection, &mut status)
+                .await;
         }
         status
             .file_errors
@@ -50,10 +48,7 @@ impl RuntimeOwner {
         Ok(status)
     }
 
-    fn poll_status_settings(
-        &self,
-        snapshot: &Published,
-    ) -> Result<(ConfigStatus, Option<SettingsCapture>)> {
+    fn poll_status_settings(&self, snapshot: &Published) -> Result<(ConfigStatus, bool)> {
         if self.inner.is_poisoned() {
             return Err(GateError::new(
                 "config_unavailable",
@@ -71,9 +66,10 @@ impl RuntimeOwner {
                 Err(error) => status.warnings.push(error.detail),
             }
         }
-        let mut settings = None;
+        let mut settings = false;
         if matches!(status.state.as_str(), "stamped" | "unstamped") && !status.anchor_pending {
-            let captured = self.capturer.capture_settings(&view.config_declarations)?;
+            let captured =
+                self.capture_polled_settings(Arc::new(view.config_declarations.clone()))?;
             let candidate = captured.proposal_snapshot(&view.approved);
             if status.state == "stamped" {
                 self.log_user_file_observations(&captured);
@@ -87,7 +83,7 @@ impl RuntimeOwner {
                 status_inputs::report_snapshot(&candidate, &mut status);
             }
             captured.report_errors(&mut status);
-            settings = Some(captured);
+            settings = true;
         }
         status.root_io = self.capturer.projects.root_io_health();
         Ok((status, settings))
@@ -320,6 +316,15 @@ impl RuntimeOwner {
         } else {
             BTreeMap::new()
         };
+        let project_tuples = if body.stamped {
+            body.versions
+                .iter()
+                .filter(|(tuple, _)| tuple.project.is_some())
+                .map(|(tuple, _)| tuple.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         for (module, connection) in &state.active_declarations {
             if let Some((_, declaration)) = state.declarations.get(connection) {
                 config_declarations.insert(module.clone(), declaration.clone());
@@ -362,6 +367,9 @@ impl RuntimeOwner {
             status,
             phone,
             config_declarations,
+            daemon_declaration: Some(state.daemon_declaration.clone()),
+            authority_incarnation: state.authority_incarnation.clone(),
+            project_tuples,
             approved,
             channel_cutover_pending: state.stamp_channel_cutover,
         }

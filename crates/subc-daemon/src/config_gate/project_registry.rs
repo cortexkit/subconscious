@@ -541,10 +541,12 @@ impl RegistryRevision {
     ) -> Result<Option<Vec<u8>>> {
         use subc_protocol::config::ConfigLayer;
         let opened = self.layer_root(id, root)?;
-        let location = location(opened).map_err(|error| {
+        let attribute = |error: GateError| {
             // Root and registry failures have no resolved file. Attribute only
             // an error from reading the settings location in the retained root.
-            if opened.layer.as_ref().is_some_and(|layer| layer.is_err()) {
+            if opened.layer.as_ref().is_some_and(|layer| layer.is_err())
+                || opened.live_layer.is_some()
+            {
                 let layer = if *layer == ConfigLayer::Workspace {
                     Layer::Workspace
                 } else {
@@ -556,7 +558,14 @@ impl RegistryRevision {
             } else {
                 error
             }
-        })?;
+        };
+        if let Some(live) = &opened.live_layer {
+            return live
+                .as_ref()
+                .map(|layer| layer.bytes.clone())
+                .map_err(|error| attribute(error.clone()));
+        }
+        let location = location(opened).map_err(attribute)?;
         Ok(location.file.as_ref().map(|file| file.bytes.clone()))
     }
 

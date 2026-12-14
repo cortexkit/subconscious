@@ -105,8 +105,8 @@ pub use retained_file::{
 };
 #[cfg(windows)]
 pub use retained_file::{
-    retained_file_index, retained_file_information, WindowsFileIndexIdentity,
-    WindowsFileInformation,
+    retained_file_index, retained_file_information, retained_file_version,
+    WindowsFileIndexIdentity, WindowsFileInformation, WindowsFileVersion,
 };
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use retained_replace::{

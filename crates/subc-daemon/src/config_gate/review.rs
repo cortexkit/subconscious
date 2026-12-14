@@ -487,13 +487,27 @@ fn field_schema<'a>(schema: &'a Value, branch: &'a Value, key: &str) -> Option<&
                 .get("patternProperties")
                 .and_then(Value::as_object)?
                 .iter()
-                .find(|(pattern, _)| {
-                    regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(key))
-                })
+                .find(|(pattern, _)| pattern_matches(pattern, key))
                 .map(|(_, schema)| schema)
         })
         .or_else(|| schema.get("additionalProperties").filter(|v| v.is_object()))
         .or_else(|| schema.get("items"))
+}
+
+fn pattern_matches(pattern: &str, key: &str) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static PATTERNS: OnceLock<Mutex<BTreeMap<String, Option<regex::Regex>>>> = OnceLock::new();
+    let mut patterns = PATTERNS.get_or_init(Mutex::default).lock().unwrap();
+    if let Some(regex) = patterns.get(pattern) {
+        return regex.as_ref().is_some_and(|regex| regex.is_match(key));
+    }
+    if patterns.len() == 512 {
+        patterns.pop_first();
+    }
+    let regex = regex::Regex::new(pattern).ok();
+    let matches = regex.as_ref().is_some_and(|regex| regex.is_match(key));
+    patterns.insert(pattern.into(), regex);
+    matches
 }
 
 fn apply_kind(apply: Option<&Value>) -> Result<ApplyKind> {

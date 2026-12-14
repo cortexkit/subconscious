@@ -664,7 +664,7 @@ impl SettingsSnapshot {
 }
 
 pub(super) fn schema(declaration: &ConfigDeclareRequest) -> Result<Schema> {
-    Schema::new(declaration.schema.clone())
+    crate::config_gate::settings_fingerprint::normalized_schema(&declaration.schema)
         .map_err(|_| GateError::new("schema_invalid", "admitted schema is invalid"))
 }
 

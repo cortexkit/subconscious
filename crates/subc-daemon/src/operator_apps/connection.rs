@@ -732,8 +732,14 @@ impl ControlHandler {
         let freshly_verified = recognized
             .fresh
             .is_some_and(|fresh| fresh.same_generation(&stamp));
-        if !freshly_verified && !stamp.revalidate_for_approval(&self.launch_table).await {
-            return None;
+        if !freshly_verified {
+            #[cfg(all(test, target_os = "macos"))]
+            if let Some(lane) = &self.operator_app_policy.test_lane {
+                lane.probe_check(crate::peer_identity_lane::CheckPoint::RevalidationStarted);
+            }
+            if !stamp.revalidate_for_approval(&self.launch_table).await {
+                return None;
+            }
         }
         Self::cached_stamp(stamps, connection).filter(|current| stamp.same_generation(current))
     }
@@ -745,6 +751,22 @@ impl ControlHandler {
             // Checked again at use, so a test-build stamp can never review
             // settings even if one reached the map.
             .is_some_and(|stamp| stamp.may_review_config())
+    }
+
+    /// Advisory only: never substitute this for approval-time revalidation.
+    #[cfg(not(feature = "dev-desktop-approval"))]
+    pub(crate) fn has_cached_config_desktop_stamp_for_status(
+        &self,
+        connection: ConnectionId,
+    ) -> bool {
+        Self::cached_stamp(&self.config_desktop_stamps, connection).is_some_and(|stamp| {
+            stamp.may_review_config()
+                && stamp
+                    .launch_incarnation
+                    .is_none_or(|id| self.launch_table.is_live_incarnation(&stamp.app.app, id))
+                && Self::cached_stamp(&self.config_desktop_stamps, connection)
+                    .is_some_and(|current| stamp.same_generation(&current))
+        })
     }
 
     pub(super) async fn operator_shortcut_stamp(

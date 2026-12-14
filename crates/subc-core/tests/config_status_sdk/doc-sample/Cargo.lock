@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.65"
+version = "0.1.66"
 dependencies = [
  "libc",
  "plist",

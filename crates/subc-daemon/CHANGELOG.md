@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.65.1
+
+- Tests only: verify that `config.show` reports defaults for a referenced
+  optional object and that removing an override with `config.plan` reports the
+  default value and its layer. No runtime change.
+
 ## 0.65.0
 
 - **Breaking for Rust crate users:** the daemon uses `subc-control` 0.51, whose `ConfigWatchEvent::Change` adds a `problems` field. Build integrations that share control types against this release line. Existing JSON readers can still decode Settings responses.

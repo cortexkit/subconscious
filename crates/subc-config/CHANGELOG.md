@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.4
+
+- Tests only: cover default-layer sources when a layer creates an optional
+  object, including an independently optional nested object. No runtime change.
+
 ## 0.2.3
 
 - Add the `fleet` layer between defaults and local user settings. Fleet values

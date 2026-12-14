@@ -3686,15 +3686,52 @@ mod tests {
         );
         s.validate_layer(Layer::User, &json!({"n": 2}), &context())
             .unwrap();
-        assert_eq!(
-            s.review_tuple(
+        let reviewed = s
+            .review_tuple(
                 &layers(json!({"pin": {"model": "m"}}), json!({})),
-                &context()
+                &context(),
             )
-            .unwrap()
-            .effective,
+            .unwrap();
+        assert_eq!(
+            reviewed.effective,
             json!({"n": 1, "pin": {"model": "m", "variant": "high"}})
         );
+        assert_eq!(reviewed.sources["/pin/model"], Layer::User);
+        assert_eq!(reviewed.sources["/pin/variant"], Layer::Default);
+    }
+
+    #[test]
+    fn optional_object_defaults_do_not_create_absent_optional_children() {
+        let mut child = object(json!({"extra": field("integer", json!(0))}));
+        child["x-ck-required"] = json!(false);
+        let mut parent = object(json!({"enabled": field("boolean", json!(true)), "child": child}));
+        parent["x-ck-required"] = json!(false);
+        let s = schema(json!({"parent": parent}));
+
+        let user = LayerValue::new(Layer::User, json!({"parent": {"enabled": false}}));
+        let reviewed = s
+            .review_tuple(std::slice::from_ref(&user), &context())
+            .unwrap();
+        assert_eq!(reviewed.effective, user.value);
+        assert_eq!(
+            reviewed.sources,
+            BTreeMap::from([("/parent/enabled".into(), Layer::User)])
+        );
+
+        for (child, extra, source) in [
+            (json!({}), 0, Layer::Default),
+            (json!({"extra": 3}), 3, Layer::Project),
+        ] {
+            let project = LayerValue::new(Layer::Project, json!({"parent": {"child": child}}));
+            let reviewed = s
+                .review_tuple(&[user.clone(), project], &context())
+                .unwrap();
+            assert_eq!(
+                reviewed.effective,
+                json!({"parent": {"enabled": false, "child": {"extra": extra}}})
+            );
+            assert_eq!(reviewed.sources["/parent/child/extra"], source);
+        }
     }
 
     #[test]

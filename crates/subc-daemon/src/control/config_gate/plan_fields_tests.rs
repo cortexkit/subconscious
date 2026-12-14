@@ -6,6 +6,7 @@ use super::*;
 use crate::config_gate::{
     capture::{ConfigCapturer, OfflineProjectRegistry},
     runtime::RuntimeOwner,
+    GateError,
 };
 use subc_control::config::ConfigPlanView;
 use subc_protocol::config::ConfigDeclareRequest;
@@ -13,32 +14,10 @@ use subc_protocol::config::ConfigDeclareRequest;
 struct Fixture {
     handler: ControlHandler,
     ctx: RouteCtx,
-    _root: cortexkit_test_support::ScratchDir,
+    root: cortexkit_test_support::ScratchDir,
 }
 
 fn fixture(document: &[u8]) -> Fixture {
-    let root = cortexkit_test_support::ScratchDir::new("config-plan-fields");
-    std::fs::create_dir_all(root.join("store")).unwrap();
-    std::fs::create_dir_all(root.join("cortexkit")).unwrap();
-    std::fs::write(root.join("program"), b"example program").unwrap();
-    std::fs::write(root.join("cortexkit/demo.jsonc"), document).unwrap();
-    std::fs::write(
-        root.join("subc.jsonc"),
-        serde_json::to_vec(&json!({"version":1,"modules":{"demo":{"program":root.join("program"),"registration_channel":true}}})).unwrap(),
-    )
-    .unwrap();
-    let owner = RuntimeOwner::new(
-        "fields-daemon".into(),
-        crate::config_store::ConfigStore::open_digest_only_for_tests(
-            crate::config_store::StoreRoot::from_service_definition(root.join("store")).unwrap(),
-        ),
-        ConfigCapturer {
-            daemon_path: root.join("subc.jsonc"),
-            config_home: root.to_path_buf(),
-            projects: Arc::new(OfflineProjectRegistry),
-        },
-    )
-    .enable_project_settings();
     let schema = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object", "unevaluatedProperties": false,
@@ -72,18 +51,42 @@ fn fixture(document: &[u8]) -> Fixture {
             }
         }
     });
-    owner
-        .declare(
-            ConnectionId::new(10),
-            "demo",
-            ConfigDeclareRequest::new(
-                schema,
-                root.join("cortexkit/demo.jsonc").to_string_lossy(),
-                vec![],
-            ),
-            true,
-        )
-        .unwrap();
+    fixture_with_schema(document, schema).unwrap()
+}
+
+fn fixture_with_schema(document: &[u8], schema: Value) -> Result<Fixture, GateError> {
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-fields");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    std::fs::create_dir_all(root.join("cortexkit")).unwrap();
+    std::fs::write(root.join("program"), b"example program").unwrap();
+    std::fs::write(root.join("cortexkit/demo.jsonc"), document).unwrap();
+    std::fs::write(
+        root.join("subc.jsonc"),
+        serde_json::to_vec(&json!({"version":1,"modules":{"demo":{"program":root.join("program"),"registration_channel":true}}})).unwrap(),
+    )
+    .unwrap();
+    let owner = RuntimeOwner::new(
+        "fields-daemon".into(),
+        crate::config_store::ConfigStore::open_digest_only_for_tests(
+            crate::config_store::StoreRoot::from_service_definition(root.join("store")).unwrap(),
+        ),
+        ConfigCapturer {
+            daemon_path: root.join("subc.jsonc"),
+            config_home: root.to_path_buf(),
+            projects: Arc::new(OfflineProjectRegistry),
+        },
+    )
+    .enable_project_settings();
+    owner.declare(
+        ConnectionId::new(10),
+        "demo",
+        ConfigDeclareRequest::new(
+            schema,
+            root.join("cortexkit/demo.jsonc").to_string_lossy(),
+            vec![],
+        ),
+        true,
+    )?;
     // No review reply is configured: a plan that asked the module to review
     // would fail, so a passing plan proves the review was skipped.
     let handler =
@@ -93,14 +96,14 @@ fn fixture(document: &[u8]) -> Fixture {
         subc_protocol::peer::ObservedPeer::observed_uid(subc_os::effective_uid()),
     );
     let (tx, _rx) = tokio::sync::mpsc::channel(16);
-    Fixture {
+    Ok(Fixture {
         handler,
         ctx: RouteCtx {
             connection_id: ConnectionId::new(11),
             egress: crate::FrameSink::new(tx),
         },
-        _root: root,
-    }
+        root,
+    })
 }
 
 async fn plan(fixture: &Fixture, path: &str, action: Value) -> ConfigPlanView {
@@ -160,6 +163,122 @@ async fn config_plan_unstamped_number_edit_lists_its_field_with_old_and_new() {
     assert_eq!(field.old_source, subc_config::Layer::User);
     assert_eq!(field.new_source, subc_config::Layer::User);
     assert_eq!(field.apply, subc_config::ApplyKind::Live);
+}
+
+#[tokio::test]
+async fn optional_panel_member_defaults_are_shown_and_restored_by_remove() {
+    let panel_ref = json!({
+        "$ref":"#/$defs/PanelPolicy", "x-ck-required":false, "x-ck-layers":["user"]
+    });
+    let mut schema = json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "type":"object", "unevaluatedProperties":false,
+        "x-ck-layers":["user"], "x-ck-apply":"live",
+        "properties":{"panels":{
+            "$ref":"#/$defs/PanelPolicies", "default":{}, "x-ck-layers":["user"], "x-ck-apply":"live"
+        }},
+        "$defs":{
+            "PanelPolicies":{"type":"object", "additionalProperties":false, "properties":{
+                "audit":panel_ref, "design_review":panel_ref
+            }},
+            "PanelPolicy":{"type":"object", "additionalProperties":false, "properties":{
+                "by":{"type":"string", "description":"Ranking", "enum":["iq","eq","cost"], "x-ck-required":true},
+                "count":{"type":"integer", "description":"Number of results", "x-ck-required":true},
+                "extra":{"type":"integer", "description":"Extra results", "default":0, "minimum":0, "maximum":7},
+                "extra_by":{"type":"string", "description":"Ranking for extras", "enum":["random","iq","eq","cost"], "x-ck-required":false}
+            }}
+        }
+    });
+    let document = br#"{"panels":{"audit":{"by":"iq","count":2}}}"#;
+    let error = fixture_with_schema(document, schema.clone())
+        .err()
+        .expect("additionalProperties alone does not close a managed object");
+    assert_eq!(error.code, "schema_invalid");
+    assert!(error.detail.contains("/panels"), "{}", error.detail);
+    for def in ["PanelPolicies", "PanelPolicy"] {
+        schema["$defs"][def]["unevaluatedProperties"] = json!(false);
+    }
+    let fixture = fixture_with_schema(document, schema).unwrap();
+
+    let show = async |through_default| {
+        let mut body = json!({"op":"config.show","module_id":"demo"});
+        if through_default {
+            body["through"] = json!("default");
+        }
+        let frames = fixture
+            .handler
+            .handle_control_frame(&fixture.ctx, frame(body))
+            .await
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        let reply: Value = serde_json::from_slice(&frames[0].body).unwrap();
+        assert_eq!(frames[0].header.ty, FrameType::Response, "{reply}");
+        assert_eq!(reply["stamped"], false);
+        reply
+    };
+    let defaults = show(true).await;
+    assert_eq!(defaults["effective"], json!({"panels":{}}));
+    let effective = show(false).await;
+    assert_eq!(
+        effective["effective"],
+        json!({"panels":{"audit":{"by":"iq","count":2,"extra":0}}})
+    );
+    assert_eq!(
+        effective["sources"],
+        json!({
+            "/panels/audit/by":"user", "/panels/audit/count":"user", "/panels/audit/extra":"default"
+        })
+    );
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let watch_ctx = RouteCtx {
+        connection_id: fixture.ctx.connection_id,
+        egress: crate::FrameSink::new(tx),
+    };
+    let watch = frame(json!({"op":"config.watch","modules":["demo"]}));
+    assert!(fixture
+        .handler
+        .handle_control_frame(&watch_ctx, watch)
+        .await
+        .unwrap()
+        .is_empty());
+    let watch_frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .frame;
+    assert_eq!(watch_frame.header.ty, FrameType::StreamData);
+    let resync: Value = serde_json::from_slice(&watch_frame.body).unwrap();
+    assert_eq!(resync["event"], "resync");
+    let row = &resync["modules"][0];
+    assert_eq!(row["module_id"], "demo");
+    assert_eq!(row["status"], "adopted");
+    assert!(row.get("file_error").is_none());
+    assert!(row.get("effective").is_none());
+    assert!(row.get("sources").is_none());
+    assert!(fixture
+        .handler
+        .cancel_config_settings_subscription(watch_ctx.connection_id, 91));
+
+    std::fs::write(
+        fixture.root.join("cortexkit/demo.jsonc"),
+        br#"{"panels":{"audit":{"by":"iq","count":2,"extra":3}}}"#,
+    )
+    .unwrap();
+    let overridden = show(false).await;
+    let path = "/panels/audit/extra";
+    assert_eq!(overridden["effective"].pointer(path), Some(&json!(3)));
+    assert_eq!(overridden["sources"][path], "user");
+    let view = plan(&fixture, path, json!({"remove":true})).await;
+    assert_eq!(only_field(&view), (path.into(), json!(3), json!(0)));
+    assert_eq!(
+        view.plan.changeset.fields[0].old_source,
+        subc_config::Layer::User
+    );
+    assert_eq!(
+        view.plan.changeset.fields[0].new_source,
+        subc_config::Layer::Default
+    );
 }
 
 #[tokio::test]

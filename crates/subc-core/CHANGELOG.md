@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.146
+
+- Tests only: send a terminal prompt answer and Enter in one write to avoid
+  a Windows ConPTY race between processing the answer and pressing Enter.
+
 ## 0.24.145
 
 - Requires subc-daemon 0.66.0 (fleet-wide settings).

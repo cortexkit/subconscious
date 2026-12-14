@@ -20,6 +20,17 @@ pub fn answer_prompt(
     run(command, Some((prompt, answer)))
 }
 
+pub fn write_answer(writer: &mut impl Write, input: &str) -> std::io::Result<()> {
+    // ConPTY processes each pipe read under the console lock. If the answer
+    // and Enter arrive separately, a line-buffered read can echo the answer and
+    // miss the Enter wakeup before registering its wait (microsoft/terminal#18816).
+    let mut line = Vec::with_capacity(input.len() + 1);
+    line.extend_from_slice(input.as_bytes());
+    line.push(if cfg!(windows) { b'\r' } else { b'\n' });
+    writer.write_all(&line)?;
+    writer.flush()
+}
+
 fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100::Parser {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     let cols = if answer.is_some() { 180 } else { 100 };
@@ -71,11 +82,7 @@ fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100
             parser.process(&chunk[..n]);
             if let Some((prompt, input)) = answer {
                 if parser.screen().contents().contains(prompt) {
-                    writer.write_all(input.as_bytes()).unwrap();
-                    writer
-                        .write_all(if cfg!(windows) { b"\r" } else { b"\n" })
-                        .unwrap();
-                    writer.flush().unwrap();
+                    write_answer(&mut writer, input).unwrap();
                     answer = None;
                 }
             }

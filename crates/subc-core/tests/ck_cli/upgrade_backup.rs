@@ -457,6 +457,34 @@ fn upgrade_backup_checks_space_without_touching_an_open_update_then_closes_it_wi
 }
 
 #[test]
+fn terminal_answer_and_enter_are_written_together() {
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl std::io::Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (no, default): (&[u8], &[u8]) = if cfg!(windows) {
+        (b"n\r", b"\r")
+    } else {
+        (b"n\n", b"\n")
+    };
+    for (answer, expected) in [("n", no), ("", default)] {
+        let mut writes = Writes::default();
+        common::terminal::write_answer(&mut writes, answer).unwrap();
+        assert_eq!(writes.0, [expected]);
+    }
+}
+
+#[test]
 fn upgrade_backup_prompt_accepts_no_and_defaults_to_yes() {
     for (answer, final_line, close_reason) in [
         ("n", NO_UNDO, Some("no-backup")),

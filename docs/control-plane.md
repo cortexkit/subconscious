@@ -141,6 +141,13 @@ state as not running. Older daemons omit `state` and list only registered
 modules. A module running without a configuration entry remains visible while
 registered.
 
+`configured_enabled` is the module's `enabled` value in the daemon's settings
+file, not its runtime enabled flag. `false` means the module is turned off in
+settings. `true` with state `disabled` means it was stopped at runtime (for
+example by `ck module stop`), rather than disabled in settings, and is expected
+to come back. Readers must treat an absent `configured_enabled` as unknown:
+older daemons omit it, as do rows for modules without a configured entry.
+
 | Supervisor state | Catalog state |
 | --- | --- |
 | Starting or Running | `running` once the registration is published. Before publication, `starting`, or `restarting` for a replacement. |

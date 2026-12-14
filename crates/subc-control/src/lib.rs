@@ -2612,6 +2612,10 @@ pub struct CatalogEntry {
     /// The module's lifecycle state. Older daemons omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<CatalogState>,
+    /// The enabled value in the daemon's settings file, independently of runtime state.
+    /// Absent means unknown, including older daemons and modules with no configured entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_enabled: Option<bool>,
     /// Whether the registered module currently accepts new route binds.
     ///
     /// This is the module's EFFECTIVE readiness: its own declared readiness
@@ -2779,6 +2783,13 @@ impl CatalogEntry {
         )
     }
 
+    /// Set or clear the enabled value from the daemon's settings file.
+    #[must_use]
+    pub fn with_configured_enabled(mut self, configured_enabled: Option<bool>) -> Self {
+        self.configured_enabled = configured_enabled;
+        self
+    }
+
     /// Sets the optional module-declared display name.
     #[must_use]
     pub fn with_display_name(mut self, display_name: Option<String>) -> Self {
@@ -2809,6 +2820,7 @@ impl CatalogEntry {
         Self {
             module_id: module_id.into(),
             state: None,
+            configured_enabled: None,
             ready: default_true(),
             display_name: None,
             module_name: None,

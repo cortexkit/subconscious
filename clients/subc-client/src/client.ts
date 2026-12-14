@@ -216,6 +216,8 @@ export interface CatalogEntry {
   module_id: string;
   /** Lifecycle state; future values are kept as strings, and older daemons omit it. */
   state?: string;
+  /** Settings-file enabled value, independent of runtime state; absence is unknown. */
+  configured_enabled?: boolean;
   /** Whether the module accepts new route binds. Older daemons may omit it. */
   ready?: boolean;
   /** Discovery metadata only; authorize against the route's attestation instead. */

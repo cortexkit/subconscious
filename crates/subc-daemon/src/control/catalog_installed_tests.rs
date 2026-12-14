@@ -157,7 +157,16 @@ fn catalog_installed_v1_vectors() {
     let _supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
         .with_handle(handle.clone())
         .with_daemon_incarnation("catalog-installed-fixture".into());
-    let handler = ControlHandler::new(registry.clone()).with_supervisor(handle);
+    let handler = ControlHandler::new(registry.clone())
+        .with_supervisor(handle)
+        .with_capability_config(
+            [
+                ("sample-dormant".to_owned(), false),
+                ("sample-live".to_owned(), true),
+                ("sample-stopped".to_owned(), true),
+            ],
+            BTreeMap::new(),
+        );
     let lifecycle = |state, enabled| CatalogLifecycle {
         state,
         enabled,
@@ -213,10 +222,13 @@ fn catalog_installed_v1_vectors() {
     let (frame, modules) = catalog(&handler, None);
     assert_eq!(modules.len(), 3);
     assert_eq!(modules[0].state, Some(CatalogState::Disabled));
+    assert_eq!(modules[0].configured_enabled, Some(false));
     assert!(!modules[0].ready && !modules[0].control_ops.iter().any(|op| op == "route.bind"));
     assert_eq!(modules[1].state, Some(CatalogState::Running));
+    assert_eq!(modules[1].configured_enabled, Some(true));
     assert!(modules[1].ready && modules[1].incarnation.is_some());
     assert_eq!(modules[2].state, Some(CatalogState::Stopped));
+    assert_eq!(modules[2].configured_enabled, Some(true));
     assert!(!modules[2].ready && modules[2].incarnation.is_none());
     assert_eq!(modules[2].operation_titles["notes.list"], "List notes");
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read optional `configured_enabled` on `CatalogEntry` and `FedCatalogModule`. It distinguishes settings-disabled modules from runtime stops; absence remains unknown for older peers and unconfigured rows.
+
 - Breaking: `FedAppAttestProvider.attestPairing(clientDataHash:target:)` replaces
   `attestPairing(clientDataHash:)`. The target is the computer's 32-byte static
   public key, including for remote and pair-all requests. Providers must also

@@ -119,6 +119,15 @@ final class ReaderSkewTests: XCTestCase {
         XCTAssertNil(stopped.origin)
     }
 
+    func testReaderSkewCatalogConfiguredEnabled() throws {
+        let entries = try catalog([
+            ["module_id": "runtime-stopped", "state": "disabled", "configured_enabled": true],
+            ["module_id": "settings-disabled", "state": "disabled", "configured_enabled": false],
+            ["module_id": "legacy"],
+        ])
+        XCTAssertEqual(entries.map(\.configuredEnabled), [true, false, nil])
+    }
+
     func testReaderSkewUnknownOriginReadsAsOther() throws {
         let entries = try catalog(["future", "other", "development", "release"].map {
             ["module_id": "module", "origin": $0]

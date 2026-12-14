@@ -284,6 +284,13 @@ impl CapabilityRequirementEvaluator {
             .map(|module| module.enabled)
     }
 
+    pub(crate) fn config_generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .config_generation
+    }
+
     pub(crate) fn reserved_capabilities(&self) -> BTreeMap<String, String> {
         self.state
             .lock()

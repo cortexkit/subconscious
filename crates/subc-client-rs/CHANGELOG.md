@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.51.2
+
+- Use `subc-control` 0.51.2 so the typed catalog exposed by `CatalogEntry` retains optional `configured_enabled`. A row without the member decodes it as `None`.
+
 ## 0.51.1
 
 - Add `config_plan_fleet`, which plans a fleet-wide value for a setting marked

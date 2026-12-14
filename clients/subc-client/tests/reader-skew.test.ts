@@ -123,6 +123,17 @@ describe("reader skew", () => {
     expect(entries[1]).toEqual(stopped);
   });
 
+  test("catalog reads configured enablement and treats absence as unknown", async () => {
+    const h = harness();
+    h.setHandler((frame) => h.reply(frame, { op: "catalog.list", modules: [
+      { module_id: "runtime-stopped", state: "disabled", configured_enabled: true, roles: [], control_ops: [] },
+      { module_id: "settings-disabled", state: "disabled", configured_enabled: false, roles: [], control_ops: [] },
+      { module_id: "legacy", roles: [], control_ops: [] },
+    ] }));
+    const entries = await h.client.catalogList();
+    expect(entries.map((entry) => entry.configured_enabled)).toEqual([true, false, undefined]);
+  });
+
   test("catalog capability resolution ignores stopped claimants", async () => {
     const h = harness();
     const declarations = { roles: [], control_ops: [] };

@@ -31,6 +31,8 @@ public struct CatalogEntry {
     public let moduleId: String
     /// Lifecycle state; future values are kept as strings, and older daemons omit it.
     public let state: String?
+    /// Settings-file enabled value, independent of runtime state; absence is unknown.
+    public let configuredEnabled: Bool?
     /// Whether the module accepts new route binds. Older daemons default to ready.
     public let ready: Bool
     /// Whether the module is running. Older daemons omit `state` and list only connected modules.
@@ -236,6 +238,7 @@ public final class SubcClient {
             try CatalogEntry(
                 moduleId: module["module_id"] as? String ?? "?",
                 state: module["state"] as? String,
+                configuredEnabled: wireBoolean(module["configured_enabled"]),
                 ready: wireBoolean(module["ready"]) ?? true,
                 displayName: module["display_name"] as? String,
                 moduleName: module["module_name"] as? String,

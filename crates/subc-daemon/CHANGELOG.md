@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.66.1
+
+- Report optional `configured_enabled` on live and installed `catalog.list` rows from the loaded module configuration. Runtime `supervisor.set_enabled` changes do not overwrite it, and configuration-only changes invalidate cached catalog bodies. `supervisor.list` already exposes the same distinction.
+
 ## 0.66.0
 
 - Breaking for crate users: `StoreBody` and `ConfigCapturer` gain fleet fields,

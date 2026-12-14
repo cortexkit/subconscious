@@ -28,8 +28,8 @@ final class FedCatalogTests: XCTestCase {
         let catalog = try parse(#"""
         {"modules":[
             {"module_id":"warming","state":"running","ready":false,\#(management)},
-            {"module_id":"stopped","state":"stopped","ready":false,\#(management)},
-            {"module_id":"future","state":"paused","ready":true,\#(management)},
+            {"module_id":"stopped","state":"stopped","ready":false,"configured_enabled":true,\#(management)},
+            {"module_id":"future","state":"paused","ready":true,"configured_enabled":false,\#(management)},
             {"module_id":"legacy-ready","ready":true,\#(management)},
             {"module_id":"legacy-warming","ready":false,\#(management)},
             \#(good)
@@ -37,6 +37,7 @@ final class FedCatalogTests: XCTestCase {
         """#)
         XCTAssertEqual(catalog.modules.map(\.state), ["running", "stopped", "paused", nil, nil, nil])
         XCTAssertEqual(catalog.modules.map(\.ready), [false, false, true, true, false, true])
+        XCTAssertEqual(catalog.modules.map(\.configuredEnabled), [nil, true, false, nil, nil, nil])
         XCTAssertEqual(catalog.modules.map(\.isRunning), [true, false, false, true, true, true])
         for module in catalog.modules {
             XCTAssertNotNil(catalog.lookup(moduleID: module.moduleID, operation: "read"))

@@ -10,11 +10,12 @@ the recording is unchanged if a workspace build preserves JSON insertion order.
 
 | File | Body |
 | --- | --- |
-| `catalog-list.request.json` | The request used for all four list replies. |
+| `catalog-list.request.json` | The request used for all five list replies. |
 | `catalog-list.running.reply.json` | `sample-reader` is `running` and `ready: true`. |
 | `catalog-list.accepting.reply.json` | The incumbent is still registered and accepting routes, but the replacement drain makes its catalog entry `restarting` and `ready: false`. |
 | `catalog-list.warming.reply.json` | After cutoff and disconnect, the entry is still `restarting` and retains the old manifest. The replacement process is up but has not registered. |
 | `catalog-list.replaced.reply.json` | The replacement has published version `0.1.1`; the entry is `running` and `ready: true` again. |
+| `catalog-list.runtime-stopped.reply.json` | A runtime `set_enabled: false` leaves `configured_enabled: true` while the entry is `disabled` and `ready: false`. |
 | `supervisor-restart.request.json`, `supervisor-restart.reply.json` | Start the replacement drain using the module's configured budget. |
 | `route-open.request.json`, `route-open.warming.error.json` | Attempt to bind before the replacement registers; the ERROR body reports `module_warming` with `expected_back: true`. Its `detail.state` is supervisor process state, not catalog state. |
 | `catalog-watch.request.json`, `catalog-watch.open.stream-data.json` | The first STREAM_DATA push has the same generation as the baseline list immediately before the watch. |

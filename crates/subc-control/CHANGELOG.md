@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.51.2
+
+- Add optional `CatalogEntry.configured_enabled` and its builder. It reports the settings-file enabled value independently of runtime stops, decodes as `None` when older daemons omit it, and preserves legacy bytes when unset.
+
 ## 0.51.1
 
 - Add fleet settings to the settings wire: `ConfigFleetPlan`, the reply to a

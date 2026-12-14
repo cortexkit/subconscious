@@ -41,13 +41,16 @@ public struct FedCatalogModule: Sendable, Equatable {
     public let moduleVersion: String?
     /// Lifecycle state; future values are kept as strings, and older peers omit it.
     public let state: String?
+    /// Settings-file enabled value, independent of runtime state; absence is unknown.
+    public let configuredEnabled: Bool?
     public let ready: Bool
     public let operations: [FedCatalogOperation]
 
-    public init(moduleID: String, moduleVersion: String? = nil, operations: [FedCatalogOperation], state: String? = nil, ready: Bool = true) {
+    public init(moduleID: String, moduleVersion: String? = nil, operations: [FedCatalogOperation], state: String? = nil, ready: Bool = true, configuredEnabled: Bool? = nil) {
         self.moduleID = moduleID
         self.moduleVersion = moduleVersion
         self.state = state
+        self.configuredEnabled = configuredEnabled
         self.ready = ready
         self.operations = operations
     }
@@ -196,6 +199,12 @@ public enum FedCatalogCodec {
             } else {
                 ready = true
             }
+            let configuredEnabled: Bool?
+            if case .value(.boolean(let value)) = rawModule["configured_enabled"] {
+                configuredEnabled = value
+            } else {
+                configuredEnabled = nil
+            }
 
             var operations: [FedCatalogOperation] = []
             if peerFeatures.contains("mgmt-v1"),
@@ -257,7 +266,8 @@ public enum FedCatalogCodec {
                 moduleVersion: version,
                 operations: operations,
                 state: state,
-                ready: ready
+                ready: ready,
+                configuredEnabled: configuredEnabled
             ))
         }
 

@@ -24,7 +24,7 @@ use subc_protocol::provider_declarations::validate_hello_provider_declarations;
 pub(super) struct CatalogCache {
     #[cfg(test)]
     pub(super) builds: u64,
-    key: Option<(u64, u64)>,
+    key: Option<(u64, u64, u64)>,
     full: Option<Vec<u8>>,
     filtered: Option<(String, Vec<u8>)>,
 }
@@ -100,6 +100,7 @@ impl ControlHandler {
                 })?,
                 self.catalog_readiness_revision
                     .load(std::sync::atomic::Ordering::Acquire),
+                self.capability_evaluator.config_generation(),
             ))
         };
         // Full replies may span several reads; retry raced builds. A filtered
@@ -612,6 +613,11 @@ impl ControlHandler {
         let Some(module) = module else {
             return Ok(None);
         };
+        let module_id = match &module {
+            CatalogModule::Live { registration, .. } => &registration.manifest.module_id,
+            CatalogModule::Installed(id, ..) => id,
+        };
+        let configured_enabled = self.capability_evaluator.configured_enabled(module_id);
         Ok(Some(match module {
             CatalogModule::Live {
                 registration,
@@ -626,13 +632,16 @@ impl ControlHandler {
                 catalog_manifest_fields(
                     entry
                         .with_ready(ready_for_binds && not_ready.is_none())
-                        .with_not_ready(not_ready),
+                        .with_not_ready(not_ready)
+                        .with_configured_enabled(configured_enabled),
                     registration.manifest,
                     registration.control_ops,
                 )
             }
             CatalogModule::Installed(id, state, declaration) => {
-                let mut entry = CatalogEntry::new(id, vec![], vec![]).with_ready(false);
+                let mut entry = CatalogEntry::new(id, vec![], vec![])
+                    .with_ready(false)
+                    .with_configured_enabled(configured_enabled);
                 entry.state = Some(state);
                 if let Some(declaration) = declaration {
                     if let Some(requested) = &declaration.manifest.provider_declarations {

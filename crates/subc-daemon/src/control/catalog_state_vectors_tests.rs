@@ -74,6 +74,7 @@ fn assert_catalog_state(frame: &Frame, state: &str, ready: bool, version: &str) 
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["module_id"], CATALOG_STATE_ID);
     assert_eq!(entries[0]["state"], state);
+    assert_eq!(entries[0]["configured_enabled"], true);
     assert_eq!(entries[0]["ready"], ready);
     assert_eq!(entries[0]["module_version"], version);
     reply["generation"].as_u64().unwrap()
@@ -122,7 +123,11 @@ async fn catalog_state_v1_vectors() {
         .with_daemon_incarnation("catalog-state-fixture".into());
     let handler = Arc::new(
         ControlHandler::with_forwarding(registry.clone(), forwarding.clone())
-            .with_supervisor(handle),
+            .with_supervisor(handle)
+            .with_capability_config(
+                [(CATALOG_STATE_ID.to_owned(), true)],
+                BTreeMap::new(),
+            ),
     );
     // The test speaks for each inert child over an in-memory connection, so
     // neither the accepting phase nor the gap before HELLO depends on timing.
@@ -140,7 +145,17 @@ async fn catalog_state_v1_vectors() {
             policy,
         )
         .unwrap();
-    let before = module.status().unwrap();
+    let before = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = module.status().unwrap();
+            if status.process_alive && status.pid.is_some() {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the initial module did not launch");
     let (old, mut old_rx) = route_ctx(ConnectionId::new(101));
     hello_via_sink(&handler, &old, &mut old_rx, catalog_state_hello(1, "0.1.0")).await;
 
@@ -257,6 +272,9 @@ async fn catalog_state_v1_vectors() {
     handler
         .cleanup_connection(replacement.connection_id)
         .unwrap();
+    module.set_enabled(false).await.unwrap();
+    let runtime_stopped = catalog_state_reply(&handler, &client, list(10), FrameType::Response).await;
+    assert!(assert_catalog_state(&runtime_stopped, "disabled", false, "0.1.1") > after_cutoff);
     handler.cleanup_connection(client.connection_id).unwrap();
     module.stop().await.unwrap();
 
@@ -266,6 +284,7 @@ async fn catalog_state_v1_vectors() {
         ("catalog-list.accepting.reply.json", &accepting.body),
         ("catalog-list.warming.reply.json", &warming.body),
         ("catalog-list.replaced.reply.json", &recovered.body),
+        ("catalog-list.runtime-stopped.reply.json", &runtime_stopped.body),
         ("supervisor-restart.request.json", &restart.body),
         ("supervisor-restart.reply.json", &restarted.body),
         ("route-open.request.json", &open.body),

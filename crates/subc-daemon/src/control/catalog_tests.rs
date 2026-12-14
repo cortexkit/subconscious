@@ -196,6 +196,35 @@ fn catalog_cache_readiness_revision_invalidates_without_registry_generation_chan
     assert!(catalog(&handler, None).1[0].ready);
 }
 
+#[test]
+fn catalog_cache_tracks_configured_enabled_without_registry_generation_change() {
+    let registry = Arc::new(Registry::default());
+    registry
+        .register_with_control_ops(
+            manifest("declaring", PROTOCOL_VERSION),
+            PROTOCOL_VERSION,
+            ConnectionId::new(1),
+            vec![],
+        )
+        .unwrap();
+    let handler = ControlHandler::new(registry.clone()).with_capability_config(
+        [("declaring".to_owned(), true)],
+        BTreeMap::new(),
+    );
+    assert_eq!(catalog(&handler, None).1[0].configured_enabled, Some(true));
+    let generation = registry.catalog_generation().unwrap();
+    let builds = handler.catalog_cache.lock().unwrap().builds;
+
+    handler.capability_evaluator.configure(
+        [("declaring".to_owned(), false)],
+        BTreeMap::new(),
+    );
+
+    assert_eq!(registry.catalog_generation().unwrap(), generation);
+    assert_eq!(catalog(&handler, None).1[0].configured_enabled, Some(false));
+    assert_eq!(handler.catalog_cache.lock().unwrap().builds, builds + 1);
+}
+
 fn hello_declarations(entries: Value) -> Frame {
     let mut hello: Value =
         serde_json::from_slice(&hello_frame("declaring", PROTOCOL_VERSION, 1).body).unwrap();

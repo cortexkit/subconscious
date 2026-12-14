@@ -28,6 +28,31 @@ fn catalog_constructor_matches_wire_defaults() {
 }
 
 #[test]
+fn catalog_configured_enabled_decodes_and_omits_absence() {
+    let legacy: CatalogEntry = serde_json::from_value(json!({
+        "module_id": "provider", "roles": [], "control_ops": []
+    }))
+    .unwrap();
+    assert_eq!(legacy.configured_enabled, None);
+    assert!(serde_json::to_value(&legacy)
+        .unwrap()
+        .get("configured_enabled")
+        .is_none());
+
+    for enabled in [false, true] {
+        let entry = legacy.clone().with_configured_enabled(Some(enabled));
+        let wire = serde_json::to_value(&entry).unwrap();
+        assert_eq!(wire["configured_enabled"], enabled);
+        assert_eq!(
+            serde_json::from_value::<CatalogEntry>(wire)
+                .unwrap()
+                .configured_enabled,
+            Some(enabled)
+        );
+    }
+}
+
+#[test]
 fn catalog_display_name_reads_present_and_absent_fields() {
     let entry: CatalogEntry = serde_json::from_value(json!({
         "module_id": "named-provider", "display_name": "Routing",

@@ -531,6 +531,38 @@ async fn reader_skew_catalog_list_keeps_not_running_modules() {
 }
 
 #[tokio::test]
+async fn reader_skew_catalog_configured_enabled_is_optional() {
+    let (consumer, mut wire) = fixture();
+    let caller = Arc::clone(&consumer);
+    let call = tokio::spawn(async move { caller.catalog_list().await });
+    let request = wire.recv().await.unwrap().frame;
+    reply(
+        &consumer,
+        request.header.corr,
+        json!({
+            "op": "catalog.list", "generation": 7, "subc_ops": [],
+            "modules": [
+                {"module_id": "runtime-stopped", "state": "disabled", "configured_enabled": true,
+                 "roles": [], "control_ops": []},
+                {"module_id": "settings-disabled", "state": "disabled", "configured_enabled": false,
+                 "roles": [], "control_ops": []},
+                {"module_id": "legacy", "roles": [], "control_ops": []}
+            ]
+        }),
+    )
+    .await;
+    let result = call.await.unwrap().unwrap();
+    assert_eq!(
+        result
+            .modules
+            .iter()
+            .map(|entry| entry.configured_enabled)
+            .collect::<Vec<_>>(),
+        [Some(true), Some(false), None]
+    );
+}
+
+#[tokio::test]
 async fn reader_skew_catalog_capability_resolution_ignores_stopped_claimants() {
     let (consumer, mut wire) = fixture();
     let response = json!({

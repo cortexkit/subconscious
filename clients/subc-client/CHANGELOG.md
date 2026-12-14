@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.3
+
+- Read optional `CatalogEntry.configured_enabled` to distinguish settings-disabled modules from runtime stops. Older daemons and rows without a configured entry leave it absent.
+
 ## 0.29.2
 
 - Expose the declaration receipt's saved settings diagnostics on `ModuleConfig`.

@@ -100,8 +100,13 @@ Fields:
   what a provider does for the session is still decided by the stamp on its own inbound route.
 - `attributes`, settable only by the owner, anything else refused by name:
   - `federated` (optional object): paired-peer facts, required only for kind `federated` (below).
-  - `agent_id` (string): the head's agent, on every head scope. It is identity, and the value
-    today's `agentProjectId` admission fact already carries.
+  - `agent_id` (string): the head's agent, on every head scope that belongs to an agent. It is
+    identity: the same agent id the owner already used when it admitted the session. A head
+    scope with no `agent_id` is a chat with no agent behind it; prefrontal uses one for a quick
+    session, a plain chat in a project folder. Providers treat such a scope as having no agent.
+    They grant nothing per agent on it, and they keep no lasting answer (an "always allow" or a
+    standing grant), since no agent exists to carry it. The daemon accepts a head scope without
+    `agent_id`; only `delegates: true` requires one.
   - `on_behalf_of_agent` (optional string): attribution only, never authority. A provider may
     use it to choose identity-scoped presentation (bot choice, read budgets, bound repositories)
     and for logging. It must never treat it as authority to act as that agent, hand out the

@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use subc_control::{AgentCommandResources, CpuLastHour, DaemonResources, TreeReading, TreeSource};
-use subc_os::{ProcessTable, TreeUsage};
+use subc_os::{ProcessTable, ProcessTableInterest, TreeUsage};
 use subc_protocol::session::{AgentCommandFinished, AgentCommandRoot};
 
 use crate::resource_history::History;
@@ -76,9 +76,20 @@ pub(crate) struct Tracker {
 #[cfg(test)]
 #[derive(Debug)]
 struct ValidationTable {
-    table: ProcessTable,
+    input: Arc<ValidationInput>,
     first_delay: Option<Duration>,
     reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+enum ValidationInput {
+    Table(ProcessTable),
+    #[cfg(unix)]
+    Listing(
+        Vec<subc_os::ProcessMember>,
+        Arc<Mutex<Option<(usize, usize)>>>,
+    ),
 }
 
 #[derive(Clone, Copy)]
@@ -406,7 +417,7 @@ impl Tracker {
     ) -> Arc<std::sync::atomic::AtomicUsize> {
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         *self.validation_table.lock().unwrap() = Some(ValidationTable {
-            table,
+            input: Arc::new(ValidationInput::Table(table)),
             first_delay: Some(first_delay),
             reads: Arc::clone(&reads),
         });
@@ -441,26 +452,36 @@ impl Tracker {
         self.read(modules, sample, caller).await
     }
 
-    fn validation_table(&self, interest: Option<BTreeSet<u32>>) -> Option<ProcessTable> {
+    fn validation_table(&self, interest: Option<ProcessTableInterest>) -> Option<ProcessTable> {
         #[cfg(test)]
         {
             let injected = self.validation_table.lock().unwrap().as_mut().map(|read| {
                 read.reads.fetch_add(1, Ordering::SeqCst);
-                (read.table.clone(), read.first_delay.take())
+                (Arc::clone(&read.input), read.first_delay.take())
             });
-            if let Some((table, delay)) = injected {
+            if let Some((input, delay)) = injected {
                 if let Some(delay) = delay {
                     std::thread::sleep(delay);
                 }
-                return Some(table);
+                return Some(match input.as_ref() {
+                    ValidationInput::Table(table) => table.clone(),
+                    #[cfg(unix)]
+                    ValidationInput::Listing(members, counts) => {
+                        let (table, sessions, resources) =
+                            ProcessTable::from_test_listing(members, interest.as_ref());
+                        *counts.lock().unwrap() = Some((sessions, resources));
+                        table
+                    }
+                });
             }
         }
         // Declarations arriving during a walk share the next one instead of
         // each starting its own.
+        let interest = if cfg!(unix) { interest } else { None };
         self.declaration_reads
             .read(interest, |interest| {
                 match interest {
-                    Some(interest) => ProcessTable::read_for(&interest),
+                    Some(interest) => ProcessTable::read_scoped(&interest),
                     None => ProcessTable::read(),
                 }
                 .ok()
@@ -554,16 +575,21 @@ impl Tracker {
         // can cause a retry. Even a failed first read closes the finish window;
         // a later attempt cannot borrow subsequently observed CPU.
         let first_pass = receipt.finish_until.is_none();
-        let mut request = BTreeSet::new();
-        shared_reads::declaration_pids(module_pid, &batch, &mut request);
+        let mut request = shared_reads::declaration_interest(module_pid, &batch, &target);
         // A retry after this method found the state busy reuses that
         // attempt's snapshot: nothing was applied from it, its walk still
         // began after this declaration arrived, and its counter was still
         // read before that walk. A retry after a commit conflict reads again.
         let snapshot = receipt.snapshot.take().or_else(|| {
-            let interest = self.interest().map(|mut interest| {
-                interest.extend(request.iter().copied());
-                shared_reads::container_pids(&target, &mut interest);
+            let interest = self.state.try_lock().ok().map(|state| {
+                let mut interest = request.clone();
+                if let Some(module) = state.modules.get(module_id) {
+                    module.declaration_interest(&mut interest);
+                }
+                interest
+            });
+            let interest = interest.map(|mut interest| {
+                shared_reads::container_pids(&target, &mut interest.pids);
                 interest
             });
             validation::Snapshot::read_with(&target, || self.validation_table(interest))
@@ -591,8 +617,8 @@ impl Tracker {
         // State committed during the walk can name a pid the walk did not
         // examine. Retry with a walk that does, rather than answer from a
         // table that cannot speak for that pid.
-        module.interest(&mut request);
-        if !shared_reads::covers(&snapshot.table, &request) {
+        module.declaration_interest(&mut request);
+        if !snapshot.table.covers_interest(&request) {
             tracing::debug!(
                 cause = "interest",
                 phase = "declaration_table",
@@ -1068,9 +1094,10 @@ impl Tracker {
             if let Some((at, table)) = cache.as_ref() {
                 if at.elapsed() < Duration::from_secs(1)
                     && self.cached_table_covers_pending(table)
-                    && interest
-                        .as_ref()
-                        .is_none_or(|interest| shared_reads::covers(table, interest))
+                    && match interest.as_ref() {
+                        Some(interest) => shared_reads::covers(table, interest),
+                        None => !table.is_narrowed(),
+                    }
                 {
                     return Some(Arc::clone(table));
                 }

@@ -120,6 +120,32 @@ fn boot_ticks() -> u64 {
 struct Focus {
     selected: BTreeSet<u32>,
     listed: BTreeSet<u32>,
+    descendants: BTreeSet<u32>,
+    sessions: BTreeSet<u32>,
+}
+
+#[cfg(all(unix, feature = "test-support"))]
+mod test_probes;
+
+/// Queries a scoped walk must answer. A point lookup also reads its ancestors,
+/// but does not expand into their other descendants or sessions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProcessTableInterest {
+    /// Process lookups and liveness checks by PID.
+    pub pids: BTreeSet<u32>,
+    /// Roots of descendant-only tree queries.
+    pub descendants: BTreeSet<u32>,
+    /// Roots of tree queries that also include the root's session, if it leads one.
+    pub sessions: BTreeSet<u32>,
+}
+
+impl ProcessTableInterest {
+    /// Include another caller's queries without weakening any existing query.
+    pub fn merge(&mut self, other: Self) {
+        self.pids.extend(other.pids);
+        self.descendants.extend(other.descendants);
+        self.sessions.extend(other.sessions);
+    }
 }
 
 impl ProcessTable {
@@ -171,8 +197,8 @@ impl ProcessTable {
         Self::read_entries(entries)
     }
 
-    /// Read only what `interest` can reach, answering exactly as [`Self::read`]
-    /// would for every pid [`Self::covers`] accepts.
+    /// Read the session-inclusive trees rooted at `interest` and the ancestors
+    /// needed for point lookups. Each requested tree matches a full walk.
     ///
     /// One listing supplies every process's parent and start. The per-process
     /// reads (identity, session, resources and the exit fence) then cover only:
@@ -183,6 +209,15 @@ impl ProcessTable {
     /// with or without its session, and every parent an ancestry walk from a
     /// covered process can visit. Windows reads the full table.
     pub fn read_for(interest: &BTreeSet<u32>) -> io::Result<Self> {
+        Self::read_scoped(&ProcessTableInterest {
+            sessions: interest.clone(),
+            ..ProcessTableInterest::default()
+        })
+    }
+
+    /// Read the processes needed for the requested point and tree queries.
+    /// Windows reads the full table.
+    pub fn read_scoped(interest: &ProcessTableInterest) -> io::Result<Self> {
         #[cfg(unix)]
         {
             Self::read_probed(entries, &Native, Some(interest))
@@ -194,13 +229,30 @@ impl ProcessTable {
         }
     }
 
-    /// Whether queries about `pid` match a full walk. Always true for a full
+    /// Whether a point query about `pid` matches a full walk. Always true for a full
     /// table; for a narrowed one, true for examined pids and for pids the
     /// walk's listing did not contain at all.
     pub fn covers(&self, pid: u32) -> bool {
         self.focus
             .as_ref()
             .is_none_or(|focus| focus.selected.contains(&pid) || !focus.listed.contains(&pid))
+    }
+
+    /// Whether this walk covers the requested point and tree queries. Reading
+    /// a PID for a point lookup or as an ancestor does not cover its tree.
+    pub fn covers_interest(&self, interest: &ProcessTableInterest) -> bool {
+        self.focus.as_ref().is_none_or(|focus| {
+            interest.pids.iter().all(|pid| self.covers(*pid))
+                && interest.descendants.iter().all(|pid| {
+                    focus.descendants.contains(pid)
+                        || focus.sessions.contains(pid)
+                        || !focus.listed.contains(pid)
+                })
+                && interest
+                    .sessions
+                    .iter()
+                    .all(|pid| focus.sessions.contains(pid) || !focus.listed.contains(pid))
+        })
     }
 
     /// Whether this table examined only part of the host's processes.
@@ -245,7 +297,7 @@ impl ProcessTable {
     fn read_probed(
         enumerate: impl FnOnce() -> io::Result<Vec<Entry>>,
         probe: &impl Probe,
-        interest: Option<&BTreeSet<u32>>,
+        interest: Option<&ProcessTableInterest>,
     ) -> io::Result<Self> {
         let (revision, observed_at_ms, started_at) = Self::begin();
         #[cfg(target_os = "linux")]
@@ -779,22 +831,22 @@ struct Known {
     sessions: BTreeMap<u32, Option<u32>>,
 }
 
-/// Choose the processes a narrowed walk examines; see [`ProcessTable::read_for`].
+/// Choose the processes a narrowed walk examines; see [`ProcessTable::read_scoped`].
 ///
 /// A tree query rooted at `root` selects `root`, then repeatedly every member
 /// whose parent is selected or, with its session, whose session id is
 /// `root` when `root` leads its own session. It is made uncertain by an
 /// unreadable process that is selected, whose parent is selected or unknown,
 /// or, with the session, whose session is `root` or unknown. Every such
-/// process is an interest pid, a session member of an interest pid that
+/// process is a tree root, a session member of a session-scoped root that
 /// leads its session, a process with an unknown session or parent, or a
 /// descendant of one of those, so that set is examined. Adding all of their
-/// ancestors keeps every parent lookup and ancestry walk from an examined
-/// process exact too.
+/// ancestors (and those of point-only pids) keeps every parent lookup and
+/// ancestry walk from an examined process exact too.
 #[cfg(unix)]
 fn focus(
     entries: &[Entry],
-    interest: &BTreeSet<u32>,
+    interest: &ProcessTableInterest,
     probe: &impl Probe,
     known: &mut Known,
 ) -> Focus {
@@ -815,13 +867,19 @@ fn focus(
             children.entry(*parent).or_default().push(*pid);
         }
     }
-    let mut seeds: Vec<u32> = interest.iter().copied().collect();
-    seeds.extend(
-        parents
-            .iter()
-            .filter(|(_, parent)| parent.is_none())
-            .map(|(pid, _)| *pid),
-    );
+    let mut seeds: Vec<u32> = interest
+        .descendants
+        .union(&interest.sessions)
+        .copied()
+        .collect();
+    if !seeds.is_empty() {
+        seeds.extend(
+            parents
+                .iter()
+                .filter(|(_, parent)| parent.is_none())
+                .map(|(pid, _)| *pid),
+        );
+    }
     let mut session = |pid: u32| {
         *known
             .sessions
@@ -829,6 +887,7 @@ fn focus(
             .or_insert_with(|| probe.session(pid))
     };
     let leaders: BTreeSet<u32> = interest
+        .sessions
         .iter()
         .copied()
         .filter(|pid| parents.contains_key(pid))
@@ -847,6 +906,7 @@ fn focus(
             seeds.extend(children.get(&pid).into_iter().flatten().copied());
         }
     }
+    selected.extend(&interest.pids);
     let reached: Vec<u32> = selected.iter().copied().collect();
     for pid in reached {
         let mut current = parents.get(&pid).copied().flatten();
@@ -860,6 +920,8 @@ fn focus(
     Focus {
         selected,
         listed: parents.into_keys().collect(),
+        descendants: interest.descendants.clone(),
+        sessions: interest.sessions.clone(),
     }
 }
 

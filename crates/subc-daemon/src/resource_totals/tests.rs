@@ -973,6 +973,29 @@ async fn process_walk_is_shared_within_a_second() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn full_sampler_request_does_not_reuse_a_recent_narrowed_walk() {
+    let _readers = crate::subtree_resources::fault_read_guard().await;
+    let tracker = Tracker::default();
+    let interest = BTreeSet::new();
+    let narrowed = ProcessTable::read_for(&interest).unwrap();
+    assert!(narrowed.is_narrowed());
+    let reads = tracker.inject_sampler_tables_for_test([
+        narrowed,
+        ProcessTable::from_test_members(2, 2, Vec::new(), Vec::new()),
+    ]);
+    let first = tracker.table_for(Some(interest), Vec::new()).await.unwrap();
+    assert!(first.is_narrowed());
+    let full = tracker.table().await.unwrap();
+    assert!(
+        !full.is_narrowed(),
+        "a full request must not reuse a narrowed table"
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert!(Arc::ptr_eq(&full, &tracker.table().await.unwrap()));
+}
+
 #[test]
 fn command_tombstones_expire_by_age_without_a_process_table_read() {
     let root = AgentCommandRoot {

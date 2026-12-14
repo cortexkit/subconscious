@@ -386,7 +386,9 @@ fn read_identity(pid: u32) -> IdentityRead {
 }
 
 mod process_tree;
-pub use process_tree::{BirthBaseline, ProcessGroup, ProcessMember, ProcessTable, TreeUsage};
+pub use process_tree::{
+    BirthBaseline, ProcessGroup, ProcessMember, ProcessTable, ProcessTableInterest, TreeUsage,
+};
 
 /// Kernel process creation time, in milliseconds since the Unix epoch.
 ///

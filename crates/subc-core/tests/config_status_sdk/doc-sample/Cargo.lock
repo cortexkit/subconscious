@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "regex",
  "ryu",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.66"
+version = "0.1.67"
 dependencies = [
  "libc",
  "plist",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.0"
+version = "0.40.1"
 dependencies = [
  "base64 0.22.1",
  "serde",

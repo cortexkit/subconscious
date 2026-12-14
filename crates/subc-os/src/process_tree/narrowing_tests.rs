@@ -133,6 +133,14 @@ struct Walk {
 }
 
 fn walk(world: &World, interest: Option<&BTreeSet<u32>>) -> Walk {
+    let interest = interest.map(|pids| ProcessTableInterest {
+        sessions: pids.clone(),
+        ..ProcessTableInterest::default()
+    });
+    scoped_walk(world, interest.as_ref())
+}
+
+fn scoped_walk(world: &World, interest: Option<&ProcessTableInterest>) -> Walk {
     let probe = Replay::new(world);
     let entries: Vec<Entry> = world
         .iter()
@@ -308,6 +316,40 @@ fn scenario() -> World {
     stranger.identities = vec![Unknown];
     world.insert(470, stranger);
     world
+}
+
+#[test]
+fn scoped_walk_preserves_tree_answers_without_expanding_point_lookups() {
+    let world = scenario();
+    let full = walk(&world, None);
+    let mut interest = ProcessTableInterest {
+        pids: BTreeSet::from([400]),
+        descendants: BTreeSet::from([101]),
+        ..ProcessTableInterest::default()
+    };
+    let narrow = scoped_walk(&world, Some(&interest));
+    assert!(narrow.table.covers_interest(&interest));
+    assert!(narrow.examined.contains(&400) && !narrow.examined.contains(&500));
+    assert!(narrow.examined.contains(&100) && !narrow.examined.contains(&104));
+    assert!(narrow.examined.contains(&105) && narrow.examined.contains(&115));
+    assert_eq!(
+        narrow.table.tree(101, 1_010, false).map(summary),
+        full.table.tree(101, 1_010, false).map(summary)
+    );
+    let wider = ProcessTableInterest {
+        descendants: BTreeSet::from([100, 400]),
+        ..ProcessTableInterest::default()
+    };
+    assert!(!narrow.table.covers_interest(&wider));
+    interest.sessions.insert(101);
+    assert!(!narrow.table.covers_interest(&interest));
+    let session = scoped_walk(&world, Some(&interest));
+    assert!(session.table.covers_interest(&interest));
+    assert!(session.examined.contains(&104));
+    assert_eq!(
+        session.table.tree(101, 1_010, true).map(summary),
+        full.table.tree(101, 1_010, true).map(summary)
+    );
 }
 
 #[test]
@@ -595,7 +637,11 @@ fn native_narrowed_walk_cost() {
         let full_members = table.members().count();
         let narrow = Counting::new(Native);
         let began = std::time::Instant::now();
-        let table = ProcessTable::read_probed(entries, &narrow, Some(&interest)).unwrap();
+        let scope = ProcessTableInterest {
+            sessions: interest.clone(),
+            ..ProcessTableInterest::default()
+        };
+        let table = ProcessTable::read_probed(entries, &narrow, Some(&scope)).unwrap();
         times[2].push(began.elapsed().as_secs_f64() * 1e3);
         let measured_roots = interest
             .iter()

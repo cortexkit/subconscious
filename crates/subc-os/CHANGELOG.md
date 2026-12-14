@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.67
+
+- Add scoped Unix process-table walks that distinguish individual PID lookups, descendant trees, and session-inclusive trees.
+
 ## 0.1.66
 
 - Expose Windows retained-file identity, length, last-write time and change time for metadata-only change detection.

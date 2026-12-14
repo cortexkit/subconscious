@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.64.17
+
+- Agent-command declarations probe only the declaring module's accounting scope and the processes needed to verify the batch. A declaration that needs a full walk no longer widens pending scoped validations. The sampler no longer serves a narrowed cached table to a full-walk request.
+
 ## 0.64.16
 
 - Reuse unchanged settings file observations across daemon polls and desktop watches instead of rereading and revalidating their contents.

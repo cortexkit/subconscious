@@ -69,8 +69,18 @@ export async function rebuild(env: Env, fetchFn: FetchFn = fetch): Promise<Rebui
     const previous = previousEntry && !isWithheldRelease(spec, previousEntry.release, loggedTags)
       ? previousEntry
       : undefined;
-    const result = await ingestComponent(env, fetchFn, spec, refusals, loggedTags);
-    applyComponentResult(components, spec.id, previous, result);
+    let result = await ingestComponent(env, fetchFn, spec, refusals, loggedTags);
+    // Core is resolved first. Both a new entry and its fallback must be
+    // compatible with the core selected for this rebuild, not yesterday's core.
+    const coreVersion = components.core?.version;
+    if (spec.id !== "core" && result.kind === "ok" &&
+        !meetsCoreFloor(spec.id, result.entry, coreVersion, refusals)) {
+      result = { kind: "refused" };
+    }
+    const fallback = result.kind === "refused" && previous &&
+      (spec.id === "core" || meetsCoreFloor(spec.id, previous, coreVersion, refusals))
+      ? previous : undefined;
+    applyComponentResult(components, spec.id, fallback, result);
   }
 
   const doc: ReleaseIndex = {
@@ -117,6 +127,33 @@ export async function rebuild(env: Env, fetchFn: FetchFn = fetch): Promise<Rebui
     return { ok: false, error: "index_sign_verify_failed" };
   }
   return { ok: true };
+}
+
+function meetsCoreFloor(
+  component: ComponentId,
+  entry: ComponentEntry,
+  coreVersion: string | null | undefined,
+  refusals: Refusal[],
+): boolean {
+  const floor = entry.requires_core;
+  if (floor == null) return true;
+
+  const core = coreVersion == null ? null : parseSemVer(coreVersion);
+  const triplet = /^\d+\.\d+\.\d+$/.exec(floor);
+  let reason: string;
+  if (triplet?.[0] !== floor) {
+    reason = "requires_core_malformed";
+  } else if (!core) {
+    reason = `requires_core_unverifiable: requires_core ${floor}, index core ${coreVersion ?? "missing"}`;
+  } else {
+    // Like ck, compare only the numeric triplet, even for prerelease core builds.
+    const required = triplet[0].split(".").map(BigInt);
+    const order = core.core.map((part, i) => BigInt(part) - required[i]).find((delta) => delta !== 0n);
+    if (order === undefined || order > 0n) return true;
+    reason = `requires_core_above_index_core: requires_core ${floor}, index core ${coreVersion}`;
+  }
+  refuse(refusals, component, entry.release, "release-manifest.json", reason);
+  return false;
 }
 
 function isWithheldRelease(spec: ComponentSpec, tag: string, loggedTags: Set<string>): boolean {

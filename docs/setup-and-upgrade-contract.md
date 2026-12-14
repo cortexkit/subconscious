@@ -151,8 +151,11 @@ Rules:
   `release-manifest.json` (`{"requires_core": "0.17.20", "binaries": {…}}`)
   and the ingester copies it verbatim; absent means null, and null means
   no declared floor (today's behaviour). The ingester refuses a release
-  whose `requires_core` is present but not `MAJOR.MINOR.PATCH`, and
-  ignores the key on `core` itself. Why it exists: a module built against
+  whose `requires_core` is present but not `MAJOR.MINOR.PATCH`, is higher
+  than the indexed core version, or cannot be checked because the indexed
+  core version is unavailable. A previous release may be kept only if it
+  also meets this check. The ingester ignores the key on `core` itself.
+  Why it exists: a module built against
   subc-protocol ≥ 0.19 sends a HELLO that ck-subc < 0.17.20 refuses
   ("missing field `consumes`"), so placing such a module beside an old
   daemon fails at registration — a fact no release stated until now.
@@ -736,9 +739,9 @@ never by the executor:
   version (`"${XDG_DATA_HOME:-$HOME/.local/share}/cortexkit/bin/ck-subc" --version`; the catalog build when the daemon is live).
   Below the floor it refuses before downloading anything — "needs CortexKit
   X or later; CortexKit Y is installed. Run `ck upgrade` first." — because setup must not
-  silently replace the daemon to satisfy a module. A fresh `ck setup`
-  installs CortexKit from the same index first, so the floor holds by
-  construction there.
+  silently replace the daemon to satisfy a module. When setup installs
+  CortexKit from the index, it compares the module's floor with that
+  indexed CortexKit version instead.
 - Comparison is numeric on `MAJOR.MINOR.PATCH`; a `requires_core` that does
   not parse is a refusal of that module naming the malformed value (the
   ingester should have refused it; `ck` does not guess).

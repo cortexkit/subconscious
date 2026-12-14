@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.142
+
+- `ck setup` refuses to install a component whose `requires_core` floor exceeds the CortexKit version the same setup would install.
+
 ## 0.24.141
 
 - Requires subc-daemon 0.64.18 and subc-os 0.1.68 (the operator app's bundle-seal verdict is reused while the bundle is unchanged).

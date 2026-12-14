@@ -911,7 +911,19 @@ fn setup_core_floor_refusal(
         }
     };
     if core_is_being_installed {
-        return None;
+        let Some(release) = observed.available_core_version.as_deref() else {
+            return Some(format!(
+                "{name} needs CortexKit {floor} or later, but the CortexKit version in the release index could not be read"
+            ));
+        };
+        let Ok(available) = CoreVersion::from_release(release) else {
+            return Some(format!(
+                "{name} needs CortexKit {floor} or later, but the CortexKit version in the release index could not be read (`{release}`)"
+            ));
+        };
+        return (available < required).then(|| {
+            format!("{name} needs CortexKit {floor} or later, but this setup installs CortexKit {release}")
+        });
     }
     let Some(installed_text) = observed.installed_core_version.as_deref() else {
         return Some(format!(
@@ -3146,6 +3158,7 @@ mod tests {
     #[test]
     fn dry_run_and_apply_use_the_same_plan_but_only_apply_mutations() {
         let mut observed = observed_setup();
+        observed.available_core_version = Some("0.17.20".to_string());
         observed
             .requires_core
             .insert(Component::Mc, "0.17.20".to_string());
@@ -3285,44 +3298,45 @@ mod tests {
     }
 
     #[test]
-    fn fresh_setup_installs_core_before_a_floored_module_without_a_refusal() {
+    fn fresh_setup_enforces_the_index_core_floor_before_installing_the_vault() {
         let mut observed = observed_setup();
         observed
             .components
-            .insert(Component::Aft, ComponentState::Missing);
+            .insert(Component::Claustrum, ComponentState::Missing);
         observed
             .requires_core
-            .insert(Component::Aft, "0.17.20".to_string());
-        let plan = plan_setup(&observed, &SetupRequest::install(vec![Component::Aft]));
-        let core = plan
-            .operations
-            .iter()
-            .position(|operation| {
-                matches!(
-                    operation,
-                    SetupOperation::InstallComponent {
-                        component: Component::Core
-                    }
-                )
-            })
-            .expect("core install");
-        let aft = plan
-            .operations
-            .iter()
-            .position(|operation| {
-                matches!(
-                    operation,
-                    SetupOperation::InstallComponent {
-                        component: Component::Aft
-                    }
-                )
-            })
-            .expect("aft install");
-        assert!(core < aft);
-        assert!(!plan.outcomes.iter().any(|outcome| matches!(
-            outcome,
-            PlanOutcome::Refusal { .. } | PlanOutcome::TargetRefused { .. }
-        )));
+            .insert(Component::Claustrum, "0.24.123".to_string());
+        let request = SetupRequest::install(vec![Component::Claustrum]);
+        for (release, refusal_detail) in [
+            (
+                Some("0.24.99"),
+                Some("this setup installs CortexKit 0.24.99"),
+            ),
+            (None, Some("version in the release index could not be read")),
+            (Some("unknown"), Some("could not be read (`unknown`)")),
+            (Some("0.24.123"), None),
+            (Some("0.24.124"), None),
+        ] {
+            observed.available_core_version = release.map(ToOwned::to_owned);
+            let plan = plan_setup(&observed, &request);
+            let install_position = |component| {
+                plan.operations
+                    .iter()
+                    .position(|op| *op == SetupOperation::InstallComponent { component })
+            };
+            let core = install_position(Component::Core).expect("core install");
+            let vault = install_position(Component::Claustrum);
+            if let Some(detail) = refusal_detail {
+                assert!(vault.is_none(), "{release:?}: vault install was planned");
+                assert!(plan.outcomes.iter().any(|outcome| matches!(outcome,
+                    PlanOutcome::TargetRefused { component: Component::Claustrum, reason }
+                    if reason.contains("Credential Vault needs CortexKit 0.24.123 or later") && reason.contains(detail)
+                )), "{release:?}: {:?}", plan.outcomes);
+            } else {
+                assert!(plan.is_authorized(), "{release:?}: {:?}", plan.outcomes);
+                assert!(core < vault.expect("vault install"));
+            }
+        }
     }
 
     #[test]

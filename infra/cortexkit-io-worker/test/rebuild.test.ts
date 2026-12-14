@@ -119,12 +119,15 @@ describe("rebuild", () => {
   it("indexes Account's five release archives and requires_core without stores", async () => {
     const repository = "cortexkit/cortexkit-account";
     const targets = ["darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
-    const { doc } = await rebuildFixtures([{
-      repository,
-      tag: "v0.1.0",
-      zips: targets.map((target) => `ck-account-${target}.zip`),
-      manifest: { requires_core: "0.24.124" },
-    }]);
+    const { doc } = await rebuildFixtures([
+      { repository: "cortexkit/subconscious", tag: "subc-core-v0.24.125", zips: [] },
+      {
+        repository,
+        tag: "v0.1.0",
+        zips: targets.map((target) => `ck-account-${target}.zip`),
+        manifest: { requires_core: "0.24.124" },
+      },
+    ]);
 
     const entry = doc.components.account;
     expect(entry).toMatchObject({ repository, version: "0.1.0", requires_core: "0.24.124" });
@@ -608,6 +611,7 @@ describe("rebuild", () => {
 
   it("copies a valid module requires_core and writes null when it is absent", async () => {
     const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/subconscious", tag: "subc-core-v0.17.20-rc.1", zips: [] },
       {
         repository: "cortexkit/aft",
         tag: "v1.0.0",
@@ -624,6 +628,67 @@ describe("rebuild", () => {
     expect(doc.components.aft.requires_core).toBe("0.17.20");
     expect(doc.components.synapse.requires_core).toBeNull();
     expect(refusals).toEqual([]);
+  });
+
+  it("refuses an above-core release and keeps its compatible previous entry", async () => {
+    const core = { repository: "cortexkit/subconscious", tag: "subc-core-v0.24.99", zips: [] };
+    const vault = {
+      repository: "cortexkit/claustrum", tag: "v0.4.0", zips: ["ck-claustrum-linux-x64.zip"],
+      manifest: { requires_core: "0.24.99" },
+    };
+    const previous = await rebuildFixtures([core, vault]);
+    const { doc, refusals } = await rebuildFixtures([
+      core,
+      { ...vault, tag: "v0.5.0", manifest: { requires_core: "0.24.123" } },
+    ]);
+
+    expect(doc.components.claustrum).toEqual(previous.doc.components.claustrum);
+    expect(refusals).toEqual([
+      expect.objectContaining({
+        component: "claustrum",
+        tag: "v0.5.0",
+        asset: "release-manifest.json",
+        reason: "requires_core_above_index_core: requires_core 0.24.123, index core 0.24.99",
+      }),
+    ]);
+  });
+
+  it("omits a previous release when its floor exceeds the rebuilt core", async () => {
+    const core = { repository: "cortexkit/subconscious", tag: "subc-core-v0.24.123", zips: [] };
+    const aft = {
+      repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"],
+      manifest: { requires_core: "0.24.123" },
+    };
+    const previous = await rebuildFixtures([core, aft]);
+    expect(previous.doc.components.aft.release).toBe("v1.0.0");
+    const { doc, refusals } = await rebuildFixtures([
+      { ...core, tag: "subc-core-v0.24.99" },
+      { ...aft, tag: "v1.1.0", manifest: { requires_core: "invalid" } },
+    ]);
+
+    expect(doc.components.aft).toBeUndefined();
+    expect(refusals).toEqual([
+      expect.objectContaining({
+        component: "aft", tag: "v1.0.0",
+        reason: "requires_core_above_index_core: requires_core 0.24.123, index core 0.24.99",
+      }),
+      expect.objectContaining({ component: "aft", tag: "v1.1.0", reason: "requires_core_malformed" }),
+    ]);
+  });
+
+  it("refuses a module floor when there is no indexed core version", async () => {
+    const { doc, refusals } = await rebuildFixtures([{
+      repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"],
+      manifest: { requires_core: "0.24.123" },
+    }]);
+
+    expect(doc.components.aft).toBeUndefined();
+    expect(refusals).toEqual([
+      expect.objectContaining({
+        component: "aft", tag: "v1.0.0",
+        reason: "requires_core_unverifiable: requires_core 0.24.123, index core missing",
+      }),
+    ]);
   });
 
   it("refuses a malformed module requires_core by manifest name and reason", async () => {

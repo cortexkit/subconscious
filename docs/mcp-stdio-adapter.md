@@ -92,15 +92,29 @@ replies disclose nothing.
 
 ## Server registry (config)
 
-One file: `$XDG_CONFIG_HOME/cortexkit/mcp-servers.jsonc`, overridable with `--config <path>`
-(tests/rigs use the same `XDG_CONFIG_HOME` injection pattern as the existing integration
-harnesses). No hot reload; restart is the config-change path — therefore the config is IMMUTABLE
-PER PROCESS, which the cache section relies on.
+The daemon-managed user file is `$XDG_CONFIG_HOME/cortexkit/mcp-stdio-adapter.jsonc`. The adapter
+migrates the legacy `mcp-servers.jsonc` file into it. Approved changes apply live: changing a
+server restarts only that server when it has a live child, while cold servers start on demand.
 
-Per server: `command`, `args`, `cwd`, `env` (map, below), `idle_ttl_ms` (absent/0 = 300000),
+Per server: `command`, `args`, `access`, `folders`, `cwd`, `env` (map, below), `idle_ttl_ms` (absent/0 = 300000),
 `disabled`, `deadline_ms` (default 120000), `frame_ceiling_bytes` (default 4 MiB), `cache_tools_list`
 (default true).
 
+- **Access and folders:** `access` is `full` (the backward-compatible default), `folders_internet`
+  or `folders_offline`. `folders` is a duplicate-free list of absolute folder paths and defaults to
+  `[]`. Moving Access toward `folders_offline` or removing a folder tightens the setting and needs
+  no review; widening Access or adding a folder requires settings review. Safety-level presets do
+  not set a server's Access; each server's Access is chosen per server. Changes to `access`,
+  `folders` or `cwd` restart that server.
+- **Restricted starts fail closed:** the shared sandbox launcher is not shipped yet, so both
+  restricted Access values refuse with `launcher_missing` (`access_unavailable` on Windows), and
+  the program is never spawned unconfined. With selected folders, `cwd` must canonicalize to one
+  of those folders or a descendant; without an explicit `cwd`, the first folder is used. With no
+  selected folders, `cwd` must be unset and the working folder is the private temporary folder.
+  A bad `cwd` refuses with `cwd_outside_folders`.
+- **Private temporary folder:** restricted starts use `<adapter data>/servers/<slug>/tmp`, created
+  owner-only (`0700`) and emptied at each start. It is the child's `TMPDIR`; with no selected
+  folders it is also the working folder.
 - **Env map (ruled):** explicit per-variable tagged map — `{"VAR": {"handle": "<claustrum handle>"}}`
   for vault-resolved secrets, `{"VAR": {"value": "<literal>"}}` for non-secret literals. Exactly one
   tag per variable. A `value` whose content pattern-matches the handle namespace is REFUSED at parse

@@ -31,6 +31,8 @@ TypeScript SDK tests. The daemon's own fleet samples are under "Fleet settings".
 | `schema-setting-levels.reply.json` | A tagged leaf, group, tagged union, and array; one group child inherits the level and the other declares a more technical level |
 | `schema-safety-marks.request.json` | Read the built-in daemon schema |
 | `schema-safety-marks.reply.json` | The daemon's five marked settings and their level values and lines |
+| `schema-mcp-access.request.json` | Read the MCP stdio adapter's schema |
+| `schema-mcp-access.reply.json` | Per-server Access's ordered raising bound and the subset-only selected folder list |
 | `schema-titled-values.request.json` | Read a schema with human-readable labels for a closed string setting |
 | `schema-titled-values.reply.json` | The `/flow_install/self` setting with a titled `oneOf`, an optional branch description, and its default |
 | `schema-dependencies.request.json` | Read a schema with capability, visibility, platform, hidden-setting, and fleet hints |

@@ -1,6 +1,12 @@
 #![cfg(target_os = "linux")]
 
-use std::{fs, path::Path, process::Command, sync::Arc, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::Duration,
+};
 
 use cortexkit_test_support::{ckdev_binary, ScratchDir};
 use serde_json::{json, Value};
@@ -28,6 +34,8 @@ fn managed_gate_keeps_the_approved_child_until_the_user_approves_the_change() {
         "logs",
         "config/cortexkit",
         "authority",
+        "first",
+        "second",
     ] {
         fs::create_dir_all(rig.join(folder)).unwrap();
     }
@@ -41,10 +49,19 @@ fn managed_gate_keeps_the_approved_child_until_the_user_approves_the_change() {
     fs::write(config.join("subc.jsonc"), daemon.to_string()).unwrap();
     fs::write(
         config.join("mcp-servers.jsonc"),
-        json!({"fixture": server(env!("CARGO_BIN_EXE_fake-mcp-child"), "old")}).to_string(),
+        json!({"fixture": server(
+            env!("CARGO_BIN_EXE_fake-mcp-child"),
+            "old",
+            &[rig.join("first"), rig.join("second")],
+        )})
+        .to_string(),
     )
     .unwrap();
-    fs::write(rig.join("operator"), "approve\n".repeat(2)).unwrap();
+    // The test authenticates as a desktop role but not as an attested desktop
+    // binary, so its applies use the daemon's scripted operator replies. The
+    // assertions below check `tightening_only`: an attested desktop applies
+    // those plans without an operator reply, while other plans require review.
+    fs::write(rig.join("operator"), "approve\n".repeat(5)).unwrap();
     let output = Command::new(executable)
         .args([
             "--exact",
@@ -71,8 +88,8 @@ fn managed_gate_keeps_the_approved_child_until_the_user_approves_the_change() {
     );
 }
 
-fn server(command: &str, level: &str) -> Value {
-    json!({"command":command,"env":{"LEVEL":{"value":level}}})
+fn server(command: &str, level: &str, folders: &[PathBuf]) -> Value {
+    json!({"command":command,"access":"full","folders":folders,"env":{"LEVEL":{"value":level}}})
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -132,6 +149,9 @@ async fn check_gate(client: &SubcConsumer, connection: &Path, root: &Path) {
         .await
         .unwrap();
     wait_for_child(client, "old").await;
+    let schema_request = json!({"op":"config.schema","module_id":ADAPTER});
+    let schema_reply = rpc(&mut desk, 90, schema_request.clone()).await;
+    access_schema_sample(&schema_request, &schema_reply);
     let legacy = root.join("config/cortexkit/mcp-servers.jsonc");
     let user = root.join("config/cortexkit/mcp-stdio-adapter.jsonc");
     assert!(!legacy.exists());
@@ -150,7 +170,12 @@ async fn check_gate(client: &SubcConsumer, connection: &Path, root: &Path) {
     fs::remove_file(&user).unwrap();
     fs::write(
         &legacy,
-        json!({"fixture":server(replacement.to_str().unwrap(), "new")}).to_string(),
+        json!({"fixture":server(
+            replacement.to_str().unwrap(),
+            "new",
+            &[root.join("first"), root.join("second")],
+        )})
+        .to_string(),
     )
     .unwrap();
     client.supervisor_restart(ADAPTER, None).await.unwrap();
@@ -178,6 +203,151 @@ async fn check_gate(client: &SubcConsumer, connection: &Path, root: &Path) {
     assert_eq!(approved["generation"], 2, "{approved}");
     let after_approval = wait_for_child(client, "new").await;
     assert_ne!(after_approval["pid"], original["pid"]);
+    wait_for_active(&mut desk, 2).await;
+
+    let first = root.join("first");
+    let second = root.join("second");
+    let (removed, _) =
+        plan_capture_edit(&mut desk, 6, &user, "folders", json!([first.clone()])).await;
+    assert_plan_direction(&removed, "/servers/fixture/folders", "tightens", true);
+    let applied = rpc(
+        &mut desk,
+        7,
+        json!({"op":"config.apply","digest":removed["digest"]}),
+    )
+    .await;
+    assert_eq!(applied["generation"], 3, "{applied}");
+    wait_for_active(&mut desk, 3).await;
+
+    let (restricted, _) =
+        plan_capture_edit(&mut desk, 8, &user, "access", json!("folders_internet")).await;
+    assert_plan_direction(&restricted, "/servers/fixture/access", "tightens", true);
+    let applied = rpc(
+        &mut desk,
+        9,
+        json!({"op":"config.apply","digest":restricted["digest"]}),
+    )
+    .await;
+    assert_eq!(applied["generation"], 4, "{applied}");
+    wait_for_active(&mut desk, 4).await;
+
+    let (offline, _) =
+        plan_capture_edit(&mut desk, 10, &user, "access", json!("folders_offline")).await;
+    assert_plan_direction(&offline, "/servers/fixture/access", "tightens", true);
+    let applied = rpc(
+        &mut desk,
+        11,
+        json!({"op":"config.apply","digest":offline["digest"]}),
+    )
+    .await;
+    assert_eq!(applied["generation"], 5, "{applied}");
+    wait_for_active(&mut desk, 5).await;
+
+    for (correlation, access) in [(12, "folders_internet"), (13, "full")] {
+        let (widened, approved_bytes) =
+            plan_capture_edit(&mut desk, correlation, &user, "access", json!(access)).await;
+        assert_plan_direction(&widened, "/servers/fixture/access", "loosens", false);
+        let discarded = rpc(
+            &mut desk,
+            correlation + 10,
+            json!({"op":"config.plan_discard","digest":widened["digest"]}),
+        )
+        .await;
+        assert_eq!(discarded["op"], "config.plan_discard");
+        fs::write(&user, approved_bytes).unwrap();
+    }
+    let (added, approved_bytes) = plan_capture_edit(
+        &mut desk,
+        14,
+        &user,
+        "folders",
+        json!([first.clone(), second.clone()]),
+    )
+    .await;
+    assert_plan_direction(&added, "/servers/fixture/folders", "loosens", false);
+    let discarded = rpc(
+        &mut desk,
+        24,
+        json!({"op":"config.plan_discard","digest":added["digest"]}),
+    )
+    .await;
+    assert_eq!(discarded["op"], "config.plan_discard");
+    fs::write(&user, approved_bytes).unwrap();
+}
+
+async fn wait_for_active(desk: &mut UnixStream, generation: u64) {
+    loop {
+        let reply = rpc(desk, 100 + generation, json!({"op":"config.modules"})).await;
+        let row = reply["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["module_id"] == ADAPTER)
+            .unwrap();
+        if row["active_generation"] == generation
+            && row["approved_generation"] == generation
+            && row["status"] == "adopted"
+        {
+            return;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn plan_capture_edit(
+    desk: &mut UnixStream,
+    correlation: u64,
+    user: &Path,
+    field: &str,
+    value: Value,
+) -> (Value, Vec<u8>) {
+    let approved = fs::read(user).unwrap();
+    let mut document: Value = serde_json::from_slice(&approved).unwrap();
+    document["servers"]["fixture"][field] = value;
+    fs::write(user, serde_json::to_vec(&document).unwrap()).unwrap();
+    let reply = rpc(desk, correlation, json!({"op":"config.plan"})).await;
+    assert!(
+        reply["view"]["digest"].is_string(),
+        "capture {field} at correlation {correlation}: {reply}"
+    );
+    (reply["view"].clone(), approved)
+}
+
+fn assert_plan_direction(view: &Value, path: &str, direction: &str, tightening: bool) {
+    assert_eq!(
+        view["tightening_only"].as_bool().unwrap_or(false),
+        tightening,
+        "{view}"
+    );
+    let row = view["field_directions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["path"] == path)
+        .unwrap_or_else(|| panic!("missing direction for {path}: {view}"));
+    assert_eq!(row["direction"], direction);
+}
+
+fn access_schema_sample(request: &Value, reply: &Value) {
+    let directory =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-settings-v1");
+    for (name, value) in [
+        ("schema-mcp-access.request.json", request),
+        ("schema-mcp-access.reply.json", reply),
+    ] {
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            let mut bytes = serde_json::to_vec_pretty(value).unwrap();
+            bytes.push(b'\n');
+            fs::write(directory.join(name), bytes).unwrap();
+        } else {
+            // Compare values, not bytes: member order depends on whether the
+            // build enables serde_json's `preserve_order`, which a workspace
+            // build can turn on through another member.
+            let recorded: Value =
+                serde_json::from_slice(&fs::read(directory.join(name)).unwrap()).unwrap();
+            assert_eq!(&recorded, value, "{name}");
+        }
+    }
 }
 
 async fn rpc(desk: &mut UnixStream, corr: u64, request: Value) -> Value {

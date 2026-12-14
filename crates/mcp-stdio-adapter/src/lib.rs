@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod access;
 pub mod adapter;
 pub mod attestation;
 pub mod constants;

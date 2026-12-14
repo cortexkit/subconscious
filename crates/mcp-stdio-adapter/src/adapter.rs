@@ -33,6 +33,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    access::{self, StartPreparation, StartRefusal},
     constants::{
         BASE_ENV_KEYS, CHILD_EARLY_EXIT_MS, DEFAULT_MAX_CHILDREN, EVICTION_GRACE_MS,
         SPAWN_ATTEMPT_BUDGET, SPAWN_INITIALIZE_BUDGET_MS, SPAWN_RETRY_COOLDOWN_MS,
@@ -245,6 +246,19 @@ impl AdapterHandler {
         resolver: Arc<dyn CredentialResolver>,
         settings: LifecycleSettings,
     ) -> Self {
+        let data_dir = PathBuf::from(cortexkit_store_types::resolve_data_home())
+            .join("cortexkit")
+            .join(settings::MODULE_ID);
+        Self::with_resolver_in_data_dir(registry, resolver, settings, data_dir)
+    }
+
+    #[doc(hidden)]
+    pub fn with_resolver_in_data_dir(
+        registry: ServerRegistry,
+        resolver: Arc<dyn CredentialResolver>,
+        settings: LifecycleSettings,
+        data_dir: PathBuf,
+    ) -> Self {
         let metrics = Arc::new(HealthMetrics::default());
         Self {
             metrics: Arc::clone(&metrics),
@@ -257,17 +271,19 @@ impl AdapterHandler {
             ),
             registry_ready: AtomicBool::new(true),
             updating: AsyncMutex::new(()),
-            lifecycle: Arc::new(ChildLifecycle::new(metrics, resolver, settings)),
+            lifecycle: Arc::new(ChildLifecycle::new(metrics, resolver, settings, data_dir)),
             user_settings: None,
             config_state: Mutex::new(None),
         }
     }
 
     pub fn managed(user_settings: UserSettings, resolver: Arc<dyn CredentialResolver>) -> Self {
-        let mut handler = Self::with_resolver(
+        let data_dir = user_settings.data_dir().to_path_buf();
+        let mut handler = Self::with_resolver_in_data_dir(
             ServerRegistry::default(),
             resolver,
             LifecycleSettings::default(),
+            data_dir,
         );
         handler.user_settings = Some(user_settings);
         handler.registry_ready = AtomicBool::new(false);
@@ -530,6 +546,7 @@ struct ChildLifecycle {
     metrics: Arc<HealthMetrics>,
     resolver: Arc<dyn CredentialResolver>,
     settings: LifecycleSettings,
+    data_dir: PathBuf,
     slots: Mutex<BTreeMap<String, Arc<ServerSlot>>>,
     cached_tools: Mutex<BTreeMap<(String, Option<String>), CachedTools>>,
     capacity: Arc<Semaphore>,
@@ -541,11 +558,13 @@ impl ChildLifecycle {
         metrics: Arc<HealthMetrics>,
         resolver: Arc<dyn CredentialResolver>,
         settings: LifecycleSettings,
+        data_dir: PathBuf,
     ) -> Self {
         Self {
             metrics,
             resolver,
             settings,
+            data_dir,
             slots: Mutex::new(BTreeMap::new()),
             cached_tools: Mutex::new(BTreeMap::new()),
             capacity: Arc::new(Semaphore::new(DEFAULT_MAX_CHILDREN as usize)),
@@ -608,7 +627,7 @@ impl ChildLifecycle {
         let mut state = slot.state.lock().await;
         let deadline = Instant::now() + Duration::from_millis(config.deadline_ms);
         if self
-            .ensure_child(&config, &mut state, deadline, Some(permit))
+            .ensure_child(server, &config, &mut state, deadline, Some(permit))
             .await
             .is_ok()
         {
@@ -680,7 +699,7 @@ impl ChildLifecycle {
             () = cancel.cancelled() => return Err(LifecycleError::ChildUnresponsive),
         };
         let spawned_at = self
-            .ensure_child(config, &mut state, deadline, None)
+            .ensure_child(server, config, &mut state, deadline, None)
             .await?;
         // Capture the handshake cost before writing the tool request. Vendor
         // execution latency must not be attributed to the adapter's cold start.
@@ -762,6 +781,7 @@ impl ChildLifecycle {
 
     async fn ensure_child(
         self: &Arc<Self>,
+        server: &str,
         config: &ServerConfig,
         state: &mut SlotState,
         deadline: Instant,
@@ -800,6 +820,39 @@ impl ChildLifecycle {
             state.cooldown_until = None;
         }
 
+        let preparation = match access::prepare(server, config, &self.data_dir) {
+            Ok(preparation) => preparation,
+            Err(refusal) => {
+                let cause = match refusal {
+                    StartRefusal::CwdOutsideFolders => SpawnFailureCause::CwdOutsideFolders,
+                    StartRefusal::AccessUnavailable => SpawnFailureCause::AccessUnavailable,
+                    StartRefusal::SandboxFailed => SpawnFailureCause::SandboxFailed,
+                };
+                let retry_after_ms = self.record_failed_attempt(state, cause);
+                return Err(LifecycleError::SpawnFailed {
+                    cause,
+                    retry_after_ms,
+                    env_var: None,
+                });
+            }
+        };
+        let StartPreparation {
+            working_folder,
+            temporary_folder,
+            requires_launcher,
+        } = preparation;
+        if requires_launcher {
+            // This is the single launch integration point for restricted Access.
+            // Until the launcher exists, fail closed instead of using this command.
+            let retry_after_ms =
+                self.record_failed_attempt(state, SpawnFailureCause::LauncherMissing);
+            return Err(LifecycleError::SpawnFailed {
+                cause: SpawnFailureCause::LauncherMissing,
+                retry_after_ms,
+                env_var: None,
+            });
+        }
+
         let capacity = match reserved {
             Some(permit) => permit,
             None => self.reserve_capacity().await?,
@@ -832,8 +885,11 @@ impl ChildLifecycle {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        if let Some(cwd) = &config.cwd {
+        if let Some(cwd) = &working_folder {
             command.current_dir(cwd);
+        }
+        if let Some(temporary_folder) = &temporary_folder {
+            command.env("TMPDIR", temporary_folder);
         }
         let (mut child, tree) = match spawn_contained(&mut command).await {
             Ok(child) => child,
@@ -1247,6 +1303,9 @@ impl LifecycleError {
                     "cause": cause.as_str(),
                     "retry_after_ms": retry_after_ms,
                 });
+                if cause.is_start_refusal() {
+                    detail["reason"] = Value::String(cause.as_str().to_string());
+                }
                 if let Some(variable) = env_var {
                     detail["env_var"] = Value::String(variable);
                 }
@@ -1299,6 +1358,10 @@ enum SpawnFailureCause {
     InitializeTimeout,
     CredentialResolution,
     EarlyExit,
+    CwdOutsideFolders,
+    AccessUnavailable,
+    SandboxFailed,
+    LauncherMissing,
 }
 
 impl SpawnFailureCause {
@@ -1308,7 +1371,21 @@ impl SpawnFailureCause {
             Self::InitializeTimeout => "initialize_timeout",
             Self::CredentialResolution => "credential_resolution",
             Self::EarlyExit => "early_exit",
+            Self::CwdOutsideFolders => "cwd_outside_folders",
+            Self::AccessUnavailable => "access_unavailable",
+            Self::SandboxFailed => "sandbox_failed",
+            Self::LauncherMissing => "launcher_missing",
         }
+    }
+
+    fn is_start_refusal(self) -> bool {
+        matches!(
+            self,
+            Self::CwdOutsideFolders
+                | Self::AccessUnavailable
+                | Self::SandboxFailed
+                | Self::LauncherMissing
+        )
     }
 }
 

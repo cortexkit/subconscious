@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.31
+
+- Add per-server `access` and `folders` settings with directional review bounds and live restart.
+- Validate restricted working folders and prepare a private, empty `TMPDIR`; until the sandbox launcher ships, restricted starts refuse closed without executing the server.
+
 ## 0.8.30
 
 - Tests build against subc-daemon 0.66.0. No runtime change.

@@ -129,6 +129,7 @@ fn main() {
             Some("tools/call") => json!({
                 "echo": request.get("params").cloned().unwrap_or(Value::Null),
                 "environment": environment,
+                "working_folder": std::env::current_dir().unwrap(),
                 "pid": std::process::id(),
             }),
             _ => json!({"unexpected_method": method}),

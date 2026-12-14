@@ -1,0 +1,220 @@
+{
+  "module_id": "mcp-stdio-adapter",
+  "op": "config.schema",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "servers": {
+        "default": {},
+        "description": "Third-party MCP servers available to the adapter",
+        "patternProperties": {
+          "^[a-z0-9-]{1,64}$": {
+            "properties": {
+              "access": {
+                "default": "full",
+                "description": "Whether the server runs as you or can write only to selected folders, with or without internet access",
+                "enum": [
+                  "full",
+                  "folders_internet",
+                  "folders_offline"
+                ],
+                "title": "Access",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-bound": "raise_only",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-ordering": [
+                  "full",
+                  "folders_internet",
+                  "folders_offline"
+                ]
+              },
+              "args": {
+                "default": [],
+                "description": "Arguments passed to the program",
+                "items": {
+                  "description": "Program argument",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                },
+                "title": "Arguments",
+                "type": "array",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              },
+              "cache_tools_list": {
+                "default": true,
+                "description": "Cache successful tool listings",
+                "title": "Cache tool list",
+                "type": "boolean",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              },
+              "command": {
+                "description": "Program to launch",
+                "title": "Program",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-required": true
+              },
+              "cwd": {
+                "description": "Working directory for the program",
+                "title": "Working folder",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-kind": "path",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-path": "folder",
+                "x-ck-required": false
+              },
+              "deadline_ms": {
+                "default": 120000,
+                "description": "Milliseconds allowed for a request; zero uses the default",
+                "minimum": 0,
+                "title": "Request deadline (ms)",
+                "type": "integer",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              },
+              "disabled": {
+                "default": false,
+                "description": "Prevent this server from starting",
+                "title": "Disabled",
+                "type": "boolean",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              },
+              "env": {
+                "default": {},
+                "description": "Environment variables passed to the program",
+                "patternProperties": {
+                  "^[^=\\u0000]+$": {
+                    "properties": {
+                      "credential_ref": {
+                        "description": "Vault credential to resolve when the child starts",
+                        "title": "Vault credential",
+                        "type": "object",
+                        "x-ck-apply": "live",
+                        "x-ck-kind": "credential_ref",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "value": {
+                        "description": "Ordinary non-secret environment value",
+                        "title": "Value",
+                        "type": "string",
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ],
+                        "x-ck-required": false
+                      }
+                    },
+                    "title": "Variable",
+                    "type": "object",
+                    "unevaluatedProperties": false,
+                    "x-ck-apply": "live",
+                    "x-ck-layers": [
+                      "user"
+                    ]
+                  }
+                },
+                "title": "Environment",
+                "type": "object",
+                "unevaluatedProperties": false,
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              },
+              "folders": {
+                "default": [],
+                "description": "Absolute folders the server may write to when Access is limited",
+                "items": {
+                  "description": "Absolute folder path",
+                  "pattern": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-kind": "path",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-path": "folder",
+                  "x-ck-required": false
+                },
+                "title": "Folders",
+                "type": "array",
+                "uniqueItems": true,
+                "x-ck-apply": "live",
+                "x-ck-bound": "subset_only",
+                "x-ck-layers": [
+                  "user"
+                ]
+              },
+              "frame_ceiling_bytes": {
+                "default": 4194304,
+                "description": "Maximum size of a child reply frame in bytes",
+                "minimum": 0,
+                "title": "Largest reply (bytes)",
+                "type": "integer",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              },
+              "idle_ttl_ms": {
+                "default": 300000,
+                "description": "Milliseconds before stopping an idle server; zero uses the default",
+                "minimum": 0,
+                "title": "Idle stop (ms)",
+                "type": "integer",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              }
+            },
+            "title": "Server",
+            "type": "object",
+            "unevaluatedProperties": false,
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        },
+        "title": "Servers",
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ]
+      }
+    },
+    "title": "MCP Servers",
+    "type": "object",
+    "unevaluatedProperties": false
+  },
+  "schema_digest": "sha256:53327f70bc9da2d0493ebdf8fed9576a81227b1c27ce196b94ed22efbe487c8b"
+}

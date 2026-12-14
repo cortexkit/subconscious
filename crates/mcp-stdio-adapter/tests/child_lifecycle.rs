@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -755,4 +755,195 @@ async fn managed_settings_restarts_only_changed_live_children_and_retires_old_ca
     );
     call(&handler, "cold", "tools/call", json!({})).await;
     assert_eq!(handler.metrics().snapshot()["spawns_total"], 6);
+}
+
+#[tokio::test]
+async fn full_access_keeps_the_configured_cwd_and_ignores_folder_restrictions() {
+    let root = cortexkit_test_support::ScratchDir::new("mcp-full-access-child");
+    let working = root.join("working");
+    std::fs::create_dir(&working).unwrap();
+    let inherited_tmpdir = std::env::var("TMPDIR").ok();
+    let handler = AdapterHandler::with_resolver_in_data_dir(
+        registry(json!({"fixture": {
+            "command": fixture_path(),
+            "access": "full",
+            "folders": [root.join("missing-folder")],
+            "cwd": working.clone(),
+        }})),
+        Arc::new(MissingResolver),
+        test_settings(),
+        root.join("data"),
+    );
+
+    let reply = call(&handler, "fixture", "tools/call", json!({})).await;
+
+    // Compare resolved paths: on Windows the child may report a short (8.3)
+    // form while canonicalize returns the verbatim long form.
+    let reported = PathBuf::from(reply["payload"]["working_folder"].as_str().unwrap());
+    assert_eq!(
+        reported.canonicalize().unwrap(),
+        working.canonicalize().unwrap()
+    );
+    assert_eq!(
+        reply["payload"]["environment"]
+            .get("TMPDIR")
+            .and_then(Value::as_str),
+        inherited_tmpdir.as_deref()
+    );
+    assert!(!root.join("data").exists());
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn restricted_access_refuses_launcher_missing_without_spawning_the_program() {
+    let root = cortexkit_test_support::ScratchDir::new("mcp-launcher-missing");
+    let selected = root.join("selected");
+    std::fs::create_dir(&selected).unwrap();
+    let events = root.join("events.jsonl");
+
+    for access in ["folders_internet", "folders_offline"] {
+        let handler = AdapterHandler::with_resolver_in_data_dir(
+            registry(json!({"fixture": {
+                "command": fixture_path(),
+                "access": access,
+                "folders": [selected.clone()],
+                "env": {"FIXTURE_EVENTS_PATH": {"value": events.to_string_lossy()}},
+            }})),
+            Arc::new(MissingResolver),
+            test_settings(),
+            root.join("data"),
+        );
+
+        let (code, detail) = refusal(&handler, "fixture", "tools/list").await;
+
+        assert_eq!(code, "spawn_failed");
+        assert_eq!(detail["cause"], "launcher_missing");
+        assert_eq!(detail["reason"], "launcher_missing");
+        assert_eq!(handler.metrics().snapshot()["spawns_total"], 0);
+        assert_eq!(handler.metrics().snapshot()["children_live"], 0);
+        assert!(!events.exists(), "the restricted program was executed");
+        assert!(root.join("data/servers/fixture/tmp").is_dir());
+    }
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn cwd_outside_selected_folders_is_refused_without_spawning_the_program() {
+    let root = cortexkit_test_support::ScratchDir::new("mcp-cwd-refusal");
+    let selected = root.join("selected");
+    let outside = root.join("outside");
+    std::fs::create_dir(&selected).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let events = root.join("events.jsonl");
+    let handler = AdapterHandler::with_resolver_in_data_dir(
+        registry(json!({"fixture": {
+            "command": fixture_path(),
+            "access": "folders_internet",
+            "folders": [selected],
+            "cwd": outside,
+            "env": {"FIXTURE_EVENTS_PATH": {"value": events.to_string_lossy()}},
+        }})),
+        Arc::new(MissingResolver),
+        test_settings(),
+        root.join("data"),
+    );
+
+    let (code, detail) = refusal(&handler, "fixture", "tools/list").await;
+
+    assert_eq!(code, "spawn_failed");
+    assert_eq!(detail["cause"], "cwd_outside_folders");
+    assert_eq!(detail["reason"], "cwd_outside_folders");
+    assert_eq!(handler.metrics().snapshot()["spawns_total"], 0);
+    assert!(!events.exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn restricted_access_is_refused_as_unavailable_on_windows_without_spawning() {
+    let root = cortexkit_test_support::ScratchDir::new("mcp-windows-access-refusal");
+    let handler = AdapterHandler::with_resolver_in_data_dir(
+        registry(json!({"fixture": {
+            "command": fixture_path(),
+            "access": "folders_internet",
+        }})),
+        Arc::new(MissingResolver),
+        test_settings(),
+        root.join("data"),
+    );
+
+    let (code, detail) = refusal(&handler, "fixture", "tools/list").await;
+
+    assert_eq!(code, "spawn_failed");
+    assert_eq!(detail["cause"], "access_unavailable");
+    assert_eq!(detail["reason"], "access_unavailable");
+    assert_eq!(handler.metrics().snapshot()["spawns_total"], 0);
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn changing_access_folders_or_cwd_restarts_a_live_server() {
+    use subc_client_rs::{
+        config::{ConfigStatus, ConfigView},
+        ModuleHandler,
+    };
+
+    let root = cortexkit_test_support::ScratchDir::new("mcp-access-live-restart");
+    let first = root.join("first");
+    let second = root.join("second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let initial = json!({
+        "command": fixture_path(),
+        "access": "full",
+        "folders": [first.clone()],
+        "cwd": first.clone(),
+    });
+    let handler = AdapterHandler::with_resolver_in_data_dir(
+        registry(json!({"fixture":initial.clone()})),
+        Arc::new(MissingResolver),
+        LifecycleSettings {
+            idle_ttl_override: None,
+            ..test_settings()
+        },
+        root.join("data"),
+    );
+    let original = call(&handler, "fixture", "tools/call", json!({})).await;
+    let apply = |generation, server: Value| {
+        let view = ConfigView::new(
+            generation,
+            json!({"servers":{"fixture":server}}),
+            BTreeMap::new(),
+            vec![],
+            ConfigStatus::Active,
+        );
+        handler.config_apply(view)
+    };
+
+    let mut changed = initial.clone();
+    changed["folders"] = json!([first.clone(), second.clone()]);
+    apply(1, changed.clone()).await.unwrap();
+    assert_eq!(handler.metrics().snapshot()["spawns_total"], 2);
+    let folder_change = call(&handler, "fixture", "tools/call", json!({})).await;
+    assert_ne!(original["payload"]["pid"], folder_change["payload"]["pid"]);
+
+    changed["cwd"] = json!(second.clone());
+    apply(2, changed.clone()).await.unwrap();
+    assert_eq!(handler.metrics().snapshot()["spawns_total"], 3);
+    let cwd_change = call(&handler, "fixture", "tools/call", json!({})).await;
+    assert_ne!(
+        folder_change["payload"]["pid"],
+        cwd_change["payload"]["pid"]
+    );
+    assert_eq!(
+        cwd_change["payload"]["working_folder"],
+        json!(second.canonicalize().unwrap())
+    );
+
+    changed["access"] = json!("folders_internet");
+    apply(3, changed).await.unwrap();
+    assert_eq!(handler.metrics().snapshot()["spawns_total"], 3);
+    assert_eq!(handler.metrics().snapshot()["children_live"], 0);
+    let (code, detail) = refusal(&handler, "fixture", "tools/list").await;
+    assert_eq!(code, "spawn_failed");
+    assert_eq!(detail["reason"], "launcher_missing");
 }

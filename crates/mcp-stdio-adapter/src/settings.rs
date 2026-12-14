@@ -60,7 +60,28 @@ static DECLARED_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                         "type": "array", "title": "Arguments", "description": "Arguments passed to the program", "default": [],
                         "items": {"type": "string", "description": "Program argument", "x-ck-required": true}
                     },
-                    "cwd": {"type": "string", "title": "Working folder", "description": "Working directory for the program", "x-ck-required": false},
+                    "access": {
+                        "type": "string", "enum": ["full", "folders_internet", "folders_offline"],
+                        "title": "Access",
+                        "description": "Whether the server runs as you or can write only to selected folders, with or without internet access",
+                        "default": "full",
+                        "x-ck-bound": "raise_only",
+                        "x-ck-ordering": ["full", "folders_internet", "folders_offline"]
+                    },
+                    "folders": {
+                        "type": "array", "uniqueItems": true, "default": [],
+                        "title": "Folders", "description": "Absolute folders the server may write to when Access is limited",
+                        "x-ck-bound": "subset_only",
+                        "items": {
+                            "type": "string", "pattern": r"^(?:/|[A-Za-z]:[\\/]|\\\\)",
+                            "description": "Absolute folder path", "x-ck-required": false,
+                            "x-ck-kind": "path", "x-ck-path": "folder"
+                        }
+                    },
+                    "cwd": {
+                        "type": "string", "title": "Working folder", "description": "Working directory for the program",
+                        "x-ck-required": false, "x-ck-kind": "path", "x-ck-path": "folder"
+                    },
                     "disabled": {"type": "boolean", "title": "Disabled", "description": "Prevent this server from starting", "default": false},
                     "idle_ttl_ms": {"type": "integer", "minimum": 0, "default": DEFAULT_IDLE_TTL_MS,
                         "title": "Idle stop (ms)",
@@ -121,6 +142,10 @@ impl UserSettings {
             data_dir: data_home.join("cortexkit").join(MODULE_ID),
             migration: Mutex::default(),
         })
+    }
+
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     pub(crate) fn convert_legacy_file(&self) {
@@ -630,6 +655,53 @@ mod tests {
         untitled(&DECLARED_SCHEMA, "", &mut missing);
         assert!(missing.is_empty(), "settings without a title: {missing:?}");
         assert_eq!(DECLARED_SCHEMA["title"], "MCP Servers");
+    }
+
+    #[test]
+    fn access_and_folders_schema_accepts_only_the_declared_shapes() {
+        for access in ["full", "folders_internet", "folders_offline"] {
+            let document = json!({"servers":{"example":{
+                "command":"fixture",
+                "access":access,
+                "folders":["/absolute/folder", "C:/absolute/folder", r"\\server\share"]
+            }}});
+            let reply = review(request(ConfigLayer::User, &document.to_string(), None));
+            assert!(reply.refusals.is_empty(), "{:?}", reply.refusals);
+        }
+
+        for (key, value, path) in [
+            ("access", json!("internet"), "/servers/example/access"),
+            ("access", json!(null), "/servers/example/access"),
+            ("folders", json!({}), "/servers/example/folders"),
+            (
+                "folders",
+                json!(["relative/folder"]),
+                "/servers/example/folders/0",
+            ),
+            ("folders", json!([1]), "/servers/example/folders/0"),
+            (
+                "folders",
+                json!(["/same", "/same"]),
+                "/servers/example/folders",
+            ),
+        ] {
+            let mut server = json!({"command":"fixture", "access":"full", "folders":[]});
+            server[key] = value.clone();
+            let document = json!({"servers":{"example":server}});
+            let reply = review(request(ConfigLayer::User, &document.to_string(), None));
+            assert!(reply.fields.is_empty());
+            assert_eq!(reply.refusals[0].paths, [path], "{key}={value}");
+        }
+
+        let server =
+            &DECLARED_SCHEMA["properties"]["servers"]["patternProperties"]["^[a-z0-9-]{1,64}$"];
+        assert_eq!(server["properties"]["access"]["x-ck-bound"], "raise_only");
+        assert_eq!(
+            server["properties"]["access"]["x-ck-ordering"],
+            json!(["full", "folders_internet", "folders_offline"])
+        );
+        assert!(server["properties"]["access"].get("x-ck-safety").is_none());
+        assert_eq!(server["properties"]["folders"]["x-ck-bound"], "subset_only");
     }
 
     #[test]

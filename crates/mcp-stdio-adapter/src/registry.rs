@@ -28,6 +28,8 @@ pub struct ServerConfig {
     pub command: String,
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
+    pub access: Access,
+    pub folders: Vec<PathBuf>,
     pub env: BTreeMap<String, EnvironmentValue>,
     pub idle_ttl_ms: u64,
     pub disabled: bool,
@@ -36,6 +38,15 @@ pub struct ServerConfig {
     pub deadline_ms: u64,
     pub frame_ceiling_bytes: u64,
     pub cache_tools_list: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    #[default]
+    Full,
+    FoldersInternet,
+    FoldersOffline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +273,8 @@ fn parse_server(
             command: raw.command,
             args: raw.args,
             cwd: raw.cwd,
+            access: raw.access,
+            folders: raw.folders,
             env,
             idle_ttl_ms,
             disabled: raw.disabled,
@@ -378,6 +391,10 @@ struct RawServerConfig {
     #[serde(default)]
     cwd: Option<PathBuf>,
     #[serde(default)]
+    access: Access,
+    #[serde(default)]
+    folders: Vec<PathBuf>,
+    #[serde(default)]
     idle_ttl_ms: Option<u64>,
     #[serde(default)]
     disabled: bool,
@@ -393,7 +410,7 @@ struct RawServerConfig {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{parse_document, EnvironmentValue, RegistryError, RegistryWarning};
+    use super::{parse_document, Access, EnvironmentValue, RegistryError, RegistryWarning};
     use crate::constants::{DEFAULT_DEADLINE_MS, DEFAULT_FRAME_CEILING_BYTES, DEFAULT_IDLE_TTL_MS};
 
     fn parse(document: &str) -> Result<super::ServerRegistry, RegistryError> {
@@ -415,6 +432,8 @@ mod tests {
                 "command": "/usr/local/bin/github-mcp",
                 "args": ["--stdio",],
                 "cwd": "/work/project",
+                "access": "folders_offline",
+                "folders": ["/work/project", "/work/shared"],
                 "env": {
                   "TOKEN": { "credential_ref": {"vault_ref": "vault:github-token"} },
                   "MODE": { "value": "readonly" },
@@ -436,6 +455,14 @@ mod tests {
         assert_eq!(github.command, "/usr/local/bin/github-mcp");
         assert_eq!(github.args, ["--stdio"]);
         assert_eq!(github.cwd, Some(PathBuf::from("/work/project")));
+        assert_eq!(github.access, Access::FoldersOffline);
+        assert_eq!(
+            github.folders,
+            [
+                PathBuf::from("/work/project"),
+                PathBuf::from("/work/shared")
+            ]
+        );
         assert_eq!(
             github.env["TOKEN"],
             EnvironmentValue::CredentialRef("vault:github-token".to_string())
@@ -452,6 +479,8 @@ mod tests {
         let zero_deadline = &registry.servers()["zero-deadline"];
         assert_eq!(zero_deadline.deadline_ms, DEFAULT_DEADLINE_MS);
         let defaults = &registry.servers()["defaults"];
+        assert_eq!(defaults.access, Access::Full);
+        assert!(defaults.folders.is_empty());
         assert_eq!(defaults.deadline_ms, DEFAULT_DEADLINE_MS);
         assert_eq!(defaults.frame_ceiling_bytes, DEFAULT_FRAME_CEILING_BYTES);
         assert!(defaults.cache_tools_list);

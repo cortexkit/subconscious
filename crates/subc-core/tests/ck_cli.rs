@@ -70,6 +70,8 @@ mod upgrade_undo;
 mod ux;
 use message_bus::{bus_env, public_half, BUS_VERSION, SIGNER_ID, SYSACCOUNT_ID, VAULT_VERSION};
 
+// Only the Unix owner-socket handshake below still uses the short read.
+#[cfg(unix)]
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -10603,7 +10605,17 @@ where
         .await
         .unwrap();
     stream.flush().await.unwrap();
-    let frame = read_frame_timeout(stream).await;
+    // A control reply can wait on the daemon's own work (a health probe, a
+    // settings scan), which takes seconds on a loaded Windows runner, so it
+    // gets the setup budget rather than the 2 s frame read.
+    let frame = timeout(SETUP_TIMEOUT, async {
+        read_frame(stream)
+            .await
+            .unwrap()
+            .expect("connection should stay open")
+    })
+    .await
+    .expect("timed out waiting for control RPC reply");
     assert_eq!(frame.header.channel, 0);
     assert_eq!(frame.header.corr, corr);
     match frame.header.ty {
@@ -10658,20 +10670,6 @@ fn control_request_frame(corr: u64, request: ClientControlRequest) -> Frame {
         body,
     )
     .unwrap()
-}
-
-async fn read_frame_timeout<S>(stream: &mut S) -> Frame
-where
-    S: AsyncRead + Unpin,
-{
-    timeout(READ_TIMEOUT, async {
-        read_frame(stream)
-            .await
-            .unwrap()
-            .expect("connection should stay open")
-    })
-    .await
-    .expect("timed out waiting for frame")
 }
 
 fn unique_temp_dir(name: &str) -> TempDir {

@@ -7,7 +7,7 @@
       "generation": 2,
       "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "issued_at_ms": 1700000000000,
-      "issuer": "0123456789abcdef0123456789abcdef",
+      "issuer": "subc",
       "kind": "fleet-setting/v1",
       "subject": {
         "guard": "demo",
@@ -16,7 +16,7 @@
       "supersedes": "11111111111111111111111111111111",
       "value_digest": "44fa703af4464d17493a2ad472727d68f1e3255b14748aee4dadb27ab9aa1766"
     },
-    "record_b64url": "eyJmbGVldF9pZCI6ImZsZWV0LXRlc3QiLCJnZW5lcmF0aW9uIjoyLCJpZCI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpc3N1ZXIiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImtpbmQiOiJmbGVldC1zZXR0aW5nL3YxIiwic3ViamVjdCI6eyJndWFyZCI6ImRlbW8iLCJrZXkiOiIvc3BlbmRfbGltaXRzL292ZXJhbGwvZGF5X3VzZCJ9LCJzdXBlcnNlZGVzIjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJ2YWx1ZV9kaWdlc3QiOiI0NGZhNzAzYWY0NDY0ZDE3NDkzYTJhZDQ3MjcyN2Q2OGYxZTMyNTViMTQ3NDhhZWU0ZGFkYjI3YWI5YWExNzY2In0",
+    "record_b64url": "eyJmbGVldF9pZCI6ImZsZWV0LXRlc3QiLCJnZW5lcmF0aW9uIjoyLCJpZCI6ImJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpc3N1ZXIiOiJzdWJjIiwia2luZCI6ImZsZWV0LXNldHRpbmcvdjEiLCJzdWJqZWN0Ijp7Imd1YXJkIjoiZGVtbyIsImtleSI6Ii9zcGVuZF9saW1pdHMvb3ZlcmFsbC9kYXlfdXNkIn0sInN1cGVyc2VkZXMiOiIxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsInZhbHVlX2RpZ2VzdCI6IjQ0ZmE3MDNhZjQ0NjRkMTc0OTNhMmFkNDcyNzI3ZDY4ZjFlMzI1NWIxNDc0OGFlZTRkYWRiMjdhYjlhYTE3NjYifQ",
     "subject_key": "062c55452cfa280465d7220dded1784d"
   },
   "request": {

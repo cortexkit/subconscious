@@ -3,7 +3,7 @@
     "op": "config.plan",
     "view": {
       "base_revision": 0,
-      "digest": "sha256:413700284c49eb00742b460c7545a78330787d762881c500541c26172dec898a",
+      "digest": "sha256:8fc38ce8a6d6fd16eb1d950d89e971de74bfa4a489b95798aeff306ed08fc093",
       "field_directions": [
         {
           "direction": "unknown",
@@ -50,7 +50,7 @@
                 "generation": 1,
                 "module_id": "demo",
                 "pointer": "/spend_limits/project",
-                "record_digest": "899cf6628e51bcdcd7be15cc45850b255a5e177f04ee813eb4d761efb3c8d12f",
+                "record_digest": "ab9e76fbf23c67016212c987f4f30c9aabad1cb9bd5b3ab78c08131729c8c1b6",
                 "record_id": "44444444444444444444444444444444"
               }
             ],

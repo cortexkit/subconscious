@@ -7,7 +7,7 @@
         "module_id": "demo",
         "overridden": [],
         "pointer": "/spend_limits/overall/day_usd",
-        "record_digest": "a093731fa8ad476c9d3eee8f9b27b1a4bbaf03b1cb112ee75df01dfa1b1a2caa",
+        "record_digest": "8e31ad8969d9c5b6357c554c6aec9b28f66218ae0352e7d18f2a7ca84c69fe79",
         "record_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "state": "applied",
         "subject_key": "062c55452cfa280465d7220dded1784d"
@@ -17,7 +17,7 @@
         "module_id": "demo",
         "overridden": [],
         "pointer": "/spend_limits/alfonso_default/day_usd",
-        "record_digest": "c2f04bd310de6b9bd5d44b4a415b944c15ba0c18a6ed13bbb746bbc43336ba92",
+        "record_digest": "1a27c290f5407e8f622fa238b95a7cca44f6ff59ac67712b07f3ee8db6afb7c3",
         "record_id": "33333333333333333333333333333333",
         "state": "applied",
         "subject_key": "5fcb11b75df029cd4ad00336e4aa6945"
@@ -27,7 +27,7 @@
         "module_id": "demo",
         "overridden": [],
         "pointer": "/spend_limits/alfonso_default/month_usd",
-        "record_digest": "44d14370953172a6fe8250cc2b2fc2ce34ad61316f80e3d3248278a360934dea",
+        "record_digest": "3ac90a7cb124a93c56c629fe26509b5c76cdde2171d050506722a1beff206512",
         "record_id": "44444444444444444444444444444444",
         "state": "applied",
         "subject_key": "62d8f39d2460ebf568be8ce1b8041003"
@@ -37,7 +37,7 @@
         "module_id": "demo",
         "overridden": [],
         "pointer": "/spend_limits/overall/month_usd",
-        "record_digest": "dca3a9b85853136ea7897e8a141f6a678dfffe97d5d192bbdcba2a7890f1d5f3",
+        "record_digest": "dcd2653c3fffb353619fb693a3e03fb1a7655efee7a8396b10afee3a7323c201",
         "record_id": "22222222222222222222222222222222",
         "state": "applied",
         "subject_key": "a5ff6511465af426af30462852444555"

@@ -13,7 +13,7 @@ use subc_protocol::fleet_settings::{
     FleetDeliverDevice, FleetDeliverRecord, FleetDeliverRequest, FleetDeviceKeyForm,
 };
 
-use super::subject::FleetValue;
+use super::{plan::SETTING_GUARD_ID, subject::FleetValue};
 
 pub(crate) const FLEET: &str = "fleet-test";
 pub(crate) const MACHINE: &str = "0123456789abcdef0123456789abcdef";
@@ -97,7 +97,7 @@ pub(crate) fn setting(
     let setting = Setting {
         id: id.to_owned(),
         fleet_id: FLEET.to_owned(),
-        issuer: MACHINE.to_owned(),
+        issuer: SETTING_GUARD_ID.to_owned(),
         subject: SettingSubject {
             guard: module.to_owned(),
             key: pointer.to_owned(),

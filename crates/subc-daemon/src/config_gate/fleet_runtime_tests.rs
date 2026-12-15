@@ -164,7 +164,7 @@ fn config_fleet_stamped_plan_deliver_override_and_clear() {
     let set = fleet_plan(&owner, json!({"set": 7}));
     assert_eq!(set.record["generation"], 1);
     assert_eq!(set.record["supersedes"], serde_json::Value::Null);
-    assert_eq!(set.record["issuer"], MACHINE);
+    assert_eq!(set.record["issuer"], "subc");
     assert_eq!(set.record["subject"], json!({"guard":"a","key":"/limit"}));
     // Planning stores nothing.
     assert!(owner.fleet_status(None).unwrap().is_empty());
@@ -398,7 +398,6 @@ fn config_fleet_show_and_status_vectors_match_the_samples() {
     let planned = plan::plan(
         plan::PlannedSetting {
             fleet_id: test_support::FLEET,
-            machine_id: MACHINE,
             module: "a",
             pointer: "/limit",
             value: FleetValue::Set(json!(9)),

@@ -3,7 +3,7 @@
     "op": "config.plan",
     "view": {
       "base_revision": 0,
-      "digest": "sha256:69b3adfd8bfa7694a16deddfc46a29a3a8a4d81be69874c74f01a8365910f08c",
+      "digest": "sha256:fb69a70ebaf06c9346b92f9aa8bbb601260bf3a0a94fe3c53be7bf11b9fc9150",
       "field_directions": [
         {
           "direction": "unknown",
@@ -45,7 +45,7 @@
                 "generation": 1,
                 "module_id": "demo",
                 "pointer": "/spend_limits/alfonso",
-                "record_digest": "67d2cd70fc369ff66b692ec2cbf353a3ef0d1e2899fda8a6f5861c863f8e5b72",
+                "record_digest": "7fc0a2ffd89854534fa4be125fa9077ed6db4e8ab57f701d83f85f4a767ec47f",
                 "record_id": "33333333333333333333333333333333"
               },
               {
@@ -54,7 +54,7 @@
                 "generation": 1,
                 "module_id": "demo",
                 "pointer": "/spend_limits/alfonso_default",
-                "record_digest": "6eff1792330b7ee1957e0689d263a01d5b2db82101289af0ee1677fa5f358c66",
+                "record_digest": "20d156e0cad0f4f8c428b3397b8f9f76014f30623bd42a10cc762810777a7b72",
                 "record_id": "22222222222222222222222222222222"
               },
               {
@@ -63,7 +63,7 @@
                 "generation": 1,
                 "module_id": "demo",
                 "pointer": "/spend_limits/at_limit",
-                "record_digest": "44d1bc442f316dd686f40fdacb14d11506e87ebae07459a98da7133365870fa5",
+                "record_digest": "65d0b190f12dcd98570a7ecbb63027decfa4bb720c06ffb40d0a9ad8aba461f0",
                 "record_id": "66666666666666666666666666666666"
               },
               {
@@ -72,7 +72,7 @@
                 "generation": 1,
                 "module_id": "demo",
                 "pointer": "/spend_limits/media",
-                "record_digest": "4acc625ab03603e938b560c85fb58abf482a0ffdb1438adf9410e8794a44ff50",
+                "record_digest": "f84ee3349ba3ecd0aba3f8584702288aadb457cb3ab0a6a40e21fb41b3af00b2",
                 "record_id": "88888888888888888888888888888888"
               },
               {
@@ -81,7 +81,7 @@
                 "generation": 1,
                 "module_id": "demo",
                 "pointer": "/spend_limits/overall",
-                "record_digest": "bd5ba74409b2efe12cdd3370aae0bbf71b2efada082889078953e38072de8d04",
+                "record_digest": "2ef8fffd97b10b62eac0690eaed55e30524266d8eef97910bcaaab53ffef5eed",
                 "record_id": "11111111111111111111111111111111"
               },
               {
@@ -90,7 +90,7 @@
                 "generation": 1,
                 "module_id": "demo",
                 "pointer": "/spend_limits/project",
-                "record_digest": "899cf6628e51bcdcd7be15cc45850b255a5e177f04ee813eb4d761efb3c8d12f",
+                "record_digest": "ab9e76fbf23c67016212c987f4f30c9aabad1cb9bd5b3ab78c08131729c8c1b6",
                 "record_id": "44444444444444444444444444444444"
               },
               {
@@ -99,7 +99,7 @@
                 "generation": 1,
                 "module_id": "demo",
                 "pointer": "/spend_limits/sign_in",
-                "record_digest": "e86f2fbd28612337dbd7bc6dc598f6c21ab1360a6431cf73332384eedf489cea",
+                "record_digest": "433ea46f9a5b3a84f3e8ab2c4498ebbdeb9859dc1028a433264aa260b118c9fd",
                 "record_id": "55555555555555555555555555555555"
               },
               {
@@ -108,7 +108,7 @@
                 "generation": 1,
                 "module_id": "demo",
                 "pointer": "/spend_limits/when_unreachable",
-                "record_digest": "1e7a47dc69ef924749f39c0badd0182fdee35480772eceae206b51a82d19b479",
+                "record_digest": "927e97cc997390f99b00be2e14f0a498315cc26889368bc0a11e64371f7110ad",
                 "record_id": "77777777777777777777777777777777"
               }
             ],

@@ -393,9 +393,12 @@ impl RuntimeOwner {
                 "a fleet edit names the fleet layer and no workspace or project",
             ));
         }
-        let machine_id = machine_id.ok_or_else(|| {
-            GateError::new("config_unavailable", "this computer has no machine id")
-        })?;
+        if machine_id.is_none() {
+            return Err(GateError::new(
+                "config_unavailable",
+                "this computer has no machine id",
+            ));
+        }
         let module = edit.module_id.as_str();
         let pointer = edit.path.as_str();
         let (state, mut modules, reserved) = self.fleet_facts_locked()?;
@@ -441,7 +444,6 @@ impl RuntimeOwner {
         plan::plan(
             plan::PlannedSetting {
                 fleet_id: &fleet_id,
-                machine_id,
                 module,
                 pointer,
                 value,

@@ -11,10 +11,12 @@ use super::subject::FleetValue;
 use crate::config_gate::{GateError, Result};
 use crate::config_store::FleetSettings;
 
+// The record contract requires the issuer to name the guard that enforces settings.
+pub(super) const SETTING_GUARD_ID: &str = "subc";
+
 /// Inputs for one planned setting.
 pub(crate) struct PlannedSetting<'a> {
     pub fleet_id: &'a str,
-    pub machine_id: &'a str,
     pub module: &'a str,
     pub pointer: &'a str,
     pub value: FleetValue,
@@ -55,7 +57,7 @@ pub(crate) fn plan(
     let record = Record::Setting(Setting {
         id: planned.id,
         fleet_id: planned.fleet_id.to_owned(),
-        issuer: planned.machine_id.to_owned(),
+        issuer: SETTING_GUARD_ID.to_owned(),
         subject,
         value_digest: format!("{:x}", Sha256::digest(&payload)),
         supersedes: previous.map(|(_, id)| id.to_owned()),

@@ -698,7 +698,6 @@ fn fleet_plan_vector_matches_the_sample() {
     let plan = super::plan::plan(
         super::plan::PlannedSetting {
             fleet_id: super::test_support::FLEET,
-            machine_id: MACHINE,
             module: "spend",
             pointer: "/limit",
             value: FleetValue::Set(json!(12)),
@@ -1849,7 +1848,6 @@ fn fleet_plan_chains_past_a_pending_record_and_a_tombstone() {
         plan(
             PlannedSetting {
                 fleet_id: super::test_support::FLEET,
-                machine_id: MACHINE,
                 module: "spend",
                 pointer: "/limit",
                 value: FleetValue::Set(json!(11)),
@@ -2369,7 +2367,6 @@ fn fleet_deliver_a_pending_record_dropped_for_space_leaves_a_tombstone() {
     let planned = plan(
         PlannedSetting {
             fleet_id: super::test_support::FLEET,
-            machine_id: MACHINE,
             module: "spend",
             pointer: "/limit",
             value: FleetValue::Set(json!(11)),

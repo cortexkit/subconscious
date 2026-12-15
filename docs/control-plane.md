@@ -1025,13 +1025,13 @@ setting, merged over the setting's defaults. The reply keeps
 `op: "config.plan"` but carries no plan view:
 
 ```json
-{"op":"config.plan","record":{"kind":"fleet-setting/v1","id":"…","fleet_id":"…","issuer":"<machine id>","subject":{"guard":"<module>","key":"/limit"},"value_digest":"…","supersedes":null,"generation":1,"issued_at_ms":0},"record_b64url":"…","payload_b64url":"…","subject_key":"…"}
+{"op":"config.plan","record":{"kind":"fleet-setting/v1","id":"…","fleet_id":"…","issuer":"subc","subject":{"guard":"<module>","key":"/limit"},"value_digest":"…","supersedes":null,"generation":1,"issued_at_ms":0},"record_b64url":"…","payload_b64url":"…","subject_key":"…"}
 ```
 
 `record` is the complete unsigned `fleet-setting/v1` record; `record_b64url` is
 its canonical (RFC 8785) bytes. `payload_b64url` is the detached value,
 canonical `{"set": <value>}` or `{"clear": true}`, and `value_digest` is its
-SHA-256. `id` is 128 random bits; `issuer` is this computer's machine id;
+SHA-256. `id` is 128 random bits. The `issuer` is `subc`, the guard that enforces settings.
 `supersedes` and `generation` chain to the newest record this computer knows for
 the subject: the held record, a newer pending record (see `config.fleet_status`),
 or the record of a dropped row (generation 1 when there is none). `subject_key` names the fleet

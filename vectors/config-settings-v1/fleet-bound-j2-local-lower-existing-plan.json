@@ -3,7 +3,7 @@
     "op": "config.plan",
     "view": {
       "base_revision": 9,
-      "digest": "sha256:f345aa03281f377538082e345c687dfc085fffb939b0fe53f525c0b19f58ab6d",
+      "digest": "sha256:649fcb719665a055371783d3bafed43f9213c52498eba36223eeb67e67b24631",
       "field_directions": [
         {
           "direction": "tightens",
@@ -42,7 +42,7 @@
                 "generation": 3,
                 "module_id": "demo",
                 "pointer": "/spend_limits/overall/day_usd",
-                "record_digest": "b84cd8e7aa911dc808dd9792ad8bf6cf7e36d8116b1a2c92a7648f3414496c4f",
+                "record_digest": "46279dd119c48b56d9d55af743556076c625f954f0a6ad6eeeff282aa0be3a1f",
                 "record_id": "cccccccccccccccccccccccccccccccc"
               }
             ],

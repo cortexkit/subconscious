@@ -9,12 +9,12 @@
         "pending": {
           "generation": 2,
           "reason": "value_invalid",
-          "record_digest": "35427058fb26b0979a91c303c45b867c61b7252e5c0c2d79dc266ce243ebba0c",
+          "record_digest": "bdcad06fac0244ef9858f9868e586b8384b01e901f2cdc79759dbfe1817c7053",
           "record_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "state": "refused"
         },
         "pointer": "/limit",
-        "record_digest": "43dd894fc7d7d865849223276c0523a8175ff3cd29a2f20c6d734b23fe87cbfb",
+        "record_digest": "be5561e2b067bebc25ca7dfd404ff9bc1ab37486863e3a1289a14c0504638932",
         "record_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "state": "applied",
         "subject_key": "46002466ced20c024f7a55f0e7fa06c6"

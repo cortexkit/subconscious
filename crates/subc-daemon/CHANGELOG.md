@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.67.7
+
+- Use `subc`, the settings guard, as the issuer of planned fleet setting records instead of the computer's machine id.
+
 ## 0.67.6
 
 - Run a read-only update check after startup and ten minutes after each completed check, keep its report in memory, and write a diagnostic copy to the daemon run directory.

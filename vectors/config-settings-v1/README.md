@@ -300,9 +300,11 @@ behind `config.plan` for a `fleet` edit, the decision behind
 `config.fleet_deliver`, and the runtime owner's `config.show` and
 `config.fleet_status`. Records are signed with fixed P-256 test keys, whose
 signatures are deterministic, at a fixed time. The planned record's id and time
-are fixed too; the daemon draws a random id and uses the current time. Fleet,
-module and machine ids are invented. A sample with `held_records` was answered
-while the daemon already held those records for the subject.
+are fixed too; the daemon draws a random id and uses the current time. The
+record's `issuer` is `subc`, the guard that enforces settings. Fleet ids and
+the modules named in the records' subjects are invented. A sample with
+`held_records` was answered while the daemon already held those records for
+the subject.
 
 | File | Body |
 | --- | --- |
@@ -319,9 +321,10 @@ while the daemon already held those records for the subject.
 | `fleet-show-through-fleet-default.json` | `config.show` through `fleet`: a marked setting with no applied fleet value falls back to `default` even though the user set it locally |
 | `fleet-status.json` | The held and pending records for a subject, with state and fleet-records digests of their canonical JSON bytes (RFC 8785) |
 
-Regenerate the inheritance previews and status sample on Linux from the repository root:
+Regenerate these samples on Linux from the repository root:
 
 ```sh
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- fleet_deliver_vectors_match_the_samples fleet_plan_vector_matches_the_sample
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_show_through_fleet
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_show_and_status_vectors_match_the_samples
 (cd vectors/config-settings-v1 && LC_ALL=C sha256sum *.json > SHA256SUMS)

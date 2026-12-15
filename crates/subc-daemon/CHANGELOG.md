@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.67.1
+
+- On Windows, let Browser and Computer Use launch an app through its verified registration, outside the daemon and module jobs. Validate the executable against the containment floor, and clean up unclaimed suspended processes without closing settled apps. The Windows operation list is pinned separately (`hello-ack-subc-ops-windows.json`).
+- Advertise Windows suspended app launch only to the current verified module when the service is available. Bind nonce registrations to the observed process, audit refusals, and settle pending apps on graceful shutdown.
+- Keep and report pending launch records when the matching app survives but its original thread cannot be safely cleaned up.
+
 ## 0.67.0
 
 - Support `config.show` with `through: "fleet"` to preview an inherited fleet setting without user, workspace or project values. Requires the `subc-control` 0.52 release line.

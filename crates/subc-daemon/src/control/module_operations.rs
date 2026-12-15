@@ -923,10 +923,10 @@ impl ControlHandler {
             token.resumed_origin = Some(&resumed_origin);
             token
         });
-        // Encoding precedes insertion; minting waits for duplicate, publication,
-        // and ACK egress checks below.
+        // Token minting waits for duplicate, publication, and ACK egress checks.
+        #[cfg(not(windows))]
         let hello_ack = PreparedAck::prepare(
-            |token| self.build_hello_ack_with_token(&frame, negotiated_ver, module, token),
+            |token| self.build_hello_ack_with_token(&frame, negotiated_ver, module, token, false),
             token,
         )?;
         #[cfg(test)]
@@ -1020,6 +1020,14 @@ impl ControlHandler {
             self.claims.pause_prefix_hello_for_test(8);
         }
         if swap_candidate {
+            // A candidate has not become the module's current registration.
+            #[cfg(windows)]
+            let hello_ack = PreparedAck::prepare(
+                |token| {
+                    self.build_hello_ack_with_token(&frame, negotiated_ver, module, token, false)
+                },
+                token,
+            )?;
             let module_id = hello.manifest.module_id.clone();
             let mut differing_declarations = Default::default();
             let reply = self.register_swap_candidate(
@@ -1110,6 +1118,31 @@ impl ControlHandler {
                     "registry_error",
                     err.to_string(),
                 )?])
+            }
+        };
+        // On Windows the capability depends on the staged active registration
+        // that just won the registry slot. Encode before publishing the ACK;
+        // an encoding failure must roll that unpublished registration back.
+        #[cfg(windows)]
+        let hello_ack = match PreparedAck::prepare(
+            |token| {
+                self.build_hello_ack_with_token(
+                    &frame,
+                    negotiated_ver,
+                    &registration.manifest.module_id,
+                    token,
+                    self.advertise_module_app_launch(connection_id),
+                )
+            },
+            token,
+        ) {
+            Ok(ack) => ack,
+            Err(error) => {
+                if matches!(self.rollback_unpublished_hello(connection_id), Ok(r) if !r.is_empty())
+                {
+                    crate::supervise::notify_registration_release();
+                }
+                return Err(error);
             }
         };
         let differing_declarations =
@@ -1571,7 +1604,7 @@ impl ControlHandler {
         negotiated_ver: u8,
         module_id: &str,
     ) -> Result<Frame, RouterError> {
-        self.build_hello_ack_with_token(frame, negotiated_ver, module_id, None)
+        self.build_hello_ack_with_token(frame, negotiated_ver, module_id, None, false)
     }
 
     fn build_hello_ack_with_token(
@@ -1580,12 +1613,13 @@ impl ControlHandler {
         negotiated_ver: u8,
         module_id: &str,
         resume_token: Option<&str>,
+        advertise_app_launch: bool,
     ) -> Result<Frame, RouterError> {
         let ack = ModuleHelloAckBody {
             resume_token: resume_token.map(str::to_owned),
             negotiated_ver,
             subc_ops: module_subc_ops(),
-            subc_capabilities: self.capabilities_with_settings(),
+            subc_capabilities: self.module_hello_capabilities(advertise_app_launch),
             storage: self
                 .storage_config
                 .as_ref()

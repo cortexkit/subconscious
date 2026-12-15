@@ -30,7 +30,8 @@ messages and details are those sent by the daemon.
 | `app-untrust-selector.json` | Windows/Linux request to revoke a digest prefix. |
 | `app-trusted-launch-check-request.json` | Check whether a Windows/Linux app could launch without opening it. |
 | `app-trusted-launch-check-reply.json` | The trusted list with a daemon launch diagnostic. |
-| `hello-ack-subc-ops-macos.json` | macOS, Windows and Linux advertise `app.trust`, `app.trusted`, and `app.untrust`. |
+| `hello-ack-subc-ops-macos.json` | macOS and Linux advertise `app.trust`, `app.trusted`, and `app.untrust`. |
+| `hello-ack-subc-ops-windows.json` | Windows advertises the trust operations and the two suspended launch operations. |
 | `hello-ack-subc-ops-other.json` | Unsupported platforms advertise none of the three trust operations. |
 
 Do not offer the trust button if HELLO_ACK does not advertise `app.trust`.
@@ -48,7 +49,7 @@ Regenerate from the repository root (then inspect the diff):
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --exact control::app_trust_vectors::app_trust_vectors_match_wire_bytes
 ```
 
-Without `UPDATE_GOLDEN`, the same test byte-compares all 23 JSON samples and
+Without `UPDATE_GOLDEN`, the same test byte-compares all 24 JSON samples and
 `SHA256SUMS`. On macOS, `app_trust_vectors_match_macos_daemon` also checks the
 refusals and the macOS operation list against the daemon's replies. The
 checksum file covers the samples in filename order. To check it independently,

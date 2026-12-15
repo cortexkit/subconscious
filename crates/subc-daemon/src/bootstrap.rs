@@ -1695,6 +1695,8 @@ async fn serve_bound_daemon(
                 .map(|ms| (module.module_id.clone(), Duration::from_millis(ms)))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
+    #[cfg(windows)]
+    let app_launch_storage = storage_config.clone();
     let mut control = ControlHandler::with_forwarding(Arc::clone(&registry), forwarding)
         .with_daemon_version(bound.connection_info.daemon_ver.clone())
         .with_process_liveness(process_liveness)
@@ -1727,6 +1729,24 @@ async fn serve_bound_daemon(
                 .map(|module| (module.module_id.clone(), module.enabled)),
             reserved_capabilities,
         );
+    #[cfg(windows)]
+    {
+        let config = daemon_config_path.clone();
+        let pending = tokio::task::spawn_blocking(move || {
+            crate::control::module_app_launch::PendingLaunches::at_startup(
+                app_launch_storage.as_ref(),
+                config.as_deref(),
+            )
+        })
+        .await;
+        match pending {
+            Ok(Ok(manager)) => control.pending_app_launches = Some(Arc::new(manager)),
+            Ok(Err(error)) => {
+                warn!(%error, "app launches disabled: pending record could not be opened")
+            }
+            Err(error) => warn!(%error, "app launches disabled: startup sweep failed"),
+        }
+    }
     if let Some(run_dir) = activity_run_dir {
         control =
             control.with_activity_ledger_config(&run_dir, daemon_incarnation, activity_config);
@@ -2126,6 +2146,13 @@ async fn serve_bound_daemon(
     #[cfg(not(unix))]
     {
         let result = serve_task.join().await;
+        #[cfg(windows)]
+        if let Some(manager) = &control.pending_app_launches {
+            let manager = Arc::clone(manager);
+            if let Err(error) = tokio::task::spawn_blocking(move || manager.shutdown()).await {
+                warn!(%error, "could not reconcile pending apps during graceful shutdown");
+            }
+        }
         supervisor.finish_catalog_probes().await;
         let _ = timeout(Duration::from_secs(1), registry.catalog_flush()).await;
         result

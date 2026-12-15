@@ -85,6 +85,10 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     ops::SCOPE_WATCH,
     subc_protocol::scope::ROUTE_AUTHORIZE_OP,
     "operator.confirm",
+    #[cfg(windows)]
+    subc_protocol::session::APP_LAUNCH_SUSPENDED_OP,
+    #[cfg(windows)]
+    subc_protocol::session::APP_LAUNCH_SETTLED_OP,
     subc_protocol::policy_root::GET_OP,
     subc_protocol::policy_root::ROTATE_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,

@@ -10,7 +10,9 @@ use subc_control::{
     TrustedAppBuild,
 };
 use subc_protocol::{
-    peer::OperatorApp, ErrorBody, Frame, FrameType, ModuleHelloAckBody, PROTOCOL_VERSION,
+    peer::OperatorApp,
+    session::{APP_LAUNCH_SETTLED_OP, APP_LAUNCH_SUSPENDED_OP},
+    ErrorBody, Frame, FrameType, ModuleHelloAckBody, PROTOCOL_VERSION,
 };
 
 const FIXTURE_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -247,19 +249,37 @@ fn app_trust_vectors_match_wire_bytes() {
         &super::peer_identity::untrusted_desktop_route_body(),
     );
 
-    // Use the real HELLO_ACK on this platform. Trust operations are the last
-    // client operations, before the module-only portion of the combined list.
-    let native = hello_ack_ops();
+    pin_hello_ack_samples(&mut samples);
+    samples.check_sums();
+}
+
+fn pin_hello_ack_samples(samples: &mut Samples) {
+    const LAUNCH_OPS: [&str; 2] = [APP_LAUNCH_SUSPENDED_OP, APP_LAUNCH_SETTLED_OP];
+
+    // Pin the real native reply. Derive the other platforms' lists by changing
+    // only the operations those platforms can serve.
+    let mut native = hello_ack_ops();
+    let windows = cfg!(windows).then(|| native.clone());
+    if cfg!(windows) {
+        native.retain(|op| !LAUNCH_OPS.contains(&op.as_str()));
+    }
     let mut alternate = native.clone();
     let (supported, other) = if cfg!(any(target_os = "macos", windows, target_os = "linux")) {
         alternate.retain(|op| !TRUST_OPS.contains(&op.as_str()));
         (native, alternate)
     } else {
+        // The trust operations end the client portion of the combined list.
         let end = super::SUBC_CONTROL_OPS.len();
         alternate.splice(end..end, TRUST_OPS.map(str::to_owned));
         (alternate, native)
     };
+    let windows = windows.unwrap_or_else(|| {
+        let mut ops = supported.clone();
+        let after_confirm = ops.iter().rposition(|op| op == "operator.confirm").unwrap() + 1;
+        ops.splice(after_confirm..after_confirm, LAUNCH_OPS.map(str::to_owned));
+        ops
+    });
     samples.pin("hello-ack-subc-ops-macos.json", &supported);
     samples.pin("hello-ack-subc-ops-other.json", &other);
-    samples.check_sums();
+    samples.pin("hello-ack-subc-ops-windows.json", &windows);
 }

@@ -110,9 +110,9 @@ subc-config = { path = "../subc-config", version = "0.2.6" }
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.0" }
 subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
-subc-os = { path = "../subc-os", version = "0.1.68" }
+subc-os = { path = "../subc-os", version = "0.1.69" }
 subc-presence = { path = "../subc-presence", version = "0.2.4" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.3" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.4" }
 subc-transport = { path = "../subc-transport", version = "0.20.0" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
 tracing = "0.1"

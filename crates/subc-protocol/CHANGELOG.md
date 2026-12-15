@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.4
+
+- Add Windows module request and reply bodies for `app.launch_suspended` and `app.launch_settled` and the `app-launch-suspended/v1` capability token.
+
 ## 0.40.3
 
 - Add the `config.fleet_deliver` module request

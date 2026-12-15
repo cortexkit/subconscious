@@ -2769,6 +2769,9 @@ pub(super) fn launch_child_in_slot(
     let process_identity = process_start_time.map(|start_time| ProcessIdentity { pid, start_time });
     #[cfg(windows)]
     if let Some(spawn) = &registration_spawn {
+        if spec.module_id == crate::control::module_app_launch::APP_LAUNCH_MODULE {
+            let _ = spawn.app_launch_caller.set(Arc::clone(&windows_image));
+        }
         spawn
             .authority
             .record_spawn_birth(process_identity, &windows_image);

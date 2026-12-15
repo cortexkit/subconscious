@@ -96,6 +96,8 @@ pub(crate) struct RegistrationSpawn {
     binding: Option<ProgramBindingPublication>,
     requires_binding: bool,
     pub(super) identity: std::sync::OnceLock<ProcessIdentity>,
+    #[cfg(windows)]
+    pub(crate) app_launch_caller: std::sync::OnceLock<Arc<subc_os::SpawnedImage>>,
     connections: Weak<Mutex<HashMap<ConnectionId, Arc<RegistrationSpawn>>>>,
 }
 
@@ -225,6 +227,8 @@ impl RegistrationSpawn {
             binding,
             requires_binding,
             identity: std::sync::OnceLock::new(),
+            #[cfg(windows)]
+            app_launch_caller: std::sync::OnceLock::new(),
             connections: Arc::downgrade(&handle.registration_connections),
         });
         if let Some(binding) = &spawn.binding {

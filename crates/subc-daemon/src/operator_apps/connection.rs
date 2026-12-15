@@ -281,6 +281,21 @@ type StampMap = Mutex<HashMap<ConnectionId, OperatorAppStamp>>;
 mod operator_apps_route_stamp_tests;
 
 impl ControlHandler {
+    /// The named-pipe opener's PID and creation time, both observed at accept.
+    /// A later PID lookup cannot prove which process opened a connection.
+    #[cfg(windows)]
+    pub(crate) fn captured_windows_peer_birth(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<(u32, u64)> {
+        let peers = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let capture = peers.get(&connection)?;
+        Some((capture.observed_pid()?, capture.peer.windows_start_time()?))
+    }
+
     pub(crate) fn record_captured_peer(&self, connection: ConnectionId, peer: CapturedPeer) {
         self.record_observed_peer(connection, peer.observation().clone());
         let capture = PeerCapture::from(peer);

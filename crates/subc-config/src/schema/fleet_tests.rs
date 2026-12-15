@@ -60,14 +60,15 @@ fn fleet_one_unit_a_local_edit_inside_a_marked_setting_ignores_the_fleet_value()
     assert_eq!(edited.sources["/limits/day"], Layer::User);
     assert_eq!(edited.sources["/limits/month"], Layer::Default);
 
-    // An edit elsewhere, or an empty object, leaves the fleet value in place.
-    for user in [json!({"other": 4}), json!({"limits": {}})] {
-        let reviewed = review(&s, &[fleet.clone(), (Layer::User, user)]).unwrap();
-        assert_eq!(
-            reviewed.effective["limits"],
-            json!({"day": 10, "month": 20})
-        );
-    }
+    // An edit elsewhere leaves the fleet value in place.
+    let unrelated = review(&s, &[fleet.clone(), (Layer::User, json!({"other": 4}))]).unwrap();
+    assert_eq!(
+        unrelated.effective["limits"],
+        json!({"day": 10, "month": 20})
+    );
+
+    let empty = review(&s, &[fleet, (Layer::User, json!({"limits": {}}))]).unwrap();
+    assert_eq!(empty.effective["limits"], json!({"day": 1, "month": 2}));
 }
 
 #[test]
@@ -419,8 +420,47 @@ fn fleet_one_unit_an_empty_map_entry_or_optional_object_takes_the_setting() {
         reviewed.effective["limits"],
         json!({"day": 1, "extra": {"a": 4}})
     );
-    // An object that always exists still sets nothing when empty.
-    assert!(!limits_schema().sets_within(&json!({"limits": {}}), "/limits"));
+}
+
+#[test]
+fn fleet_one_unit_an_empty_local_map_overrides_even_with_an_object_default() {
+    let mut properties = json!({"limits": {
+        "type": "object", "description": "Limits", "unevaluatedProperties": false,
+        "properties": {"project": {
+            "type": "object", "description": "Project limits", "unevaluatedProperties": false,
+            "default": {}, "x-ck-required": false, "x-ck-fleet": true,
+            "patternProperties": {".*": number(1)}
+        }}
+    }});
+    let pointer = "/limits/project";
+    let fleet = (Layer::Fleet, json!({"limits": {"project": {"team": 9}}}));
+    let present = json!({"limits": {"project": {}}});
+    let absent = json!({"limits": {}});
+    for with_default in [true, false] {
+        if !with_default {
+            properties["limits"]["properties"]["project"]
+                .as_object_mut()
+                .unwrap()
+                .remove("default");
+        }
+        let schema = Schema::new(declaration(properties.clone())).unwrap();
+        assert_eq!(schema.set_pointers_within(&present, pointer), [pointer]);
+        assert!(schema.set_pointers_within(&absent, pointer).is_empty());
+        for layer in [Layer::User, Layer::Workspace, Layer::Project] {
+            let empty = review(&schema, &[fleet.clone(), (layer, present.clone())]).unwrap();
+            assert_eq!(
+                empty.effective.pointer(pointer),
+                Some(&json!({})),
+                "{layer:?}, default: {with_default}"
+            );
+            let shared = review(&schema, &[fleet.clone(), (layer, absent.clone())]).unwrap();
+            assert_eq!(
+                shared.effective.pointer(pointer),
+                Some(&json!({"team": 9})),
+                "{layer:?}, default: {with_default}"
+            );
+        }
+    }
 }
 
 #[test]

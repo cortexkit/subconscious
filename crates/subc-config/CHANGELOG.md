@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7
+
+- Treat any local value at or under a fleet-marked setting as an override, including empty objects and arrays. Remove the local key to use the fleet value again.
+
 ## 0.2.6
 
 - Add a settings preview of defaults with the applied fleet document overlaid, without requiring values supplied only by local layers.

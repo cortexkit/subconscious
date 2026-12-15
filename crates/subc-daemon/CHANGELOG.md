@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.67.1
+
+- Keep empty objects and arrays as local overrides of fleet-wide settings (subc-config 0.2.7). Add settings samples showing independent fleet-wide units, clearing a map locally, and removing the local key to use the fleet value again.
+
 ## 0.67.0
 
 - Support `config.show` with `through: "fleet"` to preview an inherited fleet setting without user, workspace or project values. Requires the `subc-control` 0.52 release line.

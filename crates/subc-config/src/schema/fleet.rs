@@ -1,13 +1,13 @@
 //! Fleet values are merged as one unit per marked setting.
 //!
 //! A setting marked `x-ck-fleet` takes either the fleet's value or this
-//! computer's own values, never a mix. When a local layer (user, workspace or
-//! project) sets anything at or under the marked setting, the fleet value is
-//! left out of the tuple for that setting and the local layers merge over the
-//! defaults as they would without a fleet. Otherwise the fleet value merges
-//! over the setting's defaults, as a single layer. So whether a fleet value is
-//! valid depends only on the marked setting's own schema, never on what else
-//! this computer has.
+//! computer's own values, never a mix. Presence in a local layer (user,
+//! workspace or project) counts, even for an empty object or array: clearing
+//! the last local value still keeps the setting this computer's own. The
+//! local layers then merge over the defaults without the fleet value. Only
+//! removing the setting from all local documents lets the fleet value merge
+//! over the defaults again. A fleet value's validity depends only on the
+//! marked setting's own schema, never on what else this computer has.
 //!
 //! Marks are refused at declaration where a setting's validity could depend
 //! on a sibling: under an object that carries `dependencies`, `dependentRequired`,
@@ -36,19 +36,15 @@ impl Schema {
     }
 
     /// The pointers at or under the setting at `pointer` that the layer
-    /// document `value` sets: its leaves there, and each empty object that
-    /// the merge would create. An empty object sets nothing only where the
-    /// object always exists, because the defaults already hold it; an empty
-    /// map entry or an optional object without a default is created by the
-    /// merge and filled with its members' defaults, so it sets something.
+    /// document `value` sets: its leaves and empty containers there, even if
+    /// the defaults already contain them. A present but empty setting is still
+    /// this computer's own. An absent setting sets nothing.
     pub fn set_pointers_within(&self, value: &Value, pointer: &str) -> Vec<String> {
         let mut set = Vec::new();
         if let Some(at) = value.pointer(pointer) {
-            let defaults = self.defaults();
             collect_set(
                 fixed_setting(&self.normalized, pointer),
                 at,
-                defaults.pointer(pointer),
                 pointer,
                 &mut set,
             );
@@ -130,28 +126,14 @@ fn collect_marks(s: &Value, path: &str, marked: &mut Vec<String>) {
     }
 }
 
-/// Add to `set` what `value`, at `path` with schema `s`, sets; `default` is
-/// what the defaults hold at `path`.
-fn collect_set(
-    s: Option<&Value>,
-    value: &Value,
-    default: Option<&Value>,
-    path: &str,
-    set: &mut Vec<String>,
-) {
+/// Add to `set` what `value`, at `path` with schema `s`, sets.
+fn collect_set(s: Option<&Value>, value: &Value, path: &str, set: &mut Vec<String>) {
     match value.as_object() {
-        Some(object) if s.is_some_and(can_contain_named_settings) => {
-            if object.is_empty() {
-                if !default.is_some_and(Value::is_object) {
-                    set.push(path.to_owned());
-                }
-                return;
-            }
+        Some(object) if !object.is_empty() && s.is_some_and(can_contain_named_settings) => {
             for (key, child) in object {
                 collect_set(
                     s.and_then(|s| child_schema(s, key)),
                     child,
-                    default.and_then(|default| default.get(key)),
                     &pointer(path, key),
                     set,
                 );

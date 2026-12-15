@@ -132,10 +132,10 @@ A marked setting is one unit. When a `user`, `workspace` or `project` layer sets
 at or under it, the `fleet` value is left out for that setting and the local layers merge
 over its defaults as if there were no fleet value; otherwise the `fleet` value merges over
 the setting's defaults. Fleet and local values are never mixed inside one marked setting.
-An empty object sets nothing only where the object always exists (the defaults hold it); an
-empty map entry or an optional object without a default is created by the merge, so it
-counts. `Schema::review_fleet_value` checks a fleet value on its own against its setting,
-and `Schema::set_pointers_within` lists what a layer sets inside one.
+An empty object or array also counts, even if the defaults hold one: clearing a computer's
+last local value keeps the setting its own. Only removing the key from all local layers
+returns to the shared value. `Schema::review_fleet_value` checks a fleet value on its own
+against its setting, and `Schema::set_pointers_within` lists what a layer sets inside one.
 
 Layers in ascending precedence:
 

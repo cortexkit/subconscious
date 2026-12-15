@@ -326,3 +326,56 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_show_through_fleet
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_show_and_status_vectors_match_the_samples
 (cd vectors/config-settings-v1 && LC_ALL=C sha256sum *.json > SHA256SUMS)
 ```
+
+### Local overrides of spend limits
+
+The sample module `demo` has a `/spend_limits` group with no default of its own
+and no `x-ck-fleet` mark on the group. Each of its eight children has its own
+`x-ck-fleet: true` mark and is a separate fleet unit: `overall`,
+`alfonso_default`, `alfonso`, `project`, `sign_in`, `at_limit`, `when_unreachable`,
+and `media`. The three maps (`alfonso`, `project`, `sign_in`) each default to
+`{}`. The `media` array has no default. Each unit has a held fleet record.
+
+For each `fleet-map-<case>` below, `-plan.json` has the app's `config.plan` edits,
+the plan reply, and `user_file_after_apply`, a JSON string containing the exact
+UTF-8 settings file bytes after applying that plan. The file text is sample
+metadata, not part of the handler reply. `-show.json` reads the result;
+`-show-through-fleet.json` previews the same held fleet values without the user
+layer; `-status.json` shows which of those held records are locally overridden.
+
+| Case | What the person did and what the replies show |
+| --- | --- |
+| `a-absent` | Removed the local group. The plan restores the shared project entry. The user file has no `spend_limits` key, all eight records apply, and the project leaves read `fleet`. |
+| `b-populated` | Set a project map with one entry, `team`. The plan changes its amount and period from the fleet values to local values. `/spend_limits/project/team/amount` and `/spend_limits/project/team/period` read `user` and are listed in the project's `overridden` array. The siblings still read `fleet`. |
+| `c-clear-project` | Cleared the last local limit by setting `/spend_limits/project` to `{}`. The plan removes the entry's two values and leaves an empty map. The user file retains the `project` key, `/spend_limits/project` reads `user`, and `overridden` lists that exact pointer. The fleet project value does **not** come back. |
+| `d-clear-with-sibling` | Made the same edit with a local `alfonso` entry already set. The plan clears only the project entry. `/spend_limits/project` still reads `user` and is in the project's `overridden` array; `/spend_limits/alfonso/a1/amount` and `/spend_limits/alfonso/a1/period` also read `user` and are in the sibling's own `overridden` array. |
+| `e-use-shared` | Chose to use the shared project limit by removing `/spend_limits/project`, rather than setting it to `{}`. The plan restores the shared entry. The file still contains `"spend_limits": {}`, but the project key is gone: its leaves read `fleet` and its record is `applied` again. |
+| `f-empty-parent` | Saved just an empty `spend_limits` group. The plan writes the group with no effective field changes. None of the eight fleet keys is present in the file, so all eight fleet records apply, just as when the group itself is missing. |
+| `g-empty-media` | Set `/spend_limits/media` to `[]`. The plan replaces the fleet array with an empty one. `/spend_limits/media` reads `user` and is listed in `overridden`. The other seven units still read `fleet`. |
+
+An absent local `project` key has no source entry at `/spend_limits/project`:
+with a held value, the two effective leaves `/spend_limits/project/team/amount`
+and `/spend_limits/project/team/period` each read `fleet`. When a saved empty
+project map wins, there are no project leaf entries, just
+`/spend_limits/project: user`. The fleet preview always shows the two fleet
+project leaves, even in the empty-map cases. The other map leaves in the fleet
+preview are `/spend_limits/alfonso/a1/amount`, `/spend_limits/alfonso/a1/period`,
+`/spend_limits/sign_in/s1/amount`, and `/spend_limits/sign_in/s1/period`; each
+reads `fleet`. The remaining units, `/spend_limits/overall`,
+`/spend_limits/alfonso_default`, `/spend_limits/at_limit`,
+`/spend_limits/when_unreachable`, and `/spend_limits/media`, each have a `fleet`
+source at the unit pointer in that preview.
+
+The clear-project plan records the empty map with `new_source: "default"` in
+its reviewed field changes. `config.show.sources` adds display attribution for
+the saved empty object, so it reports `user` at `/spend_limits/project`.
+
+The plans use the same path and file-fingerprint normalization as the other
+edit plans above. Regenerate on Linux from the repository root:
+
+```sh
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_map_override_vectors_match_real_handler_bytes
+(cd vectors/config-settings-v1 && LC_ALL=C sha256sum *.json > SHA256SUMS)
+```
+
+Without `UPDATE_GOLDEN`, the recorder compares each sample byte for byte.

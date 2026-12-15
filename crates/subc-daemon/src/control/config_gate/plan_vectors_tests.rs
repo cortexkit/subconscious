@@ -6,6 +6,9 @@ use crate::config_gate::{
 use subc_control::config::ConfigPlanView;
 use subc_protocol::config::{ConfigDeclareRequest, ConfigReviewReply};
 
+#[path = "fleet_map_vectors_tests.rs"]
+mod fleet_map_vectors;
+
 fn normalize_capture(value: Value, root: &str, fingerprints: bool) -> Value {
     match value {
         Value::Object(map) => {

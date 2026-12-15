@@ -156,7 +156,22 @@ pub fn fetch_index_with_verifying_key(
     key_generation: u32,
     deadline: Duration,
 ) -> Result<SignedIndex, IndexRefusal> {
-    fetch_index_at(url, pubkey, key_generation, unix_now_ms(), deadline)
+    fetch_index_at(url, pubkey, key_generation, unix_now_ms(), deadline, true)
+}
+
+pub(super) fn fetch_index_for_report(
+    url: &str,
+    deadline: Duration,
+    now_ms: u64,
+) -> Result<SignedIndex, IndexRefusal> {
+    fetch_index_at(
+        url,
+        &release_index_pubkey(),
+        RELEASE_INDEX_KEY_GENERATION,
+        now_ms,
+        deadline,
+        false,
+    )
 }
 
 const SIGNATURE_HEADER: &str = "X-CortexKit-Signature-Ed25519";
@@ -167,6 +182,7 @@ fn fetch_index_at(
     key_generation: u32,
     now_ms: u64,
     deadline: Duration,
+    follow_redirects: bool,
 ) -> Result<SignedIndex, IndexRefusal> {
     let workspace = temporary_path("index");
     file_modes::create_private_directory(&workspace).map_err(|reason| {
@@ -185,12 +201,11 @@ fn fetch_index_at(
             reason,
         })?;
     }
-    let signature = download_index(url, &index_path, &header_path, deadline).map_err(|reason| {
-        IndexRefusal::Unreachable {
+    let signature = download_index(url, &index_path, &header_path, deadline, follow_redirects)
+        .map_err(|reason| IndexRefusal::Unreachable {
             url: url.to_string(),
             reason,
-        }
-    })?;
+        })?;
     for path in [&index_path, &header_path] {
         if path.exists() {
             file_modes::set_new_file_mode(path, 0o600).map_err(|reason| {
@@ -236,10 +251,15 @@ fn download_index(
     body_path: &Path,
     header_path: &Path,
     deadline: Duration,
+    follow_redirects: bool,
 ) -> Result<Option<String>, String> {
     let body = body_path.to_string_lossy().into_owned();
     let headers = header_path.to_string_lossy().into_owned();
-    let mut command = index_download_command(url, &body, &headers, deadline);
+    let mut command = if cfg!(windows) {
+        windows_index_download_command(url, &body, &headers, deadline, follow_redirects)
+    } else {
+        unix_index_download_command(url, &body, &headers, deadline, follow_redirects)
+    };
     let output = command
         .output()
         .map_err(|error| format!("could not download {url}: {error}"))?;
@@ -253,21 +273,13 @@ fn download_index(
     Ok(signature_from_dump_header(&header_text))
 }
 
-fn index_download_command(url: &str, body: &str, headers: &str, deadline: Duration) -> Command {
-    if cfg!(windows) {
-        windows_index_download_command(url, body, headers, deadline)
-    } else {
-        unix_index_download_command(url, body, headers, deadline)
-    }
-}
-
 /// Fixed PowerShell script texts: every value that can contain a quote or a
 /// space reaches the child through its environment, never through
 /// interpolation into the script. An apostrophe in a Windows profile path
 /// (a user named `O'Neil` puts one in every temp path) would otherwise end
 /// a `'...'` segment early, and a value containing `'; ...` would run as
 /// PowerShell.
-const INDEX_DOWNLOAD_SCRIPT: &str = "$ProgressPreference = 'SilentlyContinue'; $r = Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS); $lines = @(); foreach ($key in $r.Headers.Keys) { $lines += \"${key}: $($r.Headers[$key])\" }; Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join \"`n\")";
+const INDEX_DOWNLOAD_SCRIPT: &str = "$ProgressPreference = 'SilentlyContinue'; $opts = @{}; if ($env:CK_INDEX_SINGLE_REQUEST -eq '1') { $opts.MaximumRedirection = 0 }; $r = Invoke-WebRequest @opts -Uri $env:CK_URL -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS); $lines = @(); foreach ($key in $r.Headers.Keys) { $lines += \"${key}: $($r.Headers[$key])\" }; Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join \"`n\")";
 
 const ASSET_DOWNLOAD_SCRIPT: &str = "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_OUT -UseBasicParsing";
 
@@ -276,6 +288,7 @@ fn windows_index_download_command(
     body: &str,
     headers: &str,
     deadline: Duration,
+    follow_redirects: bool,
 ) -> Command {
     // Invoke-WebRequest takes whole seconds and treats 0 as infinite, so the
     // floor is one second.
@@ -291,6 +304,10 @@ fn windows_index_download_command(
         .env("CK_URL", url)
         .env("CK_BODY", body)
         .env("CK_HEADERS", headers)
+        .env(
+            "CK_INDEX_SINGLE_REQUEST",
+            if follow_redirects { "0" } else { "1" },
+        )
         .env("CK_TIMEOUT_SECS", timeout_seconds);
     command
 }
@@ -300,10 +317,15 @@ fn unix_index_download_command(
     body: &str,
     headers: &str,
     deadline: Duration,
+    follow_redirects: bool,
 ) -> Command {
     // curl takes fractional seconds.
     let curl_seconds = format!("{:.3}", deadline.as_secs_f64().max(0.001));
     let mut command = Command::new("curl");
+    if !follow_redirects {
+        // A redirect would make a second request, even with no caller retry.
+        command.args(["--disable", "--max-redirs", "0"]);
+    }
     command.args([
         "--fail".to_string(),
         "--location".to_string(),
@@ -942,7 +964,7 @@ mod tests {
     #[test]
     fn windows_downloads_disable_powershell_progress() {
         for command in [
-            windows_index_download_command("url", "body", "headers", Duration::from_secs(30)),
+            windows_index_download_command("url", "body", "headers", Duration::from_secs(30), true),
             windows_download_command("url", "asset"),
         ] {
             let (script, _) = script_and_env(&command);
@@ -982,7 +1004,8 @@ mod tests {
         let url = "https://releases.example/index.json'; Write-Output INJECTED; '";
         let body = "C:\\Users\\O'Neil\\AppData\\Local\\Temp\\index.json";
         let headers = "C:\\Users\\O'Neil\\AppData\\Local\\Temp\\index.headers";
-        let command = windows_index_download_command(url, body, headers, Duration::from_secs(30));
+        let command =
+            windows_index_download_command(url, body, headers, Duration::from_secs(30), true);
         assert_eq!(command.get_program().to_string_lossy(), "powershell.exe");
         let (script, env) = script_and_env(&command);
         for value in [url, body, headers] {

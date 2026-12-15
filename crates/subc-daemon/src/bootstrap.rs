@@ -156,6 +156,8 @@ pub struct BootstrapConfig {
     test_control: Option<fn(ControlHandler) -> ControlHandler>,
     #[cfg(all(test, feature = "test-support"))]
     test_listener_bind: Option<fn(&mut BootstrapConfig)>,
+    #[cfg(all(test, unix))]
+    pub(crate) test_updates_ck: Option<PathBuf>,
     configured_port: Option<u16>,
     /// Daemon-wide route.bind relay budget in milliseconds (the fallback for
     /// any module without a per-module override). `None` = built-in default
@@ -309,6 +311,8 @@ impl BootstrapConfig {
             test_control: None,
             #[cfg(all(test, feature = "test-support"))]
             test_listener_bind: None,
+            #[cfg(all(test, unix))]
+            test_updates_ck: None,
             configured_port: None,
             route_bind_relay_default_ms: None,
             reserved_capabilities: BTreeMap::new(),
@@ -1036,6 +1040,11 @@ async fn run_with_config_inner(
         };
     #[cfg(all(test, feature = "test-support"))]
     let test_control = config.test_control;
+    let updates_ck = env::current_exe()
+        .ok()
+        .and_then(|path| crate::updates::resolve_ck_path(&path));
+    #[cfg(all(test, unix))]
+    let updates_ck = config.test_updates_ck.clone().or(updates_ck);
     #[cfg(all(
         feature = "test-support",
         any(target_os = "linux", target_os = "macos")
@@ -1093,6 +1102,7 @@ async fn run_with_config_inner(
                 capture_logs_dir,
                 terminal_journal_path,
                 privacy_trampoline,
+                updates_ck,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 upgrade,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1187,6 +1197,8 @@ fn load_bootstrap_authority(
         test_control: config.test_control,
         #[cfg(all(test, feature = "test-support"))]
         test_listener_bind: config.test_listener_bind,
+        #[cfg(all(test, unix))]
+        test_updates_ck: config.test_updates_ck,
         ..authority
     })
 }
@@ -1375,6 +1387,7 @@ async fn serve_bound_daemon(
     capture_logs_dir: Option<PathBuf>,
     terminal_journal_path: Option<PathBuf>,
     privacy_trampoline: Option<PathBuf>,
+    updates_ck: Option<PathBuf>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] upgrade: Option<UpgradeStartup>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] resume: Option<resume::Resume>,
     #[cfg(all(test, feature = "test-support"))] test_control: Option<
@@ -1436,6 +1449,14 @@ async fn serve_bound_daemon(
     // directory from the run directory.) An in-flight record write keeps the
     // lock even if shutdown reaches its deadline and this function returns.
     let run_dir_lock = bound.run_dir_lock.take();
+    let updates = crate::updates::Updates::new(
+        updates_ck,
+        run_dir_lock
+            .as_ref()
+            .and_then(|owner| owner.live_children_record().parent())
+            .map(Path::to_path_buf),
+        crate::clock::wall_now_ms,
+    );
     let mut publication_lock = bound.publication_lock.take();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let adoption = resume
@@ -1699,6 +1720,7 @@ async fn serve_bound_daemon(
     let app_launch_storage = storage_config.clone();
     let mut control = ControlHandler::with_forwarding(Arc::clone(&registry), forwarding)
         .with_daemon_version(bound.connection_info.daemon_ver.clone())
+        .with_updates(Arc::clone(&updates))
         .with_process_liveness(process_liveness)
         .with_supervisor(supervisor_handle.clone())
         // The same flag `begin_daemon_shutdown` sets below, so requirement
@@ -2002,6 +2024,7 @@ async fn serve_bound_daemon(
     }
     #[cfg(test)]
     startup_publication_hook::run(&bound.connection_file_path).await;
+    let running_checks = updates.start_after_publication(bound.connection_file_path.clone());
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     drop(publication_lock);
     let _clock_step_task = AbortOnDrop::new(crate::watchdog::spawn_clock_step_monitor());
@@ -2063,10 +2086,16 @@ async fn serve_bound_daemon(
     {
         tokio::select! {
             result = serve_task.join() => {
+                if let Some(checks) = running_checks {
+                    checks.shutdown().await;
+                }
                 supervisor.finish_catalog_probes().await;
                 return result.map_err(BootstrapError::ServeJoin)?.map_err(BootstrapError::Serve);
             }
             _ = terminate.recv() => {}
+        }
+        if let Some(checks) = running_checks {
+            checks.shutdown().await;
         }
         // Cancel probes before waiting on any in-place upgrade to unwind: a
         // probing actor holds a background-work lease until its child is gone.
@@ -2146,6 +2175,9 @@ async fn serve_bound_daemon(
     #[cfg(not(unix))]
     {
         let result = serve_task.join().await;
+        if let Some(checks) = running_checks {
+            checks.shutdown().await;
+        }
         #[cfg(windows)]
         if let Some(manager) = &control.pending_app_launches {
             let manager = Arc::clone(manager);
@@ -2723,7 +2755,7 @@ fn write_connection_file(
 /// Lets a test run code inside the connection-file write, on whichever thread
 /// performs it, for example to block there and check what else can still run.
 #[cfg(test)]
-mod connection_file_write_hook {
+pub(crate) mod connection_file_write_hook {
     use std::{
         path::{Path, PathBuf},
         sync::{Mutex, PoisonError},
@@ -2736,7 +2768,7 @@ mod connection_file_write_hook {
     static HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
 
     /// Run `hook` once, at the start of the next write of `path`.
-    pub(super) fn install(path: &Path, hook: impl FnOnce() + Send + 'static) {
+    pub(crate) fn install(path: &Path, hook: impl FnOnce() + Send + 'static) {
         HOOKS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

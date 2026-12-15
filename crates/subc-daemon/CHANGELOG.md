@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.67.6
+
+- Run a read-only update check after startup and ten minutes after each completed check, keep its report in memory, and write a diagnostic copy to the daemon run directory.
+- Serve it through `updates.status` and `updates.watch`. A refresh won't start another check until 60 seconds after the last one finished; a lagging watcher gets `updates_watch_lagged` and subscribes again. Samples in `vectors/updates-v1`.
+
 ## 0.67.5
 
 - Accept fleet-wide settings with directional bounds (subc-config 0.2.8). Add samples for shared and local spending limits, including when a local edit is classified as tightening.

@@ -128,9 +128,18 @@ pub(super) fn discover_current_upgrade_targets_with_catalog(
     diagnostics: &mut Vec<String>,
 ) -> Result<Vec<ManagedUpgradeTarget>, String> {
     let inventory = load_current_inventory()?;
-    let mut targets = discover_with_catalog(&inventory, executable, catalog, diagnostics)?;
+    discover_snapshot_with_catalog(&inventory, executable, catalog, diagnostics)
+}
+
+pub(super) fn discover_snapshot_with_catalog(
+    inventory: &Inventory,
+    executable: &Path,
+    catalog: &[CatalogEntry],
+    diagnostics: &mut Vec<String>,
+) -> Result<Vec<ManagedUpgradeTarget>, String> {
+    let mut targets = discover_with_catalog(inventory, executable, catalog, diagnostics)?;
     if targets.iter().any(|item| item.target.module_id().is_some()) {
-        observe_registration_channels(&mut targets, &upgrade_config_path(&inventory));
+        observe_registration_channels(&mut targets, &upgrade_config_path(inventory));
     }
     Ok(targets)
 }
@@ -397,7 +406,7 @@ pub fn upgrade_ownership_outcomes(
 
 /// [`upgrade_ownership_outcomes`] over an inventory and bin folder already
 /// located.
-fn ownership_outcomes(
+pub(super) fn ownership_outcomes(
     executable: &Path,
     discovered: &[ManagedUpgradeTarget],
     inventory: &Inventory,
@@ -567,7 +576,7 @@ pub fn dashboard_installed_binaries() -> Result<BTreeMap<String, InstalledBinary
     Ok(installed)
 }
 
-fn inventory_string(inventory: &Inventory, path: &Path, key: &str) -> Option<String> {
+pub(super) fn inventory_string(inventory: &Inventory, path: &Path, key: &str) -> Option<String> {
     ["managed-binary", "binary-placement"]
         .into_iter()
         .filter_map(|kind| inventory.entry_for_path(kind, path))

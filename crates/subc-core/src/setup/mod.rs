@@ -53,8 +53,11 @@ mod uninstall;
 mod update_cache;
 mod update_check;
 mod upgrade;
+mod upgrade_check_report;
 pub(crate) use install_journal::{move_install_image, moves_mapped_image};
 pub(crate) use upgrade::unfinished_install;
+#[doc(hidden)]
+pub use upgrade_check_report::check_upgrade_report;
 mod upgrade_backup;
 pub(crate) use upgrade_backup::write_update_metadata;
 pub use upgrade_backup::{

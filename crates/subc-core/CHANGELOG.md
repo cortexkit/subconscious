@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.152
+
+- Add `ck --json upgrade --check --report` (`ck.upgrade.check/v1`) for read-only update checks, with a plan digest and explicit reasons when a check is unavailable. Manifest observations survive an offline index, and Plexus catalog refreshes count in the plan digest. Legacy check and apply output are unchanged.
+
 ## 0.24.151
 
 - `ck setup` offers Local AI Engine on Arm Linux and Arm Windows, places GPU workers on Linux and Windows, and marks the engine as experimental when all runnable GPU backends are uncertified. On Windows x64, setup also installs the CUDA worker's runtime DLLs and licenses, and Windows upgrades replace the engine and workers together while the engine is stopped.

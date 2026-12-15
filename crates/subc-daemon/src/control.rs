@@ -189,6 +189,7 @@ mod agent_commands;
 pub(crate) mod catalog;
 mod policy_root;
 mod rescan_checked;
+mod updates;
 pub(crate) mod upgrade_in_place;
 use rescan_checked::RescanMode;
 use rescan_checked::SupervisorRescanContext;
@@ -254,6 +255,8 @@ pub struct ControlHandler {
     log_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     activity_reservations: activity_reservations::ActivityReservations,
     catalog_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
+    updates: Arc<crate::updates::Updates>,
+    updates_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     config_settings_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     scope_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     forwarding: Arc<ForwardingTable>,
@@ -503,6 +506,8 @@ impl ControlHandler {
             log_streams: Arc::new(Mutex::new(HashMap::new())),
             activity_reservations: Default::default(),
             catalog_streams: Arc::new(Mutex::new(HashMap::new())),
+            updates: crate::updates::Updates::new(None, None, crate::clock::wall_now_ms),
+            updates_streams: Arc::default(),
             config_settings_streams: Arc::new(Mutex::new(HashMap::new())),
             scope_streams: Arc::new(Mutex::new(HashMap::new())),
             forwarding,
@@ -1268,6 +1273,7 @@ impl ControlHandler {
                     || self.cancel_log_subscription(ctx.connection_id, frame.header.corr)
                     || self.cancel_activity_subscription(ctx, &frame)?
                     || self.cancel_catalog_subscription(ctx.connection_id, frame.header.corr)
+                    || self.cancel_updates_subscription(ctx.connection_id, frame.header.corr)
                     || self
                         .cancel_config_settings_subscription(ctx.connection_id, frame.header.corr)
                     || self.cancel_scope_subscription(ctx.connection_id, frame.header.corr)
@@ -1342,6 +1348,11 @@ impl ControlHandler {
                     .is_some_and(|probe| probe.op == ops::CATALOG_WATCH)
                 {
                     return self.handle_catalog_watch(ctx, frame);
+                }
+                match op.as_ref().map(|probe| probe.op.as_str()) {
+                    Some(ops::UPDATES_STATUS) => return self.handle_updates_status(frame),
+                    Some(ops::UPDATES_WATCH) => return self.handle_updates_watch(ctx, frame),
+                    _ => {}
                 }
                 if op
                     .as_ref()
@@ -1652,6 +1663,7 @@ impl ControlHandler {
         // nonce authority.
         self.agent_declarations.close(connection_id);
         self.close_catalog_subscriptions(connection_id);
+        self.close_updates_subscriptions(connection_id);
         self.close_config_settings_subscriptions(connection_id);
         self.close_scope_subscriptions(connection_id);
         #[cfg(test)]

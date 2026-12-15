@@ -60,6 +60,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("upgrade", "", "upgrade managed components", true, [
         DRY_RUN, VERBOSE,
         flag("--check", "report available updates without changing anything"),
+        flag("--report", "print one update report (requires --check and --json)"),
         flag("--backup", "save the previous installation for undo"),
         flag("--no-backup", "do not save the previous installation for undo"),
     ], detail = "Applying an upgrade also sets up the local hub and registry on a lone computer, leaving paired computers alone."),

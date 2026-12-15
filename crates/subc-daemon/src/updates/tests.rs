@@ -1,0 +1,188 @@
+use super::*;
+use cortexkit_test_support::ScratchDir;
+use serde_json::{json, Value};
+
+#[test]
+fn resolves_standard_relocated_and_flat_layouts_without_path_lookup() {
+    const ISOLATED: &str = "SUBC_TEST_RESOLVE_CK_PATH";
+    let root = ScratchDir::new("resolve-ck");
+    let name = if cfg!(windows) { "ck.exe" } else { "ck" };
+    if std::env::var_os(ISOLATED).is_none() {
+        let unrelated = root.join("unrelated");
+        fs::create_dir(&unrelated).unwrap();
+        fs::write(unrelated.join(name), "not the installed ck").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(unrelated.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "updates::tests::resolves_standard_relocated_and_flat_layouts_without_path_lookup",
+            ])
+            .env(ISOLATED, "1")
+            .env("PATH", unrelated)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed; 0 failed"),
+            "{stdout}"
+        );
+        return;
+    }
+    for parent in ["apps", "other"] {
+        assert_eq!(
+            resolve_ck_path(
+                &root
+                    .join(parent)
+                    .join("Subconscious.app/Contents/MacOS/ck-subc")
+            ),
+            Some(root.join("bin").join(name))
+        );
+    }
+    let flat = root.join("flat");
+    let daemon_name = if cfg!(windows) {
+        "ck-subc.exe"
+    } else {
+        "ck-subc"
+    };
+    assert_eq!(
+        resolve_ck_path(&flat.join(daemon_name)),
+        Some(flat.join(name))
+    );
+    let different_bundle = root.join("apps/Other.app/Contents/MacOS");
+    assert_eq!(
+        resolve_ck_path(&different_bundle.join("ck-subc")),
+        Some(different_bundle.join(name))
+    );
+}
+
+#[test]
+fn no_owned_run_directory_disables_checks_after_publication() {
+    let root = ScratchDir::new("updates-no-run-dir");
+    let updates = Updates::new(Some(root.join("ck")), None, || 12);
+    assert!(updates.snapshot().refreshing);
+    assert!(updates
+        .start_after_publication(root.join("connection.json"))
+        .is_none());
+    assert_eq!(updates.snapshot(), UpdatesStatus::new(None, false));
+    assert!(!root.join(REPORT_FILE).exists());
+}
+
+#[test]
+fn a_restart_does_not_read_the_previous_diagnostic_report() {
+    let root = ScratchDir::new("updates-restart");
+    let report: UpgradeCheckReport = serde_json::from_value(future_report(false)).unwrap();
+    let diagnostic = root.join(REPORT_FILE);
+    write_report(&diagnostic, &report).unwrap();
+    let restarted = Updates::new(Some(root.join("ck")), Some(root.to_path_buf()), || 12);
+    let snapshot = restarted.snapshot();
+    assert!(snapshot.refreshing);
+    assert!(snapshot.report.is_none());
+    assert_eq!(
+        serde_json::from_slice::<UpgradeCheckReport>(&fs::read(diagnostic).unwrap()).unwrap(),
+        report
+    );
+}
+
+#[test]
+fn a_lagging_subscriber_drains_four_ordered_changes_then_reopens_at_the_current_snapshot() {
+    let updates = Updates::new(None, None, || 12);
+    let (opening, mut slow) = updates.subscribe();
+    assert_eq!(*opening, UpdatesStatus::new(None, true));
+    let (_, mut fast) = updates.subscribe();
+    for checked_at_ms in 1..=5 {
+        let report = Observations::default().failure_report(CheckFailure::Missing, checked_at_ms);
+        let status = UpdatesStatus::new(Some(report), false);
+        updates.state.lock().unwrap().publish(status.clone());
+        assert_eq!(*fast.try_recv().unwrap(), status);
+    }
+    for checked_at_ms in 1..=4 {
+        assert_eq!(
+            slow.try_recv()
+                .unwrap()
+                .report
+                .as_ref()
+                .unwrap()
+                .checked_at_ms,
+            checked_at_ms
+        );
+    }
+    assert_eq!(
+        slow.try_recv().unwrap_err(),
+        mpsc::error::TryRecvError::Disconnected
+    );
+    let (reopened, mut changes) = updates.subscribe();
+    assert_eq!(*reopened, updates.snapshot());
+    assert_eq!(reopened.report.as_ref().unwrap().checked_at_ms, 5);
+    assert_eq!(
+        changes.try_recv().unwrap_err(),
+        mpsc::error::TryRecvError::Empty
+    );
+}
+
+fn future_report(unavailable: bool) -> Value {
+    let mut report = json!({
+        "schema": "ck.upgrade.check/v1",
+        "checked_at_ms": 11,
+        "index": {"state": "ok", "signed_at_ms": 10, "reason": null, "extra_index": true},
+        "plan_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "updates": [{
+            "id": "example", "name": "Example", "from": "1.0.0", "to": "2.0.0",
+            "finish": "future_restart_kind", "notes_url": null, "extra_row": [42]
+        }],
+        "held": [{"id": "example", "name": "Example", "code": "future_hold_kind", "extra_held": true}],
+        "app": {
+            "installed": "1.0.0", "restart_needed": true, "extra_app": ["a", 2],
+            "staged": {"version": "2.0.0", "sha256": "future digest", "verified_at_ms": 9, "extra_staged": 1}
+        },
+        "unmanaged": [{"id": "external", "name": "External", "version": null, "extra_unmanaged": true}],
+        "extra_report": {"future": true}
+    });
+    if unavailable {
+        report["checked_at_ms"] = json!(12);
+        report["index"]["state"] = json!("unavailable");
+        report["index"]["signed_at_ms"] = Value::Null;
+        report["index"]["reason"] =
+            json!({"code": "future_reason", "message": "Later", "extra_reason": 2});
+        report["plan_digest"] = Value::Null;
+        report["updates"] = json!([]);
+        report["held"] = json!([]);
+        report["app"]["installed"] = json!("2.0.0");
+        report["unmanaged"][0]["id"] = json!("different-program");
+    }
+    report
+}
+
+#[cfg(unix)]
+mod process;
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stdout_can_close_on_windows_while_the_writer_is_still_open() {
+    use tokio::io::AsyncReadExt;
+
+    let (mut stdout, mut writer) = child::windows_stdout().await.unwrap();
+    writer.write_all(b"r").unwrap();
+    assert_eq!(stdout.read_u8().await.unwrap(), b'r');
+
+    time::pause();
+    assert!(time::timeout(child::CHECK_DEADLINE, stdout.read_u8())
+        .await
+        .is_err());
+    drop(stdout);
+    // The pipe handle closes once the runtime processes the cancelled read,
+    // so the writer sees the closed reader after a few turns, not at once.
+    time::resume();
+    let mut closed = false;
+    for _ in 0..200 {
+        if writer.write_all(b"x").is_err() {
+            closed = true;
+            break;
+        }
+        time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(closed, "the writer never saw the reader close");
+}

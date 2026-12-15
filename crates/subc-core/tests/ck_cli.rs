@@ -66,6 +66,8 @@ mod upgrade_backup;
 mod upgrade_contract;
 #[path = "ck_cli/upgrade_record.rs"]
 mod upgrade_record;
+#[path = "ck_cli/upgrade_report.rs"]
+mod upgrade_report;
 #[path = "ck_cli/upgrade_undo.rs"]
 mod upgrade_undo;
 #[path = "ck_cli/ux.rs"]
@@ -2286,6 +2288,13 @@ struct SignedIndex {
 fn serve_signed_index(
     build: impl FnOnce(&str) -> (Value, BTreeMap<String, Vec<u8>>),
 ) -> SignedIndex {
+    serve_signed_index_after(Duration::ZERO, build)
+}
+
+fn serve_signed_index_after(
+    index_delay: Duration,
+    build: impl FnOnce(&str) -> (Value, BTreeMap<String, Vec<u8>>),
+) -> SignedIndex {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (document, assets) = build(&base);
@@ -2313,6 +2322,9 @@ fn serve_signed_index(
                 .unwrap_or("/");
             served_requests.lock().unwrap().push(path.to_string());
             let (response, signature_header) = if path == "/index.json" {
+                if !index_delay.is_zero() {
+                    std::thread::sleep(index_delay);
+                }
                 (&served_body, Some(served_signature.as_str()))
             } else if let Some(asset) = assets.get(path) {
                 (asset, None)

@@ -68,6 +68,8 @@ so over a second, client connection. Test:
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations and lifecycle state changes advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
+| `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
+| `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
 | `supervisor.list` | Supervised modules with state, health, restart counts and policy. | Each entry's optional `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
@@ -111,6 +113,63 @@ values. To compare a start or stop with the configuration, read the target's
 configured entry (for example, a daemon without a config file), and on older
 daemons. Absent values are omitted rather than serialized as `null`, preserving
 older list-entry bytes.
+
+### Update checks
+
+Both operations are advertised in `subc_ops` and are available to Direct and
+operator-app client connections. Neither installs or stages updates. The daemon
+runs the installed `ck` after publishing its connection file and then ten
+minutes after the previous check ended, whether it succeeded or failed. Only
+one check runs at a time.
+
+Send `{"op":"updates.status"}` or `{"op":"updates.status","refresh":true}`.
+The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
+
+| Field | Meaning |
+| --- | --- |
+| `report` | A [`ck.upgrade.check/v1`](ck-json.md#ckupgradecheckv1) report, or null until the first check ends. A null `report` means no result yet; a report with `app: null` means the app's installation state is unknown, not that it is absent. |
+| `refreshing` | True from daemon start until the first check ends, and during every later check. During a later check `report` is still the previous result. |
+| `apply`, `app_placement`, `undo` | Reserved, always explicit null. |
+| `refresh` | Present only in the reply to a caller that sent `refresh: true`. `pending`: the first scheduled check has not started and will satisfy the request; no additional child starts. `started`: the request started a check. `running`: a check was already running. `throttled`: a check ended less than 60 seconds ago, including a failed check. |
+
+Report fields and the reasons returned by `ck` are defined in the linked
+schema. The daemon relays valid reports with unknown fields and code strings
+intact. If the check process fails, the daemon returns an unavailable report
+with the following reasons:
+
+| `index.reason.code` | Meaning |
+| --- | --- |
+| `ck_missing` | The installed `ck` executable was not found. |
+| `check_timeout` | The child did not exit and close stdout within the 120-second deadline. |
+| `check_unreadable` | The child could not be run or read, exited nonzero, exceeded 1 MiB of stdout, or did not return exactly one valid report. |
+
+For these failures, `checked_at_ms` is the attempt's end, `signed_at_ms` and
+`plan_digest` are null, and `updates` and `held` are empty. `app` and `unmanaged`
+are carried over from the last parsed report, or are null and empty,
+respectively, if no report has been parsed. The diagnostic report file is not
+used to seed status after a restart.
+
+Send `{"op":"updates.watch"}` to subscribe. There is no separate `RESPONSE`:
+the first channel-0 `STREAM_DATA` frame on the request correlation id contains
+`{"kind":"status","status":{...}}` with the complete captured snapshot. Every
+later status change uses the same body, with no `refresh` field. Capture and
+registration are atomic: the opening includes all earlier changes, and later
+changes arrive in order without coalescing. A client does not need a preceding
+status read.
+
+The per-subscriber queue holds four changes, separate from the opening.
+Publishing never waits for a subscriber's I/O. If a fifth change arrives while
+the queue is full, the subscriber receives the four queued changes and then a
+terminal `ERROR` on that correlation id with code `updates_watch_lagged`.
+Subscribe again for a new complete snapshot; the daemon does not replay missed
+changes. Cancel on channel 0 with `CANCEL` and the subscription's correlation
+id, or close the connection. A duplicate active subscription on the same
+connection and correlation id gets `duplicate_subscription`; cancelling an
+unknown subscription gets `unknown_subscription`. Malformed requests get
+`invalid_control_body`.
+
+See the recorded [update vectors](../vectors/updates-v1/README.md) for reply
+and watch-frame samples.
 
 ### Module-control approval
 

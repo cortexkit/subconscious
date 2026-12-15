@@ -1,0 +1,163 @@
+use cortexkit_test_support::ScratchDir;
+use ed25519_dalek::{Signer, SigningKey};
+
+use super::super::{
+    model::{HostTarget, UpgradeTarget},
+    plexus_catalog,
+};
+use super::*;
+
+fn plexus_index_bytes() -> String {
+    let assets = format!(
+        concat!(
+            r#"{{"ck-plexus":{{"url":"http://127.0.0.1:1/plexus.zip","sha256":"{}","reports":"2.0.0"}},"#,
+            r#""ck-plexus-admin":{{"url":"http://127.0.0.1:1/admin.zip","sha256":"{}"}},"#,
+            r#""ck-plexus-catalog":{{"url":"http://127.0.0.1:1/catalog.zip","sha256":"{}"}}}}"#,
+        ),
+        "aa".repeat(32),
+        "bb".repeat(32),
+        "cc".repeat(32),
+    );
+    // Pin the same signed bytes on every host; none of the archive URLs is read.
+    let platforms = [
+        "darwin-arm64",
+        "linux-arm64",
+        "linux-x64",
+        "windows-arm64",
+        "windows-x64",
+    ]
+    .map(|platform| format!(r#""{platform}":{assets}"#))
+    .join(",");
+    [
+        r#"{"schema":1,"channel":"alpha","generated_at_ms":1000,"components":{"plexus":{"release":"plexus-v2.0.0","version":"2.0.0","assets":{"#,
+        &platforms,
+        "}}}}",
+    ].concat()
+}
+
+#[tokio::test]
+async fn digest_includes_a_current_catalog_refreshed_for_a_plexus_program_update() {
+    let discovered = [
+        ("ck-plexus", Some("plexus"), "1.0.0", "11"),
+        ("ck-plexus-admin", None, "1.0.0", "bb"),
+        (plexus_catalog::ASSET, None, "", "cc"),
+    ]
+    .map(
+        |(binary, module_id, version, digest)| ManagedUpgradeTarget {
+            target: UpgradeTarget {
+                component: Component::Plexus,
+                binary,
+                module_id,
+            },
+            destination: PathBuf::from(binary),
+            installed_version: version.into(),
+            installed_archive_sha256: Some(digest.repeat(32)),
+            registration_channel_missing: false,
+        },
+    );
+    let bytes = plexus_index_bytes();
+    let key = SigningKey::from_bytes(&[0x42; 32]);
+    let signature = key.sign(bytes.as_bytes()).to_bytes();
+    let parsed = cortexkit_release_index::verify_and_parse_with_key(
+        bytes.as_bytes(),
+        &STANDARD.encode(signature),
+        key.verifying_key().as_bytes(),
+    )
+    .unwrap();
+    let source = IndexReleaseSource::from_index(parsed.clone());
+    let scratch = ScratchDir::new("upgrade-plan-digest");
+    let cache = UpdateCache::new(scratch.path().join("update-metadata.json"));
+    let roster = discovered.each_ref().map(|item| item.target);
+    let metadata = check_report_metadata(&cache, &source, &roster, 1_000)
+        .await
+        .unwrap();
+    let observed = super::super::observed_upgrade_targets(
+        &metadata,
+        &discovered,
+        Ok(BTreeSet::new()),
+        Some(&parsed),
+    );
+    assert_eq!(
+        observed.target_state(discovered[2].target),
+        UpgradeState::Current
+    );
+    let plan = super::super::plan_upgrade(&observed);
+    assert_eq!(blocking_outcome(&plan), None);
+    assert!(plan
+        .operations
+        .contains(&UpgradeOperation::RefreshPlexusCatalog {
+            target: discovered[2].target,
+        }));
+    let (rows, targets) = planned_updates(&plan, &observed, &discovered, &metadata).unwrap();
+    let preimage = digest_preimage(&signature, &rows, targets.clone());
+    assert_eq!(preimage, concat!(
+        r#"{"index_signature_sha256":"c6eb04a9286a0d9257d2bab0fef4621f98b2525883c51f28afdc9fd781b63536","rows":["#,
+        r#"{"finish":"module_restart","from":"1.0.0","id":"plexus","targets":["#,
+        r#"{"label":"ck-plexus","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"#,
+        r#"{"label":"ck-plexus-admin","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"#,
+        r#"{"label":"ck-plexus-catalog","sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}],"#,
+        r#""to":"2.0.0"}],"schema":"ck.upgrade.plan/v1"}"#,
+    ).as_bytes());
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&preimage)),
+        "51fdcad6dcfc87416d221329f136d576bfc6472174454d5efd6a9c62c1f92d29"
+    );
+    assert_ne!(
+        digest_preimage(&[0x41; 64], &rows, targets.clone()),
+        preimage
+    );
+    let mut renamed = rows.clone();
+    renamed[0].name = "Another display name".into();
+    assert_eq!(
+        digest_preimage(&signature, &renamed, targets.clone()),
+        preimage
+    );
+    renamed[0].to = "2.0.1".into();
+    assert_ne!(
+        digest_preimage(&signature, &renamed, targets.clone()),
+        preimage
+    );
+    let mut changed_asset = targets;
+    changed_asset[0][2].sha256 = "ee".repeat(32);
+    assert_ne!(digest_preimage(&signature, &rows, changed_asset), preimage);
+}
+
+#[test]
+fn blocking_outcomes_use_class_precedence_then_plan_order() {
+    let mut plan = UpgradePlan {
+        operations: Vec::new(),
+        outcomes: vec![
+            PlanOutcome::Refusal {
+                reason: "a refusal".into(),
+            },
+            PlanOutcome::ReleaseIncomplete {
+                component: Component::Aft,
+                release_tag: "v2.0.0".into(),
+                missing_asset: "first missing asset".into(),
+            },
+            PlanOutcome::ReleaseIncomplete {
+                component: Component::Plexus,
+                release_tag: "v3.0.0".into(),
+                missing_asset: "second missing asset".into(),
+            },
+            PlanOutcome::UnsupportedPlatform {
+                target: HostTarget {
+                    os: "other".into(),
+                    arch: "x86".into(),
+                },
+            },
+        ],
+    };
+    let (code, message) = blocking_outcome(&plan).unwrap();
+    assert_eq!(code, "unsupported_platform");
+    assert!(message.contains("other-x86"));
+    plan.outcomes.pop();
+    let (code, message) = blocking_outcome(&plan).unwrap();
+    assert_eq!(code, "release_incomplete");
+    assert!(message.contains("first missing asset"));
+    plan.outcomes.truncate(1);
+    assert_eq!(
+        blocking_outcome(&plan),
+        Some(("check_refused", plan.outcomes[0].to_string()))
+    );
+}

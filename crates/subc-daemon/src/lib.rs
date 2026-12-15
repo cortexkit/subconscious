@@ -73,6 +73,7 @@ mod terminal_journal;
 pub mod terminal_ring;
 #[cfg(test)]
 pub(crate) mod test_logs;
+mod updates;
 pub mod watchdog;
 
 #[cfg(feature = "bench-harness")]

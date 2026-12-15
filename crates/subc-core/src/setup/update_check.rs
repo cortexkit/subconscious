@@ -126,6 +126,7 @@ pub struct IndexReleaseSource {
     /// The transport's own bound, so the fetch child dies with the budget
     /// instead of surviving a caller that stopped waiting.
     deadline: Duration,
+    report_now_ms: Option<u64>,
     cached: std::sync::Mutex<Option<Result<SignedIndex, IndexRefusal>>>,
 }
 
@@ -137,7 +138,15 @@ impl IndexReleaseSource {
         Self {
             url: release_index::index_url(),
             deadline,
+            report_now_ms: None,
             cached: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub(super) fn for_report(now_ms: u64) -> Self {
+        Self {
+            report_now_ms: Some(now_ms),
+            ..Self::from_environment(TARGET_CHECK_BUDGET)
         }
     }
 
@@ -146,6 +155,7 @@ impl IndexReleaseSource {
         Self {
             url: String::new(),
             deadline: Duration::ZERO,
+            report_now_ms: None,
             cached: std::sync::Mutex::new(Some(Ok(SignedIndex::unsigned_fixture(index)))),
         }
     }
@@ -157,6 +167,11 @@ impl IndexReleaseSource {
             .get_or_insert_with(|| release_index::fetch_index(&self.url, self.deadline))
             .clone()
     }
+
+    /// Reads the typed result without fetching, including after a timed-out check.
+    pub(super) fn peek_index(&self) -> Option<Result<SignedIndex, IndexRefusal>> {
+        self.cached.lock().unwrap().clone()
+    }
 }
 
 impl ReleaseSource for IndexReleaseSource {
@@ -167,15 +182,20 @@ impl ReleaseSource for IndexReleaseSource {
             }
             let url = self.url.clone();
             let deadline = self.deadline;
-            let result =
+            let result = if let Some(now_ms) = self.report_now_ms {
+                tokio::task::spawn_blocking(move || {
+                    release_index::fetch_index_for_report(&url, deadline, now_ms)
+                })
+            } else {
                 tokio::task::spawn_blocking(move || release_index::fetch_index(&url, deadline))
-                    .await
-                    .unwrap_or_else(|error| {
-                        Err(IndexRefusal::Unreachable {
-                            url: self.url.clone(),
-                            reason: error.to_string(),
-                        })
-                    });
+            }
+            .await
+            .unwrap_or_else(|error| {
+                Err(IndexRefusal::Unreachable {
+                    url: self.url.clone(),
+                    reason: error.to_string(),
+                })
+            });
             let mut cached = self.cached.lock().unwrap();
             evidence_from_index(cached.get_or_insert(result), target)
         })
@@ -402,7 +422,32 @@ pub async fn check_update_metadata<S: ReleaseSource>(
     source: &S,
     roster: &[UpgradeTarget],
 ) -> Result<UpdateMetadata, UpdateCheckError> {
-    let now_unix_secs = unix_now_secs();
+    let metadata = collect_update_metadata(source, roster, unix_now_secs()).await?;
+    cache
+        .write(&metadata)
+        .map_err(UpdateCheckError::CacheWrite)?;
+    Ok(metadata)
+}
+
+/// A report needs the live observation even when the dashboard cache is unwritable.
+pub(super) async fn check_report_metadata(
+    cache: &UpdateCache,
+    source: &IndexReleaseSource,
+    roster: &[UpgradeTarget],
+    now_ms: u64,
+) -> Result<UpdateMetadata, UpdateCheckError> {
+    let metadata = collect_update_metadata(source, roster, now_ms / 1000).await?;
+    if !roster.is_empty() {
+        let _ = cache.write(&metadata);
+    }
+    Ok(metadata)
+}
+
+async fn collect_update_metadata<S: ReleaseSource>(
+    source: &S,
+    roster: &[UpgradeTarget],
+    now_unix_secs: u64,
+) -> Result<UpdateMetadata, UpdateCheckError> {
     let mut targets = BTreeMap::new();
     for &target in roster {
         let evidence = match time::timeout(TARGET_CHECK_BUDGET, source.fetch(target)).await {
@@ -425,15 +470,11 @@ pub async fn check_update_metadata<S: ReleaseSource>(
             },
         );
     }
-    let metadata = UpdateMetadata {
+    Ok(UpdateMetadata {
         format_version: super::update_cache::UPDATE_CACHE_FORMAT_VERSION,
         checked_at_unix_secs: now_unix_secs,
         targets,
-    };
-    cache
-        .write(&metadata)
-        .map_err(UpdateCheckError::CacheWrite)?;
-    Ok(metadata)
+    })
 }
 
 #[cfg(test)]
@@ -705,6 +746,7 @@ mod tests {
         let source = IndexReleaseSource {
             url,
             deadline: Duration::from_secs(10),
+            report_now_ms: None,
             cached: Mutex::new(None),
         };
         let refusal = source.cloned_index().unwrap_err();

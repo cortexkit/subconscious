@@ -113,6 +113,10 @@ mod supervisor_reads;
 pub use supervisor_reads::*;
 mod tree;
 pub use tree::*;
+mod updates;
+pub use updates::*;
+mod upgrade_check;
+pub use upgrade_check::*;
 
 /// Daemon-spawned consumer identity presented on route.open.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -195,6 +199,8 @@ pub mod ops {
     pub const APP_TRUSTED: &str = "app.trusted";
     pub const APP_UNTRUST: &str = "app.untrust";
     pub const CONNECTION_DESCRIBE: &str = "connection.describe";
+    pub const UPDATES_STATUS: &str = "updates.status";
+    pub const UPDATES_WATCH: &str = "updates.watch";
 }
 
 /// Client-originated channel-0 control RPC body.

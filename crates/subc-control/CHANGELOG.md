@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.3
+
+- Add the shared `ck.upgrade.check/v1` report type and wire bodies for `updates.status` and `updates.watch`. Reports require explicit nulls and retain unknown fields and codes.
+
 ## 0.52.2
 
 - Require subc-protocol 0.40.4 (Windows app launch bodies).

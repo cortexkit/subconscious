@@ -8,13 +8,16 @@
 //! daemon answers but fails the identity check is never passed over: the
 //! error names the other files so the operator can choose one with `--subc`.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use subc_transport::connection_file;
 
 use super::{
-    authenticate_client, time, CkClient, CkError, ResolvedConnection, AUTH_DEADLINE,
-    CONNECT_TIMEOUT,
+    authenticate_client, modules_array, supervisor_list, time, CkClient, CkError,
+    ResolvedConnection, AUTH_DEADLINE, CONNECT_TIMEOUT,
 };
 use std::net::{IpAddr, SocketAddr};
 use tokio::net::TcpStream;
@@ -22,19 +25,78 @@ use tokio::net::TcpStream;
 pub(super) fn discover_connection_file(
     override_path: Option<&Path>,
 ) -> Result<ResolvedConnection, CkError> {
+    discover(override_path, true)
+}
+
+pub(super) fn discover_connection_file_quiet(
+    override_path: Option<&Path>,
+) -> Result<ResolvedConnection, CkError> {
+    discover(override_path, false)
+}
+
+fn discover(override_path: Option<&Path>, warn: bool) -> Result<ResolvedConnection, CkError> {
     let found = connection_file::discover_reachable(override_path).map_err(CkError::from)?;
-    for stale in &found.stale {
-        eprintln!(
-            "warning: skipped stale connection file {}: nothing is listening at its endpoint; using {}",
-            stale.display(),
-            found.discovered.path.display()
-        );
+    if warn {
+        for stale in &found.stale {
+            eprintln!(
+                "warning: skipped stale connection file {}: nothing is listening at its endpoint; using {}",
+                stale.display(),
+                found.discovered.path.display()
+            );
+        }
     }
     Ok(ResolvedConnection {
         path: found.discovered.path,
         info: found.discovered.info,
         others: found.others,
     })
+}
+
+pub(super) async fn fetch_supervised_roster(
+    subc: Option<&Path>,
+) -> Result<BTreeSet<String>, String> {
+    supervised_roster(subc, discover_connection_file).await
+}
+
+pub(super) async fn fetch_supervised_roster_quiet(
+    subc: Option<&Path>,
+) -> Result<BTreeSet<String>, String> {
+    supervised_roster(subc, discover_connection_file_quiet).await
+}
+
+async fn supervised_roster(
+    subc: Option<&Path>,
+    discover: fn(Option<&Path>) -> Result<ResolvedConnection, CkError>,
+) -> Result<BTreeSet<String>, String> {
+    #[cfg(feature = "test-support")]
+    {
+        if let Some(reason) = std::env::var_os("CK_TEST_DAEMON_UNREACHABLE") {
+            return Err(reason.to_string_lossy().into_owned());
+        }
+        if let Some(modules) = std::env::var_os("CK_TEST_SETUP_MODULES") {
+            return Ok(modules
+                .to_string_lossy()
+                .split(',')
+                .filter(|m| !m.is_empty())
+                .map(ToOwned::to_owned)
+                .collect());
+        }
+    }
+
+    let resolved = discover(subc).map_err(|error| error.to_string())?;
+    let mut client = CkClient::connect(resolved)
+        .await
+        .map_err(|error| error.to_string())?;
+    let value = supervisor_list(&mut client)
+        .await
+        .map_err(|error| error.to_string())?;
+    let modules = modules_array(&value);
+    let ids = modules
+        .iter()
+        .filter_map(|module| module.get("module_id").and_then(serde_json::Value::as_str))
+        .map(ToOwned::to_owned)
+        .collect();
+    Ok(ids)
 }
 
 impl CkClient {

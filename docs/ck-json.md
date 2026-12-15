@@ -1011,8 +1011,8 @@ that were not health-checked at the deadline without failing on their account.
 
 ### `ck.upgrade/v1`
 
-`ck --json upgrade` (including `--check` and `--dry-run`) prints one object to
-stdout once the command has been accepted:
+`ck --json upgrade` (including `--check` without `--report` and `--dry-run`)
+prints one object to stdout once the command has been accepted:
 
 ```text
 {schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number,
@@ -1038,6 +1038,86 @@ It is absent for previews and when no change is needed or the message bus
 cannot verify that this computer has never linked to a hub. A failed hub step
 includes a retry command in `message` and does not change the upgrade's exit
 status. This step is outside `ck upgrade --undo`.
+
+### `ck.upgrade.check/v1`
+
+`ck --json upgrade --check --report` prints one JSON document and exits 0
+whether the check succeeded or was unavailable. `--report` requires both
+`--json` and `--check`; using it without either is a usage error. Without
+`--report`, the JSON check still prints `ck.upgrade/v1`. The report check
+reads the index at most once and does not download archives or apply updates.
+
+```text
+{schema:"ck.upgrade.check/v1", checked_at_ms:number,
+ index:{state:"ok"|"unavailable", signed_at_ms:number|null,
+        reason:{code:string, message:string}|null},
+ plan_digest:string|null,
+ updates:[{id:string, name:string, from:string|null, to:string,
+           finish:string, notes_url:string|null}],
+ held:[{id:string, name:string, code:string}],
+ app:{installed:string|null, staged:{version:string, sha256:string,
+                                     verified_at_ms:number}|null,
+      restart_needed:boolean}|null,
+ unmanaged:[{id:string, name:string, version:string|null}]}
+```
+
+All keys are present, including nullable keys. `checked_at_ms` is the check's
+time in Unix milliseconds. `index.signed_at_ms` is the verified index's signed
+generation time, including when it is stale, or null when no verified time is
+available. An unavailable check has a `reason`, empty `updates` and `held`,
+and a null `plan_digest`. An `ok` check has `reason: null` and a digest even
+when it has no updates. Readers should tolerate unknown fields at every level
+and unknown `reason.code`, `finish`, and `held[].code` strings.
+
+`updates` lists planned component replacements and Plexus catalog refreshes.
+`id` is the component label; `name` is its display name or the label if it has
+none. `from` is the installed version of the lowest-label program in the
+component that reports a known version, or null if none does. `to` is the
+index entry's `version`, falling back to its `release` tag. `finish` says what
+must restart: the module (`module_restart`), service (`service_restart`), or
+app (`app_restart`). `notes_url` is currently null.
+
+`held` names components with skipped targets, with the same `id` and `name` as
+update rows. Each component appears at most once, with the first applicable
+code: `target_refused`, `declared_unavailable`, or `version_unknown`. A held
+component can still have an update row if another target can be updated.
+
+`plan_digest` is the lowercase hex SHA-256 of RFC 8785 canonical JSON for
+`{schema:"ck.upgrade.plan/v1", index_signature_sha256, rows}`. The signature
+hash is over the decoded 64-byte Ed25519 signature. Rows are sorted by `id` and
+contain `{id, from, to, finish, targets}`. Each target is `{label, sha256}`
+with its signed archive hash, sorted by label. The targets cover replacements
+and Plexus catalog refreshes (including a refresh of an already current
+catalog), not companion removals. The digest excludes display names, check
+time, held entries, app observations, and unmanaged entries.
+
+`app.installed` comes from the installer manifest or is null if ck has not
+installed Desktop. `app.staged` is reserved for an object with `version`,
+archive `sha256` and `verified_at_ms`; this check always writes null and
+`restart_needed: false`. `unmanaged` lists unowned entries found at the
+installer's program destinations, including uninstalled components. Its `id`
+is the program label, `name` is the component name, and `version` is always
+null because these programs are not run. These observations do not depend on
+index availability. An unreadable or corrupt inventory leaves `app` null
+(unknown) and `unmanaged` empty.
+
+The unavailable reason has a machine-readable `code` and a human-readable
+`message`. Use the code, not the message, to distinguish failures:
+
+| `index.reason.code` | Meaning |
+| --- | --- |
+| `discovery_failed` | Inventory or installed targets could not be read. |
+| `check_refused` | The ownership or planning checks refused to proceed. An ownership refusal happens before fetching the index, so `signed_at_ms` is null. |
+| `offline` | The index could not be reached in the check's time budget. |
+| `index_stale` | The index is verified but too old. |
+| `signature_invalid` | The index signature did not verify. |
+| `index_invalid` | The index is malformed or otherwise invalid. |
+| `unsupported_platform` | The planner does not support this platform. |
+| `release_incomplete` | The release is missing a required asset. |
+
+The [daemon control API](control-plane.md#update-checks) also uses this schema
+and can report failures of the check process itself. See the
+[update vectors](../vectors/updates-v1/README.md) for examples.
 
 ### `ck.upgrade.undo/v1`
 

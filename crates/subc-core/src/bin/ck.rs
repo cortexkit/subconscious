@@ -40,7 +40,7 @@ use ck_upgrade_in_place::DAEMON_HELP;
 mod ckni;
 mod config_cli;
 mod connection_choice;
-use connection_choice::discover_connection_file;
+use connection_choice::{discover_connection_file, fetch_supervised_roster};
 pub(crate) mod doctor_cli;
 #[cfg(test)]
 use doctor_cli::{collect_daemon_triage, TRIAGE_LOG_MAX_BYTES};
@@ -69,7 +69,7 @@ use ckni::JsonOutput;
 use log_tail::{follow_module_logs, LogFollower};
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     env,
     error::Error,
     ffi::{OsStr, OsString},
@@ -330,6 +330,9 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     if let Command::UpgradeRecord(action) = args.command {
         return ck_upgrade_cli::record::run(action, args.subc).await;
     }
+    if let Command::UpgradeReport = args.command {
+        return ck_upgrade_cli::check_report::run(args.subc.as_deref(), args.json).await;
+    }
     if matches!(&args.command, Command::DaemonTriage) {
         return daemon_triage(args.subc.as_deref(), json_output);
     }
@@ -542,6 +545,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         | Command::Hub(_)
         | Command::Upgrade { .. }
         | Command::UpgradeRecord(_)
+        | Command::UpgradeReport
         | Command::Help(_)
         | Command::External { .. }
         | Command::Activity(_)
@@ -1111,6 +1115,7 @@ enum Command {
     PolicyRoot(policy_root_cli::Action),
     Stack(stack_cli::Action),
     UpgradeRecord(ck_upgrade_cli::record::Action),
+    UpgradeReport,
     Activity(activity::Options),
     Routes {
         module_id: Option<String>,
@@ -5766,38 +5771,6 @@ mod setup_message_tests {
     }
 }
 
-async fn fetch_supervised_roster(subc: Option<&Path>) -> Result<BTreeSet<String>, String> {
-    #[cfg(feature = "test-support")]
-    {
-        if let Some(reason) = env::var_os("CK_TEST_DAEMON_UNREACHABLE") {
-            return Err(reason.to_string_lossy().into_owned());
-        }
-        if let Some(modules) = env::var_os("CK_TEST_SETUP_MODULES") {
-            return Ok(modules
-                .to_string_lossy()
-                .split(',')
-                .filter(|m| !m.is_empty())
-                .map(ToOwned::to_owned)
-                .collect());
-        }
-    }
-
-    let resolved = discover_connection_file(subc).map_err(|error| error.to_string())?;
-    let mut client = CkClient::connect(resolved)
-        .await
-        .map_err(|error| error.to_string())?;
-    let value = supervisor_list(&mut client)
-        .await
-        .map_err(|error| error.to_string())?;
-    let modules = modules_array(&value);
-    let ids = modules
-        .iter()
-        .filter_map(|module| module.get("module_id").and_then(Value::as_str))
-        .map(ToOwned::to_owned)
-        .collect();
-    Ok(ids)
-}
-
 fn parse_upgrade_command(tail: &[OsString]) -> Result<Command, CkError> {
     ck_upgrade_cli::parse(tail)
 }
@@ -6009,7 +5982,7 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
                 .iter()
                 .any(|arg| arg == "-h" || arg == "--help" || arg == "help") =>
         {
-            Ok(Command::Help(UPGRADE_HELP.into()))
+            Ok(Command::Help(ck_upgrade_cli::help()))
         }
         "upgrade" => parse_upgrade_command(tail),
         "module" => {

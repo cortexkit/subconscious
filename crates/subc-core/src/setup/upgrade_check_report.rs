@@ -1,0 +1,370 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    future::Future,
+    path::{Path, PathBuf},
+};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use subc_control::{
+    CatalogEntry, UpgradeCheckApp, UpgradeCheckHeld, UpgradeCheckIndex, UpgradeCheckIndexState,
+    UpgradeCheckReason, UpgradeCheckReport, UpgradeCheckRow, UpgradeCheckSchema,
+    UpgradeCheckUnmanaged,
+};
+
+use super::{
+    components::{component_binaries, desired_binary_path, OWNED_BINARY_KINDS},
+    inventory::Inventory,
+    model::UpgradeObserved,
+    release_index::IndexRefusal,
+    update_cache::UpdateMetadata,
+    update_check::check_report_metadata,
+    upgrade::{
+        discover_snapshot_with_catalog, inventory_string, load_current_inventory,
+        ownership_outcomes,
+    },
+    Component, IndexReleaseSource, ManagedUpgradeTarget, PlanOutcome, PlatformObservation,
+    UpdateCache, UpdateCheckError, UpgradeOperation, UpgradePlan, UpgradeState,
+};
+
+/// Observe the managed install and run the apply planner without executing its operations.
+pub async fn check_upgrade_report(
+    executable: Result<PathBuf, String>,
+    catalog: &[CatalogEntry],
+    roster: impl Future<Output = Result<BTreeSet<String>, String>>,
+) -> UpgradeCheckReport {
+    let now_ms = super::upgrade_backup::now_ms();
+    let mut report = UpgradeCheckReport {
+        schema: UpgradeCheckSchema::V1,
+        checked_at_ms: now_ms,
+        index: UpgradeCheckIndex {
+            state: UpgradeCheckIndexState::Ok,
+            signed_at_ms: None,
+            reason: None,
+            extra: BTreeMap::new(),
+        },
+        plan_digest: None,
+        updates: Vec::new(),
+        held: Vec::new(),
+        app: None,
+        unmanaged: Vec::new(),
+        extra: BTreeMap::new(),
+    };
+    let inventory = match load_current_inventory() {
+        Ok(inventory) => inventory,
+        Err(error) => return unavailable(report, "discovery_failed", error),
+    };
+    let bin = inventory.manifest().with_file_name("bin");
+    report.app = Some(UpgradeCheckApp {
+        installed: inventory_string(
+            &inventory,
+            &desired_binary_path(&bin, Component::AlfonsoDesktop.label()),
+            "version",
+        ),
+        staged: None,
+        restart_needed: false,
+        extra: BTreeMap::new(),
+    });
+    report.unmanaged = unmanaged(&inventory, &bin);
+
+    let executable = match executable {
+        Ok(path) => path,
+        Err(error) => return unavailable(report, "discovery_failed", error),
+    };
+    if let Err(error) = super::install_journal::Journal::status(inventory.manifest()) {
+        return unavailable(report, "discovery_failed", error);
+    }
+    // Read the same snapshot used for ownership and never enter journal recovery.
+    let discovered =
+        match discover_snapshot_with_catalog(&inventory, &executable, catalog, &mut Vec::new()) {
+            Ok(discovered) => discovered,
+            Err(error) => return unavailable(report, "discovery_failed", error),
+        };
+    let ownership = ownership_outcomes(
+        &executable,
+        &discovered,
+        &inventory,
+        &bin,
+        PlatformObservation::current(),
+    );
+    if let Some(message) = super::text::upgrade_ownership_refusal(&ownership) {
+        return unavailable(report, "check_refused", message);
+    }
+
+    let source = IndexReleaseSource::for_report(now_ms);
+    let targets: Vec<_> = discovered.iter().map(|item| item.target).collect();
+    let metadata =
+        check_report_metadata(&UpdateCache::from_environment(), &source, &targets, now_ms).await;
+    let cached = source.peek_index();
+    let (metadata, index) = match metadata {
+        Ok(metadata) => (metadata, cached.and_then(Result::ok)),
+        Err(error) => return index_unavailable(report, error, cached.and_then(Result::err)),
+    };
+    report.index.signed_at_ms = index.as_ref().map(|index| index.generated_at_ms);
+    let observed = super::observed_upgrade_targets(
+        &metadata,
+        &discovered,
+        Ok(roster.await.unwrap_or_default()),
+        index.as_ref().map(|index| &index.index),
+    );
+    let plan = super::plan_upgrade(&observed);
+    if let Some((code, message)) = blocking_outcome(&plan) {
+        return unavailable(report, code, message);
+    }
+    // Without discovered targets, the planner refuses the unsupported host
+    // before we need the signed index. No fallback fetch is allowed.
+    let Some(index) = index else {
+        return unavailable(report, "offline", "no signed index was fetched".into());
+    };
+    // A plan the report can't describe is refused as a whole, never printed
+    // in part: a panic here would leave the daemon with no report at all.
+    let (updates, digest_targets) = match planned_updates(&plan, &observed, &discovered, &metadata)
+    {
+        Ok(planned) => planned,
+        Err(message) => return unavailable(report, "check_refused", message),
+    };
+    let signature = match STANDARD.decode(&index.signature) {
+        Ok(signature) => signature,
+        Err(error) => {
+            return unavailable(
+                report,
+                "signature_invalid",
+                format!("index signature is not base64: {error}"),
+            )
+        }
+    };
+    let preimage = digest_preimage(&signature, &updates, digest_targets);
+    report.updates = updates;
+    report.plan_digest = Some(format!("{:x}", Sha256::digest(preimage)));
+    report.held = held(&plan, &observed);
+    report
+}
+
+fn unavailable(mut report: UpgradeCheckReport, code: &str, message: String) -> UpgradeCheckReport {
+    report.index.state = UpgradeCheckIndexState::Unavailable;
+    report.index.reason = Some(UpgradeCheckReason {
+        code: code.into(),
+        message,
+        extra: BTreeMap::new(),
+    });
+    report
+}
+
+fn index_unavailable(
+    mut report: UpgradeCheckReport,
+    error: UpdateCheckError,
+    refusal: Option<IndexRefusal>,
+) -> UpgradeCheckReport {
+    if matches!(error, UpdateCheckError::ExpiredTarget { .. }) {
+        return unavailable(report, "offline", error.to_string());
+    }
+    let code = match refusal.as_ref() {
+        None | Some(IndexRefusal::Unreachable { .. }) => "offline",
+        Some(IndexRefusal::Stale {
+            generated_at_ms, ..
+        }) => {
+            report.index.signed_at_ms = Some(*generated_at_ms);
+            "index_stale"
+        }
+        Some(IndexRefusal::SignatureInvalid { .. }) => "signature_invalid",
+        Some(IndexRefusal::Malformed { .. }) => "index_invalid",
+    };
+    let message = refusal.map_or_else(|| error.to_string(), |refusal| refusal.to_string());
+    unavailable(report, code, message)
+}
+
+fn blocking_outcome(plan: &UpgradePlan) -> Option<(&'static str, String)> {
+    plan.outcomes
+        .iter()
+        .filter_map(|outcome| {
+            let (rank, code) = match outcome {
+                PlanOutcome::UnsupportedPlatform { .. } => (0, "unsupported_platform"),
+                PlanOutcome::ReleaseIncomplete { .. } => (1, "release_incomplete"),
+                PlanOutcome::ReleaseUnresolvable { .. } | PlanOutcome::Refusal { .. } => {
+                    (2, "check_refused")
+                }
+                _ => return None,
+            };
+            Some((rank, code, outcome))
+        })
+        .min_by_key(|(rank, _, _)| *rank)
+        .map(|(_, code, outcome)| (code, outcome.to_string()))
+}
+
+fn name(component: Component) -> String {
+    component.display_name().unwrap_or(component.label()).into()
+}
+
+fn unmanaged(inventory: &Inventory, bin: &Path) -> Vec<UpgradeCheckUnmanaged> {
+    let mut programs = BTreeMap::new();
+    for component in Component::ALL {
+        for &label in component_binaries(component) {
+            let path = desired_binary_path(bin, label);
+            if fs::symlink_metadata(&path).is_ok()
+                && !OWNED_BINARY_KINDS
+                    .iter()
+                    .any(|kind| inventory.owns_path(kind, &path))
+            {
+                programs
+                    .entry(label)
+                    .or_insert_with(|| UpgradeCheckUnmanaged {
+                        id: label.into(),
+                        name: name(component),
+                        version: None,
+                        extra: BTreeMap::new(),
+                    });
+            }
+        }
+    }
+    programs.into_values().collect()
+}
+
+fn held(plan: &UpgradePlan, observed: &UpgradeObserved) -> Vec<UpgradeCheckHeld> {
+    let mut components = BTreeMap::new();
+    for target in observed.skipped_for_unknown_version.keys() {
+        components.insert(target.component, "version_unknown");
+    }
+    for outcome in &plan.outcomes {
+        if let PlanOutcome::DeclaredUnavailable { component, .. } = outcome {
+            components.insert(*component, "declared_unavailable");
+        }
+    }
+    for outcome in &plan.outcomes {
+        if let PlanOutcome::TargetRefused { component, .. } = outcome {
+            components.insert(*component, "target_refused");
+        }
+    }
+    let mut held: Vec<_> = components
+        .into_iter()
+        .map(|(component, code)| UpgradeCheckHeld {
+            id: component.label().into(),
+            name: name(component),
+            code: code.into(),
+            extra: BTreeMap::new(),
+        })
+        .collect();
+    held.sort_by(|left, right| left.id.cmp(&right.id));
+    held
+}
+
+fn planned_updates(
+    plan: &UpgradePlan,
+    observed: &UpgradeObserved,
+    discovered: &[ManagedUpgradeTarget],
+    metadata: &UpdateMetadata,
+) -> Result<(Vec<UpgradeCheckRow>, Vec<Vec<DigestTarget<'static>>>), String> {
+    let mut groups = BTreeMap::new();
+    for operation in &plan.operations {
+        if let UpgradeOperation::ReplaceDestination { target }
+        | UpgradeOperation::RefreshPlexusCatalog { target } = operation
+        {
+            let (_, targets) = groups
+                .entry(target.component.label())
+                .or_insert_with(|| (target.component, BTreeSet::new()));
+            targets.insert(target.label());
+        }
+    }
+    let mut updates = Vec::new();
+    let mut digest_targets = Vec::new();
+    for (id, (component, targets)) in groups {
+        // A grouped replacement can keep a current catalog or program in
+        // the transaction. The member that triggered it supplies the version.
+        let to = observed
+            .roster
+            .iter()
+            .filter(|target| target.component == component)
+            .find_map(|target| match observed.target_state(*target) {
+                UpgradeState::UpdateAvailable { to, .. } | UpgradeState::FirstPlacement { to } => {
+                    Some(to)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| format!("{id}: planned for replacement without a pending release"))?;
+        let from = discovered
+            .iter()
+            .filter(|item| {
+                item.target.component == component
+                    && !item.version_is_unknown()
+                    && !matches!(item.installed_version.as_str(), "" | "version not reported")
+                    && metadata
+                        .targets
+                        .get(item.target.label())
+                        .is_some_and(|release| release.reports_release_version)
+            })
+            .min_by_key(|item| item.target.label())
+            .map(|item| item.installed_version.clone());
+        let finish = match component {
+            Component::Core => "service_restart",
+            Component::AlfonsoDesktop => "app_restart",
+            _ => "module_restart",
+        };
+        updates.push(UpgradeCheckRow {
+            id: id.into(),
+            name: name(component),
+            from,
+            to,
+            finish: finish.into(),
+            notes_url: None,
+            extra: BTreeMap::new(),
+        });
+        let mut row_targets = Vec::new();
+        for label in targets {
+            let sha256 = metadata
+                .targets
+                .get(label)
+                .and_then(|release| release.sha256.as_ref())
+                .ok_or_else(|| format!("{label}: planned without a signed archive digest"))?;
+            row_targets.push(DigestTarget {
+                label,
+                sha256: sha256.to_ascii_lowercase(),
+            });
+        }
+        digest_targets.push(row_targets);
+    }
+
+    Ok((updates, digest_targets))
+}
+
+#[derive(Clone, Serialize)]
+struct DigestTarget<'a> {
+    label: &'a str,
+    sha256: String,
+}
+
+#[derive(Serialize)]
+struct DigestRow<'a> {
+    id: &'a str,
+    from: &'a Option<String>,
+    to: &'a str,
+    finish: &'a str,
+    targets: Vec<DigestTarget<'a>>,
+}
+
+fn digest_preimage(
+    signature: &[u8],
+    updates: &[UpgradeCheckRow],
+    targets: Vec<Vec<DigestTarget<'_>>>,
+) -> Vec<u8> {
+    let rows: Vec<_> = updates
+        .iter()
+        .zip(targets)
+        .map(|(row, targets)| DigestRow {
+            id: &row.id,
+            from: &row.from,
+            to: &row.to,
+            finish: &row.finish,
+            targets,
+        })
+        .collect();
+    let envelope = serde_json::json!({
+        "schema": "ck.upgrade.plan/v1",
+        "index_signature_sha256": format!("{:x}", Sha256::digest(signature)),
+        "rows": rows,
+    });
+    subc_config::canonical_json(&envelope).expect("plan digest contains only strings and nulls")
+}
+
+#[cfg(test)]
+mod tests;

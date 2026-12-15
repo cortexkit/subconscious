@@ -13,10 +13,11 @@ use subc_core::setup::{self, text::upgrade_current_summary};
 
 use super::{
     ck_hub_setup, discover_connection_file, fetch_supervised_roster, CkClient, CkError, Command,
-    UPGRADE_HELP,
+    ResolvedConnection, UPGRADE_HELP,
 };
 
 mod backup;
+pub(super) mod check_report;
 pub(super) mod record;
 mod undo_command;
 
@@ -48,7 +49,13 @@ impl setup::wizard::UpgradeDaemon for CkUpgradeDaemon {
 }
 
 async fn fetch_upgrade_catalog(subc: Option<&Path>) -> Result<Vec<CatalogEntry>, String> {
-    let resolved = discover_connection_file(subc).map_err(|error| error.to_string())?;
+    upgrade_catalog(discover_connection_file(subc)).await
+}
+
+async fn upgrade_catalog(
+    resolved: Result<ResolvedConnection, CkError>,
+) -> Result<Vec<CatalogEntry>, String> {
+    let resolved = resolved.map_err(|error| error.to_string())?;
     let mut client = CkClient::connect(resolved)
         .await
         .map_err(|error| error.to_string())?;
@@ -56,6 +63,12 @@ async fn fetch_upgrade_catalog(subc: Option<&Path>) -> Result<Vec<CatalogEntry>,
         .catalog_list()
         .await
         .map_err(|error| error.to_string())
+}
+
+pub(super) fn help() -> String {
+    format!(
+        "{UPGRADE_HELP}\n\n  ck --json upgrade --check --report prints a read-only update report."
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -82,11 +95,13 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     }
     let (mut check, mut dry_run, mut verbose, mut undo, mut list, mut forget) =
         (false, false, false, false, false, false);
+    let mut report = false;
     let mut backup = None;
     let usage = |message| CkError::Usage(format!("{message}\n\n{UPGRADE_HELP}"));
     for argument in tail {
         match argument.to_string_lossy().as_ref() {
             "--check" if !check => check = true,
+            "--report" if !report => report = true,
             "--dry-run" if !dry_run => dry_run = true,
             "--verbose" if !verbose => verbose = true,
             "--backup" if backup.is_none() => backup = Some(true),
@@ -116,6 +131,13 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     }
     if !undo && (list || forget) {
         return Err(usage("--list and --forget require --undo".into()));
+    }
+    if report {
+        return if check {
+            Ok(Command::UpgradeReport)
+        } else {
+            Err(usage("--report requires --check and --json".into()))
+        };
     }
     let undo = undo.then_some(if list {
         Undo::List

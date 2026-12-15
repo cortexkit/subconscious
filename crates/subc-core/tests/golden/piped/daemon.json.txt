@@ -60,6 +60,8 @@ exit: Some(0)
     "server.describe",
     "catalog.list",
     "catalog.watch",
+    "updates.status",
+    "updates.watch",
     "route.open",
     "route.poll",
     "route.closing",

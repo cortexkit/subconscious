@@ -80,7 +80,9 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         },
         Command::Quota { .. } => JsonForm::Schema("ck.quota/v1"),
         Command::Setup(..) | Command::SetupExtra(_) => JsonForm::None("setup"),
-        Command::Upgrade { .. } | Command::UpgradeRecord(_) => JsonForm::None("upgrade"),
+        Command::Upgrade { .. } | Command::UpgradeRecord(_) | Command::UpgradeReport => {
+            JsonForm::None("upgrade")
+        }
         Command::FleetLint { .. } => JsonForm::None("daemon lint"),
         Command::Help(text) => {
             JsonForm::None(if text == &format!("ck {}", env!("CARGO_PKG_VERSION")) {
@@ -464,6 +466,11 @@ mod tests {
                 JsonForm::None("upgrade"),
             ),
             (
+                "upgrade --check --json --report",
+                PlainOutput::PipedText,
+                JsonForm::None("upgrade"),
+            ),
+            (
                 "daemon lint",
                 PlainOutput::PipedText,
                 JsonForm::None("daemon lint"),
@@ -614,6 +621,7 @@ mod tests {
             "ck.doctor.from/v1",
             "ck.doctor.issue_preview/v1",
             "ck.upgrade/v1",
+            "ck.upgrade.check/v1",
             "ck.upgrade.undo/v1",
             "ck.setup.event/v1",
         ] {

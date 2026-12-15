@@ -8,10 +8,13 @@ fn server_describe_disk_vectors_match_serializer_bytes() {
     const GIB: u64 = 1 << 30;
     let directory =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/server-describe-disk-v1");
-    for (name, sample) in [
-        ("healthy.json", Some((42 * GIB, false))),
-        ("legacy.json", None),
-        ("low.json", Some((3 * GIB / 2, true))),
+    // A synthetic machine id in the daemon's format: 32 lowercase hex characters.
+    const MACHINE_ID: &str = "4f1a9c2e7b3d40c88e2b6a1d5c9f3e70";
+    for (name, sample, machine_id) in [
+        ("healthy.json", Some((42 * GIB, false)), None),
+        ("legacy.json", None, None),
+        ("low.json", Some((3 * GIB / 2, true)), None),
+        ("machine-id.json", Some((42 * GIB, false)), Some(MACHINE_ID)),
     ] {
         let response = ClientControlResponse::ServerDescribe {
             protocol_ver: PROTOCOL_VERSION,
@@ -22,7 +25,7 @@ fn server_describe_disk_vectors_match_serializer_bytes() {
             build_git_sha: None,
             build_lock_digest: None,
             capability_requirements: Vec::new(),
-            machine_id: None,
+            machine_id: machine_id.map(str::to_owned),
             config_path: None,
             pid: Some(4242),
             uptime_ms: Some(90_123),

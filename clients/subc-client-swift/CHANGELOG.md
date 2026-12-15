@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Make `FedKeychainPrivateKeyStore.existingNoisePublicKey() async throws -> Data?` public, so the app can check for this device's Noise key without creating one. It returns nil when no key is stored; a Keychain read failure, an invalid stored item, or a configuration whose Noise query could select the companion item throws. It never writes to the Keychain and doesn't change `noiseKeyProvenance()`. `staticPublicKey()` is unchanged and still creates the key on first load.
+
 - Read optional `configured_enabled` on `CatalogEntry` and `FedCatalogModule`. It distinguishes settings-disabled modules from runtime stops; absence remains unknown for older peers and unconfigured rows.
 
 - Breaking: `FedAppAttestProvider.attestPairing(clientDataHash:target:)` replaces

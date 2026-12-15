@@ -293,8 +293,12 @@ public struct FedKeychainPrivateKeyStore: FedPrivateKeyStore, Sendable {
         await noiseKeyLoadState.currentProvenance()
     }
 
-    /// Looks up the old identity without triggering the create-on-first-load path.
-    func existingNoisePublicKey() async throws -> Data? {
+    /// The 32-byte public half of the Noise key already stored in the Keychain,
+    /// or nil when there is none. Unlike `staticPublicKey()`, this never creates
+    /// a key and doesn't change `noiseKeyProvenance()`. A Keychain read failure
+    /// or a stored item that isn't a valid key throws; so does a configuration
+    /// whose Noise query could select the companion item.
+    public func existingNoisePublicKey() async throws -> Data? {
         // Never rotate a configuration in which the Noise query could select
         // the companion item.
         if noiseAccount == companionAccount,

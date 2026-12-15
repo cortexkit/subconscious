@@ -93,6 +93,14 @@ pub enum PrivilegedOperatorPrompt {
     Enforce,
 }
 
+/// How long Alfonso Desktop may reuse a screen-reader presence check.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ScreenReaderActions {
+    #[default]
+    OneCheckPerWindow,
+    CheckEachAction,
+}
+
 /// `scope_authority_owners` when the config does not set it: the session
 /// runtime under both names during its rename. The old `prefrontal-core`
 /// name will be dropped in a later release.

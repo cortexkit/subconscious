@@ -1458,6 +1458,16 @@ over 64 Unicode scalars uses `"target_too_long"`; a summary over 200 uses
 below seven, or otherwise malformed text or targets receives
 `invalid_control_body`. Those refusals never show a prompt.
 
+Before a write invoked through the computer's accessibility interface, Alfonso
+Desktop can ask for a local check with `screen_reader`:
+
+```json
+{"op":"app.confirm","action":"screen_reader","summary":"Send a message to SUBC","reuse":true}
+```
+
+`summary` follows the same rules and refusal codes as `approve_grant`. `reuse`
+is optional and defaults to `false`.
+
 The daemon requires a current `operator_app` mark for `alfonso-desktop`. A
 marked release or a marked development build approved with `ck app trust` can
 call it. Check the mark with `connection.describe` on the same connection.
@@ -1470,10 +1480,12 @@ The daemon owns the prompt text. For `approve_for_computer`, it shows
 `approve a request from {computer}: {summary}`. For `approve_grant`, it shows
 `Approve on this computer: {summary}`, `Approve on every computer: {summary}`,
 `Approve on {A}, {B} and {C}: {summary}`, or
-`Approve on the {count} computers listed in the app: {summary}`. Each prompt
-adds `Requested by: Alfonso Desktop` on the next line. It uses the same local
-presence check as `ck app trust`: Touch ID, Windows Hello, or the polkit password
-dialog on Linux.
+`Approve on the {count} computers listed in the app: {summary}`. For
+`screen_reader`, it shows `{summary}` or, if reuse is requested and allowed,
+`{summary}, and allow screen-reader actions in Alfonso Desktop for 15 minutes`.
+Each prompt adds `Requested by: Alfonso Desktop` on the next line. It uses the same local
+presence check as `ck app trust`: Touch ID or the Mac password, Windows Hello,
+or the polkit password dialog on Linux. It never uses a paired device.
 Without a polkit agent, Linux returns `operator_presence_unavailable`. Neither
 desktop trust nor a safety setting skips the prompt. Wait up to 290 seconds.
 Closing the connection or cancelling the request withdraws a
@@ -1484,9 +1496,24 @@ and sends cancellation when its pending future is dropped.
 {"op":"app.confirm","outcome":"confirmed"}
 ```
 
+Only a successful `screen_reader` reply includes `window_ms`:
+
+```json
+{"op":"app.confirm","outcome":"confirmed","window_ms":900000}
+```
+
+`window_ms` is `900000` only when `reuse` is `true` and
+[`screen_reader_actions`](operating-the-daemon.md#safety-levels-and-live-daemon-settings)
+is `one_check_per_window` both when the prompt is prepared and when the person
+confirms. Otherwise it is `0`, so the check covers only this action. The app
+keeps any reuse period in memory and ends it on lock, sleep, user switch,
+quit, or disconnect. The daemon keeps no window. The Rust SDK exposes this
+reply through `SubcConsumer::app_confirm_screen_reader`.
+
 Only `confirmed` lets the app send the deletion request to the account server
-or sign the approval, fleet grant, or fleet setting. The daemon neither performs
-the action nor issues a token. Presence refusals are daemon-origin errors:
+or sign the approval, fleet grant, or fleet setting, or carry out the requested
+screen-reader action. The daemon neither performs the action nor issues a token.
+Presence refusals are daemon-origin errors:
 `operator_declined` with `detail.reason: "person"`, or
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
 the same caller. `operator_presence_unavailable` carries an open

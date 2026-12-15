@@ -53,6 +53,23 @@ pub enum AppConfirmOutcome {
     },
 }
 
+/// The person's answer to an `app.confirm` request for a screen-reader action.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppConfirmScreenReaderOutcome {
+    Confirmed {
+        /// How long the app may reuse the check in memory. Zero means no reuse.
+        window_ms: u64,
+    },
+    Declined {
+        reason: String,
+        retry_after_ms: Option<u64>,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) enum ControlRequestKind {
     Ordinary,
@@ -85,13 +102,60 @@ impl SubcConsumer {
     /// Desktop. This waits up to 290 seconds, independent of `call_timeout`.
     /// Use `AppConfirmAction::ApproveForComputer` before each approval signature
     /// for a request from another computer, or `AppConfirmAction::ApproveGrant`
-    /// before signing a fleet grant or setting.
+    /// before signing a fleet grant or setting. Use `app_confirm_screen_reader`
+    /// for actions invoked through the computer's accessibility interface.
     /// Dropping the future or closing the connection withdraws a pending prompt.
     /// An error or any outcome other than `Confirmed` is not approval.
     pub async fn app_confirm(
         &self,
         action: AppConfirmAction,
     ) -> Result<AppConfirmOutcome, CallError> {
+        if matches!(action, AppConfirmAction::ScreenReader { .. }) {
+            return Err(CallError::not_sent(
+                "use app_confirm_screen_reader for screen-reader actions",
+            ));
+        }
+        self.app_confirm_request(action)
+            .await
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// Ask for a local check for a screen-reader action. With `reuse`, the app
+    /// asks the person to also allow a short period of screen-reader actions.
+    /// This has the same timeout and cancellation behavior as `app_confirm`.
+    pub async fn app_confirm_screen_reader(
+        &self,
+        summary: &str,
+        reuse: bool,
+    ) -> Result<AppConfirmScreenReaderOutcome, CallError> {
+        let (outcome, window_ms) = self
+            .app_confirm_request(AppConfirmAction::ScreenReader {
+                summary: summary.into(),
+                reuse,
+            })
+            .await?;
+        use AppConfirmScreenReaderOutcome as ScreenReader;
+        Ok(match outcome {
+            AppConfirmOutcome::Confirmed => ScreenReader::Confirmed {
+                window_ms: window_ms.ok_or_else(|| {
+                    CallError::invalid_response("screen_reader confirmation has no window_ms")
+                })?,
+            },
+            AppConfirmOutcome::Declined {
+                reason,
+                retry_after_ms,
+            } => ScreenReader::Declined {
+                reason,
+                retry_after_ms,
+            },
+            AppConfirmOutcome::Unavailable { reason } => ScreenReader::Unavailable { reason },
+        })
+    }
+
+    async fn app_confirm_request(
+        &self,
+        action: AppConfirmAction,
+    ) -> Result<(AppConfirmOutcome, Option<u64>), CallError> {
         let body = serde_json::to_vec(&AppConfirmRequest::new(action))
             .map_err(|err| CallError::not_sent(format!("failed to encode app.confirm: {err}")))?;
         let deadline = Instant::now() + crate::OPERATOR_CONFIRM_TIMEOUT;
@@ -112,7 +176,9 @@ impl SubcConsumer {
                     CallError::invalid_response(format!("failed to decode app.confirm: {err}"))
                 })?;
                 match reply.outcome {
-                    AppConfirmReplyOutcome::Confirmed => Ok(AppConfirmOutcome::Confirmed),
+                    AppConfirmReplyOutcome::Confirmed => {
+                        Ok((AppConfirmOutcome::Confirmed, reply.window_ms))
+                    }
                     _ => Err(CallError::invalid_response("app.confirm was not confirmed")),
                 }
             }
@@ -126,12 +192,15 @@ impl SubcConsumer {
                     };
                     let reason = reason.to_owned();
                     if body.code == error_codes::OPERATOR_DECLINED {
-                        Ok(AppConfirmOutcome::Declined {
-                            reason,
-                            retry_after_ms: detail["retry_after_ms"].as_u64(),
-                        })
+                        Ok((
+                            AppConfirmOutcome::Declined {
+                                reason,
+                                retry_after_ms: detail["retry_after_ms"].as_u64(),
+                            },
+                            None,
+                        ))
                     } else {
-                        Ok(AppConfirmOutcome::Unavailable { reason })
+                        Ok((AppConfirmOutcome::Unavailable { reason }, None))
                     }
                 }
                 _ => Err(CallError::Module(body)),

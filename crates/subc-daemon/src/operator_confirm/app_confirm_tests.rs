@@ -24,6 +24,8 @@ macro_rules! sample {
 
 #[path = "app_confirm_grant_tests.rs"]
 mod approve_grant;
+#[path = "app_confirm_screen_reader_tests.rs"]
+mod screen_reader;
 
 struct Counted {
     calls: AtomicUsize,
@@ -158,7 +160,12 @@ async fn app_confirm_refuses_unmarked_revoked_and_module_connections() {
     let module = f.module("module-caller", 103, "test-nonce").await;
     mark(&f, module.ctx.connection_id);
     for client in [&unmarked, &revoked, &module.ctx] {
-        for request in [request(91), approval_request(92), grant_request(93)] {
+        for request in [
+            request(91),
+            approval_request(92),
+            grant_request(93),
+            screen_reader::screen_reader_request(true),
+        ] {
             let response = reply(&f, client, request).await;
             assert_sample::<ErrorBody>(
                 &response,
@@ -285,6 +292,7 @@ async fn app_confirm_presence_replies_match_vectors() {
     ] {
         for (request, prompt) in [
             (request(91), PROMPT),
+            (approval_request(93), APPROVAL_PROMPT),
             (
                 grant_request(92),
                 "Approve on this computer: Add a shared workspace\nRequested by: Alfonso Desktop",
@@ -295,11 +303,14 @@ async fn app_confirm_presence_replies_match_vectors() {
             mark(&f, client.connection_id);
             let reply = reply(&f, &client, request).await;
             match result {
-                ProviderResult::Approved => assert_sample::<AppConfirmReply>(
-                    &reply,
-                    FrameType::Response,
-                    sample!("confirmed"),
-                ),
+                ProviderResult::Approved => {
+                    assert_sample::<AppConfirmReply>(
+                        &reply,
+                        FrameType::Response,
+                        sample!("confirmed"),
+                    );
+                    assert_eq!(reply.body, br#"{"op":"app.confirm","outcome":"confirmed"}"#);
+                }
                 ProviderResult::Declined => assert_sample::<ErrorBody>(
                     &reply,
                     FrameType::Error,

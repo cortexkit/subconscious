@@ -5,6 +5,7 @@ use subc_protocol::peer::SettingsCredentials;
 
 pub(crate) struct Published {
     pub(super) daemon_settings: crate::config_gate::daemon_settings::ActiveDaemonSettings,
+    pub(super) screen_reader_actions: crate::daemon_config::ScreenReaderActions,
     pub(super) admission: admission::AdmissionCache,
     pub(crate) approved_daemon: ApprovedDaemonView,
     pub(crate) refuses_control_in_recovery: bool,

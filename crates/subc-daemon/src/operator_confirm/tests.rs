@@ -24,6 +24,16 @@ fn settings_fixture(
     fixture: &mut Fixture,
     settings: &serde_json::Value,
 ) -> cortexkit_test_support::ScratchDir {
+    settings_fixture_with_owner(fixture, settings).0
+}
+
+fn settings_fixture_with_owner(
+    fixture: &mut Fixture,
+    settings: &serde_json::Value,
+) -> (
+    cortexkit_test_support::ScratchDir,
+    Arc<crate::config_gate::runtime::RuntimeOwner>,
+) {
     use crate::config_gate::{
         capture::{ConfigCapturer, OfflineProjectRegistry},
         runtime::RuntimeOwner,
@@ -47,8 +57,12 @@ fn settings_fixture(
             projects: Arc::new(OfflineProjectRegistry),
         },
     ));
-    fixture.handler = Arc::new((*fixture.handler).clone().with_config_runtime(owner));
-    root
+    fixture.handler = Arc::new(
+        (*fixture.handler)
+            .clone()
+            .with_config_runtime(owner.clone()),
+    );
+    (root, owner)
 }
 
 fn frame(ty: FrameType, corr: u64, body: serde_json::Value) -> Frame {

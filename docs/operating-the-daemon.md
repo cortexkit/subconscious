@@ -153,7 +153,7 @@ in both authority lists; config load refuses an overlap and names the module.
 
 ### Safety levels and live daemon settings
 
-The five live approval settings belong to the built-in settings id `daemon`,
+The six live approval settings belong to the built-in settings id `daemon`,
 not to `subc.jsonc`. Their user file is `<config home>/cortexkit/daemon.jsonc`.
 Workspace and project files cannot set them. Inspect the active settings with
 `ck config show daemon`. The defaults match Balanced.
@@ -164,6 +164,7 @@ Workspace and project files cannot set them. Inspect the active settings with
 | `confirm_update_undo` | `false` | `false` | `false` | `true` | `true` |
 | `confirm_module_control` | `false` | `false` | `false` | `false` | `true` |
 | `routine_actions` | `app_only` | `no_prompt` | `app_only` | `app_only` | `prompt` |
+| `screen_reader_actions` | `one_check_per_window` | `one_check_per_window` | `one_check_per_window` | `one_check_per_window` | `check_each_action` |
 | `dangerous_from_terminal` | `prompt` | `prompt` | `prompt` | `prompt` | `refuse` |
 
 - **`settings_changes`** governs explicit settings edit plans on a stamped
@@ -194,6 +195,12 @@ Workspace and project files cannot set them. Inspect the active settings with
   Module-opened routes do not get the shortcut. `prompt` disables it on all
   routes and for privileged daemon requests, but doesn't turn a legacy
   log-only action into a prompt or change presence requests to paired devices.
+- **`screen_reader_actions`** controls the local check before writes invoked
+  through the accessibility interface in Alfonso Desktop. With
+  `one_check_per_window`, the person can approve reusing a check for up to
+  15 minutes. The app keeps that period in memory and ends it on lock, sleep,
+  user switch, quit, or disconnect. `check_each_action` is tighter: the app
+  needs a fresh check for every such action, even if it requests reuse.
 - **`dangerous_from_terminal`** controls operations not declared eligible for
   the confirmation shortcut. `prompt` lets them ask from any permitted route.
   `refuse` blocks them from `ck` and module-opened routes other than eligible
@@ -254,7 +261,7 @@ installation or changing its exit status. Bare `ck` still opens the app.
 ### Safety level limits
 
 - **Local processes and unstamped stores.** Any process running as the local
-  owner can loosen all five settings by editing `daemon.jsonc` on an unstamped
+  owner can loosen those settings by editing `daemon.jsonc` on an unstamped
   store. The edit takes effect at the next poll without a check. A sealed store
   whose key cannot be loaded runs as unstamped, so `daemon.jsonc` governs until
   the key is restored. On a stamped store, `settings_changes: "no_prompt"`
@@ -266,7 +273,7 @@ installation or changing its exit status. Bare `ck` still opens the app.
   take authority from `daemon.jsonc`. Level reads and plans refuse with
   `config_gated`, so `ck safety` cannot show a level until recovery is complete.
 - **Undo and minimum daemon version.** Undo to a release that predates these
-  settings loses all five settings' effects. The first generation committed
+  settings loses their effects. The first generation committed
   without a check under `no_prompt` records `no_check_by_setting` and sets a
   minimum daemon version in the store. Once set, `ck upgrade --undo` refuses
   an older or unidentifiable target even if undo approval is off, and reports

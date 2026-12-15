@@ -1,0 +1,6 @@
+{
+  "op": "app.confirm",
+  "action": "screen_reader",
+  "summary": "Send a message to SUBC",
+  "reuse": true
+}

@@ -725,6 +725,10 @@ fn module_control_in_layer(bytes: &[u8]) -> Result<bool, String> {
             "routine_actions" => {
                 matches!(value.as_str(), Some("no_prompt" | "app_only" | "prompt"))
             }
+            "screen_reader_actions" => matches!(
+                value.as_str(),
+                Some("one_check_per_window" | "check_each_action")
+            ),
             "dangerous_from_terminal" => matches!(value.as_str(), Some("prompt" | "refuse")),
             _ => false,
         };

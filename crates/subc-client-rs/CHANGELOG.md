@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.1
+
+- Add `SubcConsumer::app_confirm_screen_reader` and `AppConfirmScreenReaderOutcome` so Alfonso Desktop can read how long it may reuse a local check. Existing `app_confirm` outcomes are unchanged.
+
 ## 0.52.0
 
 - Use `subc-control` 0.52 so settings readers can pass `ConfigThrough::Fleet` to preview defaults plus fleet settings. This re-exported enum is now non-exhaustive.

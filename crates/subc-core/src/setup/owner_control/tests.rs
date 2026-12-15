@@ -440,6 +440,24 @@ fn stamped_store_without_daemon_layer_ignores_pending_file() {
 }
 
 #[test]
+fn offline_daemon_settings_validate_screen_reader_actions() {
+    for value in ["one_check_per_window", "check_each_action"] {
+        let layer = json!({"screen_reader_actions":value, "confirm_module_control":true});
+        assert_eq!(
+            module_control_in_layer(layer.to_string().as_bytes()),
+            Ok(true)
+        );
+    }
+    for value in [json!("always"), json!(false), json!(null)] {
+        let layer = json!({"screen_reader_actions":value});
+        assert_eq!(
+            module_control_in_layer(layer.to_string().as_bytes()),
+            Err("invalid daemon setting screen_reader_actions".into())
+        );
+    }
+}
+
+#[test]
 fn undo_skips_only_for_an_active_false_from_the_owner_local_daemon() {
     let root = ScratchDir::new("oc-undo");
     let conn = root.join("connection.json");

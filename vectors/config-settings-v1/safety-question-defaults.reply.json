@@ -60,6 +60,10 @@
         },
         {
           "module_id": "daemon",
+          "path": "/screen_reader_actions"
+        },
+        {
+          "module_id": "daemon",
           "path": "/dangerous_from_terminal"
         },
         {

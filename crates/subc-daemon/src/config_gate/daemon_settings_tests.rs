@@ -269,6 +269,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
         json!({
             "settings_changes":"prompt_loosening", "confirm_update_undo":false, "confirm_module_control":false,
             "routine_actions":"app_only", "dangerous_from_terminal":"prompt",
+            "screen_reader_actions":"one_check_per_window",
         })
     );
     let ConfigControlResponse::Modules { modules, stamped } =
@@ -322,6 +323,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
             "Undoing an update asks you",
             "Dangerous actions work only from the Alfonso app",
             "Routine actions like renaming an agent ask you, even in the app",
+            "Every screen-reader action in Alfonso Desktop asks you",
             "Every settings change asks you",
         ]
     );
@@ -439,7 +441,7 @@ async fn daemon_settings_no_prompt_governs_the_change_to_settings_changes() {
     rig.stamp();
     assert_eq!(rig.levels()["matches"], "open");
     let locked = rig.level(SafetyLevel::Locked).await.pop().unwrap();
-    assert_eq!(locked.plan.changeset.fields.len(), 5);
+    assert_eq!(locked.plan.changeset.fields.len(), 6);
     let terminal = facts(false);
     let approval = wire_begin(&rig.owner, &locked, &terminal);
     assert!(matches!(approval, ApplyChallenge::WithoutPresence { .. }));
@@ -535,7 +537,7 @@ async fn daemon_settings_invalid_legacy_layer_is_replaced_not_promoted() {
     assert!(rig.show()["file_error"].is_object());
     let repair = rig.level(SafetyLevel::Balanced).await.pop().unwrap();
     assert!(repair.refusals.is_empty());
-    assert_eq!(repair.plan.changeset.fields.len(), 5);
+    assert_eq!(repair.plan.changeset.fields.len(), 6);
     assert_eq!(
         repair.plan.changeset.apply_plan["replaces_invalid_layer"]["module_id"],
         "daemon"

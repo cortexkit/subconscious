@@ -6,11 +6,18 @@ set -euo pipefail
 SOURCE_DIR="${1:?usage: $0 <source-dir> <dist-dir>}"
 DIST_DIR="${2:?usage: $0 <source-dir> <dist-dir>}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BINARIES=(ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus)
+BINARIES=(ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu)
 
 fail() {
   echo "$*" >&2
   exit 1
+}
+
+bundle_name() {
+  case "$1" in
+    ck-subc) printf '%s\n' Subconscious.app ;;
+    ck-menu) printf '%s\n' CortexKit.app ;;
+  esac
 }
 
 all_identities="$(security find-identity -v -p codesigning)"
@@ -46,13 +53,19 @@ fi
 
 : "${MACOS_DAEMON_PROFILE_PATH:?Daemon provisioning profile path is required}"
 
+core_version=
 for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
   binary_path="${SOURCE_DIR}/${binary}"
+  bundle=$(bundle_name "$binary")
   [[ -f "$binary_path" ]] || fail "missing release binary: ${binary_path}"
 
   if [[ "$binary" == ck-subc ]]; then
     "$SCRIPT_DIR/macos-daemon-bundle.sh" "$binary_path" "$MACOS_DAEMON_PROFILE_PATH" "$identity" "$SOURCE_DIR"
-    binary_path="$SOURCE_DIR/Subconscious.app"
+    binary_path="$SOURCE_DIR/$bundle"
+  elif [[ "$binary" == ck-menu ]]; then
+    "$SCRIPT_DIR/macos-menu-bundle.sh" "$binary_path" "$SOURCE_DIR"
+    binary_path="$SOURCE_DIR/$bundle"
+    codesign --force --options runtime --timestamp --sign "$identity" "$binary_path"
   elif [[ "$binary" == ck-script-runner-bun ]]; then
     codesign --force --options runtime --timestamp --entitlements "$SCRIPT_DIR/../../clients/script-runner/entitlements.plist" --sign "$identity" "$binary_path"
     codesign -d --entitlements :- "$binary_path" 2>/dev/null | python3 "$SCRIPT_DIR/check-runner-entitlements.py"
@@ -67,25 +80,31 @@ for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
 
   # Execute the signed binary: the hardened runtime can break a binary whose
   # signature still verifies perfectly, and nothing else runs the bytes that
-  # actually ship. Use a separate ckdev-<name> path (a renamed bundle for the
-  # daemon) to distinguish smoke runs from installed production executables.
+  # actually ship. Use a separate ckdev-<name> path (a renamed bundle for app
+  # binaries) to distinguish smoke runs from installed production executables.
   # A copy, not a hard link: macOS caches one executable path for each inode.
   smoke_name="ckdev-${binary#ck-}"
   # Under /tmp, not $TMPDIR: a fresh executable under the per-user TMPDIR can
   # stall its first system-policy evaluation for many minutes on macOS.
   smoke_dir="$(mktemp -d /tmp/subc-smoke.XXXXXX)"
   smoke_path="${smoke_dir}/${smoke_name}"
-  if [[ "$binary" == ck-subc ]]; then
-    # Restricted entitlements require the adjacent embedded profile, so run
-    # the executable inside a renamed copy of the entire signed bundle.
+  if [[ -n "$bundle" ]]; then
+    # Run the executable inside a renamed copy of the signed bundle. In
+    # particular, the daemon's entitlements require its embedded profile.
     ditto "$binary_path" "$smoke_path.app"
-    smoke_path="$smoke_path.app/Contents/MacOS/ck-subc"
+    smoke_path="$smoke_path.app/Contents/MacOS/$binary"
   else
     cp -p "$binary_path" "$smoke_path"
   fi
   version_output="$("$smoke_path" --version)" || { rm -rf "$smoke_dir"; fail "signed binary refuses to run: ${binary}"; }
   rm -rf "$smoke_dir"
   [[ -n "$version_output" ]] || fail "signed binary produced no --version output: ${binary}"
+  if [[ "$binary" == ck ]]; then
+    [[ "$version_output" == 'ck '* ]] || fail "unrecognized signed ck --version output: $version_output"
+    core_version=${version_output#ck }
+  elif [[ "$binary" == ck-menu && "$version_output" != "ck-menu $core_version" ]]; then
+    fail "signed ck-menu reports '$version_output', expected 'ck-menu $core_version'"
+  fi
   echo "signed ${binary} runs: ${version_output}"
 
   # awk must consume codesign's whole output: an early `exit` on the first
@@ -129,18 +148,19 @@ record_staple_pending() {
 
 for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
   archive="${DIST_DIR}/${binary}-darwin-arm64.zip"
+  bundle=$(bundle_name "$binary")
   xcrun notarytool submit "$archive" \
     --key "$APP_STORE_CONNECT_API_KEY_PATH" \
     --key-id "$APP_STORE_CONNECT_API_KEY_ID" \
     --issuer "$APP_STORE_CONNECT_API_ISSUER_ID" \
     --wait
 
-  if [[ "$binary" == ck-subc ]]; then
+  if [[ -n "$bundle" ]]; then
     # Staple the app, not its transport zip, then publish the stapled bytes.
-    xcrun stapler staple "$SOURCE_DIR/Subconscious.app"
-    xcrun stapler validate "$SOURCE_DIR/Subconscious.app"
+    xcrun stapler staple "$SOURCE_DIR/$bundle"
+    xcrun stapler validate "$SOURCE_DIR/$bundle"
     rm -f "$archive"
-    ditto -c -k --keepParent "$SOURCE_DIR/Subconscious.app" "$archive"
+    ditto -c -k --keepParent "$SOURCE_DIR/$bundle" "$archive"
   # Other binaries keep their existing notarized-but-unstapled fallback:
   # transport zips cannot always receive a ticket immediately.
   elif ! xcrun stapler staple "$archive"; then

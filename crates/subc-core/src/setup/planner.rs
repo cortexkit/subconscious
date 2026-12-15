@@ -1181,7 +1181,7 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
         if let Some(Err(reason)) = observed.stores.get(&component) {
             if (matches!(
                 observed.target_state(target),
-                UpgradeState::UpdateAvailable { .. }
+                UpgradeState::UpdateAvailable { .. } | UpgradeState::FirstPlacement { .. }
             ) || matches!(
                 observed.release(target),
                 ReleaseAvailability::NotYetPublished { .. }
@@ -1263,7 +1263,9 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
                     scope: format!("{target} is already current"),
                 });
             }
-            UpgradeState::UpdateAvailable { from, to, reason } => {
+            state
+            @ (UpgradeState::UpdateAvailable { .. } | UpgradeState::FirstPlacement { .. }) => {
+                let (from, to, reason) = state.pending_change().expect("pending upgrade state");
                 let release = observed.release(target);
                 if release == ReleaseAvailability::Available {
                     if let Some(reason) = upgrade_core_floor_refusal(observed, target) {

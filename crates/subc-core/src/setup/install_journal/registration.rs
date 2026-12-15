@@ -1,5 +1,6 @@
 use super::{files, Action, Journal, Registration, Step, Undo};
-use crate::setup::runtime::{self, CommandRunner, RuntimePaths, RuntimePlatform};
+use crate::setup::protected::Lifecycle;
+use crate::setup::runtime::{self, login_start, CommandRunner, RuntimePaths, RuntimePlatform};
 use crate::setup::systemd_unit;
 use std::path::Path;
 #[cfg(unix)]
@@ -7,6 +8,7 @@ use std::path::PathBuf;
 
 pub(in crate::setup) struct Service<'a, R> {
     pub platform: RuntimePlatform,
+    pub lifecycle: Lifecycle,
     pub paths: &'a RuntimePaths,
     pub runner: &'a mut R,
 }
@@ -18,7 +20,7 @@ impl<R: CommandRunner> Service<'_, R> {
         before: Registration,
         after: Registration,
     ) -> Result<usize, String> {
-        if !self.matches(&before)? {
+        if !self.lifecycle.person_stopped() && !self.matches(&before)? {
             return Err(self.refuse(
                 &before.definition,
                 "service manager does not report the recorded pre-install state",
@@ -52,8 +54,41 @@ impl<R: CommandRunner> Service<'_, R> {
         &mut self,
         inventory: &mut crate::setup::inventory::Inventory,
     ) -> Result<(), String> {
+        self.install_definition(inventory, false)
+    }
+
+    pub fn install_for_setup(
+        &mut self,
+        inventory: &mut crate::setup::inventory::Inventory,
+    ) -> Result<(), String> {
+        self.install_definition(inventory, true)
+    }
+
+    fn install_definition(
+        &mut self,
+        inventory: &mut crate::setup::inventory::Inventory,
+        explicit_start: bool,
+    ) -> Result<(), String> {
         use sha2::{Digest, Sha256};
-        let state = runtime::observe(self.platform, self.runner)?;
+        if self.platform == RuntimePlatform::Windows
+            && self.lifecycle.registration_login() == Some(login_start::State::Unknown)
+        {
+            // Keep the installed definition and its ownership record in sync
+            // with the untouched task. Setup can then recognize and update it.
+            crate::setup::messages::notice(runtime::TASK_NOT_UPDATED.into());
+            return Ok(());
+        }
+        let state = match self.lifecycle {
+            Lifecycle::LeaveStopped(login) => runtime::RuntimeStatus {
+                registered: match self.platform {
+                    RuntimePlatform::Macos => false,
+                    RuntimePlatform::Linux => self.paths.definition.is_file(),
+                    RuntimePlatform::Windows => login != login_start::State::Unknown,
+                },
+                live: false,
+            },
+            _ => self.observe()?,
+        };
         if let crate::setup::model::RuntimeState::Unowned { reason } =
             runtime::definition_state(self.platform, self.paths, state, self.runner, inventory)?
         {
@@ -71,7 +106,13 @@ impl<R: CommandRunner> Service<'_, R> {
         #[cfg(unix)]
         if self.platform == RuntimePlatform::Linux {
             if let Some(old) = systemd_unit::recorded_elsewhere(&self.paths.definition, inventory) {
-                return move_unit(self, inventory, &old, &desired);
+                if self.lifecycle.registration_login().is_some() {
+                    crate::setup::messages::notice(
+                        "The CortexKit unit was not moved; run ck setup to finish.".into(),
+                    );
+                    return Ok(());
+                }
+                return move_unit(self, inventory, &old, &desired, explicit_start);
             }
         }
         let current = files::digest(&self.paths.definition)?;
@@ -105,7 +146,19 @@ impl<R: CommandRunner> Service<'_, R> {
         if current.as_ref() != Some(&digest) {
             transaction.write(&self.paths.definition, desired.as_bytes(), 0o644)?;
         }
-        self.replay(transaction.journal().step(index))?;
+        if explicit_start && self.platform == RuntimePlatform::Linux {
+            self.enable_unit_for_setup()?;
+        } else {
+            let new_task = self.platform == RuntimePlatform::Windows && !state.registered;
+            if explicit_start && !new_task {
+                runtime::enable_for_setup(self.platform, self.paths, self.runner)?;
+            }
+            self.replay(transaction.journal().step(index))?;
+            // A new task has to be created before it has a switch to set.
+            if explicit_start && new_task {
+                runtime::enable_for_setup(self.platform, self.paths, self.runner)?;
+            }
+        }
         transaction.journal().done(index)?;
         for (kind, field, value) in [
             (
@@ -133,12 +186,20 @@ impl<R: CommandRunner> Service<'_, R> {
         self.matches_loaded(expected, true)
     }
 
+    fn observe(&mut self) -> Result<runtime::RuntimeStatus, String> {
+        if matches!(self.lifecycle, Lifecycle::RestartPreserving(_)) {
+            runtime::observe_preserving_login(self.platform, self.runner)
+        } else {
+            runtime::observe(self.platform, self.runner)
+        }
+    }
+
     fn matches_loaded(
         &mut self,
         expected: &Registration,
         require_reload: bool,
     ) -> Result<bool, String> {
-        if runtime::observe(self.platform, self.runner)?.registered != expected.registered {
+        if self.observe()?.registered != expected.registered {
             return Ok(false);
         }
         if !expected.registered {
@@ -199,6 +260,9 @@ impl<R: CommandRunner> Service<'_, R> {
 
     pub fn verify(&mut self, step: &Step, done: bool) -> Result<bool, String> {
         let (before, after) = registration(step);
+        if self.lifecycle.registration_login().is_some() {
+            return Ok(done && files::digest(&after.definition)? == after.definition_sha256);
+        }
         if self.needs_done_mark(before, after) && !done {
             return Ok(false);
         }
@@ -207,6 +271,9 @@ impl<R: CommandRunner> Service<'_, R> {
 
     pub fn can_replay(&mut self, step: &Step) -> Result<bool, String> {
         let (before, after) = registration(step);
+        if self.lifecycle.registration_login().is_some() {
+            return Ok(false);
+        }
         // Do not replay if the manager cannot distinguish the original
         // registration from the update; undo from the recorded definition.
         if self.needs_done_mark(before, after) {
@@ -222,6 +289,13 @@ impl<R: CommandRunner> Service<'_, R> {
 
     pub fn apply(&mut self, before: &Registration, after: &Registration) -> Result<(), String> {
         let paths = self.at(&after.definition);
+        if let Some(login) = self.lifecycle.registration_login() {
+            if after.registered {
+                self.check_definition(after)?;
+                runtime::register_without_start(self.platform, &paths, self.runner, login)?;
+            }
+            return Ok(());
+        }
         if after.registered {
             self.check_definition(after)?;
             if self.platform == RuntimePlatform::Linux {
@@ -261,6 +335,18 @@ impl<R: CommandRunner> Service<'_, R> {
 
     pub fn undo(&mut self, step: &Step, phase: Undo) -> Result<(), String> {
         let (before, after) = registration(step);
+        if let Some(login) = self.lifecycle.registration_login() {
+            if phase == Undo::Reactivate && before.definition_sha256.is_some() {
+                self.check_definition(before)?;
+                runtime::register_without_start(
+                    self.platform,
+                    &self.at(&before.definition),
+                    self.runner,
+                    login,
+                )?;
+            }
+            return Ok(());
+        }
         match phase {
             Undo::Quiesce => {
                 if self.platform == RuntimePlatform::Windows
@@ -346,6 +432,12 @@ impl<R: CommandRunner> Service<'_, R> {
         self.reload()?;
         systemd_unit::verify_fragment(definition, self.runner)?;
         self.systemctl(&["--user", "enable", self.platform.identifier()])
+    }
+
+    fn enable_unit_for_setup(&mut self) -> Result<(), String> {
+        self.reload()?;
+        systemd_unit::verify_fragment(&self.paths.definition, self.runner)?;
+        runtime::enable_for_setup(self.platform, self.paths, self.runner)
     }
 
     fn reload(&mut self) -> Result<(), String> {
@@ -448,6 +540,7 @@ pub(in crate::setup) fn move_unit(
     inventory: &mut crate::setup::inventory::Inventory,
     old: &Path,
     desired: &str,
+    explicit_start: bool,
 ) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     let new = &service.paths.definition;
@@ -483,7 +576,12 @@ pub(in crate::setup) fn move_unit(
         files::Content::Bytes(desired.as_bytes(), 0o644),
     )?;
     let index = service.prepare(journal, before, after)?;
-    service.replay(journal.step(index))?;
+    if explicit_start {
+        service.check_definition(registration(journal.step(index)).1)?;
+        service.enable_unit_for_setup()?;
+    } else {
+        service.replay(journal.step(index))?;
+    }
     journal.done(index)?;
     for link in old_unit_links(old)? {
         super::symlink::place(journal, &link, None)?;

@@ -43,6 +43,7 @@ fn plexus_catalog_replaces_removed_files_and_rolls_back_with_programs() {
     let platform = RuntimePlatform::current();
     let mut recovery = SystemRecovery {
         module_control: None,
+        lifecycle: Default::default(),
         executable: &data.join("ck"),
         connection: None,
         platform,

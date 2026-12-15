@@ -81,6 +81,7 @@ fn interrupted_directory_placement_restores_the_whole_previous_tree() {
         let platform = RuntimePlatform::current();
         let mut recovery = SystemRecovery {
             module_control: None,
+            lifecycle: Default::default(),
             executable: &root.join("no-executable-needed"),
             connection: None,
             platform,

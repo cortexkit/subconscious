@@ -16,14 +16,19 @@ use tokio::process::{Child, Command};
 const SYSTEMCTL: &str = r#"#!/bin/sh
 case "$*" in
   '--user is-enabled cortexkit-subc.service')
-    if [ -f "$FIXTURE_UNIT" ]; then echo enabled; else echo not-found; exit 1; fi ;;
+    if [ ! -f "$FIXTURE_UNIT" ]; then echo not-found; exit 1
+    elif [ -f "$FIXTURE_LOGIN_DISABLED" ]; then echo disabled; exit 1
+    else echo enabled; fi ;;
   '--user is-active cortexkit-subc.service')
     if [ -f "$SUBC_CONNECTION_FILE" ]; then echo active
     elif [ -f "$FIXTURE_UNIT" ]; then echo inactive; exit 3
     else echo unknown; exit 4; fi ;;
   '--user show -p FragmentPath cortexkit-subc.service')
     printf 'FragmentPath=%s\n' "$FIXTURE_UNIT" ;;
+  '--user enable cortexkit-subc.service')
+    exec /bin/rm -f "$FIXTURE_LOGIN_DISABLED" ;;
   '--user start cortexkit-subc.service')
+    [ ! -f "$FIXTURE_LOGIN_DISABLED" ] || exit 1
     exec /bin/cp "$FIXTURE_DAEMON" "$SUBC_CONNECTION_FILE" ;;
   *) printf 'unexpected systemctl arguments: %s\n' "$*" >&2; exit 1 ;;
 esac
@@ -40,6 +45,10 @@ fn fixture(name: &str, registered: bool) -> SetupFixture {
 
 fn daemon_connection(fixture: &SetupFixture) -> PathBuf {
     fixture.home.join("subc-conn.json")
+}
+
+fn login_disabled(fixture: &SetupFixture) -> PathBuf {
+    fixture.home.join("login-disabled")
 }
 
 fn sample(name: &str, output: Output, exit: i32, normalize: impl FnOnce(String) -> String) {
@@ -122,6 +131,7 @@ async fn run(fixture: &SetupFixture, args: &[&str], daemon: Option<&Path>) -> Ou
         .env("SUBC_CONNECTION_FILE", daemon_connection(fixture))
         .env("CK_TEST_STACK_VECTOR_PRESENCE", "1")
         .env("FIXTURE_UNIT", runtime_definition(&fixture.home))
+        .env("FIXTURE_LOGIN_DISABLED", login_disabled(fixture))
         .args(args)
         .kill_on_drop(true);
     if let Some(connection) = daemon {
@@ -221,6 +231,7 @@ async fn status_running() {
 #[tokio::test]
 async fn status_offline() {
     let fixture = fixture("stack-status-offline", true);
+    fs::write(login_disabled(&fixture), b"").unwrap();
     let pid = std::process::id();
     // A reused PID is not evidence that the recorded modules are still running.
     let old_start = start_time(pid) + 1;
@@ -257,6 +268,7 @@ async fn start_refusal() {
 
 async fn start(name: &str, health: SupervisorHealthStatus, exit: i32) {
     let fixture = fixture(name, true);
+    fs::write(login_disabled(&fixture), b"").unwrap();
     let (aft, claustrum) = (live_child(), live_child());
     write_live_roster(&fixture, &aft, &claustrum);
     fs::write(fixture.data_home.join("cortexkit/stack-stopped"), b"").unwrap();
@@ -281,6 +293,7 @@ async fn start(name: &str, health: SupervisorHealthStatus, exit: i32) {
     if health == SupervisorHealthStatus::Ok {
         daemon.assert_complete().await;
     }
+    assert!(!login_disabled(&fixture).exists());
     sample(name, output, exit, |stdout| stdout);
 }
 

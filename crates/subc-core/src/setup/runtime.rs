@@ -279,7 +279,11 @@ impl CommandRunner for SystemCommandRunner {
         Ok(CommandResult {
             success: output.status.success(),
             exit_code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stdout: if program == "schtasks.exe" && args.last().is_some_and(|arg| arg == "/XML") {
+                login_start::decode_task_xml(&output.stdout)
+            } else {
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            },
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
@@ -504,6 +508,172 @@ fn windows_argument(value: &str) -> String {
     quoted
 }
 
+/// The service's persistent login switch, independent of registration and liveness.
+pub(crate) mod login_start {
+    use super::{current_uid, CommandResult, CommandRunner, RuntimePaths, RuntimePlatform};
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum State {
+        On,
+        Off,
+        Unknown,
+    }
+
+    impl std::fmt::Display for State {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(match self {
+                Self::On => "on",
+                Self::Off => "off",
+                Self::Unknown => "unknown",
+            })
+        }
+    }
+
+    pub(crate) fn read(
+        platform: RuntimePlatform,
+        paths: &RuntimePaths,
+        runner: &mut (impl CommandRunner + ?Sized),
+    ) -> State {
+        let unit = platform.identifier();
+        match platform {
+            RuntimePlatform::Linux => runner
+                .run("systemctl", &linux_query_args())
+                .map_or(State::Unknown, |result| linux_state(&result)),
+            RuntimePlatform::Macos => {
+                let args = ["print-disabled".into(), format!("gui/{}", current_uid())];
+                match runner.run("launchctl", &args) {
+                    Ok(result) if result.success && paths.definition.is_file() => {
+                        macos_state(&result.stdout, unit)
+                    }
+                    _ => State::Unknown,
+                }
+            }
+            RuntimePlatform::Windows => {
+                let args = ["/Query".into(), "/TN".into(), unit.into(), "/XML".into()];
+                match runner.run("schtasks.exe", &args) {
+                    Ok(result) if result.success => windows_state(&result.stdout),
+                    _ => State::Unknown,
+                }
+            }
+        }
+    }
+
+    /// Only read-back confirms a change. On failure, return the actual reading.
+    pub(crate) fn set(
+        platform: RuntimePlatform,
+        paths: &RuntimePaths,
+        enabled: bool,
+        runner: &mut (impl CommandRunner + ?Sized),
+    ) -> Result<(), State> {
+        let unit = platform.identifier();
+        let verb = if enabled { "enable" } else { "disable" };
+        let (program, args) = match platform {
+            RuntimePlatform::Linux => {
+                ("systemctl", vec!["--user".into(), verb.into(), unit.into()])
+            }
+            RuntimePlatform::Macos => (
+                "launchctl",
+                vec![verb.into(), format!("gui/{}/{unit}", current_uid())],
+            ),
+            RuntimePlatform::Windows => (
+                "schtasks.exe",
+                vec![
+                    "/Change".into(),
+                    "/TN".into(),
+                    unit.into(),
+                    if enabled { "/ENABLE" } else { "/DISABLE" }.into(),
+                ],
+            ),
+        };
+        let _ = runner.run(program, &args);
+        let observed = read(platform, paths, runner);
+        let requested = if enabled { State::On } else { State::Off };
+        if observed == requested {
+            Ok(())
+        } else {
+            Err(observed)
+        }
+    }
+
+    pub(crate) fn linux_query_args() -> [String; 3] {
+        [
+            "--user".into(),
+            "is-enabled".into(),
+            RuntimePlatform::Linux.identifier().into(),
+        ]
+    }
+
+    pub(crate) fn linux_state(result: &CommandResult) -> State {
+        match result.stdout.trim() {
+            "enabled" if result.success => State::On,
+            // is-enabled exits 1 for an installed unit that isn't enabled.
+            "disabled" | "masked" | "masked-runtime"
+                if result.success || result.exit_code == Some(1) =>
+            {
+                State::Off
+            }
+            _ => State::Unknown,
+        }
+    }
+
+    fn macos_state(stdout: &str, unit: &str) -> State {
+        for line in stdout.lines() {
+            let Some((label, value)) = line.split_once("=>") else {
+                continue;
+            };
+            if label.trim().trim_matches('"') == unit {
+                return match value.trim() {
+                    "disabled" | "true" => State::Off,
+                    "enabled" | "false" => State::On,
+                    _ => State::Unknown,
+                };
+            }
+        }
+        // A LaunchAgent with no override uses its default (enabled).
+        State::On
+    }
+
+    pub(super) fn decode_task_xml(bytes: &[u8]) -> String {
+        // schtasks can emit UTF-16LE when writing XML to redirected stdout.
+        let utf16 = bytes
+            .strip_prefix(&[0xff, 0xfe])
+            .or_else(|| bytes.starts_with(b"<\0").then_some(bytes));
+        if let Some(bytes) = utf16 {
+            let (pairs, rest) = bytes.as_chunks::<2>();
+            if !rest.is_empty() {
+                return String::new();
+            }
+            let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+            return String::from_utf16(&units).unwrap_or_default();
+        }
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    fn windows_state(stdout: &str) -> State {
+        let Ok(document) = roxmltree::Document::parse(stdout) else {
+            return State::Unknown;
+        };
+        let task = document.root_element();
+        if !task.has_tag_name("Task") {
+            return State::Unknown;
+        }
+        let namespace = task.tag_name().namespace();
+        let tag = |node: &roxmltree::Node<'_, '_>, name| {
+            node.has_tag_name(name) && node.tag_name().namespace() == namespace
+        };
+        let enabled = task
+            .children()
+            .find(|node| tag(node, "Settings"))
+            .and_then(|settings| settings.children().find(|node| tag(node, "Enabled")));
+        match enabled.map(|node| node.text().map(str::trim)) {
+            Some(Some("false")) => State::Off,
+            None | Some(Some("true")) => State::On,
+            _ => State::Unknown,
+        }
+    }
+}
+
 /// Query persistence and current liveness independently. A registration that
 /// starts only at a later login is not reported as a running daemon.
 pub fn observe<R: CommandRunner>(
@@ -523,16 +693,8 @@ pub fn observe<R: CommandRunner>(
                 .success
         }
         RuntimePlatform::Linux => {
-            runner
-                .run(
-                    "systemctl",
-                    &[
-                        "--user".to_string(),
-                        "is-enabled".to_string(),
-                        platform.identifier().to_string(),
-                    ],
-                )?
-                .success
+            let result = runner.run("systemctl", &login_start::linux_query_args())?;
+            result.success || login_start::linux_state(&result) == login_start::State::Off
         }
         RuntimePlatform::Windows => {
             runner
@@ -547,7 +709,31 @@ pub fn observe<R: CommandRunner>(
                 .success
         }
     };
-    let live = match platform {
+    Ok(RuntimeStatus {
+        registered,
+        live: service_live(platform, runner)?,
+    })
+}
+
+/// Verify registration independently of the login switch when it must be preserved.
+pub(super) fn observe_preserving_login<R: CommandRunner>(
+    platform: RuntimePlatform,
+    runner: &mut R,
+) -> Result<RuntimeStatus, String> {
+    if platform != RuntimePlatform::Linux {
+        return observe(platform, runner);
+    }
+    Ok(RuntimeStatus {
+        registered: super::systemd_unit::loaded_fragment(runner)?.is_some(),
+        live: service_live(platform, runner)?,
+    })
+}
+
+fn service_live<R: CommandRunner>(
+    platform: RuntimePlatform,
+    runner: &mut R,
+) -> Result<bool, String> {
+    Ok(match platform {
         RuntimePlatform::Macos => {
             let result = runner.run(
                 "launchctl",
@@ -583,8 +769,7 @@ pub fn observe<R: CommandRunner>(
             )?;
             result.success && windows_task_status(&result.stdout).as_deref() == Some("running")
         }
-    };
-    Ok(RuntimeStatus { registered, live })
+    })
 }
 
 /// The value of the `Status:` row in `schtasks /Query /FO LIST` output, trimmed
@@ -1204,6 +1389,104 @@ pub(crate) fn register<R: CommandRunner>(
     paths: &RuntimePaths,
     runner: &mut R,
 ) -> Result<(), String> {
+    register_with_start(platform, paths, runner, true)
+}
+
+pub(super) const TASK_NOT_UPDATED: &str =
+    "The CortexKit task was not updated; run ck setup to finish.";
+
+pub(super) fn enable_for_setup(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
+    login_start::set(platform, paths, true, runner).map_err(|observed| {
+        format!("CortexKit was not started: could not turn on login start (read back {observed}).")
+    })
+}
+
+pub(super) fn register_without_start<R: CommandRunner>(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    runner: &mut R,
+    login: login_start::State,
+) -> Result<(), String> {
+    match platform {
+        RuntimePlatform::Macos => Ok(()),
+        RuntimePlatform::Linux => register_with_start(platform, paths, runner, false),
+        RuntimePlatform::Windows => {
+            let enabled = match login {
+                login_start::State::On => true,
+                login_start::State::Off => false,
+                login_start::State::Unknown => {
+                    super::messages::notice(TASK_NOT_UPDATED.into());
+                    return Ok(());
+                }
+            };
+            let definition = fs::read_to_string(&paths.definition).map_err(|error| {
+                format!("could not read {}: {error}", paths.definition.display())
+            })?;
+            let xml = windows_task_with_enabled(&definition, enabled)?;
+            // The on-disk definition describes the release, not the current
+            // login switch. Pass a separate settings-preserving copy to schtasks.
+            let nonce = getrandom::u64().map_err(|error| error.to_string())?;
+            let definition = paths.definition.with_extension(format!("{nonce:x}.xml"));
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&definition)
+                .map_err(|error| format!("could not create {}: {error}", definition.display()))?;
+            use std::io::Write as _;
+            let written = file.write_all(xml.as_bytes());
+            drop(file);
+            let temporary = RuntimePaths {
+                definition,
+                ..paths.clone()
+            };
+            let result = written
+                .map_err(|error| {
+                    format!(
+                        "could not write {}: {error}",
+                        temporary.definition.display()
+                    )
+                })
+                .and_then(|()| register(platform, &temporary, runner));
+            let _ = fs::remove_file(&temporary.definition);
+            result
+        }
+    }
+}
+
+fn windows_task_with_enabled(xml: &str, enabled: bool) -> Result<String, String> {
+    let task = roxmltree::Document::parse(xml).map_err(|error| error.to_string())?;
+    let task = task.root_element();
+    let namespace = task.tag_name().namespace();
+    let settings = task
+        .children()
+        .find(|node| node.has_tag_name("Settings") && node.tag_name().namespace() == namespace)
+        .ok_or("task definition has no Settings element")?;
+    let setting = format!("<Enabled>{enabled}</Enabled>");
+    let mut result = xml.to_owned();
+    if let Some(node) = settings
+        .children()
+        .find(|node| node.has_tag_name("Enabled") && node.tag_name().namespace() == namespace)
+    {
+        result.replace_range(node.range(), &setting);
+    } else {
+        let close = xml[settings.range()]
+            .rfind("</")
+            .ok_or("task definition has empty Settings")?;
+        result.insert_str(settings.range().start + close, &setting);
+    }
+    Ok(result)
+}
+
+fn register_with_start<R: CommandRunner>(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    runner: &mut R,
+    start: bool,
+) -> Result<(), String> {
     let (program, args) = match platform {
         RuntimePlatform::Macos => (
             "launchctl",
@@ -1245,6 +1528,9 @@ pub(crate) fn register<R: CommandRunner>(
     }
     if platform == RuntimePlatform::Linux {
         super::systemd_unit::verify_fragment(&paths.definition, runner)?;
+        if !start {
+            return Ok(());
+        }
         let result = runner.run(
             "systemctl",
             &[
@@ -1373,8 +1659,7 @@ pub(crate) fn start<R: CommandRunner>(
                 format!("gui/{}/{}", current_uid(), platform.identifier()),
             ],
         ),
-        // `enable --now` above is both the persistent registration and current
-        // start. This arm only runs when a previously enabled unit is inactive.
+        // Start a registered unit without changing whether it starts at login.
         RuntimePlatform::Linux => (
             "systemctl",
             vec![
@@ -1403,6 +1688,72 @@ pub(crate) fn start<R: CommandRunner>(
             result.explanation()
         ))
     }
+}
+
+pub(super) fn launch_preserving_login<R: CommandRunner>(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    runner: &mut R,
+    login: login_start::State,
+) -> Result<(), String> {
+    let launch = |runner: &mut R| match platform {
+        RuntimePlatform::Macos => register(platform, paths, runner),
+        RuntimePlatform::Linux | RuntimePlatform::Windows => start(platform, paths, runner),
+    };
+    let temporary_enable = platform != RuntimePlatform::Linux && login == login_start::State::Off;
+    let launched = if temporary_enable {
+        let launched = login_start::set(platform, paths, true, runner)
+            .map_err(|read| format!("Could not temporarily enable login start (read back {read})."))
+            .and_then(|()| launch(runner));
+        // A failed read-back does not prove that the switch stayed off.
+        let restored = login_start::set(platform, paths, false, runner);
+        if let Err(read) = restored {
+            let restore = format!("Could not restore login start to off (read back {read}).");
+            if let Err(error) = launched {
+                return Err(format!("{error}\n{restore}\n{NOT_RESTARTED}"));
+            }
+            return Err(restore);
+        }
+        launched
+    } else {
+        launch(runner)
+    };
+    launched.map_err(|error| format!("{error}\n{NOT_RESTARTED}"))
+}
+
+const NOT_RESTARTED: &str = "CortexKit was not restarted; run ck stack start.";
+
+pub(super) fn restart_preserving_login<R: CommandRunner>(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    runner: &mut R,
+    old: Option<&DaemonProcess>,
+    login: login_start::State,
+) -> Result<(), String> {
+    let (program, args) = if platform == RuntimePlatform::Linux {
+        super::systemd_unit::verify_fragment(&paths.definition, runner)?;
+        (
+            "systemctl".into(),
+            vec!["--user".into(), "stop".into(), platform.identifier().into()],
+        )
+    } else {
+        restart_commands(platform, &paths.definition).remove(0)
+    };
+    let _ = runner.announce_restart(None);
+    let output = runner.run(&program, &args)?;
+    if platform == RuntimePlatform::Linux && !output.success {
+        return Err(format!(
+            "{program} {} failed: {}",
+            args.join(" "),
+            output.explanation()
+        ));
+    }
+    wait_for_exit(
+        runner,
+        old,
+        Duration::from_secs(DAEMON_STOP_TIMEOUT_SECS + 5),
+    )?;
+    launch_preserving_login(platform, paths, runner, login)
 }
 
 fn platform_binary(name: &str) -> String {
@@ -1534,6 +1885,278 @@ pub(crate) fn current_uid() -> u32 {
 #[cfg(not(unix))]
 pub(crate) fn current_uid() -> u32 {
     0
+}
+
+#[cfg(test)]
+mod login_start_tests {
+    use std::collections::VecDeque;
+
+    use cortexkit_test_support::ScratchDir;
+
+    use super::login_start::{self, State};
+    use super::{
+        observe, runtime_paths, CommandResult, CommandRunner, RuntimePlatform, RuntimeStatus,
+    };
+
+    type Reply = Result<CommandResult, String>;
+    type Step<'a> = (&'a str, Vec<&'a str>, Reply);
+
+    struct Script<'a>(VecDeque<Step<'a>>);
+
+    impl CommandRunner for Script<'_> {
+        fn run(&mut self, program: &str, args: &[String]) -> Reply {
+            let (expected_program, expected_args, result) =
+                self.0.pop_front().expect("unexpected service manager call");
+            assert_eq!(program, expected_program);
+            assert_eq!(args, expected_args);
+            result
+        }
+    }
+
+    fn output(code: i32, stdout: &str) -> Reply {
+        Ok(CommandResult {
+            success: code == 0,
+            exit_code: Some(code),
+            stdout: stdout.into(),
+            stderr: String::new(),
+        })
+    }
+
+    fn no_process() -> Reply {
+        Err("service manager executable not found".into())
+    }
+
+    #[test]
+    fn linux_reads_known_states_and_does_not_confuse_failure_with_off() {
+        let platform = RuntimePlatform::Linux;
+        let root = ScratchDir::new("login-start-linux");
+        let paths = runtime_paths(platform, &root.join("bin"), &root);
+        for (result, expected) in [
+            (output(0, "enabled\n"), State::On),
+            (output(1, "disabled\n"), State::Off),
+            (output(1, "masked\n"), State::Off),
+            (output(1, "masked-runtime\n"), State::Off),
+            (output(0, "enabled-runtime"), State::Unknown),
+            (output(0, "static"), State::Unknown),
+            (output(4, "not-found"), State::Unknown),
+            (output(1, "bad"), State::Unknown),
+            (output(1, ""), State::Unknown),
+            (output(1, "enabled"), State::Unknown),
+            (no_process(), State::Unknown),
+        ] {
+            let mut runner = Script(VecDeque::from([(
+                "systemctl",
+                vec!["--user", "is-enabled", "cortexkit-subc.service"],
+                result,
+            )]));
+            assert_eq!(login_start::read(platform, &paths, &mut runner), expected);
+            assert!(runner.0.is_empty());
+        }
+    }
+
+    #[test]
+    fn existing_disabled_or_masked_linux_unit_is_registered() {
+        for state in ["disabled", "masked", "masked-runtime"] {
+            let mut runner = Script(VecDeque::from([
+                (
+                    "systemctl",
+                    vec!["--user", "is-enabled", "cortexkit-subc.service"],
+                    output(1, state),
+                ),
+                (
+                    "systemctl",
+                    vec!["--user", "is-active", "cortexkit-subc.service"],
+                    output(3, "inactive"),
+                ),
+            ]));
+            assert_eq!(
+                observe(RuntimePlatform::Linux, &mut runner).unwrap(),
+                RuntimeStatus {
+                    registered: true,
+                    live: false
+                },
+                "is-enabled reported {state}",
+            );
+            assert!(runner.0.is_empty());
+        }
+    }
+
+    #[test]
+    fn macos_reads_overrides_and_defaults_only_with_a_plist() {
+        let platform = RuntimePlatform::Macos;
+        let root = ScratchDir::new("login-start-macos");
+        let paths = runtime_paths(platform, &root.join("bin"), &root);
+        let domain = format!("gui/{}", super::current_uid());
+        let read = |result| {
+            let mut runner = Script(VecDeque::from([(
+                "launchctl",
+                vec!["print-disabled", &domain],
+                result,
+            )]));
+            let state = login_start::read(platform, &paths, &mut runner);
+            assert!(runner.0.is_empty());
+            state
+        };
+        assert_eq!(read(output(0, "disabled services = {}")), State::Unknown);
+        assert_eq!(
+            read(output(0, "\"cortexkit.subc\" => disabled")),
+            State::Unknown
+        );
+        std::fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
+        std::fs::write(&paths.definition, "plist").unwrap();
+        for (value, expected) in [
+            ("disabled", State::Off),
+            ("true", State::Off),
+            ("enabled", State::On),
+            ("false", State::On),
+            ("unrecognized", State::Unknown),
+        ] {
+            let listing = format!("disabled services = {{\n\t\"cortexkit.subc\" => {value}\n}}");
+            assert_eq!(read(output(0, &listing)), expected, "{listing}");
+        }
+        assert_eq!(
+            read(output(0, "\"cortexkit.subc.other\" => disabled")),
+            State::On
+        );
+        assert_eq!(
+            read(output(1, "\"cortexkit.subc\" => disabled")),
+            State::Unknown
+        );
+        assert_eq!(read(no_process()), State::Unknown);
+    }
+
+    #[test]
+    fn windows_reads_only_the_task_setting_not_trigger_enabled_or_localized_text() {
+        let platform = RuntimePlatform::Windows;
+        let root = ScratchDir::new("login-start-windows");
+        let paths = runtime_paths(platform, &root.join("bin"), &root);
+        let read = |result| {
+            let mut runner = Script(VecDeque::from([(
+                "schtasks.exe",
+                vec!["/Query", "/TN", "\\CortexKit\\subc-daemon", "/XML"],
+                result,
+            )]));
+            let state = login_start::read(platform, &paths, &mut runner);
+            assert!(runner.0.is_empty());
+            state
+        };
+        let xml = |settings| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Démarrer au début de la session</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>false</Enabled></LogonTrigger></Triggers>
+  <Settings>{settings}</Settings>
+</Task>"#
+            )
+        };
+        let disabled = xml("<Enabled> false </Enabled>");
+        for bom in [false, true] {
+            let bytes: Vec<u8> = bom
+                .then_some([0xff, 0xfe])
+                .into_iter()
+                .flatten()
+                .chain(disabled.encode_utf16().flat_map(u16::to_le_bytes))
+                .collect();
+            assert_eq!(
+                read(output(0, &login_start::decode_task_xml(&bytes))),
+                State::Off
+            );
+        }
+        assert_eq!(read(output(0, &xml("<Enabled>true</Enabled>"))), State::On);
+        assert_eq!(read(output(0, &xml(""))), State::On);
+        assert_eq!(
+            read(output(0, &xml("<Enabled>?</Enabled>"))),
+            State::Unknown
+        );
+        assert_eq!(read(output(0, "Status: Disabled")), State::Unknown);
+        assert_eq!(read(output(1, &disabled)), State::Unknown);
+        assert_eq!(read(no_process()), State::Unknown);
+    }
+
+    #[test]
+    fn setter_outcome_depends_only_on_the_independently_scripted_read() {
+        use RuntimePlatform::{Linux, Macos, Windows};
+
+        let root = ScratchDir::new("login-start-setter");
+        let domain = format!("gui/{}", super::current_uid());
+        let target = format!("{domain}/cortexkit.subc");
+        for platform in [Linux, Macos, Windows] {
+            let paths = runtime_paths(platform, &root.join("bin"), &root);
+            if platform == Macos {
+                std::fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
+                std::fs::write(&paths.definition, "plist").unwrap();
+            }
+            let (program, read_args, on, off) = match platform {
+                Linux => (
+                    "systemctl",
+                    vec!["--user", "is-enabled", "cortexkit-subc.service"],
+                    output(0, "enabled"),
+                    output(1, "disabled"),
+                ),
+                Macos => (
+                    "launchctl",
+                    vec!["print-disabled", domain.as_str()],
+                    output(0, "\"cortexkit.subc\" => enabled"),
+                    output(0, "\"cortexkit.subc\" => disabled"),
+                ),
+                Windows => (
+                    "schtasks.exe",
+                    vec!["/Query", "/TN", "\\CortexKit\\subc-daemon", "/XML"],
+                    output(
+                        0,
+                        "<Task><Settings><Enabled>true</Enabled></Settings></Task>",
+                    ),
+                    output(
+                        0,
+                        "<Task><Settings><Enabled>false</Enabled></Settings></Task>",
+                    ),
+                ),
+            };
+            for enabled in [true, false] {
+                let (args, requested) = match (platform, enabled) {
+                    (Linux, true) => (
+                        vec!["--user", "enable", "cortexkit-subc.service"],
+                        State::On,
+                    ),
+                    (Linux, false) => (
+                        vec!["--user", "disable", "cortexkit-subc.service"],
+                        State::Off,
+                    ),
+                    (Macos, true) => (vec!["enable", &target], State::On),
+                    (Macos, false) => (vec!["disable", &target], State::Off),
+                    (Windows, true) => (
+                        vec!["/Change", "/TN", "\\CortexKit\\subc-daemon", "/ENABLE"],
+                        State::On,
+                    ),
+                    (Windows, false) => (
+                        vec!["/Change", "/TN", "\\CortexKit\\subc-daemon", "/DISABLE"],
+                        State::Off,
+                    ),
+                };
+                for setter in [output(0, ""), output(1, ""), no_process()] {
+                    for (state, read_back) in [
+                        (State::On, on.clone()),
+                        (State::Off, off.clone()),
+                        (State::Unknown, no_process()),
+                    ] {
+                        let mut runner = Script(VecDeque::from([
+                            (program, args.clone(), setter.clone()),
+                            (program, read_args.clone(), read_back),
+                        ]));
+                        let expected = if state == requested {
+                            Ok(())
+                        } else {
+                            Err(state)
+                        };
+                        assert_eq!(login_start::set(platform, &paths, enabled, &mut runner), expected,
+                            "{platform:?}, requested {requested:?}, setter {setter:?}, read {state:?}");
+                        assert!(runner.0.is_empty());
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -11,6 +11,8 @@ use subc_client_rs::SupervisorListResponse;
 use subc_control::SupervisorHealthEntry;
 use subc_daemon::{ExecutableIdentity, RecordReadError};
 
+use LoginStartPolicy::{Preserve, Update};
+use LoginStartState::{Off, On, Unknown as Unreadable};
 use RuntimePlatform::{Linux, Macos, Windows};
 const PLATFORMS: [RuntimePlatform; 3] = [Macos, Linux, Windows];
 const SHORT: Duration = Duration::from_millis(250);
@@ -86,6 +88,15 @@ impl Fixture {
             default_job: Seen::Idle,
             fail_stop: false,
             fail_start: false,
+            unanswered_restart: false,
+            foreign_fragment: false,
+            login: On,
+            enable: None,
+            disable: None,
+            login_reads: VecDeque::new(),
+            marker_at_set: Vec::new(),
+            started: false,
+            stopped: false,
             slow: None,
             calls: Vec::new(),
         }
@@ -325,6 +336,15 @@ struct FakeRunner<'a> {
     default_job: Seen,
     fail_stop: bool,
     fail_start: bool,
+    unanswered_restart: bool,
+    foreign_fragment: bool,
+    login: LoginStartState,
+    enable: Option<(bool, LoginStartState)>,
+    disable: Option<(bool, LoginStartState)>,
+    login_reads: VecDeque<LoginStartState>,
+    marker_at_set: Vec<Option<String>>,
+    started: bool,
+    stopped: bool,
     slow: Option<(&'static str, Duration)>,
     calls: Vec<String>,
 }
@@ -344,11 +364,30 @@ impl FakeRunner<'_> {
             .map(String::as_str)
             .collect()
     }
+
+    fn login_sets(&self) -> Vec<&str> {
+        let enable = login_set_call(&self.fixture.stack, true);
+        let disable = login_set_call(&self.fixture.stack, false);
+        self.calls
+            .iter()
+            .map(String::as_str)
+            .filter(|call| *call == enable || *call == disable)
+            .collect()
+    }
+
+    fn read_login(&mut self) -> LoginStartState {
+        self.login_reads.pop_front().unwrap_or(self.login)
+    }
 }
 impl CommandRunner for FakeRunner<'_> {
     fn announce_restart(&mut self, _: Option<&Path>) -> Result<(), String> {
         self.calls.push("shutdown intent restart".into());
-        Ok(())
+        if self.unanswered_restart {
+            self.clock.sleep(DAEMON_REQUEST_BOUND);
+            Err("daemon did not answer the restart announcement".into())
+        } else {
+            Ok(())
+        }
     }
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         let call = format!("{program} {}", args.join(" "));
@@ -392,6 +431,17 @@ impl CommandRunner for FakeRunner<'_> {
             args.first().map(String::as_str),
             args.get(1).map(String::as_str),
         ) {
+            (Macos, "launchctl", Some("print-disabled"), _) => {
+                assert_eq!(
+                    args,
+                    ["print-disabled", &format!("gui/{}", runtime::current_uid())]
+                );
+                match self.read_login() {
+                    On => success(format!("\"{unit}\" => enabled")),
+                    Off => success(format!("\"{unit}\" => disabled")),
+                    Unreadable => failure("could not read login start"),
+                }
+            }
             (Macos, "launchctl", Some("print"), Some(target)) => {
                 assert_eq!(args, ["print", &launch]);
                 assert_eq!(target, launch);
@@ -412,8 +462,11 @@ impl CommandRunner for FakeRunner<'_> {
                         self.jobs.pop_front();
                         failure("Failed to connect to bus")
                     }
-                    Seen::Idle => negative("disabled"),
-                    _ => success("enabled".into()),
+                    _ => match self.read_login() {
+                        On => success("enabled".into()),
+                        Off => negative("disabled"),
+                        Unreadable => success("static".into()),
+                    },
                 }
             }
             (Linux, "systemctl", Some("--user"), Some("is-active")) => {
@@ -429,10 +482,28 @@ impl CommandRunner for FakeRunner<'_> {
             }
             (Linux, "systemctl", Some("--user"), Some("show")) => {
                 assert_eq!(args, ["--user", "show", "-p", "FragmentPath", unit]);
+                if self.foreign_fragment {
+                    return success(format!(
+                        "FragmentPath={}",
+                        self.fixture._tmp.join("foreign.service").display()
+                    ));
+                }
                 success(format!(
                     "FragmentPath={}",
                     self.fixture.stack.paths.definition.display()
                 ))
+            }
+            (Windows, "schtasks.exe", Some("/Query"), _) if args.last().unwrap() == "/XML" => {
+                assert_eq!(args, ["/Query", "/TN", unit, "/XML"]);
+                match self.read_login() {
+                    On => {
+                        success("<Task><Settings><Enabled>true</Enabled></Settings></Task>".into())
+                    }
+                    Off => {
+                        success("<Task><Settings><Enabled>false</Enabled></Settings></Task>".into())
+                    }
+                    Unreadable => failure("could not read login start"),
+                }
             }
             (Windows, "schtasks.exe", Some("/Query"), _) => {
                 assert_eq!(args, ["/Query", "/TN", unit, "/FO", "LIST"]);
@@ -451,6 +522,7 @@ impl CommandRunner for FakeRunner<'_> {
                 if self.fail_stop {
                     failure("cannot stop")
                 } else {
+                    self.stopped = true;
                     success(String::new())
                 }
             }
@@ -459,6 +531,24 @@ impl CommandRunner for FakeRunner<'_> {
             {
                 if self.fail_start {
                     failure("cannot start")
+                } else {
+                    self.started = true;
+                    success(String::new())
+                }
+            }
+            _ if call == login_set_call(&self.fixture.stack, true)
+                || call == login_set_call(&self.fixture.stack, false) =>
+            {
+                self.marker_at_set
+                    .push(fs::read_to_string(self.fixture.marker()).ok());
+                let (failed, readback) = if call == login_set_call(&self.fixture.stack, true) {
+                    self.enable.unwrap_or((false, On))
+                } else {
+                    self.disable.unwrap_or((false, Off))
+                };
+                self.login = readback;
+                if failed {
+                    failure("setter failed")
                 } else {
                     success(String::new())
                 }
@@ -487,6 +577,16 @@ fn start_call(stack: &Stack, unloaded: bool) -> String {
         Macos => format!("launchctl kickstart gui/{}/{unit}", runtime::current_uid()),
         Linux => format!("systemctl --user start {unit}"),
         Windows => format!("schtasks.exe /Run /TN {unit}"),
+    }
+}
+
+fn login_set_call(stack: &Stack, enabled: bool) -> String {
+    let unit = stack.platform.identifier();
+    let verb = if enabled { "enable" } else { "disable" };
+    match stack.platform {
+        Macos => format!("launchctl {verb} gui/{}/{unit}", runtime::current_uid()),
+        Linux => format!("systemctl --user {verb} {unit}"),
+        Windows => format!("schtasks.exe /Change /TN {unit} /{}", verb.to_uppercase()),
     }
 }
 
@@ -627,6 +727,7 @@ fn stop_accepts_only_a_conclusive_already_stopped_reading() {
             let result = fixture.lock("ck stack stop").stop_inner(
                 Budget::new(&clock, SHORT),
                 StopIntent::Stop,
+                Preserve,
                 &mut FakeHost::default(),
                 &mut runner,
             );
@@ -646,6 +747,114 @@ fn stop_accepts_only_a_conclusive_already_stopped_reading() {
             }
         }
     }
+}
+
+#[test]
+fn stop_manager_failure_does_not_write_marker_or_disable_login_start() {
+    for platform in PLATFORMS {
+        let fixture = Fixture::new(platform);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        runner.fail_stop = true;
+        runner.default_job = Seen::Live(None);
+        let result = fixture.lock("ck stack stop").stop_inner(
+            Budget::new(&clock, SHORT),
+            StopIntent::Stop,
+            Update,
+            &mut FakeHost::default(),
+            &mut runner,
+        );
+        assert_eq!(result.exit, 1);
+        assert_eq!(result.login_start, On);
+        assert!(result.manager_error.unwrap().contains("cannot stop"));
+        assert!(!fixture.marker().exists());
+        assert_eq!(runner.mutations(), [stop_call(&fixture.stack)]);
+        assert!(runner.login_sets().is_empty());
+    }
+}
+
+#[test]
+fn stop_marker_write_failure_still_disables_login_start() {
+    for platform in PLATFORMS {
+        let fixture = Fixture::new(platform);
+        // A file cannot replace an existing directory, even with elevated privileges.
+        fs::create_dir(fixture.marker()).unwrap();
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        runner.disable = Some((true, Off));
+        let result = fixture.lock("ck stack stop").stop_inner(
+            Budget::new(&clock, SHORT),
+            StopIntent::Stop,
+            Update,
+            &mut FakeHost::default(),
+            &mut runner,
+        );
+        assert_eq!(result.exit, 1);
+        assert_eq!(result.login_start, Off);
+        assert!(result
+            .message
+            .unwrap()
+            .contains("could not write the stopped marker"));
+        assert!(fixture.marker().is_dir());
+        let stop = stop_call(&fixture.stack);
+        let disable = login_set_call(&fixture.stack, false);
+        assert!(runner
+            .calls
+            .windows(2)
+            .any(|calls| calls == [stop.as_str(), disable.as_str()]));
+        assert!(runner.stopped);
+    }
+}
+
+#[test]
+fn stop_reports_disable_readback_failure_without_restarting() {
+    for platform in PLATFORMS {
+        for (setting, message) in [
+            (On, "CortexKit is stopped but will start at the next sign-in. Run ck stack stop again."),
+            (Unreadable, "CortexKit is stopped; whether it starts at the next sign-in could not be read. Run ck stack stop again."),
+        ] {
+            let fixture = Fixture::new(platform);
+            let clock = FakeClock::default();
+            let mut runner = fixture.runner(&clock);
+            runner.disable = Some((false, setting));
+            let mut host = FakeHost::default();
+            let result = fixture.lock("ck stack stop").stop_inner(
+                Budget::new(&clock, SHORT),
+                StopIntent::Stop,
+                Update,
+                &mut host,
+                &mut runner,
+            );
+            assert_eq!(result.exit, 1);
+            assert_eq!(result.login_start, setting);
+            assert_eq!(result.message.as_deref(), Some(message));
+            assert_eq!(runner.marker_at_set, [Some(fs::read_to_string(fixture.marker()).unwrap())]);
+            assert_eq!(runner.mutations(), [stop_call(&fixture.stack)]);
+            assert_eq!(runner.login_sets(), [login_set_call(&fixture.stack, false)]);
+            assert!(runner.stopped && !runner.started);
+            assert!(host.reads.contains(&"connect"), "the daemon-exit wait was skipped");
+        }
+    }
+}
+
+#[test]
+fn stop_result_reads_login_start_again_after_the_wait() {
+    let fixture = Fixture::new(Windows);
+    let clock = FakeClock::default();
+    let mut runner = fixture.runner(&clock);
+    runner.login_reads = VecDeque::from([Off, Unreadable]);
+    let result = fixture.lock("ck stack stop").stop_inner(
+        Budget::new(&clock, SHORT),
+        StopIntent::Stop,
+        Update,
+        &mut FakeHost::default(),
+        &mut runner,
+    );
+    assert_eq!(result.exit, 0, "the disable read-back matched");
+    assert_eq!(result.login_start, Unreadable, "the final read failed");
+    let last = runner.calls.len() - 1;
+    assert!(runner.calls[last - 1].ends_with("/FO LIST"));
+    assert!(runner.calls[last].ends_with("/XML"));
 }
 
 #[test]
@@ -681,11 +890,13 @@ fn stop_waits_for_daemon_then_both_rosters_without_signalling() {
         let result = fixture.lock("ck stack stop").stop_inner(
             Budget::new(&clock, timeout),
             StopIntent::Stop,
+            Update,
             &mut host,
             &mut runner,
         );
         assert_eq!(result.exit, 1);
         assert!(result.daemon_past_bound);
+        assert_eq!(result.login_start, Off);
         assert_eq!(clock.elapsed(), timeout);
         assert_eq!(runner.mutations(), [stop_call(&fixture.stack)]);
         assert!(!runner.calls.iter().any(|call| call.contains("intent")));
@@ -735,6 +946,7 @@ fn stop_does_not_count_a_daemon_gone_after_its_epoch_moves() {
     let result = fixture.lock("ck stack stop").stop_inner(
         Budget::new(&clock, Duration::from_secs(61)),
         StopIntent::Stop,
+        Update,
         &mut host,
         &mut runner,
     );
@@ -770,6 +982,7 @@ fn stop_reports_roster_errors_but_still_marks_a_stopped_manager() {
             let result = fixture.lock("ck stack stop").stop_inner(
                 Budget::new(&clock, SHORT),
                 StopIntent::Stop,
+                Update,
                 &mut host,
                 &mut runner,
             );
@@ -791,6 +1004,7 @@ fn stop_reports_roster_errors_but_still_marks_a_stopped_manager() {
         let result = fixture.lock("ck stack stop").stop_inner(
             Budget::new(&clock, SHORT),
             StopIntent::Stop,
+            Update,
             &mut host,
             &mut runner,
         );
@@ -845,6 +1059,7 @@ fn stop_checks_daemon_fallback_final_manager_and_pid_reuse() {
             let result = fixture.lock("ck stack stop").stop_inner(
                 Budget::new(&clock, SHORT),
                 StopIntent::Stop,
+                Update,
                 &mut host,
                 &mut runner,
             );
@@ -864,7 +1079,7 @@ fn stop_checks_daemon_fallback_final_manager_and_pid_reuse() {
 }
 
 #[test]
-fn only_revert_restart_intent_is_announced_before_the_manager_stop() {
+fn revert_restart_intent_is_announced_before_the_manager_stop() {
     for platform in PLATFORMS {
         let fixture = Fixture::new(platform);
         let clock = FakeClock::default();
@@ -876,12 +1091,261 @@ fn only_revert_restart_intent_is_announced_before_the_manager_stop() {
         let result = fixture.lock("ck window revert").stop_inner(
             Budget::new(&clock, Duration::from_secs(3)),
             StopIntent::Restart,
+            Preserve,
             &mut host,
             &mut runner,
         );
         assert_eq!(result.exit, 0);
         assert_eq!(runner.calls[0], "shutdown intent restart");
         assert_eq!(runner.mutations(), [stop_call(&fixture.stack)]);
+        assert!(runner.login_sets().is_empty());
+        assert_eq!(result.login_start, On);
+    }
+}
+
+#[test]
+fn restart_prompts_once_and_refuses_before_checking_the_window_or_changing_state() {
+    let fixture = Fixture::new(Linux);
+    let clock = FakeClock::default();
+    let held = fixture.lock("another stack command");
+    for (outcome, refusal) in [
+        (Outcome::Declined, json!("presence_declined")),
+        (Outcome::NoPresence, json!("presence_unavailable")),
+        (Outcome::Approved, Value::Null),
+    ] {
+        let mut presence = FakePresence {
+            texts: Vec::new(),
+            outcome,
+        };
+        let mut runner = fixture.runner(&clock);
+        let result = fixture
+            .stack
+            .restart_with(&mut presence, &mut runner, |_, _| {
+                panic!("a prompt or lock refusal must not reach the window check")
+            });
+        assert_eq!(
+            presence.texts,
+            ["Allow `ck stack restart` to restart the stack?"]
+        );
+        assert_eq!(result.exit, 2);
+        if refusal.is_null() {
+            assert!(result
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("another stack command"));
+        }
+        let json = serde_json::to_value(result).unwrap();
+        assert_eq!(json["refusal"], refusal);
+        assert_eq!(json["login_start"], "on");
+        assert!(runner.mutations().is_empty() && runner.login_sets().is_empty());
+        assert!(!fixture.marker().exists());
+    }
+    drop(held);
+}
+
+#[test]
+fn restart_refuses_unsafe_state_before_either_leg() {
+    for platform in PLATFORMS {
+        for (manager, marked, login, blocked_window, message) in [
+            (Seen::Failure, false, On, false, None),
+            (Seen::Idle, true, On, false, Some("CortexKit was stopped by you; use ck stack start.")),
+            (Seen::Live(None), false, Off, false, Some("Login start is off, so a restart could leave CortexKit stopped at sign-in. Run ck stack stop, then ck stack start.")),
+            (Seen::Live(None), false, Unreadable, false, Some("Login start is unknown, so a restart could leave CortexKit stopped at sign-in. Run ck stack stop, then ck stack start.")),
+            (Seen::Live(None), false, On, true, Some("window blocked is reverting")),
+        ] {
+            let fixture = Fixture::new(platform);
+            let clock = FakeClock::default();
+            let mut runner = fixture.runner(&clock);
+            runner.jobs.push_back(manager);
+            runner.login = login;
+            if marked {
+                fs::write(fixture.marker(), "stopped by the person").unwrap();
+            }
+            let mut host = FakeHost::default();
+            let result = fixture.stack.restart_with(
+                &mut FakePresence { texts: Vec::new(), outcome: Outcome::Approved },
+                &mut runner,
+                |locked, runner| locked.restart_steps(&clock, SHORT, || {
+                    if blocked_window {
+                        WindowCheck::Reverting { id: "blocked".into() }
+                    } else {
+                        WindowCheck::Open
+                    }
+                }, &mut host, runner),
+            );
+            assert_eq!(result.exit, 2, "{platform:?}: {result:?}");
+            assert_eq!(result.message.as_deref(), message);
+            assert_eq!(result.manager_error.is_some(), message.is_none());
+            assert_eq!(result.login_start, login);
+            assert_eq!(result.refusal, None);
+            assert!(host.reads.is_empty());
+            assert!(runner.mutations().is_empty() && runner.login_sets().is_empty());
+            assert_eq!(fs::read_to_string(fixture.marker()).ok().as_deref(), marked.then_some("stopped by the person"));
+        }
+    }
+}
+
+#[test]
+fn restart_uses_a_separate_stop_budget_and_keeps_stale_marker() {
+    for platform in PLATFORMS {
+        let fixture = Fixture::new(platform);
+        fs::write(fixture.marker(), "stale marker").unwrap();
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        let bootstraps = platform == Macos;
+        let stopped = if bootstraps { Seen::Absent } else { Seen::Idle };
+        runner.jobs = VecDeque::from([Seen::Live(None), stopped, stopped]);
+        runner.unanswered_restart = true;
+        let stop_delay = Duration::from_secs(3);
+        let stop_verb = match platform {
+            Macos => "bootout",
+            Linux => "stop",
+            Windows => "/End",
+        };
+        runner.slow = Some((stop_verb, stop_delay));
+        let unchecked = wire(
+            "unchecked",
+            "Running",
+            true,
+            SupervisorHealthStatus::Unknown,
+        );
+        let mut host = FakeHost {
+            list_replies: VecDeque::from([list(vec![])]),
+            list: Some(list(vec![unchecked])),
+            rosters: VecDeque::from([Ok(None), Ok(None)]),
+            processes: BTreeMap::from([(50, ProcessReading::Alive(11))]),
+            ..FakeHost::default()
+        };
+        seed_roster(
+            &mut host,
+            fixture._tmp.join("live-children.json"),
+            vec![entry("unchecked", 50)],
+        );
+        let mut presence = FakePresence {
+            texts: Vec::new(),
+            outcome: Outcome::Approved,
+        };
+        let result = fixture
+            .stack
+            .restart_with(&mut presence, &mut runner, |locked, runner| {
+                locked.restart_steps(
+                    &clock,
+                    SHORT,
+                    || {
+                        let holder =
+                            fs::read_to_string(fixture.stack.root.join("stack.lock.holder"))
+                                .unwrap();
+                        assert!(holder.contains("ck stack restart"));
+                        WindowCheck::Open
+                    },
+                    &mut host,
+                    runner,
+                )
+            });
+        assert_eq!(
+            presence.texts,
+            ["Allow `ck stack restart` to restart the stack?"]
+        );
+        assert_eq!(result.exit, 0, "{platform:?}: {result:?}");
+        assert_eq!(result.not_health_checked, ["unchecked"]);
+        assert_eq!(result.login_start, On);
+        assert!(!result.marker_removed);
+        assert_eq!(clock.elapsed(), stop_delay + DAEMON_REQUEST_BOUND + SHORT);
+        let announcement = runner
+            .calls
+            .iter()
+            .position(|call| call == "shutdown intent restart")
+            .unwrap();
+        let stop = stop_call(&fixture.stack);
+        assert!(announcement < runner.calls.iter().position(|call| call == &stop).unwrap());
+        assert_eq!(
+            runner.mutations(),
+            [stop, start_call(&fixture.stack, bootstraps)]
+        );
+        assert!(runner.login_sets().is_empty());
+        assert_eq!(
+            fs::read_to_string(fixture.marker()).unwrap(),
+            "stale marker"
+        );
+    }
+}
+
+#[test]
+fn restart_does_not_start_after_an_unsuccessful_stop() {
+    for platform in PLATFORMS {
+        for fail_stop in [true, false] {
+            let fixture = Fixture::new(platform);
+            let clock = FakeClock::default();
+            let mut runner = fixture.runner(&clock);
+            runner.default_job = Seen::Live(None);
+            runner.fail_stop = fail_stop;
+            let mut host = FakeHost::default();
+            let result = fixture.stack.restart_with(
+                &mut FakePresence {
+                    texts: Vec::new(),
+                    outcome: Outcome::Approved,
+                },
+                &mut runner,
+                |locked, runner| {
+                    locked.restart_steps(&clock, SHORT, || WindowCheck::NoWindow, &mut host, runner)
+                },
+            );
+            assert_eq!(result.exit, 1);
+            assert_eq!(result.manager_error.is_some(), fail_stop);
+            assert_eq!(result.daemon_past_bound, !fail_stop);
+            assert_eq!(runner.mutations(), [stop_call(&fixture.stack)]);
+            assert!(runner.login_sets().is_empty());
+            assert!(!runner
+                .calls
+                .iter()
+                .any(|call| call == "shutdown intent restart"));
+            assert!(!fixture.marker().exists());
+        }
+    }
+}
+
+#[test]
+fn restart_start_failure_rechecks_manager_and_reports_health_or_stop() {
+    for platform in PLATFORMS {
+        for (manager_after_start, fail_start, budget, module_health, message) in [
+            (Seen::Live(None), false, SHORT, Some(SupervisorHealthStatus::Failing), "CortexKit restarted but is not healthy: index"),
+            (Seen::Live(None), false, SHORT, None, "CortexKit restarted but is not healthy: the daemon did not answer supervisor.list by the deadline"),
+            (Seen::Idle, true, SHORT, None, "CortexKit is stopped; it starts at the next sign-in or with ck stack start"),
+            (Seen::Failure, false, Duration::ZERO, None, "CortexKit is stopped; it starts at the next sign-in or with ck stack start"),
+        ] {
+            let fixture = Fixture::new(platform);
+            let clock = FakeClock::default();
+            let mut runner = fixture.runner(&clock);
+            runner.jobs = VecDeque::from([Seen::Idle, Seen::Idle, manager_after_start]);
+            runner.fail_start = fail_start;
+            let list = module_health.map(|health| list(vec![wire("index", "Running", true, health).with_last_probe_ms(Some(1))]));
+            let mut host = FakeHost {
+                list,
+                processes: BTreeMap::from([(50, ProcessReading::Alive(11))]),
+                ..FakeHost::default()
+            };
+            seed_roster(&mut host, fixture._tmp.join("live-children.json"), vec![entry("index", 50)]);
+            let result = fixture.stack.restart_with(
+                &mut FakePresence { texts: Vec::new(), outcome: Outcome::Approved },
+                &mut runner,
+                |locked, runner| locked.restart_steps(&clock, budget, || WindowCheck::NoWindow, &mut host, runner),
+            );
+            assert_eq!(result.exit, 1, "{platform:?}: {result:?}");
+            assert_eq!(result.message.as_deref().unwrap().lines().next(), Some(message));
+            assert_eq!(result.login_start, On);
+            assert_eq!(result.refusal, None);
+            assert!(runner.jobs.is_empty(), "restart did not recheck the manager");
+            assert_eq!(result.unhealthy == ["index"], module_health.is_some());
+            assert_eq!(result.daemon_unreachable, matches!(manager_after_start, Seen::Live(_)) && module_health.is_none());
+            if budget.is_zero() {
+                assert!(runner.mutations().is_empty());
+            } else {
+                assert_eq!(runner.mutations(), [start_call(&fixture.stack, false)]);
+            }
+            assert!(runner.login_sets().is_empty());
+            assert!(!fixture.marker().exists());
+        }
     }
 }
 
@@ -951,6 +1415,7 @@ fn start_refusal_order_protects_the_marker_until_the_job_is_stale() {
             let clock = FakeClock::default();
             let mut runner = fixture.runner(&clock);
             runner.default_job = seen;
+            runner.login = Off;
             let checked = Cell::new(false);
             let mut host = FakeHost {
                 connect: connects,
@@ -958,6 +1423,7 @@ fn start_refusal_order_protects_the_marker_until_the_job_is_stale() {
             };
             let result = fixture.lock("ck stack start").start_inner(
                 Budget::new(&clock, SHORT),
+                Update,
                 || {
                     checked.set(true);
                     window
@@ -966,6 +1432,7 @@ fn start_refusal_order_protects_the_marker_until_the_job_is_stale() {
                 &mut runner,
             );
             assert_eq!(result.exit, 2);
+            assert_eq!(result.refusal, None);
             assert_eq!(checked.get(), !matches!(seen, Seen::Failure));
             assert_eq!(
                 host.reads,
@@ -979,6 +1446,128 @@ fn start_refusal_order_protects_the_marker_until_the_job_is_stale() {
             assert_eq!(result.marker_removed, removed);
             assert_eq!(fixture.marker().exists(), !removed);
             assert!(runner.mutations().is_empty());
+            if removed {
+                assert_eq!(runner.login_sets(), [login_set_call(&fixture.stack, true)]);
+                assert_eq!(result.login_start, On);
+            } else {
+                assert!(runner.login_sets().is_empty());
+                assert_eq!(fs::read_to_string(fixture.marker()).unwrap(), "unchanged");
+                let expected = if platform == Linux && matches!(seen, Seen::Failure) {
+                    Unreadable
+                } else {
+                    Off
+                };
+                assert_eq!(result.login_start, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn start_deadline_and_foreign_fragment_refuse_without_enabling_login_start() {
+    for (expired, foreign_fragment, exit, message) in [
+        (true, false, 2, "deadline passed before starting the stack"),
+        (false, true, 1, "foreign.service"),
+    ] {
+        let fixture = Fixture::new(Linux);
+        fs::write(fixture.marker(), "stop").unwrap();
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        runner.login = Off;
+        runner.foreign_fragment = foreign_fragment;
+        let result = fixture.lock("ck stack start").start_inner(
+            Budget::new(&clock, SHORT),
+            Update,
+            || {
+                if expired {
+                    clock.sleep(SHORT);
+                }
+                WindowCheck::NoWindow
+            },
+            &mut FakeHost::default(),
+            &mut runner,
+        );
+        assert_eq!(result.exit, exit);
+        assert_eq!(result.refusal, None);
+        assert_eq!(result.login_start, Off);
+        assert!(result.human(false).contains(message));
+        assert_eq!(fs::read_to_string(fixture.marker()).unwrap(), "stop");
+        assert!(runner.login_sets().is_empty());
+        assert!(runner.mutations().is_empty());
+    }
+}
+
+#[test]
+fn start_enable_readback_failure_launches_nothing_and_only_live_job_clears_marker() {
+    for platform in PLATFORMS {
+        for live in [false, true] {
+            for setting in [Off, Unreadable] {
+                let fixture = Fixture::new(platform);
+                fs::write(fixture.marker(), "stop").unwrap();
+                let clock = FakeClock::default();
+                let mut runner = fixture.runner(&clock);
+                runner.login = Off;
+                runner.enable = Some((false, setting));
+                if live {
+                    runner.default_job = Seen::Live(None);
+                }
+                let result = fixture.lock("ck stack start").start_inner(
+                    Budget::new(&clock, SHORT),
+                    Update,
+                    || WindowCheck::NoWindow,
+                    &mut FakeHost::default(),
+                    &mut runner,
+                );
+                assert_eq!(result.exit, if live { 2 } else { 1 });
+                assert_eq!(result.login_start, setting);
+                assert_eq!(result.marker_removed, live);
+                assert_eq!(fixture.marker().exists(), !live);
+                assert!(result
+                    .human(false)
+                    .contains(&format!("login start is {setting}")));
+                assert_eq!(runner.login_sets(), [login_set_call(&fixture.stack, true)]);
+                assert!(runner.mutations().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn start_failed_launch_reports_failed_disable_when_marker_was_present() {
+    for platform in PLATFORMS {
+        for (marker, setting, message) in [
+            (true, On, Some("CortexKit did not start and will start at the next sign-in.")),
+            (true, Unreadable, Some("CortexKit did not start; whether it starts at the next sign-in could not be read.")),
+            (false, On, None),
+        ] {
+            let fixture = Fixture::new(platform);
+            if marker {
+                fs::write(fixture.marker(), "stop").unwrap();
+            }
+            let clock = FakeClock::default();
+            let mut runner = fixture.runner(&clock);
+            runner.login = Off;
+            runner.fail_start = true;
+            runner.disable = Some((false, setting));
+            let result = fixture.lock("ck stack start").start_inner(
+                Budget::new(&clock, SHORT),
+                Update,
+                || WindowCheck::NoWindow,
+                &mut FakeHost::default(),
+                &mut runner,
+            );
+            assert_eq!(result.exit, 1);
+            assert_eq!(result.login_start, setting);
+            assert_eq!(result.message.as_deref(), message);
+            assert!(result.manager_error.unwrap().contains("cannot start"));
+            assert!(!runner.started && !result.marker_removed);
+            if marker {
+                assert_eq!(fs::read_to_string(fixture.marker()).unwrap(), "stop");
+                assert_eq!(runner.login_sets(), [login_set_call(&fixture.stack, true), login_set_call(&fixture.stack, false)]);
+            } else {
+                assert!(!fixture.marker().exists());
+                assert_eq!(runner.login_sets(), [login_set_call(&fixture.stack, true)]);
+            }
         }
     }
 }
@@ -997,12 +1586,16 @@ fn start_deadline_distinguishes_manager_failure_unreachable_and_empty() {
                 Seen::Idle
             };
             runner.fail_start = fail_start;
+            runner.login = Off;
+            runner.enable = Some((true, On));
+            runner.disable = Some((true, Off));
             let mut host = FakeHost {
                 list: answers.then(|| list(vec![])),
                 ..FakeHost::default()
             };
             let result = fixture.lock("ck stack start").start_inner(
                 Budget::new(&clock, SHORT),
+                Update,
                 || WindowCheck::NoWindow,
                 &mut host,
                 &mut runner,
@@ -1010,6 +1603,28 @@ fn start_deadline_distinguishes_manager_failure_unreachable_and_empty() {
             assert_eq!(runner.mutations(), [start_call(&fixture.stack, true)]);
             assert_eq!(fixture.marker().exists(), fail_start);
             assert_eq!(result.exit, exit);
+            assert_eq!(runner.started, !fail_start);
+            assert_eq!(result.login_start, if fail_start { Off } else { On });
+            let mut expected = vec![login_set_call(&fixture.stack, true)];
+            if fail_start {
+                expected.push(login_set_call(&fixture.stack, false));
+            }
+            assert_eq!(runner.login_sets(), expected);
+            let launch = start_call(&fixture.stack, true);
+            let enable = login_set_call(&fixture.stack, true);
+            let pos = runner
+                .calls
+                .iter()
+                .position(|call| *call == launch)
+                .unwrap();
+            assert_eq!(
+                runner.calls[pos - 2],
+                enable,
+                "enable and read back before launch"
+            );
+            if fail_start {
+                assert_eq!(runner.calls[pos + 1], login_set_call(&fixture.stack, false));
+            }
             assert_eq!(result.daemon_unreachable, !answers && !fail_start);
             assert_eq!(
                 clock.elapsed(),
@@ -1031,6 +1646,8 @@ fn start_deadline_distinguishes_manager_failure_unreachable_and_empty() {
             let json = serde_json::to_value(result).unwrap();
             assert_eq!(json["schema"], "ck.stack.result/v1");
             assert_eq!(json["exit"], exit);
+            assert_eq!(json["login_start"], if fail_start { "off" } else { "on" });
+            assert!(json["refusal"].is_null());
             for key in [
                 "survivors",
                 "unhealthy",
@@ -1048,6 +1665,29 @@ fn start_deadline_distinguishes_manager_failure_unreachable_and_empty() {
             }
         }
     }
+}
+
+#[test]
+fn revert_start_preserves_login_start() {
+    let fixture = Fixture::new(Linux);
+    fs::write(fixture.marker(), "stop").unwrap();
+    let clock = FakeClock::default();
+    let mut runner = fixture.runner(&clock);
+    runner.login = Off;
+    let result = fixture.lock("ck window revert").start_inner(
+        Budget::new(&clock, SHORT),
+        Preserve,
+        || WindowCheck::NoWindow,
+        &mut FakeHost {
+            list: Some(list(vec![])),
+            ..FakeHost::default()
+        },
+        &mut runner,
+    );
+    assert_eq!(result.exit, 0);
+    assert_eq!(result.login_start, Off);
+    assert!(runner.login_sets().is_empty());
+    assert!(runner.started && result.marker_removed);
 }
 
 #[test]
@@ -1099,8 +1739,10 @@ fn start_classifies_health_and_expected_modules_at_the_injected_deadline() {
                 ..FakeHost::default()
             };
             seed_roster(&mut host, fixture._tmp.join("live-children.json"), children);
+            fs::write(fixture.marker(), "stop").unwrap();
             let result = fixture.lock("ck stack start").start_inner(
                 Budget::new(&clock, SHORT),
+                Update,
                 || WindowCheck::NoWindow,
                 &mut host,
                 &mut runner,
@@ -1110,6 +1752,8 @@ fn start_classifies_health_and_expected_modules_at_the_injected_deadline() {
                 if scenario == 0 { Duration::ZERO } else { SHORT }
             );
             assert_eq!(result.exit, u8::from(scenario > 1));
+            assert_eq!(result.login_start, On);
+            assert!(runner.started && result.marker_removed && !fixture.marker().exists());
             assert!(host.health_limits.is_empty());
             let human = result.human(false);
             let json = serde_json::to_value(&result).unwrap();
@@ -1163,8 +1807,10 @@ fn start_lists_degraded_at_deadline_without_failing() {
                 fixture._tmp.join("live-children.json"),
                 vec![entry("index", 50)],
             );
+            fs::write(fixture.marker(), "stop").unwrap();
             let result = fixture.lock("ck stack start").start_inner(
                 Budget::new(&clock, SHORT),
+                Update,
                 || WindowCheck::NoWindow,
                 &mut host,
                 &mut runner,
@@ -1175,6 +1821,8 @@ fn start_lists_degraded_at_deadline_without_failing() {
                 "a running degraded module must not fail start"
             );
             assert!(result.unhealthy.is_empty());
+            assert_eq!(result.login_start, On);
+            assert!(runner.started && result.marker_removed && !fixture.marker().exists());
             assert_eq!(host.health_limits, [SHORT]);
             let detail = (cached_status == Some(Degraded)).then_some(note);
             let human = result.human(false);
@@ -1213,6 +1861,7 @@ fn start_returns_early_when_degraded_module_recovers() {
         );
         let result = fixture.lock("ck stack start").start_inner(
             Budget::new(&clock, SHORT),
+            Update,
             || WindowCheck::NoWindow,
             &mut host,
             &mut runner,
@@ -1464,17 +2113,30 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
                     texts: Vec::new(),
                     outcome: outcome.clone(),
                 };
-                let error = match fixture
+                let result = match fixture
                     .stack
                     .confirm_and_lock(prompt, command, &mut presence)
                 {
                     Ok(_) => panic!("a second command acquired the revert's locks"),
-                    Err(error) => error,
+                    Err(result) => fixture
+                        .stack
+                        .report_login_start(*result, &mut fixture.runner(&FakeClock::default())),
                 };
                 assert_eq!(presence.texts, [prompt]);
+                assert_eq!(result.exit, 2);
+                assert_eq!(result.login_start, On);
+                let json = serde_json::to_value(result).unwrap();
+                let error = json["message"].as_str().unwrap();
                 if outcome == Outcome::Approved {
+                    assert_eq!(json["refusal"], Value::Null);
                     assert!(error.contains("ck window revert"), "{error}");
                 } else {
+                    let refusal = if outcome == Outcome::Declined {
+                        "presence_declined"
+                    } else {
+                        "presence_unavailable"
+                    };
+                    assert_eq!(json["refusal"], refusal);
                     assert!(error.contains(&format!("{outcome:?}")), "{error}");
                 }
                 assert_eq!(fs::read_to_string(fixture.marker()).unwrap(), "marker");
@@ -1504,7 +2166,11 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
         ] {
             let error = match wrong.confirm_and_lock(prompt, command, &mut presence) {
                 Ok(_) => panic!("wrong install bound to the job"),
-                Err(error) => error,
+                Err(result) => {
+                    assert_eq!(result.exit, 2);
+                    assert_eq!(result.refusal, None);
+                    result.message.unwrap()
+                }
             };
             assert!(error.contains(&definition.display().to_string()));
             assert!(error.contains("not this install's"), "{error}");
@@ -1531,11 +2197,14 @@ fn manager_completion_past_the_deadline_fails_without_cancelling_and_updates_mar
         let result = fixture.lock("ck stack stop").stop_inner(
             Budget::new(&clock, SHORT),
             StopIntent::Stop,
+            Update,
             &mut host,
             &mut runner,
         );
         assert_eq!(result.exit, 1);
         assert_eq!(runner.mutations(), [stop_call(&fixture.stack)]);
+        assert_eq!(runner.login_sets(), [login_set_call(&fixture.stack, false)]);
+        assert_eq!(result.login_start, Off);
         assert!(fixture.marker().exists());
         assert!(result.human(true).contains(&format!(
             "`{}` took longer than the deadline",
@@ -1553,11 +2222,14 @@ fn manager_completion_past_the_deadline_fails_without_cancelling_and_updates_mar
     let result = fixture.lock("ck stack stop").stop_inner(
         Budget::new(&clock, SHORT),
         StopIntent::Stop,
+        Update,
         &mut FakeHost::default(),
         &mut runner,
     );
     assert_eq!(result.exit, 1);
     assert!(runner.mutations().is_empty());
+    assert!(runner.login_sets().is_empty());
+    assert_eq!(result.login_start, On);
     assert!(!fixture.marker().exists());
 }
 

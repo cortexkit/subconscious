@@ -512,6 +512,7 @@ fn upgrade_undo_with_daemon_down_restores_files_and_reports_failed_restart() {
         &tools.join(manager),
         "#!/bin/sh\ncase \"$1 $2\" in
           'print '*) echo 'state = not running' ;;
+          'print-disabled '*) echo '{}' ;;
           'bootout '* | '--user stop') exit 0 ;;
           '--user is-enabled') echo enabled ;;
           '--user is-active') echo inactive; exit 3 ;;
@@ -546,6 +547,144 @@ fn upgrade_undo_with_daemon_down_restores_files_and_reports_failed_restart() {
         "{output}"
     );
     assert!(root.join("stack-stopped").is_file());
+}
+
+#[cfg(unix)]
+fn protected_undo_manager(fixture: &UpgradeFixture) -> (PathBuf, PathBuf) {
+    let tools = fixture._root.join("protected-undo-tools");
+    fs::create_dir(&tools).unwrap();
+    let manager = if cfg!(target_os = "macos") {
+        "launchctl"
+    } else {
+        "systemctl"
+    };
+    let trace = fixture._root.join("protected-undo-trace");
+    write_executable(
+        &tools.join(manager),
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$CK_TEST_PROTECTED_TRACE"
+case "$1 $2" in
+  'print '*) [ "$CK_TEST_PROTECTED_MANAGER" = known ] || exit 1; echo 'state = not running' ;;
+  'print-disabled '*)
+    case "$CK_TEST_PROTECTED_LOGIN" in
+      on) echo '"cortexkit.subc" => enabled' ;;
+      off) echo '"cortexkit.subc" => disabled' ;;
+      unknown) exit 1 ;;
+    esac ;;
+  '--user is-enabled')
+    case "$CK_TEST_PROTECTED_LOGIN" in
+      on) echo enabled ;;
+      off) echo disabled; exit 1 ;;
+      unknown) echo bad; exit 1 ;;
+    esac ;;
+  '--user is-active') [ "$CK_TEST_PROTECTED_MANAGER" = known ] || exit 1; echo inactive; exit 3 ;;
+  *) echo "unexpected manager call: $*" >&2; exit 1 ;;
+esac
+"#,
+    );
+    (tools, trace)
+}
+
+#[cfg(unix)]
+fn assert_no_undo_launch(trace: &Path) {
+    let calls = fs::read_to_string(trace).unwrap();
+    assert!(!calls.is_empty());
+    assert!(
+        calls.lines().all(|line| {
+            line.starts_with("print ")
+                || line.starts_with("print-disabled ")
+                || line.starts_with("--user is-enabled ")
+                || line.starts_with("--user is-active ")
+        }),
+        "manager should only be queried:\n{calls}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn protected_cli_upgrade_installs_with_unavailable_authorization_daemon() {
+    for (login, manager, readable) in [
+        ("on", "known", true),
+        ("off", "known", false),
+        ("unknown", "known", true),
+        ("on", "failed", false),
+    ] {
+        let (fixture, _, root, _, _) = upgrade_backup::setup();
+        SetupFixture::write_runtime_definition_at(&fixture.home, &root, false);
+        let index = upgrade_backup::replacement_auth_index();
+        let before = fs::read(root.join("bin/ck-auth")).unwrap();
+        let marker = root.join("stack-stopped");
+        fs::write(&marker, "person's marker").unwrap();
+        fs::remove_file(&fixture.connection_file).unwrap();
+        let settings = fixture.home.join(".config/cortexkit/daemon.jsonc");
+        if readable {
+            fs::write(&settings, r#"{"confirm_module_control":true}"#).unwrap();
+        } else {
+            if settings.is_file() {
+                fs::remove_file(&settings).unwrap();
+            }
+            fs::create_dir(&settings).unwrap();
+        }
+        let (tools, trace) = protected_undo_manager(&fixture);
+        let host_path = std::env::var_os("PATH").unwrap_or_default();
+        let path =
+            std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(&host_path)))
+                .unwrap();
+        let upgraded =
+            upgrade_backup::backup_command(&fixture, &index, &["upgrade", "--backup"], 2 << 30)
+                .env("PATH", path)
+                .env("CK_TEST_PROTECTED_TRACE", &trace)
+                .env("CK_TEST_PROTECTED_LOGIN", login)
+                .env("CK_TEST_PROTECTED_MANAGER", manager)
+                .env_remove("CK_TEST_UPGRADE_INITIAL_RUNNING")
+                .output()
+                .unwrap();
+        assert_exit(&upgraded, 0);
+        assert!(text(&upgraded.stdout).contains("The new version runs at the next ck stack start."));
+        assert_ne!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        assert_eq!(fs::read_to_string(marker).unwrap(), "person's marker");
+        assert_no_undo_launch(&trace);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn protected_upgrade_undo_restores_files_without_waking_the_stack() {
+    for (login, manager) in [
+        ("on", "known"),
+        ("off", "known"),
+        ("unknown", "known"),
+        ("on", "failed"),
+    ] {
+        let (fixture, _, root, _, _) = upgrade_backup::setup();
+        SetupFixture::write_runtime_definition_at(&fixture.home, &root, false);
+        let index = upgrade_backup::replacement_auth_index();
+        let before = fs::read(root.join("bin/ck-auth")).unwrap();
+        assert_exit(
+            &upgrade_backup::run(&fixture, &index, &["--backup"], 2 << 30),
+            0,
+        );
+        assert_ne!(before, fs::read(root.join("bin/ck-auth")).unwrap());
+        let marker = root.join("stack-stopped");
+        fs::write(&marker, "person's marker").unwrap();
+        fs::remove_file(&fixture.connection_file).unwrap();
+        let (tools, trace) = protected_undo_manager(&fixture);
+        let undone =
+            upgrade_backup::backup_command(&fixture, &index, &["upgrade", "--undo"], 2 << 30)
+                .env("PATH", tools)
+                .env("CK_TEST_PROTECTED_TRACE", &trace)
+                .env("CK_TEST_PROTECTED_LOGIN", login)
+                .env("CK_TEST_PROTECTED_MANAGER", manager)
+                .env("CK_TEST_UPGRADE_UNDO_PRESENCE", "1")
+                .env_remove("CK_TEST_UPGRADE_UNDO_STACK_OK")
+                .output()
+                .unwrap();
+        assert_exit(&undone, 0);
+        assert!(text(&undone.stdout).contains("The new version runs at the next ck stack start."));
+        assert_eq!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        assert_eq!(fs::read_to_string(marker).unwrap(), "person's marker");
+        assert_no_undo_launch(&trace);
+    }
 }
 
 #[cfg(unix)]
@@ -613,6 +752,7 @@ async fn upgrade_undo_rediscovers_the_older_daemon_after_the_first_health_attemp
         &tools.join(manager),
         "#!/bin/sh\ncase \"$1 $2\" in
           'print '*) echo 'state = not running' ;;
+          'print-disabled '*) echo '{}' ;;
           'bootout '* | '--user stop') exit 0 ;;
           '--user is-enabled') echo enabled ;;
           '--user is-active') echo inactive; exit 3 ;;
@@ -699,6 +839,16 @@ async fn upgrade_undo_rediscovers_the_older_daemon_after_the_first_health_attemp
 
 #[test]
 fn doctor_fix_undoes_native_and_legacy_updates_through_upgrade_undo() {
+    doctor_fix_undoes_updates(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn protected_doctor_undo_leaves_the_person_stopped_stack_alone() {
+    doctor_fix_undoes_updates(true);
+}
+
+fn doctor_fix_undoes_updates(person_stopped: bool) {
     use std::io::Write;
     use subc_core::window::{
         journal::{Action, Owner, Record, Step},
@@ -768,7 +918,8 @@ fn doctor_fix_undoes_native_and_legacy_updates_through_upgrade_undo() {
         }
         drop(journal);
 
-        let output = ck_command()
+        let mut command = ck_command();
+        command
             .args(["doctor", "--fix", "--json"])
             .env("HOME", &fixture.home)
             .env("USERPROFILE", &fixture.home)
@@ -780,9 +931,27 @@ fn doctor_fix_undoes_native_and_legacy_updates_through_upgrade_undo() {
             .env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
             .env("CK_TEST_UPGRADE_NOW_MS", NOW.to_string())
             .env("CK_TEST_UPGRADE_UNDO_PRESENCE", "1")
-            .env("CK_TEST_UPGRADE_UNDO_STACK_OK", "1")
-            .output()
-            .unwrap();
+            .env("CK_TEST_UPGRADE_UNDO_STACK_OK", "1");
+        #[cfg(unix)]
+        let protected = person_stopped.then(|| {
+            let (tools, trace) = protected_undo_manager(&fixture);
+            let marker = root.join("stack-stopped");
+            fs::write(&marker, "person's marker").unwrap();
+            command
+                .env("PATH", tools)
+                .env("CK_TEST_PROTECTED_TRACE", &trace)
+                .env(
+                    "CK_TEST_PROTECTED_LOGIN",
+                    if native { "on" } else { "unknown" },
+                )
+                .env(
+                    "CK_TEST_PROTECTED_MANAGER",
+                    if native { "known" } else { "failed" },
+                )
+                .env_remove("CK_TEST_UPGRADE_UNDO_STACK_OK");
+            (marker, trace)
+        });
+        let output = command.output().unwrap();
         let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
             panic!(
                 "{error}: {}\n{}",
@@ -794,9 +963,22 @@ fn doctor_fix_undoes_native_and_legacy_updates_through_upgrade_undo() {
         assert_eq!(result["schema"], "ck.window.result/v1", "{report}");
         assert_eq!(result["outcome"], "reverted", "{result}");
         assert_eq!(result["window"], ID);
-        assert!(text(&output.stderr).contains(" and restart the stack?"));
+        if person_stopped {
+            assert!(text(&output.stderr).contains("CortexKit will remain stopped."));
+            assert_eq!(
+                result["message"],
+                "The new version runs at the next ck stack start."
+            );
+        } else {
+            assert!(text(&output.stderr).contains(" and restart the stack?"));
+        }
         assert_eq!(result["restored"], json!([target]));
         assert_exit(&output, i32::from(!report["ok"].as_bool().unwrap()));
         assert!(!target.exists());
+        #[cfg(unix)]
+        if let Some((marker, trace)) = protected {
+            assert_eq!(fs::read_to_string(marker).unwrap(), "person's marker");
+            assert_no_undo_launch(&trace);
+        }
     }
 }

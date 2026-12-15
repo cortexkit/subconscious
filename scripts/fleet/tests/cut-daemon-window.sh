@@ -50,7 +50,7 @@ case "$*" in
     else
       source=manager+roster; manager=not_loaded
     fi
-    printf '{"schema":"ck.stack.status/v1","source":"%s","manager":"%s","stopped_marker":"%s"}\n' "$source" "$manager" "$MARKER" ;;
+    printf '{"schema":"ck.stack.status/v1","source":"%s","manager":"%s","stopped_marker":"%s","login_start":"%s"}\n' "$source" "$manager" "$MARKER" "$LOGIN_START" ;;
   'upgrade --record-current')
     note current
     if [ "$CURRENT_RC" -ne 0 ]; then exit "$CURRENT_RC"; fi
@@ -136,6 +136,7 @@ invoke() {
     XDG_DATA_HOME="$case_dir/data" XDG_RUNTIME_DIR="$case_dir/run" XDG_CONFIG_HOME="$case_dir/config" \
     CASE_DIR="$case_dir" TEST_UPDATE="$UPDATE_ID" REAL_AWK="$REAL_AWK" LOG_FILE="$log_dir/subc.2026-01-02.log" \
     MARKER="${MARKER:-absent}" STATUS_RC="${STATUS_RC:-0}" STATUS_OVERRIDE="${STATUS_OVERRIDE:-}" \
+    LOGIN_START="${LOGIN_START:-on}" \
     CURRENT_RC="${CURRENT_RC:-0}" RECORD_RC="${RECORD_RC:-0}" \
     DONE_RC="${DONE_RC:-0}" NEW_PID="${NEW_PID:-999999998}" \
     /bin/bash -c 'export TEST_OWNER=$$; exec /bin/bash "$@"' _ "$ROOT/scripts/fleet/cut-daemon.sh" "$@" 2>&1) || rc=$?
@@ -161,10 +162,20 @@ case_wait_for_old_pid() {
   pass 0
 }
 
+case_done_refusal() {
+  new_case done-refusal-is-a-failed-cut
+  DONE_RC=2 invoke
+  events status current record print announce bootout print print print bootstrap print check-log 'done'
+  contains "could not mark update $UPDATE_ID step 7 done"
+  if [[ "$output" == *'NEW daemon pid'* ]]; then fail 'reported success after refused done'; fi
+  pass 1
+}
+
 # Run an individual regression case when requested.
 case "${1:-}" in
   present-marker) case_present 3; finished=1; exit 0 ;;
   wait-for-old-pid) case_wait_for_old_pid; finished=1; exit 0 ;;
+  done-refusal) case_done_refusal; finished=1; exit 0 ;;
 esac
 
 for current_rc in 0 3; do
@@ -175,6 +186,15 @@ for current_rc in 0 3; do
   contains 'stopped_marker=unknown'
   events status
   pass 2
+
+  for login in off unknown; do
+    new_case "login-start-$login-refuses-current-$current_rc"
+    LOGIN_START=$login CURRENT_RC=$current_rc invoke
+    contains "login_start=$login"
+    contains 'run ck stack start first'
+    events status
+    pass 2
+  done
 
   new_case "status-failure-refuses-current-$current_rc"
   STATUS_RC=1 CURRENT_RC=$current_rc invoke
@@ -232,12 +252,7 @@ pass 0
 
 case_wait_for_old_pid
 
-new_case done-refusal-is-a-failed-cut
-DONE_RC=2 invoke
-events status current record print announce bootout print print print bootstrap print check-log 'done'
-contains "could not mark update $UPDATE_ID step 7 done"
-if [[ "$output" == *'NEW daemon pid'* ]]; then fail 'reported success after refused done'; fi
-pass 1
+case_done_refusal
 
 new_case first-record-refusal-precedes-announce
 RECORD_RC=2 invoke

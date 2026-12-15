@@ -245,6 +245,7 @@ pub(super) fn plan_backup_at(
         capture_error: None,
     };
     let mut sized_stores = BTreeSet::new();
+    let platform = super::components::host_alpha_target();
     for found in discovered {
         let target = found.target;
         let replaced = plan.operations.iter().any(|operation| matches!(operation, UpgradeOperation::ReplaceDestination { target: candidate } if *candidate == target));
@@ -253,23 +254,7 @@ pub(super) fn plan_backup_at(
             continue;
         }
         backup.names.insert(target.component.to_string());
-        if cfg!(target_os = "macos") && target.is_daemon() {
-            let home = super::daemon_bundle::binary_home(&found.destination)?;
-            let new = super::daemon_bundle::executable(&home);
-            let bundle = super::daemon_bundle::containing_bundle(&new)
-                .ok_or("daemon has no managed bundle destination")?;
-            backup.file(bundle.to_owned(), true, true);
-            if new != found.destination {
-                backup.file(found.destination.clone(), false, true);
-            }
-        } else {
-            backup.file(found.destination.clone(), false, true);
-            backup
-                .files
-                .get_mut(&found.destination)
-                .expect("planned binary")
-                .module = target.component.module_id().map(str::to_owned);
-        }
+        backup.plan_binary(found, platform)?;
         #[cfg(target_os = "linux")]
         if target.component == super::model::Component::AlfonsoDesktop {
             for path in super::desktop::helper_paths(&found.destination) {
@@ -356,6 +341,34 @@ pub(super) fn plan_backup_at(
 }
 
 impl UpgradeBackupPlan {
+    fn plan_binary(
+        &mut self,
+        found: &ManagedUpgradeTarget,
+        platform: super::model::AlphaTarget,
+    ) -> Result<(), String> {
+        if let Some(kind) = super::app_bundle::AppBundle::for_release(platform, found.target.binary)
+        {
+            let new = if found.target.is_daemon() {
+                kind.destination(&super::daemon_bundle::binary_home(&found.destination)?)
+            } else {
+                found.destination.clone()
+            };
+            let bundle = kind
+                .containing_bundle(&new)
+                .ok_or("executable is not in its managed app bundle")?;
+            self.file(bundle.to_owned(), true, true);
+            if new == found.destination {
+                return Ok(());
+            }
+        }
+        self.file(found.destination.clone(), false, true);
+        self.files
+            .get_mut(&found.destination)
+            .expect("planned binary")
+            .module = found.target.component.module_id().map(str::to_owned);
+        Ok(())
+    }
+
     fn file(&mut self, path: PathBuf, bundle: bool, binary: bool) {
         self.files.entry(path).or_insert(File {
             bundle,

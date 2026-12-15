@@ -263,13 +263,14 @@ impl ModuleControl {
         &self,
         paths: &super::runtime::RuntimePaths,
         platform: super::runtime::RuntimePlatform,
+        decision: super::protected::Decision,
     ) -> Result<(), String> {
         self.preflight_with(
             &paths.daemon,
             &paths.config_store_root,
             &subc_daemon::daemon_config::default_config_home().join("cortexkit/daemon.jsonc"),
             || {
-                super::runtime::start_installed(
+                decision.start_for_preflight(
                     platform,
                     paths,
                     &mut super::runtime::SystemCommandRunner,
@@ -278,7 +279,7 @@ impl ModuleControl {
         )
     }
 
-    fn preflight_with(
+    pub(super) fn preflight_with(
         &self,
         daemon: &Path,
         store_root: &Path,

@@ -59,7 +59,7 @@ impl SystemUpgradeBackend {
                 .map(|entry| entry.destination.clone())
                 .chain([self.config_path.clone(), paths.definition.clone()]),
         )?;
-        let runtime = super::super::runtime::observe(platform, &mut self.runner);
+        let runtime = self.observe_rollback_runtime(platform);
         let live = self.rollback_activation_observations(&paths);
         let prior = self
             .inventory
@@ -97,7 +97,7 @@ impl SystemUpgradeBackend {
 
     fn check_rollback_liveness(&mut self, prompt: &RollbackPrompt) -> Result<(), String> {
         let platform = super::super::runtime::RuntimePlatform::current();
-        let runtime = super::super::runtime::observe(platform, &mut self.runner)?;
+        let runtime = self.observe_rollback_runtime(platform)?;
         let before = prompt.runtime.as_ref().map_err(|error| format!("refusal: could not read daemon service state before rollback confirmation: {error}; rerun ck upgrade"))?;
         if runtime.live != before.live || runtime.registered != before.registered {
             return Err("refusal: the daemon service state changed while waiting for rollback confirmation; rerun ck upgrade".into());
@@ -114,12 +114,25 @@ impl SystemUpgradeBackend {
         Ok(())
     }
 
+    fn observe_rollback_runtime(
+        &mut self,
+        platform: super::super::runtime::RuntimePlatform,
+    ) -> Result<super::super::runtime::RuntimeStatus, String> {
+        use super::super::{protected::Lifecycle, runtime};
+        if matches!(self.lifecycle(), Lifecycle::RestartPreserving(_)) {
+            runtime::observe_preserving_login(platform, &mut self.runner)
+        } else {
+            runtime::observe(platform, &mut self.runner)
+        }
+    }
+
     fn rollback_activation_observations(
         &mut self,
         paths: &super::super::runtime::RuntimePaths,
     ) -> BTreeMap<String, Result<Option<Live>, String>> {
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: self.lifecycle(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform: super::super::runtime::RuntimePlatform::current(),
@@ -160,6 +173,10 @@ impl SystemUpgradeBackend {
         target: UpgradeTarget,
         candidate: &Path,
     ) -> Result<(), String> {
+        if self.person_stopped() {
+            // There is no live activation to verify or restore on rollback.
+            return Ok(());
+        }
         let destination = self.target(target)?.destination.clone();
         let module = target
             .module_id()
@@ -184,6 +201,7 @@ impl SystemUpgradeBackend {
         };
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: self.lifecycle(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform,
@@ -219,6 +237,7 @@ impl SystemUpgradeBackend {
         let platform = super::super::runtime::RuntimePlatform::current();
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: self.lifecycle(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform,
@@ -244,17 +263,22 @@ impl SystemUpgradeBackend {
         destination: &Path,
         prepared: &PreparedUpgradeAsset,
     ) -> Result<String, String> {
+        use super::super::app_bundle::AppBundle;
+
         if !target.component.stops_before_upgrade() {
             self.prepare_journal_target(target, &prepared.candidate)?;
         }
-        let new_destination = if target.is_daemon() && self.platform == AlphaTarget::DarwinArm64 {
+        let bundle = AppBundle::for_release(self.platform, target.binary);
+        let new_destination = if matches!(bundle, Some(AppBundle::Daemon)) {
             let home = super::super::daemon_bundle::binary_home(destination)?;
-            super::super::daemon_bundle::executable(&home)
+            AppBundle::Daemon.destination(&home)
         } else {
             destination.to_owned()
         };
-        if new_destination != destination {
-            super::super::daemon_bundle::check_destination(&new_destination, &self.inventory)?;
+        if let Some(kind) =
+            bundle.filter(|kind| matches!(kind, AppBundle::Menu) || new_destination != destination)
+        {
+            kind.check_destination(&new_destination, &self.inventory)?;
         }
         let transaction = self
             .inventory
@@ -263,16 +287,16 @@ impl SystemUpgradeBackend {
         if let Some(module) = target.component.module_id() {
             crate::window::upgrade_recording::record(|recording| recording.stores_in_use(module))?;
         }
-        if let Some(step) = prepared.replacement_step {
-            transaction.apply_replacement(step, &prepared.candidate)?;
-        } else if cfg!(unix) && target.is_daemon() && self.platform == AlphaTarget::DarwinArm64 {
+        match (prepared.replacement_step, bundle) {
+            (Some(step), _) => transaction.apply_replacement(step, &prepared.candidate)?,
             #[cfg(unix)]
-            {
-                let source = super::super::daemon_bundle::containing_bundle(&prepared.candidate)
-                    .ok_or("archive has no daemon bundle")?;
-                let target_bundle =
-                    super::super::daemon_bundle::containing_bundle(&new_destination)
-                        .ok_or("destination is not in its managed app bundle")?;
+            (None, Some(kind)) => {
+                let source = kind
+                    .containing_bundle(&prepared.candidate)
+                    .ok_or("archive did not contain the expected app bundle")?;
+                let target_bundle = kind
+                    .containing_bundle(&new_destination)
+                    .ok_or("managed executable path is not inside its app bundle")?;
                 super::super::install_journal::bundle::place(
                     transaction.journal(),
                     target_bundle,
@@ -280,8 +304,7 @@ impl SystemUpgradeBackend {
                     &mut self.runner,
                 )?;
             }
-        } else {
-            transaction.replace(destination, &prepared.candidate)?;
+            (None, _) => transaction.replace(destination, &prepared.candidate)?,
         }
         if new_destination != destination {
             for kind in super::super::components::OWNED_BINARY_KINDS {
@@ -394,6 +417,7 @@ impl SystemUpgradeBackend {
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: self.lifecycle(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform: super::super::runtime::RuntimePlatform::current(),
@@ -443,6 +467,7 @@ impl SystemUpgradeBackend {
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: self.lifecycle(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform: super::super::runtime::RuntimePlatform::current(),
@@ -457,6 +482,7 @@ impl SystemUpgradeBackend {
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: self.lifecycle(),
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform: super::super::runtime::RuntimePlatform::current(),

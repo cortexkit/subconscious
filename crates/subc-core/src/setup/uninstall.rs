@@ -72,11 +72,52 @@ pub fn uninstall<R: CommandRunner>(
     config_path: &Path,
     store_paths: &[PathBuf],
 ) -> Result<UninstallReport, String> {
+    use super::{components::OWNED_BINARY_KINDS, menu_lifecycle};
+
+    let mut menus = std::collections::BTreeSet::new();
+    for kind in OWNED_BINARY_KINDS {
+        for path in inventory.paths_for_kind(kind) {
+            if !menu_lifecycle::is_menu_program(&path) {
+                continue;
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) => {
+                    let expected = inventory
+                        .entry_for_path(kind, &path)
+                        .and_then(|row| row.get("sha256"))
+                        .and_then(serde_json::Value::as_str);
+                    if !metadata.is_file() || Some(digest_file(&path)?.as_str()) != expected {
+                        return Err(format!(
+                            "The CortexKit menu at {} changed after installation. Restore the original menu or move the changed menu aside, then run `ck setup --uninstall` again.",
+                            path.display()
+                        ));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    #[cfg(unix)]
+                    if let Some(bundle) = menu_lifecycle::menu_bundle(&path).filter(|bundle| {
+                        platform == RuntimePlatform::Macos && bundle.symlink_metadata().is_ok()
+                    }) {
+                        return Err(format!(
+                            "The CortexKit menu app at {} is missing its executable. Restore the original app or move the damaged app aside, then run `ck setup --uninstall` again.",
+                            bundle.display()
+                        ));
+                    }
+                }
+                Err(error) => return Err(format!("could not inspect {}: {error}", path.display())),
+            }
+            menus.insert(path);
+        }
+    }
+    for menu in &menus {
+        menu_lifecycle::forget(menu)?;
+    }
     let mut report = uninstall_user_data(platform, inventory, config_path, store_paths)?;
     if inventory.owns_path("runtime-registration", &runtime_paths.definition) {
         if let Some(transaction) = inventory.transaction() {
             let mut service = super::install_journal::registration::Service {
                 platform,
+                lifecycle: Default::default(),
                 paths: runtime_paths,
                 runner,
             };
@@ -110,7 +151,9 @@ pub fn uninstall<R: CommandRunner>(
         for path in inventory.paths_for_kind(kind) {
             #[cfg(unix)]
             if platform == RuntimePlatform::Macos {
-                if let Some(bundle) = super::daemon_bundle::containing_bundle(&path) {
+                if let Some(bundle) = super::daemon_bundle::containing_bundle(&path)
+                    .or_else(|| menu_lifecycle::menu_bundle(&path))
+                {
                     if inventory.transaction_is_open() && path.is_file() {
                         if let Some(expected) = inventory
                             .entry_for_path(kind, &path)

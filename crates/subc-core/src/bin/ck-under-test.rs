@@ -24,7 +24,7 @@ use ck::stack_cli;
 #[cfg(target_os = "linux")]
 mod stack_cli {
     use std::time::Duration;
-    use subc_core::stack::{Stack, StackResult, WindowCheck};
+    use subc_core::stack::{LoginStartPolicy, Stack, StackResult, WindowCheck};
 
     const _: () = assert!(
         matches!(env!("CARGO_BIN_NAME").as_bytes(), b"ck-under-test"),
@@ -41,7 +41,9 @@ mod stack_cli {
             // prompt for approval to start the fixture stack.
             stack
                 .lock("ck stack start")
-                .map_or_else(StackResult::refused, |locked| locked.start(timeout, window))
+                .map_or_else(StackResult::refused, |locked| {
+                    locked.start(timeout, LoginStartPolicy::Update, window)
+                })
         } else {
             super::ck::stack_cli::start(stack, timeout, window)
         }

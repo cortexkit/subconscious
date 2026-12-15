@@ -11,7 +11,10 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::{
-    config, file_modes,
+    app_bundle::AppBundle,
+    config,
+    desktop_session::{self, DesktopSession},
+    file_modes,
     inventory::Inventory,
     model::{
         AlphaTarget, Component, CoreVersion, PlatformObservation, ReleaseAvailability,
@@ -46,7 +49,7 @@ pub trait ArtifactSource {
     /// Required programs plus the optional companions this source's chosen
     /// release actually publishes for its target.
     fn release_binaries(&mut self, component: Component) -> Result<Vec<&'static str>, String> {
-        Ok(component_binaries(component).to_vec())
+        Ok(setup_binaries_for_target(component, host_alpha_target()).to_vec())
     }
 
     fn install(
@@ -171,7 +174,7 @@ impl ReleaseArtifactSource {
         component: Component,
     ) -> Result<ReleaseAvailability, String> {
         let target = self.target;
-        let needed = component_binaries_for_target(component, target)
+        let needed = setup_binaries_for_target(component, target)
             .iter()
             .chain(extra_required_assets(component, target));
         let index = self.loaded_index()?;
@@ -192,17 +195,20 @@ impl ReleaseArtifactSource {
             });
         };
         let target_assets = entry.assets.get(target.label());
-        let missing_asset = needed.into_iter().find_map(|binary| {
-            if target_assets.is_some_and(|assets| assets.contains_key(*binary)) {
-                None
-            } else {
-                Some(format!("{}-{}.zip", binary, target.label()))
+        let missing = needed
+            .copied()
+            .find(|binary| !target_assets.is_some_and(|assets| assets.contains_key(*binary)));
+        Ok(match missing {
+            Some(MENU_BINARY) => {
+                let version = entry.version.as_deref().unwrap_or(&entry.release);
+                let missing_asset = format!("{MENU_BINARY}-{}.zip", target.label());
+                ReleaseAvailability::DeclaredUnavailable {
+                    message: format!("This CortexKit release ({version}) has no menu app for this computer (missing {missing_asset})."),
+                }
             }
-        });
-        Ok(match missing_asset {
-            Some(missing_asset) => ReleaseAvailability::NotYetPublished {
+            Some(binary) => ReleaseAvailability::NotYetPublished {
                 release_tag: entry.release.clone(),
-                missing_asset,
+                missing_asset: format!("{binary}-{}.zip", target.label()),
             },
             None => ReleaseAvailability::Available,
         })
@@ -385,11 +391,11 @@ impl ReleaseArtifactSource {
         component: Component,
         binary: &str,
     ) -> Result<FetchedCandidate, String> {
-        let bundle = self.target == AlphaTarget::DarwinArm64 && binary == "ck-subc";
+        let bundle = AppBundle::for_release(self.target, binary);
         let binary_name = platform_binary(binary);
         let archive_name = format!("{}-{}.zip", binary, self.target.label());
         let asset = self.lookup_asset(component, binary)?;
-        let sequence = if bundle {
+        let sequence = if bundle.is_some() {
             static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             format!(
                 "-{}",
@@ -451,19 +457,14 @@ impl ReleaseArtifactSource {
             format_mebibytes(archive_bytes)
         );
         let extracted = fetched.temp.join("extracted");
-        if bundle {
+        let candidate = if let Some(bundle) = bundle {
             #[cfg(unix)]
             file_modes::create_private_directory(&extracted)?;
-            super::daemon_bundle::extract(&archive, &extracted, &mut self.runner)?;
+            super::app_bundle::extract(&archive, &extracted, &mut self.runner)?;
+            bundle.archive_executable(&extracted)
         } else {
             super::release_zip::extract(&archive, &extracted, &binary_name)
                 .map_err(|error| format!("could not extract {}: {error}", archive.display()))?;
-        }
-        let candidate = if bundle {
-            extracted
-                .join(super::daemon_bundle::NAME)
-                .join("Contents/MacOS/ck-subc")
-        } else {
             extracted.join(&binary_name)
         };
         if !candidate.is_file() {
@@ -510,8 +511,8 @@ impl ArtifactSource for ReleaseArtifactSource {
         destination: &Path,
     ) -> Result<PlacementDigests, String> {
         let binary_name = platform_binary(binary);
-        if self.target == AlphaTarget::DarwinArm64 && binary == "ck-subc" {
-            return Err("internal: the macOS daemon bundle is placed with install_recorded".into());
+        if AppBundle::for_release(self.target, binary).is_some() {
+            return Err("internal: macOS app bundles are placed with install_recorded".into());
         }
         let fetched = self.take_candidate(component, binary)?;
         let candidate = fetched.candidate.clone();
@@ -591,11 +592,13 @@ impl ArtifactSource for ReleaseArtifactSource {
         if let Some(transaction) = inventory.transaction() {
             let fetched = self.take_candidate(component, binary)?;
             #[cfg(unix)]
-            if self.target == AlphaTarget::DarwinArm64 && binary == "ck-subc" {
-                let staged = super::daemon_bundle::containing_bundle(&fetched.candidate)
-                    .ok_or("download did not contain the daemon app")?;
-                let bundle = super::daemon_bundle::containing_bundle(destination)
-                    .ok_or("managed daemon path is not in its app")?;
+            if let Some(kind) = AppBundle::for_release(self.target, binary) {
+                let staged = kind
+                    .containing_bundle(&fetched.candidate)
+                    .ok_or("download did not contain the expected app bundle")?;
+                let bundle = kind
+                    .containing_bundle(destination)
+                    .ok_or("managed executable path is not inside its app bundle")?;
                 super::install_journal::bundle::place(
                     transaction.journal(),
                     bundle,
@@ -737,6 +740,17 @@ const NATIVE_HOST: &str = "ck-cerebellum-native-host";
 const CEREBELLUM_PIM: &str = "ck-cerebellum-pim";
 const CEREBELLUM_FDA: &str = "ck-cerebellum-fda";
 const DESKTOP_BINARIES: &[&str] = &[Component::AlfonsoDesktop.label()];
+pub(super) const MENU_BINARY: &str = "ck-menu";
+const CORE_WITH_MENU: &[&str] = &[
+    "ck-subc",
+    "ck-subc-mcp",
+    "ck-script-runner-bun",
+    "ck-script-runner-python",
+    "ck-nats-engine",
+    "ck-nats-server",
+    "ck-bus",
+    MENU_BINARY,
+];
 
 pub(super) fn digest_only_binary(binary: &str) -> bool {
     matches!(binary, NATIVE_HOST | CEREBELLUM_PIM | CEREBELLUM_FDA)
@@ -783,7 +797,7 @@ fn component_release_binaries_for_target(
         .components
         .get(component.label())
         .and_then(|entry| entry.assets.get(target.label()));
-    component_binaries_for_target(component, target)
+    setup_binaries_for_target(component, target)
         .iter()
         .copied()
         .chain(
@@ -802,15 +816,11 @@ pub fn component_binaries_for_target(
     target: AlphaTarget,
 ) -> &'static [&'static str] {
     match (component, target) {
-        (Component::Core, _) => &[
-            "ck-subc",
-            "ck-subc-mcp",
-            "ck-script-runner-bun",
-            "ck-script-runner-python",
-            "ck-nats-engine",
-            "ck-nats-server",
-            "ck-bus",
-        ],
+        // The unconditional set also supplies names to the command dispatcher.
+        // The menu is a desktop companion, not a module command.
+        (Component::Core, _) => CORE_WITH_MENU
+            .strip_suffix(&[MENU_BINARY])
+            .expect("menu is the final Core binary"),
         // The managed name is the daemon-placed name (`ck-aft`), not the
         // crate's own binary name: the spec inventory, `ck upgrade`, and the
         // release inventory gate all key on it, so setup must too or an
@@ -868,6 +878,25 @@ pub fn component_binaries_for_target(
     }
 }
 
+pub(super) fn setup_binaries_for_target(
+    component: Component,
+    target: AlphaTarget,
+) -> &'static [&'static str] {
+    setup_binaries_for_session(component, target, desktop_session::current())
+}
+
+fn setup_binaries_for_session(
+    component: Component,
+    target: AlphaTarget,
+    session: DesktopSession,
+) -> &'static [&'static str] {
+    if component == Component::Core && session == DesktopSession::Ready {
+        CORE_WITH_MENU
+    } else {
+        component_binaries_for_target(component, target)
+    }
+}
+
 pub fn component_binary_paths(component: Component, binary_home: &Path) -> Vec<std::path::PathBuf> {
     component_binaries(component)
         .iter()
@@ -882,11 +911,12 @@ pub(super) fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
             return paths.app_install_path();
         }
     }
-    if cfg!(target_os = "macos") && binary == "ck-subc" {
-        super::daemon_bundle::executable(binary_home)
-    } else {
-        binary_home.join(platform_binary(binary))
+    if cfg!(target_os = "macos") {
+        if let Some(bundle) = AppBundle::for_release(AlphaTarget::DarwinArm64, binary) {
+            return bundle.destination(binary_home);
+        }
     }
+    binary_home.join(platform_binary(binary))
 }
 
 pub(super) fn installed_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
@@ -897,21 +927,50 @@ pub(super) fn installed_binary_path(binary_home: &Path, binary: &str) -> PathBuf
     desired
 }
 
-/// Whether setup considers `component` installed: every binary on disk and
-/// owned by the inventory under either kind. A binary `ck upgrade` placed
+/// Whether `component` is installed: every required binary is on disk and
+/// owned by the inventory under either kind. The menu is not required for Core
+/// to be installed; setup can add it separately. A binary `ck upgrade` placed
 /// (`binary-placement`) is as installed as one setup placed; the two writers
 /// disagreeing here made `ck setup claustrum` on an upgraded machine plan a
 /// core reinstall it then refused.
 pub fn is_installed(component: Component, binary_home: &Path, inventory: &Inventory) -> bool {
     component_is_owned(component, binary_home, inventory)
-        && installation_binary_paths(component, binary_home)
+        && component_binaries(component)
             .iter()
-            .all(|path| {
-                path.is_file()
-                    && OWNED_BINARY_KINDS
-                        .iter()
-                        .any(|kind| inventory.owns_path(kind, path))
-            })
+            .all(|binary| desired_binary_is_owned(binary_home, binary, inventory))
+}
+
+pub(super) fn is_setup_installed(
+    component: Component,
+    binary_home: &Path,
+    inventory: &Inventory,
+) -> bool {
+    is_setup_installed_for_session(
+        component,
+        binary_home,
+        inventory,
+        desktop_session::current(),
+    )
+}
+
+fn is_setup_installed_for_session(
+    component: Component,
+    binary_home: &Path,
+    inventory: &Inventory,
+    session: DesktopSession,
+) -> bool {
+    is_installed(component, binary_home, inventory)
+        && (component != Component::Core
+            || session != DesktopSession::Ready
+            || desired_binary_is_owned(binary_home, MENU_BINARY, inventory))
+}
+
+fn desired_binary_is_owned(binary_home: &Path, binary: &str, inventory: &Inventory) -> bool {
+    let path = desired_binary_path(binary_home, binary);
+    path.is_file()
+        && OWNED_BINARY_KINDS
+            .iter()
+            .any(|kind| inventory.owns_path(kind, &path))
 }
 
 pub(super) fn installation_binary_paths(component: Component, binary_home: &Path) -> Vec<PathBuf> {
@@ -1008,7 +1067,7 @@ pub(super) fn observe_unowned_binaries(
     target: AlphaTarget,
 ) -> Vec<UnownedBinary> {
     let entry = index.components.get(component.label());
-    let binaries = component_binaries_for_target(component, target)
+    let binaries = setup_binaries_for_target(component, target)
         .iter()
         .copied()
         .chain(
@@ -1099,7 +1158,8 @@ pub fn owned_binary_paths(inventory: &Inventory) -> Vec<PathBuf> {
 }
 
 /// Companions added after the original component release are not prerequisites
-/// for recognizing an older installation. Setup still requires the full set.
+/// for recognizing an older installation. Setup still requires the companions
+/// that belong on the current host.
 pub(super) fn is_later_companion(component: Component, binary: &str) -> bool {
     (component == Component::Core
         && matches!(
@@ -1109,6 +1169,7 @@ pub(super) fn is_later_companion(component: Component, binary: &str) -> bool {
                 | "ck-nats-engine"
                 | "ck-nats-server"
                 | "ck-bus"
+                | MENU_BINARY
         ))
         || is_optional_companion(component, binary)
 }
@@ -1159,6 +1220,13 @@ pub fn installed_components(inventory: &Inventory) -> Vec<Component> {
 /// host-target binary sets.
 pub fn upgrade_roster(
     installed: impl IntoIterator<Item = Component>,
+) -> Vec<super::model::UpgradeTarget> {
+    upgrade_roster_for_session(installed, desktop_session::current())
+}
+
+fn upgrade_roster_for_session(
+    installed: impl IntoIterator<Item = Component>,
+    session: DesktopSession,
 ) -> Vec<super::model::UpgradeTarget> {
     use super::model::UpgradeTarget;
 
@@ -1226,6 +1294,13 @@ pub fn upgrade_roster(
     }
 
     if installed.contains(&Component::Core) {
+        if session == DesktopSession::Ready {
+            roster.push(UpgradeTarget {
+                component: Component::Core,
+                binary: MENU_BINARY,
+                module_id: None,
+            });
+        }
         roster.push(UpgradeTarget {
             component: Component::Core,
             binary: "ck",
@@ -1262,8 +1337,8 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
     let binaries = source.release_binaries(component)?;
     for binary in &binaries {
         let destination = desired_binary_path(binary_home, binary);
-        if cfg!(target_os = "macos") && *binary == "ck-subc" {
-            super::daemon_bundle::check_destination(&destination, inventory)?;
+        if let Some(bundle) = AppBundle::for_release(host_alpha_target(), binary) {
+            bundle.check_destination(&destination, inventory)?;
         }
         // Account finds the data root from its canonical path, so even a link
         // to the right release bytes would not be a valid installation.
@@ -1761,7 +1836,7 @@ mod tests {
                     )
                 }
                 "/usr/libexec/PlistBuddy" => "5R5846NBPW.io.cortexkit.daemon".into(),
-                "codesign" | "security" => String::new(),
+                "/usr/bin/codesign" | "codesign" | "security" => String::new(),
                 _ => return Err(format!("unexpected bundle test command {program}")),
             };
             Ok(CommandResult {
@@ -1805,8 +1880,9 @@ mod tests {
             };
             let staging = fixture_dir("candidate-binary");
             #[cfg(target_os = "macos")]
-            if let Some(target) = crate::setup::daemon_bundle::containing_bundle(destination) {
-                let candidate = staging.join("Subconscious.app");
+            if let Some(kind) = AppBundle::for_release(AlphaTarget::DarwinArm64, binary) {
+                let target = kind.containing_bundle(destination).unwrap();
+                let candidate = staging.join(kind.name());
                 let image = candidate.join(destination.strip_prefix(target).unwrap());
                 let digests = self.install(component, binary, &image)?;
                 crate::setup::install_journal::bundle::place(
@@ -2103,6 +2179,9 @@ mod tests {
         );
         expected.extend(component_binaries(Component::Claustrum).iter().copied());
         expected.extend(component_binaries(Component::Synapse).iter().copied());
+        if desktop_session::current() == DesktopSession::Ready {
+            expected.push(MENU_BINARY);
+        }
         expected.push("ck");
         assert_eq!(labels, expected);
         assert!(labels.contains(&"ck-claustrum"));
@@ -2150,10 +2229,13 @@ mod tests {
 
         let (_root, _, core_inventory) = inventory_with("core-upgrade-roster", &[Component::Core]);
         assert_eq!(
-            upgrade_roster(installed_components(&core_inventory))
-                .into_iter()
-                .map(|target| target.label())
-                .collect::<Vec<_>>(),
+            upgrade_roster_for_session(
+                installed_components(&core_inventory),
+                DesktopSession::Headless
+            )
+            .into_iter()
+            .map(|target| target.label())
+            .collect::<Vec<_>>(),
             [
                 "ck-nats-engine",
                 "ck-nats-server",
@@ -2224,7 +2306,14 @@ mod tests {
         assert!(is_installed(Component::Core, &binary_home, &inventory));
         install_component(Component::Core, &binary_home, &mut inventory, &mut source)
             .expect("repeat core install");
-        assert_eq!(inventory.paths_for_kind("managed-binary").len(), 7);
+        assert_eq!(
+            inventory.paths_for_kind("managed-binary").len(),
+            if desktop_session::current() == DesktopSession::Ready {
+                8
+            } else {
+                7
+            }
+        );
         let placed = desired_binary_path(&binary_home, "ck-subc");
         let entry = inventory
             .entry_for_path("managed-binary", &placed)
@@ -2237,6 +2326,78 @@ mod tests {
             "archive digest currency compares to the index"
         );
         assert_ne!(binary, archive, "the two hashes are of two different files");
+    }
+
+    #[test]
+    fn package_roster_setup_requires_menu_only_on_desktop_without_changing_core_install_status() {
+        let root = fixture_dir("core-before-menu");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let target = host_alpha_target();
+        let mut inventory = Inventory::load(root.join("inventory.json"), target.label()).unwrap();
+        for &binary in component_binaries(Component::Core) {
+            let path = fixture_binary_path(&bin, binary);
+            fs::write(&path, binary).unwrap();
+            inventory.record("managed-binary", &path, Map::new());
+        }
+
+        assert!(is_later_companion(Component::Core, MENU_BINARY));
+        assert!(is_installed(Component::Core, &bin, &inventory));
+        assert_eq!(installed_components(&inventory), [Component::Core]);
+        for (session, menu_required) in [
+            (DesktopSession::Ready, true),
+            (DesktopSession::Headless, false),
+        ] {
+            assert_eq!(
+                setup_binaries_for_session(Component::Core, target, session).contains(&MENU_BINARY),
+                menu_required
+            );
+            assert_eq!(
+                is_setup_installed_for_session(Component::Core, &bin, &inventory, session),
+                !menu_required
+            );
+        }
+        let menu = fixture_binary_path(&bin, MENU_BINARY);
+        fs::write(&menu, MENU_BINARY).unwrap();
+        inventory.record("binary-placement", &menu, Map::new());
+        assert!(is_installed(Component::Core, &bin, &inventory));
+        assert!(is_setup_installed_for_session(
+            Component::Core,
+            &bin,
+            &inventory,
+            DesktopSession::Ready
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn setup_records_macos_menu_executable_inside_its_bundle() {
+        let root = fixture_dir("menu-bundle-placement");
+        let bin = root.join("bin");
+        let mut inventory = Inventory::load(root.join("inventory.json"), "darwin-arm64").unwrap();
+        let expected = bin.join("CortexKit.app/Contents/MacOS/ck-menu");
+        assert_eq!(desired_binary_path(&bin, MENU_BINARY), expected);
+        install_component(Component::Core, &bin, &mut inventory, &mut FakeSource).unwrap();
+        assert!(inventory.owns_path("managed-binary", &expected));
+        assert!(expected.is_file());
+        assert!(!bin.join(MENU_BINARY).exists());
+        assert!(is_installed(Component::Core, &bin, &inventory));
+    }
+
+    #[test]
+    fn package_roster_menu_is_before_ck_and_is_the_only_desktop_difference() {
+        let installed = [Component::Core, Component::Aft];
+        let labels = |session| {
+            upgrade_roster_for_session(installed, session)
+                .into_iter()
+                .map(|target| target.label())
+                .collect::<Vec<_>>()
+        };
+        let mut desktop = labels(DesktopSession::Ready);
+        assert_eq!(desktop.pop(), Some("ck"));
+        assert_eq!(desktop.pop(), Some(MENU_BINARY));
+        desktop.push("ck");
+        assert_eq!(desktop, labels(DesktopSession::Headless));
     }
 
     #[test]
@@ -2403,7 +2564,9 @@ mod tests {
         fs::create_dir_all(&binary_home).expect("binary home");
         let mut inventory =
             Inventory::load(root.join("installer-manifest.json"), "linux-x64").expect("inventory");
-        for binary in component_binaries(Component::Core) {
+        // An upgrade on a desktop also places the menu; an already placed Core
+        // must include everything setup would install on this host.
+        for binary in setup_binaries_for_target(Component::Core, host_alpha_target()) {
             let path = fixture_binary_path(&binary_home, binary);
             fs::write(&path, binary).unwrap();
             inventory.record("binary-placement", &path, Map::new());
@@ -2472,6 +2635,7 @@ mod tests {
         let mut runner = runtime::SystemCommandRunner;
         let mut recovery = SystemRecovery {
             module_control: None,
+            lifecycle: Default::default(),
             executable: Path::new("ck"),
             connection: None,
             platform,
@@ -2599,7 +2763,25 @@ mod tests {
         )
         .expect("re-run after a partial refusal installs the rest cleanly");
         assert!(is_installed(Component::Core, &binary_home, &reloaded));
-        assert_eq!(reloaded.paths_for_kind("managed-binary").len(), 7);
+        let mut expected = vec![
+            "ck-subc",
+            "ck-subc-mcp",
+            "ck-script-runner-bun",
+            "ck-script-runner-python",
+            "ck-nats-engine",
+            "ck-nats-server",
+            "ck-bus",
+        ];
+        if desktop_session::current() == DesktopSession::Ready {
+            expected.push("ck-menu");
+        }
+        let expected = expected
+            .into_iter()
+            .map(|binary| desired_binary_path(&binary_home, binary))
+            .collect::<BTreeSet<_>>();
+        let recorded = reloaded.paths_for_kind("managed-binary");
+        assert_eq!(recorded.len(), expected.len());
+        assert_eq!(recorded.into_iter().collect::<BTreeSet<_>>(), expected);
     }
 
     #[test]
@@ -2744,6 +2926,7 @@ mod tests {
         binaries.insert("ck-nats-engine".to_string(), asset(None));
         binaries.insert("ck-nats-server".to_string(), asset(None));
         binaries.insert("ck-bus".to_string(), asset(Some("0.3.0")));
+        binaries.insert(MENU_BINARY.to_string(), asset(Some("0.16.0")));
         let mut targets = std::collections::BTreeMap::new();
         targets.insert("linux-x64".to_string(), binaries);
         let mut components = std::collections::BTreeMap::new();
@@ -2780,7 +2963,7 @@ mod tests {
             let bin = root.join("bin");
             fs::create_dir_all(&bin).unwrap();
             let mut inventory = Inventory::load(root.join("inventory.json"), "linux-x64").unwrap();
-            for &binary in component_binaries(Component::Core)
+            for &binary in setup_binaries_for_target(Component::Core, AlphaTarget::LinuxX64)
                 .iter()
                 .filter(|&&binary| binary != "ck-bus")
             {
@@ -2830,7 +3013,7 @@ mod tests {
             assert!(!plan.render().contains("run ck upgrade, then ck setup"));
             install_component(Component::Core, &bin, &mut inventory, &mut FakeSource).unwrap();
             assert!(is_installed(Component::Core, &bin, &inventory));
-            for &binary in component_binaries(Component::Core)
+            for &binary in setup_binaries_for_target(Component::Core, AlphaTarget::LinuxX64)
                 .iter()
                 .filter(|&&binary| binary != "ck-bus")
             {
@@ -2971,7 +3154,7 @@ mod tests {
             .expect("repeat install after a slow first run");
         assert_eq!(
             inventory.paths_for_kind("managed-binary").len(),
-            component_binaries(Component::Core).len()
+            setup_binaries_for_target(Component::Core, host_alpha_target()).len()
         );
     }
 
@@ -3139,7 +3322,7 @@ mod tests {
             }
             entry.assets.insert(
                 "linux-x64".to_string(),
-                component_binaries_for_target(component, AlphaTarget::LinuxX64)
+                setup_binaries_for_session(component, AlphaTarget::LinuxX64, DesktopSession::Ready)
                     .iter()
                     .map(|binary| (binary.to_string(), asset(Some("0.16.0"))))
                     .chain(

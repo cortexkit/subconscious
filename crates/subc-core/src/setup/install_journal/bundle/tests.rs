@@ -5,18 +5,28 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-struct Runner;
+pub(in crate::setup) struct Runner;
 
 impl CommandRunner for Runner {
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         match program {
             "ditto" => {
-                fs::create_dir(&args[1]).unwrap();
-                fs::copy(
-                    Path::new(&args[0]).join("daemon"),
-                    Path::new(&args[1]).join("daemon"),
-                )
-                .unwrap();
+                assert!(Command::new("cp")
+                    .arg("-Rp")
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+            "/usr/bin/codesign" => {
+                assert_eq!(&args[..3], ["--verify", "--strict", "-R"]);
+                assert!(args[3].starts_with("=identifier \"io.cortexkit.menu\""));
+                assert!(args[3].contains("anchor apple generic"));
+                assert!(
+                    args[3].contains("certificate leaf[field.1.2.840.113635.100.6.1.13] exists")
+                );
+                assert!(args[3].contains("certificate leaf[subject.OU] = \"5R5846NBPW\""));
+                assert!(Path::new(&args[4]).join("Contents/MacOS/ck-menu").is_file());
             }
             "/usr/libexec/PlistBuddy" => {
                 return Ok(CommandResult {
@@ -127,9 +137,10 @@ fn bundle_child() {
     let _lock =
         crate::setup::InstallHold::take(&manifest, "test placement", Duration::ZERO).unwrap();
     let mut journal = Journal::create(&manifest).unwrap();
+    let target = std::env::var_os("CK_TEST_BUNDLE_NAME").unwrap();
     place(
         &mut journal,
-        &root.join("Subconscious.app"),
+        &root.join(target),
         &root.join("candidate.app"),
         &mut Runner,
     )
@@ -139,15 +150,26 @@ fn bundle_child() {
 
 #[test]
 fn killed_after_exchange_restores_the_old_bundle_without_missing_the_public_path() {
+    recover_interrupted_exchange("Subconscious.app", "daemon");
+}
+
+#[test]
+fn killed_after_menu_bundle_exchange_restores_the_old_tree() {
+    recover_interrupted_exchange("CortexKit.app", "Contents/MacOS/ck-menu");
+}
+
+fn recover_interrupted_exchange(bundle_name: &str, executable: &str) {
     let scratch = cortexkit_test_support::ScratchDir::new("journal-bundle-crash");
     let root = fs::canonicalize(scratch.path()).unwrap();
     let manifest = root.join("manifest");
-    let bundle = root.join("Subconscious.app");
+    let bundle = root.join(bundle_name);
     let candidate = root.join("candidate.app");
-    fs::create_dir(&bundle).unwrap();
-    fs::write(bundle.join("daemon"), "old executable").unwrap();
-    fs::create_dir(&candidate).unwrap();
-    fs::write(candidate.join("daemon"), "new executable").unwrap();
+    for (tree, version) in [(&bundle, "old"), (&candidate, "new")] {
+        let image = tree.join(executable);
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        fs::write(image, format!("{version} executable")).unwrap();
+        fs::write(tree.join("Info.plist"), format!("{version} metadata")).unwrap();
+    }
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -155,6 +177,7 @@ fn killed_after_exchange_restores_the_old_bundle_without_missing_the_public_path
             "--ignored",
         ])
         .env("CK_TEST_BUNDLE_CRASH", &root)
+        .env("CK_TEST_BUNDLE_NAME", bundle_name)
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
@@ -171,7 +194,7 @@ fn killed_after_exchange_restores_the_old_bundle_without_missing_the_public_path
     assert!(!child.wait().unwrap().success());
     assert!(root.join("swapped").exists());
     assert_eq!(
-        fs::read_to_string(bundle.join("daemon")).unwrap(),
+        fs::read_to_string(bundle.join(executable)).unwrap(),
         "new executable"
     );
     let _lock =
@@ -179,7 +202,27 @@ fn killed_after_exchange_restores_the_old_bundle_without_missing_the_public_path
     let journal = Journal::open(&manifest).unwrap().unwrap();
     assert_eq!(journal.recover(&mut Runner).unwrap(), Outcome::Undone);
     assert_eq!(
-        fs::read_to_string(bundle.join("daemon")).unwrap(),
+        fs::read_to_string(bundle.join(executable)).unwrap(),
         "old executable"
     );
+    assert_eq!(
+        fs::read_to_string(bundle.join("Info.plist")).unwrap(),
+        "old metadata"
+    );
+}
+
+#[test]
+fn journal_bundle_refuses_an_unknown_target_basename() {
+    let scratch = cortexkit_test_support::ScratchDir::new("unknown-journal-bundle");
+    let root = fs::canonicalize(scratch.path()).unwrap();
+    let manifest = root.join("manifest");
+    let _lock =
+        crate::setup::InstallHold::take(&manifest, "test placement", Duration::ZERO).unwrap();
+    let mut journal = Journal::create(&manifest).unwrap();
+    let candidate = root.join("candidate");
+    fs::create_dir(&candidate).unwrap();
+    let target = root.join("Unexpected.app");
+    let error = place(&mut journal, &target, &candidate, &mut Runner).unwrap_err();
+    assert!(error.contains("unknown managed bundle name"), "{error}");
+    assert!(!target.exists());
 }

@@ -84,6 +84,10 @@ pub trait UpgradeExecutionBackend {
         Err("message bus configuration is not implemented by this backend".into())
     }
     fn download_and_verify(&mut self, target: UpgradeTarget) -> Result<String, String>;
+    /// A menu that did not quit is left in place without stopping other targets.
+    fn skip_menu_replacement(&mut self, _target: UpgradeTarget) -> Option<String> {
+        None
+    }
     fn create_rollback_copy(&mut self, target: UpgradeTarget) -> Result<String, String>;
     fn stop_module(
         &mut self,
@@ -174,7 +178,31 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
     }
     let mut replaced = BTreeSet::new();
     let mut deferred_bus = None;
+    let mut skipped_menu = None;
     for operation in &plan.operations {
+        match operation {
+            UpgradeOperation::CreateRollbackCopy { target }
+                if target.binary == super::components::MENU_BINARY =>
+            {
+                if let Some(reason) = backend.skip_menu_replacement(*target) {
+                    skipped_menu = Some(*target);
+                    report.evidence.push(UpgradeEvidence {
+                        target: *target,
+                        stage: "menu-quit",
+                        detail: reason,
+                    });
+                    continue;
+                }
+            }
+            UpgradeOperation::ReplaceDestination { target }
+            | UpgradeOperation::WarmExecute { target }
+            | UpgradeOperation::PostVerify { target }
+                if skipped_menu == Some(*target) =>
+            {
+                continue
+            }
+            _ => {}
+        }
         let (target, stage, result) = match operation {
             UpgradeOperation::ObservePlatform => continue,
             UpgradeOperation::ConfigureMessageHub { target } => (

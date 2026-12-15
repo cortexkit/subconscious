@@ -124,6 +124,7 @@ pub(super) fn place(
                 return Err(waiting_for_setup(&manifest));
             }
         }
+        let manages_runtime = super::system::recovery_manages_runtime(&journal);
         drop(journal);
         let platform = crate::setup::runtime::RuntimePlatform::current();
         let paths = crate::setup::runtime::session_runtime_paths(
@@ -132,8 +133,14 @@ pub(super) fn place(
             &apply::user_home()?,
         );
         let mut runner = crate::setup::runtime::SystemCommandRunner;
+        let lifecycle = if manages_runtime {
+            crate::setup::protected::Decision::read(root, platform, &paths, &mut runner).lifecycle()
+        } else {
+            Default::default()
+        };
         let mut recovery = super::system::SystemRecovery {
             module_control: None,
+            lifecycle,
             executable: source,
             connection: None,
             platform,
@@ -148,6 +155,9 @@ pub(super) fn place(
                 Journal::path(&manifest).display()
             )
         })?;
+        if lifecycle.person_stopped() {
+            crate::setup::messages::notice(crate::setup::protected::NEXT_START.into());
+        }
         if Journal::exists(&manifest)? {
             return Err(format!(
                 "refusal: {} was not closed by recovery",

@@ -1,4 +1,5 @@
 use super::{activation, bootstrap, registration, Action, Build, Journal, Recovery, Step, Undo};
+use crate::setup::protected::Lifecycle;
 use crate::setup::runtime::{CommandRunner, RuntimePaths, RuntimePlatform};
 use activation::Control;
 use std::collections::BTreeSet;
@@ -6,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub(in crate::setup) struct SystemRecovery<'a, R> {
     pub module_control: Option<crate::setup::ModuleControl>,
+    pub lifecycle: Lifecycle,
     pub executable: &'a Path,
     pub connection: Option<&'a Path>,
     pub platform: RuntimePlatform,
@@ -14,9 +16,21 @@ pub(in crate::setup) struct SystemRecovery<'a, R> {
 }
 
 impl<R: CommandRunner> SystemRecovery<'_, R> {
+    pub fn install_and_restart_daemon(
+        &mut self,
+        inventory: &mut crate::setup::inventory::Inventory,
+    ) -> Result<(), String> {
+        self.service().install(inventory)?;
+        if !self.lifecycle.person_stopped() {
+            self.control(&self.paths.daemon, None).restart(None)?;
+        }
+        Ok(())
+    }
+
     pub fn service(&mut self) -> registration::Service<'_, R> {
         registration::Service {
             platform: self.platform,
+            lifecycle: self.lifecycle,
             paths: self.paths,
             runner: self.runner,
         }
@@ -29,6 +43,7 @@ impl<R: CommandRunner> SystemRecovery<'_, R> {
     ) -> activation::system::SystemControl<'a, R> {
         activation::system::SystemControl {
             module_control: self.module_control.clone(),
+            lifecycle: self.lifecycle,
             executable: self.executable,
             connection: self.connection,
             platform: self.platform,
@@ -86,6 +101,7 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
     fn is_applied_with_mark(&mut self, step: &Step, done: bool) -> Result<bool, String> {
         match step.action {
             Action::Directory(_) => super::directory::is_applied(step),
+            Action::Activation { .. } if self.lifecycle.person_stopped() => Ok(false),
             Action::Activation { .. } => activation::verify(step, &mut self.step_control(step)),
             Action::Registration { .. } => self.service().verify(step, done),
             #[cfg(unix)]
@@ -99,6 +115,7 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
     fn can_replay(&mut self, id: &str, step: &Step) -> Result<bool, String> {
         match step.action {
             Action::Directory(_) => super::directory::can_replay(id, step),
+            Action::Activation { .. } if self.lifecycle.person_stopped() => Ok(false),
             Action::Activation { .. } => activation::can_replay(step, &mut self.step_control(step)),
             Action::Registration { .. } => self.service().can_replay(step),
             #[cfg(unix)]
@@ -126,6 +143,15 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
         match (&step.action, phase) {
             (Action::Directory(_), Undo::Restore) => super::directory::undo(id, step),
             (Action::Directory(_), _) => Ok(()),
+            (Action::Activation { before_intent, .. }, _) if self.lifecycle.person_stopped() => {
+                if let (Undo::Reactivate, Some(activation::Intent::Daemon { registered })) =
+                    (phase, before_intent)
+                {
+                    self.step_control(step)
+                        .restore_daemon_registration(*registered)?;
+                }
+                Ok(())
+            }
             (Action::Activation { .. }, _) => {
                 activation::undo_with_store_fallback(step, phase, &mut self.step_control(step))
             }
@@ -140,6 +166,9 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
     }
 
     fn restore_removed_modules(&mut self, steps: &[Step]) -> Result<(), String> {
+        if self.lifecycle.person_stopped() {
+            return Ok(());
+        }
         let mut removed = BTreeSet::new();
         let mut missing = Vec::new();
         for step in steps {
@@ -192,6 +221,16 @@ fn check_removal_undo_preview(
     Ok(())
 }
 
+pub(super) fn recovery_manages_runtime(journal: &Journal) -> bool {
+    journal.state.outcome.is_none()
+        && journal.state.steps.iter().any(|step| {
+            matches!(
+                step.action,
+                Action::Activation { .. } | Action::Registration { .. }
+            )
+        })
+}
+
 pub(in crate::setup) fn recover_with_module_control(
     manifest: &Path,
     executable: &Path,
@@ -199,9 +238,23 @@ pub(in crate::setup) fn recover_with_module_control(
     paths: &RuntimePaths,
     runner: &mut impl CommandRunner,
     module_control: Option<crate::setup::ModuleControl>,
+    decision: Option<crate::setup::protected::Decision>,
 ) -> Result<(), String> {
     super::retired::sweep(manifest)?;
     if let Some(journal) = Journal::open(manifest)? {
+        let platform = RuntimePlatform::current();
+        let lifecycle = if recovery_manages_runtime(&journal) {
+            let root = manifest
+                .parent()
+                .ok_or("installer manifest has no parent")?;
+            decision
+                .unwrap_or_else(|| {
+                    crate::setup::protected::Decision::read(root, platform, paths, runner)
+                })
+                .lifecycle()
+        } else {
+            Lifecycle::Normal
+        };
         // File recovery and cleanup of a closed transaction do not need to
         // discover or contact a daemon, even on an install that is refused.
         let connection = if journal.state.outcome.is_none()
@@ -217,13 +270,17 @@ pub(in crate::setup) fn recover_with_module_control(
         };
         let mut recovery = SystemRecovery {
             module_control,
+            lifecycle,
             executable,
             connection: connection.as_deref(),
-            platform: RuntimePlatform::current(),
+            platform,
             runner,
             paths,
         };
         bootstrap::recover_open(manifest, journal, &mut recovery, false)?;
+        if lifecycle.person_stopped() {
+            crate::setup::messages::notice(crate::setup::protected::NEXT_START.into());
+        }
     }
     super::legacy::reconcile(manifest)
 }

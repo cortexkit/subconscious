@@ -74,26 +74,36 @@ pub(super) async fn run(
     connection: Option<&Path>,
     output: JsonOutput,
 ) -> Result<(), CkError> {
-    let opening = matches!(action, Action::Open(_));
-    let map_error = |error| {
-        if opening {
-            match error {
-                CkError::Discovery { .. } | CkError::Connection { .. } => {
-                    CkError::Message(format!("Could not reach the local daemon: {error}"))
-                }
-                other => other,
-            }
-        } else {
-            decorate_error(error, output.enabled, connection)
-        }
+    let connected = async {
+        let resolved = discover_connection_file(connection)?;
+        CkClient::connect_owner_local(resolved, "app").await
     };
-    let resolved = discover_connection_file(connection).map_err(map_error)?;
-    let mut client = CkClient::connect_owner_local(resolved, "app")
+    if let Action::Open(app) = action {
+        let reply = async {
+            let mut client = connected.await?;
+            request_open(&mut client, &app).await
+        }
         .await
-        .map_err(map_error)?;
-    run_on_client(&mut client, action, output)
-        .await
-        .map_err(map_error)
+        .map_err(|error| match error {
+            CkError::Discovery { .. } | CkError::Connection { .. } => {
+                CkError::Message(format!("Could not reach the local daemon: {error}"))
+            }
+            other => other,
+        })
+        .inspect_err(|error| {
+            if output.enabled && !output.ckni {
+                error.print_json_error();
+            }
+        })?;
+        // A refusal frame already carries its own JSON error body.
+        return write_open_reply(reply, output.enabled, &mut io::stdout().lock());
+    }
+    async {
+        let mut client = connected.await?;
+        run_on_client(&mut client, action, output).await
+    }
+    .await
+    .map_err(|error| decorate_error(error, output.enabled, connection))
 }
 
 async fn run_on_client(
@@ -102,10 +112,7 @@ async fn run_on_client(
     output: JsonOutput,
 ) -> Result<(), CkError> {
     match action {
-        Action::Open(app) => {
-            let reply = request_open(client, &app).await?;
-            return write_open_reply(reply, output.enabled, &mut io::stdout().lock());
-        }
+        Action::Open(_) => unreachable!("handled before dispatch"),
         Action::Trust(path) => {
             let path = std::path::absolute(path)
                 .map_err(|err| CkError::Message(format!("resolve app bundle path: {err}")))?

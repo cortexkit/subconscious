@@ -114,13 +114,21 @@ impl Windows {
                 update.metadata.as_ref(),
                 platform,
             )?;
-            if env.undo_needs_confirmation() {
-                env.confirm_undo(&update.prompt(platform == RuntimePlatform::Windows))?;
-            }
         } else {
             env.confirm(&prompt(plan, platform))?;
         }
         let stack = env.lock_for(update.is_some())?;
+        let person_stopped = if let Some(update) = update {
+            let person_stopped = env.person_stopped_for_upgrade()?;
+            if env.undo_needs_confirmation() {
+                env.confirm_undo(
+                    &update.prompt(platform == RuntimePlatform::Windows, person_stopped),
+                )?;
+            }
+            person_stopped
+        } else {
+            false
+        };
         let _update_lock = if let Some(update) = update {
             let lock = self.update_lock()?;
             let candidates = self.undo_candidates()?;
@@ -186,6 +194,9 @@ impl Windows {
         }
         env.checkpoint("before-revert-start")?;
         let owner = env.owner()?;
+        if let Some(native) = native.as_ref().filter(|_| current.restored.is_none()) {
+            native.forget_removed_menu()?;
+        }
         // Append rereads the count under this lock, without truncating a torn
         // tail if the prompted plan no longer matches the journal.
         let mut locked = locked;
@@ -196,11 +207,13 @@ impl Windows {
         let restored = match &current.restored {
             Some(targets) => targets.clone(),
             None => {
-                let stopped = stack.stop(intent);
-                let failed = stopped.exit != 0;
-                result.read_stack(stopped, true);
-                if failed {
-                    return Err(result.stack_message("could not stop the stack"));
+                if !person_stopped {
+                    let stopped = stack.stop(intent);
+                    let failed = stopped.exit != 0;
+                    result.read_stack(stopped, true);
+                    if failed {
+                        return Err(result.stack_message("could not stop the stack"));
+                    }
                 }
                 floors::check(&data, &dir, &current, metadata)?;
                 if update.is_some() {
@@ -244,17 +257,50 @@ impl Windows {
         };
 
         check_restored(native.as_ref(), &current, &restored)?;
+        if person_stopped {
+            result.report.message = Some(crate::setup::protected::NEXT_START.into());
+        } else {
+            // A retry can reuse a running daemon only after the restored
+            // files have already been committed.
+            let reuse_running = if update.is_some() {
+                current.restored.is_some()
+            } else {
+                platform == RuntimePlatform::Linux
+            };
+            self.restart_restored_stack(
+                &current.id,
+                update.is_some(),
+                reuse_running,
+                stack.as_ref(),
+                || check_restored(native.as_ref(), &current, &restored),
+                result,
+            )?;
+        }
+        env.checkpoint("after-start")?;
+        for (i, entry) in current.steps.iter().enumerate().rev() {
+            if !entry.undone && matches!(entry.step.action, Action::Activation { .. }) {
+                append(&mut locked, Record::Undone { index: i + 1 }, result)?;
+            }
+        }
+        append(&mut locked, Record::RevertEnd, result)?;
+        result.set_outcome(Outcome::Reverted);
+        Ok(())
+    }
+
+    fn restart_restored_stack(
+        &self,
+        id: &str,
+        upgrade: bool,
+        reuse_running: bool,
+        stack: &dyn StackOps,
+        recheck_restored: impl FnOnce() -> Result<(), String>,
+        result: &mut RevertResult,
+    ) -> Result<(), String> {
+        let intent = StopIntent::Restart;
         let live = stack.daemon_live().map_err(|report| {
             result.read_stack(*report, false);
             result.stack_message("could not check the running daemon image")
         })?;
-        // Once an undo has committed the restored files, a retry only needs
-        // to get the restored stack healthy; it must not stop it again.
-        let reuse_running = if update.is_some() {
-            current.restored.is_some()
-        } else {
-            platform == RuntimePlatform::Linux
-        };
         let started = if live && reuse_running {
             stack.running_health()
         } else {
@@ -265,9 +311,9 @@ impl Windows {
                 if failed {
                     return Err(result.stack_message("could not stop the running daemon"));
                 }
-                check_restored(native.as_ref(), &current, &restored)?;
+                recheck_restored()?;
             }
-            stack.start(&|| self.stack_check(Some(&plan.id)))
+            stack.start(&|| self.stack_check(Some(id)))
         };
         let failed = started.exit != 0
             && (started.exit != 1
@@ -276,7 +322,7 @@ impl Windows {
                 || started.manager_error.is_some());
         result.read_stack(started, false);
         if failed {
-            if update.is_some() {
+            if upgrade {
                 let reason = result
                     .report
                     .manager_error
@@ -294,14 +340,6 @@ impl Windows {
             }
             return Err(result.stack_message("could not start the stack"));
         }
-        env.checkpoint("after-start")?;
-        for (i, entry) in current.steps.iter().enumerate().rev() {
-            if !entry.undone && matches!(entry.step.action, Action::Activation { .. }) {
-                append(&mut locked, Record::Undone { index: i + 1 }, result)?;
-            }
-        }
-        append(&mut locked, Record::RevertEnd, result)?;
-        result.set_outcome(Outcome::Reverted);
         Ok(())
     }
 }
@@ -407,6 +445,9 @@ trait Environment {
     fn undo_needs_confirmation(&self) -> bool {
         true
     }
+    fn person_stopped_for_upgrade(&self) -> Result<bool, String> {
+        Ok(false)
+    }
     fn definition_path(&self) -> Option<&Path> {
         None
     }
@@ -475,6 +516,13 @@ impl Environment for System<'_> {
             self.windows.connection.as_deref(),
         )
     }
+    fn person_stopped_for_upgrade(&self) -> Result<bool, String> {
+        #[cfg(feature = "test-support")]
+        if std::env::var_os("CK_TEST_UPGRADE_UNDO_STACK_OK").is_some() {
+            return Ok(false);
+        }
+        Ok(crate::setup::protected::current(self.windows.root())?.person_stopped())
+    }
     fn owner(&self) -> Result<Owner, String> {
         Owner::current()
     }
@@ -538,7 +586,11 @@ impl StackOps for FixtureStack<'_> {
 
 impl StackOps for LockedStack<'_> {
     fn stop(&self, intent: StopIntent) -> StackResult {
-        self.stop(stack::STOP_TIMEOUT, intent)
+        self.stop(
+            stack::STOP_TIMEOUT,
+            intent,
+            stack::LoginStartPolicy::Preserve,
+        )
     }
     fn daemon_live(&self) -> Result<bool, Box<StackResult>> {
         self.revert_daemon_live()
@@ -547,6 +599,10 @@ impl StackOps for LockedStack<'_> {
         self.revert_running_health(stack::START_TIMEOUT)
     }
     fn start(&self, window: &dyn Fn() -> WindowCheck) -> StackResult {
-        self.start(stack::START_TIMEOUT, window)
+        self.start(
+            stack::START_TIMEOUT,
+            stack::LoginStartPolicy::Preserve,
+            window,
+        )
     }
 }

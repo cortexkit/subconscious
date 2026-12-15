@@ -650,6 +650,128 @@ fn upgrade_backup_journals_existing_and_new_catalog_directories() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn macos_menu_upgrade_undo_restores_the_entire_bundle_and_inventory() {
+    use crate::setup::{
+        install_journal::{
+            bundle::{self, tests::Runner},
+            system::SystemRecovery,
+        },
+        model::{AlphaTarget, Component, UpgradeTarget},
+        runtime::{session_runtime_paths, RuntimePlatform},
+    };
+
+    let scratch = ScratchDir::new("upgrade-backup-menu");
+    let root = fs::canonicalize(scratch.path()).unwrap();
+    let target = root.join("bin/CortexKit.app");
+    let candidate = root.join("candidate");
+    let executable = "Contents/MacOS/ck-menu";
+    let destination = target.join(executable);
+    for (tree, icon) in [(&target, b"old"), (&candidate, b"new")] {
+        fs::create_dir_all(tree.join("Contents/MacOS")).unwrap();
+        fs::write(tree.join(executable), b"same executable in both releases").unwrap();
+        fs::write(tree.join("Contents/icon.icns"), icon).unwrap();
+    }
+    let mut inventory = inventory(&root);
+    let old_archive = "01".repeat(32);
+    let new_archive = "02".repeat(32);
+    inventory.record(
+        "managed-binary",
+        &destination,
+        serde_json::Map::from_iter([
+            ("component".into(), "core".into()),
+            ("archive_sha256".into(), old_archive.clone().into()),
+        ]),
+    );
+    inventory.save().unwrap();
+    let mut plan = record_fixture(&root);
+    plan.files.clear();
+    plan.plan_binary(
+        &ManagedUpgradeTarget {
+            target: UpgradeTarget {
+                component: Component::Core,
+                binary: "ck-menu",
+                module_id: None,
+            },
+            destination: destination.clone(),
+            installed_version: "1.0.0".into(),
+            installed_archive_sha256: None,
+            registration_channel_missing: false,
+        },
+        AlphaTarget::DarwinArm64,
+    )
+    .unwrap();
+    let before = bundle::tree_digest(&target).unwrap();
+    let after = bundle::tree_digest(&candidate).unwrap();
+    assert_ne!(
+        before, after,
+        "the resources changed even though the executable did not"
+    );
+    let execution = plan
+        .apply(None, true, || {
+            let platform = RuntimePlatform::Macos;
+            let paths = session_runtime_paths(platform, &root.join("bin"), &root);
+            let mut recovery = SystemRecovery {
+                module_control: None,
+                lifecycle: Default::default(),
+                executable: &paths.daemon,
+                connection: None,
+                platform,
+                paths: &paths,
+                runner: &mut Runner,
+            };
+            inventory.start_transaction().unwrap();
+            bundle::place(
+                inventory.transaction().unwrap().journal(),
+                &target,
+                &candidate,
+                recovery.runner,
+            )
+            .unwrap();
+            inventory
+                .update_owned_string(
+                    "managed-binary",
+                    &destination,
+                    "archive_sha256",
+                    new_archive,
+                )
+                .unwrap();
+            inventory.commit_transaction(&mut recovery).unwrap();
+        })
+        .unwrap();
+    assert!(execution.recorded);
+    drop(inventory);
+    let (dir, _) = read_update(&root);
+    let windows = Windows::at(&root, None).unwrap();
+    let snapshot = windows
+        .snapshot(dir.file_name().unwrap().to_str().unwrap())
+        .unwrap();
+    assert_eq!(snapshot.steps.len(), 1);
+    let step = &snapshot.steps[0].step;
+    assert_eq!(step.target, target);
+    assert!(
+        matches!(&step.action, Action::Bundle { before: old, after: new }
+        if *old == before && Some(new.as_str()) == after.as_deref())
+    );
+    assert_eq!(
+        fs::read(dir.join("saved/1/Contents/icon.icns")).unwrap(),
+        b"old"
+    );
+    assert_eq!(fs::read(target.join("Contents/icon.icns")).unwrap(), b"new");
+    let result = windows.undo_with_test_stack();
+    assert_eq!(
+        result.outcome,
+        crate::window::RevertOutcome::Reverted,
+        "{}",
+        result.human()
+    );
+    assert_eq!(fs::read(target.join("Contents/icon.icns")).unwrap(), b"old");
+    let disk = Inventory::load_snapshot(root.join("installer-manifest.json"), "test").unwrap();
+    let row = disk.entry_for_path("managed-binary", &destination).unwrap();
+    assert_eq!(row["archive_sha256"], old_archive);
+}
+
 #[test]
 fn upgrade_backup_labels_the_primary_binary_for_store_floor_checks() {
     let root = ScratchDir::new("upgrade-backup-module-role");

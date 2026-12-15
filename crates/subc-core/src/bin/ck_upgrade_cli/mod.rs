@@ -139,6 +139,30 @@ struct Report {
     backup_bytes: u64,
     finished_record: bool,
     hub_step: Option<ck_hub_setup::HubStep>,
+    updates: Vec<CheckUpdate>,
+}
+
+#[derive(serde::Serialize)]
+struct CheckUpdate {
+    component: &'static str,
+    target: &'static str,
+    module_id: Option<&'static str>,
+    from: String,
+    to: String,
+    reason: Option<String>,
+}
+
+impl CheckUpdate {
+    fn new(target: setup::UpgradeTarget, from: String, to: String, reason: Option<String>) -> Self {
+        Self {
+            component: target.component.label(),
+            target: target.label(),
+            module_id: target.module_id(),
+            from,
+            to,
+            reason,
+        }
+    }
 }
 
 pub(super) async fn upgrade_command(
@@ -171,6 +195,9 @@ pub(super) async fn upgrade_command(
             "backup": report.backup,
             "backup_bytes": report.backup_bytes,
         });
+        if options.check {
+            output["updates"] = serde_json::json!(report.updates);
+        }
         if let Some(hub_step) = report.hub_step {
             output["hub_step"] = serde_json::json!(hub_step);
         }
@@ -215,7 +242,7 @@ async fn apply_command(
             Vec::new()
         });
     let discovery = setup::with_upgrade_output(json, || {
-        let module_control = if check || dry_run {
+        let authorization = if check || dry_run {
             None
         } else {
             Some(setup::authorize_cli_upgrade(connection_path.as_deref())?)
@@ -227,14 +254,22 @@ async fn apply_command(
             json,
             &catalog,
             &mut diagnostics,
-            module_control.clone(),
+            authorization
+                .as_ref()
+                .map(|(_, decision, control)| (*decision, control.clone())),
         )?;
-        Ok::<_, String>((discovery, module_control))
+        Ok::<_, String>((
+            discovery,
+            authorization.map(|(_, decision, control)| (decision, control)),
+        ))
     });
     for detail in diagnostics {
         tracing::debug!(%detail, "Installed version discovery");
     }
-    let (discovery, module_control) = discovery.map_err(CkError::rejected)?;
+    let (discovery, authorization) = discovery.map_err(CkError::rejected)?;
+    let person_stopped = authorization
+        .as_ref()
+        .is_some_and(|(decision, _)| decision.person_stopped());
     let (install_hold, discovered) = match discovery {
         setup::UpgradeDiscovery::Ready(hold, discovered) => (hold, discovered),
         setup::UpgradeDiscovery::Recovered(finished) => {
@@ -283,7 +318,7 @@ async fn apply_command(
     };
     // Availability is a signed-index observation, not an activation attempt.
     // A stopped daemon must not prevent a read-only update check.
-    let roster = if check {
+    let roster = if check || person_stopped {
         Ok(BTreeSet::new())
     } else {
         fetch_supervised_roster(subc).await
@@ -345,15 +380,20 @@ async fn apply_command(
         .filter(|operation| operation.mutates())
         .count();
     if check {
-        let updates = plan
+        let mut updates = plan
             .outcomes
             .iter()
             .filter_map(|outcome| match outcome {
                 setup::PlanOutcome::UpgradeAvailable {
-                    target, from, to, ..
-                } => Some(format!(
-                    "{}. Run ck upgrade.",
-                    setup::version_transition(&target.to_string(), from, to)
+                    target,
+                    from,
+                    to,
+                    reason,
+                } => Some(CheckUpdate::new(
+                    *target,
+                    from.clone(),
+                    to.clone(),
+                    reason.clone(),
                 )),
                 _ => None,
             })
@@ -361,9 +401,28 @@ async fn apply_command(
         if updates.is_empty() {
             line!("{}", upgrade_current_summary(&discovered));
         } else {
-            for update in updates {
-                line!("{update}");
+            for update in &updates {
+                line!(
+                    "{}. Run ck upgrade.",
+                    setup::version_transition(update.target, &update.from, &update.to)
+                );
             }
+        }
+        if json {
+            // Plexus refreshes its catalog with the programs but only the programs
+            // have outcomes. A refresh of a current catalog does not replace it.
+            updates.extend(plan.operations.iter().filter_map(|operation| {
+                let setup::UpgradeOperation::RefreshPlexusCatalog { target } = operation else {
+                    return None;
+                };
+                match observed.target_state(*target) {
+                    setup::UpgradeState::UpdateAvailable { from, to, reason } => {
+                        Some(CheckUpdate::new(*target, from, to, reason))
+                    }
+                    _ => None,
+                }
+            }));
+            summary.updates = updates;
         }
         text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         line!("Backup size: {} bytes.", backup_plan.bytes);
@@ -390,6 +449,9 @@ async fn apply_command(
             }
         }
         line!("Done.");
+        if person_stopped {
+            line!("{}", setup::protected::NEXT_START);
+        }
         text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         drop(install_hold);
         summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
@@ -433,14 +495,22 @@ async fn apply_command(
                 },
             )
             .map_err(CkError::rejected)?;
-            backend.set_module_control(module_control);
+            if let Some((decision, control)) = authorization {
+                backend.set_lifecycle_decision(decision);
+                backend.set_module_control(Some(control));
+            }
             backend.set_supervised_modules(observed.supervised_modules.clone());
             for &target in &observed.roster {
-                if let setup::UpgradeState::UpdateAvailable { from, to, .. } =
-                    observed.target_state(target)
-                {
-                    backend.set_planned_from(target, from);
-                    backend.set_expected_version(target, to);
+                match observed.target_state(target) {
+                    setup::UpgradeState::UpdateAvailable { from, to, .. } => {
+                        backend.set_planned_from(target, from);
+                        backend.set_expected_version(target, to);
+                    }
+                    setup::UpgradeState::FirstPlacement { to } => {
+                        backend.set_planned_from(target, String::new());
+                        backend.set_expected_version(target, to);
+                    }
+                    _ => {}
                 }
             }
             let result = setup::execute_upgrade(&plan, &mut backend);
@@ -449,6 +519,7 @@ async fn apply_command(
                     .finish_index_publication()
                     .map_err(CkError::rejected)?;
             }
+            backend.finish_menu_upgrade(&plan, &result);
             Ok::<_, CkError>(result)
         })
     })
@@ -472,6 +543,9 @@ async fn apply_command(
                 setup::render_execution_report(&report, json);
             }
             drop(install_hold);
+            if person_stopped && !report.nothing_changed() {
+                line!("{}", setup::protected::NEXT_START);
+            }
             summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, json).await;
             if let Some(finished) = finished {
                 line!("{}", backup::undo_line(finished));

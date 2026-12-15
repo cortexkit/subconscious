@@ -15,7 +15,7 @@ use subc_transport::connection_file;
 use super::{
     apply::extension,
     bus,
-    components::{self, installed_components, upgrade_roster},
+    components::{self, installed_components, upgrade_roster, MENU_BINARY},
     file_modes,
     install_lock::InstallHold,
     inventory::Inventory,
@@ -68,6 +68,10 @@ pub struct ManagedUpgradeTarget {
 impl ManagedUpgradeTarget {
     pub fn version_is_unknown(&self) -> bool {
         self.installed_version == VERSION_UNKNOWN
+    }
+
+    pub(super) fn is_menu_first_placement(&self) -> bool {
+        self.target.binary == MENU_BINARY && self.installed_version.is_empty()
     }
 
     /// Whether setup still needs to prepare the installed module's Chrome extension.
@@ -187,7 +191,51 @@ pub fn lock_and_discover_upgrade_targets_with_catalog(
 }
 
 #[doc(hidden)]
-pub fn authorize_cli_upgrade(connection: Option<&Path>) -> Result<super::ModuleControl, String> {
+pub fn authorize_cli_upgrade(
+    connection: Option<&Path>,
+) -> Result<
+    (
+        InstallHold,
+        super::protected::Decision,
+        super::ModuleControl,
+    ),
+    String,
+> {
+    authorize_upgrade(connection, super::protected::Starter::CliUpgrade)
+}
+
+pub(super) fn authorize_upgrade(
+    connection: Option<&Path>,
+    starter: super::protected::Starter,
+) -> Result<
+    (
+        InstallHold,
+        super::protected::Decision,
+        super::ModuleControl,
+    ),
+    String,
+> {
+    let command = match starter {
+        super::protected::Starter::AppUpgrade => "ck upgrade (app)",
+        _ => "ck upgrade",
+    };
+    // `ck stack stop` also takes the install lock. It cannot change the daemon
+    // service state or stopped marker between observation and authorization.
+    let hold = take_install_hold(command)?;
+    authorize_upgrade_under_hold(connection, hold)
+}
+
+pub(super) fn authorize_upgrade_under_hold(
+    connection: Option<&Path>,
+    hold: InstallHold,
+) -> Result<
+    (
+        InstallHold,
+        super::protected::Decision,
+        super::ModuleControl,
+    ),
+    String,
+> {
     let root = load_current_inventory_root()?;
     let platform = super::runtime::RuntimePlatform::current();
     let paths = super::runtime::session_runtime_paths(
@@ -195,9 +243,15 @@ pub fn authorize_cli_upgrade(connection: Option<&Path>) -> Result<super::ModuleC
         &root.join("bin"),
         &super::apply::user_home()?,
     );
+    let decision = super::protected::Decision::before_upgrade(
+        &root,
+        platform,
+        &paths,
+        &mut super::runtime::SystemCommandRunner,
+    );
     let control = super::ModuleControl::new(connection, "ck upgrade")?;
-    control.preflight(&paths, platform)?;
-    Ok(control)
+    control.preflight(&paths, platform, decision)?;
+    Ok((hold, decision, control))
 }
 
 #[doc(hidden)]
@@ -208,7 +262,7 @@ pub fn discover_cli_upgrade(
     json: bool,
     catalog: &[CatalogEntry],
     diagnostics: &mut Vec<String>,
-    module_control: Option<super::ModuleControl>,
+    authorization: Option<(super::protected::Decision, super::ModuleControl)>,
 ) -> Result<UpgradeDiscovery, String> {
     let hold = if check_only {
         None
@@ -222,7 +276,7 @@ pub fn discover_cli_upgrade(
             if let Some(finished) = recover_upgrade_with_control(
                 executable,
                 || subc.map(Path::to_owned),
-                module_control,
+                authorization,
             )? {
                 return Ok(UpgradeDiscovery::Recovered(finished));
             }
@@ -268,14 +322,15 @@ pub(super) fn take_install_hold(command: &str) -> Result<InstallHold, String> {
 pub(super) fn recover_upgrade(
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
+    authorization: (super::protected::Decision, super::ModuleControl),
 ) -> Result<Option<Option<u64>>, String> {
-    recover_upgrade_with_control(executable, connection, None)
+    recover_upgrade_with_control(executable, connection, Some(authorization))
 }
 
 fn recover_upgrade_with_control(
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
-    module_control: Option<super::ModuleControl>,
+    authorization: Option<(super::protected::Decision, super::ModuleControl)>,
 ) -> Result<Option<Option<u64>>, String> {
     let root = load_current_inventory_root()?;
     let platform = super::runtime::RuntimePlatform::current();
@@ -285,6 +340,9 @@ fn recover_upgrade_with_control(
         &super::apply::user_home()?,
     );
     let manifest = root.join("installer-manifest.json");
+    let (decision, module_control) = authorization.map_or((None, None), |(decision, control)| {
+        (Some(decision), Some(control))
+    });
     let finished = super::upgrade_backup::recover(&root, || {
         super::install_journal::system::recover_with_module_control(
             &manifest,
@@ -293,6 +351,7 @@ fn recover_upgrade_with_control(
             &paths,
             &mut super::runtime::SystemCommandRunner,
             module_control,
+            decision,
         )
     })?;
     let inventory = Inventory::read(
@@ -351,7 +410,7 @@ fn ownership_outcomes(
         let mut left_alone = Vec::new();
         let owned = components::owned_binary_paths(inventory);
         for component in Component::ALL {
-            let binaries = components::component_binaries_for_target(component, target)
+            let binaries = components::setup_binaries_for_target(component, target)
                 .iter()
                 .copied()
                 .chain(
@@ -600,7 +659,18 @@ fn discover_with_catalog(
     let owned = components::owned_binary_paths(inventory);
     let executable = canonical_or_original(executable);
     let mut targets = Vec::new();
-    for target in upgrade_roster(upgrade_components(inventory, &owned)) {
+    let installed = upgrade_components(inventory, &owned);
+    #[cfg(target_os = "linux")]
+    if installed.contains(&Component::Core) {
+        if let super::desktop_session::DesktopSession::MissingLibrary(library) =
+            super::desktop_session::current()
+        {
+            diagnostics.push(format!(
+                "{MENU_BINARY} not in the upgrade roster: could not load {library}"
+            ));
+        }
+    }
+    for target in upgrade_roster(installed) {
         if target.is_plexus_catalog() {
             let data_dir = inventory
                 .manifest()
@@ -672,8 +742,7 @@ fn discover_with_catalog(
                                 .expect("owned program has a parent")
                                 .to_path_buf()
                         };
-                    let destination =
-                        binary_home.join(super::components::platform_binary(target.binary));
+                    let destination = components::desired_binary_path(&binary_home, target.binary);
                     // An occupied path is never adopted or executed by upgrade.
                     // The ownership gate reports it as an unowned binary.
                     if fs::symlink_metadata(&destination)
@@ -786,8 +855,14 @@ pub fn observed_upgrade_targets(
     roster: Result<BTreeSet<String>, String>,
     index: Option<&ReleaseIndex>,
 ) -> UpgradeObserved {
+    let first_placements = discovered
+        .iter()
+        .filter(|item| item.is_menu_first_placement())
+        .map(|item| item.target)
+        .collect();
     let installed = discovered
         .iter()
+        .filter(|item| !item.is_menu_first_placement())
         .map(|item| {
             (
                 item.target.label().to_string(),
@@ -799,7 +874,7 @@ pub fn observed_upgrade_targets(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let mut observed = observed_from_metadata(metadata, &installed);
+    let mut observed = observed_from_metadata(metadata, &installed, &first_placements);
     let grouped: Vec<_> = observed
         .roster
         .iter()
@@ -907,8 +982,9 @@ pub fn observed_upgrade_targets(
             for &target in &observed.roster {
                 // Check programs upgrade would place, including newly added companions.
                 // The component binary table excludes ck itself and non-binary assets.
-                if !components::component_binaries_for_target(target.component, platform)
-                    .contains(&target.binary)
+                if target.binary != MENU_BINARY
+                    && !components::component_binaries_for_target(target.component, platform)
+                        .contains(&target.binary)
                 {
                     continue;
                 }
@@ -992,6 +1068,7 @@ pub fn observed_upgrade_targets(
 /// than a supervisor restart request.
 pub struct SystemUpgradeBackend {
     module_control: Option<super::ModuleControl>,
+    decision: Option<super::protected::Decision>,
     app_hold: Option<InstallHold>,
     rollback_prompt: Option<journal::RollbackPrompt>,
     runner: Box<dyn super::runtime::CommandRunner>,
@@ -999,6 +1076,7 @@ pub struct SystemUpgradeBackend {
     core_cut: CoreCut,
     plexus_admin_verified: bool,
     grouped_placement: bool,
+    menu_before: Option<super::menu_lifecycle::QuitState>,
     platform: AlphaTarget,
     targets: BTreeMap<String, ManagedUpgradeTarget>,
     executable: PathBuf,
@@ -1112,6 +1190,21 @@ impl SystemUpgradeBackend {
     #[doc(hidden)]
     pub fn set_module_control(&mut self, control: Option<super::ModuleControl>) {
         self.module_control = control;
+    }
+
+    #[doc(hidden)]
+    pub fn set_lifecycle_decision(&mut self, decision: super::protected::Decision) {
+        self.decision = Some(decision);
+    }
+
+    fn person_stopped(&self) -> bool {
+        self.lifecycle().person_stopped()
+    }
+
+    fn lifecycle(&self) -> super::protected::Lifecycle {
+        self.decision
+            .map(super::protected::Decision::lifecycle)
+            .unwrap_or_default()
     }
 
     pub(super) fn retain_app_hold(&mut self, hold: InstallHold) {
@@ -1233,10 +1326,12 @@ impl SystemUpgradeBackend {
         Self {
             platform,
             module_control: None,
+            decision: None,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),
             plexus_admin_verified: false,
             grouped_placement: false,
+            menu_before: None,
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
@@ -1273,6 +1368,72 @@ impl SystemUpgradeBackend {
         self.publish_index_once()?;
         super::index_publication::prune(self.inventory.manifest());
         Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn finish_menu_upgrade(
+        &mut self,
+        plan: &super::UpgradePlan,
+        result: &Result<UpgradeExecutionReport, super::UpgradeExecutionFailure>,
+    ) {
+        use super::{desktop_session, menu_lifecycle};
+
+        let report = result.as_ref().unwrap_or_else(|failure| &failure.report);
+        let finished = |binary| {
+            report.evidence.iter().any(|evidence| {
+                evidence.target.binary == binary
+                    && evidence.stage == "post-verification"
+                    && !result.as_ref().is_err_and(|failure| {
+                        failure.target == evidence.target && failure.stage == evidence.stage
+                    })
+            })
+        };
+        let before = self.menu_before.take();
+        if !finished(MENU_BINARY) && !before.is_some_and(|state| state.was_running) {
+            return;
+        }
+        let Some(menu) = self
+            .targets
+            .values()
+            .find(|item| item.target.binary == MENU_BINARY)
+        else {
+            return;
+        };
+        let path = &menu.destination;
+        let ck_pending = plan.operations.iter().any(|operation| {
+            matches!(operation, super::UpgradeOperation::PostVerify { target } if target.is_self_replacing())
+        }) && !finished("ck");
+        let notice = if ck_pending || !finished(MENU_BINARY) {
+            Some(format!(
+                "The CortexKit menu was not started. {}",
+                menu_lifecycle::manual_launch(path)
+            ))
+        } else if let Some(before) = before {
+            if before.was_running
+                && desktop_session::current() == desktop_session::DesktopSession::Ready
+            {
+                menu_lifecycle::launch_warning(path)
+            } else if before.login_entry_present {
+                Some("The CortexKit menu was not started. It opens at the next sign-in.".into())
+            } else {
+                Some(menu_lifecycle::manual_launch(path))
+            }
+        } else if desktop_session::current() == desktop_session::DesktopSession::Ready {
+            menu_lifecycle::initialize_and_launch(path)
+        } else {
+            Some(menu_lifecycle::manual_launch(path))
+        };
+        if let Some(notice) = notice {
+            self.menu_notice(notice);
+        }
+    }
+
+    fn menu_notice(&mut self, message: String) {
+        if self.lines.output == UpgradeOutput::Kept {
+            self.lines.kept.push(message);
+        } else {
+            self.lines.completed(message);
+        }
     }
 
     #[doc(hidden)]
@@ -1817,6 +1978,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn grant_message_keys(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
+        if self.person_stopped() {
+            return Ok((
+                false,
+                "message key grants need a running stack; run ck setup to finish".into(),
+            ));
+        }
         let auth = self.target(target)?.destination.clone();
         self.lines
             .completed(super::message_plane::GRANT_STEP.into());
@@ -1832,6 +1999,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn configure_message_bus(&mut self, target: UpgradeTarget) -> Result<(bool, String), String> {
+        if self.person_stopped() {
+            return Ok((
+                false,
+                "message bus configuration needs a running stack; run ck setup to finish".into(),
+            ));
+        }
         self.publish_index_once()?;
         let connection = self
             .subc
@@ -1856,20 +2029,44 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .min_by_key(|target| !target.is_daemon())
     }
     fn download_and_verify(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        let prepared = if self.platform == AlphaTarget::DarwinArm64 && target.is_daemon() {
-            super::upgrade_assets::prepare_upgrade_asset_with_runner(
-                &mut self.assets,
-                target,
-                self.platform,
-                &mut self.runner,
-            )
-        } else {
-            prepare_upgrade_asset(&mut self.assets, target, self.platform)
-        }
-        .map_err(|error| error.to_string())?;
+        let prepared =
+            if super::app_bundle::AppBundle::for_release(self.platform, target.binary).is_some() {
+                super::upgrade_assets::prepare_upgrade_asset_with_runner(
+                    &mut self.assets,
+                    target,
+                    self.platform,
+                    &mut self.runner,
+                )
+            } else {
+                prepare_upgrade_asset(&mut self.assets, target, self.platform)
+            }
+            .map_err(|error| error.to_string())?;
         let detail = format!("archive={} SHA-256=verified", prepared.names.archive);
         self.prepared.insert(target.label().to_string(), prepared);
         Ok(detail)
+    }
+
+    fn skip_menu_replacement(&mut self, target: UpgradeTarget) -> Option<String> {
+        if self.new_companions.contains(target.label()) {
+            return None;
+        }
+        match self
+            .target(target)
+            .and_then(|item| super::menu_lifecycle::quit(&item.destination))
+        {
+            Ok(before) => {
+                self.menu_before = Some(before);
+                None
+            }
+            Err(error) => {
+                if let Some(prepared) = self.prepared.remove(target.label()) {
+                    prepared.cleanup();
+                }
+                let message = format!("Skipped replacing the CortexKit menu: {error}");
+                self.menu_notice(message.clone());
+                Some(message)
+            }
+        }
     }
 
     fn create_rollback_copy(&mut self, target: UpgradeTarget) -> Result<String, String> {
@@ -2025,19 +2222,22 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         &mut self,
         drain_timeout: Duration,
     ) -> Result<String, String> {
+        let lifecycle = self.lifecycle();
         let paths = self.runtime_paths()?;
         let platform = super::runtime::RuntimePlatform::current();
         let mut recovery = super::install_journal::system::SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle,
             executable: &self.executable,
             connection: self.subc.as_deref(),
             platform,
             paths: &paths,
             runner: &mut self.runner,
         };
-        recovery.service().install(&mut self.inventory)?;
-        let mut control = recovery.control(&paths.daemon, None);
-        super::install_journal::activation::Control::restart(&mut control, None)?;
+        recovery.install_and_restart_daemon(&mut self.inventory)?;
+        if lifecycle.person_stopped() {
+            return Ok("daemon left stopped".into());
+        }
         Ok(format!(
             "restarted daemon through the service manager; drain budget={}s",
             drain_timeout.as_secs()
@@ -2048,6 +2248,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         &mut self,
         completion_timeout: Duration,
     ) -> Result<String, String> {
+        if self.person_stopped() {
+            return Ok("no daemon launch to verify".into());
+        }
         let started = Instant::now();
         let platform = super::runtime::RuntimePlatform::current();
         let root = load_current_inventory_root()?;
@@ -2075,6 +2278,18 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
 
     fn post_verify(&mut self, target: UpgradeTarget) -> Result<String, String> {
         let destination = self.target(target)?.destination.clone();
+        if target.is_daemon() && self.person_stopped() {
+            let inode = destination_inode(&destination)?;
+            if self.activated_inodes.get(target.label()) != Some(&inode) {
+                return Err(format!(
+                    "{target}: destination no longer matches the verified replacement"
+                ));
+            }
+            self.daemon_build(target)?;
+            return Ok(format!(
+                "inode={inode}; verified installed daemon without starting it"
+            ));
+        }
         if components::digest_only_binary(target.binary) {
             // The archive was verified before placement. Confirm that the
             // image at the destination is still the one placed from it.
@@ -3025,11 +3240,13 @@ pub(super) mod tests {
     fn isolated_backend(root: &Path, target: UpgradeTarget) -> SystemUpgradeBackend {
         SystemUpgradeBackend {
             module_control: None,
+            decision: None,
             platform: AlphaTarget::LinuxX64,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),
             plexus_admin_verified: false,
             grouped_placement: false,
+            menu_before: None,
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
@@ -3275,11 +3492,13 @@ pub(super) mod tests {
         inventory.save().unwrap();
         SystemUpgradeBackend {
             module_control: None,
+            decision: None,
             platform: AlphaTarget::LinuxX64,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),
             plexus_admin_verified: false,
             grouped_placement: false,
+            menu_before: None,
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
@@ -3383,23 +3602,29 @@ pub(super) mod tests {
             }),
         )
         .expect("discover targets");
+        let mut expected = vec![
+            "ck-nats-engine",
+            "ck-nats-server",
+            "ck-subc",
+            "ck-subc-mcp",
+            "ck-script-runner-bun",
+            "ck-script-runner-python",
+            "ck-bus",
+            "ck-aft",
+            "ck-mc",
+        ];
+        if super::super::desktop_session::current()
+            == super::super::desktop_session::DesktopSession::Ready
+        {
+            expected.push(MENU_BINARY);
+        }
+        expected.push("ck");
         assert_eq!(
             targets
                 .iter()
                 .map(|item| item.target.label())
                 .collect::<Vec<_>>(),
-            [
-                "ck-nats-engine",
-                "ck-nats-server",
-                "ck-subc",
-                "ck-subc-mcp",
-                "ck-script-runner-bun",
-                "ck-script-runner-python",
-                "ck-bus",
-                "ck-aft",
-                "ck-mc",
-                "ck"
-            ]
+            expected
         );
         // Every version names its installed binary, not the daemon library.
         assert_eq!(targets[0].installed_version, "");
@@ -3411,7 +3636,7 @@ pub(super) mod tests {
         assert_eq!(targets[6].installed_version, "1.4.0");
         assert_eq!(targets[7].installed_version, "1.2.0");
         assert_eq!(targets[8].installed_version, "99.0.0");
-        assert_eq!(targets[9].installed_version, "1.0.0");
+        assert_eq!(targets.last().unwrap().installed_version, "1.0.0");
     }
 
     #[cfg(unix)]
@@ -3712,11 +3937,13 @@ exit 1
 
         let mut backend = SystemUpgradeBackend {
             module_control: None,
+            decision: None,
             platform: AlphaTarget::LinuxX64,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),
             plexus_admin_verified: false,
             grouped_placement: false,
+            menu_before: None,
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),
@@ -3772,11 +3999,13 @@ exit 1
             Inventory::load(root.join("installer-manifest.json"), "linux-x64").expect("inventory");
         let mut backend = SystemUpgradeBackend {
             module_control: None,
+            decision: None,
             platform: AlphaTarget::LinuxX64,
             runner: Box::new(crate::setup::runtime::SystemCommandRunner),
             core_cut: CoreCut::default(),
             plexus_admin_verified: false,
             grouped_placement: false,
+            menu_before: None,
             app_hold: None,
             rollback_prompt: None,
             journal_activations: BTreeMap::new(),

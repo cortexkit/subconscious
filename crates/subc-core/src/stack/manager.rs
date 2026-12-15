@@ -1,4 +1,5 @@
 use super::{Budget, ManagerState};
+use crate::setup::runtime::login_start;
 use crate::setup::runtime::{self, CommandResult, CommandRunner, RuntimePaths, RuntimePlatform};
 use crate::setup::systemd_unit;
 
@@ -71,7 +72,7 @@ pub(crate) fn observe(
             }
         }
         RuntimePlatform::Linux => {
-            let enabled_args = ["--user".into(), "is-enabled".into(), unit.into()];
+            let enabled_args = login_start::linux_query_args();
             let enabled = runner.run("systemctl", &enabled_args)?;
             let absent = enabled.stdout.trim() == "not-found"
                 || (!enabled.success
@@ -80,10 +81,8 @@ pub(crate) fn observe(
             let registered = if absent {
                 false
             } else if enabled.success
-                || matches!(
-                    enabled.stdout.trim(),
-                    "disabled" | "masked" | "masked-runtime" | "bad"
-                )
+                || login_start::linux_state(&enabled) == login_start::State::Off
+                || enabled.stdout.trim() == "bad"
             {
                 true
             } else {
@@ -177,6 +176,21 @@ pub(super) fn stop(
     })
 }
 
+pub(super) fn check_start(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    job: Job,
+    runner: &mut BoundedRunner<'_>,
+) -> Result<(), String> {
+    if job.state == ManagerState::NotLoaded && platform != RuntimePlatform::Macos {
+        return Err("the daemon service isn't loaded; run ck setup".into());
+    }
+    if platform == RuntimePlatform::Linux {
+        systemd_unit::verify_fragment(&paths.definition, runner)?;
+    }
+    Ok(())
+}
+
 pub(super) fn start(
     platform: RuntimePlatform,
     paths: &RuntimePaths,
@@ -184,16 +198,10 @@ pub(super) fn start(
     runner: &mut BoundedRunner<'_>,
 ) -> Result<(), String> {
     if job.state == ManagerState::NotLoaded {
-        return if platform == RuntimePlatform::Macos {
-            runtime::register(platform, paths, runner)
-        } else {
-            Err("the daemon service isn't loaded; run ck setup".into())
-        };
+        runtime::register(platform, paths, runner)
+    } else {
+        runtime::start(platform, paths, runner)
     }
-    if platform == RuntimePlatform::Linux {
-        systemd_unit::verify_fragment(&paths.definition, runner)?;
-    }
-    runtime::start(platform, paths, runner)
 }
 
 pub(super) struct BoundedRunner<'a> {
@@ -211,6 +219,10 @@ impl<'a> BoundedRunner<'a> {
             overrun: None,
             mutation_started: false,
         }
+    }
+
+    pub(super) fn unbounded(&mut self) -> &mut dyn CommandRunner {
+        self.inner
     }
 }
 

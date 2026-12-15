@@ -1,5 +1,5 @@
 use super::{files, sync_parent, Action, FileStep, Journal, Step};
-use crate::setup::{daemon_bundle, runtime::CommandRunner};
+use crate::setup::{app_bundle::AppBundle, daemon_bundle, menu_bundle, runtime::CommandRunner};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
@@ -7,17 +7,38 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+type Verifier = fn(&Path, &mut dyn CommandRunner) -> Result<(), String>;
+
+// Recovery uses the final target name even when verifying a staged copy.
+// Each new managed bundle needs a row here so recovery can verify it.
+const VERIFIERS: &[(&str, Verifier)] = &[
+    (AppBundle::Daemon.name(), |bundle, runner| {
+        daemon_bundle::verify_bundle(bundle, runner)
+    }),
+    (AppBundle::Menu.name(), |bundle, runner| {
+        menu_bundle::verify_bundle(bundle, runner)
+    }),
+];
+
+fn verify(target: &Path, bundle: &Path, runner: &mut impl CommandRunner) -> Result<(), String> {
+    let (_, verify) = VERIFIERS
+        .iter()
+        .find(|(name, _)| target.file_name().is_some_and(|base| base == *name))
+        .ok_or_else(|| error(target, "unknown managed bundle name"))?;
+    verify(bundle, runner)
+}
+
 pub(in crate::setup) fn place(
     journal: &mut Journal,
     target: &Path,
     candidate: &Path,
     runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
-    daemon_bundle::verify_bundle(candidate, runner)?;
+    verify(target, candidate, runner)?;
     let before = tree_digest(target)?;
     let after = tree_digest(candidate)?.ok_or_else(|| error(candidate, "bundle is missing"))?;
     if before.is_some() {
-        daemon_bundle::verify_bundle(target, runner)?;
+        verify(target, target, runner)?;
     }
     let parent = target
         .parent()
@@ -52,7 +73,7 @@ pub(in crate::setup) fn place(
     if !result.success {
         return Err(error(staged, result.explanation()));
     }
-    daemon_bundle::verify_bundle(staged, runner)?;
+    verify(target, staged, runner)?;
     sync_tree(staged)?;
     publish(step)?;
     journal.done(index)
@@ -80,7 +101,7 @@ pub(in crate::setup) fn remove(
     target: &Path,
     runner: &mut impl CommandRunner,
 ) -> Result<(), String> {
-    daemon_bundle::verify_bundle(target, runner)?;
+    verify(target, target, runner)?;
     let before = tree_digest(target)?.ok_or_else(|| error(target, "bundle is missing"))?;
     let parent = target
         .parent()
@@ -118,7 +139,7 @@ pub(in crate::setup) fn is_applied(
     if file.after.is_none() {
         return Ok(true);
     }
-    daemon_bundle::verify_bundle(&step.target, runner)?;
+    verify(&step.target, &step.target, runner)?;
     Ok(true)
 }
 
@@ -148,7 +169,7 @@ pub(in crate::setup) fn replay(
     }
     let file = step.action.file().unwrap();
     if file.after.is_none() {
-        daemon_bundle::verify_bundle(&step.target, runner)?;
+        verify(&step.target, &step.target, runner)?;
         return move_bundle(
             &step.target,
             file.previous
@@ -156,7 +177,8 @@ pub(in crate::setup) fn replay(
                 .ok_or_else(|| error(&step.target, "missing staging location"))?,
         );
     }
-    daemon_bundle::verify_bundle(
+    verify(
+        &step.target,
         step.action.file().unwrap().staged.as_deref().unwrap(),
         runner,
     )?;
@@ -197,7 +219,7 @@ pub(in crate::setup) fn undo(
         file.staged.as_deref().unwrap()
     };
     verify_digest(retained, &file.before)?;
-    daemon_bundle::verify_bundle(retained, runner)?;
+    verify(&step.target, retained, runner)?;
     if actual.is_none() {
         return move_bundle(retained, &step.target);
     }
@@ -301,11 +323,8 @@ fn sync_tree(path: &Path) -> Result<(), String> {
 }
 
 fn error(path: &Path, detail: impl std::fmt::Display) -> String {
-    format!(
-        "refusal: journaled daemon bundle {}: {detail}",
-        path.display()
-    )
+    format!("refusal: journaled app bundle {}: {detail}", path.display())
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::setup) mod tests;

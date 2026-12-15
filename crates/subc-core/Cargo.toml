@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.147"
+version = "0.24.148"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -129,6 +129,7 @@ rustix = { version = "1", default-features = false, features = ["fs", "process"]
 
 [target.'cfg(windows)'.dependencies]
 subc-jobobject = { path = "../subc-jobobject", version = "0.2.6" }
+winreg = "0.10"
 
 [dev-dependencies]
 async-trait = "0.1"

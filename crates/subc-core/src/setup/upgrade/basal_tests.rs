@@ -450,6 +450,7 @@ fn basal_interrupted_cut_recovers_old_pair_then_starts_it() {
         &paths,
         &mut fixture.runner,
         None,
+        None,
     )
     .unwrap();
     fixture.runner.assert_pair(false);

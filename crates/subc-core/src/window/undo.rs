@@ -27,6 +27,8 @@ pub struct UndoReport {
     pub(super) restored: Vec<PathBuf>,
     error: Option<UndoError>,
     #[serde(skip)]
+    message: Option<String>,
+    #[serde(skip)]
     abandoned: bool,
     #[serde(skip)]
     exit: i32,
@@ -107,16 +109,18 @@ impl UndoCandidate {
         )
     }
 
-    pub fn prompt(&self, windows: bool) -> String {
+    pub fn prompt(&self, windows: bool, person_stopped: bool) -> String {
         let intent = if windows {
             "Modules will be told to stop and give up long-running work."
         } else {
             "Modules will be told the stack is restarting and may keep long-running work."
         };
-        let mut text = format!(
-            "Undo {} and restart the stack? {intent}",
-            self.title().escape_debug()
-        );
+        let title = self.title().escape_debug().to_string();
+        let mut text = if person_stopped {
+            format!("Undo {title}? CortexKit will remain stopped.")
+        } else {
+            format!("Undo {title} and restart the stack? {intent}")
+        };
         let stores = self.stores();
         if !stores.is_empty() {
             text.push_str("\nWrites since these store snapshots will be discarded:");
@@ -260,6 +264,7 @@ impl UndoReport {
             updates: Vec::new(),
             restored: Vec::new(),
             error: None,
+            message: None,
             abandoned: false,
             exit: 0,
         }
@@ -309,6 +314,8 @@ impl UndoReport {
                             .message
                             .unwrap_or_else(|| "Could not undo the update.".into()),
                     );
+                } else {
+                    self.message = result.report.message;
                 }
             }
             UndoAction::Forget => self.forget(&windows, newest, confirm_forget)?,
@@ -430,6 +437,10 @@ impl UndoReport {
                     text.push_str("\nStores rolled back:");
                 }
                 append_stores(&mut text, &item.stores);
+                if let Some(message) = &self.message {
+                    text.push('\n');
+                    text.push_str(message);
+                }
             }
             UndoAction::Forget => {
                 text.push_str(&format!(

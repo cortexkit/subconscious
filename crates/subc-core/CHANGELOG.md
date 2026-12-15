@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.148
+
+- Setup and upgrade install and maintain the CortexKit menu on supported desktops, with a setting to turn off launch at login. Stack stops last until you start the stack again, including across restarts and upgrades. The CLI reports pending update targets, module display names, and structured start, stop, restart, and app-open errors in JSON.
+
 ## 0.24.147
 
 - Use subc-daemon 0.67 with fleet inheritance previews, and the control and client 0.52 release lines.

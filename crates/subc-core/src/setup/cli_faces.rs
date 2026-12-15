@@ -248,6 +248,7 @@ mod tests {
         inventory
             .undo_transaction(&mut SystemRecovery {
                 module_control: None,
+                lifecycle: Default::default(),
                 executable: &binary,
                 connection: None,
                 platform: RuntimePlatform::current(),

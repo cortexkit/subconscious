@@ -39,6 +39,8 @@ use common::{
     start_test_daemon_with_image, TestDaemon, TestDaemonImage,
 };
 
+#[path = "ck_cli/command_json.rs"]
+mod command_json;
 #[path = "ck_cli/doctor_agent.rs"]
 mod doctor_agent;
 mod inline_actions;
@@ -495,9 +497,11 @@ fn stack_help_explains_wait_without_running_a_command() {
     assert_exit(&output, 0);
     assert!(output.stderr.is_empty());
     let stdout = text(&output.stdout);
+    assert!(!stdout.contains("logout or reboot"), "{stdout}");
     for fragment in [
-        "A stop holds until `ck stack start`, logout or reboot.",
-        "Standalone stop tells modules to stop",
+        "A stop holds until `ck stack start`, including across sign-out and restart.",
+        "`ck setup` also starts the stack; `ck upgrade` (including app upgrade and undo) and fleet placement tools leave a stopped stack stopped.",
+        "Standalone stop tells modules to stop and give up long-running work.",
         "default: 70 s",
     ] {
         assert!(
@@ -505,6 +509,40 @@ fn stack_help_explains_wait_without_running_a_command() {
             "missing {fragment:?} in {stdout}"
         );
     }
+}
+
+#[test]
+fn stack_restart_help_and_timeout_parsing() {
+    let output = ck_command().args(["stack", "--help"]).output().unwrap();
+    assert_exit(&output, 0);
+    assert!(text(&output.stdout).contains("restart the stack and wait for health"));
+
+    let output = ck_command()
+        .args(["stack", "restart", "--help"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty());
+    let stdout = text(&output.stdout);
+    for fragment in [
+        "ck stack restart [<options>]",
+        "--timeout <secs>",
+        "--json",
+        "bound the start leg (default: 120 s)",
+        "The stop leg has its own 70 s timeout. --timeout applies only to the start leg.",
+    ] {
+        assert!(
+            stdout.contains(fragment),
+            "missing {fragment:?} in {stdout}"
+        );
+    }
+
+    let output = ck_command()
+        .args(["stack", "restart", "--json", "--timeout", "spurious"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 2);
+    assert!(text(&output.stderr).contains("--timeout requires a whole number of seconds"));
 }
 
 #[test]
@@ -2149,6 +2187,9 @@ impl SetupFixture {
             .env("SUBC_CONNECTION_FILE", self.home.join("no-daemon.json"))
             .env("CK_RELEASE_INDEX_URL", &index.url)
             .env("CK_TEST_RELEASE_INDEX_PUBKEY", &index.public_key)
+            // Copied launchers skip the usual CLI isolation. Most fixture
+            // releases omit the menu; desktop tests opt in explicitly.
+            .env("CK_TEST_NO_DESKTOP_SESSION", "1")
             .env("CK_TEST_SETUP_CONTROL_OK", "1")
             .env("CK_TEST_SETUP_MODULES", "aft,claustrum,insula");
         if args.first() == Some(&"setup")
@@ -2694,7 +2735,15 @@ fn service_manager_script() -> &'static str {
     // wrote, as a user manager searching the same root would.
     #[cfg(not(target_os = "macos"))]
     {
-        "#!/bin/sh\nif [ \"$2\" = show ]; then echo \"FragmentPath=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/cortexkit-subc.service\"; exit 0; fi\necho 'state = running'\nexit 0\n"
+        r#"#!/bin/sh
+case "$2" in
+  is-enabled) echo enabled ;;
+  is-active) echo active ;;
+  show) echo "FragmentPath=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/cortexkit-subc.service" ;;
+  *) echo 'state = running' ;;
+esac
+exit 0
+"#
     }
 }
 
@@ -4501,6 +4550,138 @@ fn setup_dry_run_shows_owned_service_definition_update_without_writing() {
 
 #[cfg(not(windows))]
 #[test]
+fn setup_explicit_start_exits_one_when_login_start_cannot_be_enabled() {
+    let fixture = SetupFixture::installed("ck-setup-explicit-start-refused");
+    let root = fixture.data_home.join("cortexkit");
+    let marker = root.join("stack-stopped");
+    fs::write(&marker, "person stopped the stack").unwrap();
+    fs::write(
+        fixture.config_home.join("cortexkit/daemon.jsonc"),
+        r#"{"confirm_module_control": true}"#,
+    )
+    .unwrap();
+    write_fixture_daemon(&root.join("bin"), "0.17.9");
+    write_executable(
+        &fixture_binary_path(&root.join("bin"), "ck-subc"),
+        r#"#!/bin/sh
+case "$1" in
+  --build-info) printf '%s\n' '{"build_git_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","build_lock_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}' ;;
+  --version) echo 'ck-subc 0.17.9' ;;
+  *) exit 99 ;;
+esac
+"#,
+    );
+    let trace = fixture._root.path().join("service-manager.trace");
+    let script = if cfg!(target_os = "macos") {
+        r#"#!/bin/sh
+echo "$1" >> "$FIXTURE_MANAGER_TRACE"
+case "$1" in
+  print) echo 'Could not find service "cortexkit.subc" in domain' >&2; exit 1 ;;
+  print-disabled) echo '"cortexkit.subc" => disabled' ;;
+  enable) exit 1 ;;
+  *) exit 99 ;;
+esac
+"#
+    } else {
+        r#"#!/bin/sh
+echo "$2" >> "$FIXTURE_MANAGER_TRACE"
+case "$2" in
+  is-enabled) echo disabled; exit 1 ;;
+  is-active) echo inactive; exit 3 ;;
+  show) echo "FragmentPath=$XDG_CONFIG_HOME/systemd/user/cortexkit-subc.service"; echo 'NeedDaemonReload=no' ;;
+  daemon-reload) exit 0 ;;
+  enable) exit 1 ;;
+  *) exit 99 ;;
+esac
+"#
+    };
+    write_executable(&fixture.tools.join(service_manager_program()), script);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let output = fixture
+        .command(&index, &["setup", "--yes", "--verbose"])
+        .env_remove("CK_TEST_SETUP_CONTROL_OK")
+        .env("CK_TEST_SETUP_PREFLIGHT_OK", "1")
+        .env("FIXTURE_MANAGER_TRACE", &trace)
+        .output()
+        .unwrap();
+
+    assert_exit(&output, 1);
+    let combined = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(
+        combined.contains("could not turn on login start (read back off)"),
+        "{combined}"
+    );
+    let trace = fs::read_to_string(trace).unwrap();
+    let read = if cfg!(target_os = "macos") {
+        "print-disabled"
+    } else {
+        "is-enabled"
+    };
+    assert!(trace.contains(&format!("enable\n{read}\n")), "{trace}");
+    assert!(
+        !trace
+            .lines()
+            .any(|verb| matches!(verb, "bootstrap" | "kickstart" | "start" | "restart")),
+        "{trace}"
+    );
+    assert_eq!(
+        fs::read_to_string(marker).unwrap(),
+        "person stopped the stack"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_explicit_start_checks_login_before_the_authorization_fallback() {
+    let fixture = SetupFixture::installed("ck-setup-authorization-start-refused");
+    fs::write(
+        fixture.config_home.join("cortexkit/daemon.jsonc"),
+        r#"{"confirm_module_control": true}"#,
+    )
+    .unwrap();
+    let trace = fixture._root.path().join("service-manager.trace");
+    write_executable(
+        &fixture.tools.join("systemctl"),
+        r#"#!/bin/sh
+echo "$2" >> "$FIXTURE_MANAGER_TRACE"
+case "$2" in
+  is-enabled)
+    if [ -f "$FIXTURE_MANAGER_TRACE.attempted" ]; then echo disabled; exit 1; fi
+    echo enabled ;;
+  is-active) echo inactive; exit 3 ;;
+  show) echo "FragmentPath=$XDG_CONFIG_HOME/systemd/user/cortexkit-subc.service" ;;
+  enable) touch "$FIXTURE_MANAGER_TRACE.attempted" ;;
+  *) exit 99 ;;
+esac
+"#,
+    );
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let output = fixture
+        .command(&index, &["setup", "--yes", "--verbose"])
+        .env_remove("CK_TEST_SETUP_CONTROL_OK")
+        .env("CK_TEST_SETUP_PREFLIGHT_OK", "1")
+        .env("FIXTURE_MANAGER_TRACE", &trace)
+        .output()
+        .unwrap();
+
+    assert_exit(&output, 1);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("could not turn on login start (read back off)"),
+        "{stderr}"
+    );
+    let trace = fs::read_to_string(trace).unwrap();
+    assert!(trace.ends_with("enable\nis-enabled\n"), "{trace}");
+    assert!(
+        !trace
+            .lines()
+            .any(|verb| matches!(verb, "start" | "restart" | "daemon-reload")),
+        "{trace}"
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
 fn setup_mc_dry_run_has_future_steps_and_the_config_diff() {
     let fixture = SetupFixture::installed("ck-setup-mc-dry-run");
     fs::set_permissions(
@@ -5672,6 +5853,7 @@ impl UpgradeFixture {
             .env("CK_TEST_CLAUSTRUM_VERSION", VAULT_VERSION)
             .env("CK_TEST_SETUP_CONTROL_OK", "1")
             .env("CK_TEST_SETUP_MODULES", "aft,claustrum")
+            .env("CK_TEST_UPGRADE_INITIAL_RUNNING", "1")
             .env(
                 "CK_UPDATE_CACHE_PATH",
                 self._root.path().join("update-metadata.json"),
@@ -10138,6 +10320,7 @@ fn isolate_ck_command(command: &mut Command) {
         .env("XDG_RUNTIME_DIR", kept_temp_dir("ck-runtime-dir"))
         .env("LOCALAPPDATA", kept_temp_dir("ck-local-app-data"))
         .env("CK_PROFILE_PATH", home.join(".profile"))
+        .env("CK_TEST_NO_DESKTOP_SESSION", "1")
         .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:0/index.json")
         .env("PATH", system_path_only());
 }

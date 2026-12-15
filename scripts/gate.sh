@@ -226,6 +226,7 @@ fast_check() {
       step 'Development placement record fixtures' bash scripts/fleet/tests/write-dev-origin-record.sh
       step 'Store snapshot fixtures' bash scripts/fleet/tests/snapshot-store.sh
       step 'Signing identity fixtures (stubbed tools)' bash scripts/release/test-macos-sign-notarize.sh
+      step 'macOS menu bundle fixtures' bash scripts/release/test-macos-menu-bundle.sh
       step 'Runner entitlement allowlist' python3 scripts/release/test-runner-entitlements.py
       step 'Unix release archive fixtures' bash scripts/release/test-package-unix-archives.sh
       step 'Unpublished crate detector fixtures' bash scripts/release/tests/unpublished-wire-crates.sh.test ;;
@@ -237,10 +238,10 @@ linux_release_features() {
   local target rc=0
   for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
     printf 'Checking Linux release features for %s\n' "$target"
-    # Match the package selection in release.yml and exclude dev-dependency edges.
+    # Cover the packages in both Linux release builds and exclude dev-dependency edges.
     # Read each package's resolved features, not just individual feature edges.
     if ! cargo tree --locked -e features,normal,build --target "$target" \
-      -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus \
+      -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu \
       --prefix none --format '{p} [{f}]' | awk -v target="$target" '
         /^(subc-daemon|subc-core|cortexkit-release-index) v/ &&
         /\[([^]]*,)?test-support(,[^]]*)?\]( \(\*\))?$/ && !reported[$1] {

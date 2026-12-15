@@ -3,12 +3,14 @@
   "daemon_unreachable": false,
   "degraded": [],
   "exit": 0,
+  "login_start": "on",
   "manager_error": null,
   "marker_removed": true,
   "message": null,
   "not_health_checked": [
     "claustrum"
   ],
+  "refusal": null,
   "relaunched_pid": null,
   "restored": [],
   "roster_error": null,

@@ -25,26 +25,33 @@ use subc_presence::Outcome;
 use crate::setup::{
     self,
     install_lock::{open_lock_file, read_regular, write_holder, InstallLock},
-    runtime::{self, CommandRunner, RuntimePaths, RuntimePlatform, SystemCommandRunner},
+    runtime::{
+        self, login_start, CommandRunner, RuntimePaths, RuntimePlatform, SystemCommandRunner,
+    },
 };
 
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(70);
 pub const START_TIMEOUT: Duration = Duration::from_secs(120);
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
-pub const STOP_DURATION: &str = "A stop holds until `ck stack start`, logout or reboot.";
-pub const STOP_HELP: &str = "A stop holds until `ck stack start`, logout or reboot.\n\
+pub const STOP_DURATION: &str = "A stop holds until `ck stack start`, including across sign-out and restart. \
+`ck setup` also starts the stack; `ck upgrade` (including app upgrade and undo) and fleet placement tools leave a stopped stack stopped.";
+pub const STOP_HELP: &str = "A stop holds until `ck stack start`, including across sign-out and restart. \
+`ck setup` also starts the stack; `ck upgrade` (including app upgrade and undo) and fleet placement tools leave a stopped stack stopped.\n\
 Standalone stop tells modules to stop and give up long-running work.\n\
-`ck setup`, `ck upgrade` (including app upgrade and undo), and fleet placement tools can also start the stack.\n\
 A service manager call already in progress cannot be interrupted and can run past the timeout.";
 pub const START_HELP: &str = "Start the stack and wait for the daemon and configured modules.\n\
 A service manager call already in progress cannot be interrupted and can run past the timeout.";
+pub const RESTART_HELP: &str = "Restart without changing login start or the stopped marker.\n\
+The stop leg has its own 70 s timeout. --timeout applies only to the start leg.\n\
+A service manager call already in progress cannot be interrupted and can run past the timeout.";
 pub const STOP_PROMPT: &str = "Allow `ck stack stop` to stop the stack? Modules will be told to stop and give up long-running work.";
 pub const START_PROMPT: &str = "Allow `ck stack start` to start the stack?";
+const RESTART_PROMPT: &str = "Allow `ck stack restart` to restart the stack?";
 
 const POLL: Duration = Duration::from_millis(100);
 const DAEMON_STOP_BOUND: Duration = Duration::from_secs(60);
 const DAEMON_REQUEST_BOUND: Duration = Duration::from_secs(2);
-const STOPPED_MARKER: &str = "stack-stopped";
+pub(crate) const STOPPED_MARKER: &str = "stack-stopped";
 
 /// Resolve from the same install and session paths as setup. Operations with
 /// deadlines and presence prompts run synchronously; call off the async executor.
@@ -68,13 +75,37 @@ pub enum WindowCheck {
     Unreadable { id: String, error: String },
 }
 
-/// A revert may announce a restart so modules can keep long-running work.
+/// A restart or revert may announce a restart so modules can keep long-running work.
 /// Standalone stop and revert on installs that require operator-approved
 /// configuration use ordinary shutdown without an announcement.
 #[derive(Clone, Copy)]
 pub enum StopIntent {
     Stop,
     Restart,
+}
+
+/// A standalone start or stop changes what happens at sign-in. A revert keeps
+/// the login setting while it restores and restarts the stack.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LoginStartPolicy {
+    Update,
+    Preserve,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StateChanges {
+    MarkerAndLoginStart,
+    MarkerOnly,
+    Neither,
+}
+
+impl From<LoginStartPolicy> for StateChanges {
+    fn from(login: LoginStartPolicy) -> Self {
+        match login {
+            LoginStartPolicy::Update => Self::MarkerAndLoginStart,
+            LoginStartPolicy::Preserve => Self::MarkerOnly,
+        }
+    }
 }
 
 impl Stack {
@@ -115,6 +146,23 @@ impl Stack {
         self.root.join(STOPPED_MARKER)
     }
 
+    fn report_login_start(
+        &self,
+        mut result: StackResult,
+        runner: &mut dyn CommandRunner,
+    ) -> StackResult {
+        result.login_start = login_start::read(self.platform, &self.paths, runner);
+        result
+    }
+
+    fn set_login_start(
+        &self,
+        enabled: bool,
+        runner: &mut dyn CommandRunner,
+    ) -> Result<(), LoginStartState> {
+        login_start::set(self.platform, &self.paths, enabled, runner)
+    }
+
     fn engine(&self) -> Result<host::SystemHost<'_>, String> {
         Ok(host::SystemHost {
             stack: self,
@@ -129,8 +177,10 @@ impl Stack {
         let clock = RealClock::new();
         let budget = Budget::new(&clock, timeout);
         match self.confirm_and_lock(STOP_PROMPT, "ck stack stop", &mut SystemPresence) {
-            Ok(locked) => locked.stop_with_budget(budget, StopIntent::Stop),
-            Err(error) => StackResult::refused(error),
+            Ok(locked) => {
+                locked.stop_with_budget(budget, StopIntent::Stop, LoginStartPolicy::Update)
+            }
+            Err(result) => self.report_login_start(*result, &mut SystemCommandRunner),
         }
     }
 
@@ -138,9 +188,35 @@ impl Stack {
         let clock = RealClock::new();
         let budget = Budget::new(&clock, timeout);
         match self.confirm_and_lock(START_PROMPT, "ck stack start", &mut SystemPresence) {
-            Ok(locked) => locked.start_with_budget(budget, window),
-            Err(error) => StackResult::refused(error),
+            Ok(locked) => locked.start_with_budget(budget, LoginStartPolicy::Update, window),
+            Err(result) => self.report_login_start(*result, &mut SystemCommandRunner),
         }
+    }
+
+    pub fn restart(&self, timeout: Duration, window: impl FnOnce() -> WindowCheck) -> StackResult {
+        self.restart_with(
+            &mut SystemPresence,
+            &mut SystemCommandRunner,
+            |locked, runner| match self.engine() {
+                Ok(mut host) => {
+                    locked.restart_steps(&RealClock::new(), timeout, window, &mut host, runner)
+                }
+                Err(error) => StackResult::refused(error),
+            },
+        )
+    }
+
+    fn restart_with(
+        &self,
+        presence: &mut impl Presence,
+        runner: &mut dyn CommandRunner,
+        run: impl FnOnce(&LockedStack<'_>, &mut dyn CommandRunner) -> StackResult,
+    ) -> StackResult {
+        let locked = match self.confirm_and_lock(RESTART_PROMPT, "ck stack restart", presence) {
+            Ok(locked) => locked,
+            Err(result) => return self.report_login_start(*result, runner),
+        };
+        self.report_login_start(run(&locked, runner), runner)
     }
 
     pub fn status(&self, timeout: Duration) -> Result<StackStatus, String> {
@@ -195,9 +271,19 @@ impl Stack {
         text: &str,
         command: &str,
         presence: &mut impl Presence,
-    ) -> Result<LockedStack<'_>, String> {
-        confirm_with(text, presence)?;
+    ) -> Result<LockedStack<'_>, Box<StackResult>> {
+        confirm_with(text, presence).map_err(|outcome| {
+            Box::new(StackResult {
+                refusal: Some(if matches!(outcome, Outcome::Declined) {
+                    StackRefusal::PresenceDeclined
+                } else {
+                    StackRefusal::PresenceUnavailable
+                }),
+                ..StackResult::refused(presence_message(outcome))
+            })
+        })?;
         self.lock(command)
+            .map_err(|error| Box::new(StackResult::refused(error)))
     }
 
     fn check_binding(&self) -> Result<(), String> {
@@ -246,16 +332,20 @@ impl Presence for SystemPresence {
     }
 }
 
-fn confirm_with(text: &str, presence: &mut impl Presence) -> Result<(), String> {
+fn confirm_with(text: &str, presence: &mut impl Presence) -> Result<(), Outcome> {
     match presence.prompt(text) {
         Outcome::Approved => Ok(()),
-        outcome => Err(format!("operator confirmation refused: {outcome:?}")),
+        outcome => Err(outcome),
     }
+}
+
+fn presence_message(outcome: Outcome) -> String {
+    format!("operator confirmation refused: {outcome:?}")
 }
 
 /// Confirm a window command without contacting the daemon.
 pub fn confirm(text: &str) -> Result<(), String> {
-    confirm_with(text, &mut SystemPresence)
+    confirm_with(text, &mut SystemPresence).map_err(presence_message)
 }
 
 struct StackHold {
@@ -280,12 +370,22 @@ pub struct LockedStack<'a> {
 }
 
 impl LockedStack<'_> {
-    pub fn stop(&self, timeout: Duration, intent: StopIntent) -> StackResult {
-        self.stop_with_budget(Budget::new(&RealClock::new(), timeout), intent)
+    pub fn stop(
+        &self,
+        timeout: Duration,
+        intent: StopIntent,
+        login: LoginStartPolicy,
+    ) -> StackResult {
+        self.stop_with_budget(Budget::new(&RealClock::new(), timeout), intent, login)
     }
 
-    pub fn start(&self, timeout: Duration, window: impl FnOnce() -> WindowCheck) -> StackResult {
-        self.start_with_budget(Budget::new(&RealClock::new(), timeout), window)
+    pub fn start(
+        &self,
+        timeout: Duration,
+        login: LoginStartPolicy,
+        window: impl FnOnce() -> WindowCheck,
+    ) -> StackResult {
+        self.start_with_budget(Budget::new(&RealClock::new(), timeout), login, window)
     }
 
     /// Check whether revert can reuse a running daemon. Only Linux can prove
@@ -349,21 +449,33 @@ impl LockedStack<'_> {
         self.wait_for_health(budget, &mut host, result)
     }
 
-    fn stop_with_budget(&self, budget: Budget<'_>, intent: StopIntent) -> StackResult {
+    fn stop_with_budget(
+        &self,
+        budget: Budget<'_>,
+        intent: StopIntent,
+        login: LoginStartPolicy,
+    ) -> StackResult {
+        let runner = &mut SystemCommandRunner;
         match self.stack.engine() {
-            Ok(mut host) => self.stop_inner(budget, intent, &mut host, &mut SystemCommandRunner),
-            Err(error) => StackResult::refused(error),
+            Ok(mut host) => self.stop_inner(budget, intent, login, &mut host, runner),
+            Err(error) => self
+                .stack
+                .report_login_start(StackResult::refused(error), runner),
         }
     }
 
     fn start_with_budget(
         &self,
         budget: Budget<'_>,
+        login: LoginStartPolicy,
         window: impl FnOnce() -> WindowCheck,
     ) -> StackResult {
+        let runner = &mut SystemCommandRunner;
         match self.stack.engine() {
-            Ok(mut host) => self.start_inner(budget, window, &mut host, &mut SystemCommandRunner),
-            Err(error) => StackResult::refused(error),
+            Ok(mut host) => self.start_inner(budget, login, window, &mut host, runner),
+            Err(error) => self
+                .stack
+                .report_login_start(StackResult::refused(error), runner),
         }
     }
 }
@@ -424,10 +536,88 @@ impl<'a> Budget<'a> {
 }
 
 impl LockedStack<'_> {
+    fn restart_steps(
+        &self,
+        clock: &dyn Clock,
+        timeout: Duration,
+        window: impl FnOnce() -> WindowCheck,
+        host: &mut impl Host,
+        runner: &mut dyn CommandRunner,
+    ) -> StackResult {
+        if let Some(message) = window_refusal(window()) {
+            return StackResult::refused(message);
+        }
+        let platform = self.stack.platform;
+        let (job, marker) = observe_manager_and_marker(platform, runner, &self.stack.root);
+        let job = match job {
+            Ok(job) if job.state != ManagerState::Unknown => job,
+            observed => {
+                return StackResult {
+                    exit: 2,
+                    manager_error: Some(observed.err().unwrap_or_else(|| {
+                        "the service manager did not report a conclusive state".into()
+                    })),
+                    ..StackResult::default()
+                };
+            }
+        };
+        if marker.stopped_by_person() != Some(false) {
+            return StackResult::refused("CortexKit was stopped by you; use ck stack start.");
+        }
+        let login = login_start::read(platform, &self.stack.paths, runner);
+        if login != LoginStartState::On {
+            return StackResult::refused(format!(
+                "Login start is {login}, so a restart could leave CortexKit stopped at sign-in. Run ck stack stop, then ck stack start."
+            ));
+        }
+
+        if job.live() {
+            let stopped = self.stop_steps(
+                Budget::new(clock, STOP_TIMEOUT),
+                StopIntent::Restart,
+                StateChanges::Neither,
+                host,
+                runner,
+            );
+            if stopped.exit != 0 {
+                return stopped;
+            }
+        }
+
+        // The window was already checked under the locks held across both legs.
+        let mut started = self.start_steps(
+            Budget::new(clock, timeout),
+            StateChanges::Neither,
+            || WindowCheck::NoWindow,
+            host,
+            runner,
+        );
+        if started.exit != 0 {
+            let mut reader = BoundedRunner::new(runner, Budget::new(clock, Duration::MAX));
+            started.describe_failed_restart(
+                manager::observe(platform, &mut reader).is_ok_and(Job::live),
+            );
+        }
+        started
+    }
+
     fn stop_inner(
         &self,
         budget: Budget<'_>,
         intent: StopIntent,
+        login: LoginStartPolicy,
+        host: &mut impl Host,
+        runner: &mut dyn CommandRunner,
+    ) -> StackResult {
+        let result = self.stop_steps(budget, intent, login.into(), host, runner);
+        self.stack.report_login_start(result, runner)
+    }
+
+    fn stop_steps(
+        &self,
+        budget: Budget<'_>,
+        intent: StopIntent,
+        changes: StateChanges,
         host: &mut impl Host,
         runner: &mut dyn CommandRunner,
     ) -> StackResult {
@@ -466,14 +656,28 @@ impl LockedStack<'_> {
             }
             return result;
         }
-        let stopped_at_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        let marker = format!("stopped_at_ms={stopped_at_ms}\ncommand={}\n", self.command);
-        if let Err(error) = write_holder(&self.stack.marker(), &marker) {
-            result.exit = 1;
-            result.note(format!("could not write the stopped marker: {error}"));
+        if changes != StateChanges::Neither {
+            let stopped_at_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            let marker = format!("stopped_at_ms={stopped_at_ms}\ncommand={}\n", self.command);
+            if let Err(error) = write_holder(&self.stack.marker(), &marker) {
+                result.exit = 1;
+                result.note(format!("could not write the stopped marker: {error}"));
+            }
+        }
+        // The manager already accepted the stop. Disable login start even if
+        // the marker write failed or the stop used up the wait budget.
+        if changes == StateChanges::MarkerAndLoginStart {
+            if let Err(state) = self.stack.set_login_start(false, manager.unbounded()) {
+                result.exit = 1;
+                result.note(if state == LoginStartState::On {
+                    "CortexKit is stopped but will start at the next sign-in. Run ck stack stop again."
+                } else {
+                    "CortexKit is stopped; whether it starts at the next sign-in could not be read. Run ck stack stop again."
+                });
+            }
         }
 
         let daemon_budget = budget.slice(DAEMON_STOP_BOUND);
@@ -577,6 +781,19 @@ impl LockedStack<'_> {
     fn start_inner(
         &self,
         budget: Budget<'_>,
+        login: LoginStartPolicy,
+        window: impl FnOnce() -> WindowCheck,
+        host: &mut impl Host,
+        runner: &mut dyn CommandRunner,
+    ) -> StackResult {
+        let result = self.start_steps(budget, login.into(), window, host, runner);
+        self.stack.report_login_start(result, runner)
+    }
+
+    fn start_steps(
+        &self,
+        budget: Budget<'_>,
+        changes: StateChanges,
         window: impl FnOnce() -> WindowCheck,
         host: &mut impl Host,
         runner: &mut dyn CommandRunner,
@@ -602,26 +819,24 @@ impl LockedStack<'_> {
                 }
             }
         };
-        match window() {
-            WindowCheck::NoWindow | WindowCheck::Open => {}
-            WindowCheck::Reverting { id } => {
-                return StackResult::refused(format!("window {id} is reverting"))
-            }
-            WindowCheck::RevertInterrupted { id } => {
-                return StackResult::refused(format!(
-                    "window {id} has an interrupted revert; run `ck upgrade --undo` to finish it"
-                ))
-            }
-            WindowCheck::Unreadable { id, error } => {
-                return StackResult::refused(format!("window {id} is unreadable: {error}"))
-            }
+        if let Some(message) = window_refusal(window()) {
+            return StackResult::refused(message);
         }
         if job.live() {
             let mut result = StackResult::refused(job.pid.map_or_else(
                 || "the service manager reports the daemon live".into(),
                 |pid| format!("the service manager reports the daemon live (pid {pid})"),
             ));
-            remove_marker(self.stack, &mut result);
+            if changes != StateChanges::Neither {
+                remove_marker(self.stack, &mut result);
+            }
+            if changes == StateChanges::MarkerAndLoginStart {
+                if let Err(state) = self.stack.set_login_start(true, manager.unbounded()) {
+                    result.note(format!(
+                        "Could not turn login start on; login start is {state}."
+                    ));
+                }
+            }
             return result;
         }
         if host.connects(budget.remaining().min(DAEMON_REQUEST_BOUND)) {
@@ -630,6 +845,32 @@ impl LockedStack<'_> {
         if budget.remaining().is_zero() {
             return StackResult::refused("deadline passed before starting the stack");
         }
+        let checked = manager::check_start(platform, &self.stack.paths, job, &mut manager);
+        if checked.is_err() || manager.overrun.is_some() {
+            return StackResult {
+                exit: 1,
+                manager_error: checked.err(),
+                message: manager.overrun,
+                ..StackResult::default()
+            };
+        }
+        if budget.remaining().is_zero() {
+            return StackResult::refused("deadline passed before starting the stack");
+        }
+
+        let mut restore_off = false;
+        if changes == StateChanges::MarkerAndLoginStart {
+            restore_off = fs::symlink_metadata(self.stack.marker()).is_ok();
+            if let Err(state) = self.stack.set_login_start(true, manager.unbounded()) {
+                return StackResult {
+                    exit: 1,
+                    message: Some(format!(
+                        "CortexKit did not start: could not turn login start on; login start is {state}."
+                    )),
+                    ..StackResult::default()
+                };
+            }
+        }
         let started = manager::start(platform, &self.stack.paths, job, &mut manager);
         if let Err(error) = started {
             let mut result = StackResult {
@@ -637,13 +878,24 @@ impl LockedStack<'_> {
                 manager_error: Some(error),
                 ..StackResult::default()
             };
-            if let Some(overrun) = manager.overrun {
+            if let Some(overrun) = manager.overrun.take() {
                 result.note(overrun);
+            }
+            if restore_off {
+                if let Err(state) = self.stack.set_login_start(false, manager.unbounded()) {
+                    result.note(if state == LoginStartState::On {
+                        "CortexKit did not start and will start at the next sign-in."
+                    } else {
+                        "CortexKit did not start; whether it starts at the next sign-in could not be read."
+                    });
+                }
             }
             return result;
         }
         let mut result = StackResult::default();
-        remove_marker(self.stack, &mut result);
+        if changes != StateChanges::Neither {
+            remove_marker(self.stack, &mut result);
+        }
         if let Some(overrun) = manager.overrun {
             result.exit = 1;
             result.note(overrun);
@@ -738,6 +990,19 @@ impl LockedStack<'_> {
             ));
         }
         result
+    }
+}
+
+fn window_refusal(window: WindowCheck) -> Option<String> {
+    match window {
+        WindowCheck::NoWindow | WindowCheck::Open => None,
+        WindowCheck::Reverting { id } => Some(format!("window {id} is reverting")),
+        WindowCheck::RevertInterrupted { id } => Some(format!(
+            "window {id} has an interrupted revert; run `ck upgrade --undo` to finish it"
+        )),
+        WindowCheck::Unreadable { id, error } => {
+            Some(format!("window {id} is unreadable: {error}"))
+        }
     }
 }
 
@@ -945,13 +1210,14 @@ impl Stack {
         host: &mut impl Host,
         runner: &mut dyn CommandRunner,
     ) -> StackStatus {
-        // The status timeout governs the daemon wait, not the manager or marker reads.
+        // The status timeout governs the daemon wait, not the manager, marker or login-start reads.
         let (observed, marker) = observe_manager_and_marker(self.platform, runner, &self.root);
+        let login_start = login_start::read(self.platform, &self.paths, runner);
         let budget = Budget::new(clock, timeout);
         let manager = observed
             .as_ref()
             .map_or(ManagerState::Unknown, |job| job.state);
-        let mut report = StackStatus::new(manager, marker);
+        let mut report = StackStatus::new(manager, marker, login_start);
         report.daemon_pid = observed.as_ref().ok().and_then(|job| job.pid);
         report.manager_error = observed.err();
         let list = loop {

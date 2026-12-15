@@ -1,10 +1,12 @@
 use super::{daemon_build, module_build, Build, Control, Intent, Live, Prior};
+use crate::setup::protected::Lifecycle;
 use crate::setup::{runtime, systemd_unit};
 use serde_json::Value;
 use std::path::Path;
 
 pub(in crate::setup) struct SystemControl<'a, R> {
     pub module_control: Option<crate::setup::ModuleControl>,
+    pub lifecycle: Lifecycle,
     pub executable: &'a Path,
     pub connection: Option<&'a Path>,
     pub platform: runtime::RuntimePlatform,
@@ -95,10 +97,22 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
             }));
         }
 
-        if !runtime::observe(self.platform, self.runner)?.live {
+        if !self.daemon_status()?.live {
             return Ok(None);
         }
         self.observe_running_daemon().map(Some)
+    }
+
+    fn daemon_status(&mut self) -> Result<runtime::RuntimeStatus, String> {
+        if !matches!(self.lifecycle, Lifecycle::RestartPreserving(_)) {
+            return runtime::observe(self.platform, self.runner);
+        }
+        let mut status = runtime::observe_preserving_login(self.platform, self.runner)?;
+        // A disabled Windows task can still have a running instance after an explicit run request.
+        if self.platform == runtime::RuntimePlatform::Windows && !status.live {
+            status.live = !self.runner.daemon_processes(&self.paths.daemon)?.is_empty();
+        }
+        Ok(status)
     }
 
     fn observe_running_daemon(&mut self) -> Result<Observation, String> {
@@ -171,13 +185,13 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
 
 impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
     fn daemon_live(&mut self) -> Result<bool, String> {
-        Ok(runtime::observe(self.platform, self.runner)?.live)
+        Ok(self.daemon_status()?.live)
     }
     fn capture(&mut self, module: Option<&str>) -> Result<Prior, String> {
         if module.is_some() {
             return super::capture_with_intent(self, module);
         }
-        let status = runtime::observe(self.platform, self.runner)?;
+        let status = self.daemon_status()?;
         // The registration, liveness and launchd guard must describe the
         // same moment, not a separate preflight before a crash or backoff.
         super::super::registration::refuse_stopped_launch_agent(self.platform, status)?;
@@ -203,12 +217,23 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
                 .module_enabled(module)?
                 .map(|enabled| Intent::Module { enabled })),
             None => Ok(Some(Intent::Daemon {
-                registered: runtime::observe(self.platform, self.runner)?.registered,
+                registered: self.daemon_status()?.registered,
             })),
         }
     }
 
     fn restore_daemon_registration(&mut self, registered: bool) -> Result<(), String> {
+        if let Lifecycle::LeaveStopped(login) = self.lifecycle {
+            if registered {
+                runtime::register_without_start(self.platform, self.paths, self.runner, login)?;
+            }
+            return Ok(());
+        }
+        if let Lifecycle::RestartPreserving(_) = self.lifecycle {
+            // The registration journal restores the definition before activation.
+            // Do not re-register an already launched task or alter its login switch.
+            return Ok(());
+        }
         let observed = runtime::observe(self.platform, self.runner)?;
         if observed.registered == registered {
             return Ok(());
@@ -313,9 +338,12 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
             }
         };
         stopped.or_else(|error| {
-            if runtime::observe(self.platform, self.runner)
-                .is_ok_and(|status| !status.registered && !status.live)
-            {
+            if self.daemon_status().is_ok_and(|status| {
+                !status.live
+                    && (!status.registered
+                        || (self.platform == runtime::RuntimePlatform::Windows
+                            && matches!(self.lifecycle, Lifecycle::RestartPreserving(_))))
+            }) {
                 Ok(())
             } else {
                 Err(error)
@@ -338,6 +366,12 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
     }
 
     fn start(&mut self, module: Option<&str>) -> Result<(), String> {
+        if let Lifecycle::LeaveStopped(login) = self.lifecycle {
+            if module.is_none() {
+                runtime::register_without_start(self.platform, self.paths, self.runner, login)?;
+            }
+            return Ok(());
+        }
         if let Some(module) = module {
             if let Some(control) = &self.module_control {
                 return control
@@ -345,6 +379,12 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
                     .map_err(|error| error.failed(&format!("module start {module}")));
             }
             return self.ck(&["module", "start", module]).map(|_| ());
+        }
+        if let Lifecycle::RestartPreserving(login) = self.lifecycle {
+            if self.platform == runtime::RuntimePlatform::Linux {
+                systemd_unit::verify_fragment(&self.paths.definition, self.runner)?;
+            }
+            return runtime::launch_preserving_login(self.platform, self.paths, self.runner, login);
         }
         if self.platform == runtime::RuntimePlatform::Macos
             && !runtime::observe(self.platform, self.runner)?.registered
@@ -355,6 +395,9 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
     }
 
     fn restart(&mut self, module: Option<&str>) -> Result<(), String> {
+        if self.lifecycle.person_stopped() {
+            return self.start(module);
+        }
         if let Some(module) = module {
             if let Some(control) = &self.module_control {
                 return control
@@ -368,6 +411,15 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
         } else {
             runtime::connected_daemon(self.runner, &self.paths.daemon, self.connection)?
         };
+        if let Lifecycle::RestartPreserving(login) = self.lifecycle {
+            return runtime::restart_preserving_login(
+                self.platform,
+                self.paths,
+                self.runner,
+                old.as_ref(),
+                login,
+            );
+        }
         runtime::restart_via_service_manager_on(
             self.platform,
             &self.paths.definition,
@@ -430,6 +482,7 @@ mod tests {
         let mut journal = Journal::create(&root.join("manifest")).unwrap();
         let mut control = SystemControl {
             module_control: None,
+            lifecycle: Default::default(),
             executable: Path::new("ck"),
             connection: None,
             platform,
@@ -467,6 +520,7 @@ mod tests {
         };
         let mut control = SystemControl {
             module_control: None,
+            lifecycle: Default::default(),
             executable: Path::new("ck"),
             connection: None,
             platform,
@@ -521,6 +575,7 @@ mod tests {
         let path = fixture.join("module");
         let mut control = SystemControl {
             module_control: None,
+            lifecycle: Default::default(),
             executable: Path::new("ck"),
             connection: None,
             platform,
@@ -610,6 +665,7 @@ mod tests {
         let mut manager = Manager::default();
         let mut control = SystemControl {
             module_control: None,
+            lifecycle: Default::default(),
             executable: Path::new("ck"),
             connection: None,
             platform: runtime::RuntimePlatform::current(),
@@ -671,6 +727,7 @@ mod tests {
         };
         let mut system = SystemControl {
             module_control: None,
+            lifecycle: Default::default(),
             executable: Path::new("ck-probe"),
             connection: Some(Path::new("selected.json")),
             platform: runtime::RuntimePlatform::current(),

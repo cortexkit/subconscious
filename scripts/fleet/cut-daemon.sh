@@ -37,7 +37,7 @@ fi
 
 command -v ck >/dev/null || refuse "ck is required to check stack status and the current update"
 if status=$(ck stack status --json); then
-  marker=$(printf '%s' "$status" | python3 -c '
+  state=$(printf '%s' "$status" | python3 -c '
 import json, sys
 
 def unique_keys(pairs):
@@ -52,14 +52,18 @@ def invalid_constant(value):
 s = json.load(sys.stdin, object_pairs_hook=unique_keys, parse_constant=invalid_constant)
 if s["schema"] != "ck.stack.status/v1" or s["stopped_marker"] not in ("absent", "stale", "present", "unknown"):
     raise SystemExit(1)
-print(s["stopped_marker"])
+# A ck that predates login_start never turns the login start off, so its absence means on.
+login = s.get("login_start", "on")
+if login not in ("on", "off", "unknown"):
+    raise SystemExit(1)
+print(s["stopped_marker"], login)
 ' 2>/dev/null) || refuse "ck stack status --json did not return a parseable ck.stack.status/v1 report"
 else
   refuse "ck stack status --json failed (exit $?)"
 fi
-case "$marker" in
-  absent|stale) ;;
-  *) refuse "ck stack status --json reports stopped_marker=$marker; not cutting the daemon" ;;
+case "$state" in
+  'absent on'|'stale on') ;;
+  *) refuse "ck stack status --json reports stopped_marker=${state% *} and login_start=${state##* }; not cutting the daemon; run ck stack start first" ;;
 esac
 
 if update=$(ck upgrade --record-current); then

@@ -24,7 +24,10 @@ impl CommandRunner for Manager {
         }
         assert_eq!(program, "systemctl");
         let result = match args[1].as_str() {
-            "is-enabled" => (self.enabled, String::new()),
+            "is-enabled" => (
+                self.enabled,
+                if self.enabled { "enabled" } else { "" }.into(),
+            ),
             "is-active" => (false, String::new()),
             "show" => (
                 true,
@@ -170,6 +173,7 @@ fn a_loaded_unit_needing_reload_does_not_verify_the_registration() {
     };
     let mut service = Service {
         platform: RuntimePlatform::Linux,
+        lifecycle: Default::default(),
         paths: &paths,
         runner: &mut runner,
     };
@@ -191,6 +195,7 @@ fn a_windows_same_name_registration_needs_a_done_mark() {
     };
     let mut service = Service {
         platform: RuntimePlatform::Windows,
+        lifecycle: Default::default(),
         paths: &paths,
         runner: &mut runner,
     };
@@ -217,6 +222,7 @@ fn undo_after_deregistration_reenables_the_recorded_unit() {
     };
     let mut service = Service {
         platform: RuntimePlatform::Linux,
+        lifecycle: Default::default(),
         paths: &paths,
         runner: &mut runner,
     };
@@ -267,11 +273,12 @@ fn interrupted_unit_move_restores_the_old_definition_and_its_link() {
     };
     let mut service = Service {
         platform: RuntimePlatform::Linux,
+        lifecycle: Default::default(),
         paths: &paths,
         runner: &mut runner,
     };
     inventory.start_transaction().unwrap();
-    move_unit(&mut service, &mut inventory, &old, NEW).unwrap();
+    move_unit(&mut service, &mut inventory, &old, NEW, true).unwrap();
     assert_eq!(service.runner.loaded, paths.definition);
     assert_eq!(fs::read_to_string(&paths.definition).unwrap(), NEW);
     assert!(!old.exists());

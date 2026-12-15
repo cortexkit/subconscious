@@ -24,6 +24,10 @@ pub const MODULE_CONTROL_OP_HEALTH_CHECK: &str = "health.check";
 pub const MODULE_TO_SUBC_OP_CATALOG_UPDATE: &str = "catalog.update";
 pub const MODULE_TO_SUBC_OP_CATALOG_UPDATE_ROLE_DECLARATIONS: &str =
     "catalog.update_role_declarations";
+pub const APP_LAUNCH_SUSPENDED_OP: &str = "app.launch_suspended";
+pub const APP_LAUNCH_SETTLED_OP: &str = "app.launch_settled";
+/// HELLO_ACK capability for daemon-mediated suspended app launches.
+pub const APP_LAUNCH_SUSPENDED_CAPABILITY: &str = "app-launch-suspended/v1";
 
 /// Catalog capability advertised by the module that handles phone presence requests.
 pub const PRESENCE_REQUEST_CAPABILITY: &str = "presence-request/v1";
@@ -325,6 +329,10 @@ pub enum ModuleControlResponse {
 #[serde(tag = "op")]
 #[non_exhaustive]
 pub enum ModuleControlRequestFromModule {
+    #[serde(rename = "app.launch_suspended")]
+    AppLaunchSuspended(AppLaunchSuspended),
+    #[serde(rename = "app.launch_settled")]
+    AppLaunchSettled(AppLaunchSettled),
     /// Ask the daemon whether a stored source may still open its route.
     #[serde(rename = "route.authorize")]
     RouteAuthorize {
@@ -404,6 +412,38 @@ pub enum ModuleControlRequestFromModule {
     /// is a [`crate::fleet_settings::FleetDeliverResponse`].
     #[serde(rename = "config.fleet_deliver")]
     FleetDeliver(crate::fleet_settings::FleetDeliverRequest),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppLaunchSuspended {
+    pub image: String,
+    pub arguments: Vec<String>,
+    pub working_directory: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppLaunchSuspendedReply {
+    pub launch_id: String,
+    pub pid: u32,
+    /// Windows process creation FILETIME, in 100 ns ticks since 1601 UTC.
+    pub creation_time: u64,
+    /// Non-inheritable handle value in the module's process, not the daemon's.
+    pub process_handle: u64,
+    /// Non-inheritable handle value in the module's process, not the daemon's.
+    pub thread_handle: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppLaunchSettled {
+    pub launch_id: String,
+    pub outcome: AppLaunchOutcome,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppLaunchOutcome {
+    Resumed,
+    Terminated,
 }
 
 /// A command's PID and kernel start time in milliseconds since the Unix epoch.

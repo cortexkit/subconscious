@@ -169,6 +169,9 @@ mod tests {
             // LOCALAPPDATA locates the existing per-user safety answer on Windows.
             ("config_gate/safety_asked.rs", 1),
             ("config_store/writer_lock.rs", 1),
+            // CK_STAGING adds the staged-program folder to the containment floor:
+            // the folders app launch refuses. It cannot remove a refused folder.
+            ("control/module_app_launch/windows.rs", 1),
             // `SUPERVISOR_READS_VECTOR_OUTPUT` and `UPDATE_GOLDEN` regenerate the
             // supervisor-reads samples; test-only.
             ("control/supervisor_reads_vectors.rs", 2),

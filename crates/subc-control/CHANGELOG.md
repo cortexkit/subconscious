@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.2
+
+- Require subc-protocol 0.40.4 (Windows app launch bodies).
+
 ## 0.52.1
 
 - Add `AppConfirmAction::ScreenReader` and an optional `AppConfirmReply::window_ms`. Other confirmation replies keep their existing bytes.

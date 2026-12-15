@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "ck-menu"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2",
  "cortexkit-log",
@@ -1507,7 +1507,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1932,7 +1932,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.8.32"
+version = "0.8.33"
 dependencies = [
  "cortexkit-log",
  "cortexkit-store-types",
@@ -3681,7 +3681,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4151,7 +4151,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.1"
+version = "0.52.2"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4184,7 +4184,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.1"
+version = "0.52.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4194,7 +4194,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.149"
+version = "0.24.150"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4247,7 +4247,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.67.3"
+version = "0.67.4"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4344,7 +4344,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.68"
+version = "0.1.69"
 dependencies = [
  "cortexkit-test-support",
  "libc",
@@ -4392,7 +4392,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.3"
+version = "0.40.4"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -4505,7 +4505,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

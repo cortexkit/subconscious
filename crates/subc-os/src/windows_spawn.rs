@@ -4,6 +4,7 @@
 #![allow(unsafe_code)]
 
 mod environment;
+pub mod pending_app;
 mod wait;
 
 pub use environment::{system_locations, Environment};
@@ -38,8 +39,8 @@ use windows_sys::Win32::{
             InitializeProcThreadAttributeList, ResumeThread, TerminateProcess,
             UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
             CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-            STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     },
 };
@@ -384,6 +385,17 @@ pub fn spawn_app<'a>(
     current_dir: &Path,
     creation_flags: u32,
 ) -> io::Result<Child> {
+    spawn_app_with_jobs(program, args, environment, current_dir, creation_flags, &[])
+}
+
+fn spawn_app_with_jobs<'a>(
+    program: &Path,
+    args: impl IntoIterator<Item = &'a OsStr>,
+    environment: &Environment,
+    current_dir: &Path,
+    creation_flags: u32,
+    jobs: &[RawHandle],
+) -> io::Result<Child> {
     let program = std::path::absolute(program)?;
     let mut command_line = command_line(program.as_os_str(), args)?;
     let mut application = wide_without_nul(program.as_os_str())?;
@@ -395,7 +407,7 @@ pub fn spawn_app<'a>(
     let nul = null_device(GENERIC_READ | GENERIC_WRITE)?;
     let handles = [nul.as_raw_handle()];
     let mitigations = APP_MITIGATIONS;
-    let mut attributes = Attributes::with_mitigations(&handles, Some(&mitigations))?;
+    let mut attributes = Attributes::with_app_policy(&handles, Some(&mitigations), jobs)?;
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -600,20 +612,22 @@ struct Attributes<'a> {
     storage: Vec<usize>,
     _handles: &'a [RawHandle],
     _mitigations: Option<&'a u64>,
+    _jobs: &'a [RawHandle],
 }
 
 impl<'a> Attributes<'a> {
     fn new(handles: &'a [RawHandle]) -> io::Result<Self> {
-        Self::with_mitigations(handles, None)
+        Self::with_app_policy(handles, None, &[])
     }
 
     /// The explicit inherited-handle list and, when given, process creation
-    /// mitigation policy flags (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`).
-    fn with_mitigations(
+    /// mitigation policy and jobs to which the child belongs at creation.
+    fn with_app_policy(
         handles: &'a [RawHandle],
         mitigations: Option<&'a u64>,
+        jobs: &'a [RawHandle],
     ) -> io::Result<Self> {
-        let count = 1 + u32::from(mitigations.is_some());
+        let count = 1 + u32::from(mitigations.is_some()) + u32::from(!jobs.is_empty());
         let mut bytes = 0;
         // SAFETY: A null list is the documented size query.
         unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes) };
@@ -632,7 +646,26 @@ impl<'a> Attributes<'a> {
             storage,
             _handles: handles,
             _mitigations: mitigations,
+            _jobs: jobs,
         };
+        if !jobs.is_empty() {
+            // SAFETY: The initialized list has room for this attribute and the
+            // job handles stay live until the list is deleted.
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    list.as_mut_ptr(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                    jobs.as_ptr().cast(),
+                    size_of_val(jobs),
+                    null_mut(),
+                    null(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
         if let Some(policy) = mitigations {
             // SAFETY: The list is initialized with room for this attribute,
             // and the policy value lives as long as the list.

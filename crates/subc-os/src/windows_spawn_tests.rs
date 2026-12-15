@@ -28,7 +28,7 @@ const ARGV: &str = "SUBC_TEST_WINDOWS_SPAWN_ARGV";
 const WAIT: Duration = Duration::from_secs(15);
 
 #[path = "windows_spawn_probe_tests.rs"]
-mod probe;
+pub(super) mod probe;
 use probe::{current_token, token_summary, unprivileged_probe, unprivileged_sealed_copy_probe};
 
 #[test]

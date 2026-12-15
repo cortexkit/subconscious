@@ -1793,6 +1793,63 @@ to a module that lists it.
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |
 | `operator.confirm` | Request | Ask the person at the machine to confirm one in-flight write (section 5.1). |
+| `app.launch_suspended` | Request | On Windows, start a desktop app suspended and transfer limited process and thread handles to Browser and Computer Use. |
+| `app.launch_settled` | Request | Report whether the module resumed or terminated that launch. |
+
+**Windows desktop app launches.** On Windows, a ready daemon advertises
+`app-launch-suspended/v1` in `HELLO_ACK.subc_capabilities` only for the current
+verified Browser and Computer Use registration. The module uses its legacy in-job
+launch only when that capability is absent. Once advertised, every refusal is
+returned to the caller; no error reply triggers fallback. Non-Windows daemons
+refuse either operation with `unsupported_platform`. These operations do not
+change `app.open`.
+
+Only Browser and Computer Use may ask from its current supervised registration
+channel. A legacy TCP registration cannot use these operations: its launch nonce
+does not prove the connection belongs to the recorded process. Windows captures
+that proof on the local named pipe, which does not accept module registrations.
+On channel 0 of the supervised registration, send
+`{"op":"app.launch_suspended","image":"…","arguments":[],"working_directory":"…"}`
+with absolute image and working directory paths. The reply contains `launch_id`,
+`pid`, `creation_time` (Windows FILETIME ticks), `process_handle`, and
+`thread_handle`. The two non-inheritable handles are valid only in the requesting
+module process; it owns and closes them. The process handle grants
+`PROCESS_QUERY_LIMITED_INFORMATION`, `SYNCHRONIZE`, `PROCESS_TERMINATE` and
+`PROCESS_QUERY_INFORMATION`. The last right lets the module compare the mapped
+image through `ProcessImageFileMapping` using its own executable handle with
+`FILE_EXECUTE | SYNCHRONIZE` access. Application policy remains with the
+module. The daemon refuses an image in the user's temp folder, CortexKit's data,
+config or staging folders, or the requesting module's data folder with
+`image_not_allowed` naming the matching rule. It also refuses files with more
+than one hard link: the held handle reports the opened name, not all its aliases.
+It checks final paths and confirms that the held executable is the image actually
+mapped into the suspended process.
+
+The folder check is narrow, not a guarantee. On Windows, modules run with the
+person's own account rights, so a compromised Browser and Computer Use could save
+a program in another folder, such as Downloads, and ask for it; such a module can
+already start programs in other ways. The protections are these: only Browser and
+Computer Use's verified registration can ask, its app policy offers only Start
+menu apps without arguments and excludes script hosts such as Command Prompt and
+PowerShell, the person approves each app before agents use it, and the daemon
+logs every launch with its image, requester and outcome.
+
+The daemon creates the app outside its root job and the module's job, atomically
+placing it in a fresh per-launch job with kill-on-close. Descendants stay in the
+job unless they explicitly request breakaway. The module checks the
+app, then resumes it or terminates it with the supplied handles. On the same
+registration, send `{"op":"app.launch_settled","launch_id":"…","outcome":"resumed"}`
+or use `"outcome":"terminated"`. Success replies with `{}`. Settle, connection
+loss, graceful shutdown, and the 30-second deadline reconcile the actual state:
+cleanup ends an app that is still suspended, or clears the pending job's kill
+limit for a running app.
+Windows retains job membership after release; membership alone does not mean the
+app is in the daemon's or module's job. If the daemon exits abruptly after the module
+resumes the app but before the daemon releases the pending job, Windows closes
+that app too. The daemon records the launch before replying and sweeps pending
+records at startup, checking process and primary-thread identity before cleanup.
+If the matching process is still alive but the daemon cannot safely end it,
+the daemon warns and keeps its record. The daemon logs refusals without arguments.
 
 **Live provider role updates.** A named operation's read/mutate kind is fixed
 for the life of its registration. `catalog.update` may add or remove management

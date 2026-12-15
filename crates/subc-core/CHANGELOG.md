@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.150
+
+- Use subc-daemon 0.67.4 (Windows app launches for Browser and Computer Use outlive its restart), subc-protocol 0.40.4 and subc-os 0.1.69.
+
 ## 0.24.149
 
 - Accept both `screen_reader_actions` values in the offline daemon-settings check used for module control. Use subc-daemon 0.67.3, subc-control 0.52.1 and subc-client-rs 0.52.1.

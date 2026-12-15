@@ -53,10 +53,37 @@ fn windows_spawn_probe_fixture() {
         "process" => format!("{:?}", process_probe(id.parse().unwrap())),
         "thread" => format!("{:?}", thread_probe(id.parse().unwrap())),
         "sealed-copy" => format!("{:?}", sealed_copy_probe(std::path::Path::new(id))),
+        "pending-app-sweep" => sweep_pending_app(id),
         _ => panic!("unknown probe target {target}"),
     };
     let token = token_summary(&current_token(TOKEN_QUERY));
     fs::write(out, format!("{results}\n{token}")).unwrap();
+}
+
+fn sweep_pending_app(target: &str) -> String {
+    use crate::windows_spawn::pending_app::{sweep, Birth, SweepOutcome};
+    let [pid, creation_time, thread_id, thread_creation_time] =
+        target.split(',').collect::<Vec<_>>().try_into().unwrap();
+    let result = sweep(Birth {
+        pid: pid.parse().unwrap(),
+        creation_time: creation_time.parse().unwrap(),
+        thread_id: thread_id.parse().unwrap(),
+        thread_creation_time: thread_creation_time.parse().unwrap(),
+    });
+    match result {
+        Ok(SweepOutcome::Blocked(error)) => format!("blocked:{:?}", error.raw_os_error()),
+        _ => format!("{result:?}"),
+    }
+}
+
+pub(in crate::windows_spawn) fn unprivileged_pending_app_sweep(
+    birth: crate::windows_spawn::pending_app::Birth,
+) -> String {
+    unprivileged_probe_target(&format!(
+        "pending-app-sweep:{},{},{},{}",
+        birth.pid, birth.creation_time, birth.thread_id, birth.thread_creation_time
+    ))
+    .results
 }
 
 /// Try to change a sealed launch copy and its folder: plant a file and a

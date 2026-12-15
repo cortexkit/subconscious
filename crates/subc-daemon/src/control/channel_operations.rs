@@ -12,6 +12,7 @@
 //! | `catalog.update`, `catalog.update_role_declarations`, `activity.record` | yes | yes | yes |
 //! | `claim.mint` | yes | yes | yes |
 //! | `operator.confirm` | yes | yes | yes |
+//! | `app.launch_suspended`, `app.launch_settled` | only the verified requesting module | no | no |
 //! | `scope.sync`, `scope.apply` | yes | no | no |
 //! | `scope.describe`, `scope.watch` | yes | yes | yes |
 //! | `route.authorize` | yes | no | no |
@@ -56,6 +57,10 @@ pub(super) const REGISTRATION_OPERATIONS: &[&str] = &[
     ops::ACTIVITY_RECORD,
     "claim.mint",
     "operator.confirm",
+    #[cfg(windows)]
+    subc_protocol::session::APP_LAUNCH_SUSPENDED_OP,
+    #[cfg(windows)]
+    subc_protocol::session::APP_LAUNCH_SETTLED_OP,
     SCOPE_SYNC_OP,
     SCOPE_APPLY_OP,
     SCOPE_DESCRIBE_OP,

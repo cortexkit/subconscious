@@ -138,6 +138,7 @@ mod scopes;
 #[cfg(test)]
 use scopes::ScopeOutcomeCounts;
 
+pub(crate) mod module_app_launch;
 mod module_operations;
 use module_operations::is_known_module_request_op;
 use module_operations::manifest_concurrency;
@@ -290,6 +291,8 @@ pub struct ControlHandler {
     /// Central storage policy. When set, each registering module receives its
     /// resolved storage descriptor in HELLO_ACK; `None` leaves the field absent.
     storage_config: Option<crate::daemon_config::StorageConfig>,
+    #[cfg(windows)]
+    pub(crate) pending_app_launches: Option<Arc<module_app_launch::PendingLaunches>>,
     safety_data_directory: PathBuf,
     /// The machine id established at boot, served on every HELLO_ACK and on
     /// `server.describe`. Fixed for the daemon's lifetime: `ck machine adopt`
@@ -546,6 +549,8 @@ impl ControlHandler {
             route_bind_breaker_cooldown: DEFAULT_ROUTE_BIND_BREAKER_COOLDOWN,
             health_probe_timeout: DEFAULT_HEALTH_PROBE_TIMEOUT,
             storage_config: None,
+            #[cfg(windows)]
+            pending_app_launches: None,
             safety_data_directory: crate::config_gate::default_safety_data_directory(),
             machine_id: None,
             admission_facts_carrier_module_id: None,
@@ -1049,6 +1054,17 @@ impl ControlHandler {
                 .map_err(RouterError::Forwarding)?
                 .is_some();
             if !registered && frame.header.ty != FrameType::Hello {
+                if frame.header.ty == FrameType::Request
+                    && serde_json::from_slice::<ControlOpProbe>(&frame.body)
+                        .is_ok_and(|probe| module_app_launch::is_op(&probe.op))
+                {
+                    self.audit_app_launch_refusal(
+                        ctx.connection_id,
+                        &frame,
+                        "claim_hello_required",
+                        "prefix registration is not established",
+                    );
+                }
                 return self
                     .refuse_claim_connection(ctx, &frame, "claim_hello_required")
                     .await;
@@ -1065,20 +1081,28 @@ impl ControlHandler {
                 return result;
             }
             if registered && frame.header.ty == FrameType::Request {
-                let allowed =
-                    serde_json::from_slice::<ControlOpProbe>(&frame.body).is_ok_and(|probe| {
-                        matches!(
-                            probe.op.as_str(),
-                            "catalog.update"
-                                | "catalog.update_role_declarations"
-                                | "scope.describe"
-                                | "scope.watch"
-                                | "supervisor.live_roots"
-                                | subc_protocol::policy_root::GET_OP
-                                | "activity.record"
-                        )
-                    });
+                let probe = serde_json::from_slice::<ControlOpProbe>(&frame.body).ok();
+                let allowed = probe.as_ref().is_some_and(|probe| {
+                    matches!(
+                        probe.op.as_str(),
+                        "catalog.update"
+                            | "catalog.update_role_declarations"
+                            | "scope.describe"
+                            | "scope.watch"
+                            | "supervisor.live_roots"
+                            | subc_protocol::policy_root::GET_OP
+                            | "activity.record"
+                    )
+                });
                 if !allowed {
+                    if probe.is_some_and(|probe| module_app_launch::is_op(&probe.op)) {
+                        self.audit_app_launch_refusal(
+                            ctx.connection_id,
+                            &frame,
+                            channel_operations::CLAIM_OPERATION_NOT_ALLOWED,
+                            "prefix registrations have only brokered module operations",
+                        );
+                    }
                     return Ok(vec![control_error_frame(
                         &frame,
                         channel_operations::CLAIM_OPERATION_NOT_ALLOWED,
@@ -1265,6 +1289,9 @@ impl ControlHandler {
                     self.record_control_usage(ctx.connection_id, &probe.op);
                 }
                 let claim_present = op.as_ref().is_some_and(|probe| probe.op == "claim.present");
+                let module_app_launch = op
+                    .as_ref()
+                    .is_some_and(|probe| module_app_launch::is_op(&probe.op));
                 if let Some(refusal) = self.recovery_request_refusal(
                     ctx,
                     &frame,
@@ -1275,6 +1302,9 @@ impl ControlHandler {
                         return self
                             .refuse_claim_connection(ctx, &frame, "config_gated")
                             .await;
+                    }
+                    if module_app_launch {
+                        self.audit_app_launch_guard_refusal(ctx.connection_id, &frame, &refusal);
                     }
                     return Ok(vec![refusal]);
                 }
@@ -1289,7 +1319,15 @@ impl ControlHandler {
                     &frame,
                     op.as_ref().map(|probe| probe.op.as_str()),
                 )? {
+                    if module_app_launch {
+                        self.audit_app_launch_guard_refusal(ctx.connection_id, &frame, &refusal);
+                    }
                     return Ok(vec![refusal]);
+                }
+                if module_app_launch {
+                    return self
+                        .handle_module_app_launch(ctx.connection_id, frame)
+                        .await;
                 }
                 if let Some(probe) = op.as_ref().filter(|probe| policy_root::is_op(&probe.op)) {
                     return self.handle_policy_root(ctx, frame, &probe.op).await;
@@ -1745,6 +1783,8 @@ impl ControlHandler {
             (module_id, routes, reason, drained, terminal)
         });
         let registrations = self.deregister_connection(connection_id, end_reason);
+        #[cfg(windows)]
+        self.module_app_launch_disconnected(connection_id);
         // Read before teardown: the spawn whose registration this connection
         // was. Its registration ending is an authority change for it.
         let ended_authority = self

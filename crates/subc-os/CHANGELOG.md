@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.69
+
+- Add Windows suspended app creation with held-file identity checks, per-launch job containment, and restricted handle transfer to a recorded process. The retained executable is opened with execute access for the mapped-image comparison, and the requester gets only the extra process query right it needs to repeat that comparison.
+- Refuse multiply linked Windows app executables, keep descendants in the pending job unless they ask to break away, and distinguish surviving protected apps from missing processes at startup.
+- Open the retained executable with execute access for the Windows mapped-image comparison and give the requester only the additional process query right needed to repeat that comparison.
+
 ## 0.1.68
 
 - Add `bundle_fingerprint::BundleFingerprint` (Linux and macOS): a bounded, symlink-safe hash of every entry's path, type, device, inode, size, mtime, ctime and link target in a directory tree, for detecting any change to an app bundle.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.2
+
+- Require subc-protocol 0.40.4 and subc-os 0.1.69.
+
 ## 0.52.1
 
 - Add `SubcConsumer::app_confirm_screen_reader` and `AppConfirmScreenReaderOutcome` so Alfonso Desktop can read how long it may reuse a local check. Existing `app_confirm` outcomes are unchanged.

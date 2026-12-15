@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.1
+
+- Add `AppConfirmAction::ScreenReader` and an optional `AppConfirmReply::window_ms`. Other confirmation replies keep their existing bytes.
+
 ## 0.52.0
 
 - Add `ConfigThrough::Fleet` (`"fleet"` on the wire) to preview defaults plus the applied fleet layer without local settings. `ConfigThrough` is now non-exhaustive; downstream matches need a wildcard arm.

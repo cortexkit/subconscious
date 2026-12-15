@@ -156,7 +156,25 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         reply["entries"][0]["matched_levels"],
         json!(["open", "balanced", "careful"])
     );
-    assert_eq!(reply["entries"][5]["display_name"], MODULES[0]);
+    assert_eq!(reply["entries"][6]["display_name"], MODULES[0]);
+    let screen_reader = reply["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "/screen_reader_actions")
+        .unwrap();
+    for level in ["open", "balanced", "careful"] {
+        assert_eq!(
+            screen_reader["levels"][level]["value"],
+            "one_check_per_window"
+        );
+        assert_eq!(screen_reader["levels"][level]["direction"], "same");
+    }
+    assert_eq!(
+        screen_reader["levels"]["locked"]["value"],
+        "check_each_action"
+    );
+    assert_eq!(screen_reader["levels"]["locked"]["direction"], "tightens");
     let settings = reply["entries"]
         .as_array()
         .unwrap()
@@ -216,7 +234,7 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     let [plan]: [ConfigPlanView; 1] = views(&reply).try_into().unwrap();
     assert!(plan.refusals.is_empty());
     assert!(!plan.unstamped);
-    assert_eq!(plan.plan.changeset.fields.len(), 7);
+    assert_eq!(plan.plan.changeset.fields.len(), 8);
     assert_eq!(
         plan.field_directions.len(),
         plan.plan.changeset.fields.len()
@@ -229,7 +247,7 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         assert_eq!(direction.module_id, field.module_id);
         assert_eq!(direction.project_id, field.project_id);
         assert_eq!(direction.path, field.path);
-        if field.path == "/confirm" {
+        if matches!(field.path.as_str(), "/confirm" | "/screen_reader_actions") {
             assert_eq!(
                 direction.direction,
                 subc_control::config::FieldDirection::Tightens
@@ -256,7 +274,7 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     for (plan, (module, count)) in
         plans
             .iter()
-            .zip([("daemon", 5), (MODULES[0], 1), (MODULES[1], 1)])
+            .zip([("daemon", 6), (MODULES[0], 1), (MODULES[1], 1)])
     {
         assert!(plan.unstamped);
         assert!(plan.refusals.is_empty());
@@ -280,6 +298,10 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         assert_eq!(reviewed.try_recv().unwrap(), module);
     }
     assert!(reviewed.try_recv().is_err());
+    assert_eq!(
+        rig.owner.active_screen_reader_actions(),
+        crate::daemon_config::ScreenReaderActions::CheckEachAction
+    );
     samples.push((
         "plan-level-unstamped.json".into(),
         json!({"request":locked(),"reply":sample_reply(reply, &rig)}),

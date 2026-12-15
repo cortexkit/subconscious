@@ -22,11 +22,11 @@ mod stand_in;
 pub mod test_support;
 pub use activity::*;
 pub use consumer::{
-    is_retryable_route_open_code, AppConfirmOutcome, AppOpenError, CallError, CallOptions,
-    CallReply, CancelHandle, CancelOutcome, CatalogList, CatalogSubscription, CloseRouteOptions,
-    ConfigApplyResponse, ConfigEdit, ConfigEditAction, ConfigFileError, ConfigFileErrorLayer,
-    ConfigModule, ConfigModulesResponse, ConfigPlanRefusal, ConfigPlanView,
-    ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
+    is_retryable_route_open_code, AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError,
+    CallError, CallOptions, CallReply, CancelHandle, CancelOutcome, CatalogList,
+    CatalogSubscription, CloseRouteOptions, ConfigApplyResponse, ConfigEdit, ConfigEditAction,
+    ConfigFileError, ConfigFileErrorLayer, ConfigModule, ConfigModulesResponse, ConfigPlanRefusal,
+    ConfigPlanView, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
     ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSafetyLevelsResponse,
     ConfigSafetyQuestionResponse, ConfigSchemaResponse, ConfigSettingsLayer, ConfigShowResponse,
     ConfigStatus, ConfigSubscription, ConfigThrough, ConfigWatchEvent, ConnectionFacts,

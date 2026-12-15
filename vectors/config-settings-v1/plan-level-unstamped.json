@@ -4,7 +4,7 @@
     "plans": [
       {
         "base_revision": 0,
-        "digest": "sha256:9192cbfb9bd117cc109586b99d9dfd7f4d0e856ac7c5a472f9d310ff83e76ee3",
+        "digest": "sha256:69262dd6489b2b481b308a75a457c88ff39893c4ecb81921a2b3126caf6f23b7",
         "plan": {
           "active_generations": {},
           "base_generation": 0,
@@ -16,7 +16,7 @@
                 "unstamped": true,
                 "write_back": [
                   {
-                    "candidate_digest": "sha256:ed03de96b2bfcae4c40aa5b0e868cbd2bf5bf13a730dfb1dc5bb264b964f04d7",
+                    "candidate_digest": "sha256:ad5efaf632e3b09797ba582c5c23413c6429224a5eddee53727a04aae3a921a1",
                     "expected": {
                       "state": "absent"
                     },
@@ -81,6 +81,7 @@
                         "confirm_update_undo": true,
                         "dangerous_from_terminal": "refuse",
                         "routine_actions": "prompt",
+                        "screen_reader_actions": "check_each_action",
                         "settings_changes": "prompt_always"
                       }
                     }
@@ -154,6 +155,23 @@
                 },
                 "old_source": "default",
                 "path": "/routine_actions",
+                "project_id": null,
+                "reasons": []
+              },
+              {
+                "apply": "live",
+                "module_id": "daemon",
+                "new": {
+                  "kind": "value",
+                  "value": "check_each_action"
+                },
+                "new_source": "user",
+                "old": {
+                  "kind": "value",
+                  "value": "one_check_per_window"
+                },
+                "old_source": "default",
+                "path": "/screen_reader_actions",
                 "project_id": null,
                 "reasons": []
               },

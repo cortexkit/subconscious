@@ -72,6 +72,24 @@
         "locked": {"value": "prompt", "line": "Routine actions like renaming an agent ask you, even in the app"}
       }
     },
+    "screen_reader_actions": {
+      "type": "string",
+      "title": "Screen-reader actions",
+      "description": "Whether Alfonso Desktop can reuse a local check for screen-reader actions.",
+      "oneOf": [
+        {"const": "one_check_per_window", "title": "Allow one check for 15 minutes"},
+        {"const": "check_each_action", "title": "Check each action"}
+      ],
+      "default": "one_check_per_window",
+      "x-ck-bound": "raise_only",
+      "x-ck-ordering": ["one_check_per_window", "check_each_action"],
+      "x-ck-safety": {
+        "open": {"value": "one_check_per_window", "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes"},
+        "balanced": {"value": "one_check_per_window", "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes"},
+        "careful": {"value": "one_check_per_window", "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes"},
+        "locked": {"value": "check_each_action", "line": "Every screen-reader action in Alfonso Desktop asks you"}
+      }
+    },
     "dangerous_from_terminal": {
       "type": "string",
       "title": "Dangerous actions from the terminal",

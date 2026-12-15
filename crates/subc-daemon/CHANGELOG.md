@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.67.3
+
+- Confirm screen-reader actions from trusted Alfonso Desktop with a local check. The live `screen_reader_actions` setting lets the app reuse a check for up to 15 minutes by default; Locked requires a check for each action.
+
 ## 0.67.2
 
 - Add settings samples for overriding a daily spending limit without changing its shared monthly sibling, removing that override, and saving an empty or identical local copy of a shared project map.

@@ -17,6 +17,17 @@ pub enum AppConfirmAction {
         targets: AppConfirmTargets,
         summary: String,
     },
+    /// Confirm a screen-reader action in Alfonso Desktop.
+    ScreenReader {
+        summary: String,
+        /// Ask whether the check can also cover subsequent screen-reader actions.
+        #[serde(default, skip_serializing_if = "is_false")]
+        reuse: bool,
+    },
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// The scope of an approval requested with `AppConfirmAction::ApproveGrant`.
@@ -113,6 +124,9 @@ open_string_enum! {
 pub struct AppConfirmReply {
     op: AppConfirmOp,
     pub outcome: AppConfirmReplyOutcome,
+    /// Present only for `screen_reader`; zero means the confirmation is single-use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_ms: Option<u64>,
 }
 
 impl AppConfirmReply {
@@ -120,6 +134,14 @@ impl AppConfirmReply {
         Self {
             op: AppConfirmOp::Confirm,
             outcome: AppConfirmReplyOutcome::Confirmed,
+            window_ms: None,
+        }
+    }
+
+    pub fn confirmed_with_window(window_ms: u64) -> Self {
+        Self {
+            window_ms: Some(window_ms),
+            ..Self::confirmed()
         }
     }
 }
@@ -128,4 +150,56 @@ impl AppConfirmReply {
 enum AppConfirmOp {
     #[serde(rename = "app.confirm")]
     Confirm,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_confirm_screen_reader_reuse_defaults_to_false() {
+        for (request, reuse) in [
+            (
+                r#"{"op":"app.confirm","action":"screen_reader","summary":"Send a message"}"#,
+                false,
+            ),
+            (
+                r#"{"op":"app.confirm","action":"screen_reader","summary":"Send a message","reuse":false}"#,
+                false,
+            ),
+            (
+                r#"{"op":"app.confirm","action":"screen_reader","summary":"Send a message","reuse":true}"#,
+                true,
+            ),
+        ] {
+            let request: AppConfirmRequest = serde_json::from_str(request).unwrap();
+            assert_eq!(
+                request.action,
+                AppConfirmAction::ScreenReader {
+                    summary: "Send a message".into(),
+                    reuse,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn app_confirm_reply_distinguishes_zero_window_from_absence() {
+        for (reply, wire) in [
+            (
+                AppConfirmReply::confirmed(),
+                r#"{"op":"app.confirm","outcome":"confirmed"}"#,
+            ),
+            (
+                AppConfirmReply::confirmed_with_window(0),
+                r#"{"op":"app.confirm","outcome":"confirmed","window_ms":0}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&reply).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_str::<AppConfirmReply>(wire).unwrap(),
+                reply
+            );
+        }
+    }
 }

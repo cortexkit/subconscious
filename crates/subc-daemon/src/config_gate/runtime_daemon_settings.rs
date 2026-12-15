@@ -1,6 +1,7 @@
 use super::*;
 use crate::config_gate::capture::{CapturedFile, UserFileMetadata};
 use crate::config_gate::daemon_settings::{self, ActiveDaemonSettings, DAEMON_SETTINGS_MODULE};
+use crate::daemon_config::ScreenReaderActions;
 use subc_control::config::ConfigPlanRefusal;
 
 #[cfg(test)]
@@ -66,6 +67,13 @@ impl RuntimeOwner {
         self.published.read().map_or_else(
             |_| daemon_settings::active_settings(None),
             |view| view.daemon_settings,
+        )
+    }
+
+    pub(crate) fn active_screen_reader_actions(&self) -> ScreenReaderActions {
+        self.published.read().map_or_else(
+            |_| daemon_settings::screen_reader_actions(None),
+            |view| view.screen_reader_actions,
         )
     }
 

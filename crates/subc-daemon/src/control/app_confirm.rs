@@ -2,10 +2,15 @@ use super::{
     control_error_body_frame, control_error_frame, control_response_body_frame, ControlHandler,
     RouteCtx, RouterError,
 };
-use crate::{operator_apps::COMPILED_APP, operator_confirm::DeclineKey};
+use crate::{
+    daemon_config::ScreenReaderActions, operator_apps::COMPILED_APP, operator_confirm::DeclineKey,
+};
 use subc_config::safety_line_forbidden;
 use subc_control::{ops, AppConfirmAction, AppConfirmReply, AppConfirmRequest, AppConfirmTargets};
 use subc_protocol::{error_codes, ErrorBody, Frame};
+
+const MAX_SUMMARY_CHARS: usize = 200;
+const SCREEN_READER_WINDOW_MS: u64 = 15 * 60 * 1000;
 
 impl ControlHandler {
     pub(super) async fn handle_app_confirm(
@@ -32,18 +37,31 @@ impl ControlHandler {
         let Ok(request) = serde_json::from_slice::<AppConfirmRequest>(&frame.body) else {
             return Ok(vec![invalid_action(&frame)?]);
         };
-        let text = match request.action {
-            AppConfirmAction::DeleteAccount => "delete your CortexKit account.".to_owned(),
+        let (mut text, screen_reader_reuse) = match request.action {
+            AppConfirmAction::DeleteAccount => ("delete your CortexKit account.".to_owned(), None),
             AppConfirmAction::ApproveForComputer { computer, summary }
-                if valid_prompt_value(&computer, 64) && valid_prompt_value(&summary, 200) =>
+                if valid_prompt_value(&computer, 64)
+                    && valid_prompt_value(&summary, MAX_SUMMARY_CHARS) =>
             {
-                format!("approve a request from {computer}: {summary}")
+                (
+                    format!("approve a request from {computer}: {summary}"),
+                    None,
+                )
             }
             AppConfirmAction::ApproveGrant { targets, summary } => {
                 match grant_prompt(&targets, &summary) {
-                    Ok(text) => text,
+                    Ok(text) => (text, None),
                     Err(refusal) => return Ok(vec![refusal.frame(&frame)?]),
                 }
+            }
+            AppConfirmAction::ScreenReader { summary, reuse } => {
+                if !valid_prompt_text(&summary) {
+                    return Ok(vec![invalid_action(&frame)?]);
+                }
+                if let Err(refusal) = check_summary_length(&summary) {
+                    return Ok(vec![refusal.frame(&frame)?]);
+                }
+                (summary, Some(reuse))
             }
             _ => return Ok(vec![invalid_action(&frame)?]),
         };
@@ -51,6 +69,10 @@ impl ControlHandler {
         // A build can be untrusted while caller identity is being resolved.
         if !self.has_app_confirm_mark(ctx) {
             return Ok(vec![refusal()?]);
+        }
+        let offer_window = screen_reader_reuse == Some(true) && self.screen_reader_window_allowed();
+        if offer_window {
+            text.push_str(", and allow screen-reader actions in Alfonso Desktop for 15 minutes");
         }
         let outcome = self
             .forwarding
@@ -66,11 +88,30 @@ impl ControlHandler {
         if outcome.code != "confirmed" {
             return Ok(vec![outcome.frame(&frame)]);
         }
+        let reply = if screen_reader_reuse.is_some() {
+            // Tightening the live setting while the prompt is open cancels the offer.
+            let window_ms = if offer_window && self.screen_reader_window_allowed() {
+                SCREEN_READER_WINDOW_MS
+            } else {
+                0
+            };
+            AppConfirmReply::confirmed_with_window(window_ms)
+        } else {
+            AppConfirmReply::confirmed()
+        };
         Ok(vec![control_response_body_frame(
             &frame,
-            &AppConfirmReply::confirmed(),
+            &reply,
             ops::APP_CONFIRM,
         )?])
+    }
+
+    fn screen_reader_window_allowed(&self) -> bool {
+        self.config_runtime
+            .as_ref()
+            .map(|owner| owner.active_screen_reader_actions())
+            .unwrap_or_default()
+            == ScreenReaderActions::OneCheckPerWindow
     }
 
     fn has_app_confirm_mark(&self, ctx: &RouteCtx) -> bool {
@@ -88,25 +129,25 @@ fn valid_prompt_text(value: &str) -> bool {
     !value.is_empty() && value.trim() == value && !value.chars().any(safety_line_forbidden)
 }
 
-fn grant_prompt(targets: &AppConfirmTargets, summary: &str) -> Result<String, GrantRefusal> {
+fn grant_prompt(targets: &AppConfirmTargets, summary: &str) -> Result<String, PromptRefusal> {
     if !valid_prompt_text(summary) {
-        return Err(GrantRefusal::Malformed);
+        return Err(PromptRefusal::Malformed);
     }
     let target_text = match targets {
         AppConfirmTargets::ThisComputer => "this computer".into(),
         AppConfirmTargets::EveryComputer => "every computer".into(),
         AppConfirmTargets::Names(names) => {
             let Some((last, first)) = names.split_last() else {
-                return Err(GrantRefusal::Malformed);
+                return Err(PromptRefusal::Malformed);
             };
             if names.iter().any(|name| !valid_prompt_text(name)) {
-                return Err(GrantRefusal::Malformed);
+                return Err(PromptRefusal::Malformed);
             }
             if names.len() > 6 {
-                return Err(GrantRefusal::TooManyTargets);
+                return Err(PromptRefusal::TooManyTargets);
             }
             if names.iter().any(|name| name.chars().count() > 64) {
-                return Err(GrantRefusal::TargetTooLong);
+                return Err(PromptRefusal::TargetTooLong);
             }
             if first.is_empty() {
                 last.clone()
@@ -119,23 +160,28 @@ fn grant_prompt(targets: &AppConfirmTargets, summary: &str) -> Result<String, Gr
         } => {
             format!("the {count} computers listed in the app")
         }
-        AppConfirmTargets::Count { count: 65.. } => return Err(GrantRefusal::TooManyTargets),
-        _ => return Err(GrantRefusal::Malformed),
+        AppConfirmTargets::Count { count: 65.. } => return Err(PromptRefusal::TooManyTargets),
+        _ => return Err(PromptRefusal::Malformed),
     };
-    if summary.chars().count() > 200 {
-        return Err(GrantRefusal::SummaryTooLong);
-    }
+    check_summary_length(summary)?;
     Ok(format!("Approve on {target_text}: {summary}"))
 }
 
-enum GrantRefusal {
+fn check_summary_length(summary: &str) -> Result<(), PromptRefusal> {
+    if summary.chars().count() > MAX_SUMMARY_CHARS {
+        return Err(PromptRefusal::SummaryTooLong);
+    }
+    Ok(())
+}
+
+enum PromptRefusal {
     Malformed,
     TooManyTargets,
     TargetTooLong,
     SummaryTooLong,
 }
 
-impl GrantRefusal {
+impl PromptRefusal {
     fn frame(self, frame: &Frame) -> Result<Frame, RouterError> {
         let (reason, message) = match self {
             Self::Malformed => return invalid_action(frame),

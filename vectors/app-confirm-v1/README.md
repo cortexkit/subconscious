@@ -2,8 +2,9 @@
 
 These channel-0 JSON bodies omit the frame headers. Only a trusted Alfonso
 Desktop connection can request a local prompt. The daemon owns the prompt
-text and supports `delete_account`, `approve_for_computer`, and `approve_grant`.
-Vector revision `app-confirm-v1-v1.2` adds the `approve_grant` requests and refusals.
+text and supports `delete_account`, `approve_for_computer`, `approve_grant`,
+and `screen_reader`. Vector revision `app-confirm-v1-v1.3` adds the
+`screen_reader` requests and replies.
 
 | File | What it shows |
 | --- | --- |
@@ -18,6 +19,11 @@ Vector revision `app-confirm-v1-v1.2` adds the `approve_grant` requests and refu
 | `app-confirm-approve-grant-too-many-targets.json` | `invalid_request` for more than six names or a count over 64. |
 | `app-confirm-approve-grant-target-too-long.json` | `invalid_request` for a name over 64 Unicode scalars. |
 | `app-confirm-approve-grant-summary-too-long.json` | `invalid_request` for a summary over 200 Unicode scalars. |
+| `app-confirm-screen-reader-request.json` | Confirm a screen-reader action without requesting reuse. |
+| `app-confirm-screen-reader-reuse-request.json` | Confirm a screen-reader action and ask to reuse the check. |
+| `app-confirm-screen-reader-single-confirmed.json` | A confirmation with no reuse window. |
+| `app-confirm-screen-reader-window-confirmed.json` | A confirmation with a 15-minute window. |
+| `app-confirm-screen-reader-summary-too-long.json` | `invalid_request` with `summary_too_long` for a summary over 200 Unicode scalars. |
 | `app-confirm-confirmed.json` | The person confirmed the action. The reply contains no token. |
 | `app-confirm-approve-for-computer-bad-computer.json` | The computer name has leading whitespace. |
 | `app-confirm-approve-for-computer-bad-summary.json` | The summary contains a newline. |

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.149
+
+- Accept both `screen_reader_actions` values in the offline daemon-settings check used for module control. Use subc-daemon 0.67.3, subc-control 0.52.1 and subc-client-rs 0.52.1.
+
 ## 0.24.148
 
 - Setup and upgrade install and maintain the CortexKit menu on supported desktops, with a setting to turn off launch at login. Stack stops last until you start the stack again, including across restarts and upgrades. The CLI reports pending update targets, module display names, and structured start, stop, restart, and app-open errors in JSON.

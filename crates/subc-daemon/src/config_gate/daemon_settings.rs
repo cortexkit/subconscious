@@ -3,6 +3,7 @@
 use super::capture::{CapturedFile, CapturedModule, ConfigCapturer};
 use super::{CapturedInput, GateError, GateSnapshot, InputKey, Result};
 use crate::config_store::{DeliverySnapshot, StoreBody};
+use crate::daemon_config::ScreenReaderActions;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -59,6 +60,13 @@ pub(super) fn active_settings(view: Option<&ConfigView>) -> ActiveDaemonSettings
             _ => RoutineActions::AppOnly,
         },
         refuse_dangerous_from_terminal: value["dangerous_from_terminal"] == "refuse",
+    }
+}
+
+pub(super) fn screen_reader_actions(view: Option<&ConfigView>) -> ScreenReaderActions {
+    match values(view)["screen_reader_actions"].as_str() {
+        Some("check_each_action") => ScreenReaderActions::CheckEachAction,
+        _ => ScreenReaderActions::OneCheckPerWindow,
     }
 }
 

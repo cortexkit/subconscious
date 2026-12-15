@@ -116,6 +116,35 @@
       "path": "/routine_actions"
     },
     {
+      "current": "one_check_per_window",
+      "display_name": "Daemon",
+      "levels": {
+        "balanced": {
+          "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+          "value": "one_check_per_window"
+        },
+        "careful": {
+          "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+          "value": "one_check_per_window"
+        },
+        "locked": {
+          "line": "Every screen-reader action in Alfonso Desktop asks you",
+          "value": "check_each_action"
+        },
+        "open": {
+          "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+          "value": "one_check_per_window"
+        }
+      },
+      "matched_levels": [
+        "open",
+        "balanced",
+        "careful"
+      ],
+      "module_id": "daemon",
+      "path": "/screen_reader_actions"
+    },
+    {
       "current": "prompt_loosening",
       "display_name": "Daemon",
       "levels": {

@@ -109,7 +109,7 @@ pub use reservation::{
 mod app_ops;
 mod catalog;
 use app_ops::ControlRequestKind;
-pub use app_ops::{AppConfirmOutcome, AppOpenError};
+pub use app_ops::{AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError};
 mod config_ops;
 mod supervisor_ops;
 use catalog::decode_route_open_response;

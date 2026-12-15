@@ -161,6 +161,49 @@
           }
         }
       },
+      "screen_reader_actions": {
+        "default": "one_check_per_window",
+        "description": "Whether Alfonso Desktop can reuse a local check for screen-reader actions.",
+        "oneOf": [
+          {
+            "const": "one_check_per_window",
+            "title": "Allow one check for 15 minutes"
+          },
+          {
+            "const": "check_each_action",
+            "title": "Check each action"
+          }
+        ],
+        "title": "Screen-reader actions",
+        "type": "string",
+        "x-ck-apply": "live",
+        "x-ck-bound": "raise_only",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-ordering": [
+          "one_check_per_window",
+          "check_each_action"
+        ],
+        "x-ck-safety": {
+          "balanced": {
+            "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+            "value": "one_check_per_window"
+          },
+          "careful": {
+            "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+            "value": "one_check_per_window"
+          },
+          "locked": {
+            "line": "Every screen-reader action in Alfonso Desktop asks you",
+            "value": "check_each_action"
+          },
+          "open": {
+            "line": "A check can cover screen-reader actions in Alfonso Desktop for 15 minutes",
+            "value": "one_check_per_window"
+          }
+        }
+      },
       "settings_changes": {
         "default": "prompt_loosening",
         "description": "When changes to approved settings need confirmation.",
@@ -218,5 +261,5 @@
       "user"
     ]
   },
-  "schema_digest": "sha256:46a64f37b5bfd3899e22665997df318d99c146c370950d347ea0a5954330db32"
+  "schema_digest": "sha256:661ebefd97ea4865f2a315c188efd990b7dbadd2be01a7080e9fa691db024e1f"
 }

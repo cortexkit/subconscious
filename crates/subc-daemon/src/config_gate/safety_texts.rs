@@ -96,6 +96,7 @@ const CARDS: [Card; 4] = [
         &[
             "/settings_changes",
             "/routine_actions",
+            "/screen_reader_actions",
             "/dangerous_from_terminal",
             "/confirm_module_control",
         ],

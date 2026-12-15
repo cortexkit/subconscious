@@ -211,6 +211,90 @@ async fn app_confirm_maps_typed_outcomes_and_fails_closed() {
 }
 
 #[tokio::test]
+async fn app_confirm_screen_reader_exposes_the_window_and_fails_closed() {
+    use AppConfirmScreenReaderOutcome as Outcome;
+
+    let summary = "Send a message to SUBC";
+    for (reuse, ty, wire, expected) in [
+        (
+            true,
+            FrameType::Response,
+            json!({"op":"app.confirm", "outcome":"confirmed", "window_ms":900000}),
+            Some(Outcome::Confirmed { window_ms: 900_000 }),
+        ),
+        (
+            false,
+            FrameType::Response,
+            json!({"op":"app.confirm", "outcome":"confirmed", "window_ms":0}),
+            Some(Outcome::Confirmed { window_ms: 0 }),
+        ),
+        (
+            true,
+            FrameType::Error,
+            json!({"code":"operator_declined", "message":"refused", "detail":{"reason":"backoff", "retry_after_ms":600000}}),
+            Some(Outcome::Declined {
+                reason: "backoff".into(),
+                retry_after_ms: Some(600_000),
+            }),
+        ),
+        (
+            true,
+            FrameType::Error,
+            json!({"code":"operator_presence_unavailable", "message":"refused", "detail":{"reason":"no_presence"}}),
+            Some(Outcome::Unavailable {
+                reason: "no_presence".into(),
+            }),
+        ),
+        (
+            true,
+            FrameType::Response,
+            json!({"op":"app.confirm", "outcome":"confirmed"}),
+            None,
+        ),
+    ] {
+        let (consumer, mut rx) = fake_consumer();
+        let caller = consumer.clone();
+        let call =
+            tokio::spawn(async move { caller.app_confirm_screen_reader(summary, reuse).await });
+        let request = rx.recv().await.unwrap();
+        let mut sent = json!({"op":"app.confirm", "action":"screen_reader", "summary":summary});
+        if reuse {
+            sent["reuse"] = json!(true);
+        }
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&request.frame.body).unwrap(),
+            sent
+        );
+        answer(&consumer, request, ty, wire).await;
+        let actual = call.await.unwrap();
+        if let Some(expected) = expected {
+            assert_eq!(actual.unwrap(), expected);
+        } else {
+            assert_eq!(
+                actual.unwrap_err().not_sent_cause(),
+                Some(NotSentCause::InvalidResponse)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn app_confirm_requires_the_screen_reader_helper_for_screen_reader_actions() {
+    let (consumer, mut rx) = fake_consumer();
+    let result = consumer
+        .app_confirm(crate::AppConfirmAction::ScreenReader {
+            summary: "Send a message to SUBC".into(),
+            reuse: true,
+        })
+        .await;
+    assert!(matches!(result, Err(CallError::NotSent(_))));
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
 async fn app_confirm_approve_for_computer_sends_flat_request_fields() {
     let (consumer, mut rx) = fake_consumer();
     let caller = consumer.clone();

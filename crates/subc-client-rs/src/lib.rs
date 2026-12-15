@@ -44,9 +44,10 @@ pub use consumer::{
     StderrTailResponse, SubcConsumer, SubscribeOptions, Subscription, SubscriptionClosed,
     SubscriptionEnd, SupervisorAck, SupervisorEntry, SupervisorHealthResponse,
     SupervisorListResponse, SupervisorLogsResponse, SupervisorLogsSubscription,
-    SupervisorProcessesResponse, SupervisorProvenanceResponse, ACCEPTED_CLOSE_REASONS,
-    DEFAULT_CALL_TIMEOUT, DEFAULT_LIVENESS_PROBE_WINDOW, DEFAULT_ROUTE_RETRY_DEADLINE,
-    SPAWN_CURSOR_INCARNATION_MISMATCH, SPAWN_CURSOR_TOO_OLD, SPAWN_SUBSCRIBER_LAGGED,
+    SupervisorProcessesResponse, SupervisorProvenanceResponse, UpdatesSubscription,
+    ACCEPTED_CLOSE_REASONS, DEFAULT_CALL_TIMEOUT, DEFAULT_LIVENESS_PROBE_WINDOW,
+    DEFAULT_ROUTE_RETRY_DEADLINE, SPAWN_CURSOR_INCARNATION_MISMATCH, SPAWN_CURSOR_TOO_OLD,
+    SPAWN_SUBSCRIBER_LAGGED,
 };
 pub use operator_app::{operator_app_candidates, operator_app_path, OperatorAppPathError};
 pub use policy_cache::{
@@ -66,6 +67,7 @@ pub use subc_control::{
     ScopeRef, ScopeWatchEvent, ScopeWatchPush, ScopeWatchResponse, ScopeWatchSelector,
     ScopeWatchState, ScopeWatchStatus,
 };
+pub use subc_control::{UpdatesRefresh, UpdatesStatus, UpdatesStatusReply, UPDATES_WATCH_LAGGED};
 
 mod module_subscription;
 pub use module_subscription::ScopeSubscription;

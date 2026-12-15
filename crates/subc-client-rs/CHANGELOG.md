@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.5
+
+- Add typed `SubcConsumer::updates_status` and `SubcConsumer::updates_watch` reads for the daemon's update check status, including refresh outcomes and the watch lag error code.
+
 ## 0.52.4
 
 - Add `ModuleHandle::config_fleet_deliver` so the module that keeps the fleet's device keys can deliver signed settings records over its existing daemon connection.

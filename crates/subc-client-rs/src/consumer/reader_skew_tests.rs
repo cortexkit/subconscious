@@ -442,6 +442,153 @@ async fn reader_skew_catalog_watch_decodes_initial_and_coalesced_pushes_and_keep
     assert!(stream.next().await.unwrap().is_none());
 }
 
+const UPDATES_WATCH_VECTORS: &str =
+    include_str!("../../../../vectors/updates-v1/daemon-watch.jsonl");
+
+fn updates_watch_samples() -> impl Iterator<Item = Value> {
+    UPDATES_WATCH_VECTORS
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+}
+
+#[tokio::test]
+async fn updates_status_decodes_both_refresh_modes_and_preserves_refusal_code() {
+    let (consumer, mut wire) = fixture();
+    let pending = serde_json::from_str(include_str!(
+        "../../../../vectors/updates-v1/daemon-pending.json"
+    ))
+    .unwrap();
+    let opening = updates_watch_samples().next().unwrap();
+
+    for (refresh, request_body, response_body, outcome) in [
+        (
+            false,
+            json!({"op":"updates.status"}),
+            opening["body"]["status"].clone(),
+            None,
+        ),
+        (
+            true,
+            json!({"op":"updates.status", "refresh":true}),
+            pending,
+            Some(crate::UpdatesRefresh::Pending),
+        ),
+    ] {
+        let caller = Arc::clone(&consumer);
+        let call = tokio::spawn(async move { caller.updates_status(refresh).await });
+        let request = wire.recv().await.unwrap().frame;
+        assert_eq!(request.header.ty, FrameType::Request);
+        assert_eq!(request.header.channel, 0);
+        assert_eq!(request.header.epoch, 0);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body).unwrap(),
+            request_body
+        );
+        reply(&consumer, request.header.corr, response_body).await;
+        let reply: crate::UpdatesStatusReply = call.await.unwrap().unwrap();
+        assert_eq!(reply.status, crate::UpdatesStatus::new(None, true));
+        assert_eq!(reply.refresh, outcome);
+    }
+
+    let caller = Arc::clone(&consumer);
+    let call = tokio::spawn(async move { caller.updates_status(false).await });
+    let request = wire.recv().await.unwrap().frame;
+    assert!(
+        dispatch_frame(
+            &consumer.shared,
+            1,
+            frame(
+                request.header.corr,
+                FrameType::Error,
+                json!({"code":"unknown_control_op", "message":"fixture refusal"}),
+            ),
+        )
+        .await
+    );
+    assert_eq!(
+        call.await.unwrap().unwrap_err().code(),
+        Some("unknown_control_op")
+    );
+}
+
+#[tokio::test]
+async fn updates_watch_delivers_initial_and_changed_snapshots_then_clean_end() {
+    let (consumer, mut wire) = fixture();
+    let mut watch: crate::UpdatesSubscription = consumer.updates_watch().await.unwrap();
+    let request = wire.recv().await.unwrap().frame;
+    assert_eq!(request.header.ty, FrameType::Request);
+    assert_eq!(request.header.channel, 0);
+    assert_eq!(request.header.epoch, 0);
+    assert_ne!(request.header.encode()[6] & FLAG_SUBSCRIPTION, 0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        json!({"op":"updates.watch"})
+    );
+
+    let corr = request.header.corr;
+    for sample in updates_watch_samples().take(2) {
+        assert!(
+            dispatch_frame(
+                &consumer.shared,
+                1,
+                frame(corr, FrameType::StreamData, sample["body"].clone()),
+            )
+            .await
+        );
+    }
+    let end = Frame::build(
+        FrameType::StreamEnd,
+        Flags::new(false, Priority::Interactive, false),
+        0,
+        0,
+        corr,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(dispatch_frame(&consumer.shared, 1, end).await);
+
+    assert_eq!(
+        watch.next().await.unwrap().unwrap(),
+        crate::UpdatesStatus::new(None, true)
+    );
+    let changed = watch.next().await.unwrap().unwrap();
+    assert!(!changed.refreshing);
+    let report = changed.report.unwrap();
+    assert_eq!(report.checked_at_ms, 1_000_000_000);
+    assert_eq!(report.updates[0].id, "aft");
+    assert!(watch.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn updates_watch_surfaces_lag_after_queued_snapshots() {
+    let (consumer, mut wire) = fixture();
+    let mut watch = consumer.updates_watch().await.unwrap();
+    let corr = wire.recv().await.unwrap().frame.header.corr;
+    for sample in updates_watch_samples().take(6) {
+        let kind = match sample["type"].as_str().unwrap() {
+            "STREAM_DATA" => FrameType::StreamData,
+            "ERROR" => FrameType::Error,
+            other => panic!("unexpected watch sample frame type: {other}"),
+        };
+        assert!(
+            dispatch_frame(
+                &consumer.shared,
+                1,
+                frame(corr, kind, sample["body"].clone()),
+            )
+            .await
+        );
+    }
+    for refreshing in [true, false, true, false, true] {
+        assert_eq!(watch.next().await.unwrap().unwrap().refreshing, refreshing);
+    }
+    assert_eq!(
+        watch.next().await.unwrap_err().code(),
+        Some(crate::UPDATES_WATCH_LAGGED)
+    );
+    assert!(watch.next().await.unwrap().is_none());
+}
+
 #[tokio::test]
 async fn reader_skew_catalog_authority_fields_are_optional_discovery_facts() {
     let (consumer, mut wire) = fixture();

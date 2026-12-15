@@ -112,9 +112,9 @@ use app_ops::ControlRequestKind;
 pub use app_ops::{AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError};
 mod config_ops;
 mod supervisor_ops;
+mod updates;
 use catalog::decode_route_open_response;
-pub use catalog::CatalogSubscription;
-pub use config_ops::*;
+pub use {catalog::CatalogSubscription, config_ops::*, updates::UpdatesSubscription};
 
 #[cfg(test)]
 mod connection_ops_tests;

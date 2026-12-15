@@ -4,29 +4,39 @@ use super::{
 };
 use serde_json::{json, Value};
 
+#[path = "fleet_bound_vectors_tests.rs"]
+mod bound;
+
 const DAY: &str = "/spend_limits/overall/day_usd";
 const SHARED_DAY: u32 = 100;
 const LOCAL_DAY: u32 = 75;
 
-fn split_spend_properties() -> Value {
+fn split_period_settings(description: &str, bound: Option<&str>) -> Value {
     let leaf = |description| {
-        json!({
+        let mut leaf = json!({
             "type": "number", "description": description, "x-ck-fleet": true,
             "x-ck-required": false
-        })
+        });
+        if let Some(bound) = bound {
+            leaf["x-ck-bound"] = json!(bound);
+        }
+        leaf
     };
-    let limits = |description| {
-        json!({
-            "type": "object", "description": description, "unevaluatedProperties": false,
-            "properties": {
-                "day_usd": leaf("Daily limit in USD"),
-                "month_usd": leaf("Monthly limit in USD")
-            }
-        })
-    };
+    json!({
+        "type": "object", "description": description, "unevaluatedProperties": false,
+        "properties": {
+            "day_usd": leaf("Daily limit in USD"),
+            "month_usd": leaf("Monthly limit in USD")
+        }
+    })
+}
+
+fn split_spend_properties() -> Value {
     let mut properties = spend_properties();
-    properties["spend_limits"]["properties"]["overall"] = limits("Overall limits");
-    properties["spend_limits"]["properties"]["alfonso_default"] = limits("Default limits");
+    properties["spend_limits"]["properties"]["overall"] =
+        split_period_settings("Overall limits", None);
+    properties["spend_limits"]["properties"]["alfonso_default"] =
+        split_period_settings("Default limits", None);
     properties
 }
 

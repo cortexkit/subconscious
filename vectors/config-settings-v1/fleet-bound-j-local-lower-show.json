@@ -1,0 +1,66 @@
+{
+  "reply": {
+    "base_generation": 5,
+    "effective": {
+      "spend_limits": {
+        "alfonso_default": {
+          "day_usd": 20,
+          "month_usd": 200
+        },
+        "overall": {
+          "day_usd": 100,
+          "month_usd": 1000
+        }
+      }
+    },
+    "layers": [
+      {
+        "document": {
+          "spend_limits": {
+            "alfonso_default": {},
+            "overall": {}
+          }
+        },
+        "layer": "default"
+      },
+      {
+        "document": {
+          "spend_limits": {
+            "alfonso_default": {
+              "day_usd": 20,
+              "month_usd": 200
+            },
+            "overall": {
+              "day_usd": 125,
+              "month_usd": 1000
+            }
+          }
+        },
+        "layer": "fleet"
+      },
+      {
+        "document": {
+          "spend_limits": {
+            "overall": {
+              "day_usd": 100
+            }
+          }
+        },
+        "layer": "user"
+      }
+    ],
+    "module_id": "demo",
+    "op": "config.show",
+    "sources": {
+      "/spend_limits/alfonso_default/day_usd": "fleet",
+      "/spend_limits/alfonso_default/month_usd": "fleet",
+      "/spend_limits/overall/day_usd": "user",
+      "/spend_limits/overall/month_usd": "fleet"
+    },
+    "stamped": true
+  },
+  "request": {
+    "module_id": "demo",
+    "op": "config.show"
+  }
+}

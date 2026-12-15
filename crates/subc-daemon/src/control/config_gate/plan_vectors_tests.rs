@@ -788,6 +788,12 @@ fn stamp_and_activate(handler: &ControlHandler, ctx: &RouteCtx) -> u64 {
             crate::config_gate::runtime::daemon_review,
         )
         .unwrap();
+    let generation = approve_vector_plan(runtime, ctx, &stamp);
+    activate_pending(runtime, generation);
+    generation
+}
+
+fn approve_vector_plan(runtime: &RuntimeOwner, ctx: &RouteCtx, view: &ConfigPlanView) -> u64 {
     let facts = ApprovalFacts {
         connection: ctx.connection_id.get(),
         owner_uid: true,
@@ -798,23 +804,24 @@ fn stamp_and_activate(handler: &ControlHandler, ctx: &RouteCtx) -> u64 {
         caller: Default::default(),
     };
     runtime
-        .desktop_view_delivered(ctx.connection_id, &stamp)
+        .desktop_view_delivered(ctx.connection_id, view)
         .unwrap();
     let attempt = runtime
-        .begin_approval(&stamp.digest, &facts)
+        .begin_approval(&view.digest, &facts)
         .unwrap()
         .attempt();
-    let generation = runtime
+    runtime
         .finish_approval(
             attempt,
             &facts,
             ApprovalReply::Presence(PresenceDecision::InteractiveApproval),
             1,
         )
-        .unwrap();
-    // Activate the stamped delivery the way a live module would: the
-    // module fetches its pending generation and acknowledges it, which
-    // moves the store's active pointer without touching private internals.
+        .unwrap()
+}
+
+fn activate_pending(runtime: &RuntimeOwner, generation: u64) {
+    // The module fetches and acknowledges its pending generation to make it active.
     let delivery = runtime
         .module_get(
             ConnectionId::new(10),
@@ -831,7 +838,7 @@ fn stamp_and_activate(handler: &ControlHandler, ctx: &RouteCtx) -> u64 {
             true,
         )
         .unwrap();
-    let pending = delivery.pending.expect("stamp delivery pending");
+    let pending = delivery.pending.expect("module delivery pending");
     assert_eq!(pending.generation, generation);
     runtime
         .module_applied(
@@ -845,7 +852,6 @@ fn stamp_and_activate(handler: &ControlHandler, ctx: &RouteCtx) -> u64 {
             ),
         )
         .unwrap();
-    generation
 }
 
 async fn opaque_json_edits() -> [(&'static str, Value); 3] {

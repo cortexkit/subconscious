@@ -236,12 +236,12 @@ fn fleet_mark_is_refused_under_a_dependency_keyword() {
 
 /// A limits schema shaped like a real adopter's: per-period dollar limits,
 /// scope maps under `patternProperties`, enum settings and a list of rules
-/// whose items carry unions. Bounds are left out, as an adopter must for a
-/// marked setting.
+/// whose items carry unions.
 fn adopter_schema() -> Value {
     let dollars = || {
         json!({"type": "number", "description": "Dollars", "minimum": 0, "maximum": 1000000,
-            "x-ck-required": false, "x-ck-apply": "live", "x-ck-layers": ["user"]})
+            "x-ck-required": false, "x-ck-apply": "live", "x-ck-layers": ["user"],
+            "x-ck-bound": "lower_only"})
     };
     let period = || {
         json!({"type": "object", "unevaluatedProperties": false, "description": "Periods",
@@ -514,6 +514,38 @@ fn fleet_mark_is_refused_on_path_and_project_only_settings() {
         "x-ck-fleet": true, "properties": {"folder": path}
     });
     refused_at(declaration(json!({"group": group})), "/group");
+}
+
+#[test]
+fn fleet_mark_accepts_directional_bounds_on_and_below_the_mark() {
+    for (bound, mut leaf, value) in [
+        ("raise_only", number(1), json!(2)),
+        ("lower_only", number(1), json!(2)),
+        (
+            "subset_only",
+            json!({"type": "array", "description": "Items", "default": [],
+                "items": {"type": "string", "description": "Item", "default": "one"}}),
+            json!(["one"]),
+        ),
+    ] {
+        leaf["x-ck-bound"] = json!(bound);
+        let mut marked = leaf.clone();
+        marked["x-ck-fleet"] = json!(true);
+        let schema = Schema::new(declaration(json!({
+            "marked": marked,
+            "group": {
+                "type": "object", "description": "Group", "unevaluatedProperties": false,
+                "x-ck-fleet": true, "properties": {"leaf": leaf}
+            }
+        })))
+        .unwrap_or_else(|error| panic!("{bound}: {error:?}"));
+        schema
+            .review_fleet_value("/marked", &value, &context())
+            .unwrap();
+        schema
+            .review_fleet_value("/group", &json!({"leaf": value}), &context())
+            .unwrap();
+    }
 }
 
 #[test]

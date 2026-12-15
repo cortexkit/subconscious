@@ -42,7 +42,7 @@ TypeScript SDK tests. The daemon's own fleet samples are under "Fleet settings".
 | `schema-inherits-refusals.json` | Five declarations refused for a malformed pointer, dynamic target, type mismatch, fallback chain, or conflicting default |
 | `schema-fleet.request.json` | Read a schema with a fleet-wide settings group |
 | `schema-fleet.reply.json` | A named group carrying `x-ck-fleet: true` |
-| `schema-fleet-refusals.json` | Declarations refused for a false mark, a nested mark, or a bound below a mark |
+| `schema-fleet-refusals.json` | Declarations refused for a false mark, a nested mark, or a path on this computer below a mark |
 | `show-dependencies.request.json` | Read the hinted module's effective settings |
 | `show-dependencies.reply.json` | Unmet group and choice requirements with no known provider, a setting that names Message Bus as its provider, and a Windows-only setting on Linux; effective values remain intact |
 | `show-dependencies-satisfied.request.json` | Read the same settings on a Windows host where a configured module provides the requested capabilities |
@@ -383,6 +383,24 @@ through-fleet preview shows both shared amounts. In
 `{"spend_limits":{"overall":{}}}` in the user file. The daily limit reads
 `fleet` again, with all ten records `applied`.
 
+A third `demo` schema keeps only the four split dollar limits, each optional,
+with no default and `x-ck-bound: "lower_only"`. The `fleet-bound-<case>` sets
+each contain `-plan.json`, `-show.json`, `-show-through-fleet.json` and
+`-status.json`. For fleet edits the plan reply is the unsigned record, not a
+local plan view. The test signs the record and delivers it before taking the
+other readings.
+
+| Case | What the person did and what the replies show |
+| --- | --- |
+| `h-fleet-lower` | Lowered the shared daily limit from 100 to 75. The signed record applies. |
+| `i-fleet-raise` | Raised the shared daily limit from 75 to 125. The signed record applies despite the bound. |
+| `j-local-lower` | Set a first local daily limit of 100 against the shared 125. Adding the local key keeps the usual approval; the plan does not report `tightening_only`. |
+| `j2-local-lower-existing` | Lowered the existing local daily limit from 100 to 80. The plan reports `tightening_only: true`. |
+| `k-local-raise` | Raised the local daily limit from 80 to 150, above the shared 125. The plan does not report `tightening_only`. |
+
+In all three local cases the daily limit reads `user` and the held record is
+`applied_overridden`; the preview through `fleet` still shows 125.
+
 The plans use the same path and file-fingerprint normalization as the other
 edit plans above. Regenerate on Linux from the repository root:
 
@@ -390,6 +408,7 @@ edit plans above. Regenerate on Linux from the repository root:
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_map_override_vectors_match_real_handler_bytes
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_map_first_override_vectors_match_real_handler_bytes
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_split_override_vectors_match_real_handler_bytes
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_bound_vectors_match_real_handler_bytes
 (cd vectors/config-settings-v1 && LC_ALL=C sha256sum *.json > SHA256SUMS)
 ```
 

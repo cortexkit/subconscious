@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.67.5
+
+- Accept fleet-wide settings with directional bounds (subc-config 0.2.8). Add samples for shared and local spending limits, including when a local edit is classified as tightening.
+
 ## 0.67.4
 
 - On Windows, let Browser and Computer Use launch an app through its verified registration, outside the daemon and module jobs. Validate the executable against the containment floor, and clean up unclaimed suspended processes without closing settled apps. The Windows operation list is pinned separately (`hello-ack-subc-ops-windows.json`).

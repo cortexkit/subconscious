@@ -1,0 +1,36 @@
+{
+  "reply": {
+    "op": "config.plan",
+    "payload_b64url": "eyJzZXQiOjEyNX0",
+    "record": {
+      "fleet_id": "fleet-test",
+      "generation": 3,
+      "id": "cccccccccccccccccccccccccccccccc",
+      "issued_at_ms": 1700000000000,
+      "issuer": "0123456789abcdef0123456789abcdef",
+      "kind": "fleet-setting/v1",
+      "subject": {
+        "guard": "demo",
+        "key": "/spend_limits/overall/day_usd"
+      },
+      "supersedes": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "value_digest": "9e74f276bde0f698ea7c52d3184200113a7600e9d18611035e53e57b73a5ab62"
+    },
+    "record_b64url": "eyJmbGVldF9pZCI6ImZsZWV0LXRlc3QiLCJnZW5lcmF0aW9uIjozLCJpZCI6ImNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpc3N1ZXIiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImtpbmQiOiJmbGVldC1zZXR0aW5nL3YxIiwic3ViamVjdCI6eyJndWFyZCI6ImRlbW8iLCJrZXkiOiIvc3BlbmRfbGltaXRzL292ZXJhbGwvZGF5X3VzZCJ9LCJzdXBlcnNlZGVzIjoiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIiLCJ2YWx1ZV9kaWdlc3QiOiI5ZTc0ZjI3NmJkZTBmNjk4ZWE3YzUyZDMxODQyMDAxMTNhNzYwMGU5ZDE4NjExMDM1ZTUzZTU3YjczYTVhYjYyIn0",
+    "subject_key": "062c55452cfa280465d7220dded1784d"
+  },
+  "request": {
+    "base_generations": {
+      "demo": 3
+    },
+    "edits": [
+      {
+        "layer": "fleet",
+        "module_id": "demo",
+        "path": "/spend_limits/overall/day_usd",
+        "set": 125
+      }
+    ],
+    "op": "config.plan"
+  }
+}

@@ -1,34 +1,4 @@
 {
-  "bound_below_mark": {
-    "refusal": {
-      "code": "schema_invalid",
-      "detail": "sample-fleet: /limits"
-    },
-    "schema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "limits": {
-          "properties": {
-            "daily": {
-              "default": 10,
-              "description": "Daily limit",
-              "type": "integer",
-              "x-ck-bound": "raise_only"
-            }
-          },
-          "type": "object",
-          "unevaluatedProperties": false,
-          "x-ck-fleet": true
-        }
-      },
-      "type": "object",
-      "unevaluatedProperties": false,
-      "x-ck-apply": "live",
-      "x-ck-layers": [
-        "user"
-      ]
-    }
-  },
   "false_mark": {
     "refusal": {
       "code": "schema_invalid",
@@ -73,6 +43,36 @@
               "description": "Daily limit",
               "type": "integer",
               "x-ck-fleet": true
+            }
+          },
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-fleet": true
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "path_below_mark": {
+    "refusal": {
+      "code": "schema_invalid",
+      "detail": "sample-fleet: /limits"
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "limits": {
+          "properties": {
+            "daily": {
+              "default": "/tmp",
+              "description": "Daily log folder",
+              "type": "string",
+              "x-ck-kind": "path"
             }
           },
           "type": "object",

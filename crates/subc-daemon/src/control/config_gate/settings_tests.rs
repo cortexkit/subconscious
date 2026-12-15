@@ -2071,14 +2071,17 @@ async fn settings_fleet_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     for (name, path) in [
         ("false_mark", "/limits"),
         ("nested_mark", "/limits/daily"),
-        ("bound_below_mark", "/limits"),
+        ("path_below_mark", "/limits"),
     ] {
         let mut bad = declaration.clone();
         let limits = &mut bad["properties"]["limits"];
         match name {
             "false_mark" => limits["x-ck-fleet"] = json!(false),
             "nested_mark" => limits["properties"]["daily"]["x-ck-fleet"] = json!(true),
-            _ => limits["properties"]["daily"]["x-ck-bound"] = json!("raise_only"),
+            // Fleet values may carry directional bounds, but never a path on this computer's disk.
+            _ => {
+                limits["properties"]["daily"] = json!({"type":"string","description":"Daily log folder","x-ck-kind":"path","default":"/tmp"})
+            }
         }
         let error = declare(bad.clone()).unwrap_err();
         assert_eq!(error.code, "schema_invalid", "{name}");

@@ -748,15 +748,14 @@ fn validate_setting_hints(
         ancestor_fleet
     };
     if let Some(marked_path) = fleet {
-        // A fleet value is the same on every computer, so it may not set a
-        // credential, a bounded setting, a path on this computer's disk, or a
-        // setting only workspace or project files may set.
+        // Fleet values cannot carry credentials, paths on this computer's disk,
+        // or settings that only workspace or project files may set.
         let local_only = node["x-ck-kind"] == "path"
             || node
                 .get("x-ck-layers")
                 .and_then(Value::as_array)
                 .is_some_and(|layers| !layers.iter().any(|layer| layer == "user"));
-        if credential(node) || node.get("x-ck-bound").is_some() || local_only {
+        if credential(node) || local_only {
             return Err(schema_error(marked_path));
         }
     }
@@ -2288,18 +2287,18 @@ mod tests {
     }
 
     #[test]
-    fn fleet_hint_refuses_credentials_and_bounds_on_or_below_the_mark() {
-        let mut bounded = field("integer", json!(1));
-        bounded["x-ck-bound"] = json!("raise_only");
-        for mut field in [credential_field(), bounded] {
-            let mut list = self::field("array", json!([]));
-            list["items"] = object(json!({"restricted":field}));
-            list["x-ck-fleet"] = json!(true);
-            display_refused_at(display_schema(json!({"list":list})), "/list");
+    fn fleet_hint_refuses_credentials_on_or_below_the_mark() {
+        let mut credential = credential_field();
+        let mut list = field("array", json!([]));
+        list["items"] = object(json!({"restricted":credential}));
+        list["x-ck-fleet"] = json!(true);
+        display_refused_at(display_schema(json!({"list":list})), "/list");
 
-            field["x-ck-fleet"] = json!(true);
-            display_refused_at(display_schema(json!({"restricted":field})), "/restricted");
-        }
+        credential["x-ck-fleet"] = json!(true);
+        display_refused_at(
+            display_schema(json!({"restricted":credential})),
+            "/restricted",
+        );
     }
 
     #[test]

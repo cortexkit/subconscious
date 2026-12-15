@@ -941,8 +941,16 @@ named settings, never a union variant, list item or map entry, and not under an
 object with `dependencies`, `dependentRequired`, `dependentSchemas`, `if`/`then`/`else`,
 `minProperties`, `maxProperties`, `enum` or `const`, so a marked setting's
 validity never depends on a sibling. A mark is also refused on or above a
-credential, a bounded setting, a path (`x-ck-kind: "path"`) or a setting whose
-`x-ck-layers` leaves out `user`: a fleet value is the same on every computer.
+credential, a path (`x-ck-kind: "path"`) or a setting whose `x-ck-layers` leaves
+out `user`: a fleet value is the same on every computer. A fleet-marked setting
+may carry an `x-ck-bound` directional bound. Fleet changes ignore that bound:
+the signed record is the approval, and each computer applies its value without
+another prompt. For local edits, the bound is measured from the effective
+value, which includes the fleet layer. The first local override of an inherited
+fleet value is not tightening, even if it moves in the direction of the bound:
+it adds a key to the local settings that already exists in the effective
+settings. Later edits to the existing local value follow the bound. Removing
+the local override keeps the usual approval requirements.
 A required setting (named
 in its parent's `required`, or `x-ck-required: true`) can be marked only when
 it has a `default` of its own, so clearing the fleet value never leaves this

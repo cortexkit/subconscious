@@ -1,0 +1,53 @@
+{
+  "reply": {
+    "op": "config.fleet_status",
+    "subjects": [
+      {
+        "generation": 3,
+        "module_id": "demo",
+        "overridden": [
+          "/spend_limits/overall/day_usd"
+        ],
+        "pointer": "/spend_limits/overall/day_usd",
+        "record_digest": "23a628bcf0e9cf1998eade746c8118f93890b6150f4d5b0cbf538d4f160fd0f4",
+        "record_id": "cccccccccccccccccccccccccccccccc",
+        "state": "applied_overridden",
+        "subject_key": "062c55452cfa280465d7220dded1784d"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/alfonso_default/day_usd",
+        "record_digest": "c2f04bd310de6b9bd5d44b4a415b944c15ba0c18a6ed13bbb746bbc43336ba92",
+        "record_id": "33333333333333333333333333333333",
+        "state": "applied",
+        "subject_key": "5fcb11b75df029cd4ad00336e4aa6945"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/alfonso_default/month_usd",
+        "record_digest": "44d14370953172a6fe8250cc2b2fc2ce34ad61316f80e3d3248278a360934dea",
+        "record_id": "44444444444444444444444444444444",
+        "state": "applied",
+        "subject_key": "62d8f39d2460ebf568be8ce1b8041003"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/overall/month_usd",
+        "record_digest": "dca3a9b85853136ea7897e8a141f6a678dfffe97d5d192bbdcba2a7890f1d5f3",
+        "record_id": "22222222222222222222222222222222",
+        "state": "applied",
+        "subject_key": "a5ff6511465af426af30462852444555"
+      }
+    ]
+  },
+  "request": {
+    "module_id": "demo",
+    "op": "config.fleet_status"
+  }
+}

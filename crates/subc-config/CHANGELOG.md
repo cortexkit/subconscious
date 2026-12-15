@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.8
+
+- Allow directional bounds (`x-ck-bound`) on or under fleet-marked settings. Fleet values are still validated without comparing them to a previous value.
+
 ## 0.2.7
 
 - Treat any local value at or under a fleet-marked setting as an override, including empty objects and arrays. Remove the local key to use the fleet value again.

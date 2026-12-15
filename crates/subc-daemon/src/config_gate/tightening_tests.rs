@@ -113,6 +113,80 @@ fn set(path: &str, value: u64) -> serde_json::Value {
     json!({"module_id":"a", "layer":"user", "path":path, "set":value})
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn local_fleet_override_tightening_requires_an_existing_user_key() {
+    use crate::config_gate::fleet::{subject::FleetValue, test_support};
+    use subc_protocol::fleet_settings::FleetRecordState;
+
+    let mut rig = Rig::new();
+    rig.write_native_program("sleep");
+    rig.declaration.schema["properties"] = json!({
+        "limit": {"type":"integer", "description":"Limit", "x-ck-required":false,
+            "x-ck-bound":"lower_only", "x-ck-fleet":true}
+    });
+    std::fs::write(rig.path.join("cortexkit/a.jsonc"), b"{}").unwrap();
+    let owner = Arc::new(rig.owner("fleet-tightening-approval"));
+    rig.declare(&owner, 10);
+    let stamp = rig.stamp(&owner);
+    activate(&owner, stamp);
+    owner.set_os_prompt_policy_for_tests();
+
+    let device = test_support::TestDevice::new(1);
+    let (record, payload) = test_support::setting(
+        "a",
+        "/limit",
+        &FleetValue::Set(json!(100)),
+        1,
+        None,
+        &test_support::id('a'),
+    );
+    let delivered = owner
+        .fleet_deliver(
+            Some(test_support::MACHINE),
+            test_support::request(
+                vec![device.row(1, None)],
+                vec![device.sign(&record, &payload)],
+            ),
+        )
+        .unwrap();
+    assert_eq!(delivered.results[0].state, FleetRecordState::Applied);
+    let generation = owner.history().unwrap().0.last().unwrap().id;
+    activate(&owner, generation);
+
+    let first = plan(&owner, generation, &[set("/limit", 75)]);
+    let [field] = first.plan.changeset.fields.as_slice() else {
+        panic!("expected one field: {first:?}");
+    };
+    assert_eq!(field.old_source, subc_config::Layer::Fleet);
+    assert_eq!(field.new_source, subc_config::Layer::User);
+    assert_desktop_prompts(&rig, owner.clone(), first, 2).await;
+
+    let higher = plan(&owner, generation, &[set("/limit", 125)]);
+    let mut facts = Rig::facts();
+    facts.connection = CLIENT.get();
+    let challenge = owner.begin_approval(&higher.digest, &facts).unwrap();
+    let generation = owner
+        .finish_approval(
+            challenge.attempt(),
+            &facts,
+            ApprovalReply::Presence(crate::config_gate::PresenceDecision::InteractiveApproval),
+            2,
+        )
+        .unwrap();
+    activate(&owner, generation);
+
+    // Lower than the existing local value, but still higher than the fleet value.
+    let tighter = plan(&owner, generation, &[set("/limit", 110)]);
+    assert!(tighter.tightening_only);
+    let remove = plan(
+        &owner,
+        generation,
+        &[json!({"module_id":"a", "layer":"user", "path":"/limit", "remove":true})],
+    );
+    assert_desktop_prompts(&rig, owner, remove, 3).await;
+}
+
 fn apply_handler(rig: &Rig, owner: Arc<RuntimeOwner>) -> ControlHandler {
     let registry = Arc::new(Registry::default());
     let handle = SupervisorHandle::new();

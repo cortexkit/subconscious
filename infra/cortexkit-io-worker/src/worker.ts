@@ -19,6 +19,12 @@ const PATHS: Record<string, { file: string; type: string }> = {
 
 const RELEASE_ACTIONS = new Set(["published", "edited", "deleted"]);
 
+// Apple reads this file to let the Alfonso phone app use passkeys for
+// cortexkit.io accounts. It must be served directly (no redirect) as JSON.
+// The bytes are pinned: a change here changes which apps may sign in.
+export const APPLE_APP_SITE_ASSOCIATION =
+  '{"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}';
+
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -41,6 +47,11 @@ export default {
     }
     if (path === "/webhooks/github" && request.method === "POST") {
       return handleWebhook(request, env, ctx);
+    }
+    if (path === "/.well-known/apple-app-site-association" && request.method === "GET") {
+      return new Response(APPLE_APP_SITE_ASSOCIATION, {
+        headers: { "content-type": "application/json", "cache-control": "public, max-age=300" },
+      });
     }
 
     return handleInstall(path);

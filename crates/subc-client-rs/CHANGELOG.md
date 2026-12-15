@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.3
+
+- Add Windows `app_launch` helpers for modules that drive their own registration connection. Build launch and settle requests and manage the two duplicated Windows handles with a single explicit ownership transfer from a trusted daemon reply.
+
 ## 0.52.2
 
 - Require subc-protocol 0.40.4 and subc-os 0.1.69.

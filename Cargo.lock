@@ -4151,7 +4151,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.2"
+version = "0.52.3"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4169,6 +4169,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

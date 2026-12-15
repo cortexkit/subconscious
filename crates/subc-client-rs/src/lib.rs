@@ -1,7 +1,10 @@
-#![forbid(unsafe_code)]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+#![cfg_attr(windows, deny(unsafe_code))]
 
 pub mod activity;
 mod agent_commands;
+#[cfg(windows)]
+pub mod app_launch;
 pub mod config;
 mod control_ops;
 mod live_upgrade;

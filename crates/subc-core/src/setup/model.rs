@@ -174,6 +174,12 @@ impl Component {
         matches!(self, Self::Basal | Self::Cerebellum)
     }
 
+    pub(super) const fn stops_before_upgrade_on(self, target: AlphaTarget) -> bool {
+        self.stops_before_upgrade()
+            || (matches!(self, Self::Synapse)
+                && matches!(target, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64))
+    }
+
     pub fn plan_name(self) -> String {
         self.plain_name()
             .map_or_else(|| self.to_string(), |name| format!("{self} ({name})"))

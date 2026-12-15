@@ -1155,7 +1155,7 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
         outcomes: Vec::new(),
     };
 
-    let PlatformObservation::Supported(_) = &observed.platform else {
+    let PlatformObservation::Supported(platform) = &observed.platform else {
         if let PlatformObservation::Unsupported(target) = &observed.platform {
             plan.outcomes.push(PlanOutcome::UnsupportedPlatform {
                 target: target.clone(),
@@ -1233,7 +1233,7 @@ pub fn plan_upgrade(observed: &UpgradeObserved) -> UpgradePlan {
         {
             continue;
         }
-        if target.component.stops_before_upgrade() {
+        if target.component.stops_before_upgrade_on(*platform) {
             if target.module_id().is_some() {
                 plan_stopped_module_upgrade(&mut plan, observed, target);
             }
@@ -1976,23 +1976,76 @@ mod tests {
     }
 
     #[test]
+    fn setup_synapse_upgrade_stops_the_windows_group_before_placing_any_member() {
+        let module = UpgradeTarget {
+            component: Component::Synapse,
+            binary: "ck-synapse",
+            module_id: Some("synapse"),
+        };
+        let worker = UpgradeTarget {
+            binary: "ck-synapse-worker-vulkan",
+            module_id: None,
+            ..module
+        };
+        for target in AlphaTarget::ALL {
+            let mut observed = UpgradeObserved::for_roster(vec![module, worker]);
+            observed.platform = PlatformObservation::Supported(target);
+            observed.targets.insert(
+                worker.label().into(),
+                UpgradeState::UpdateAvailable {
+                    from: "1.0.0".into(),
+                    to: "1.0.1".into(),
+                    reason: Some("different digest".into()),
+                },
+            );
+            let plan = plan_upgrade(&observed);
+            assert!(plan.is_authorized(), "{target}: {plan:?}");
+            let cutover: Vec<_> = plan
+                .operations
+                .into_iter()
+                .filter(|operation| {
+                    matches!(
+                        operation,
+                        UpgradeOperation::StopModule { .. }
+                            | UpgradeOperation::ReplaceDestination { .. }
+                            | UpgradeOperation::StartModule { .. }
+                    )
+                })
+                .collect();
+            if matches!(target, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) {
+                assert_eq!(
+                    cutover,
+                    [
+                        UpgradeOperation::StopModule { target: module },
+                        UpgradeOperation::ReplaceDestination { target: worker },
+                        UpgradeOperation::ReplaceDestination { target: module },
+                        UpgradeOperation::StartModule { target: module },
+                    ],
+                    "{target}"
+                );
+            } else {
+                assert_eq!(
+                    cutover,
+                    [UpgradeOperation::ReplaceDestination { target: worker }],
+                    "{target}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn setup_checklist_offers_parseable_builds_in_component_order() {
         for (target, omitted) in [
             (AlphaTarget::DarwinArm64, &[][..]),
             (AlphaTarget::LinuxX64, &[][..]),
-            (AlphaTarget::LinuxArm64, &[Component::Synapse][..]),
+            (AlphaTarget::LinuxArm64, &[][..]),
             (
                 AlphaTarget::WindowsX64,
                 &[Component::Mc, Component::Cerebellum, Component::Prefrontal][..],
             ),
             (
                 AlphaTarget::WindowsArm64,
-                &[
-                    Component::Mc,
-                    Component::Cerebellum,
-                    Component::Prefrontal,
-                    Component::Synapse,
-                ][..],
+                &[Component::Mc, Component::Cerebellum, Component::Prefrontal][..],
             ),
         ] {
             let mut observed = observed_checklist(&[]);

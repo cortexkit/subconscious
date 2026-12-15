@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::cli_output::println;
+use cortexkit_release_index::IndexComponent;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -23,6 +24,7 @@ use super::{
     release_index::{
         self, IndexAsset, IndexRefusal, ReleaseIndex, ReleaseIndexStores, SignedIndex,
     },
+    synapse::cuda_bundle,
 };
 
 /// Digests of the two files involved in a managed placement.
@@ -194,7 +196,14 @@ impl ReleaseArtifactSource {
                 missing_asset,
             });
         };
-        let target_assets = entry.assets.get(target.label());
+        let target_assets = if component == Component::Synapse
+            && matches!(target, AlphaTarget::LinuxArm64 | AlphaTarget::WindowsArm64)
+            && predates_synapse_arm_workers(entry)
+        {
+            None
+        } else {
+            entry.assets.get(target.label())
+        };
         let missing = needed
             .copied()
             .find(|binary| !target_assets.is_some_and(|assets| assets.contains_key(*binary)));
@@ -334,6 +343,7 @@ pub(super) struct FetchedCandidate {
     temp: PathBuf,
     pub(super) candidate: PathBuf,
     pub(super) archive_sha256: String,
+    cuda_bundle: Option<cuda_bundle::Bundle>,
 }
 
 impl Drop for FetchedCandidate {
@@ -417,6 +427,7 @@ impl ReleaseArtifactSource {
             temp,
             candidate: PathBuf::new(),
             archive_sha256: String::new(),
+            cuda_bundle: None,
         };
         let archive = fetched.temp.join(&archive_name);
         #[cfg(unix)]
@@ -462,6 +473,12 @@ impl ReleaseArtifactSource {
             file_modes::create_private_directory(&extracted)?;
             super::app_bundle::extract(&archive, &extracted, &mut self.runner)?;
             bundle.archive_executable(&extracted)
+        } else if cuda_bundle::applies(component, self.target, binary) {
+            fetched.cuda_bundle = Some(
+                cuda_bundle::Bundle::extract(&archive, &extracted)
+                    .map_err(|error| format!("could not extract {archive_name}: {error}"))?,
+            );
+            extracted.join(cuda_bundle::EXE)
         } else {
             super::release_zip::extract(&archive, &extracted, &binary_name)
                 .map_err(|error| format!("could not extract {}: {error}", archive.display()))?;
@@ -514,6 +531,9 @@ impl ArtifactSource for ReleaseArtifactSource {
         if AppBundle::for_release(self.target, binary).is_some() {
             return Err("internal: macOS app bundles are placed with install_recorded".into());
         }
+        if cuda_bundle::applies(component, self.target, binary) {
+            return Err("CUDA bundle placement requires an install transaction".into());
+        }
         let fetched = self.take_candidate(component, binary)?;
         let candidate = fetched.candidate.clone();
         let parent = destination.parent().ok_or_else(|| {
@@ -555,6 +575,10 @@ impl ArtifactSource for ReleaseArtifactSource {
         destination: &Path,
     ) -> Result<Option<PlacementDigests>, String> {
         let fetched = self.take_candidate(component, binary)?;
+        // Matching the worker alone does not establish ownership of its bundle.
+        if fetched.cuda_bundle.is_some() {
+            return Err(super::text::unowned_binary_refusal(destination));
+        }
         let on_disk = digest_file(destination)?;
         if digest_file(&fetched.candidate)? != on_disk {
             return Ok(None);
@@ -611,6 +635,9 @@ impl ArtifactSource for ReleaseArtifactSource {
                 });
             }
             transaction.replace(destination, &fetched.candidate)?;
+            if let Some(bundle) = &fetched.cuda_bundle {
+                bundle.place(destination, &fetched.candidate, inventory)?;
+            }
             return Ok(PlacementDigests {
                 binary_sha256: digest_file(destination)?,
                 archive_sha256: fetched.archive_sha256.clone(),
@@ -732,8 +759,17 @@ pub(super) fn needs_closure(picks: impl IntoIterator<Item = Component>) -> BTree
 pub(super) fn has_checklist_build(component: Component, target: AlphaTarget) -> bool {
     !component_binaries_for_target(component, target).is_empty()
         && component.unavailable_message(target).is_none()
-        && !(component == Component::Synapse
-            && matches!(target, AlphaTarget::LinuxArm64 | AlphaTarget::WindowsArm64))
+}
+
+fn predates_synapse_arm_workers(entry: &IndexComponent) -> bool {
+    let first = semver::Version::parse("0.1.0-alpha.3").expect("valid Synapse release version");
+    std::iter::once(entry.release.as_str())
+        .chain(entry.version.as_deref())
+        .find_map(|value| {
+            let value = value.strip_prefix("synapse-").unwrap_or(value);
+            semver::Version::parse(value.strip_prefix('v').unwrap_or(value)).ok()
+        })
+        .is_some_and(|version| version < first)
 }
 
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";
@@ -841,15 +877,21 @@ pub fn component_binaries_for_target(
             "ck-synapse-worker-ane-direct",
             "ck-synapse-worker-llama",
         ],
-        (Component::Synapse, AlphaTarget::LinuxX64 | AlphaTarget::WindowsX64) => {
-            &["ck-synapse", "ck-synapse-worker-llama"]
-        }
-        // Synapse has no GPU worker lane on Arm Linux or Arm Windows (no CUDA or
-        // Vulkan build there), so setup only fetches the server. Its backend
-        // check reports the platform as unsupported and setup skips the module.
-        (Component::Synapse, AlphaTarget::LinuxArm64 | AlphaTarget::WindowsArm64) => {
-            &["ck-synapse"]
-        }
+        (
+            Component::Synapse,
+            AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64 | AlphaTarget::WindowsX64,
+        ) => &[
+            "ck-synapse",
+            "ck-synapse-worker-llama",
+            "ck-synapse-worker-cuda",
+            "ck-synapse-worker-vulkan",
+        ],
+        // Windows Arm ships Vulkan but not CUDA.
+        (Component::Synapse, AlphaTarget::WindowsArm64) => &[
+            "ck-synapse",
+            "ck-synapse-worker-llama",
+            "ck-synapse-worker-vulkan",
+        ],
         (Component::Fusiform, _) => &["ck-fusiform", "ck-models"],
         (Component::Cingulate, _) => &["ck-cingulate"],
         (Component::Entorhinal, _) => &["ck-entorhinal"],
@@ -982,15 +1024,23 @@ pub(super) fn installation_binary_paths(component: Component, binary_home: &Path
 
 /// Every destination a component removal may own, including companions that
 /// the current release no longer publishes.
-pub(super) fn removal_binary_paths(component: Component, binary_home: &Path) -> Vec<PathBuf> {
-    component_binaries(component)
+pub(super) fn removal_binary_paths(
+    component: Component,
+    binary_home: &Path,
+    inventory: &Inventory,
+) -> Result<Vec<PathBuf>, String> {
+    let mut paths: Vec<_> = component_binaries(component)
         .iter()
         .chain(component_optional_binaries_for_target(
             component,
             host_alpha_target(),
         ))
         .map(|binary| desired_binary_path(binary_home, binary))
-        .collect()
+        .collect();
+    if component == Component::Synapse {
+        paths.extend(cuda_bundle::owned_paths(binary_home, inventory)?);
+    }
+    Ok(paths)
 }
 
 pub(super) fn partial_install(
@@ -2794,17 +2844,68 @@ mod tests {
                 "ck-synapse-worker-llama",
             ]
         );
-        for target in [AlphaTarget::LinuxX64, AlphaTarget::WindowsX64] {
+        for target in [
+            AlphaTarget::LinuxX64,
+            AlphaTarget::LinuxArm64,
+            AlphaTarget::WindowsX64,
+        ] {
             assert_eq!(
                 component_binaries_for_target(Component::Synapse, target),
-                ["ck-synapse", "ck-synapse-worker-llama"]
+                [
+                    "ck-synapse",
+                    "ck-synapse-worker-llama",
+                    "ck-synapse-worker-cuda",
+                    "ck-synapse-worker-vulkan",
+                ]
             );
         }
+        assert_eq!(
+            component_binaries_for_target(Component::Synapse, AlphaTarget::WindowsArm64),
+            [
+                "ck-synapse",
+                "ck-synapse-worker-llama",
+                "ck-synapse-worker-vulkan",
+            ]
+        );
+    }
+
+    #[test]
+    fn synapse_arm_release_requires_the_workers_and_is_not_older_than_the_first_arm_release() {
         for target in [AlphaTarget::LinuxArm64, AlphaTarget::WindowsArm64] {
-            assert_eq!(
-                component_binaries_for_target(Component::Synapse, target),
-                ["ck-synapse"]
-            );
+            for (tag, version, has_vulkan, available) in [
+                ("v0.1.0-alpha.2", None, true, false),
+                ("v0.1.0-alpha.2", Some("0.1.0"), true, false),
+                ("synapse-v0.1.0-alpha.2", None, true, false),
+                ("latest", Some("0.1.0-alpha.2"), true, false),
+                ("v0.1.0-alpha.3", None, false, false),
+                ("v0.1.0-alpha.3", None, true, true),
+                ("v0.1.0-alpha.10", None, true, true),
+                ("latest", None, true, true),
+            ] {
+                let mut index = index_with_core_linux();
+                let mut synapse = index.components["core"].clone();
+                synapse.release = tag.into();
+                synapse.version = version.map(str::to_owned);
+                let mut assets = BTreeMap::from([
+                    ("ck-synapse".into(), asset(None)),
+                    ("ck-synapse-worker-llama".into(), asset(None)),
+                ]);
+                if target == AlphaTarget::LinuxArm64 {
+                    assets.insert("ck-synapse-worker-cuda".into(), asset(None));
+                }
+                if has_vulkan {
+                    assets.insert("ck-synapse-worker-vulkan".into(), asset(None));
+                }
+                synapse.assets.insert(target.label().into(), assets);
+                index.components.insert("synapse".into(), synapse);
+                let mut source = ReleaseArtifactSource::from_index(index, target);
+                let availability = source.release_availability(Component::Synapse).unwrap();
+                assert_eq!(
+                    availability == ReleaseAvailability::Available,
+                    available,
+                    "{target} {tag} {version:?} {has_vulkan}: {availability:?}"
+                );
+            }
         }
     }
 
@@ -2816,6 +2917,8 @@ mod tests {
             let mut assets = std::collections::BTreeMap::from([
                 ("ck-synapse".into(), asset(Some("0.16.0"))),
                 ("ck-synapse-worker-llama".into(), asset(None)),
+                ("ck-synapse-worker-cuda".into(), asset(None)),
+                ("ck-synapse-worker-vulkan".into(), asset(None)),
             ]);
             if ships_opctl {
                 assets.insert("ck-synapse-opctl".into(), asset(None));
@@ -2830,7 +2933,12 @@ mod tests {
             let summary = source.release_summary(Component::Synapse).unwrap();
             assert_eq!(
                 summary.assets,
-                [("ck-synapse", 12_345), ("ck-synapse-worker-llama", 12_345)]
+                [
+                    ("ck-synapse", 12_345),
+                    ("ck-synapse-worker-llama", 12_345),
+                    ("ck-synapse-worker-cuda", 12_345),
+                    ("ck-synapse-worker-vulkan", 12_345),
+                ]
             );
         }
     }

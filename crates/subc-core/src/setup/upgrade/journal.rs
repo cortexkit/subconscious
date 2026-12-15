@@ -265,7 +265,7 @@ impl SystemUpgradeBackend {
     ) -> Result<String, String> {
         use super::super::app_bundle::AppBundle;
 
-        if !target.component.stops_before_upgrade() {
+        if !target.component.stops_before_upgrade_on(self.platform) {
             self.prepare_journal_target(target, &prepared.candidate)?;
         }
         let bundle = AppBundle::for_release(self.platform, target.binary);
@@ -305,6 +305,9 @@ impl SystemUpgradeBackend {
                 )?;
             }
             (None, _) => transaction.replace(destination, &prepared.candidate)?,
+        }
+        if let Some(bundle) = &prepared.cuda_bundle {
+            bundle.place(destination, &prepared.candidate, &mut self.inventory)?;
         }
         if new_destination != destination {
             for kind in super::super::components::OWNED_BINARY_KINDS {

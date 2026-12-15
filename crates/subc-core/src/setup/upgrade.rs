@@ -875,11 +875,12 @@ pub fn observed_upgrade_targets(
         })
         .collect::<BTreeMap<_, _>>();
     let mut observed = observed_from_metadata(metadata, &installed, &first_placements);
+    let platform = components::host_alpha_target();
     let grouped: Vec<_> = observed
         .roster
         .iter()
         .copied()
-        .filter(|target| target.component.stops_before_upgrade())
+        .filter(|target| target.component.stops_before_upgrade_on(platform))
         .collect();
     for target in grouped
         .iter()
@@ -1026,7 +1027,7 @@ pub fn observed_upgrade_targets(
         let unknown = item.target;
         for &target in &observed.roster {
             let atomic_sibling = target.component == unknown.component
-                && (target.component.stops_before_upgrade()
+                && (target.component.stops_before_upgrade_on(platform)
                     || target.component == Component::Plexus);
             // Message hub companions need the matching daemon to activate them.
             let daemon_group = |t: UpgradeTarget| {
@@ -1859,7 +1860,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if self.inventory.transaction().is_none()
             || nats_companion(target)
             || target.is_plexus_admin()
-            || (target.component.stops_before_upgrade() && target.module_id().is_none())
+            || (target.component.stops_before_upgrade_on(self.platform)
+                && target.module_id().is_none())
         {
             return Ok(());
         }
@@ -2075,7 +2077,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.inventory.start_transaction()?;
         }
         self.publish_index_once()?;
-        if target.component.stops_before_upgrade() {
+        if target.component.stops_before_upgrade_on(self.platform) {
             self.grouped_placement = true;
             let destination = self.target(target)?.destination.clone();
             let prepared = self
@@ -2204,7 +2206,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         target: UpgradeTarget,
         completion_timeout: Duration,
     ) -> Result<String, String> {
-        if target.component.stops_before_upgrade()
+        if target.component.stops_before_upgrade_on(self.platform)
             && !self.journal_activations.contains_key(target.label())
         {
             return Ok("module was left stopped; no restart to verify".into());
@@ -2304,7 +2306,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             return Ok(format!("inode={inode}; binary SHA-256=verified"));
         }
-        let is_supervised_module = if target.component.stops_before_upgrade() {
+        let is_supervised_module = if target.component.stops_before_upgrade_on(self.platform) {
             self.journal_activations.contains_key(target.label())
         } else {
             self.is_module_supervised(target)
@@ -2389,7 +2391,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
         }
         if target.module_id().is_some() && !is_supervised_module {
-            if target.component.stops_before_upgrade() {
+            if target.component.stops_before_upgrade_on(self.platform) {
                 Ok(format!(
                     "{detail}; module left stopped and verified by binary version only"
                 ))

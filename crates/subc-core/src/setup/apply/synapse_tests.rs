@@ -26,14 +26,21 @@ fn asset(root: &ScratchDir, name: &str, body: &str) -> IndexAsset {
 }
 
 fn backend(root: &ScratchDir, exit: i32) -> SetupBackend {
+    let usable = exit == 0;
+    let stdout = format!(
+        "{{\"usable\":{usable},\"backends\":[{{\"backend\":\"metal\",\"reason\":\"fixture\",\"runnable\":{usable}}}]}}"
+    );
+    backend_with_probe(root, exit, &stdout)
+}
+
+fn backend_with_probe(root: &ScratchDir, exit: i32, stdout: &str) -> SetupBackend {
     let mut backend = tests::backend_without_user_manager(root);
     backend.inventory = module_steps_tests::inventory(root.path());
     fs::create_dir_all(&backend.paths.binary_home).unwrap();
     write_executable(&backend.executable, b"#!/bin/sh\nexit 0\n");
     let target = host_alpha_target();
-    let usable = exit == 0;
     let synapse = format!(
-        "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.0.0 ;;\n--manifest) echo '{{\"cli_faces\":[{{\"name\":\"local-ai-test\",\"binary\":\"ck-synapse\"}}]}}' ;;\n--check-backend) [ \"$2\" = --json ] || exit 7; echo '{{\"usable\":{usable},\"backends\":[{{\"backend\":\"metal\",\"reason\":\"fixture\",\"runnable\":{usable}}}]}}'; exit {exit} ;;\n*) exit 7 ;;\nesac\n"
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.0.0 ;;\n--manifest) echo '{{\"cli_faces\":[{{\"name\":\"local-ai-test\",\"binary\":\"ck-synapse\"}}]}}' ;;\n--check-backend) [ \"$2\" = --json ] || exit 7; printf '%s\\n' '{stdout}'; exit {exit} ;;\n*) exit 7 ;;\nesac\n"
     );
     let component = IndexComponent {
         min_version: None,
@@ -110,6 +117,36 @@ fn synapse_backend_supported_keeps_the_install() {
     assert!(backend.paths.binary_home.join("ck-local-ai-test").is_file());
     let settings = fs::read_to_string(&backend.paths.config_path).unwrap();
     assert!(settings.contains("\"synapse\""), "{settings}");
+}
+
+#[test]
+fn synapse_backend_notice_requires_all_runnable_backends_to_be_experimental() {
+    let unavailable = r#"{"backend":"ane","runnable":false,"reason":"not available"}"#;
+    let cuda = r#"{"backend":"cuda","runnable":true,"reason":null,"experimental":true}"#;
+    let vulkan = r#"{"backend":"vulkan","runnable":true,"reason":null,"experimental":true}"#;
+    let metal = r#"{"backend":"metal","runnable":true,"reason":null}"#;
+    let probe = |rows: &[&str]| format!(r#"{{"usable":true,"backends":[{}]}}"#, rows.join(","));
+    for (name, stdout, notice) in [
+        (
+            "all-experimental",
+            probe(&[cuda, unavailable, vulkan]),
+            Some("Experimental on this computer: not yet tested on this hardware."),
+        ),
+        ("mixed", probe(&[cuda, metal]), None),
+        ("none-experimental", probe(&[metal, unavailable]), None),
+        ("nothing-runnable", probe(&[unavailable]), None),
+        ("malformed", "not JSON".into(), None),
+    ] {
+        let root = ScratchDir::new("setup-synapse-probe");
+        let mut backend = backend_with_probe(&root, 0, &stdout);
+        apply(&mut backend, false);
+        assert!(!backend.synapse_backend_skipped(), "{name}");
+        assert_eq!(
+            backend.synapse_backend_check().experimental_notice(),
+            notice,
+            "{name}"
+        );
+    }
 }
 
 fn assert_skipped(exit: i32, check: super::super::SynapseBackendCheck) {

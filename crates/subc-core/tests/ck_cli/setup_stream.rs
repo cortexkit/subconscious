@@ -437,12 +437,7 @@ fn synapse_index(
         "#!/bin/sh\nif [ \"$1\" = --check-backend ]; then exit {}; fi\necho 'ck-synapse 0.1.0'\n",
         if usable { 0 } else { 2 }
     );
-    let synapse = [
-        "ck-synapse",
-        "ck-synapse-worker-llama",
-        "ck-synapse-worker-ane-direct",
-    ]
-    .map(|binary| {
+    let asset = |binary| {
         let archive = if binary == "ck-synapse" {
             stored_zip(&[(binary, script.as_bytes())])
         } else {
@@ -457,9 +452,36 @@ fn synapse_index(
         );
         assets.insert(path, archive);
         (binary, asset)
-    });
-    document["components"]["synapse"] =
-        index_component("synapse-v0.1.0", Some("0.1.0"), &host_target(), synapse);
+    };
+    let tag = "synapse-v0.1.0";
+    let version = Some("0.1.0");
+    let target = host_target();
+    document["components"]["synapse"] = if cfg!(target_os = "macos") {
+        index_component(
+            tag,
+            version,
+            &target,
+            [
+                "ck-synapse",
+                "ck-synapse-worker-llama",
+                "ck-synapse-worker-ane-direct",
+            ]
+            .map(asset),
+        )
+    } else {
+        index_component(
+            tag,
+            version,
+            &target,
+            [
+                "ck-synapse",
+                "ck-synapse-worker-llama",
+                "ck-synapse-worker-cuda",
+                "ck-synapse-worker-vulkan",
+            ]
+            .map(asset),
+        )
+    };
     (document, assets)
 }
 

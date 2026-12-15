@@ -430,6 +430,8 @@ fn held_probe_index() -> SignedIndex {
             [
                 ("ck-synapse", &probe[..]),
                 ("ck-synapse-worker-llama", &b"#!/bin/sh\nexit 0\n"[..]),
+                ("ck-synapse-worker-cuda", &b"#!/bin/sh\nexit 0\n"[..]),
+                ("ck-synapse-worker-vulkan", &b"#!/bin/sh\nexit 0\n"[..]),
             ]
             .map(|(name, script)| {
                 let path = format!("/{name}.zip");
@@ -499,5 +501,7 @@ async fn stops_during_add_and_keeps_the_committed_removal() {
     assert!(!bin(&fixture, "ck-aft").exists());
     assert!(!bin(&fixture, "ck-synapse").exists());
     assert!(!bin(&fixture, "ck-synapse-worker-llama").exists());
+    assert!(!bin(&fixture, "ck-synapse-worker-cuda").exists());
+    assert!(!bin(&fixture, "ck-synapse-worker-vulkan").exists());
     assert!(!daemon.enabled("aft"));
 }

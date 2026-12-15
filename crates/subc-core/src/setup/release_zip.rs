@@ -10,11 +10,25 @@ use std::{
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 
 pub(super) fn extract(archive: &Path, staging: &Path, binary: &str) -> Result<(), String> {
-    super::file_modes::create_private_directory(staging)?;
-    extract_entries(archive, staging, binary).map_err(|error| error.to_string())
+    extract_selected(archive, staging, binary, |_, _| Ok(true))
 }
 
-fn extract_entries(archive: &Path, staging: &Path, binary: &str) -> io::Result<()> {
+pub(in crate::setup) fn extract_selected(
+    archive: &Path,
+    staging: &Path,
+    binary: &str,
+    select: impl FnMut(&str, bool) -> io::Result<bool>,
+) -> Result<(), String> {
+    super::file_modes::create_private_directory(staging)?;
+    extract_entries(archive, staging, binary, select).map_err(|error| error.to_string())
+}
+
+fn extract_entries(
+    archive: &Path,
+    staging: &Path,
+    binary: &str,
+    mut select: impl FnMut(&str, bool) -> io::Result<bool>,
+) -> io::Result<()> {
     let mut archive = zip::ZipArchive::new(File::open(archive)?)?;
     let mut parents = fs::DirBuilder::new();
     parents.recursive(true);
@@ -26,6 +40,9 @@ fn extract_entries(archive: &Path, staging: &Path, binary: &str) -> io::Result<(
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let name = entry.name();
+        if !select(name, entry.is_dir())? {
+            continue;
+        }
         let relative = entry.enclosed_name().filter(|path| {
             path.file_name().is_some()
                 && !name.starts_with(['/', '\\'])

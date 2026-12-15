@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.151
+
+- `ck setup` offers Local AI Engine on Arm Linux and Arm Windows, places GPU workers on Linux and Windows, and marks the engine as experimental when all runnable GPU backends are uncertified. On Windows x64, setup also installs the CUDA worker's runtime DLLs and licenses, and Windows upgrades replace the engine and workers together while the engine is stopped.
+
 ## 0.24.150
 
 - Use subc-daemon 0.67.4 (Windows app launches for Browser and Computer Use outlive its restart), subc-protocol 0.40.4 and subc-os 0.1.69.

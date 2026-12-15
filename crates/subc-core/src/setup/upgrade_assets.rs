@@ -23,9 +23,15 @@ pub struct UpgradeAssetNames {
 }
 
 pub fn convention_asset_names(target: UpgradeTarget, platform: AlphaTarget) -> UpgradeAssetNames {
+    let binary = if super::synapse::cuda_bundle::applies(target.component, platform, target.binary)
+    {
+        super::synapse::cuda_bundle::EXE.into()
+    } else {
+        platform_binary(target.label())
+    };
     UpgradeAssetNames {
         archive: format!("{}-{}.zip", target.label(), platform.label()),
-        binary: platform_binary(target.label()),
+        binary,
     }
 }
 
@@ -90,6 +96,7 @@ pub struct PreparedUpgradeAsset {
     /// Digest of the verified zip. Currency records this, not the extracted binary.
     pub archive_sha256: String,
     pub(super) replacement_step: Option<usize>,
+    pub(super) cuda_bundle: Option<super::synapse::cuda_bundle::Bundle>,
     workspace: PathBuf,
 }
 
@@ -102,6 +109,7 @@ impl PreparedUpgradeAsset {
             candidate,
             archive_sha256: "00".into(),
             replacement_step: None,
+            cuda_bundle: None,
         }
     }
 
@@ -250,6 +258,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
 
     let extracted = workspace.0.join("extracted");
     let bundle = AppBundle::for_release(platform, target.binary);
+    let mut cuda_bundle = None;
     let extraction = if bundle.is_some() {
         #[cfg(unix)]
         file_modes::create_private_directory(&extracted).map_err(|reason| {
@@ -259,6 +268,10 @@ pub(super) fn prepare_upgrade_asset_with_runner<
             }
         })?;
         app_bundle::extract(&archive, &extracted, runner)
+    } else if super::synapse::cuda_bundle::applies(target.component, platform, target.binary) {
+        super::synapse::cuda_bundle::Bundle::extract(&archive, &extracted).map(|prepared| {
+            cuda_bundle = Some(prepared);
+        })
     } else {
         super::release_zip::extract(&archive, &extracted, &names.binary)
     };
@@ -298,6 +311,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
         candidate,
         archive_sha256: expected,
         replacement_step: None,
+        cuda_bundle,
         workspace: workspace.hand_off(),
     })
 }

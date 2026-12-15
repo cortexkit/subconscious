@@ -1,6 +1,10 @@
 use super::*;
 use models::{GTE_EMBEDDING, GTE_RERANKER, QWEN_EMBEDDING, QWEN_RERANKER};
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    io::{self, Write},
+    sync::{Arc, Mutex},
+};
 
 const JOB: &str = "fixture-job";
 
@@ -152,6 +156,7 @@ fn deferred_model_download_shows_one_plain_command_per_missing_model() {
 #[test]
 fn model_backend_check_distinguishes_unsupported_and_uncertain() {
     assert!(unavailable_reason(SynapseBackendCheck::Usable).is_none());
+    assert!(unavailable_reason(SynapseBackendCheck::UsableExperimental).is_none());
     for (check, exact_words, checks_again) in [
         (
             SynapseBackendCheck::Unsupported,
@@ -245,6 +250,80 @@ async fn model_download_reads_runnable_catalog_then_downloads_each_selected_mode
     );
     assert_eq!(reports, [(QWEN_EMBEDDING, true), (GTE_RERANKER, true)]);
     assert!(fake.0.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn model_download_keeps_the_experimental_notice_on_the_engine_row() {
+    #[derive(Clone, Default)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Output {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(data)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let offers = available(&catalog("not_installed", false, false), false);
+    for (check, outcome, expected_state, expected_text) in [
+        (
+            SynapseBackendCheck::Usable,
+            "committed",
+            "done",
+            "search models ready",
+        ),
+        (
+            SynapseBackendCheck::Usable,
+            "cancelled",
+            "limited",
+            "not all model downloads finished",
+        ),
+        (
+            SynapseBackendCheck::UsableExperimental,
+            "committed",
+            "limited",
+            "Experimental on this computer: not yet tested on this hardware.",
+        ),
+        (
+            SynapseBackendCheck::UsableExperimental,
+            "cancelled",
+            "limited",
+            "Experimental on this computer: not yet tested on this hardware.",
+        ),
+    ] {
+        let output = Output::default();
+        let stream = presentation::SetupStream::new(output.clone(), None, false, false);
+        stream.start(None);
+        let session = SetupSession::Stream(stream);
+        let _events = session.event_scope();
+
+        download_selected_offer(
+            &session,
+            &mut fake_synapse([status(outcome)]),
+            &offers[0],
+            check,
+        )
+        .await
+        .unwrap();
+
+        let output = output.0.lock().unwrap();
+        let events: Vec<Value> = String::from_utf8_lossy(&output)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let parts: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "part" && event["component"] == "synapse")
+            .collect();
+        assert_eq!(parts.len(), 2, "{events:?}");
+        assert_eq!(parts[0]["state"], "model_download");
+        assert_eq!(parts[1]["schema"], "ck.setup.event/v1");
+        assert_eq!(parts[1]["state"], expected_state);
+        assert_eq!(parts[1]["text"], expected_text);
+    }
 }
 
 #[tokio::test(start_paused = true)]

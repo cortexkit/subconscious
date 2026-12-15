@@ -35,6 +35,9 @@ pub(super) async fn offer(
         show_unavailable(session, may_ask, reason);
         return Ok(());
     }
+    if let Some(notice) = check.experimental_notice() {
+        presentation::limited(COMPONENT, notice);
+    }
     let (mut client, offers) =
         match time::timeout(CONTROL_RESPONSE_TIMEOUT, available_models()).await {
             Ok(Ok((client, ModelOptions::Available(offers)))) => (client, offers),
@@ -73,7 +76,16 @@ pub(super) async fn offer(
         return Ok(());
     };
 
-    let watch = download_offer(&mut client, picked, progress, report_download);
+    download_selected_offer(session, &mut client, picked, check).await
+}
+
+async fn download_selected_offer(
+    session: &SetupSession,
+    client: &mut impl ModelCalls,
+    picked: &Offer,
+    check: SynapseBackendCheck,
+) -> Result<(), CkError> {
+    let watch = download_offer(client, picked, progress, report_download);
     let installed = if session.screen().is_some() || session.stream().is_some() {
         watch.await
     } else {
@@ -85,7 +97,11 @@ pub(super) async fn offer(
             }
         }
     };
-    if installed {
+    // Keep the hardware notice on the row after download progress. The summary
+    // already reports the outcome of each model download separately.
+    if let Some(notice) = check.experimental_notice() {
+        presentation::limited(COMPONENT, notice);
+    } else if installed {
         presentation::done(COMPONENT, "search models ready");
     } else {
         presentation::limited(COMPONENT, "not all model downloads finished");
@@ -102,7 +118,7 @@ async fn ctrl_c() {
 
 fn unavailable_reason(check: SynapseBackendCheck) -> Option<&'static str> {
     match check {
-        SynapseBackendCheck::Usable => None,
+        SynapseBackendCheck::Usable | SynapseBackendCheck::UsableExperimental => None,
         SynapseBackendCheck::Unsupported => Some(UNSUPPORTED),
         SynapseBackendCheck::Uncertain => Some(UNCERTAIN),
     }

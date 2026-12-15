@@ -24,6 +24,7 @@ mod stand_in;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub use activity::*;
+pub use config::ConfigFleetDeliverError;
 pub use consumer::{
     is_retryable_route_open_code, AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError,
     CallError, CallOptions, CallReply, CancelHandle, CancelOutcome, CatalogList,
@@ -668,6 +669,7 @@ struct ModuleHandleShared {
     supports_scope_watch: bool,
     supports_route_authorize: bool,
     supports_operator_confirm: bool,
+    supports_fleet_deliver: bool,
     supports_activity: bool,
     connection_runtime: tokio::runtime::Handle,
     connection_token: u64,
@@ -795,6 +797,10 @@ impl ModuleHandleShared {
                 .iter()
                 .any(|op| op == subc_protocol::scope::ROUTE_AUTHORIZE_OP),
             supports_operator_confirm: ack.subc_ops.iter().any(|op| op == OPERATOR_CONFIRM_OP),
+            supports_fleet_deliver: ack
+                .subc_ops
+                .iter()
+                .any(|op| op == subc_protocol::fleet_settings::FLEET_DELIVER_OP),
             supports_activity: ack
                 .subc_capabilities
                 .iter()

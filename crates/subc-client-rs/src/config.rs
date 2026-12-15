@@ -77,12 +77,18 @@ use std::{
 };
 
 use serde::{de::DeserializeOwned, Serialize};
-use subc_protocol::{ErrorBody, Frame, FrameType};
+use subc_protocol::{
+    fleet_settings::FLEET_DELIVER_OP, session::ModuleControlRequestFromModule, ErrorBody, Frame,
+    FrameType,
+};
 use tokio::sync::{oneshot, Notify};
 
-use crate::{ModuleHandle, ModuleHandler, RequestDispatcher, CATALOG_UPDATE_TIMEOUT};
+use crate::{
+    ModuleHandle, ModuleHandleShared, ModuleHandler, RequestDispatcher, CATALOG_UPDATE_TIMEOUT,
+};
 pub use subc_config::{ApplyKind, LayerValue, RecordedValue, Schema, ValidationContext};
 pub use subc_protocol::config::*;
+pub use subc_protocol::fleet_settings::{FleetDeliverRequest, FleetDeliverResponse};
 
 /// The bytes available after a refusal. Absence is not permission to read files.
 // The view is held inline: boxing it would change this published variant's type.
@@ -156,6 +162,47 @@ impl fmt::Display for ConfigError {
 }
 impl Error for ConfigError {}
 
+/// A fleet settings delivery did not get a usable success reply.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ConfigFleetDeliverError {
+    /// The daemon did not advertise `config.fleet_deliver` in HELLO_ACK. Nothing was sent.
+    NotAdvertised,
+    /// A whole-call refusal, preserving the code, message and any detail. The
+    /// daemon changes nothing on a refusal. A `config_busy` refusal can be retried.
+    Refused(ErrorBody),
+    /// The request could not be sent, the connection closed, or the deadline elapsed.
+    /// The delivery may already have been applied.
+    ConnectionLost,
+    /// The request could not be encoded or the reply could not be decoded.
+    /// A bad reply does not establish whether the delivery was applied.
+    Protocol(String),
+}
+
+impl fmt::Display for ConfigFleetDeliverError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAdvertised => f.write_str("daemon did not advertise config.fleet_deliver"),
+            Self::Refused(body) => write!(f, "{}: {}", body.code, body.message),
+            Self::ConnectionLost => {
+                f.write_str("config.fleet_deliver lost its reply; outcome unknown")
+            }
+            Self::Protocol(message) => write!(f, "config.fleet_deliver protocol error: {message}"),
+        }
+    }
+}
+impl Error for ConfigFleetDeliverError {}
+
+impl ConfigFleetDeliverError {
+    fn from_config_error(error: ConfigError) -> Self {
+        match error {
+            ConfigError::Refused(body) => Self::Refused(body),
+            ConfigError::Protocol(message) => Self::Protocol(message),
+            ConfigError::ConnectionClosed | ConfigError::Timeout => Self::ConnectionLost,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     pub(crate) declaration: OnceLock<ConfigDeclareRequest>,
@@ -176,6 +223,33 @@ impl Session {
 }
 
 impl ModuleHandle {
+    /// Deliver signed fleet settings and the fleet's device keys over this connection.
+    ///
+    /// The daemon accepts deliveries only from the reserved module that keeps the
+    /// fleet's device keys, on the connection of the process it currently supervises.
+    /// Seeing the operation in HELLO_ACK does not grant permission. A successful
+    /// reply can include records the daemon refused or is still waiting to apply.
+    ///
+    /// The SDK does not retry. Retry `config_busy` once the conflict clears. If
+    /// the operation was not advertised, retry only on a connection that advertises
+    /// it. If the reply is lost or unreadable, do not assume nothing changed: the
+    /// daemon may have applied the delivery, and the protocol does not guarantee
+    /// that replaying an identical request is a no-op.
+    pub async fn config_fleet_deliver(
+        &self,
+        request: FleetDeliverRequest,
+    ) -> Result<FleetDeliverResponse, ConfigFleetDeliverError> {
+        let shared = self.shared();
+        if !shared.supports_fleet_deliver {
+            return Err(ConfigFleetDeliverError::NotAdvertised);
+        }
+        let request = ModuleControlRequestFromModule::FleetDeliver(request);
+        call(&shared, &request, FLEET_DELIVER_OP)
+            .await
+            .and_then(decode)
+            .map_err(ConfigFleetDeliverError::from_config_error)
+    }
+
     /// Settings diagnostics from `config.declare` on this connection, once received.
     /// An older daemon's empty receipt has no problems or coverage information.
     pub fn config_declaration_problems(&self) -> Option<ConfigViewProblems> {
@@ -255,7 +329,7 @@ async fn run<H: ModuleHandler>(
     let delivery = deliveries.entry(None).or_insert_with(Delivery::default);
     // A declaration refusal still consumes the one declaration on this
     // connection. Future hints fetch again, never declare a second time.
-    match call(&handle, &declaration, CONFIG_DECLARE_OP).await {
+    match call(&handle.shared(), &declaration, CONFIG_DECLARE_OP).await {
         Ok(body) => {
             // Optional diagnostics must not stop delivery if a peer sends an
             // unrecognized shape. The call already checked the operation tag.
@@ -447,7 +521,7 @@ impl Delivery {
         let Some(report) = self.report.as_ref() else {
             return true;
         };
-        match call(handle, report, CONFIG_APPLIED_OP).await {
+        match call(&handle.shared(), report, CONFIG_APPLIED_OP).await {
             Ok(_) => {
                 if report.result.is_ack() {
                     if let Some(view) = self.view.as_mut() {
@@ -484,7 +558,7 @@ impl Delivery {
         }
         let mut request = ConfigGetRequest::new();
         request.project_id = project.clone();
-        let reply = match call(handle, &request, CONFIG_GET_OP)
+        let reply = match call(&handle.shared(), &request, CONFIG_GET_OP)
             .await
             .and_then(decode::<ConfigGetReply>)
         {
@@ -638,11 +712,10 @@ fn decode<T: DeserializeOwned>(body: serde_json::Value) -> Result<T, ConfigError
 }
 
 async fn call(
-    handle: &ModuleHandle,
+    shared: &Arc<ModuleHandleShared>,
     request: &impl Serialize,
     op: &str,
 ) -> Result<serde_json::Value, ConfigError> {
-    let shared = handle.shared();
     let body =
         serde_json::to_vec(request).map_err(|error| ConfigError::Protocol(error.to_string()))?;
     let (corr, writer, rx) = {
@@ -709,5 +782,7 @@ impl Drop for Waiter {
     }
 }
 
+#[cfg(test)]
+mod fleet_deliver_tests;
 #[cfg(test)]
 mod tests;

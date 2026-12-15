@@ -107,7 +107,7 @@ sha2 = "0.10"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 subc-control = { path = "../subc-control", version = "0.52.3" }
 subc-config = { path = "../subc-config", version = "0.2.8" }
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.2" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.4" }
 subc-jsonc = { path = "../subc-jsonc" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.69" }

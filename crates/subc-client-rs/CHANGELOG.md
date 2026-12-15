@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.4
+
+- Add `ModuleHandle::config_fleet_deliver` so the module that keeps the fleet's device keys can deliver signed settings records over its existing daemon connection.
+
 ## 0.52.3
 
 - Add Windows `app_launch` helpers for modules that drive their own registration connection. Build launch and settle requests and manage the two duplicated Windows handles with a single explicit ownership transfer from a trusted daemon reply.

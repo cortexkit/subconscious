@@ -36,6 +36,11 @@ stubs="$TEST_ROOT/stubs"
 mkdir "$stubs"
 cat >"$stubs/ck" <<'EOF'
 #!/usr/bin/env bash
+if [ "$*" = 'stack status --json' ]; then
+  if [ -f "$CASE_DIR/status" ]; then cat "$CASE_DIR/status"; exit; fi
+  echo '{"schema":"ck.stack.status/v1","manager":"running","stopped_by_person":false,"login_start":"on"}'
+  exit 0
+fi
 set -euo pipefail
 note() { echo "$*" >>"$CASE_DIR/events"; }
 case "$*" in
@@ -168,6 +173,29 @@ pass 0
 new_case no-map-delays-binary-done-until-restart
 invoke --place
 events current 'record binary' restart 'done 1'
+pass 0
+
+for login in on off unknown; do
+  new_case "person-stopped-login-$login-refuses-restart"
+  printf '{"schema":"ck.stack.status/v1","manager":"loaded","stopped_by_person":true,"login_start":"%s"}\n' "$login" >"$case_dir/status"
+  invoke --place
+  contains 'run ck stack start'
+  unplaced
+  events
+  pass 2
+done
+
+new_case unknown-manager-and-null-marker-allows-only-no-restart
+printf '{"schema":"ck.stack.status/v1","manager":"unknown","stopped_by_person":null,"login_start":"on"}\n' >"$case_dir/status"
+invoke --place
+contains 'run ck stack start'
+unplaced
+events
+pass 2
+invoke --place --no-restart
+contains 'The new version runs at the next ck stack start.'
+check cmp -s "$dest" "$staged"
+events current 'record binary' 'done 1'
 pass 0
 
 new_case first-record-refusal-precedes-terminal-stop

@@ -4,6 +4,28 @@ use serde_json::{json, Value};
 
 use super::super::{ck_hub, safety_cli, stack_cli, CkError, Command, ModuleCommand};
 
+impl CkError {
+    pub(crate) fn print_json_error(&self) {
+        if matches!(self, Self::NotSetUp { json: true }) {
+            // main writes the existing not-set-up response instead.
+            return;
+        }
+        let code = match self {
+            Self::Rejected { code, .. } => code.as_deref(),
+            _ => None,
+        };
+        println!(
+            "{}",
+            json!({
+                "schema": "ck.error/v1",
+                "code": code,
+                "message": self.to_string(),
+                "exit": self.exit_code(),
+            })
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JsonForm {
     Schema(&'static str),
@@ -18,9 +40,9 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         Command::Safety(safety_cli::Action::Set(_)) => JsonForm::Schema("ck.safety.set/v1"),
         Command::Stack(action) => match action {
             stack_cli::Action::Status(_) => JsonForm::Schema("ck.stack.status/v1"),
-            stack_cli::Action::Stop(_) | stack_cli::Action::Start(_) => {
-                JsonForm::Schema("ck.stack.result/v1")
-            }
+            stack_cli::Action::Stop(_)
+            | stack_cli::Action::Start(_)
+            | stack_cli::Action::Restart(_) => JsonForm::Schema("ck.stack.result/v1"),
         },
         Command::Health => JsonForm::Schema("ck.health/v1"),
         Command::HealthDetail { .. } => JsonForm::Schema("ck.health.detail/v1"),
@@ -258,6 +280,11 @@ mod tests {
             ),
             (
                 "stack start",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.stack.result/v1"),
+            ),
+            (
+                "stack restart",
                 PlainOutput::PipedText,
                 JsonForm::Schema("ck.stack.result/v1"),
             ),

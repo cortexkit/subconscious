@@ -59,6 +59,10 @@ new_sandbox() {
 
   cat >"$STUBS/ck" <<'EOF'
 #!/usr/bin/env bash
+if [ "$*" = 'stack status --json' ]; then
+  echo '{"schema":"ck.stack.status/v1","manager":"running","stopped_by_person":false,"login_start":"on"}'
+  exit 0
+fi
 set -euo pipefail
 case "$*" in
   'upgrade --record-current') exit 3 ;;

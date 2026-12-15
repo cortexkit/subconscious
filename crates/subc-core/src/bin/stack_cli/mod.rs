@@ -1,9 +1,13 @@
-use std::{ffi::OsString, path::PathBuf, time::Duration};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use subc_core::{
     stack::{
-        Stack, StackResult, WindowCheck, START_HELP, START_TIMEOUT, STATUS_TIMEOUT, STOP_HELP,
-        STOP_TIMEOUT,
+        Stack, StackResult, WindowCheck, RESTART_HELP, START_HELP, START_TIMEOUT, STATUS_TIMEOUT,
+        STOP_HELP, STOP_TIMEOUT,
     },
     window::Windows,
 };
@@ -15,11 +19,13 @@ pub(super) const HELP: &str = "ck stack - manage the stack
 usage:
   ck stack stop [--timeout <secs>] [--json]    stop and wait for the stack (default: 70 s)
   ck stack start [--timeout <secs>] [--json]   start and wait for health (default: 120 s)
+  ck stack restart [--timeout <secs>] [--json]  restart and wait for health (default: 120 s for start)
   ck stack status [--timeout <secs>] [--json]  report status, even offline (default: 2 s)";
 
 pub(super) enum Action {
     Stop(Duration),
     Start(Duration),
+    Restart(Duration),
     Status(Duration),
 }
 
@@ -30,6 +36,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     let (action, default, detail): (fn(Duration) -> Action, _, _) = match verb.to_str() {
         Some("stop") => (Action::Stop, STOP_TIMEOUT, Some(STOP_HELP)),
         Some("start") => (Action::Start, START_TIMEOUT, Some(START_HELP)),
+        Some("restart") => (Action::Restart, START_TIMEOUT, Some(RESTART_HELP)),
         Some("status") => (Action::Status, STATUS_TIMEOUT, None),
         Some("help" | "-h" | "--help") => return Ok(Command::Help(HELP.into())),
         _ => {
@@ -64,6 +71,16 @@ pub(crate) fn start(
     stack.start(timeout, window)
 }
 
+fn window_check(connection: Option<&Path>) -> WindowCheck {
+    match Windows::discover(connection) {
+        Ok(windows) => windows.stack_check(None),
+        Err(error) => WindowCheck::Unreadable {
+            id: "windows".into(),
+            error: error.message,
+        },
+    }
+}
+
 pub(super) async fn run(
     action: Action,
     connection: Option<PathBuf>,
@@ -85,18 +102,16 @@ pub(super) async fn run(
             ),
             Action::Start(timeout) => (
                 stack.map_or_else(StackResult::refused, |stack| {
-                    crate::stack_cli::start(stack, timeout, || {
-                        match Windows::discover(connection) {
-                            Ok(windows) => windows.stack_check(None),
-                            Err(error) => WindowCheck::Unreadable {
-                                id: "windows".into(),
-                                error: error.message,
-                            },
-                        }
-                    })
+                    crate::stack_cli::start(stack, timeout, || window_check(connection))
                 }),
                 false,
             ),
+            Action::Restart(timeout) => {
+                let result = stack.map_or_else(StackResult::refused, |stack| {
+                    stack.restart(timeout, || window_check(connection))
+                });
+                return output.completion(&result, result.exit.into(), || result.human_restart());
+            }
         };
         output.completion(&result, result.exit.into(), || result.human(stopping))
     })

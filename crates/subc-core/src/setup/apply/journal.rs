@@ -488,6 +488,7 @@ impl SetupBackend {
             })();
             let mut recovery = SystemRecovery {
                 module_control: self.module_control.clone(),
+                lifecycle: Default::default(),
                 executable: &self.executable,
                 connection: None,
                 platform: self.platform,
@@ -594,9 +595,28 @@ impl SetupBackend {
         if uninstall {
             return super::super::index_publication::uninstall_remaining_index(&mut self.inventory);
         }
+        self.confirm_live_setup_start()?;
         self.publish_observed_index()?;
         super::super::index_publication::prune(self.inventory.manifest());
+        super::super::menu_lifecycle::setup(&self.paths.binary_home, &self.inventory);
         Ok(())
+    }
+
+    pub(super) fn confirm_live_setup_start(&mut self) -> Result<(), String> {
+        if !self.runtime_status.live {
+            return Ok(());
+        }
+        #[cfg(feature = "test-support")]
+        if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
+            return Ok(());
+        }
+        let paths = &self.paths.runtime_paths;
+        let status = runtime::observe(self.platform, &mut self.runner)?;
+        if !status.live {
+            return Err("The daemon stopped during setup; run ck setup again to start it.".into());
+        }
+        runtime::enable_for_setup(self.platform, paths, &mut self.runner)?;
+        clear_stopped_marker(&self.paths.data_dir)
     }
 
     fn prefetch_install_transactions(
@@ -660,6 +680,7 @@ impl SetupBackend {
         })();
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: Default::default(),
             executable: &self.executable,
             connection: None,
             platform: self.platform,
@@ -705,6 +726,7 @@ impl SetupBackend {
         let image = components::desired_binary_path(&self.paths.binary_home, binary);
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: Default::default(),
             executable: &self.executable,
             connection: None,
             platform: self.platform,
@@ -826,6 +848,7 @@ impl SetupBackend {
         let target = &paths.daemon;
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: Default::default(),
             executable: &self.executable,
             connection: None,
             platform: self.platform,
@@ -942,6 +965,7 @@ impl SetupBackend {
         let target = &paths.daemon;
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: Default::default(),
             executable: &self.executable,
             connection: None,
             platform: self.platform,
@@ -960,23 +984,19 @@ impl SetupBackend {
             Some(build),
             &mut recovery.control(target, None),
         )?;
-        let observed = runtime::observe(self.platform, recovery.runner)?;
-        if replace_definition {
-            recovery.service().install(&mut self.inventory)?;
-        }
+        launch_runtime_for_setup(
+            &mut recovery,
+            &mut self.inventory,
+            index,
+            replace_definition,
+            &self.paths.data_dir,
+        )?;
         let transaction = self
             .inventory
             .transaction()
             .expect("transaction still open after registration");
         let step = transaction.journal().step(index);
         let mut control = recovery.control(target, None);
-        if !activation::verify(step, &mut control).unwrap_or(false) {
-            if observed.live || observed.registered && !replace_definition {
-                activation::Control::restart(&mut control, None)?;
-            } else {
-                activation::Control::start(&mut control, None)?;
-            }
-        }
         activation::wait_verified(step, &mut control)?;
         transaction.journal().done(index)?;
         if let Some(module_control) = &self.module_control {
@@ -1039,6 +1059,7 @@ impl SetupBackend {
         let paths = &self.paths.runtime_paths;
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
+            lifecycle: Default::default(),
             executable: &self.executable,
             connection: None,
             platform: self.platform,
@@ -1079,6 +1100,47 @@ impl SetupBackend {
             .into_iter()
             .next()
             .ok_or_else(|| format!("no installed program for {module}"))
+    }
+}
+
+fn launch_runtime_for_setup<R: CommandRunner>(
+    recovery: &mut SystemRecovery<'_, R>,
+    inventory: &mut Inventory,
+    index: usize,
+    replace_definition: bool,
+    root: &Path,
+) -> Result<(), String> {
+    let platform = recovery.platform;
+    let paths = recovery.paths;
+    let observed = runtime::observe(platform, recovery.runner)?;
+    if replace_definition {
+        recovery.service().install_for_setup(inventory)?;
+    } else {
+        runtime::enable_for_setup(platform, paths, recovery.runner)?;
+    }
+    // On macOS, bootstrap loads the definition and accepts the launch. A
+    // second start request could race the daemon's startup.
+    if !(replace_definition && platform == RuntimePlatform::Macos) {
+        let transaction = inventory.transaction().expect("runtime change transaction");
+        let step = transaction.journal().step(index);
+        let mut control = recovery.control(&paths.daemon, None);
+        if !activation::verify(step, &mut control).unwrap_or(false) {
+            if observed.live || observed.registered && !replace_definition {
+                activation::Control::restart(&mut control, None)?;
+            } else {
+                activation::Control::start(&mut control, None)?;
+            }
+        }
+    }
+    clear_stopped_marker(root)
+}
+
+fn clear_stopped_marker(root: &Path) -> Result<(), String> {
+    let marker = root.join(crate::stack::STOPPED_MARKER);
+    match std::fs::remove_file(&marker) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not remove {}: {error}", marker.display())),
     }
 }
 
@@ -1123,6 +1185,188 @@ fn stable_observation(mut observed: SetupObserved) -> SetupObserved {
 #[cfg(all(test, unix))]
 #[path = "journal_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod explicit_start_tests {
+    use super::*;
+    use crate::setup::apply::tests::backend_without_user_manager;
+    use crate::setup::runtime::CommandResult;
+    use cortexkit_test_support::ScratchDir;
+    use std::{cell::RefCell, rc::Rc};
+
+    struct Launchd {
+        paths: runtime::RuntimePaths,
+        marker: PathBuf,
+        enable_exit_ok: bool,
+        enable_takes_effect: bool,
+        accept_launch: bool,
+        enabled: bool,
+        registered: bool,
+        trace: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl CommandRunner for Launchd {
+        fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+            assert_eq!(program, "launchctl");
+            let verb = args[0].as_str();
+            self.trace.borrow_mut().push(verb.into());
+            let (success, stdout) = match verb {
+                "print" if self.registered => (true, format!(
+                    "state = running\nprogram = {}\narguments = {{\n\t{}\n\t--config-store-root\n\t{}\n}}\n",
+                    self.paths.daemon.display(),
+                    self.paths.daemon.display(),
+                    self.paths.config_store_root.display(),
+                )),
+                "print" => (false, String::new()),
+                "enable" => {
+                    self.enabled = self.enable_takes_effect;
+                    (self.enable_exit_ok, String::new())
+                }
+                "print-disabled" => (true, format!(
+                    "\"cortexkit.subc\" => {}",
+                    if self.enabled { "enabled" } else { "disabled" }
+                )),
+                "bootstrap" => {
+                    assert!(self.enabled, "the service must be enabled before bootstrap");
+                    assert!(self.marker.is_file(), "the marker must outlive the launch request");
+                    self.registered = self.accept_launch;
+                    (self.accept_launch, String::new())
+                }
+                _ => panic!("unexpected launchd call: {args:?}"),
+            };
+            Ok(CommandResult {
+                success,
+                exit_code: Some(i32::from(!success)),
+                stdout,
+                stderr: String::new(),
+            })
+        }
+    }
+
+    impl Launchd {
+        fn new(root: &Path) -> Self {
+            let paths = runtime::RuntimePaths {
+                definition: root.join("launchagent.plist"),
+                daemon: root.join("bin/ck-subc"),
+                config_store_root: root.join("config-store"),
+            };
+            let marker = root.join(crate::stack::STOPPED_MARKER);
+            fs::create_dir_all(root).unwrap();
+            fs::write(&marker, "person stopped the stack").unwrap();
+            fs::write(
+                &paths.definition,
+                runtime::desired_definition_checked(RuntimePlatform::Macos, &paths).unwrap(),
+            )
+            .unwrap();
+            Self {
+                paths,
+                marker,
+                enable_exit_ok: true,
+                enable_takes_effect: true,
+                accept_launch: true,
+                enabled: false,
+                registered: false,
+                trace: Rc::default(),
+            }
+        }
+
+        fn mutations_and_readback(&self) -> Vec<String> {
+            self.trace
+                .borrow()
+                .iter()
+                .filter(|verb| *verb != "print")
+                .cloned()
+                .collect()
+        }
+    }
+
+    #[test]
+    fn setup_explicit_start_clears_the_marker_only_after_launchd_accepts_bootstrap() {
+        for (setter_ok, switch_on, bootstrap_ok) in [
+            (false, true, true),
+            (true, false, false),
+            (true, true, false),
+        ] {
+            let root = ScratchDir::new("setup-explicit-launchd");
+            let mut runner = Launchd::new(root.path());
+            runner.enable_exit_ok = setter_ok;
+            runner.enable_takes_effect = switch_on;
+            runner.accept_launch = bootstrap_ok;
+            let paths = runner.paths.clone();
+            let mut inventory =
+                Inventory::load(root.join("installer-manifest.json"), "macos-arm64").unwrap();
+            inventory.record("runtime-definition", &paths.definition, Map::new());
+            inventory.start_transaction().unwrap();
+            let mut recovery = SystemRecovery {
+                module_control: None,
+                lifecycle: Default::default(),
+                connection: None,
+                executable: &paths.daemon,
+                platform: RuntimePlatform::Macos,
+                paths: &paths,
+                runner: &mut runner,
+            };
+            let step = activation::prepare(
+                inventory.transaction().unwrap().journal(),
+                &paths.daemon,
+                None,
+                Some(Build::Declared {
+                    git_sha: "a".repeat(40),
+                    lock_digest: "b".repeat(64),
+                }),
+                &mut recovery.control(&paths.daemon, None),
+            )
+            .unwrap();
+            let result =
+                launch_runtime_for_setup(&mut recovery, &mut inventory, step, true, root.path());
+            if switch_on {
+                assert_eq!(
+                    runner.mutations_and_readback(),
+                    ["enable", "print-disabled", "bootstrap"]
+                );
+                if bootstrap_ok {
+                    result.unwrap();
+                    assert!(!runner.marker.exists());
+                } else {
+                    assert!(result.unwrap_err().contains("could not register"));
+                    assert!(runner.marker.is_file());
+                }
+            } else {
+                assert!(result.unwrap_err().contains("read back off"));
+                assert_eq!(
+                    runner.mutations_and_readback(),
+                    ["enable", "print-disabled"]
+                );
+                assert!(runner.marker.is_file());
+            }
+        }
+    }
+
+    #[test]
+    fn setup_explicit_start_on_an_unchanged_live_install_enables_without_restarting() {
+        let root = ScratchDir::new("setup-explicit-live");
+        let mut backend = backend_without_user_manager(&root);
+        let mut runner = Launchd::new(&backend.paths.data_dir);
+        runner.registered = true;
+        let trace = Rc::clone(&runner.trace);
+        let marker = runner.marker.clone();
+        backend.platform = RuntimePlatform::Macos;
+        backend.runtime_status = RuntimeStatus {
+            registered: true,
+            live: true,
+        };
+        backend.paths.runtime_paths = runner.paths.clone();
+        backend.runner = Box::new(runner);
+
+        backend.finish_unchanged_install(false).unwrap();
+
+        assert_eq!(
+            *trace.borrow(),
+            ["print", "print", "enable", "print-disabled"]
+        );
+        assert!(!marker.exists());
+    }
+}
 
 #[cfg(all(test, unix))]
 mod removal_tests {
@@ -1182,7 +1426,8 @@ mod removal_tests {
             let args = args.iter().map(String::as_str).collect::<Vec<_>>();
             let mut roster = read_roster(&self.root);
             let stdout = match (program, args.as_slice()) {
-                ("systemctl", ["--user", "is-enabled" | "is-active", _]) => String::new(),
+                ("systemctl", ["--user", "is-enabled", _]) => "enabled".into(),
+                ("systemctl", ["--user", "is-active", _]) => "active".into(),
                 ("launchctl", ["print", _]) => "state = running".into(),
                 (_, ["grant", "--principal", "reserved:engram", ..]) => {
                     fs::write(self.root.join("engram-grant"), b"granted").unwrap();
@@ -1940,6 +2185,7 @@ mod removal_tests {
             || None,
             &paths,
             &mut runner,
+            None,
             None,
         )
         .unwrap();

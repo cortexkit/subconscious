@@ -19,6 +19,16 @@ pub enum MarkerState {
     Unknown,
 }
 
+impl MarkerState {
+    pub(crate) fn stopped_by_person(self) -> Option<bool> {
+        match self {
+            Self::Present => Some(true),
+            Self::Absent | Self::Stale => Some(false),
+            Self::Unknown => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModuleState {
@@ -114,6 +124,8 @@ pub struct StackStatus {
     pub source: Source,
     pub manager: ManagerState,
     pub stopped_marker: MarkerState,
+    pub stopped_by_person: Option<bool>,
+    pub login_start: LoginStartState,
     pub daemon_pid: Option<u32>,
     pub daemon_start_time: Option<u64>,
     pub daemon_version: String,
@@ -123,12 +135,18 @@ pub struct StackStatus {
 }
 
 impl StackStatus {
-    pub(super) fn new(manager: ManagerState, stopped_marker: MarkerState) -> Self {
+    pub(super) fn new(
+        manager: ManagerState,
+        stopped_marker: MarkerState,
+        login_start: LoginStartState,
+    ) -> Self {
         Self {
             schema: "ck.stack.status/v1",
             source: Source::ManagerAndRoster,
             manager,
             stopped_marker,
+            stopped_by_person: stopped_marker.stopped_by_person(),
+            login_start,
             daemon_pid: None,
             daemon_start_time: None,
             daemon_version: "unknown".into(),
@@ -140,8 +158,8 @@ impl StackStatus {
 
     pub fn human(&self) -> String {
         let mut lines = vec![format!(
-            "Stack status ({})\nManager: {}; stopped marker: {}\nDaemon: pid {}, start time {}, version {}",
-            label(self.source), label(self.manager), label(self.stopped_marker),
+            "Stack status ({})\nManager: {}; stopped marker: {}; login start: {}\nDaemon: pid {}, start time {}, version {}",
+            label(self.source), label(self.manager), label(self.stopped_marker), self.login_start,
             self.daemon_pid.map_or_else(|| "unknown".into(), |pid| pid.to_string()),
             self.daemon_start_time.map_or_else(|| "unknown".into(), |time| time.to_string()),
             self.daemon_version,
@@ -164,7 +182,36 @@ impl StackStatus {
                 label(module.health)
             ));
         }
+        lines.push(self.summary().into());
         lines.join("\n")
+    }
+
+    fn summary(&self) -> &'static str {
+        use LoginStartState::{Off, On};
+        use ManagerState::{Loaded, NotLoaded, Running};
+        use MarkerState::{Absent, Present, Stale};
+
+        match (self.manager, self.stopped_marker, self.login_start) {
+            (ManagerState::Unknown, _, _)
+            | (_, MarkerState::Unknown, _)
+            | (_, _, LoginStartState::Unknown) => {
+                "State not fully known; run ck stack status again."
+            }
+            (Running, _, On) => "Running.",
+            (Running, _, Off) => {
+                "Running. Login start is off; it will not start at the next sign-in."
+            }
+            (Loaded | NotLoaded, Present, Off) => {
+                "Stopped by you. It starts again when you run ck stack start."
+            }
+            (Loaded | NotLoaded, Present, On) => {
+                "Stopped by you, but it will start at the next sign-in. Run ck stack stop again."
+            }
+            (Loaded | NotLoaded, Absent | Stale, On) => "Stopped. It starts at the next sign-in.",
+            (Loaded | NotLoaded, Absent | Stale, Off) => {
+                "Stopped. Login start is off; run ck stack start."
+            }
+        }
     }
 }
 
@@ -172,6 +219,15 @@ impl StackStatus {
 pub struct DegradedModule {
     pub name: String,
     pub detail: Option<String>,
+}
+
+pub use crate::setup::runtime::login_start::State as LoginStartState;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StackRefusal {
+    PresenceDeclined,
+    PresenceUnavailable,
 }
 
 #[derive(Debug, Serialize)]
@@ -190,6 +246,8 @@ pub struct StackResult {
     pub manager_error: Option<String>,
     pub roster_error: Option<RosterError>,
     pub message: Option<String>,
+    pub refusal: Option<StackRefusal>,
+    pub login_start: LoginStartState,
 }
 
 impl Default for StackResult {
@@ -209,6 +267,8 @@ impl Default for StackResult {
             manager_error: None,
             roster_error: None,
             message: None,
+            refusal: None,
+            login_start: LoginStartState::Unknown,
         }
     }
 }
@@ -232,17 +292,46 @@ impl StackResult {
         }
     }
 
+    pub(super) fn describe_failed_restart(&mut self, running: bool) {
+        self.exit = 1;
+        let detail = self.message.take();
+        let message = if running {
+            let reason = if !self.unhealthy.is_empty() {
+                self.unhealthy.join(", ")
+            } else if self.daemon_unreachable {
+                "the daemon did not answer supervisor.list by the deadline".into()
+            } else {
+                "the start leg did not complete successfully".into()
+            };
+            format!("CortexKit restarted but is not healthy: {reason}")
+        } else {
+            "CortexKit is stopped; it starts at the next sign-in or with ck stack start".into()
+        };
+        self.message = Some(message);
+        if let Some(detail) = detail {
+            self.note(detail);
+        }
+    }
+
     pub fn human(&self, stopping: bool) -> String {
+        self.human_result(
+            if stopping {
+                "Stack stopped."
+            } else {
+                "Stack started."
+            },
+            stopping,
+        )
+    }
+
+    pub fn human_restart(&self) -> String {
+        self.human_result("Stack restarted.", false)
+    }
+
+    fn human_result(&self, success: &str, stopping: bool) -> String {
         let mut lines = Vec::new();
         if self.exit == 0 {
-            lines.push(
-                if stopping {
-                    "Stack stopped."
-                } else {
-                    "Stack started."
-                }
-                .into(),
-            );
+            lines.push(success.into());
         }
         if let Some(message) = &self.message {
             lines.push(message.clone());
@@ -306,4 +395,117 @@ fn label(value: impl Serialize) -> String {
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use LoginStartState::{Off, On};
+    use ManagerState::{Loaded, NotLoaded, Running};
+    use MarkerState::{Absent, Present, Stale};
+
+    #[test]
+    fn stack_status_summarizes_each_known_state() {
+        for (manager, marker, login_start, stopped_by_person, summary) in [
+            (Running, Stale, On, false, "Running."),
+            (
+                Running,
+                Absent,
+                Off,
+                false,
+                "Running. Login start is off; it will not start at the next sign-in.",
+            ),
+            (
+                Loaded,
+                Present,
+                Off,
+                true,
+                "Stopped by you. It starts again when you run ck stack start.",
+            ),
+            (
+                NotLoaded,
+                Present,
+                On,
+                true,
+                "Stopped by you, but it will start at the next sign-in. Run ck stack stop again.",
+            ),
+            (
+                Loaded,
+                Absent,
+                On,
+                false,
+                "Stopped. It starts at the next sign-in.",
+            ),
+            (
+                NotLoaded,
+                Stale,
+                Off,
+                false,
+                "Stopped. Login start is off; run ck stack start.",
+            ),
+        ] {
+            let report = StackStatus::new(manager, marker, login_start);
+            let human = report.human();
+            assert_eq!(
+                human.lines().skip(3).collect::<Vec<_>>(),
+                [summary],
+                "{human}"
+            );
+            let wire = serde_json::to_value(&report).unwrap();
+            assert_eq!(wire["stopped_by_person"], stopped_by_person);
+        }
+    }
+
+    #[test]
+    fn stack_status_unknown_takes_precedence() {
+        for (manager, marker, login_start, manager_line, stopped_by_person, login) in [
+            (
+                ManagerState::Unknown,
+                Absent,
+                On,
+                "Manager: unknown; stopped marker: absent; login start: on",
+                json!(false),
+                "on",
+            ),
+            (
+                Running,
+                MarkerState::Unknown,
+                On,
+                "Manager: running; stopped marker: unknown; login start: on",
+                json!(null),
+                "on",
+            ),
+            (
+                Loaded,
+                Present,
+                LoginStartState::Unknown,
+                "Manager: loaded; stopped marker: present; login start: unknown",
+                json!(true),
+                "unknown",
+            ),
+        ] {
+            let report = StackStatus::new(manager, marker, login_start);
+            let human = report.human();
+            assert_eq!(human.lines().nth(1), Some(manager_line));
+            assert_eq!(
+                human.lines().skip(3).collect::<Vec<_>>(),
+                ["State not fully known; run ck stack status again."],
+                "{human}"
+            );
+            let wire = serde_json::to_value(&report).unwrap();
+            assert_eq!(wire.get("stopped_by_person"), Some(&stopped_by_person));
+            assert_eq!(wire["login_start"], login);
+        }
+    }
+
+    #[test]
+    fn stack_stop_result_explains_lasting_stop() {
+        let human = StackResult::default().human(true);
+        assert!(!human.contains("logout or reboot"), "{human}");
+        assert_eq!(human.lines().last(), Some(
+            "A stop holds until `ck stack start`, including across sign-out and restart. \
+             `ck setup` also starts the stack; `ck upgrade` (including app upgrade and undo) and fleet placement tools leave a stopped stack stopped."
+        ));
+    }
 }

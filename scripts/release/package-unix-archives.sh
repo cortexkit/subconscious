@@ -6,7 +6,7 @@ OS="${1:?usage: $0 <darwin|linux> <arm64|x64> <source-dir> <dist-dir>}"
 ARCH="${2:?usage: $0 <darwin|linux> <arm64|x64> <source-dir> <dist-dir>}"
 SOURCE_DIR="${3:?usage: $0 <darwin|linux> <arm64|x64> <source-dir> <dist-dir>}"
 DIST_DIR="${4:?usage: $0 <darwin|linux> <arm64|x64> <source-dir> <dist-dir>}"
-BINARIES=(ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus)
+BINARIES=(ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu)
 
 case "$OS" in
   darwin|linux) ;;
@@ -55,10 +55,15 @@ for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
   archive_name="${binary}-${OS}-${ARCH}.zip"
   archive_path="${DIST_DIR}/${archive_name}"
 
-  if [[ "$OS" == darwin && "$binary" == ck-subc ]]; then
-    source_path="${SOURCE_DIR}/Subconscious.app"
-    [[ -f "$source_path/Contents/MacOS/ck-subc" && -f "$source_path/Contents/Info.plist" ]] || {
-      echo "missing daemon bundle: ${source_path}" >&2
+  bundle=
+  case "$OS/$binary" in
+    darwin/ck-subc) bundle=Subconscious.app ;;
+    darwin/ck-menu) bundle=CortexKit.app ;;
+  esac
+  if [[ -n "$bundle" ]]; then
+    source_path="${SOURCE_DIR}/${bundle}"
+    [[ -f "$source_path/Contents/MacOS/$binary" && -f "$source_path/Contents/Info.plist" ]] || {
+      echo "missing $binary bundle: ${source_path}" >&2
       exit 1
     }
   elif [[ ! -f "$source_path" ]]; then
@@ -67,7 +72,7 @@ for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
   fi
 
   rm -f "$archive_path" "${archive_path}.sha256"
-  if [[ "$OS" == darwin && "$binary" == ck-subc ]]; then
+  if [[ -n "$bundle" ]]; then
     ditto -c -k --keepParent "$source_path" "$archive_path"
   else
     zip -q -j "$archive_path" "$source_path"

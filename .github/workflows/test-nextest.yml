@@ -47,6 +47,10 @@ jobs:
         with:
           tool: nextest@0.9.152
 
+      - name: Install GTK for workspace test builds
+        if: ${{ runner.os == 'Linux' && inputs.suite != 'daemon' }}
+        uses: ./.github/actions/install-menu-gtk
+
       - name: Snapshot tree state
         shell: bash
         run: git status --porcelain | sort > "$RUNNER_TEMP/tree-before.txt"
@@ -145,6 +149,12 @@ jobs:
         with:
           name: nextest-${{ runner.os }}-${{ inputs.suite }}
           path: ${{ runner.temp }}/nextest
+
+      - name: Install GTK for archived workspace tests
+        if: ${{ runner.os == 'Linux' && inputs.suite != 'daemon' }}
+        uses: ./.github/actions/install-menu-gtk
+        with:
+          runtime-only: 'true'
 
       # Some acceptance tests supervise a real nats-server on Unix; Windows
       # records that arm as Unix-only. Check the release checksum.

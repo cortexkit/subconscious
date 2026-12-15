@@ -248,8 +248,36 @@ refuse() {
 UPDATE=""
 UPDATE_STEPS=""
 UPDATE_STEP=""
+PERSON_STOPPED=0
 if [ "$PLACE" -eq 1 ]; then
   command -v ck >/dev/null || refuse "ck is required to check for a recording update"
+  if status=$(ck stack status --json) && state=$(printf '%s' "$status" | python3 -c '
+import json, sys
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+def invalid_constant(value):
+    raise ValueError(f"invalid JSON constant {value}")
+
+s = json.load(sys.stdin, object_pairs_hook=unique_keys, parse_constant=invalid_constant)
+if s["schema"] != "ck.stack.status/v1":
+    raise ValueError("unrecognized stack status schema")
+if s.get("manager") != "running" and (s.get("stopped_by_person") is not False or s.get("login_start") != "on"):
+    print("stopped")
+else:
+    print("available")
+' 2>/dev/null); then
+    if [ "$state" = stopped ]; then
+      PERSON_STOPPED=1
+      [ "$RESTART" -eq 0 ] || refuse "CortexKit is stopped; run ck stack start before placing a build that needs a restart"
+    fi
+  else
+    [ "$RESTART" -eq 0 ] || refuse "could not read CortexKit stack status; run ck stack start before placing a build that needs a restart"
+  fi
   if UPDATE=$(ck upgrade --record-current); then
     [[ "$UPDATE" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-fA-F]{4}$ ]] \
       || refuse "ck upgrade --record-current did not return an update id"
@@ -839,6 +867,7 @@ rollback_mode() {
   else
     [ -z "$RESTORE_STORE" ] || say "module remains stopped (--no-restart)"
     say "restart skipped (--no-restart)"
+    [ "$PERSON_STOPPED" -eq 0 ] || say "The new version runs at the next ck stack start."
   fi
 }
 
@@ -1929,4 +1958,5 @@ if [ "$RESTART" -eq 1 ]; then
     fi
   fi
 fi
+[ "$PERSON_STOPPED" -eq 0 ] || say "The new version runs at the next ck stack start."
 finished=1

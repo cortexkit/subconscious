@@ -129,6 +129,7 @@ impl SetupUpgradeService {
     async fn plan(
         &self,
         details: &mut CheckDetails,
+        decision: Option<super::protected::Decision>,
     ) -> Result<(UpgradeCheck, Option<Ready>), CheckError> {
         let catalog = self.daemon.catalog().await.unwrap_or_else(|error| {
             details.raw.push(format!("Module catalog: {error}"));
@@ -147,8 +148,18 @@ impl SetupUpgradeService {
             return Ok((refused(refusal), None));
         }
         let roster: Vec<UpgradeTarget> = discovered.iter().map(|item| item.target).collect();
+        let manifest = super::upgrade::current_manifest().map_err(CheckError::installation)?;
+        let decision = match decision {
+            Some(decision) => decision,
+            None => {
+                let root = manifest.parent().ok_or_else(|| {
+                    CheckError::installation("installer manifest has no parent".into())
+                })?;
+                super::protected::current(root).map_err(CheckError::installation)?
+            }
+        };
         self.plan_at(
-            &super::upgrade::current_manifest().map_err(CheckError::installation)?,
+            &manifest,
             discovered,
             async move {
                 let cache = super::UpdateCache::from_environment();
@@ -174,6 +185,7 @@ impl SetupUpgradeService {
                 Ok((metadata, index))
             },
             details,
+            decision.person_stopped(),
         )
         .await
     }
@@ -192,6 +204,7 @@ impl SetupUpgradeService {
             >,
         >,
         details: &mut CheckDetails,
+        person_stopped: bool,
     ) -> Result<(UpgradeCheck, Option<Ready>), CheckError> {
         if let Some(refusal) = super::upgrade::unresumed_activation_refusal(manifest)
             .map_err(CheckError::installation)?
@@ -200,7 +213,11 @@ impl SetupUpgradeService {
             return Ok((refused(refusal), None));
         }
         let (metadata, index) = updates.await?;
-        let modules = self.daemon.supervised_modules().await;
+        let modules = if person_stopped {
+            Ok(BTreeSet::new())
+        } else {
+            self.daemon.supervised_modules().await
+        };
         let observed =
             super::observed_upgrade_targets(&metadata, &discovered, modules, Some(&index));
         let plan = super::plan_upgrade(&observed);
@@ -255,14 +272,14 @@ fn refused(refusal: String) -> UpgradeCheck {
 impl UpgradeService for SetupUpgradeService {
     fn check(&self) -> Result<UpgradeCheck, String> {
         self.runtime
-            .block_on(self.plan(&mut CheckDetails::default()))
+            .block_on(self.plan(&mut CheckDetails::default(), None))
             .map(|(check, _)| check)
             .map_err(|error| error.detail)
     }
 
     fn check_with_diagnostics(&self) -> (Result<UpgradeCheck, String>, Vec<String>) {
         let mut details = CheckDetails::default();
-        let result = match self.runtime.block_on(self.plan(&mut details)) {
+        let result = match self.runtime.block_on(self.plan(&mut details, None)) {
             Ok((mut check, _)) => {
                 if let Some(detail) = check.refusal.take() {
                     let body = details.refusal_body.unwrap_or_else(|| {
@@ -313,14 +330,30 @@ impl SetupUpgradeService {
             Ok(hold) => hold,
             Err(error) => return stopped(error),
         };
-        if let Err(error) =
-            super::upgrade::recover_upgrade(&self.executable, || self.daemon.connection_path())
-        {
+        match self.local_ownership_refusal() {
+            Ok(Some(refusal)) => {
+                report(UpgradeEvent::Planned(refused(refusal.clone())));
+                return stopped(refusal);
+            }
+            Ok(None) => {}
+            Err(error) => return stopped(error),
+        }
+        let connection = self.daemon.connection_path();
+        let (hold, decision, control) =
+            match super::upgrade::authorize_upgrade_under_hold(connection.as_deref(), hold) {
+                Ok(hold) => hold,
+                Err(error) => return stopped(error),
+            };
+        if let Err(error) = super::upgrade::recover_upgrade(
+            &self.executable,
+            || self.daemon.connection_path(),
+            (decision, control.clone()),
+        ) {
             return stopped(error);
         }
         let (check, ready) = match self
             .runtime
-            .block_on(self.plan(&mut CheckDetails::default()))
+            .block_on(self.plan(&mut CheckDetails::default(), Some(decision)))
         {
             Ok(planned) => planned,
             Err(error) => return stopped(error.detail),
@@ -345,13 +378,13 @@ impl SetupUpgradeService {
             Err(error) => return stopped(error),
         };
         backend.retain_app_hold(hold);
+        backend.set_lifecycle_decision(decision);
+        backend.set_module_control(Some(control));
         backend.set_supervised_modules(ready.observed.supervised_modules.clone());
         let mut versions = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for &target in &ready.observed.roster {
-            if let UpgradeState::UpdateAvailable { from, to, .. } =
-                ready.observed.target_state(target)
-            {
+            if let Some((from, to, _)) = ready.observed.target_state(target).pending_change() {
                 previous.insert(target.label(), from.clone());
                 backend.set_planned_from(target, from);
                 backend.set_expected_version(target, to.clone());
@@ -369,15 +402,33 @@ impl SetupUpgradeService {
             installed: Vec::new(),
         };
         let result = super::execute_upgrade(&ready.plan, &mut reporting);
-        let error = match result {
-            Ok(_) => reporting.inner.finish_index_publication().err(),
+        let error = match &result {
+            Ok(report) => {
+                if decision.person_stopped() && !report.nothing_changed() {
+                    super::messages::notice(super::protected::NEXT_START.into());
+                }
+                reporting.inner.finish_index_publication().err()
+            }
             Err(error) => Some(error.to_string()),
         };
+        reporting.inner.finish_menu_upgrade(&ready.plan, &result);
         UpgradeOutcome {
             installed: reporting.installed,
             error,
             warnings: reporting.inner.take_warnings(),
         }
+    }
+
+    fn local_ownership_refusal(&self) -> Result<Option<String>, String> {
+        let manifest = super::upgrade::current_manifest()?;
+        // Recovery can restore missing managed programs, so check ownership
+        // early only when there is no unfinished journal to recover.
+        if super::upgrade::unresumed_activation_refusal(&manifest)?.is_some() {
+            return Ok(None);
+        }
+        let discovered = super::upgrade::discover_current_upgrade_targets(&self.executable, None)?;
+        let ownership = super::upgrade::upgrade_ownership_outcomes(&self.executable, &discovered)?;
+        Ok(super::text::upgrade_ownership_refusal(&ownership))
     }
 }
 
@@ -484,6 +535,14 @@ pub fn plan_rows(
                     }
                 } else {
                     match observed.target_state(target) {
+                        UpgradeState::FirstPlacement { to } => {
+                            let what = if replaced {
+                                "place".to_string()
+                            } else {
+                                refusal_for(plan, target).unwrap_or_else(|| "not installed".into())
+                            };
+                            (String::new(), to, what)
+                        }
                         UpgradeState::UpdateAvailable { from, to, .. } => {
                             let what = if !replaced {
                                 refusal_for(plan, target)
@@ -496,6 +555,9 @@ pub fn plan_rows(
                                 "replace".to_string()
                             };
                             (from, to, what)
+                        }
+                        _ if item.is_menu_first_placement() => {
+                            (String::new(), String::new(), "not installed".to_string())
                         }
                         _ => (
                             item.installed_version.clone(),
@@ -667,6 +729,10 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
         })
     }
 
+    fn skip_menu_replacement(&mut self, target: UpgradeTarget) -> Option<String> {
+        self.inner.skip_menu_replacement(target)
+    }
+
     fn stop_module(&mut self, target: UpgradeTarget, timeout: Duration) -> Result<String, String> {
         self.stage(Some(target), "module-stop", |b| {
             b.stop_module(target, timeout)
@@ -800,7 +866,9 @@ mod tests {
 
     #[tokio::test]
     async fn wizard_plan_does_not_refuse_an_install_with_only_a_retired_journal() {
-        struct NoModules;
+        struct NoModules {
+            person_stopped: bool,
+        }
         impl UpgradeDaemon for NoModules {
             fn connection_path(&self) -> Option<PathBuf> {
                 None
@@ -809,6 +877,10 @@ mod tests {
                 &self,
             ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<String>, String>> + Send + '_>>
             {
+                assert!(
+                    !self.person_stopped,
+                    "a person-stopped stack cannot supply the live roster"
+                );
                 Box::pin(async { Ok(BTreeSet::new()) })
             }
         }
@@ -819,38 +891,42 @@ mod tests {
         subc_os::create_private_directory_exclusive(&retired).unwrap();
         let journal = retired.join("1-1.journal");
         std::fs::write(&journal, "retained journal").unwrap();
-        let wizard = SetupUpgradeService::new(
-            fixture.join("ck"),
-            Box::new(NoModules),
-            tokio::runtime::Handle::current(),
-        );
-        let (check, _) = wizard
-            .plan_at(
-                &manifest,
-                Vec::new(),
-                async {
-                    Ok((
-                        super::super::update_cache::UpdateMetadata {
-                            format_version: super::super::update_cache::UPDATE_CACHE_FORMAT_VERSION,
-                            checked_at_unix_secs: 0,
-                            targets: BTreeMap::new(),
-                        },
-                        super::super::release_index::SignedIndex::unsigned_fixture(
-                            super::super::release_index::ReleaseIndex {
-                                schema: 1,
-                                channel: "alpha".into(),
-                                generated_at_ms: 0,
-                                components: BTreeMap::new(),
+        for person_stopped in [false, true] {
+            let wizard = SetupUpgradeService::new(
+                fixture.join("ck"),
+                Box::new(NoModules { person_stopped }),
+                tokio::runtime::Handle::current(),
+            );
+            let (check, _) = wizard
+                .plan_at(
+                    &manifest,
+                    Vec::new(),
+                    async {
+                        Ok((
+                            super::super::update_cache::UpdateMetadata {
+                                format_version:
+                                    super::super::update_cache::UPDATE_CACHE_FORMAT_VERSION,
+                                checked_at_unix_secs: 0,
+                                targets: BTreeMap::new(),
                             },
-                        ),
-                    ))
-                },
-                &mut CheckDetails::default(),
-            )
-            .await
-            .unwrap();
-        assert!(check.refusal.is_none(), "{:?}", check.refusal);
-        assert!(journal.exists(), "planning must not sweep retired journals");
+                            super::super::release_index::SignedIndex::unsigned_fixture(
+                                super::super::release_index::ReleaseIndex {
+                                    schema: 1,
+                                    channel: "alpha".into(),
+                                    generated_at_ms: 0,
+                                    components: BTreeMap::new(),
+                                },
+                            ),
+                        ))
+                    },
+                    &mut CheckDetails::default(),
+                    person_stopped,
+                )
+                .await
+                .unwrap();
+            assert!(check.refusal.is_none(), "{:?}", check.refusal);
+            assert!(journal.exists(), "planning must not sweep retired journals");
+        }
     }
     use crate::setup::components::upgrade_roster;
     use crate::setup::model::Component;

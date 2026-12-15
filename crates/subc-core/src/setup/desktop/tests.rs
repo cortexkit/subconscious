@@ -493,6 +493,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     let mut runner = SystemCommandRunner;
     let mut recovery = SystemRecovery {
         executable: &executable,
+        lifecycle: Default::default(),
         connection: None,
         platform: RuntimePlatform::Linux,
         paths: &system,

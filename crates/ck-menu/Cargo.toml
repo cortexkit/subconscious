@@ -1,0 +1,46 @@
+[package]
+name = "ck-menu"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+repository = "https://github.com/cortexkit/subconscious"
+description = "The CortexKit menu and its desktop lifecycle controls."
+
+[dependencies]
+cortexkit-log = "0.3.3"
+muda = { version = "0.22", default-features = false }
+png = "0.18"
+semver = "1"
+serde_json = "1"
+subc-os = { path = "../subc-os", version = "0.1.65" }
+tempfile = "3"
+tracing = "0.1"
+tray-icon = { version = "0.28", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+signal-hook = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+libloading = "0.8"
+tray-icon = { version = "0.28", default-features = false, features = ["libappindicator"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppearance", "NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder", "NSScreen"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSDate", "NSGeometry", "NSRunLoop", "NSString", "NSTimer", "block2"] }
+plist = { version = "1", default-features = false }
+rfd = { version = "0.18", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg = "0.10"

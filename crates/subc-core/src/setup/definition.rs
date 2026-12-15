@@ -177,6 +177,9 @@ fn task(node: Node<'_, '_>, registered: bool) -> Result<Value, String> {
         let value = child.text().unwrap_or_default().trim();
         let default = match (name, child_name) {
             ("RegistrationInfo", "Date" | "Author") => true,
+            // Login start is mutable service state, not a local edit to the
+            // release's task definition. Keep checking the logon trigger itself.
+            ("Settings", "Enabled") if registered => matches!(value, "true" | "false"),
             ("Settings", "AllowHardTerminate" | "AllowStartOnDemand" | "Enabled") => {
                 value == "true"
             }

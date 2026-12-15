@@ -2,6 +2,7 @@
   "daemon_pid": 4242,
   "daemon_start_time": 1700000000000,
   "daemon_version": "1.2.3",
+  "login_start": "on",
   "manager": "running",
   "manager_error": null,
   "modules": [
@@ -21,5 +22,6 @@
   "roster_error": null,
   "schema": "ck.stack.status/v1",
   "source": "daemon",
+  "stopped_by_person": false,
   "stopped_marker": "absent"
 }

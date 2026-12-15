@@ -290,12 +290,29 @@ impl<'a> Restore<'a> {
                         let live = newer
                             .cloned()
                             .map_or_else(|| FileState::read(target, kind), Ok)?;
+                        let removing_menu = prior.digest.is_none()
+                            && setup::menu_lifecycle::program_at_removal(
+                                target,
+                                kind == Kind::Bundle,
+                            )
+                            .is_some();
+                        if removing_menu
+                            && kind == Kind::Bundle
+                            && live != FileState::Absent
+                            && !after.matches(&live)
+                        {
+                            return Err(format!(
+                                "The CortexKit menu app at {} changed after installation. Undo stopped. Restore the original app or move the changed app aside, then run `ck upgrade --undo` again.",
+                                target.display()
+                            ));
+                        }
+                        let absent_menu = removing_menu && live == FileState::Absent;
                         placement = Some(placement::Undo::prepare(
                             self.dir,
                             index,
                             &entry.step,
                             live.reading(target, kind)?,
-                            newer.is_none() && (self.resuming() || !entry.done),
+                            newer.is_none() && (self.resuming() || !entry.done || absent_menu),
                             self.resuming(),
                         )?);
                         expected.insert(target.clone(), FileState::artifact(kind, prior));
@@ -350,7 +367,12 @@ impl<'a> Restore<'a> {
         let live = newer
             .cloned()
             .map_or_else(|| FileState::read(path, Kind::File), Ok)?;
+        let absent_menu = before == FileState::Absent
+            && live == FileState::Absent
+            && matches!(after, FileState::Artifact(Kind::File, _))
+            && setup::menu_lifecycle::program_at_removal(path, false).is_some();
         if !(after.matches(&live)
+            || absent_menu
             || keep.is_some() && before.matches(&live)
             || newer.is_none() && self.resuming() && before.matches(&live))
         {
@@ -393,6 +415,31 @@ impl<'a> Restore<'a> {
                 });
         }
         rows.into_values().collect()
+    }
+
+    pub(super) fn forget_removed_menu(&self) -> Result<(), String> {
+        for (path, state) in &self.final_paths {
+            if *state != FileState::Absent {
+                continue;
+            }
+            let kind = self.snapshot.steps.iter().find_map(|entry| {
+                (entry.step.target == *path)
+                    .then(|| placement::placement(&entry.step).map(|(kind, _, _)| kind))
+                    .flatten()
+            }).or_else(|| {
+                self.metadata.changes.iter().any(|change| {
+                    change.state == ChangeState::Done && matches!(&change.action, ChangeAction::AbsentFile { path: removed, .. } if removed == path)
+                }).then_some(Kind::File)
+            });
+            if let Some(menu) = kind.and_then(|kind| {
+                setup::menu_lifecycle::program_at_removal(path, kind == Kind::Bundle)
+            }) {
+                // This restore has already checked its paths, digests and
+                // ownership rows, and still holds the install lock.
+                setup::menu_lifecycle::forget(&menu)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn restore(

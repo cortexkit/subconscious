@@ -1007,6 +1007,9 @@ impl fmt::Display for UpgradeTarget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UpgradeState {
     NotInstalled,
+    FirstPlacement {
+        to: String,
+    },
     Current,
     UpdateAvailable {
         from: String,
@@ -1015,6 +1018,18 @@ pub enum UpgradeState {
         /// future currency proof without treating display versions as authority.
         reason: Option<String>,
     },
+}
+
+impl UpgradeState {
+    pub(super) fn pending_change(self) -> Option<(String, String, Option<String>)> {
+        match self {
+            Self::FirstPlacement { to } => {
+                Some((String::new(), to, Some("first placement".into())))
+            }
+            Self::UpdateAvailable { from, to, reason } => Some((from, to, reason)),
+            Self::NotInstalled | Self::Current => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

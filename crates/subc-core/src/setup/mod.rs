@@ -1,3 +1,4 @@
+mod app_bundle;
 mod apply;
 pub mod bus;
 mod bus_monitoring;
@@ -12,6 +13,7 @@ mod daemon_bundle;
 mod definition;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod desktop_session;
 pub(crate) mod file_modes;
 pub(crate) mod index_publication;
 pub(crate) mod install_journal;
@@ -20,6 +22,9 @@ mod messages;
 pub use install_lock::InstallHold;
 mod inventory;
 pub(crate) use inventory::{undo_rows, UndoRow};
+#[cfg(unix)]
+mod menu_bundle;
+pub(crate) mod menu_lifecycle;
 mod message_plane;
 mod model;
 mod nats_migration;
@@ -476,3 +481,5 @@ mod bus_control_tests {
         }
     }
 }
+#[doc(hidden)]
+pub mod protected;

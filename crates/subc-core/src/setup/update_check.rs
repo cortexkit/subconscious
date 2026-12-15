@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt,
     future::Future,
@@ -217,10 +217,11 @@ fn evidence_from_index(
             Ok(ReleaseEvidence {
                 version,
                 sha256: asset.map(|asset| asset.sha256.clone()),
-                // Desktop records the release version directly from the
-                // signed index, so its inventory version is comparable too.
+                // Desktop records the index version, and ck-menu always
+                // reports the Core release version rather than its crate version.
                 reports_release_version: target.component
                     == super::model::Component::AlfonsoDesktop
+                    || target.binary == super::components::MENU_BINARY
                     || asset.is_none_or(|asset| asset.reports.is_some()),
             })
         }
@@ -435,14 +436,35 @@ pub async fn check_update_metadata<S: ReleaseSource>(
     Ok(metadata)
 }
 
-/// Applies host-specific release digests to the explicit upgrade planner state.
-/// Release versions reject downgrades; archive digests decide whether an eligible
-/// release needs a replacement, including repairs of the same release.
-pub fn observed_from_metadata(
+#[cfg(test)]
+fn observed_without_first_placements(
     metadata: &UpdateMetadata,
     installed: &BTreeMap<String, InstalledBinary>,
 ) -> UpgradeObserved {
-    let mut observed = UpgradeObserved::for_roster(roster_for_installed(installed));
+    observed_from_metadata(metadata, installed, &BTreeSet::new())
+}
+
+/// Applies host-specific release digests to the explicit upgrade planner state.
+/// Release versions reject downgrades; archive digests decide whether an eligible
+/// release needs a replacement, including repairs of the same release.
+pub(super) fn observed_from_metadata(
+    metadata: &UpdateMetadata,
+    installed: &BTreeMap<String, InstalledBinary>,
+    first_placements: &BTreeSet<UpgradeTarget>,
+) -> UpgradeObserved {
+    let roster = upgrade_roster(Component::ALL)
+        .into_iter()
+        .filter(|target| {
+            installed.contains_key(target.label())
+                || (first_placements.contains(target)
+                    && metadata
+                        .targets
+                        .get(target.label())
+                        .is_some_and(|release| release.sha256.is_some())
+                    && release_can_replace(*target, metadata, installed))
+        })
+        .collect();
+    let mut observed = UpgradeObserved::for_roster(roster);
     let platform = observed.platform.clone();
     for target in observed.roster.clone() {
         let Some(release) = metadata.targets.get(target.label()) else {
@@ -484,6 +506,12 @@ pub fn observed_from_metadata(
             continue;
         };
         let Some(installed) = installed.get(target.label()) else {
+            observed.targets.insert(
+                target.label().into(),
+                UpgradeState::FirstPlacement {
+                    to: release.version.clone(),
+                },
+            );
             continue;
         };
         let (needs_replacement, reason) = match installed.archive_sha256.as_deref() {
@@ -950,7 +978,7 @@ mod tests {
                 dashboard_state(&cached, &installed, 10_030),
                 DashboardUpdate::Current { .. }
             ));
-            let observed = observed_from_metadata(&cached, &installed);
+            let observed = observed_without_first_placements(&cached, &installed);
             for target in observed.roster.iter().copied() {
                 assert_eq!(
                     observed.target_state(target),
@@ -971,7 +999,7 @@ mod tests {
             panic!("newer release must be offered");
         };
         assert_eq!(updates.len(), upgrade_roster(Component::ALL).len());
-        let observed = observed_from_metadata(&cached, &installed);
+        let observed = observed_without_first_placements(&cached, &installed);
         for target in observed.roster.iter().copied() {
             assert!(
                 matches!(
@@ -1164,7 +1192,7 @@ mod tests {
             .get_mut(upgrade_target("ck-aft").label())
             .unwrap()
             .sha256 = None;
-        let observed = observed_from_metadata(&metadata, &installed("0.12.0"));
+        let observed = observed_without_first_placements(&metadata, &installed("0.12.0"));
 
         assert!(matches!(
             observed.target_state(upgrade_target("ck")),
@@ -1227,7 +1255,7 @@ mod tests {
             ),
         ]);
 
-        let observed = observed_from_metadata(&metadata, &installed);
+        let observed = observed_without_first_placements(&metadata, &installed);
 
         let UpgradeState::UpdateAvailable { from, to, .. } = observed.target_state(exempt) else {
             panic!("exempt binary must still be an update");
@@ -1271,7 +1299,7 @@ mod tests {
             },
         )]);
 
-        let observed = observed_from_metadata(&metadata, &installed);
+        let observed = observed_without_first_placements(&metadata, &installed);
 
         assert_eq!(observed.target_state(target), UpgradeState::Current);
     }
@@ -1290,7 +1318,7 @@ mod tests {
             },
         )]);
 
-        let observed = observed_from_metadata(&metadata, &installed);
+        let observed = observed_without_first_placements(&metadata, &installed);
 
         assert!(matches!(
             observed.target_state(target),
@@ -1312,7 +1340,7 @@ mod tests {
             },
         )]);
 
-        let observed = observed_from_metadata(&metadata, &installed);
+        let observed = observed_without_first_placements(&metadata, &installed);
 
         assert!(matches!(
             observed.target_state(target),

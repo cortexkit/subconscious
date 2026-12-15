@@ -1,0 +1,21 @@
+name: Install GTK for the CortexKit menu
+description: Install GTK 3 headers for builds or the runtime for archived tests on Ubuntu 24.04.
+inputs:
+  runtime-only:
+    description: Install only the shared libraries needed by prebuilt test binaries.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Install GTK 3 packages
+      shell: bash
+      env:
+        RUNTIME_ONLY: ${{ inputs.runtime-only }}
+      run: |
+        if [[ "$RUNTIME_ONLY" == true ]]; then
+          package=libgtk-3-0t64
+        else
+          package=libgtk-3-dev
+        fi
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends "$package"

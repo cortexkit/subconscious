@@ -24,6 +24,10 @@ mkdir -p "$TEST_ROOT/bin" || exit 1
 # Stub supervisor status checks so no case contacts the operator's daemon.
 cat >"$TEST_ROOT/bin/ck" <<'STUB' || exit 1
 #!/usr/bin/env bash
+if [ "$*" = 'stack status --json' ]; then
+  echo '{"schema":"ck.stack.status/v1","manager":"running","stopped_by_person":false,"login_start":"on"}'
+  exit 0
+fi
 case "$*" in
   'module status aft') exit 0 ;;
   *) exit 64 ;;

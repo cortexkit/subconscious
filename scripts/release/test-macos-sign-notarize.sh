@@ -25,7 +25,7 @@ finish() {
 trap finish EXIT
 
 mkdir -p "$FIXTURE_DIR/bin" "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist"
-for binary in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus; do
+for binary in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu; do
   # Signing smoke-runs a copied binary with --version before checking identities.
   cat > "$FIXTURE_DIR/source/$binary" <<EOF
 #!/bin/sh
@@ -74,6 +74,9 @@ cat > "$FIXTURE_DIR/bin/xcrun" <<EOF
 #!/usr/bin/env bash
 touch "$FIXTURE_DIR/notarytool-invoked"
 printf '%s\n' "\$*" >> "$FIXTURE_DIR/notary.log"
+if [[ "\$1 \$2" == 'stapler staple' && "\$3" == *.app ]]; then
+  printf 'stapled ticket fixture\n' > "\$3/Contents/ticket"
+fi
 EOF
 
 cat > "$FIXTURE_DIR/bin/vtool" <<'EOF'
@@ -90,10 +93,21 @@ else
   cp -R "$1" "$2"
 fi
 EOF
+cat > "$FIXTURE_DIR/bin/sips" <<'EOF'
+#!/bin/sh
+set -e
+cmp "$4" "$CK_TEST_MENU_ICON"
+cp "$4" "$6"
+EOF
+cat > "$FIXTURE_DIR/bin/iconutil" <<'EOF'
+#!/bin/sh
+cp "$3/icon_32x32.png" "$5"
+EOF
 chmod +x "$FIXTURE_DIR/bin/"*
 export MACOS_DAEMON_PROFILE_PATH="$FIXTURE_DIR/profile"
 export CK_TEST_CODESIGN_LOG="$FIXTURE_DIR/codesign.log"
 export CK_TEST_ENTITLEMENTS="$SCRIPT_DIR/macos/daemon.entitlements"
+export CK_TEST_MENU_ICON="$SCRIPT_DIR/../../crates/ck-menu/assets/running-light.png"
 CK_TEST_CERT_SHA1=$(python3 - "$MACOS_DAEMON_PROFILE_PATH" <<'PY'
 import hashlib
 import plistlib
@@ -137,6 +151,32 @@ fi
 grep -Fq 'refusing Python runner: it carries entitlements:' "$FIXTURE_DIR/python-output"
 [[ ! -e "$FIXTURE_DIR/notarytool-invoked" ]]
 rm -rf "$FIXTURE_DIR/source/Subconscious.app"
+
+if PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=CortexKit.app \
+  "$SCRIPT_DIR/macos-sign-notarize.sh" "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist" \
+  > "$FIXTURE_DIR/menu-identity-output" 2>&1; then
+  echo 'mixed menu identity fixture unexpectedly succeeded' >&2; exit 1
+fi
+grep -Fq 'refusing mixed signing identities before notarization: ck-menu' "$FIXTURE_DIR/menu-identity-output"
+[[ ! -e "$FIXTURE_DIR/notarytool-invoked" ]]
+rm -rf "$FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/source/CortexKit.app"
+
+cp "$FIXTURE_DIR/source/ck-menu" "$FIXTURE_DIR/ck-menu"
+cat > "$FIXTURE_DIR/source/ck-menu" <<'EOF'
+#!/bin/sh
+[ "$1" = --version ] || exit 64
+echo 'ck-menu 0.1.0'
+EOF
+if PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=none \
+  "$SCRIPT_DIR/macos-sign-notarize.sh" "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist" --sign-only \
+  > "$FIXTURE_DIR/menu-version-output" 2>&1; then
+  echo 'menu with the crate version instead of the release version unexpectedly passed' >&2; exit 1
+fi
+grep -Fq "signed ck-menu reports 'ck-menu 0.1.0', expected 'ck-menu 1.2.3'" "$FIXTURE_DIR/menu-version-output"
+[[ ! -e "$FIXTURE_DIR/dist/ck-menu-darwin-arm64.zip" ]]
+mv "$FIXTURE_DIR/ck-menu" "$FIXTURE_DIR/source/ck-menu"
+rm -rf "$FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/source/CortexKit.app"
+
 # The daemon smoke run must still be inside a complete renamed bundle.
 cat > "$FIXTURE_DIR/source/ck-subc" <<'EOF'
 #!/bin/sh
@@ -161,35 +201,46 @@ if [[ -e "$FIXTURE_DIR/notarytool-invoked" ]]; then
   exit 1
 fi
 grep -Fxq -- "--force --options runtime --timestamp --sign Developer ID Application: CortexKit (ABCDE12345) $FIXTURE_DIR/source/ck" "$FIXTURE_DIR/sign-only-codesign.log"
+grep -Fxq -- "--force --options runtime --timestamp --sign Developer ID Application: CortexKit (ABCDE12345) $FIXTURE_DIR/source/CortexKit.app" "$FIXTURE_DIR/sign-only-codesign.log"
 # grep reads the whole listing (no -q): exiting at the first match leaves unzip
 # writing into a closed pipe, and under pipefail that SIGPIPE (141) fails the check.
 unzip -Z1 "$FIXTURE_DIR/sign-only-dist/ck-subc-darwin-arm64.zip" | grep -Fx 'Subconscious.app/Contents/embedded.provisionprofile' >/dev/null
+unzip -Z1 "$FIXTURE_DIR/sign-only-dist/ck-menu-darwin-arm64.zip" | grep -Fx 'CortexKit.app/Contents/Resources/CortexKit.icns' >/dev/null
 (
   cd "$FIXTURE_DIR/sign-only-dist"
   sidecars=(./*.sha256)
-  [[ "${#sidecars[@]}" -eq 8 ]]
-  shasum -a 256 -c "${sidecars[@]}" # nonempty-array: exactly eight sidecars checked above
+  [[ "${#sidecars[@]}" -eq 9 ]]
+  shasum -a 256 -c "${sidecars[@]}" # nonempty-array: exactly nine sidecars checked above
 )
-rm -rf "$FIXTURE_DIR/source/Subconscious.app"
+rm -rf "$FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/source/CortexKit.app"
 
 PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=none \
   APP_STORE_CONNECT_API_KEY_PATH="$FIXTURE_DIR/profile" \
   APP_STORE_CONNECT_API_KEY_ID=fixture APP_STORE_CONNECT_API_ISSUER_ID=fixture \
   "$SCRIPT_DIR/macos-sign-notarize.sh" "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist" \
   > "$FIXTURE_DIR/success-output" 2>&1
-grep -Fq "stapler staple $FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/notary.log"
-grep -Fq "stapler validate $FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/notary.log"
-if grep -Fq 'stapler staple '"$FIXTURE_DIR/dist/ck-subc-darwin-arm64.zip" "$FIXTURE_DIR/notary.log"; then
-  echo 'daemon transport zip was stapled instead of the bundle' >&2; exit 1
-fi
+for binary in ck-subc ck-menu; do
+  case "$binary" in
+    ck-subc) bundle=Subconscious.app ;;
+    ck-menu) bundle=CortexKit.app ;;
+  esac
+  archive="$binary-darwin-arm64.zip"
+  grep -Fq "notarytool submit $FIXTURE_DIR/dist/$archive" "$FIXTURE_DIR/notary.log"
+  grep -Fq "stapler staple $FIXTURE_DIR/source/$bundle" "$FIXTURE_DIR/notary.log"
+  grep -Fq "stapler validate $FIXTURE_DIR/source/$bundle" "$FIXTURE_DIR/notary.log"
+  if grep -Fq "stapler staple $FIXTURE_DIR/dist/$archive" "$FIXTURE_DIR/notary.log"; then
+    echo "$binary transport zip was stapled instead of the bundle" >&2; exit 1
+  fi
+  [[ "$(unzip -p "$FIXTURE_DIR/dist/$archive" "$bundle/Contents/ticket")" == 'stapled ticket fixture' ]]
+  (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$archive.sha256")
+done
 unzip -Z1 "$FIXTURE_DIR/dist/ck-subc-darwin-arm64.zip" | grep -Fx 'Subconscious.app/Contents/embedded.provisionprofile' >/dev/null
-(cd "$FIXTURE_DIR/dist" && shasum -a 256 -c ck-subc-darwin-arm64.zip.sha256)
 for binary in ck-nats-server ck-nats-engine ck-bus; do
   grep -Fq -- "--force --options runtime --timestamp --sign Developer ID Application: CortexKit (ABCDE12345) $FIXTURE_DIR/source/$binary" "$FIXTURE_DIR/codesign.log"
   grep -Fq "notarytool submit $FIXTURE_DIR/dist/$binary-darwin-arm64.zip" "$FIXTURE_DIR/notary.log"
   [[ "$(unzip -Z1 "$FIXTURE_DIR/dist/$binary-darwin-arm64.zip")" == "$binary" ]]
   (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$binary-darwin-arm64.zip.sha256")
 done
-printf 'signing fixtures passed (7 checks: mixed identity, Python entitlements, sign-only rehearsal, bundled notarization, NATS wrapper, NATS engine, ck-bus)\n'
+printf 'signing fixtures passed (10 checks: mixed daemon and menu identities, Python entitlements, menu version, sign-only rehearsal, daemon and menu notarization, NATS wrapper, NATS engine, ck-bus)\n'
 bash "$SCRIPT_DIR/test-macos-daemon-bundle.sh"
 finished=1

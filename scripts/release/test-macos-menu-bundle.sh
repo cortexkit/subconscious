@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Use native icon tools to check the resource Launch Services actually reads.
+set -euo pipefail
+
+if ! command -v sips >/dev/null || ! command -v iconutil >/dev/null; then
+  printf 'Menu bundle fixtures skipped: native sips and iconutil are required\n'
+  exit 0
+fi
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$SCRIPT_DIR/../.." && pwd)"
+mkdir -p "$root/target/scratch"
+fixture=$(mktemp -d "$root/target/scratch/menu-bundle.XXXXXX")
+finished=
+cleanup() {
+  local rc=$?
+  rm -rf "$fixture"
+  if [[ "$rc" == 0 && "${finished:-}" != 1 ]]; then
+    echo 'menu bundle fixtures exited before finishing' >&2
+    rc=1
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+
+cat > "$fixture/ck-menu" <<'EOF'
+#!/bin/sh
+[ "$1" = --version ] || exit 64
+echo "${CK_MENU_TEST_VERSION:-ck-menu 1.2.3}"
+EOF
+chmod +x "$fixture/ck-menu"
+out="$fixture/with spaces"
+bash "$SCRIPT_DIR/macos-menu-bundle.sh" "$fixture/ck-menu" "$out"
+contents="$out/CortexKit.app/Contents"
+cmp "$fixture/ck-menu" "$contents/MacOS/ck-menu"
+[[ -x "$contents/MacOS/ck-menu" ]]
+python3 - "$contents/Info.plist" <<'PY'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as source:
+    info = plistlib.load(source)
+assert info["CFBundleIdentifier"] == "io.cortexkit.menu"
+assert info["CFBundleExecutable"] == "ck-menu"
+assert info["CFBundlePackageType"] == "APPL"
+assert info["CFBundleIconFile"] == "CortexKit.icns"
+assert info["CFBundleVersion"] == info["CFBundleShortVersionString"] == "1.2.3"
+assert info["LSUIElement"] is True
+PY
+iconutil -c iconset "$contents/Resources/CortexKit.icns" -o "$fixture/unpacked.iconset"
+properties=$(sips -g pixelWidth -g pixelHeight -g hasAlpha "$fixture/unpacked.iconset/icon_32x32.png")
+grep -Fq 'pixelWidth: 32' <<< "$properties"
+grep -Fq 'pixelHeight: 32' <<< "$properties"
+grep -Fq 'hasAlpha: yes' <<< "$properties"
+
+if bash "$SCRIPT_DIR/macos-menu-bundle.sh" "$fixture/ck-menu" "$out" >"$fixture/error" 2>&1; then
+  echo 'menu bundler overwrote an existing bundle' >&2; exit 1
+fi
+grep -Fq 'refusing to overwrite existing bundle' "$fixture/error"
+cmp "$fixture/ck-menu" "$contents/MacOS/ck-menu"
+if CK_MENU_TEST_VERSION='ck-menu unknown' bash "$SCRIPT_DIR/macos-menu-bundle.sh" "$fixture/ck-menu" "$fixture/refused" >"$fixture/error" 2>&1; then
+  echo 'menu bundler accepted an invalid version' >&2; exit 1
+fi
+grep -Fq 'unrecognized ck-menu --version output' "$fixture/error"
+[[ ! -e "$fixture/refused/CortexKit.app" ]]
+printf 'Menu bundle fixtures passed (3 checks: structure and icon, existing bundle refusal, version refusal)\n'
+finished=1

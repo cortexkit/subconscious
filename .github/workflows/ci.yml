@@ -296,6 +296,10 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Install GTK for workspace builds
+        if: ${{ runner.os == 'Linux' }}
+        uses: ./.github/actions/install-menu-gtk
+
       # Paired with the post-build check at the end of this job. Snapshotting
       # first means the property tested is "the build rewrote a tracked file"
       # rather than "the tree is clean" — the latter is satisfied by a fresh CI

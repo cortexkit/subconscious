@@ -8,6 +8,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use super::{
+    app_bundle::{self, AppBundle},
     file_modes,
     model::{AlphaTarget, UpgradeTarget},
     release_index::{self, ReleaseIndexStores, SignedIndex},
@@ -248,8 +249,8 @@ pub(super) fn prepare_upgrade_asset_with_runner<
     }
 
     let extracted = workspace.0.join("extracted");
-    let bundle = platform == AlphaTarget::DarwinArm64 && target.is_daemon();
-    let extraction = if bundle {
+    let bundle = AppBundle::for_release(platform, target.binary);
+    let extraction = if bundle.is_some() {
         #[cfg(unix)]
         file_modes::create_private_directory(&extracted).map_err(|reason| {
             UpgradeAssetError::Io {
@@ -257,7 +258,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
                 reason,
             }
         })?;
-        super::daemon_bundle::extract(&archive, &extracted, runner)
+        app_bundle::extract(&archive, &extracted, runner)
     } else {
         super::release_zip::extract(&archive, &extracted, &names.binary)
     };
@@ -265,10 +266,8 @@ pub(super) fn prepare_upgrade_asset_with_runner<
         asset: names.archive.clone(),
         reason,
     })?;
-    let candidate = if bundle {
-        extracted
-            .join(super::daemon_bundle::NAME)
-            .join("Contents/MacOS/ck-subc")
+    let candidate = if let Some(bundle) = bundle {
+        bundle.archive_executable(&extracted)
     } else {
         extracted.join(&names.binary)
     };
@@ -394,6 +393,59 @@ mod tests {
             .into_iter()
             .find(|target| target.label() == binary)
             .unwrap_or_else(|| panic!("missing upgrade target {binary}"))
+    }
+
+    #[test]
+    fn macos_menu_asset_uses_verified_zip_and_extracts_the_bundle_executable() {
+        use crate::setup::runtime::{CommandResult, CommandRunner};
+
+        #[derive(Default)]
+        struct Ditto(usize);
+        impl CommandRunner for Ditto {
+            fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+                assert_eq!(program, "ditto");
+                assert_eq!(&args[..2], ["-x", "-k"]);
+                assert_eq!(fs::read(&args[2]).unwrap(), b"zip bytes");
+                let image = Path::new(&args[3]).join("CortexKit.app/Contents/MacOS/ck-menu");
+                fs::create_dir_all(image.parent().unwrap()).unwrap();
+                fs::write(&image, "menu executable").unwrap();
+                self.0 += 1;
+                Ok(CommandResult {
+                    success: true,
+                    ..CommandResult::default()
+                })
+            }
+        }
+
+        let target = UpgradeTarget {
+            component: Component::Core,
+            binary: "ck-menu",
+            module_id: None,
+        };
+        let archive = "ck-menu-darwin-arm64.zip";
+        let bytes = b"zip bytes";
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        let mut fetcher = MemoryFetcher::default();
+        fetcher.assets.insert(archive.into(), bytes.to_vec());
+        fetcher.digests.insert(archive.into(), "bad digest".into());
+        let mut runner = Ditto::default();
+        let platform = AlphaTarget::DarwinArm64;
+        assert!(matches!(
+            prepare_upgrade_asset_with_runner(&mut fetcher, target, platform, &mut runner),
+            Err(UpgradeAssetError::DigestMismatch { .. })
+        ));
+        assert_eq!(runner.0, 0);
+
+        fetcher.digests.insert(archive.into(), digest.clone());
+        let prepared =
+            prepare_upgrade_asset_with_runner(&mut fetcher, target, platform, &mut runner).unwrap();
+        assert_eq!(runner.0, 1);
+        assert_eq!(prepared.archive_sha256, digest);
+        assert!(prepared
+            .candidate
+            .ends_with("CortexKit.app/Contents/MacOS/ck-menu"));
+        assert_eq!(fs::read(&prepared.candidate).unwrap(), b"menu executable");
+        prepared.cleanup();
     }
 
     #[derive(Default)]

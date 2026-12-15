@@ -25,6 +25,7 @@ members = [
     "crates/ck-bus",
     "crates/ck-nats-server",
     "crates/ck-inspect",
+    "crates/ck-menu",
     "crates/ck-ui",
     "crates/cortexkit-bus-testkit",
     "crates/cortexkit-release-index",

@@ -25,7 +25,7 @@ Under ckni, setup refuses where ck would ask, and
 terminal app. `doctor --agent --forget` does not prompt and works under ckni.
 Under either name, `upgrade` can ask about backups when stdin and stderr are
 terminals; `upgrade --undo --forget` requires terminal confirmation.
-Under both names, `stack stop`, `stack start`, `upgrade --undo` and `doctor --fix`
+Under both names, `stack stop`, `stack start`, `stack restart`, `upgrade --undo` and `doctor --fix`
 (when it attempts an undo) ask the person through the system approval dialog,
 including with `--json`, and exit 2 if approval is declined or cannot be
 obtained. The doctor streams and issue preview have their own contracts below.
@@ -80,6 +80,9 @@ The following outputs are exceptions to the versioned JSON forms:
   applied, state, daemon, module}`. `daemon` is the responding connection-file
   path and `module` is its roster record (or `{}` when absent). Acknowledged
   restart/start/stop is not a promise of eventual healthy/stopped state.
+  On operational failure `ck --json` can instead emit
+  `{schema:"ck.error/v1", code:string|null, message:string, exit:number}`.
+  Invalid flag combinations remain usage errors with no stdout.
 
 ### In-place daemon upgrades
 
@@ -150,7 +153,7 @@ Once the hub change was accepted or a pending join was found, one final
 
 ## Other completion reports
 
-`stack stop` and `stack start` are exceptions to the rule
+`stack stop`, `stack start`, and `stack restart` are exceptions to the rule
 against implicit waits, not exceptions to schema versioning. Both executable
 names return a versioned completion report, not an acknowledgement. Their
 process exit code is the report's `exit`, including when nonzero.
@@ -976,11 +979,15 @@ settings changed. On failure the object also includes `safety_level_reason`
 
 `stack status [--timeout <secs>]`: `{schema, source:"daemon"|"manager+roster",
 manager:"loaded"|"running"|"not_loaded"|"unknown",
-stopped_marker:"absent"|"present"|"stale"|"unknown", daemon_pid:number|null,
+stopped_marker:"absent"|"present"|"stale"|"unknown", stopped_by_person:boolean|null,
+login_start:"on"|"off"|"unknown", daemon_pid:number|null,
 daemon_start_time:number|null, daemon_version:string, roster_error:RosterError|null,
 manager_error:string|null, modules:[{name:string,
 state:"running"|"stopped"|"indeterminate", health:"healthy"|"unhealthy"|"unknown",
 detail:string|null}]}`. The timeout bounds the daemon wait (default 2 seconds).
+`stopped_by_person` reflects the stop marker: `true` when present, `false` when
+absent or stale, and `null` when it could not be read. `login_start` reports the
+stack service's persistent login-start setting, independently of whether it is running.
 When offline, the report uses the service manager and the roster; daemon version
 and module health are `"unknown"`. Exit 0 means a report was rendered, not that
 the daemon, manager or roster was readable; exit 2 means no report could be
@@ -988,11 +995,16 @@ rendered.
 
 ### `ck.stack.result/v1`
 
-`stack stop [--timeout <secs>]` and `stack start [--timeout <secs>]`:
-`{schema, ...Completion, degraded:[{name:string, detail:string|null}]}`.
+`stack stop|start|restart [--timeout <secs>]`:
+`{schema, ...Completion, degraded:[{name:string, detail:string|null}],
+refusal:"presence_declined"|"presence_unavailable"|null,
+login_start:"on"|"off"|"unknown"}`.
 Stop waits for the daemon and roster processes to go away (default 70 seconds).
+It also turns off login start, so the stop lasts across sign-out and reboot.
 Start waits for the daemon and classifies the expected modules (default 120
-seconds). Exit 2 is a refusal; a start refusal may still remove a stale stopped
+seconds). Restart stops and then starts the stack; its timeout only applies to
+the start leg and the stop leg has its own 70-second limit.
+Exit 2 is a refusal; a start refusal may still remove a stale stopped
 marker, reported in `marker_removed`. Exit 1 is a failure such as a survivor, an
 unreachable daemon after starting, or an unhealthy module. Start lists modules
 that were not health-checked at the deadline without failing on their account.
@@ -1004,6 +1016,8 @@ stdout once the command has been accepted:
 
 ```text
 {schema:"ck.upgrade/v1", backup:boolean, backup_bytes:number,
+ updates?:[{component:string, target:string, module_id:string|null,
+            from:string, to:string, reason:string|null}],
  hub_step?:{status:"completed"|"skipped"|"failed", message:string}}
 ```
 
@@ -1012,6 +1026,11 @@ previously recorded update. `backup_bytes` is the estimated backup size in
 whole bytes, or zero if no estimate was made. A preview can report a nonzero
 size with `backup:false`. Read the exit status for success or failure, not
 `backup`. Prompts, progress and diagnostics go to stderr, not stdout.
+
+`updates` appears only for `--check`. It lists targets with a pending change;
+an empty `from` indicates a target that is not installed yet. `module_id` is
+`null` for a target without a supervised module. Check the exit status before
+treating an empty list as meaning there are no updates.
 
 `hub_step` reports the automatic first-hub step after a successful upgrade,
 or why it was skipped when a required module was missing or did not answer.

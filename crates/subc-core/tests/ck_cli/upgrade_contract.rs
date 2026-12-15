@@ -6,6 +6,10 @@ use subc_core::window::{
     update::{Change, ChangeAction, ChangeState, UpdateMetadata},
 };
 
+#[cfg(target_os = "linux")]
+#[path = "upgrade_contract/menu_lifecycle.rs"]
+mod menu_lifecycle;
+
 fn json_report(output: &Output, expected: Value) {
     // Parsing the whole stream rejects a second object or any progress text.
     let actual: Value = serde_json::from_slice(&output.stdout)
@@ -22,11 +26,467 @@ fn upgrade_preview_prints_one_json_document_and_no_progress_on_stdout() {
         .output()
         .unwrap();
     assert_exit(&output, 0);
+    json_report(&output, empty_check_report());
+    assert!(text(&output.stderr).contains("Backup size: 0 bytes.\n"));
+}
+
+fn empty_check_report() -> Value {
+    json!({"schema":"ck.upgrade/v1", "backup":false, "backup_bytes":0, "updates":[]})
+}
+
+fn check_update(
+    component: &str,
+    target: &str,
+    module_id: Option<&str>,
+    from: &str,
+    to: &str,
+    reason: Option<&str>,
+) -> Value {
+    json!({"component":component, "target":target, "module_id":module_id,
+           "from":from, "to":to, "reason":reason})
+}
+
+fn assert_pending_updates(output: &Output, updates: &[Value]) {
+    assert_exit(output, 0);
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    assert_eq!(report["schema"], "ck.upgrade/v1");
+    assert_eq!(report["backup"], false);
+    assert!(report["backup_bytes"].as_u64().is_some_and(|size| size > 0));
+    assert_eq!(report["updates"], json!(updates));
+}
+
+#[test]
+fn upgrade_check_json_lists_core_only_others_only_and_mixed() {
+    for (core, others) in [(true, false), (false, true), (true, true)] {
+        let fixture = UpgradeFixture::new("upgrade-json-pending");
+        let index = serve_signed_index(|base| {
+            upgrade_index(
+                base,
+                if others { "0.55.2" } else { "0.55.1" },
+                &if others { "aa" } else { "22" }.repeat(32),
+                if core { "0.17.10" } else { "0.17.9" },
+                &if core { "bb" } else { "44" }.repeat(32),
+                VAULT_VERSION,
+                &"55".repeat(32),
+            )
+        });
+        let output = fixture
+            .command(&index, &["upgrade", "--check", "--json"])
+            .output()
+            .unwrap();
+        let mut updates = Vec::new();
+        if others {
+            updates.push(check_update(
+                "aft",
+                "ck-aft",
+                Some("aft"),
+                "0.55.1",
+                "0.55.2",
+                None,
+            ));
+        }
+        if core {
+            updates.push(check_update("core", "ck", None, "0.17.9", "0.17.10", None));
+        }
+        assert_pending_updates(&output, &updates);
+        assert_eq!(*index.requests.lock().unwrap(), ["/index.json"]);
+    }
+}
+
+#[test]
+fn upgrade_check_json_keeps_a_same_version_digest_repair() {
+    let fixture = UpgradeFixture::new("upgrade-json-digest-repair");
+    let manifest = fixture
+        .home
+        .join(".local/share/cortexkit/installer-manifest.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let aft = fixture
+        .home
+        .join(".local/share/cortexkit/bin")
+        .join(platform_binary("ck-aft"));
+    let row = inventory["mutations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["path"] == json!(aft))
+        .unwrap();
+    row.as_object_mut()
+        .unwrap()
+        .remove("archive_sha256")
+        .unwrap();
+    fs::write(manifest, serde_json::to_vec(&inventory).unwrap()).unwrap();
+
+    let index = serve_signed_index(current_upgrade_index);
+    let output = fixture
+        .command(&index, &["upgrade", "--check", "--json"])
+        .output()
+        .unwrap();
+    assert_pending_updates(
+        &output,
+        &[check_update(
+            "aft",
+            "ck-aft",
+            Some("aft"),
+            "0.55.1",
+            "0.55.1",
+            Some("no recorded digest; replacing to establish one"),
+        )],
+    );
+}
+
+#[test]
+fn upgrade_check_json_failed_check_keeps_exit_code_and_empty_array() {
+    let fixture = UpgradeFixture::new("upgrade-json-failure");
+    let index = serve_signed_index(|base| {
+        let (mut index, assets) = current_upgrade_index(base);
+        index["generated_at_ms"] = json!(1);
+        (index, assets)
+    });
+    let output = fixture
+        .command(&index, &["upgrade", "--check", "--json"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    json_report(&output, empty_check_report());
+    assert!(text(&output.stderr).contains("updates: index stale"));
+    assert_eq!(*index.requests.lock().unwrap(), ["/index.json"]);
+}
+
+#[cfg(target_os = "linux")]
+const MENU_LIBRARIES: &str = "libgtk-3.so.0,libayatana-appindicator3.so.1";
+
+#[cfg(target_os = "linux")]
+fn menu_desktop(command: &mut Command) -> &mut Command {
+    command
+        .env_remove("CK_TEST_NO_DESKTOP_SESSION")
+        .env("XDG_CURRENT_DESKTOP", "fixture-desktop")
+        .env("CK_TEST_MENU_LIBRARIES", MENU_LIBRARIES)
+}
+
+#[cfg(target_os = "linux")]
+fn menu_upgrade_index(base: &str, menu_version: &str) -> (Value, BTreeMap<String, Vec<u8>>) {
+    let (mut index, mut assets) = current_upgrade_index(base);
+    let script = format!("#!/bin/sh\necho 'ck-menu {menu_version}'\n");
+    let archive = stored_zip(&[("ck-menu", script.as_bytes())]);
+    index["components"]["core"]["version"] = json!(menu_version);
+    index["components"]["core"]["assets"][host_target()]["ck-menu"] = fixture_asset(
+        format!("{base}/ck-menu.zip"),
+        sha256_hex(&archive),
+        archive.len() as u64,
+        Some(menu_version),
+    );
+    assets.insert("/ck-menu.zip".into(), archive);
+    (index, assets)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn package_roster_upgrade_checks_and_places_only_the_missing_menu() {
+    let fixture = UpgradeFixture::new("upgrade-menu-first-placement");
+    let data = fixture.home.join(".local/share/cortexkit");
+    let menu = data.join("bin/ck-menu");
+    let old_index = serve_signed_index(current_upgrade_index);
+    let output = menu_desktop(&mut fixture.command(&old_index, &["upgrade", "--check", "--json"]))
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    json_report(&output, empty_check_report());
+
+    let index = serve_signed_index(|base| menu_upgrade_index(base, "0.17.9"));
+    let output = menu_desktop(&mut fixture.command(&index, &["upgrade", "--check", "--json"]))
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let first = check_update(
+        "core",
+        "ck-menu",
+        None,
+        "",
+        "0.17.9",
+        Some("first placement"),
+    );
     json_report(
         &output,
-        json!({"schema":"ck.upgrade/v1", "backup":false, "backup_bytes":0}),
+        json!({"schema":"ck.upgrade/v1", "backup":false, "backup_bytes":0, "updates":[first]}),
     );
-    assert!(text(&output.stderr).contains("Backup size: 0 bytes.\n"));
+    assert!(
+        !menu.exists(),
+        "checking for updates must not place the menu"
+    );
+
+    let output = menu_desktop(&mut fixture.command(&index, &["upgrade", "--no-backup"]))
+        .env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let version = Command::new(&menu).arg("--version").output().unwrap();
+    assert_exit(&version, 0);
+    assert_eq!(text(&version.stdout), "ck-menu 0.17.9\n");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(data.join("installer-manifest.json")).unwrap()).unwrap();
+    assert!(manifest["mutations"].as_array().unwrap().iter().any(|row| {
+        row["kind"] == "binary-placement"
+            && row["path"] == json!(menu)
+            && row["version"] == "0.17.9"
+    }));
+    assert_eq!(
+        *index.requests.lock().unwrap(),
+        ["/index.json", "/index.json", "/ck-menu.zip"]
+    );
+
+    let next_index = serve_signed_index(|base| menu_upgrade_index(base, "0.17.10"));
+    let output = menu_desktop(&mut fixture.command(&next_index, &["upgrade", "--check", "--json"]))
+        .output()
+        .unwrap();
+    assert_pending_updates(
+        &output,
+        &[check_update(
+            "core", "ck-menu", None, "0.17.9", "0.17.10", None,
+        )],
+    );
+    let output = fixture
+        .command(&next_index, &["upgrade", "--check", "--json"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    json_report(&output, empty_check_report());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn package_roster_upgrade_excludes_menu_without_a_session_or_required_libraries() {
+    let fixture = UpgradeFixture::new("upgrade-menu-headless");
+    let tools = fixture._root.join("tools");
+    fs::create_dir(&tools).unwrap();
+    let loginctl = tools.join("loginctl");
+    write_executable(&loginctl, "#!/bin/sh\necho tty\n");
+    let path = std::env::join_paths(
+        std::iter::once(tools).chain(std::env::split_paths(&system_path_only())),
+    )
+    .unwrap();
+    let index = serve_signed_index(|base| menu_upgrade_index(base, "0.17.9"));
+    let check = || {
+        let mut command = fixture.command(&index, &["upgrade", "--check", "--json", "--verbose"]);
+        command
+            .env_remove("CK_TEST_NO_DESKTOP_SESSION")
+            .env("CK_TEST_MENU_LIBRARIES", MENU_LIBRARIES)
+            .env("PATH", &path)
+            .env_remove("SSH_CONNECTION")
+            .env_remove("XDG_SESSION_ID")
+            .env_remove("XDG_CURRENT_DESKTOP")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY");
+        command
+    };
+    for (ssh, display, libraries) in [
+        (false, false, MENU_LIBRARIES),
+        (true, false, MENU_LIBRARIES),
+        (false, true, "libayatana-appindicator3.so.1"),
+        (false, true, "libgtk-3.so.0"),
+    ] {
+        let mut command = check();
+        if ssh {
+            command.env("SSH_CONNECTION", "127.0.0.1 41111 127.0.0.1 22");
+        }
+        if display {
+            command
+                .env("DISPLAY", ":0")
+                .env("CK_TEST_MENU_LIBRARIES", libraries);
+        }
+        let output = command.output().unwrap();
+        assert_exit(&output, 0);
+        json_report(&output, empty_check_report());
+    }
+    write_executable(&loginctl, "#!/bin/sh\necho wayland\n");
+    let output = check().output().unwrap();
+    assert_exit(&output, 0);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["updates"][0]["target"], "ck-menu");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn package_roster_setup_refuses_a_missing_menu_asset_only_on_desktop() {
+    let fixture = SetupFixture::installed("setup-menu-asset");
+    let index = serve_signed_index(setup_stack_index);
+    let args = ["setup", "--dry-run", "--verbose"];
+    let output = fixture.command(&index, &args).output().unwrap();
+    assert_exit(&output, 0);
+    let output = menu_desktop(&mut fixture.command(&index, &args))
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    let combined = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(
+        combined.contains("This CortexKit release (0.17.9) has no menu app for this computer"),
+        "{combined}"
+    );
+    assert!(
+        combined.contains(&format!("ck-menu-{}.zip", host_target())),
+        "{combined}"
+    );
+    let index = serve_signed_index(|base| {
+        let (mut index, mut assets) = setup_stack_index(base);
+        let (menu, menu_assets) = menu_upgrade_index(base, "0.17.9");
+        let binaries = &mut index["components"]["core"]["assets"][host_target()];
+        binaries["ck-menu"] =
+            menu["components"]["core"]["assets"][host_target()]["ck-menu"].clone();
+        assets.extend(
+            menu_assets
+                .into_iter()
+                .filter(|(path, _)| path == "/ck-menu.zip"),
+        );
+        (index, assets)
+    });
+    let output = menu_desktop(&mut fixture.command(&index, &args))
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stdout).contains("would download and verify ck-menu"),
+        "{output:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn add_upgrade_inventory_rows(data: &Path, rows: impl IntoIterator<Item = Value>) {
+    let manifest = data.join("installer-manifest.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    inventory["mutations"].as_array_mut().unwrap().extend(rows);
+    fs::write(manifest, serde_json::to_vec(&inventory).unwrap()).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn upgrade_check_json_lists_only_alfonso_desktop_when_it_has_an_update() {
+    let fixture = UpgradeFixture::new("upgrade-json-desktop");
+    let data = fixture.home.join(".local/share/cortexkit");
+    let path = data.join("apps/alfonso-desktop/alfonso-desktop");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_executable(&path, "#!/bin/sh\nexit 99\n");
+    add_upgrade_inventory_rows(
+        &data,
+        [json!({
+            "kind": "managed-binary", "path": path, "archive_sha256": "aa".repeat(32), "version": "1.2.3",
+        })],
+    );
+    let index = serve_signed_index(|base| {
+        let (mut index, assets) = current_upgrade_index(base);
+        index["components"]["alfonso-desktop"] = index_component(
+            "v1.2.4",
+            Some("1.2.4"),
+            &host_target(),
+            [(
+                "alfonso-desktop",
+                fixture_asset(format!("{base}/desktop.zip"), "bb".repeat(32), 1, None),
+            )],
+        );
+        (index, assets)
+    });
+    let output = fixture
+        .command(&index, &["upgrade", "--check", "--json"])
+        .output()
+        .unwrap();
+    assert_pending_updates(
+        &output,
+        &[check_update(
+            "alfonso-desktop",
+            "alfonso-desktop",
+            None,
+            "1.2.3",
+            "1.2.4",
+            None,
+        )],
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn upgrade_check_json_lists_plexus_programs_and_catalog_when_the_asset_changes() {
+    let fixture = UpgradeFixture::new("upgrade-json-plexus");
+    let data = fixture.home.join(".local/share/cortexkit");
+    let catalog = data.join("plexus/catalog");
+    fs::create_dir_all(&catalog).unwrap();
+    let mut rows = vec![json!({
+        "kind": "plexus-catalog", "path": catalog, "archive_sha256": "aa".repeat(32),
+        "tree_sha256": sha256_hex(b""),
+    })];
+    for binary in ["ck-plexus", "ck-plexus-admin"] {
+        let path = data.join("bin").join(binary);
+        write_executable(&path, &format!("#!/bin/sh\necho '{binary} 1.2.3'\n"));
+        rows.push(
+            json!({"kind": "managed-binary", "path": path, "archive_sha256": "bb".repeat(32)}),
+        );
+    }
+    add_upgrade_inventory_rows(&data, rows);
+
+    for catalog_changes in [true, false] {
+        let index = serve_signed_index(|base| {
+            let (mut index, assets) = current_upgrade_index(base);
+            index["components"]["plexus"] = index_component(
+                "v1.2.4",
+                Some("1.2.4"),
+                &host_target(),
+                [
+                    (
+                        "ck-plexus",
+                        fixture_asset(
+                            format!("{base}/plexus.zip"),
+                            "cc".repeat(32),
+                            1,
+                            Some("1.2.4"),
+                        ),
+                    ),
+                    (
+                        "ck-plexus-admin",
+                        fixture_asset(
+                            format!("{base}/admin.zip"),
+                            "dd".repeat(32),
+                            1,
+                            Some("1.2.4"),
+                        ),
+                    ),
+                    (
+                        "ck-plexus-catalog",
+                        fixture_asset(
+                            format!("{base}/catalog.zip"),
+                            if catalog_changes { "ee" } else { "aa" }.repeat(32),
+                            1,
+                            None,
+                        ),
+                    ),
+                ],
+            );
+            (index, assets)
+        });
+        let output = fixture
+            .command(&index, &["upgrade", "--check", "--json"])
+            .output()
+            .unwrap();
+        let mut updates = vec![
+            check_update("plexus", "ck-plexus-admin", None, "1.2.3", "1.2.4", None),
+            check_update(
+                "plexus",
+                "ck-plexus",
+                Some("plexus"),
+                "1.2.3",
+                "1.2.4",
+                None,
+            ),
+        ];
+        if catalog_changes {
+            updates.push(check_update(
+                "plexus",
+                "ck-plexus-catalog",
+                None,
+                "",
+                "1.2.4",
+                None,
+            ));
+        }
+        assert_pending_updates(&output, &updates);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -35,6 +495,7 @@ async fn upgrade_hub_step_creates_a_hub_after_apply() {
     assert_exit(&output, 0);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["backup"], true);
+    assert!(report.get("updates").is_none());
     assert_eq!(
         report["hub_step"],
         json!({"status":"completed","message":HUB_COMPLETED})

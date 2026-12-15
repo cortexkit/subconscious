@@ -308,7 +308,13 @@ impl SetupBackend {
         let module_control = if !preview && authorize {
             let control = super::ModuleControl::new(connection, "ck setup")?;
             if !choose {
-                control.preflight(&paths.runtime_paths, platform)?;
+                setup_authorization_preflight(
+                    &control,
+                    platform,
+                    &paths,
+                    &manifest,
+                    &platform_label,
+                )?;
             }
             Some(control)
         } else {
@@ -369,6 +375,7 @@ impl SetupBackend {
                     &paths.runtime_paths,
                     &mut SystemCommandRunner,
                     module_control.clone(),
+                    None,
                 )
             })?;
             let current = Inventory::read(manifest.clone(), &platform_label)?;
@@ -529,8 +536,11 @@ impl SetupBackend {
                     false
                 }
             } && !(component == Component::Core && nats_pending);
-            let binary_ok =
-                components::is_installed(component, &self.paths.binary_home, &self.inventory);
+            let binary_ok = if request.uninstall {
+                components::is_installed(component, &self.paths.binary_home, &self.inventory)
+            } else {
+                components::is_setup_installed(component, &self.paths.binary_home, &self.inventory)
+            };
             if !request.uninstall && selected.contains(&component) {
                 if !binary_ok
                     && component.stops_before_upgrade()
@@ -1131,13 +1141,29 @@ impl SetupBackend {
             self.paths.claustrum_key_path = Some(key_path.clone());
         }
         let mut removal_notes = Vec::new();
-        let applied = self.execute_transactions_with_vault_ready(
-            plan,
-            request.uninstall,
-            &mut removal_notes,
-            vault_ready,
-            choice.as_mut(),
-        );
+        let applied = (|| {
+            if !request.uninstall
+                && choice.is_none()
+                && plan.is_authorized()
+                && !plan.operations.iter().any(|op| {
+                    matches!(
+                        op,
+                        SetupOperation::RegisterRuntime
+                            | SetupOperation::UpdateRuntimeDefinition { .. }
+                            | SetupOperation::RestartRuntime { .. }
+                    )
+                })
+            {
+                self.confirm_live_setup_start()?;
+            }
+            self.execute_transactions_with_vault_ready(
+                plan,
+                request.uninstall,
+                &mut removal_notes,
+                vault_ready,
+                choice.as_mut(),
+            )
+        })();
         if choice.as_ref().is_some_and(|choice| (choice.stopping)()) {
             if let Err(error) = &applied {
                 super::presentation::log(error);
@@ -1245,6 +1271,7 @@ impl SetupBackend {
         if removal_only {
             return Ok(());
         }
+        super::menu_lifecycle::setup(&self.paths.binary_home, &self.inventory);
         if let Some(hint) = runtime::linger_hint(self.platform, &mut self.runner) {
             println!("{hint}");
             super::presentation::limited(
@@ -2141,6 +2168,60 @@ fn legacy_nats_migration(
         &subc_daemon::bootstrap::connection_file_path(),
         inventory,
     )
+}
+
+fn setup_authorization_preflight(
+    control: &super::ModuleControl,
+    platform: RuntimePlatform,
+    paths: &SetupPaths,
+    manifest: &Path,
+    platform_label: &str,
+) -> Result<(), String> {
+    let runtime_paths = &paths.runtime_paths;
+    let mut enable_error = None;
+    control.preflight_with(
+        &runtime_paths.daemon,
+        &runtime_paths.config_store_root,
+        &subc_daemon::daemon_config::default_config_home().join("cortexkit/daemon.jsonc"),
+        || {
+            // Hold the installer lock only for the manager changes, not while asking for approval.
+            let _hold = super::install_lock::InstallHold::take(
+                manifest,
+                "ck setup",
+                super::install_lock::WAIT,
+            )?;
+            let runner = &mut SystemCommandRunner;
+            let decision =
+                super::protected::Decision::read(&paths.data_dir, platform, runtime_paths, runner);
+            if decision.person_stopped() {
+                return Err("The daemon will be started by the confirmed setup plan.".into());
+            }
+            let status = runtime::observe(platform, runner)?;
+            if status.live {
+                return Ok(());
+            }
+            let inventory = Inventory::load_snapshot(manifest, platform_label)?;
+            if !status.registered
+                || !runtime_paths.definition.is_file()
+                || matches!(
+                    runtime::definition_state(platform, runtime_paths, status, runner, &inventory)?,
+                    super::model::RuntimeState::Unowned { .. }
+                )
+            {
+                return Err(
+                    "The installed service could not be verified before authorization.".into(),
+                );
+            }
+            if let Err(error) = runtime::enable_for_setup(platform, runtime_paths, runner) {
+                enable_error = Some(error.clone());
+                return Err(error);
+            }
+            runtime::start_installed(platform, runtime_paths, runner)
+        },
+    )?;
+    // A daemon that cannot answer is allowed during preflight. An unconfirmed
+    // login-start change is different: setup must not try to launch again.
+    enable_error.map_or(Ok(()), Err)
 }
 
 fn observe_runtime_status(

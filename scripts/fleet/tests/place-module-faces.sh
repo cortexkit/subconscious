@@ -66,6 +66,10 @@ cat "$1"
 EOF
   cat >"$STUBS/ck" <<'EOF'
 #!/usr/bin/env bash
+if [ "$*" = 'stack status --json' ]; then
+  echo '{"schema":"ck.stack.status/v1","manager":"running","stopped_by_person":false,"login_start":"on"}'
+  exit 0
+fi
 if [ "$*" = 'upgrade --record-current' ]; then exit 3; fi
 if [ "$*" = '--json config status' ]; then
   printf '{"status":{"state":"unstamped","development_switches":[]}}\n'

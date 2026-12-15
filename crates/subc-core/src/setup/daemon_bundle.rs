@@ -1,16 +1,16 @@
 //! The candidate daemon bundle is staged and verified before the installed bundle moves.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+#[cfg(unix)]
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use super::{inventory::Inventory, runtime::CommandRunner};
+#[cfg(unix)]
+use super::runtime::CommandRunner;
 
 pub(super) const NAME: &str = "Subconscious.app";
 #[cfg(unix)]
 const APP_ID: &str = "5R5846NBPW.io.cortexkit.daemon";
-const EXECUTABLE: &str = "Contents/MacOS/ck-subc";
+pub(super) const EXECUTABLE: &str = "Contents/MacOS/ck-subc";
 
 pub(super) fn bundle_path(binary_home: &Path) -> PathBuf {
     binary_home
@@ -24,32 +24,8 @@ pub(super) fn executable(binary_home: &Path) -> PathBuf {
     bundle_path(binary_home).join(EXECUTABLE)
 }
 
-pub(super) fn check_destination(executable: &Path, inventory: &Inventory) -> Result<(), String> {
-    let Some(bundle) = containing_bundle(executable) else {
-        return Ok(());
-    };
-    match fs::symlink_metadata(bundle) {
-        Ok(metadata) => {
-            let owned = super::components::OWNED_BINARY_KINDS
-                .iter()
-                .any(|kind| inventory.owns_path(kind, executable));
-            if !owned || !metadata.is_dir() || metadata.file_type().is_symlink() {
-                return Err(format!("refusal: app bundle {} is not owned by setup; move it aside and run ck setup again", bundle.display()));
-            }
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "could not inspect app bundle {}: {error}",
-            bundle.display()
-        )),
-    }
-}
-
 pub(super) fn containing_bundle(executable: &Path) -> Option<&Path> {
-    let bundle = executable.ancestors().nth(3)?;
-    (bundle.file_name().is_some_and(|name| name == NAME) && bundle.join(EXECUTABLE) == executable)
-        .then_some(bundle)
+    super::app_bundle::AppBundle::Daemon.containing_bundle(executable)
 }
 
 pub(super) fn binary_home(daemon: &Path) -> Result<PathBuf, String> {
@@ -66,6 +42,7 @@ pub(super) fn binary_home(daemon: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "daemon has no binary directory".into())
 }
 
+#[cfg(unix)]
 fn run<R: CommandRunner + ?Sized>(
     runner: &mut R,
     program: &str,
@@ -154,23 +131,4 @@ pub(super) fn verify_bundle<R: CommandRunner + ?Sized>(
 pub(super) fn exchange(first: &Path, second: &Path) -> std::io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     renameat_with(CWD, first, CWD, second, RenameFlags::EXCHANGE).map_err(std::io::Error::from)
-}
-// Keep ditto for signed macOS app bundles, whose symlinks and extended
-// attributes are not preserved by the regular release ZIP extractor.
-pub(super) fn extract<R: CommandRunner + ?Sized>(
-    archive: &Path,
-    destination: &Path,
-    runner: &mut R,
-) -> Result<(), String> {
-    run(
-        runner,
-        "ditto",
-        &[
-            "-x".into(),
-            "-k".into(),
-            archive.to_string_lossy().into_owned(),
-            destination.to_string_lossy().into_owned(),
-        ],
-    )?;
-    Ok(())
 }

@@ -1,5 +1,5 @@
 use super::{flag, value, CommandSpec, OptionSpec};
-use subc_core::stack::{START_HELP, STOP_HELP};
+use subc_core::stack::{RESTART_HELP, START_HELP, STOP_HELP};
 
 const VERBOSE: OptionSpec = flag("--verbose", "show detailed outcomes and diagnostics");
 const DRY_RUN: OptionSpec = flag(
@@ -50,6 +50,9 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("stack start", "", "start the stack and wait for health", true, [
         value("--timeout", "secs", "wait this long for health (default: 120 s)"),
     ], detail = START_HELP),
+    command!("stack restart", "", "restart the stack and wait for health", true, [
+        value("--timeout", "secs", "bound the start leg (default: 120 s)"),
+    ], detail = RESTART_HELP),
     command!("stack status", "", "report stack status, even offline", true, [
         value("--timeout", "secs", "wait this long for a response (default: 2 s)"),
     ]),

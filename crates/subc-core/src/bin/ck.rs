@@ -48,6 +48,7 @@ use doctor_cli::{daemon_triage, triage_daemon_log_path, triage_log_fact};
 mod inline_actions;
 mod inline_views;
 mod log_tail;
+mod module_list_cli;
 mod module_status;
 mod policy_root_cli;
 mod response_budget;
@@ -218,6 +219,26 @@ pub(crate) async fn main() {
 
 async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
     let args = parse_args(argv)?;
+    let ckni = invoked_as_ckni(&args.program);
+    let json_module_error = args.json
+        && !ckni
+        && matches!(
+            &args.command,
+            Command::Module(
+                ModuleCommand::Start { .. }
+                    | ModuleCommand::Stop { .. }
+                    | ModuleCommand::Restart { .. }
+                    | ModuleCommand::Swap { .. }
+            )
+        );
+    run_command(args, ckni).await.inspect_err(|error| {
+        if json_module_error && !matches!(error, CkError::Usage(_)) {
+            error.print_json_error();
+        }
+    })
+}
+
+async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     if args.json && args.wait == Some(true) {
         return Err(CkError::Usage("--wait cannot be used with --json".into()));
     }
@@ -228,8 +249,6 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
     if args.json && matches!(args.command, Command::Quota { redact: true, .. }) {
         return Err(CkError::Usage(QUOTA_REDACT_JSON_REFUSAL.into()));
     }
-    let ckni = invoked_as_ckni(&args.program);
-
     // A bare `ck` opens the app in a terminal; ckni is for scripts and
     // agents and never opens it, so it needs a command.
     if ckni && matches!(&args.command, Command::Dashboard) {
@@ -413,7 +432,7 @@ async fn run(argv: impl IntoIterator<Item = OsString>) -> Result<(), CkError> {
         Command::Dashboard | Command::App(_) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::CheckScript { .. }) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::List) => {
-            module_list(
+            module_list_cli::module_list(
                 &mut client,
                 json_output,
                 args.verbose,
@@ -1503,33 +1522,6 @@ async fn module_inspect(
                     frames.join(" ← ")
                 );
             }
-        }
-    }
-    Ok(())
-}
-
-async fn module_list(
-    client: &mut CkClient,
-    json_output: JsonOutput,
-    verbose: bool,
-    subc: Option<&Path>,
-    inline: bool,
-) -> Result<(), CkError> {
-    let value = supervisor_list(client).await?;
-    if json_output.enabled {
-        json_output.print(&value)?;
-    } else {
-        let modules = modules_array(&value);
-        if modules.is_empty() {
-            println!("no supervised modules");
-            let footer = [next_step(
-                "ck module rescan",
-                "to reconcile configured modules",
-                subc,
-            )];
-            print_help_footer(&footer);
-        } else {
-            print_module_table(modules, verbose, inline);
         }
     }
     Ok(())

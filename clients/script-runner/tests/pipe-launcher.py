@@ -65,8 +65,14 @@ else:
 
     def deliver():
         try:
-            if not kernel.ConnectNamedPipe(handle, None) and ctypes.get_last_error() != 535:
-                raise ctypes.WinError(ctypes.get_last_error())
+            if not kernel.ConnectNamedPipe(handle, None):
+                error = ctypes.get_last_error()
+                # 232: the runner connected and closed the pipe before this thread got
+                # here, as a refusal can do before reading. Nothing is left to deliver.
+                if error == 232:
+                    return
+                if error != 535:
+                    raise ctypes.WinError(error)
             client_pid = wintypes.ULONG()
             if not kernel.GetNamedPipeClientProcessId(handle, ctypes.byref(client_pid)) or client_pid.value != child.pid:
                 raise RuntimeError("wrong pipe client PID")

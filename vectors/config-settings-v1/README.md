@@ -352,6 +352,8 @@ layer; `-status.json` shows which of those held records are locally overridden.
 | `e-use-shared` | Chose to use the shared project limit by removing `/spend_limits/project`, rather than setting it to `{}`. The plan restores the shared entry. The file still contains `"spend_limits": {}`, but the project key is gone: its leaves read `fleet` and its record is `applied` again. |
 | `f-empty-parent` | Saved just an empty `spend_limits` group. The plan writes the group with no effective field changes. None of the eight fleet keys is present in the file, so all eight fleet records apply, just as when the group itself is missing. |
 | `g-empty-media` | Set `/spend_limits/media` to `[]`. The plan replaces the fleet array with an empty one. `/spend_limits/media` reads `user` and is listed in `overridden`. The other seven units still read `fleet`. |
+| `j-shared-to-empty` | Set `/spend_limits/project` to `{}` with no prior local limits. The plan reports `fleet` to `default` for the map and its two team leaves. The user file holds the empty map, `/spend_limits/project` reads `user`, and the project record is `applied_overridden`. |
+| `k-first-copy-same-values` | Copied the shared project map locally without changing either value. The plan reports both team leaves as changes from `fleet` to `user` with equal old and new values. The user file holds the copy, both leaves read `user`, and the project record is `applied_overridden`. |
 
 An absent local `project` key has no source entry at `/spend_limits/project`:
 with a held value, the two effective leaves `/spend_limits/project/team/amount`
@@ -366,16 +368,29 @@ reads `fleet`. The remaining units, `/spend_limits/overall`,
 `/spend_limits/when_unreachable`, and `/spend_limits/media`, each have a `fleet`
 source at the unit pointer in that preview.
 
-The clear-project plan records the empty map with `new_source: "default"` in
-its reviewed field changes. `config.show.sources` adds display attribution for
-the saved empty object, so it reports `user` at `/spend_limits/project`.
+The clear-project and shared-to-empty plans record the empty map with
+`new_source: "default"` in their reviewed field changes. `config.show.sources`
+adds display attribution for the saved empty object, so it reports `user` at
+`/spend_limits/project`.
+
+A second `demo` schema marks `day_usd` and `month_usd` under both `overall` and
+`alfonso_default` separately, for ten fleet units. Neither parent is marked or
+has a default. In `fleet-split-h-day-here`, only `overall.day_usd` is saved
+locally: it reads `user` and its record is `applied_overridden`, while
+`overall.month_usd` still reads `fleet` and its record is `applied`. The
+through-fleet preview shows both shared amounts. In
+`fleet-split-i-day-back-to-shared`, removing the local daily key leaves
+`{"spend_limits":{"overall":{}}}` in the user file. The daily limit reads
+`fleet` again, with all ten records `applied`.
 
 The plans use the same path and file-fingerprint normalization as the other
 edit plans above. Regenerate on Linux from the repository root:
 
 ```sh
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_map_override_vectors_match_real_handler_bytes
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_map_first_override_vectors_match_real_handler_bytes
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_split_override_vectors_match_real_handler_bytes
 (cd vectors/config-settings-v1 && LC_ALL=C sha256sum *.json > SHA256SUMS)
 ```
 
-Without `UPDATE_GOLDEN`, the recorder compares each sample byte for byte.
+Without `UPDATE_GOLDEN`, each recorder compares its samples byte for byte.

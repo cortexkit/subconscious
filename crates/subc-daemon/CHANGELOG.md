@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.67.2
+
+- Add settings samples for overriding a daily spending limit without changing its shared monthly sibling, removing that override, and saving an empty or identical local copy of a shared project map.
+
 ## 0.67.1
 
 - Keep empty objects and arrays as local overrides of fleet-wide settings (subc-config 0.2.7). Add settings samples showing independent fleet-wide units, clearing a map locally, and removing the local key to use the fleet value again.

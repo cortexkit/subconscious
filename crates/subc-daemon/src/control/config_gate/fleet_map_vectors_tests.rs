@@ -7,12 +7,14 @@ use serde_json::{json, Value};
 use subc_config::{ApplyKind, FieldChange, Layer, RecordedValue};
 use subc_protocol::{config::ConfigReviewReply, fleet_settings::FleetRecordState};
 
+#[path = "fleet_split_vectors_tests.rs"]
+mod split;
+
 const GROUP: &str = "/spend_limits";
 const PROJECT: &str = "/spend_limits/project";
 const AMOUNT: &str = "/spend_limits/project/team/amount";
 const PERIOD: &str = "/spend_limits/project/team/period";
 const MEDIA: &str = "/spend_limits/media";
-const RECORD_IDS: std::ops::RangeInclusive<char> = '1'..='8';
 
 fn shared_map() -> Value {
     json!({"team": {"amount": 10, "period": "week"}})
@@ -71,16 +73,39 @@ fn spend_properties() -> Value {
     }})
 }
 
-fn deliver_shared_map(handler: &ControlHandler) {
+struct Fixture<'a> {
+    prefix: &'static str,
+    units: &'a [(&'static str, Value)],
+    record_ids: &'static str,
+}
+
+impl Fixture<'_> {
+    fn records(&self) -> impl Iterator<Item = (String, &Value, char)> {
+        assert_eq!(self.units.len(), self.record_ids.len());
+        self.units
+            .iter()
+            .zip(self.record_ids.chars())
+            .map(|((key, value), id)| (format!("{GROUP}/{key}"), value, id))
+    }
+}
+
+fn map_fixture<'a>(units: &'a [(&'static str, Value); 8]) -> Fixture<'a> {
+    Fixture {
+        prefix: "fleet-map",
+        units,
+        record_ids: "12345678",
+    }
+}
+
+fn deliver_shared(handler: &ControlHandler, fixture: &Fixture<'_>) {
     let device = test_support::TestDevice::new(1);
-    let records = shared_units()
-        .into_iter()
-        .zip(RECORD_IDS)
-        .map(|((key, value), id)| {
+    let records = fixture
+        .records()
+        .map(|(pointer, value, id)| {
             let (record, payload) = test_support::setting(
                 "demo",
-                &format!("{GROUP}/{key}"),
-                &FleetValue::Set(value),
+                &pointer,
+                &FleetValue::Set(value.clone()),
                 1,
                 None,
                 &test_support::id(id),
@@ -97,7 +122,7 @@ fn deliver_shared_map(handler: &ControlHandler) {
             test_support::request(vec![device.row(1, None)], records),
         )
         .unwrap();
-    assert_eq!(delivery.results.len(), shared_units().len());
+    assert_eq!(delivery.results.len(), fixture.units.len());
     assert!(
         delivery.results.iter().all(|result| matches!(
             result.state,
@@ -128,12 +153,14 @@ struct MapCase {
     user: Value,
 }
 
-async fn map_replies(
+async fn case_replies(
     handler: &mut ControlHandler,
     ctx: &RouteCtx,
     root: &std::path::Path,
+    fixture: &Fixture<'_>,
     case: MapCase,
 ) -> [(String, Value); 4] {
+    let fields = json!(case.changes);
     handler.config_review_test_reply = Some(ConfigReviewReply::new(case.changes, vec![]));
     let mut edit = json!({"module_id": "demo", "layer": "user", "path": case.path});
     edit.as_object_mut()
@@ -147,11 +174,16 @@ async fn map_replies(
         "{}: {plan}",
         case.name
     );
+    assert_eq!(
+        plan["view"]["plan"]["changeset"]["fields"], fields,
+        "{}",
+        case.name
+    );
     let bindings = plan["view"]["plan"]["changeset"]["apply_plan"]["fleet_records"]
         .as_array()
         .unwrap();
     if case.path == GROUP {
-        assert_eq!(bindings.len(), shared_units().len());
+        assert_eq!(bindings.len(), fixture.units.len());
     } else {
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0]["pointer"], case.path);
@@ -178,22 +210,21 @@ async fn map_replies(
 
     let show_request = json!({"op": "config.show", "module_id": "demo"});
     let show = call(handler, ctx, show_request.clone()).await;
-    let (effective, sources) = expected_view(&case.user);
+    let (effective, sources) = expected_view(fixture, &case.user);
     assert_eq!(show["effective"], effective, "{}", case.name);
     assert_eq!(show["sources"], json!(sources), "{}", case.name);
 
     let through_request = json!({"op": "config.show", "module_id": "demo", "through": "fleet"});
     let through = call(handler, ctx, through_request.clone()).await;
-    let (effective, fleet_sources) = expected_view(&json!({}));
+    let (effective, fleet_sources) = expected_view(fixture, &json!({}));
     assert_eq!(through["effective"], effective);
     assert_eq!(through["sources"], json!(fleet_sources));
 
     let status_request = json!({"op": "config.fleet_status", "module_id": "demo"});
     let status = call(handler, ctx, status_request.clone()).await;
     let subjects = status["subjects"].as_array().unwrap();
-    assert_eq!(subjects.len(), shared_units().len());
-    for ((key, _), id) in shared_units().into_iter().zip(RECORD_IDS) {
-        let pointer = format!("{GROUP}/{key}");
+    assert_eq!(subjects.len(), fixture.units.len());
+    for (pointer, _, id) in fixture.records() {
         let subject = subjects
             .iter()
             .find(|row| row["pointer"] == pointer)
@@ -239,20 +270,23 @@ async fn map_replies(
     ]
     .map(|(op, sample)| {
         (
-            format!("fleet-map-{}-{op}.json", case.name),
+            format!("{}-{}-{op}.json", fixture.prefix, case.name),
             normalize_capture(sample, root, false),
         )
     })
 }
 
-fn expected_view(user: &Value) -> (Value, std::collections::BTreeMap<String, &'static str>) {
+fn expected_view(
+    fixture: &Fixture<'_>,
+    user: &Value,
+) -> (Value, std::collections::BTreeMap<String, &'static str>) {
     let mut sources = std::collections::BTreeMap::new();
     let mut effective = json!({"spend_limits": {}});
-    for (key, fleet) in shared_units() {
+    for (key, fleet) in fixture.units {
         let pointer = format!("{GROUP}/{key}");
         let (value, layer) = user
             .pointer(&pointer)
-            .map_or((&fleet, "fleet"), |local| (local, "user"));
+            .map_or((fleet, "fleet"), |local| (local, "user"));
         // The only nonempty objects in these units are maps of two-member entries.
         match value.as_object() {
             Some(entries) if !entries.is_empty() => {
@@ -266,13 +300,19 @@ fn expected_view(user: &Value) -> (Value, std::collections::BTreeMap<String, &'s
                 sources.insert(pointer, layer);
             }
         }
-        effective["spend_limits"][key] = value.clone();
+        let mut unit = &mut effective["spend_limits"];
+        for segment in key.split('/') {
+            unit = &mut unit[segment];
+        }
+        *unit = value.clone();
     }
     (effective, sources)
 }
 
 #[tokio::test]
 async fn config_fleet_map_override_vectors_match_real_handler_bytes() {
+    let units = shared_units();
+    let fixture = map_fixture(&units);
     let root = ScratchDir::new("fleet-map-vectors");
     let local = json!({"spend_limits": {"project": local_map()}});
     let cleared = json!({"spend_limits": {"project": {}}});
@@ -282,7 +322,7 @@ async fn config_fleet_map_override_vectors_match_real_handler_bytes() {
         &serde_json::to_vec(&local).unwrap(),
         spend_properties(),
     );
-    deliver_shared_map(&handler);
+    deliver_shared(&handler, &fixture);
 
     let cases = [
         MapCase {
@@ -370,7 +410,7 @@ async fn config_fleet_map_override_vectors_match_real_handler_bytes() {
     ];
     let mut samples = Vec::new();
     for case in cases {
-        samples.extend(Box::pin(map_replies(&mut handler, &ctx, &root, case)).await);
+        samples.extend(Box::pin(case_replies(&mut handler, &ctx, &root, &fixture, case)).await);
     }
 
     let sibling_root = ScratchDir::new("fleet-map-vectors-sibling");
@@ -381,7 +421,7 @@ async fn config_fleet_map_override_vectors_match_real_handler_bytes() {
         &serde_json::to_vec(&user).unwrap(),
         spend_properties(),
     );
-    deliver_shared_map(&handler);
+    deliver_shared(&handler, &fixture);
     user["spend_limits"]["project"] = json!({});
     let case = MapCase {
         name: "d-clear-with-sibling",
@@ -390,8 +430,74 @@ async fn config_fleet_map_override_vectors_match_real_handler_bytes() {
         changes: clear_project_fields(),
         user,
     };
-    samples.extend(Box::pin(map_replies(&mut handler, &ctx, &sibling_root, case)).await);
+    samples.extend(
+        Box::pin(case_replies(
+            &mut handler,
+            &ctx,
+            &sibling_root,
+            &fixture,
+            case,
+        ))
+        .await,
+    );
 
+    for (name, sample) in samples {
+        test_support::vector(&name, &sample);
+    }
+}
+
+#[tokio::test]
+async fn config_fleet_map_first_override_vectors_match_real_handler_bytes() {
+    let units = shared_units();
+    let fixture = map_fixture(&units);
+    let cases = [
+        MapCase {
+            name: "j-shared-to-empty",
+            path: PROJECT,
+            action: json!({"set": {}}),
+            changes: vec![
+                change(
+                    PROJECT,
+                    shared_map(),
+                    json!({}),
+                    Layer::Fleet,
+                    Layer::Default,
+                ),
+                change(AMOUNT, json!(10), Value::Null, Layer::Fleet, Layer::Default),
+                change(
+                    PERIOD,
+                    json!("week"),
+                    Value::Null,
+                    Layer::Fleet,
+                    Layer::Default,
+                ),
+            ],
+            user: json!({"spend_limits": {"project": {}}}),
+        },
+        MapCase {
+            name: "k-first-copy-same-values",
+            path: PROJECT,
+            action: json!({"set": shared_map()}),
+            changes: vec![
+                change(AMOUNT, json!(10), json!(10), Layer::Fleet, Layer::User),
+                change(
+                    PERIOD,
+                    json!("week"),
+                    json!("week"),
+                    Layer::Fleet,
+                    Layer::User,
+                ),
+            ],
+            user: json!({"spend_limits": {"project": shared_map()}}),
+        },
+    ];
+    let mut samples = Vec::new();
+    for case in cases {
+        let root = ScratchDir::new("fleet-map-first-override-vectors");
+        let (mut handler, ctx, _rx) = edit_plan_handler(&root, b"{}", spend_properties());
+        deliver_shared(&handler, &fixture);
+        samples.extend(Box::pin(case_replies(&mut handler, &ctx, &root, &fixture, case)).await);
+    }
     for (name, sample) in samples {
         test_support::vector(&name, &sample);
     }

@@ -1,0 +1,113 @@
+{
+  "reply": {
+    "op": "config.fleet_status",
+    "subjects": [
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [
+          "/spend_limits/overall/day_usd"
+        ],
+        "pointer": "/spend_limits/overall/day_usd",
+        "record_digest": "586a867f8da6b1311c55ad5f1ca9a8bd79101cf8400a9ed9b11a5d7320d22df5",
+        "record_id": "11111111111111111111111111111111",
+        "state": "applied_overridden",
+        "subject_key": "062c55452cfa280465d7220dded1784d"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/alfonso",
+        "record_digest": "1dbe4e8807792bc1340bb1237c1c8b8a796acaf8af23cb1b85c4fc5f00268ab1",
+        "record_id": "55555555555555555555555555555555",
+        "state": "applied",
+        "subject_key": "0e1622d94e802e7badcf39b60bdfaba7"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/sign_in",
+        "record_digest": "460e5b6369e237923e6acea54e479145b1b7eebbb3d74e047487fdedb6b5334f",
+        "record_id": "77777777777777777777777777777777",
+        "state": "applied",
+        "subject_key": "250533ea881cd0c64f030eca3b1f7e9a"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/alfonso_default/day_usd",
+        "record_digest": "c2f04bd310de6b9bd5d44b4a415b944c15ba0c18a6ed13bbb746bbc43336ba92",
+        "record_id": "33333333333333333333333333333333",
+        "state": "applied",
+        "subject_key": "5fcb11b75df029cd4ad00336e4aa6945"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/alfonso_default/month_usd",
+        "record_digest": "44d14370953172a6fe8250cc2b2fc2ce34ad61316f80e3d3248278a360934dea",
+        "record_id": "44444444444444444444444444444444",
+        "state": "applied",
+        "subject_key": "62d8f39d2460ebf568be8ce1b8041003"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/when_unreachable",
+        "record_digest": "185ddd38c59fae6c384d32aec4b4266d397fea9cd8d78fa45cd675b9cf85c3b4",
+        "record_id": "99999999999999999999999999999999",
+        "state": "applied",
+        "subject_key": "86418824789fc37353d3ae371e2435ab"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/at_limit",
+        "record_digest": "0b362cdb5c1d6ca05b32972348877dce4e14dd5b3c669f02fe58724e2d35ec8e",
+        "record_id": "88888888888888888888888888888888",
+        "state": "applied",
+        "subject_key": "9a0be4fee08be0366c7eb6d099dc9f89"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/overall/month_usd",
+        "record_digest": "dca3a9b85853136ea7897e8a141f6a678dfffe97d5d192bbdcba2a7890f1d5f3",
+        "record_id": "22222222222222222222222222222222",
+        "state": "applied",
+        "subject_key": "a5ff6511465af426af30462852444555"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/media",
+        "record_digest": "2b882cbe0a79c025c63852656b021ed32953e1e31693e58216d8499575cfd2ac",
+        "record_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "state": "applied",
+        "subject_key": "a6372037c3b1eaa5834b426f3d713df0"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/project",
+        "record_digest": "bb5f86cd21e0cbfc81a84922e68188dafb267d4bc482c60cfb0ea0f309818e70",
+        "record_id": "66666666666666666666666666666666",
+        "state": "applied",
+        "subject_key": "d10c599a926e27ee06f3cd2618c5178d"
+      }
+    ]
+  },
+  "request": {
+    "module_id": "demo",
+    "op": "config.fleet_status"
+  }
+}

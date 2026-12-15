@@ -1,0 +1,104 @@
+{
+  "reply": {
+    "base_generation": 0,
+    "effective": {
+      "spend_limits": {
+        "alfonso": {
+          "a1": {
+            "amount": 30,
+            "period": "week"
+          }
+        },
+        "alfonso_default": 20,
+        "at_limit": "ask",
+        "media": [
+          "images"
+        ],
+        "overall": 100,
+        "project": {},
+        "sign_in": {
+          "s1": {
+            "amount": 40,
+            "period": "week"
+          }
+        },
+        "when_unreachable": "stop"
+      }
+    },
+    "layers": [
+      {
+        "document": {
+          "spend_limits": {
+            "alfonso": {},
+            "alfonso_default": 10,
+            "at_limit": "refuse",
+            "overall": 50,
+            "project": {},
+            "sign_in": {},
+            "when_unreachable": "continue"
+          }
+        },
+        "layer": "default"
+      },
+      {
+        "document": {
+          "spend_limits": {
+            "alfonso": {
+              "a1": {
+                "amount": 30,
+                "period": "week"
+              }
+            },
+            "alfonso_default": 20,
+            "at_limit": "ask",
+            "media": [
+              "images"
+            ],
+            "overall": 100,
+            "project": {
+              "team": {
+                "amount": 10,
+                "period": "week"
+              }
+            },
+            "sign_in": {
+              "s1": {
+                "amount": 40,
+                "period": "week"
+              }
+            },
+            "when_unreachable": "stop"
+          }
+        },
+        "layer": "fleet"
+      },
+      {
+        "document": {
+          "spend_limits": {
+            "project": {}
+          }
+        },
+        "layer": "user"
+      }
+    ],
+    "module_id": "demo",
+    "op": "config.show",
+    "sources": {
+      "/spend_limits/alfonso/a1/amount": "fleet",
+      "/spend_limits/alfonso/a1/period": "fleet",
+      "/spend_limits/alfonso_default": "fleet",
+      "/spend_limits/at_limit": "fleet",
+      "/spend_limits/media": "fleet",
+      "/spend_limits/overall": "fleet",
+      "/spend_limits/project": "user",
+      "/spend_limits/sign_in/s1/amount": "fleet",
+      "/spend_limits/sign_in/s1/period": "fleet",
+      "/spend_limits/when_unreachable": "fleet"
+    },
+    "stamped": false
+  },
+  "request": {
+    "module_id": "demo",
+    "op": "config.show"
+  }
+}

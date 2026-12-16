@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.5
+
+- Add a presence request for any paired device, and let the reply name the device that answered. Existing device-route requests and replies still work.
+
 ## 0.40.4
 
 - Add Windows module request and reply bodies for `app.launch_suspended` and `app.launch_settled` and the `app-launch-suspended/v1` capability token.

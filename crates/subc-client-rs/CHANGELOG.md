@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.7
+
+- Add a handler for presence requests on any paired device, with the same cancellation signal as the original device-route handler.
+
 ## 0.52.6
 
 - Add `SubcConsumer::supervisor_health_reports`, which reads `supervisor.health` with the daemon's own observation of each module (`observed`: unhealthy when calls fail, go unanswered, or the module stays not ready). `supervisor_health` is unchanged.

@@ -55,25 +55,27 @@ fn hello_advertises_presence_request_only_for_the_manifest_opt_in() {
         assert_eq!(hello, legacy_hello);
     }
 
-    let hello = hello_frame(
-        manifest(Some("presence-request/v1")),
-        true,
-        &extra_ops,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    let hello: ModuleHelloBody = serde_json::from_slice(&hello.body).unwrap();
-    assert_eq!(
-        hello.control_ops.unwrap(),
-        [
-            "health.check",
-            "config.review",
-            "presence.request",
-            "sample.check"
-        ]
-    );
+    for capability in [PRESENCE_REQUEST_CAPABILITY, ANY_DEVICE_PRESENCE_CAPABILITY] {
+        let hello = hello_frame(
+            manifest(Some(capability)),
+            true,
+            &extra_ops,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let hello: ModuleHelloBody = serde_json::from_slice(&hello.body).unwrap();
+        assert_eq!(
+            hello.control_ops.unwrap(),
+            [
+                "health.check",
+                "config.review",
+                "presence.request",
+                "sample.check"
+            ]
+        );
+    }
 }
 
 #[test]

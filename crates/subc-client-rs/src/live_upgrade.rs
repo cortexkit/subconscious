@@ -856,7 +856,7 @@ fn hello_frame(
     if manifest.capabilities.as_ref().is_some_and(|caps| {
         caps.provides
             .iter()
-            .any(|cap| cap == PRESENCE_REQUEST_CAPABILITY)
+            .any(|cap| cap == PRESENCE_REQUEST_CAPABILITY || cap == ANY_DEVICE_PRESENCE_CAPABILITY)
     }) {
         control_ops.push(PRESENCE_REQUEST_OP.to_owned());
     }

@@ -1224,7 +1224,9 @@ impl ControlHandler {
         ctx: &RouteCtx,
         frame: Frame,
     ) -> Result<Vec<Frame>, RouterError> {
-        use crate::operator_confirm::{audit, Outcome, PhoneContext, PromptNames, ShortcutContext};
+        use crate::operator_confirm::{
+            audit, AnyDeviceContext, Outcome, PhoneContext, PromptNames, ShortcutContext,
+        };
         let registration = self
             .registry
             .get_module_by_connection(ctx.connection_id)
@@ -1382,16 +1384,21 @@ impl ControlHandler {
                         && (trusted_opener || (routine_direct && direct && stamp.is_none())))
                     .then(|| self.shortcut_context(stamp, phone, Some(route), opener))
                 });
+                let asked_by = registration
+                    .manifest
+                    .display_name
+                    .as_deref()
+                    .unwrap_or(&module_id);
                 let phone = binding.and_then(|binding| {
-                    PhoneContext::from_route(
+                    PhoneContext::from_route(binding, asked_by, &self.forwarding, &self.registry)
+                });
+                let any_device = binding.and_then(|binding| {
+                    AnyDeviceContext::for_operator_confirm(
                         binding,
-                        registration
-                            .manifest
-                            .display_name
-                            .as_deref()
-                            .unwrap_or(&module_id),
+                        asked_by,
                         &self.forwarding,
                         &self.registry,
+                        self.activity.as_ref(),
                     )
                 });
                 confirms.admit_with_shortcut(
@@ -1409,6 +1416,7 @@ impl ControlHandler {
                     },
                     shortcut,
                     phone,
+                    any_device,
                     restrict_undeclared && !trusted_opener,
                 )
             })

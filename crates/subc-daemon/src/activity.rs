@@ -98,12 +98,12 @@ pub(crate) fn validate(module: &str, request: &ActivityRecordRequest) -> Result<
         .strip_prefix(module)
         .and_then(|s| s.strip_prefix('.'));
     // These daemon-owned audit kinds are not module-authored activity names.
-    let shortcut = module == "subc"
+    let daemon_audit = module == "subc"
         && matches!(
             request.kind.as_str(),
-            "operator_shortcut" | "operator_shortcut_outcome"
+            "operator_shortcut" | "operator_shortcut_outcome" | "operator_confirm_outcome"
         );
-    if !shortcut && !name.is_some_and(|name| identifier(name, 64)) {
+    if !daemon_audit && !name.is_some_and(|name| identifier(name, 64)) {
         return Err(ACTIVITY_KIND_FORBIDDEN);
     }
     let summary_len = request.summary.chars().count();

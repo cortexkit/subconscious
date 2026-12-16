@@ -1767,7 +1767,7 @@ informational: restart and reload reasons still classify as `MayReopen`.
 | `route.bind` | Request | Bind a client route to a module channel. Carries `route_channel`, `epoch`, `target`, `identity`, the daemon-stamped `principal`, `consumer_capabilities`, `role_versions`, `admission_facts`, the scope stamp and the call mode. Success is an empty `route.bind` reply; a refusal is an `ERROR`, whose code and message reach the opener unchanged (test `route_open_module_rejection_uses_daemon_counter_key` (`crates/subc-daemon/src/control/control_tests.rs`)). |
 | `health.check` | Request | Ask the module for its health. Reply: `status` (`ok`, `degraded`, `failing`), optional `detail`, `metrics` and `summary` (one plain sentence for people; the daemon drops one that breaks the rule in [module-surface.md](module-surface.md#5-health)). Sent only to modules that declared the op in HELLO `control_ops`. |
 | `config.review` | Request | Review a candidate settings tuple against its approved view. The daemon checks the returned fields before including the tuple in a plan. |
-| `presence.request` | Request | Check operator presence on the paired phone or paired desktop that opened the route. Sent only to the ready `callosum` registration with catalog capability `presence-request/v1`. |
+| `presence.request` | Request | Check operator presence on the paired phone or paired desktop that opened the route (`presence-request/v1`), or, with `any_device: true`, on any eligible paired device (`presence-request-any/v1`). Sent only to the ready `callosum` registration with that catalog capability. |
 | `projects.enumerate` | Request | Read Entorhinal's authoritative project/workspace registry for configuration planning and membership refresh. Requires the nonce-verified reserved `entorhinal` principal, readiness and HELLO `control_ops` opt-in. |
 | `module.draining` | Command | Tell the module it is draining, with `reason` and an absolute wall-clock `deadline_ms`. Treat the deadline as "no later than". `accepting: true` means admission is still open during the accepting phase; absent means admission closes now as before. |
 
@@ -1853,6 +1853,61 @@ the original correlation. Late or duplicate replies do not decide another
 request. Even when the routine shortcut allows trusted phones to confirm
 declared operations without a prompt, paired desktop routes still require a
 signed approval.
+
+### Any-device presence
+
+An `operator.confirm` raised for a request that did not arrive over a paired
+device's route (a command run on this computer, a module's own confirmation)
+is asked in two places at once, and the first final answer decides it:
+
+1. **This computer**, through its local prompt provider (Touch ID, Windows
+   Hello, polkit), when it has one that can show a prompt. A computer with no
+   person-facing session skips this place.
+2. **The person's paired devices**, when the ready `callosum` registration
+   advertises `presence-request-any/v1` in `capabilities.provides`. The daemon
+   sends one channel-0 `REQUEST` without `device`:
+
+```json
+{"op":"presence.request","request_id":"<opaque random ID>","any_device":true,"computer_name":"<this computer's display name>","summary":"<confirm summary>","asked_by":"<asking module display name or ID>","expires_at_ms":1796688000000}
+```
+
+`computer_name` is the daemon's own display name for this computer, never a
+value from the asking module. Connected Devices identifies the computer to
+each device by its paired static key, not by this name. It sends every
+eligible device its own notice for the one `request_id`: production phone
+builds and paired desktops with a proven key, each on a watch that opted in to
+any-device notices. An any-device answer is signed for the purpose
+`cortexkit-operator-presence-any-v1`, so it can never satisfy a device-route
+request, and a device-route signature can never satisfy it.
+
+`callosum` replies once, on the same correlation:
+
+```json
+{"op":"presence.request","outcome":"verified","device":"<fingerprint of the answering device>"}
+```
+
+- `verified` with `device`: the first verified approval. The daemon confirms
+  and records the answering device in the activity ledger.
+- `declined` with `device`: a decline from any device ends the whole request
+  with `operator_declined` (`detail.reason: "person"`).
+- `unavailable` with a `reason` (`not_connected` when no device is eligible):
+  only the local prompt remains. Closing a prompt on a device, an OS cancel, a
+  failed unlock or a dropped device connection is never sent as an answer.
+
+When the local prompt answers first, the daemon withdraws the remote request
+with an empty channel-0 `CANCEL` on the original correlation, and Connected
+Devices withdraws every device's notice. When a remote answer comes first, the
+daemon cancels its local prompt. A late reply from the losing side changes
+nothing. If the local provider cannot answer, the daemon waits for the paired
+devices if they are still being asked. If they cannot answer or were never
+asked, the local outcome and its reason stand as before, including
+`operator_presence_unavailable` with `detail.reason: "no_presence"` when there
+is no local session. The per-module
+and queue limits (`module_limit`, `queue_full`, `queue_wait`) apply to the
+whole confirmation, not to each place. Shortcuts that confirm declared
+operations without a prompt are decided before either place is asked, as
+today. A `callosum` that doesn't advertise `presence-request-any/v1` never
+receives this form, and the confirmation is asked locally only.
 
 ### In-place upgrade receipt
 

@@ -4,7 +4,7 @@
 
 - Show when the daemon observes that calls are not working, even if the module reports healthy. `ck health`, `ck module list`, `ck module status` and `ck doctor` give the reason and preserve the daemon's observation in JSON.
 - Don't report an observed module failure in `ck doctor` after the module has been disabled.
-- Build against `subc-daemon` 0.68.1.
+- Build against `subc-daemon` 0.68.2, `subc-protocol` 0.40.5 and `subc-client-rs` 0.52.6.
 
 ## 0.24.155
 

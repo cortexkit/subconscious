@@ -185,6 +185,9 @@ mod tests {
             ("operator_apps/trust_ops.rs", 1),
             // `UPDATE_GOLDEN` rewrites the app-trust samples; test-only.
             ("operator_apps/vectors.rs", 4),
+            // Windows `COMPUTERNAME` names this computer on an any-device
+            // confirmation; display only, never an override.
+            ("operator_confirm/any_device.rs", 1),
             ("privileged_prompt.rs", 1),
             // LOCALAPPDATA, XDG_DATA_HOME and HOME locate the kept release index.
             ("program_origin/unstamped.rs", 1),

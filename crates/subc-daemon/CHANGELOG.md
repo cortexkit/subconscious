@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.2
+
+- Ask for module confirmations on paired devices as well as on this computer when Connected Devices supports it. The first verification or decline wins, and the other prompts are withdrawn.
+
 ## 0.68.1
 
 - Report a running module as failing, with a reason, when calls to it don't work: it has been unable to take calls for more than two minutes (or, while starting, longer than its configured registration timeout); its calls are stalled (at least 60 seconds without a terminal reply, at least five ordinary calls waiting, three of them arrived after the last terminal reply with the oldest waiting at least 60 seconds, and an ordinary call arrived in the last 60 seconds; watch updates don't hide a stall); or the daemon restarted it twice for the same cause within fifteen minutes. Failures and recoveries go to the log and the activity ledger. Restart rules are unchanged, and a failure clears after its condition has been gone for two minutes.

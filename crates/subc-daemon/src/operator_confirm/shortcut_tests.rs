@@ -173,6 +173,7 @@ impl ShortcutFixture {
                             PromptNames::default(),
                             Some(context),
                             None,
+                            None,
                             false,
                         )
                     },

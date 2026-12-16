@@ -882,11 +882,7 @@ pub fn component_binaries_for_target(
         // release inventory gate all key on it, so setup must too or an
         // installed aft is never upgradable.
         (Component::Aft, _) => &["ck-aft"],
-        (
-            Component::Mc,
-            AlphaTarget::DarwinArm64 | AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64,
-        ) => &["ck-mc"],
-        (Component::Mc, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => &[],
+        (Component::Mc, _) => &["ck-mc"],
         (Component::Insula, _) => &["ck-insula"],
         (Component::Claustrum, _) => &["ck-claustrum", "ck-auth"],
         (Component::Account, _) => &["ck-account"],
@@ -927,8 +923,6 @@ pub fn component_binaries_for_target(
         (Component::Basal, _) => &["ck-basal", "ck-basal-worker"],
         (Component::Callosum, _) => &["ck-callosum"],
         (Component::Thalamus, _) => &["ck-thalamus-harness"],
-        // Prefrontal does not build for Windows until its port is complete.
-        (Component::Prefrontal, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => &[],
         (Component::Prefrontal, _) => &["ck-prefrontal"],
         (Component::Occipital, _) => &["ck-occipital"],
         (Component::Colliculus, _) => &["ck-colliculus"],
@@ -2096,9 +2090,12 @@ mod tests {
                 }
             }
         }
-        // The empty set is a real state (mc on Windows), and the program
-        // must still resolve there: the config is target-independent.
-        assert!(component_binaries_for_target(Component::Mc, AlphaTarget::WindowsX64).is_empty());
+        for target in [AlphaTarget::WindowsX64, AlphaTarget::WindowsArm64] {
+            assert_eq!(
+                component_binaries_for_target(Component::Mc, target),
+                ["ck-mc"]
+            );
+        }
         assert_eq!(module_program(Component::Mc), Some("ck-mc"));
     }
 
@@ -2988,24 +2985,13 @@ mod tests {
             (Component::Engram, "engram", &["ck-engram"][..]),
         ] {
             for target in AlphaTarget::ALL {
-                let expected = if component == Component::Prefrontal
-                    && matches!(target, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64)
-                {
-                    &[]
-                } else {
-                    binaries
-                };
                 assert_eq!(
                     component_binaries_for_target(component, target),
-                    expected,
+                    binaries,
                     "{target}"
                 );
             }
             let upgrades = upgrade_roster([component]);
-            if component == Component::Prefrontal && cfg!(windows) {
-                assert!(upgrades.is_empty());
-                continue;
-            }
             assert_eq!(
                 upgrades
                     .iter()
@@ -3564,6 +3550,38 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn setup_windows_uses_target_assets_for_mc_and_prefrontal() {
+        let binaries = [
+            (Component::Mc, "ck-mc"),
+            (Component::Prefrontal, "ck-prefrontal"),
+        ];
+        for target in [AlphaTarget::WindowsX64, AlphaTarget::WindowsArm64] {
+            let mut index = index_with_all_components_linux();
+            for (component, binary) in binaries {
+                index
+                    .components
+                    .get_mut(component.label())
+                    .unwrap()
+                    .assets
+                    .insert(target.label().into(), [(binary.into(), asset(None))].into());
+            }
+            let mut source = ReleaseArtifactSource::from_index(index, target);
+            for (component, binary) in binaries {
+                assert_eq!(
+                    source.release_availability(component).unwrap(),
+                    ReleaseAvailability::Available,
+                    "{target}: {component}"
+                );
+                assert_eq!(
+                    source.release_summary(component).unwrap().assets,
+                    [(binary, 12_345)],
+                    "{target}: {component}"
+                );
+            }
+        }
     }
 
     #[test]

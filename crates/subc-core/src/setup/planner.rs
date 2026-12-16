@@ -659,8 +659,7 @@ fn component_refusal(
         }
     }
     let release = needs_placement.then(|| observed.release(component));
-    // Use the Magic Context plugin instructions if there is no module release,
-    // even on Windows. Otherwise explain that Windows has no download.
+    // Point to the Magic Context plugin when the module isn't published.
     if component == Component::Mc {
         if let Some(ReleaseAvailability::DeclaredUnavailable { message }) = &release {
             return Some(PlanOutcome::DeclaredUnavailable {
@@ -674,15 +673,8 @@ fn component_refusal(
         }
     }
     if let Some(message) = component.unavailable_message(target) {
-        return Some(if component == Component::Mc {
-            PlanOutcome::DeclaredUnavailable {
-                component,
-                message: message.into(),
-            }
-        } else {
-            PlanOutcome::Refusal {
-                reason: message.into(),
-            }
+        return Some(PlanOutcome::Refusal {
+            reason: message.into(),
         });
     }
 
@@ -2039,14 +2031,8 @@ mod tests {
             (AlphaTarget::DarwinArm64, &[][..]),
             (AlphaTarget::LinuxX64, &[][..]),
             (AlphaTarget::LinuxArm64, &[][..]),
-            (
-                AlphaTarget::WindowsX64,
-                &[Component::Mc, Component::Cerebellum, Component::Prefrontal][..],
-            ),
-            (
-                AlphaTarget::WindowsArm64,
-                &[Component::Mc, Component::Cerebellum, Component::Prefrontal][..],
-            ),
+            (AlphaTarget::WindowsX64, &[Component::Cerebellum][..]),
+            (AlphaTarget::WindowsArm64, &[Component::Cerebellum][..]),
         ] {
             let mut observed = observed_checklist(&[]);
             observed.platform = PlatformObservation::Supported(target);
@@ -2609,6 +2595,7 @@ mod tests {
             [
                 Component::Core,
                 Component::Aft,
+                Component::Mc,
                 Component::Insula,
                 Component::Claustrum,
                 Component::Fusiform,
@@ -2619,18 +2606,17 @@ mod tests {
                 Component::Broca,
                 Component::Callosum,
                 Component::Thalamus,
+                Component::Prefrontal,
                 Component::Occipital,
                 Component::Colliculus,
                 Component::Engram,
             ]
         );
         for component in [
-            Component::Mc,
             Component::Synapse,
             Component::Cerebellum,
             Component::Plexus,
             Component::Basal,
-            Component::Prefrontal,
         ] {
             assert!(plan.outcomes.iter().any(|outcome| matches!(outcome,
                 PlanOutcome::LeftOut { component: omitted, .. } if *omitted == component)));
@@ -2667,11 +2653,8 @@ mod tests {
                 Component::Colliculus,
                 Component::Engram,
             ] {
-                let offered = !(component == Component::Prefrontal
-                    && matches!(target, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64));
-                assert_eq!(
+                assert!(
                     plan.validation.contains(&component),
-                    offered,
                     "{target}: {component}"
                 );
                 for step in [
@@ -2679,7 +2662,7 @@ mod tests {
                     SetupOperation::ConfigureComponent { component },
                     SetupOperation::EnableComponent { component },
                 ] {
-                    assert_eq!(plan.operations.contains(&step), offered, "{target}: {step}");
+                    assert!(plan.operations.contains(&step), "{target}: {step}");
                 }
             }
         }
@@ -2700,16 +2683,15 @@ mod tests {
         for (target, expected) in [
             (AlphaTarget::DarwinArm64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}")),
             (AlphaTarget::LinuxX64, format!("{COMMON}\n{CEREBELLUM}\n{PLEXUS}\n{BASAL}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): agent browser only on Linux")),
-            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{APPS}\nmc: left out — Context and Memory Manager is not available on this platform yet\n{CATALOG}\ncerebellum (Browser and Computer Use): left out — Browser and Computer Use is not offered on Windows\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet\nprefrontal (Agent Coordination): left out — Agent Coordination is not offered on Windows yet")),
+            (AlphaTarget::WindowsX64, format!("{COMMON}\n{DEVICES}\n{PREFRONTAL}\n{APPS}\n{unpublished}\n{CATALOG}\ncerebellum (Browser and Computer Use): left out — Browser and Computer Use is not offered on Windows\nplexus (Service Connections): left out — no ck-plexus-windows-x64.zip asset in v0.1.0 yet\nbasal (Automations): left out — no ck-basal-windows-x64.zip asset in v0.2.0 yet")),
         ] {
             let mut observed = observed_setup();
             observed.components.clear();
             observed.platform = PlatformObservation::Supported(target);
-            if target != AlphaTarget::WindowsX64 {
-                observed.releases.insert(Component::Mc, ReleaseAvailability::DeclaredUnavailable {
-                    message: super::super::text::MC_UNPUBLISHED_NOTE.to_string(),
-                });
-            } else {
+            observed.releases.insert(Component::Mc, ReleaseAvailability::DeclaredUnavailable {
+                message: super::super::text::MC_UNPUBLISHED_NOTE.to_string(),
+            });
+            if target == AlphaTarget::WindowsX64 {
                 observed.releases.insert(Component::Plexus, ReleaseAvailability::NotYetPublished {
                     release_tag: "v0.1.0".into(), missing_asset: "ck-plexus-windows-x64.zip".into(),
                 });
@@ -3942,16 +3924,17 @@ mod tests {
     }
 
     #[test]
-    fn mc_windows_is_stated_as_declared_unavailable() {
-        let mut observed = observed_setup();
-        observed.platform = PlatformObservation::Supported(AlphaTarget::WindowsX64);
-        let plan = plan_setup(&observed, &SetupRequest::install(vec![Component::Mc]));
-        assert!(plan.outcomes.iter().any(|outcome| matches!(
-            outcome,
-            PlanOutcome::DeclaredUnavailable { message, .. }
-                if message == "Context and Memory Manager is not available on this platform yet; nothing was installed."
-        )));
-        assert!(plan.is_authorized());
+    fn mc_windows_plans_install_when_the_release_is_available() {
+        for target in [AlphaTarget::WindowsX64, AlphaTarget::WindowsArm64] {
+            let mut observed = observed_setup();
+            observed.platform = PlatformObservation::Supported(target);
+            let plan = plan_setup(&observed, &SetupRequest::install(vec![Component::Mc]));
+            assert!(plan.is_authorized(), "{target}: {}", plan.render());
+            assert!(plan.operations.contains(&SetupOperation::InstallComponent {
+                component: Component::Mc,
+            }));
+            assert!(plan.validation.contains(&Component::Mc));
+        }
     }
 
     #[test]

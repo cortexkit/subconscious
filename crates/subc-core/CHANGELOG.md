@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.158
+
+- `ck setup` installs Agent Coordination and Context and Memory Manager on Windows.
+
 ## 0.24.157
 
 - User-facing text says Fonso for the partner (Alfonso stays the app name).

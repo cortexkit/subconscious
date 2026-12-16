@@ -1834,6 +1834,7 @@ async fn serve_bound_daemon(
         (_, run_dir_lock) => (control, None, run_dir_lock),
     };
     let control = Arc::new(control);
+    let _observed_health_task = AbortOnDrop::new(control.spawn_observed_health_monitor());
     let router = Arc::new(Router::with_control_handler(Arc::clone(&control)));
     let auth = ServerAuth::new(
         bound.connection_info.key.clone(),

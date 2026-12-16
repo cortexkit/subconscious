@@ -486,6 +486,9 @@ pub(super) async fn supervise_loop(
                             if refused_program { active_child.admission_base.as_ref() } else { None })
                             .unwrap_or_else(|error| { warn!(module_id=%spec.module_id, %error, "exit hold could not be recorded; using ordinary exit accounting"); false });
                     let exit_kind = exit_report.kind;
+                    let observed_cause = observed_health::RestartCause::after_exit(
+                        exit_kind, active_child.spawn_failure.as_deref(), deferred_spawn,
+                    );
                     let next = if deferred_spawn {
                         record_terminal_with_detail(&spec.module_id,&runtime.terminal_ring,&runtime.spawn_events,&exit_report,TerminalDisposition::Restarting,active_child.exit_cleanup_detail(active_child.spawn_failure.clone()));
                         let _=update_snapshot(&snapshot,Some(&spec.module_id),|state| {
@@ -561,7 +564,7 @@ pub(super) async fn supervise_loop(
                             // arrives during the backoff must cancel the pending
                             // respawn instead of waiting for it to spawn first.
                             child = None;
-                            pending_respawn = Some(PendingRespawn { deadline: Instant::now() + delay, kind: RespawnKind::after_exit(schedule), daemon_initiated: true, approval: None });
+                            pending_respawn = Some(PendingRespawn { deadline: Instant::now() + delay, kind: RespawnKind::after_exit(schedule), daemon_initiated: true, observed_cause, approval: None });
                              let _ = update_snapshot(&snapshot, Some(&spec.module_id), |state| state.respawn_pending = true);
                         }
                     }
@@ -712,9 +715,13 @@ pub(super) async fn supervise_loop(
                         continue;
                     }
                     process_liveness.track(spec.module_id.clone(), Arc::clone(&snapshot));
+                    let coalesced = lock_snapshot(&snapshot).is_ok_and(|state| state.coalesced_restart_pending);
                     match admit_running_child_async(&spec, &runtime, &snapshot, pending.kind).await {
                         Ok(next_child) => {
                             child = Some(next_child);
+                            if !coalesced {
+                                runtime.observe_restart(&spec.module_id, pending.observed_cause);
+                            }
                             if runtime.pending_activity_restart {
                                 runtime.record_activity_transition("subc.module_restarted", &spec.module_id, runtime.start_requester.clone());
                                 runtime.pending_activity_restart = false;
@@ -847,6 +854,8 @@ pub(super) async fn supervise_loop(
                             &runtime.failure_context(true),
                         ).await {
                             error!(module_id = %spec.module_id, %error, "failed module retry could not start");
+                        } else if child.is_some() {
+                            runtime.observe_restart(&spec.module_id, Some(observed_health::RestartCause::FailedRetry));
                         }
                         continue;
                     }
@@ -1650,8 +1659,10 @@ pub(super) async fn handle_supervisor_command(
                     pending
                 });
             if satisfied_by_pending {
+                runtime.observe_operator_action(&spec.module_id);
                 debug!(module_id = %spec.module_id, "restart coalesced into the pending replacement");
             } else if let Some(generation) = satisfied_by_generation {
+                runtime.observe_operator_action(&spec.module_id);
                 info!(
                     module_id = %spec.module_id,
                     received_at_generation,

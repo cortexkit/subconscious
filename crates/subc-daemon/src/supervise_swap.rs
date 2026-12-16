@@ -511,7 +511,8 @@ async fn run_swap_inner(
         .map(|state| state.spawn_generation)
         .unwrap_or(0);
     let activity_spawn = runtime.begin_activity_spawn(module_id);
-    if let Err(err) = set_running(snapshot, &candidate, module_id, &runtime.spawn_events) {
+    runtime.observe_operator_action(module_id);
+    if let Err(err) = set_running(snapshot, &candidate, module_id, runtime) {
         error!(module_id, error = %err, "failed to record the promoted swap candidate");
     }
     let _ = update_snapshot(snapshot, Some(module_id), |state| {
@@ -1695,13 +1696,7 @@ mod tests {
             carry_containment: false,
         };
         let snapshot = Arc::new(Mutex::new(SupervisorSnapshot::starting()));
-        set_running(
-            &snapshot,
-            &fixture.child,
-            "timed",
-            &fixture.runtime.spawn_events,
-        )
-        .unwrap();
+        set_running(&snapshot, &fixture.child, "timed", &fixture.runtime).unwrap();
         snapshot
             .lock()
             .unwrap()

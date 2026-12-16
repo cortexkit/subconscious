@@ -56,7 +56,7 @@ pub use policy_cache::{
 };
 pub use subc_control::{
     AppConfirmAction, AppConfirmTargets, AppOpenReply, AppOpenStatus, CatalogOrigin,
-    CatalogWatchResponse,
+    CatalogWatchResponse, SupervisorHealthReport, SupervisorHealthReports,
 };
 pub use subc_control::{
     ChildMemoryKind, SupervisorAuthorizeModuleControlReply, SupervisorLogEvent, SupervisorLogLevel,

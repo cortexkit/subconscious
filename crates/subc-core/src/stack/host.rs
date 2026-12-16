@@ -3,7 +3,7 @@ use std::fs;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use subc_client_rs::{ConsumerOptions, SubcConsumer, SupervisorListResponse};
-use subc_control::SupervisorHealthEntry;
+use subc_control::{SupervisorHealthReport, SupervisorHealthReports};
 use subc_daemon::{LiveChild, LiveChildrenRoster, RecordReadError};
 
 use super::{Stack, SurvivorReason};
@@ -17,7 +17,7 @@ pub(crate) enum ProcessReading {
 
 pub(super) trait Host {
     fn list(&mut self, limit: Duration) -> Option<SupervisorListResponse>;
-    fn cached_health(&mut self, limit: Duration) -> Vec<SupervisorHealthEntry>;
+    fn cached_health(&mut self, limit: Duration) -> Vec<SupervisorHealthReport>;
     fn connects(&mut self, limit: Duration) -> bool;
     fn roster(&mut self) -> Result<Option<LiveChildrenRoster>, RecordReadError>;
     fn configured(&mut self) -> Result<BTreeMap<String, bool>, String>;
@@ -73,19 +73,19 @@ impl Host for SystemHost<'_> {
         })
     }
 
-    fn cached_health(&mut self, limit: Duration) -> Vec<SupervisorHealthEntry> {
+    fn cached_health(&mut self, limit: Duration) -> Vec<SupervisorHealthReport> {
         self.runtime.block_on(async {
             tokio::time::timeout(limit, async {
                 Self::connect(self.stack.connection.as_deref())
                     .await?
-                    .supervisor_health()
+                    .supervisor_health_reports()
                     .await
                     .ok()
             })
             .await
             .ok()
             .flatten()
-            .map_or_else(Vec::new, |health| health.modules)
+            .map_or_else(Vec::new, SupervisorHealthReports::into_modules)
         })
     }
 

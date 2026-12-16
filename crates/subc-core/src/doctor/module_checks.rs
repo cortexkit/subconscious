@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::{json, Value};
 use subc_control::{
-    StderrCaptureState, StderrTail, StderrTailEntry, SupervisorEntry, SupervisorHealthEntry,
+    StderrCaptureState, StderrTail, StderrTailEntry, SupervisorEntry, SupervisorHealthReport,
     SupervisorHealthStatus, TerminalDisposition, TerminalEntry, TerminalExitKind, TerminalHistory,
 };
 
@@ -202,7 +202,7 @@ impl ModuleReads {
     pub(super) fn findings(
         self,
         modules: &[SupervisorEntry],
-        health: &[SupervisorHealthEntry],
+        health: &[SupervisorHealthReport],
         now_ms: u64,
     ) -> ModuleFindings {
         let mut result = ModuleFindings {
@@ -212,7 +212,7 @@ impl ModuleReads {
         };
         let health = health
             .iter()
-            .map(|health| (health.module_id.as_str(), health))
+            .map(|health| (health.entry().module_id.as_str(), health))
             .collect::<std::collections::BTreeMap<_, _>>();
         for (module, reads) in modules.iter().zip(self.0) {
             let id = module.module_id.as_str();
@@ -289,7 +289,7 @@ pub(super) fn rpc_finding(check: &'static str, module: Option<&str>, error: RpcE
 
 pub(super) fn classify(
     module: &SupervisorEntry,
-    health: Option<&SupervisorHealthEntry>,
+    health: Option<&SupervisorHealthReport>,
     history: Option<&TerminalHistory>,
     tail: &LogTailRecord,
     now_ms: u64,
@@ -313,6 +313,24 @@ pub(super) fn classify(
         };
     }
 
+    let mut findings = Vec::new();
+    if let Some(observed) = health
+        .and_then(SupervisorHealthReport::observed)
+        .or(module.observed.as_ref())
+        .filter(|entry| entry.state == subc_control::ObservedHealthState::Unhealthy)
+    {
+        let detail = observed
+            .detail
+            .as_deref()
+            .unwrap_or("daemon observed calls not working");
+        findings.push(finding(
+            "module.observed_unhealthy",
+            Severity::Error,
+            format!("Module {id}: {detail}"),
+            json!({"state": module.state, "health": module.health, "observed": observed}),
+        ));
+    }
+
     let recent = history
         .into_iter()
         .flat_map(|history| &history.entries)
@@ -329,7 +347,7 @@ pub(super) fn classify(
             let exits: Vec<_> = recent.iter().map(|entry| {
                 json!({"at_ms": entry.at_ms, "code": entry.exit_code, "signal": entry.exit_signal, "kind": entry.exit_kind})
             }).collect();
-            return vec![finding(
+            findings.push(finding(
                 "module.crash_loop",
                 Severity::Error,
                 format!("Module {id} crashed at least three times in ten minutes"),
@@ -337,11 +355,11 @@ pub(super) fn classify(
                     "restart_count": count, "max_restarts": module.max_restarts, "restart_window_secs": window,
                     "exits": exits, "lifetime_restarts": module.lifetime_restarts,
                 }),
-            )];
+            ));
+            return findings;
         }
     }
 
-    let mut findings = Vec::new();
     if let Some(reason) = &module.admission_refused {
         let explanation = if reason == "registration_channel_unsupported" {
             " (the module lacks its support declaration)"
@@ -377,7 +395,13 @@ pub(super) fn classify(
     }
 
     if state == "running" && module.last_probe_ms.is_some() {
-        let verdict = match module.health {
+        let health = health.map(SupervisorHealthReport::entry);
+        let reported = module
+            .observed
+            .as_ref()
+            .and_then(|observed| observed.module_status)
+            .unwrap_or(module.health);
+        let verdict = match reported {
             SupervisorHealthStatus::Failing | SupervisorHealthStatus::Unresponsive => {
                 Some(("module.unhealthy", Severity::Error, "unhealthy"))
             }
@@ -388,7 +412,7 @@ pub(super) fn classify(
         };
         if let Some((code, severity, description)) = verdict {
             let mut evidence = json!({
-                "state": state, "health": module.health, "last_probe_ms": module.last_probe_ms,
+                "state": state, "health": reported, "last_probe_ms": module.last_probe_ms,
                 "detail": health.and_then(|entry| entry.detail.as_ref()),
                 "consecutive_failures": health.map(|entry| entry.consecutive_failures),
                 "last_action": health.and_then(|entry| entry.last_action.as_ref()).map(snake_case_value),

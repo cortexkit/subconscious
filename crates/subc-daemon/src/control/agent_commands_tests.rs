@@ -632,6 +632,9 @@ fn assert_supervisor_list_golden(mut body: Value, generation: u64) {
     let daemon = body["daemon"]["resources"].as_object_mut().unwrap();
     daemon.remove("swap_bytes");
     let module = body["modules"][0].as_object_mut().unwrap();
+    let since_ms = &mut module.get_mut("observed").unwrap()["since_ms"];
+    assert!(since_ms.as_u64().is_some_and(|since| since > 0));
+    *since_ms = json!(0);
     module.remove("pending_reload");
     module["resources"].as_object_mut().unwrap().remove("swap_bytes");
     if module.get("launch_nonce_source") == Some(&json!("env")) {

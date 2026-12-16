@@ -2330,6 +2330,7 @@ pub(super) async fn handle_reload_child_registration_failure(
                 delay,
                 RespawnKind::after_exit(schedule),
                 true,
+                None,
             )?;
         }
     }
@@ -2376,6 +2377,7 @@ pub(super) async fn handle_reload_spawn_failure(
             schedule.delay,
             RespawnKind::CrashRestart,
             true,
+            None,
         )?;
     } else {
         process_liveness.untrack_if_current(&spec.module_id, snapshot);

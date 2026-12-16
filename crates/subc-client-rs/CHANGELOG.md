@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.6
+
+- Add `SubcConsumer::supervisor_health_reports`, which reads `supervisor.health` with the daemon's own observation of each module (`observed`: unhealthy when calls fail, go unanswered, or the module stays not ready). `supervisor_health` is unchanged.
+
 ## 0.52.5
 
 - Add typed `SubcConsumer::updates_status` and `SubcConsumer::updates_watch` reads for the daemon's update check status, including refresh outcomes and the watch lag error code.

@@ -551,6 +551,12 @@ async fn lifecycle_swap_records_at_cutover_not_candidate_start_or_refusal() {
         )
         .unwrap();
     let (candidate, _candidate_rx) = route_ctx(ConnectionId::new(22));
+    handle.record_crash_restart_for_observation_test(module.module_id());
+    handle.record_crash_restart_for_observation_test(module.module_id());
+    let traffic = forwarding.observed_traffic().unwrap();
+    handle.check_observed_health(&traffic, &forwarding, &registry);
+    let incumbent_status = module.status().unwrap();
+    assert_eq!(handle.observed_health(module.module_id(), incumbent_status.spawned_at_ms, incumbent_status.spawn_generation).unwrap().reason, Some(subc_control::ObservedHealthReason::RestartLoop));
     let (reply, ()) = tokio::join!(
         request(
             &handler,
@@ -604,6 +610,11 @@ async fn lifecycle_swap_records_at_cutover_not_candidate_start_or_refusal() {
         }
     );
     assert_eq!(reply[0].header.ty, FrameType::Response);
+    handle.record_crash_restart_for_observation_test(module.module_id());
+    handle.check_observed_health(&traffic, &forwarding, &registry);
+    let promoted_status = module.status().unwrap();
+    assert_ne!(incumbent_status.spawn_generation, promoted_status.spawn_generation);
+    assert_eq!(handle.observed_health(module.module_id(), promoted_status.spawned_at_ms, promoted_status.spawn_generation).unwrap().state, subc_control::ObservedHealthState::Ok);
     flush(&handler).await;
     let swapped = handler
         .activity

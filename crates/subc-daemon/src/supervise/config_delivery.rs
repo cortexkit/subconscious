@@ -737,6 +737,7 @@ pub(super) fn defer_config_spawn(
         deadline: Instant::now() + CONFIG_ADMISSION_RETRY_DELAY,
         kind,
         daemon_initiated: failure.daemon_initiated,
+        observed_cause: None,
         approval: failure.approval.clone(),
     });
     Ok(())

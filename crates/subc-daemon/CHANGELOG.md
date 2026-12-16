@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.68.1
+
+- Report a running module as failing, with a reason, when calls to it don't work: it has been unable to take calls for more than two minutes (or, while starting, longer than its configured registration timeout); its calls are stalled (at least 60 seconds without a terminal reply, at least five ordinary calls waiting, three of them arrived after the last terminal reply with the oldest waiting at least 60 seconds, and an ordinary call arrived in the last 60 seconds; watch updates don't hide a stall); or the daemon restarted it twice for the same cause within fifteen minutes. Failures and recoveries go to the log and the activity ledger. Restart rules are unchanged, and a failure clears after its condition has been gone for two minutes.
+- A missing required provider doesn't mark its dependents failing. A replacement child starts with fresh observations, and operator and placement actions clear the restart-loop history.
+- Measure the share of error replies outside the current two-minute window, counting only callers that received errors. This doesn't change health yet.
+
 ## 0.68.0
 
 - Build against the incompatible 0.3 release line of `cortexkit-release-index`.

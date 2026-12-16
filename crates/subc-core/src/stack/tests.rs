@@ -8,7 +8,7 @@ use plist::{Dictionary, Value as Plist};
 use serde_json::{json, Value};
 use std::{cell::Cell, collections::VecDeque};
 use subc_client_rs::SupervisorListResponse;
-use subc_control::SupervisorHealthEntry;
+use subc_control::SupervisorHealthReport;
 use subc_daemon::{ExecutableIdentity, RecordReadError};
 
 use LoginStartPolicy::{Preserve, Update};
@@ -594,7 +594,7 @@ fn login_set_call(stack: &Stack, enabled: bool) -> String {
 struct FakeHost {
     list: Option<SupervisorListResponse>,
     list_replies: VecDeque<SupervisorListResponse>,
-    cached_health: Vec<SupervisorHealthEntry>,
+    cached_health: Vec<SupervisorHealthReport>,
     health_limits: Vec<Duration>,
     connect: bool,
     config: BTreeMap<String, bool>,
@@ -611,7 +611,7 @@ impl Host for FakeHost {
         self.reads.push("list");
         self.list_replies.pop_front().or_else(|| self.list.clone())
     }
-    fn cached_health(&mut self, limit: Duration) -> Vec<SupervisorHealthEntry> {
+    fn cached_health(&mut self, limit: Duration) -> Vec<SupervisorHealthReport> {
         self.health_limits.push(limit);
         self.cached_health.clone()
     }

@@ -1,14 +1,18 @@
 use cortexkit_test_support::ScratchDir;
 use std::{future::pending, process, time::Duration};
 
-use subc_control::{ClientControlRequest, ClientControlResponse};
+use subc_control::{ClientControlRequest, ClientControlResponse, SupervisorHealthReports};
 use subc_daemon::{read_frame, write_frame, Frame};
 use subc_protocol::{FrameType, PROTOCOL_VERSION};
 use subc_transport::{
     authenticate_server, generate_daemon_id, generate_key, write_atomic, AuthError, AuthStage,
     ConnectionInfo, Endpoint, SCHEMA_VERSION,
 };
-use tokio::{io::AsyncWriteExt, net::TcpListener, task::JoinHandle};
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+};
 
 /// Authenticated wire stub for deadline/no-reply tests that a correct real
 /// daemon cannot serve deterministically.
@@ -25,6 +29,7 @@ pub struct ScriptedControlStep {
 
 pub enum ScriptedControlAction {
     Reply(Box<ClientControlResponse>),
+    ReplyHealthReports(SupervisorHealthReports),
     Error(subc_protocol::ErrorBody),
     RouteUnary {
         request: serde_json::Value,
@@ -137,21 +142,10 @@ impl ScriptedDaemon {
 
                         match step.action {
                             ScriptedControlAction::Reply(response) => {
-                                let response = Frame::build_with_version(
-                                    request_frame.header.ver,
-                                    FrameType::Response,
-                                    request_frame.header.flags,
-                                    0,
-                                    0,
-                                    request_frame.header.corr,
-                                    serde_json::to_vec(&response)
-                                        .expect("scripted response serializes"),
-                                )
-                                .expect("scripted response frame builds");
-                                write_frame(&mut stream, &response)
-                                    .await
-                                    .expect("scripted response writes");
-                                stream.flush().await.expect("scripted response flushes");
+                                reply(&mut stream, &request_frame, &response).await;
+                            }
+                            ScriptedControlAction::ReplyHealthReports(response) => {
+                                reply(&mut stream, &request_frame, &response).await;
                             }
                             ScriptedControlAction::NeverReply => pending::<()>().await,
                             ScriptedControlAction::Close => return,
@@ -253,6 +247,23 @@ impl Drop for ScriptedDaemon {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+async fn reply(stream: &mut TcpStream, request: &Frame, body: &impl serde::Serialize) {
+    let response = Frame::build_with_version(
+        request.header.ver,
+        FrameType::Response,
+        request.header.flags,
+        0,
+        0,
+        request.header.corr,
+        serde_json::to_vec(body).expect("scripted response serializes"),
+    )
+    .expect("scripted response frame builds");
+    write_frame(stream, &response)
+        .await
+        .expect("scripted response writes");
+    stream.flush().await.expect("scripted response flushes");
 }
 
 /// Answers every `server.describe` on every connection with a fixed JSON

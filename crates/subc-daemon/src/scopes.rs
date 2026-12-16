@@ -2788,7 +2788,7 @@ mod tests {
                         Principal::Direct,
                         Some(scope),
                         None,
-                        String::new(),
+                        subc_protocol::BindIdentity::new("", ""),
                         None,
                         None,
                         Default::default(),

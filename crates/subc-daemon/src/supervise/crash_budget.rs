@@ -92,7 +92,7 @@ pub(super) async fn admit_running_child_async(
         });
     }
     arm_registration_deadline(&mut child, runtime.register_timeout, registration_watch);
-    if let Err(error) = set_running(snapshot, &child, &spec.module_id, &runtime.spawn_events) {
+    if let Err(error) = set_running(snapshot, &child, &spec.module_id, runtime) {
         containment::terminate_blocking(&runtime.child_roster.containment);
         return Err(error);
     }
@@ -401,6 +401,13 @@ pub(super) async fn budgeted_restart_child(
         schedule.delay,
         RespawnKind::CrashRestart,
         true,
+        Some(if !health_failure {
+            observed_health::RestartCause::ConfigurationDelivery
+        } else if status == SupervisorHealthStatus::Unresponsive {
+            observed_health::RestartCause::ProbeUnresponsive
+        } else {
+            observed_health::RestartCause::ReportedHealth
+        }),
     )
 }
 
@@ -411,6 +418,7 @@ pub(super) fn schedule_respawn(
     delay: Duration,
     kind: RespawnKind,
     daemon_initiated: bool,
+    observed_cause: Option<observed_health::RestartCause>,
 ) -> Result<(), SuperviseError> {
     cancel_deferred_reload(runtime, module_id, "respawn superseded by another restart");
     update_snapshot(snapshot, Some(module_id), |state| {
@@ -423,6 +431,7 @@ pub(super) fn schedule_respawn(
         deadline: Instant::now() + delay,
         kind,
         daemon_initiated,
+        observed_cause,
         approval: None,
     });
     Ok(())

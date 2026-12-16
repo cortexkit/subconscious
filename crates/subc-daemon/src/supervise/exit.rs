@@ -865,6 +865,7 @@ pub(super) fn clear_current_process_facts(state: &mut SupervisorSnapshot) {
         state.report_ready = None;
     }
     state.spawned_at_ms = None;
+    state.observed_spawned_at = None;
     state.exec_outcome = None;
     state.spawned_from = None;
     state.launch_spec_digest = None;

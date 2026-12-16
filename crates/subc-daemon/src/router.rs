@@ -1556,6 +1556,7 @@ impl Router {
                 return Ok(());
             }
             DataRoute::Module(DataRouteState::Bound(route)) => {
+                route.flow.observe_module_frame(frame.header.ty);
                 if frame.header.ty == FrameType::Goodbye {
                     if let RouteRelease::Removed(target) = self
                         .forwarding
@@ -2192,12 +2193,7 @@ impl ForwardBackend {
 #[path = "router_legacy_waiting.rs"]
 mod legacy_waiting;
 
-fn is_terminal_frame(frame_type: FrameType) -> bool {
-    matches!(
-        frame_type,
-        FrameType::Response | FrameType::Error | FrameType::StreamEnd
-    )
-}
+use crate::forwarding::is_terminal_frame;
 
 /// Typed router errors. Routable failures can be translated to canonical JSON
 /// `ERROR` frames with [`RouterError::to_error_frame`].

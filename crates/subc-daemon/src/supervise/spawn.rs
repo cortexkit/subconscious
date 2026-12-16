@@ -460,7 +460,7 @@ impl Supervisor {
         snapshot: &SharedSnapshot,
         child: &mut SupervisedChild,
     ) -> Result<(), SuperviseError> {
-        if let Err(err) = set_running(snapshot, child, &spec.module_id, &runtime.spawn_events) {
+        if let Err(err) = set_running(snapshot, child, &spec.module_id, runtime) {
             containment::terminate_blocking(&runtime.child_roster.containment);
             self.abandon_unrostered(&spec.module_id);
             return Err(err);
@@ -3639,7 +3639,7 @@ pub(super) fn spawn_and_mark_running(
     let child = result?;
     let mut child = child;
     arm_registration_deadline(&mut child, runtime.register_timeout, registration_watch);
-    if let Err(error) = set_running(snapshot, &child, &spec.module_id, &runtime.spawn_events) {
+    if let Err(error) = set_running(snapshot, &child, &spec.module_id, runtime) {
         containment::terminate_blocking(&runtime.child_roster.containment);
         return Err(error);
     }
@@ -3653,7 +3653,7 @@ pub(super) fn set_running(
     snapshot: &SharedSnapshot,
     child: &SupervisedChild,
     module_id: &str,
-    spawn_events: &SpawnEventFeed,
+    runtime: &SupervisorRuntimeConfig,
 ) -> Result<(), SuperviseError> {
     let mut state =
         snapshot
@@ -3662,7 +3662,7 @@ pub(super) fn set_running(
             .map_err(|_| SuperviseError::StatePoisoned {
                 module_id: Some(module_id.to_string()),
             })?;
-    state.spawn_generation = spawn_events.emit_spawned(
+    state.spawn_generation = runtime.spawn_events.emit_spawned(
         module_id,
         child
             .registration_spawn
@@ -3727,10 +3727,17 @@ pub(super) fn set_running(
         state.report_ready = Some(Arc::clone(&child.report_ready));
     }
     state.spawned_at_ms = Some(child.spawned_at_ms);
+    state.observed_spawned_at = Some(child.spawned_at);
     state.exec_outcome = Some(Arc::clone(&child.exec.0));
     state.spawned_from = Some(child.spawned_from.clone());
     state.launch_spec_digest = Some(child.launch_spec_digest.clone());
     state.spawned_file_identity = child.spawned_file_identity.clone();
     state.process_start_time = child.process_start_time;
+    if let Some(handle) = &runtime.supervisor_handle {
+        let transitions =
+            handle.start_observed_process(module_id, state.spawn_generation, child.spawned_at);
+        drop(state);
+        handle.publish_observed_transitions(module_id, transitions);
+    }
     Ok(())
 }

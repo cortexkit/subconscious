@@ -19,9 +19,9 @@ use std::sync::Arc;
 use subc_control::{
     ops, CapabilityRequirementStatus, ChildMemoryKind, ClientControlRequest, ClientControlResponse,
     RescanExpect, SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
-    SupervisorDaemonProvenance, SupervisorHealthEntry, SupervisorLogEvent, SupervisorLogOptions,
-    SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance, SupervisorProcess,
-    SupervisorRescanResult, SupervisorRouteModule,
+    SupervisorDaemonProvenance, SupervisorHealthEntry, SupervisorHealthReports, SupervisorLogEvent,
+    SupervisorLogOptions, SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance,
+    SupervisorProcess, SupervisorRescanResult, SupervisorRouteModule,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -207,12 +207,12 @@ impl SubcConsumer {
     /// Send one control request and return the daemon's decoded reply.
     /// `retry` repeats transport failures until the call deadline; only reads
     /// pass it.
-    async fn control_request(
+    async fn control_request<T: serde::de::DeserializeOwned>(
         &self,
         request: &ClientControlRequest,
         op: &str,
         retry: bool,
-    ) -> Result<ClientControlResponse, CallError> {
+    ) -> Result<T, CallError> {
         let deadline = Instant::now() + self.shared.opts.call_timeout;
         let body = serde_json::to_vec(request)
             .map_err(|err| CallError::not_sent(format!("failed to encode {op}: {err}")))?;
@@ -221,7 +221,7 @@ impl SubcConsumer {
             attempt = attempt.saturating_add(1);
             match self.shared.control_call(body.clone(), deadline).await {
                 Ok(TerminalFrame::Response { body, .. }) => {
-                    return serde_json::from_slice::<ClientControlResponse>(&body).map_err(|err| {
+                    return serde_json::from_slice(&body).map_err(|err| {
                         CallError::invalid_response(format!(
                             "failed to decode {op} response: {err}"
                         ))
@@ -269,6 +269,17 @@ impl SubcConsumer {
             }),
             _ => Err(unexpected(OP)),
         }
+    }
+
+    /// Return the daemon's observation beside each module's own cached report.
+    /// Use [`Self::supervisor_health`] if you don't need the observation.
+    pub async fn supervisor_health_reports(&self) -> Result<SupervisorHealthReports, CallError> {
+        self.control_request(
+            &ClientControlRequest::SupervisorHealth {},
+            "supervisor.health",
+            true,
+        )
+        .await
     }
 
     /// Daemon and module provenance (`supervisor.provenance`), for every
@@ -748,6 +759,51 @@ mod tests {
         assert_eq!(
             health.modules[0].detail.as_deref(),
             Some("provider throttled")
+        );
+    }
+
+    #[tokio::test]
+    async fn health_reports_reads_observed_health_without_changing_the_legacy_call() {
+        let (consumer, shared, mut rx) = consumer();
+        let reply = serde_json::json!({
+            "op":"supervisor.health", "generation":7,
+            "modules":[{
+                "module_id":"example", "status":"failing", "consecutive_failures":0,
+                "observed": {
+                    "state":"unhealthy", "reason":"not_ready", "since_ms":123,
+                    "counts":subc_control::ObservedReplyCounts::default(), "module_status":"ok"
+                }
+            }]
+        });
+        let answer = async {
+            for _ in 0..2 {
+                let command = rx.recv().await.unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&command.frame.body).unwrap(),
+                    serde_json::json!({"op":"supervisor.health"})
+                );
+                let body = serde_json::to_vec(&reply).unwrap();
+                assert!(
+                    dispatch_frame(
+                        &shared,
+                        1,
+                        frame(FrameType::Response, command.frame.header.corr, body)
+                    )
+                    .await
+                );
+            }
+        };
+        let call = async {
+            let legacy = consumer.supervisor_health().await.unwrap();
+            let extended = consumer.supervisor_health_reports().await.unwrap();
+            (legacy, extended)
+        };
+        let ((legacy, extended), ()) = tokio::join!(call, answer);
+        assert_eq!(extended.generation(), legacy.generation);
+        assert_eq!(extended.modules()[0].entry(), &legacy.modules[0]);
+        assert_eq!(
+            extended.modules()[0].observed().unwrap().module_status,
+            Some(SupervisorHealthStatus::Ok)
         );
     }
 

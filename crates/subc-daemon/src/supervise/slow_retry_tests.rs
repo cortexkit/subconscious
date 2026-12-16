@@ -728,6 +728,7 @@ fn parked_actor(
             deadline: Instant::now(),
             kind: RespawnKind::Spawn,
             daemon_initiated,
+            observed_cause: None,
             approval: None,
         });
     }

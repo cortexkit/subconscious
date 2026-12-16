@@ -20,8 +20,9 @@ use subc_control::{
     ReloadPathAgreement, ReloadPathUnavailableReason, RouteCloseReason, SpawnCursor,
     StderrCaptureState, StderrTail, StderrTailEntry, SupervisorAuthorizeModuleControlReply,
     SupervisorAuthorizeModuleControlRequest, SupervisorDaemonProvenance, SupervisorEntry,
-    SupervisorHealthEntry, SupervisorModuleProvenance, SupervisorObservedProcess,
-    SupervisorRescanResult, SupervisorRoute, SupervisorRouteConsumer, SupervisorRouteModule,
+    SupervisorHealthEntry, SupervisorHealthReport, SupervisorHealthReports,
+    SupervisorModuleProvenance, SupervisorObservedProcess, SupervisorRescanResult, SupervisorRoute,
+    SupervisorRouteConsumer, SupervisorRouteModule,
 };
 use subc_protocol::{
     call_mode::{derive_call_mode, CALL_MODES_CAPABILITY},
@@ -131,6 +132,7 @@ use supervisor_operations::ModuleControlRpcGuard;
 use supervisor_operations::DEFAULT_HEALTH_PROBE_TIMEOUT;
 
 mod activity;
+mod observed_health_monitor;
 #[cfg(test)]
 use activity::ActivityRequestPause;
 

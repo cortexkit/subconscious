@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.156
+
+- Show when the daemon observes that calls are not working, even if the module reports healthy. `ck health`, `ck module list`, `ck module status` and `ck doctor` give the reason and preserve the daemon's observation in JSON.
+- Don't report an observed module failure in `ck doctor` after the module has been disabled.
+- Build against `subc-daemon` 0.68.1.
+
 ## 0.24.155
 
 - Include a GitHub release notes link in update reports when the signed index names a CortexKit repository and a valid release tag. The check does not visit the link.

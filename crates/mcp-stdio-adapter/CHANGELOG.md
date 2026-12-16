@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.36
+
+- Test against `subc-daemon` 0.68.1.
+
 ## 0.8.35
 
 - Let Service Connections check the adapter's installed server entry and its digest without starting the server or resolving credentials.

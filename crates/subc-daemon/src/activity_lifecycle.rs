@@ -227,6 +227,32 @@ impl ActivityLedger {
         );
     }
 
+    pub(crate) fn observed_health_transition(
+        &self,
+        id: &str,
+        entering: bool,
+        reason: &str,
+        detail: &str,
+    ) {
+        self.enqueue_lifecycle_with_summary(
+            if entering {
+                "subc.module_observed_unhealthy"
+            } else {
+                "subc.module_observed_recovered"
+            },
+            Some(id),
+            Principal::Reserved {
+                module_id: "subc".into(),
+            },
+            serde_json::Map::from_iter([
+                ("reason".into(), reason.into()),
+                ("detail".into(), detail.into()),
+            ]),
+            None,
+            Some(detail),
+        );
+    }
+
     pub(crate) fn config_store_activity(&self, activity: crate::config_store::StoreActivity) {
         self.enqueue_lifecycle_with_summary(
             activity.event,

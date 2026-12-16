@@ -107,6 +107,8 @@ pub use scope_watch::*;
 
 mod subtree;
 pub use subtree::*;
+mod observed_health;
+pub use observed_health::*;
 mod supervisor_module_control;
 pub use supervisor_module_control::*;
 mod supervisor_reads;
@@ -3273,6 +3275,8 @@ pub struct SupervisorEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_nonce_source: Option<String>,
     pub health: SupervisorHealthStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<ObservedHealth>,
     /// Computed from the stored launch spec and observed process at list time;
     /// None means an older daemon did not report this comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3428,6 +3432,7 @@ impl SupervisorEntry {
             launch_nonce_env: None,
             launch_nonce_source: None,
             health,
+            observed: None,
             pending_reload: None,
             last_probe_ms: None,
             last_exit_code: None,
@@ -3778,17 +3783,6 @@ impl SupervisorHealthStatus {
             Self::Unresponsive => "Not responding",
             Self::Unknown => "No health report",
         }
-    }
-}
-
-impl SupervisorHealthEntry {
-    /// The health line to show a person: the module's `summary` when it sent
-    /// one, otherwise the fixed line for `status`. Never `detail`, which is
-    /// operator text.
-    pub fn readable_line(&self) -> &str {
-        self.summary
-            .as_deref()
-            .unwrap_or_else(|| self.status.plain_line())
     }
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.4
+
+- Let supervisor health and list replies carry what the daemon observes, including why calls are not working and the module's own report when it differs. Observed reply counts name callers that saw errors and measure the usual error share outside the current reply window.
+
 ## 0.52.3
 
 - Add the shared `ck.upgrade.check/v1` report type and wire bodies for `updates.status` and `updates.watch`. Reports require explicit nulls and retain unknown fields and codes.

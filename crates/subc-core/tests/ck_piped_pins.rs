@@ -316,6 +316,7 @@ const RULES: &[Rule] = &[
             "last_exit_ms",
             "start_time_ms",
             "measured_at_ms",
+            "since_ms",
         ],
         json_kind: number,
         pins: &[],

@@ -160,6 +160,7 @@ pub(super) async fn restart_child_with_budget_policy(
     if stop_notice == StopNotice::DaemonShutdown {
         return Ok(());
     }
+    runtime.observe_operator_action(&spec.module_id);
 
     if child.is_some() {
         drain_optional_child(
@@ -205,6 +206,7 @@ pub(super) async fn restart_child_with_budget_policy(
         runtime.restart_policy.backoff,
         RespawnKind::Spawn,
         false,
+        None,
     )
 }
 
@@ -236,6 +238,7 @@ pub(super) async fn reload_child(
             module_id: spec.module_id.clone(),
         });
     }
+    runtime.observe_operator_action(&spec.module_id);
 
     if child.is_some() {
         drain_optional_child(
@@ -279,6 +282,7 @@ pub(super) async fn reload_child(
         runtime.restart_policy.backoff,
         RespawnKind::Reload,
         false,
+        None,
     )
 }
 

@@ -121,6 +121,14 @@ fn manifest() -> ModuleManifest {
                         .to_string(),
                 ),
             },
+            ManagementOperation {
+                name: "mcp.server_entry".to_string(),
+                kind: ManagementOperationKind::Query,
+                description: Some(
+                    "Read an installed MCP server entry and its digest without resolving credentials."
+                        .to_string(),
+                ),
+            },
         ],
         config_schema: json!({"type": "object"}),
         observability: vec![ObservabilitySurface {

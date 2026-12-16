@@ -34,7 +34,7 @@ down.
 
 ## Route surface (field-level)
 
-Request envelope: `{"server": "<configured-name>", "op": "tools/list" | "tools/call", "payload": <MCP-shaped request>}`.
+Tool request envelope: `{"server": "<configured-name>", "op": "tools/list" | "tools/call", "payload": <MCP-shaped request>}`.
 
 Response envelope: `{"served_from": "live" | "cache", "observed_at_ms": <u64>, "payload": <the child's MCP-shaped result or error>}`,
 plus `spawn_elapsed_ms` (u64, OPTIONAL) present exactly when THIS call paid a child spawn+initialize
@@ -57,7 +57,7 @@ validates that `payload.method` agrees with `op` (mismatch ⇒ `bad_request`; `o
 lifecycle routing, so a disagreeing method would be a route-reachable way to make the child execute
 something the envelope did not declare).
 
-Adapter refusals are route-plane ERROR frames with body `{"code": "<table code>", "message":
+Tool refusals are route-plane ERROR frames with body `{"code": "<table code>", "message":
 "<human line>", "detail": {<machine-parsable, fields named per code>}}` — the standard subc
 ErrorBody shape, so plexus discriminates success from refusal by FRAME TYPE, never by sniffing
 body fields (the always-present provenance fields exist only on success envelopes). `detail` is a
@@ -90,6 +90,23 @@ counter. A refusal code with no request-visible trigger is dead vocabulary.
 No list op: callers cannot enumerate configured servers over the route plane; unknown-server
 replies disclose nothing.
 
+### `mcp.server_entry`
+
+Send `{"op":"mcp.server_entry","server":"<slug>"}` on the management route. Only a route
+the daemon attests as `reserved:plexus` can call it. The response is `{server, entry, server_digest}`
+for the entry installed in the adapter, including when its settings came from a file fallback.
+The query does not start the server or resolve credentials, and can read a disabled server's entry.
+
+`entry` contains `command`, `args`, `env`, and `cwd` if set. Each `env` binding is either
+`{"credential_ref":{"vault_ref":"<id>"}}` or `{"value":"<plain value>"}`. `server_digest` is the
+lowercase SHA-256 hex of the RFC 8785 canonical JSON bytes of `entry`. It excludes `access` and
+`folders`: those are reviewed separately, so narrowing them does not invalidate the reviewed
+program. Byte samples are in [mcp-server-entry-v1](../vectors/mcp-server-entry-v1/).
+
+An unadmitted caller receives `not admitted`. An invalid request receives `invalid_params`, with
+`detail.field` set to `server` for an invalid slug or `params` for extra fields. A valid slug with
+no installed entry receives `server_not_configured`.
+
 ## Server registry (config)
 
 The daemon-managed user file is `$XDG_CONFIG_HOME/cortexkit/mcp-stdio-adapter.jsonc`. The adapter
@@ -115,7 +132,7 @@ Per server: `command`, `args`, `access`, `folders`, `cwd`, `env` (map, below), `
 - **Private temporary folder:** restricted starts use `<adapter data>/servers/<slug>/tmp`, created
   owner-only (`0700`) and emptied at each start. It is the child's `TMPDIR`; with no selected
   folders it is also the working folder.
-- **Env map (ruled):** explicit per-variable tagged map — `{"VAR": {"handle": "<claustrum handle>"}}`
+- **Env map:** explicit per-variable tagged map — `{"VAR": {"credential_ref": {"vault_ref": "<id>"}}}`
   for vault-resolved secrets, `{"VAR": {"value": "<literal>"}}` for non-secret literals. Exactly one
   tag per variable. A `value` whose content pattern-matches the handle namespace is REFUSED at parse
   time (fail loud on ambiguity). Validation errors name server and variable, never echo values.

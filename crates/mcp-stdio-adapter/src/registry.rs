@@ -221,7 +221,7 @@ pub(crate) fn parse_effective(
     ))
 }
 
-fn validate_server_name(server: &str) -> Result<(), RegistryError> {
+pub(crate) fn validate_server_name(server: &str) -> Result<(), RegistryError> {
     let valid = !server.is_empty()
         && server.len() <= 64
         && server

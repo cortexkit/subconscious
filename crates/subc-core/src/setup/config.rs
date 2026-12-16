@@ -1139,9 +1139,6 @@ mod tests {
                 .pointer(&format!("/modules/{module_id}/program"))
                 .and_then(Value::as_str)
                 .expect("program written");
-            // The program is target-independent: on a target without the
-            // component (mc on Windows) the config is still writable, and
-            // the planner's availability gate is what refuses the install.
             let expected = root.join(platform_binary(
                 super::super::components::module_program(component).expect("module program"),
             ));

@@ -315,9 +315,8 @@ Windows x64 use the same set without the Apple Neural Engine worker; Arm Linux
 and Arm Windows take only `ck-synapse`. Releases that still carry the retired
 `ck-synapse-opctl` install as before, and the file is not placed; a Synapse
 upgrade removes a copy an earlier setup placed. Its commands are `ck synapse`. Setup checks `ck health synapse`, not
-whether the VM or host has a usable inference backend. Setup never downloads
-Magic Context on Windows. Cerebellum is not offered on Windows and provides only
-the agent browser on Linux. On macOS its
+whether the VM or host has a usable inference backend. Cerebellum is not offered
+on Windows and provides only the agent browser on Linux. On macOS its
 native host is a command program and its browser extension zip
 (`ck-cerebellum-extension-darwin-arm64.zip`) is a separate
 release asset, not a binary. Plexus requires `ck-plexus`, `ck-plexus-admin`,
@@ -363,7 +362,7 @@ The command surface is:
   selects several. Explicit picks include their needs, transitively, and the
   plan names any missing ones added implicitly. A required component that cannot
   be installed blocks the request, except that an explicit `ck setup mc` keeps
-  its existing unavailable notices when not published or on Windows.
+  its unavailable notice when the module is not published.
 - Every setup that installs CortexKit installs or keeps the Claustrum vault and
   configures the local message bus, even on a component-specific setup. The
   planner refuses to remove Claustrum while CortexKit remains installed. When
@@ -439,14 +438,14 @@ The command surface is:
   report healthy without any hosts, but cannot run an agent session until a host is
   deployed. Known gap: **ck setup places Thalamus host plugins** will cover the
   bundled plugins, hosts, deployment configuration and sign-in plugin.
-- `ck setup prefrontal` installs `ck-prefrontal` on macOS and Linux and needs
-  only CortexKit. Setup writes a reserved `modules.prefrontal` entry with a
-  registration channel. The daemon treats it as critical and reports degraded
-  health without restarting it solely for being degraded. Setup does not write
-  a Prefrontal settings file. In the vault, setup creates `kem:mac-push:1` and
+- `ck setup prefrontal` installs `ck-prefrontal` (`ck-prefrontal.exe` on Windows)
+  and needs only CortexKit. Setup writes a reserved `modules.prefrontal` entry
+  with a registration channel. The daemon treats it as critical and reports
+  degraded health without restarting it solely for being degraded. Setup does
+  not write a Prefrontal settings file. In the vault, setup creates `kem:mac-push:1` and
   `signing:agent-assertion:1` only if absent, then grants `reserved:prefrontal`
   exact read and seal access to the former and exact read and sign access to
-  the latter. Prefrontal is not offered on Windows until its port is complete.
+  the latter.
 - `ck setup occipital` installs `ck-occipital` for app chats. It needs only
   CortexKit and uses its managed storage. Setup writes a reserved `modules.occipital`
   entry with a registration channel and binds `app-server/v1` and
@@ -844,9 +843,9 @@ installer change may implement it here. Until that lane publishes the required
 supported-target archive and matching sidecar, an AFT selection on an otherwise
 supported target fails with the **release-incomplete** refusal.
 
-Magic Context publishes `ck-mc` archives for macOS and Linux as build-train
-prereleases. It has no Windows archive, so on Windows it is wiring-only and
-excluded from `ck upgrade`.
+Magic Context publishes prereleases with a build train ID instead of a numeric
+version. When the release index lists the archive for the target, setup and
+upgrade use `ck-mc` on macOS and Linux and `ck-mc.exe` on Windows.
 
 The macOS release lane uses a Developer ID Application identity, App Store
 Connect API-key authentication, one identity for every binary in an archive,
@@ -863,7 +862,7 @@ and idempotence; dry-run read-only behavior
 and plan equivalence; all per-user runtime registrations with immediate
 liveness; manifest-limited uninstall and self-update ownership; explicit AFT
 conversion; Magic Context precedence, two tiers, foreign and torn state, `SQLITE_BUSY`,
-and the Windows owner gate; the bare-`ck` 800 ms budget; the 10-second
+  and Windows release availability; the bare-`ck` 800 ms budget; the 10-second
 per-target `--check` bound; target-specific restart behavior; upgrade ordering;
 and both self-update replacement lifecycles.
 
@@ -878,6 +877,5 @@ must pass, and the release inventory gate
   installer work.
 - An elevated Windows service, MSI, winget, Homebrew formula, or Linux distro
   package in alpha.
-- Magic Context release archives or `ck upgrade` participation on Windows.
 - Cloudflare mirror-route deployment in this installer implementation.
 - New daemon RPCs or module wire-protocol changes.

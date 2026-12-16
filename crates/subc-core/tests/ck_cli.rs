@@ -4301,10 +4301,7 @@ fn set_setup_managed_modes(fixture: &SetupFixture) {
     }
 }
 
-// Magic Context has no Windows release (`Component::Mc` is declared
-// unsupported there, and the served index carries no Windows asset for it),
-// so on Windows `ck setup mc` refuses before any of the steps these two tests
-// pin; the refusal itself is covered by the planner's unit tests.
+// The executable in the setup archive fixture is a POSIX shell script.
 #[cfg(not(windows))]
 #[test]
 fn setup_mc_verbose_apply_leaves_the_standalone_plugin_store_untouched() {
@@ -4379,12 +4376,11 @@ fn setup_mc_verbose_apply_leaves_the_standalone_plugin_store_untouched() {
     assert!(!plugin_dir.join("mc.db").exists());
 }
 
-#[cfg(not(windows))]
 #[test]
 fn setup_mc_missing_from_index_prints_instructions_for_ck_and_ckni() {
     let fixture = SetupFixture::installed("ck-setup-mc-unpublished");
     let index = serve_signed_index(|base| setup_index(base, None));
-    let (_link, ckni) = ckni_command("ckni");
+    let (_link, ckni) = ckni_command(&platform_binary("ckni"));
     let cases = [
         ("ck", fixture.command(&index, &["setup", "mc"])),
         ("ckni", fixture.command_from(ckni, &index, &["setup", "mc"])),
@@ -4976,17 +4972,6 @@ fn bare_setup_dry_run_plans_the_new_stack_modules_from_the_signed_index() {
         ("colliculus", "colliculus", &["ck-colliculus"][..], true),
         ("engram", "engram", &["ck-engram"][..], true),
     ] {
-        if label == "prefrontal" && cfg!(windows) {
-            assert!(
-                stdout.contains("Agent Coordination is not offered on Windows yet"),
-                "{stdout}"
-            );
-            assert!(
-                !stdout.contains("would download and verify ck-prefrontal"),
-                "{stdout}"
-            );
-            continue;
-        }
         assert!(
             stdout.contains(&format!("would configure {id} in ")),
             "{stdout}"

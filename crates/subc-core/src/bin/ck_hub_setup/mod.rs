@@ -275,27 +275,13 @@ fn registry_failure(error: CallFailure) -> NotDone {
     };
     let reason = match refusal.code.as_str() {
         "agents_not_imported" => {
-            // Setup leaves Agent Coordination out on Windows (see
-            // `Component::unavailable_message`), so telling people to start it
-            // there would send them looking for a module they don't have.
             return NotDone {
                 step: Step::Registry,
-                reason: if cfg!(windows) {
-                    "it needs Agent Coordination, which isn't available on Windows yet".into()
-                } else {
-                    "Agent Coordination has not started yet".into()
-                },
-                remedy: if cfg!(windows) {
-                    (
-                        "Run `ck projects log enable` once Agent Coordination is installed.",
-                        "You can turn on the shared registry once Agent Coordination is available.",
-                    )
-                } else {
-                    (
-                        "Start Agent Coordination once, then run `ck projects log enable`.",
-                        "Start Agent Coordination, then turn on the shared registry.",
-                    )
-                },
+                reason: "Agent Coordination has not started yet".into(),
+                remedy: (
+                    "Start Agent Coordination once, then run `ck projects log enable`.",
+                    "Start Agent Coordination, then turn on the shared registry.",
+                ),
             };
         }
         "operator_declined" => "shared registry approval was declined".into(),
@@ -781,15 +767,12 @@ mod tests {
             "agents_not_imported",
             "fixture refusal",
         )));
-        let text = error.to_string();
-        if cfg!(windows) {
-            assert!(text.contains("isn't available on Windows yet"), "{text}");
-            assert!(!text.contains("Start Agent Coordination"), "{text}");
-        } else {
-            assert!(
-                text.contains("Start Agent Coordination once, then run `ck projects log enable`.")
-            );
-        }
+        assert!(error.summary(false).contains(
+            "Agent Coordination has not started yet. Start Agent Coordination once, then run `ck projects log enable`."
+        ));
+        assert!(error.summary(true).contains(
+            "Agent Coordination has not started yet. Start Agent Coordination, then turn on the shared registry."
+        ));
     }
 
     #[tokio::test]

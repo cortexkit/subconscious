@@ -110,17 +110,13 @@ impl Component {
 
     pub const fn unavailable_message(self, target: AlphaTarget) -> Option<&'static str> {
         match (self, target) {
-            (Self::Mc, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
-                Some("Context and Memory Manager is not available on this platform yet; nothing was installed.")
-            }
             (Self::Cerebellum, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
                 Some("Browser and Computer Use is not offered on Windows")
             }
-            (Self::Prefrontal, AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64) => {
-                Some("Agent Coordination is not offered on Windows yet")
-            }
             (Self::AlfonsoDesktop, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64) => None,
-            (Self::AlfonsoDesktop, _) => Some("Alfonso Desktop is not offered on this platform (Linux only)"),
+            (Self::AlfonsoDesktop, _) => {
+                Some("Alfonso Desktop is not offered on this platform (Linux only)")
+            }
             _ => None,
         }
     }

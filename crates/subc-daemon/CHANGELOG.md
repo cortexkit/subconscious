@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.3
+
+- Use the shared settings parser when reading layers for approval and display. The rules for reading settings are unchanged.
+
 ## 0.68.2
 
 - Ask for module confirmations on paired devices as well as on this computer when Connected Devices supports it. The first verification or decline wins, and the other prompts are withdrawn.

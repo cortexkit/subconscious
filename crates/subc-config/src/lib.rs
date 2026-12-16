@@ -4,11 +4,13 @@
 //! See the crate README for the number, digest, credential and schema contracts.
 
 mod canonical;
+mod layer_parse;
 mod records;
 mod schema;
 mod settings_coverage;
 
 pub use canonical::*;
+pub use layer_parse::{parse_layer, LayerParseError};
 pub use records::*;
 pub use schema::*;
 pub use settings_coverage::{settings_coverage, SettingsCoverage, SettingsCoverageError};

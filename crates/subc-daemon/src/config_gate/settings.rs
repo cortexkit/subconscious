@@ -3,7 +3,7 @@
 use super::settings_observation::{SettingsFiles, SettingsObservation};
 use super::*;
 use crate::config_gate::daemon_settings::{self, DAEMON_SETTINGS_MODULE};
-use crate::config_gate::{reviewed_build, GateSnapshot, InputKey};
+use crate::config_gate::{reviewed_build, value_diagnostics, GateSnapshot, InputKey};
 use crate::config_store::{HistoryEntry, StoreBody};
 use serde_json::Value;
 use subc_config::{Layer, Schema, ValidationContext};
@@ -394,7 +394,7 @@ impl RuntimeOwner {
         let snapshot = self.settings_snapshot(&state, &approved, known)?;
         drop(state);
         let declaration = snapshot.declaration(&module)?;
-        crate::config_gate::strict_json::check_canonical(&declaration.schema, "/schema")?;
+        value_diagnostics::check_canonical(&declaration.schema, "/schema")?;
         let (schema, schema_digest) = schema_with_digest(declaration)?;
         Ok(ConfigControlResponse::Schema {
             module_id: module,
@@ -539,11 +539,9 @@ impl ShowView {
                 continue;
             }
             let document = match &layer.bytes {
-                Some(bytes) => {
-                    let text = std::str::from_utf8(bytes).map_err(GateError::invalid)?;
-                    let text = subc_jsonc::jsonc_to_json(text).map_err(GateError::invalid)?;
-                    crate::config_gate::strict_json::parse(&text)?
-                }
+                Some(bytes) => subc_config::parse_layer(bytes).map_err(|error| {
+                    value_diagnostics::layer_error(error, GateError::invalid, |error| error)
+                })?,
                 None => serde_json::json!({}),
             };
             let mut document = ConfigSettingsLayer::new(layer_name, document);
@@ -694,7 +692,7 @@ pub(super) fn schema(declaration: &ConfigDeclareRequest) -> Result<Schema> {
 fn schema_with_digest(declaration: &ConfigDeclareRequest) -> Result<(Schema, Digest)> {
     let schema = schema(declaration)?;
     let digest = schema.digest().map_err(|error| {
-        crate::config_gate::strict_json::canonical_error(error, schema.normalized(), "/schema")
+        value_diagnostics::canonical_error(error, schema.normalized(), "/schema")
     })?;
     Ok((schema, digest))
 }

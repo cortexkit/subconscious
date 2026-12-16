@@ -25,6 +25,19 @@ pub enum CanonicalError {
     Serialization,
 }
 
+impl CanonicalError {
+    /// Locate the first non-lossless number in the supplied value, for a
+    /// `NumberNotLossless` error from encoding that value. An empty pointer
+    /// refers to the root; other kinds of error return `None`.
+    pub fn number_pointer(&self, value: &Value) -> Option<String> {
+        if *self != Self::NumberNotLossless {
+            return None;
+        }
+        let mut pointer = String::new();
+        find_invalid_number(value, &mut pointer).then_some(pointer)
+    }
+}
+
 impl fmt::Display for CanonicalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self:?}")
@@ -112,6 +125,33 @@ pub fn canonical_json(value: &Value) -> Result<Vec<u8>, CanonicalError> {
     let mut output = Vec::new();
     write_value(value, &mut output)?;
     Ok(output)
+}
+
+// Reuse the encoder's number check so diagnostics cannot disagree about the limit.
+fn find_invalid_number(value: &Value, pointer: &mut String) -> bool {
+    let len = pointer.len();
+    match value {
+        Value::Number(_) => canonical_json(value).is_err(),
+        Value::Array(items) => items.iter().enumerate().any(|(index, item)| {
+            use std::fmt::Write as _;
+            write!(pointer, "/{index}").expect("writing a String");
+            let found = find_invalid_number(item, pointer);
+            if !found {
+                pointer.truncate(len);
+            }
+            found
+        }),
+        Value::Object(fields) => fields.iter().any(|(key, item)| {
+            pointer.push('/');
+            pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
+            let found = find_invalid_number(item, pointer);
+            if !found {
+                pointer.truncate(len);
+            }
+            found
+        }),
+        _ => false,
+    }
 }
 
 fn write_value(value: &Value, out: &mut Vec<u8>) -> Result<(), CanonicalError> {

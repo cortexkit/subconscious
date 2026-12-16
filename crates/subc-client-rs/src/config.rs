@@ -10,6 +10,7 @@
 //! The hooks below are the entire adoption; an existing `handle` is unchanged.
 //! The declaration's user path is provided by the module's startup configuration.
 //! The review function uses only supplied bytes and the supplied old view.
+//! [`parse_layer`] reads settings bytes with the same rules as the daemon.
 //!
 //! ```no_run
 //! use async_trait::async_trait;
@@ -28,7 +29,7 @@
 //!     let schema = Schema::new(schema()).map_err(|e| format!("{e:?}"))?;
 //!     let layers = request.layers.iter().filter_map(|l| l.bytes.as_ref().map(|b| (l,b)))
 //!         .map(|(l,b)| Ok(LayerValue::new(l.layer.known_layer().ok_or("unknown layer")?,
-//!             serde_json::from_slice(b).map_err(|_| "invalid JSON")?)))
+//!             parse_layer(b).map_err(|_| "invalid settings layer")?)))
 //!         .collect::<Result<Vec<_>, &str>>().map_err(str::to_owned)?;
 //!     let tuple = schema.review_tuple(&layers, &ValidationContext::new("counter", None))
 //!         .map_err(|_| "invalid counter configuration")?;
@@ -61,7 +62,7 @@
 //!     async fn config_files(&self) {
 //!         // This path is used only with an older daemon, never on a refusal.
 //!         if let Ok(bytes) = std::fs::read(&self.user_file) {
-//!             if let Ok(value) = serde_json::from_slice(&bytes) { *self.value.lock().unwrap() = value; }
+//!             if let Ok(value) = parse_layer(&bytes) { *self.value.lock().unwrap() = value; }
 //!         }
 //!     }
 //!     async fn on_config_state(&self, state: ConfigState) { eprintln!("{}", state.as_str()); }
@@ -86,7 +87,9 @@ use tokio::sync::{oneshot, Notify};
 use crate::{
     ModuleHandle, ModuleHandleShared, ModuleHandler, RequestDispatcher, CATALOG_UPDATE_TIMEOUT,
 };
-pub use subc_config::{ApplyKind, LayerValue, RecordedValue, Schema, ValidationContext};
+pub use subc_config::{
+    parse_layer, ApplyKind, LayerParseError, LayerValue, RecordedValue, Schema, ValidationContext,
+};
 pub use subc_protocol::config::*;
 pub use subc_protocol::fleet_settings::{FleetDeliverRequest, FleetDeliverResponse};
 

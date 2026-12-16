@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.8
+
+- Expose the daemon's settings layer parser in `config`. The module example now reads settings with the same rules during review and when falling back to a local file on an older daemon.
+
 ## 0.52.7
 
 - Add a handler for presence requests on any paired device, with the same cancellation signal as the original device-route handler.

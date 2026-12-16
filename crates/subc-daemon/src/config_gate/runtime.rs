@@ -1420,7 +1420,7 @@ impl RuntimeOwner {
         if module == super::daemon_settings::DAEMON_SETTINGS_MODULE {
             return Err(super::daemon_settings::reserved());
         }
-        super::strict_json::check_canonical(&declaration.schema, "/schema")
+        super::value_diagnostics::check_canonical(&declaration.schema, "/schema")
             .map_err(|error| GateError::new(&error.code, format!("{module}: {}", error.detail)))?;
         let schema = super::settings_fingerprint::normalized_schema(&declaration.schema).map_err(
             |refusal| GateError::invalid_declaration_schema(module, &declaration.schema, &refusal),

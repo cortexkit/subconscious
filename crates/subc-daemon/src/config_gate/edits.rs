@@ -489,7 +489,7 @@ impl RuntimeOwner {
                 )?;
                 let mut document = captured.file.parse()?;
                 patch(&mut document, &keys, &edit.action)?;
-                crate::config_gate::strict_json::check_canonical(&document, "")?;
+                crate::config_gate::value_diagnostics::check_canonical(&document, "")?;
                 let fleet = crate::config_gate::fleet::layers::view_document(&captured.view);
                 let mut inputs: Vec<_> = crate::config_gate::fleet::layers::input(fleet.as_ref())
                     .into_iter()

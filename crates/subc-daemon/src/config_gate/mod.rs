@@ -26,9 +26,9 @@ mod safety_asked;
 mod safety_texts;
 mod settings_fingerprint;
 mod snapshot;
-mod strict_json;
 pub(crate) mod targets;
 mod tightening;
+mod value_diagnostics;
 
 pub(crate) use apply::Transition;
 pub use approval::*;

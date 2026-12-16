@@ -282,9 +282,8 @@ fn parse_layer_with_canonical_context(
     bytes: &[u8],
     with_context: impl FnOnce(GateError) -> GateError,
 ) -> Result<Value> {
-    let text = std::str::from_utf8(bytes).map_err(capture_error)?;
-    let normalized = subc_jsonc::jsonc_to_json(text).map_err(capture_error)?;
-    super::strict_json::parse_with_canonical_context(&normalized, with_context)
+    subc_config::parse_layer(bytes)
+        .map_err(|error| super::value_diagnostics::layer_error(error, capture_error, with_context))
 }
 
 pub struct CapturedModule {
@@ -1045,7 +1044,7 @@ fn declaration_input(module: &str, declaration: &ConfigDeclareRequest) -> Result
     let value = serde_json::to_value(declaration).map_err(GateError::invalid)?;
     let digest =
         subc_config::digest(subc_config::PURPOSE_DECLARATION, &value).map_err(|error| {
-            let mut error = super::strict_json::canonical_error(error, &value, "");
+            let mut error = super::value_diagnostics::canonical_error(error, &value, "");
             error.detail = format!("{module}: {}", error.detail);
             error
         })?;

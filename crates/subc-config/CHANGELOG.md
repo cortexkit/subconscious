@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.9
+
+- Add `parse_layer` so modules can read settings bytes the same way as the daemon: comments and trailing commas are allowed, but duplicate keys, invalid UTF-8 and numbers that cannot be represented losslessly are rejected.
+
 ## 0.2.8
 
 - Allow directional bounds (`x-ck-bound`) on or under fleet-marked settings. Fleet values are still validated without comparing them to a previous value.

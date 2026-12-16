@@ -555,6 +555,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn server_entry_attests_the_installed_legacy_fallback() {
+        let root = cortexkit_test_support::ScratchDir::new("adapter-legacy-server-entry");
+        let handler = adapter_with_settings(root.path(), migration_fails_at_backup(root.path()));
+        handler
+            .config_apply(empty_view(ConfigStatus::Unstamped, 0, None))
+            .await
+            .unwrap();
+
+        let reply = handler.server_entry_for_test("fixture").await;
+        assert_eq!(
+            reply,
+            json!({
+                "server": "fixture",
+                "entry": {
+                    "command": "never-start",
+                    "args": [],
+                    "env": {"TOKEN": {"credential_ref": {"vault_ref": "vault:fixture"}}}
+                },
+                "server_digest": "4ae0dba246acb5386ec297a3e4d1b4283cffa38079548f2355c7268437df2e73"
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn failed_conversion_keeps_legacy_settings_only_when_unstamped_and_canonical_is_absent() {
         let root = cortexkit_test_support::ScratchDir::new("adapter-unstamped-backup-blocked");
         let handler = adapter_with_settings(root.path(), migration_fails_at_backup(root.path()));

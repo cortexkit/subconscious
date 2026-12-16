@@ -2556,14 +2556,16 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "cortexkit-log",
  "cortexkit-store-types",
  "cortexkit-test-support",
  "rustix",
  "serde",
+ "serde_jcs",
  "serde_json",
+ "sha2",
  "subc-client-rs",
  "subc-daemon",
  "subc-jobobject",

@@ -1,6 +1,6 @@
 [package]
 name = "mcp-stdio-adapter"
-version = "0.8.35"
+version = "0.8.36"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -15,7 +15,9 @@ cortexkit-log = { version = "0.3.3" }
 cortexkit-store-types = "0.2.3"
 tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
+serde_jcs = "0.2"
 serde_json = "1"
+sha2 = "0.10"
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.6" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.4" }
 subc-os = { path = "../subc-os", version = "0.1.69" }

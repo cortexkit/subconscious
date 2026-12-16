@@ -1,0 +1,263 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
+
+use serde_json::{json, Value};
+use subc_client_rs::{
+    async_trait,
+    config::{ConfigStatus, ConfigView},
+    HandlerOutcome, ModuleHandler, RouteBindRequest, RouteHandle,
+};
+use subc_protocol::{BindIdentity, ErrorBody, Principal, RouteTarget};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    adapter::{AdapterHandler, CredentialResolutionError, CredentialResolver, LifecycleSettings},
+    registry::{parse_document, ServerRegistry},
+    settings::MODULE_ID,
+};
+
+fn plexus() -> Principal {
+    Principal::Reserved {
+        module_id: "plexus".to_string(),
+    }
+}
+
+async fn bind(handler: &AdapterHandler, route: RouteHandle, principal: Option<Principal>) {
+    let mut request = RouteBindRequest::new(
+        route,
+        RouteTarget::ManagementSurface {
+            module_id: MODULE_ID.to_string(),
+        },
+        // All the callers claim the same untrusted identity, including those refused.
+        BindIdentity::new("plexus", "server-entry-test"),
+    );
+    request.principal = principal;
+    handler.on_bind(&request).await;
+}
+
+fn request(server: &str) -> Value {
+    json!({"op":"mcp.server_entry", "server":server})
+}
+
+async fn call(handler: &AdapterHandler, route: RouteHandle, request: Value) -> HandlerOutcome {
+    handler
+        .dispatch_route(
+            Some(route),
+            &serde_json::to_vec(&request).unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+}
+
+fn success(outcome: HandlerOutcome) -> Value {
+    let HandlerOutcome::Response(body) = outcome else {
+        panic!("expected a Response frame, got {outcome:?}");
+    };
+    serde_json::from_slice(&body).unwrap()
+}
+
+async fn apply(handler: &AdapterHandler, settings: &str) {
+    handler
+        .config_apply(ConfigView::new(
+            1,
+            serde_json::from_str(settings).unwrap(),
+            Default::default(),
+            vec![],
+            ConfigStatus::Active,
+        ))
+        .await
+        .unwrap();
+}
+
+impl AdapterHandler {
+    pub(crate) async fn server_entry_for_test(&self, server: &str) -> Value {
+        let route = RouteHandle::detached(1, 1);
+        bind(self, route, Some(plexus())).await;
+        let outcome = call(self, route, request(server)).await;
+        self.on_route_gone(&route).await;
+        success(outcome)
+    }
+}
+
+const SAMPLE_SETTINGS: &str = r#"{"servers":{
+    "no-cwd":{"command":"mcp-example"},
+    "credential-ref":{"command":"mcp-example","args":["--stdio"],"env":{"TOKEN":{"credential_ref":{"vault_ref":"example-token"}}}},
+    "plain-value":{"command":"mcp-example","cwd":"/example/project","env":{"MODE":{"value":"preview"}}}
+}}"#;
+
+#[tokio::test]
+async fn server_entry_vectors_match_handler_bytes() {
+    let handler = AdapterHandler::new(ServerRegistry::default());
+    apply(&handler, SAMPLE_SETTINGS).await;
+    let admitted = RouteHandle::detached(1, 1);
+    let refused = RouteHandle::detached(2, 1);
+    bind(&handler, admitted, Some(plexus())).await;
+    bind(&handler, refused, Some(Principal::Direct)).await;
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/mcp-server-entry-v1");
+    for (name, route, server) in [
+        ("no-cwd", admitted, "no-cwd"),
+        ("credential-ref", admitted, "credential-ref"),
+        ("plain-value", admitted, "plain-value"),
+        ("server-not-configured", admitted, "missing"),
+        ("caller-refused", refused, "credential-ref"),
+    ] {
+        let body = match call(&handler, route, request(server)).await {
+            HandlerOutcome::Response(body) => body,
+            HandlerOutcome::Error { code, message } => {
+                serde_json::to_vec(&ErrorBody::new(code, message)).unwrap()
+            }
+            outcome => panic!("unexpected outcome for {name}: {outcome:?}"),
+        };
+        let path = directory.join(format!("{name}.json"));
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            fs::write(&path, &body).unwrap();
+        } else {
+            assert_eq!(body, fs::read(&path).unwrap(), "bytes changed: {name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn server_entry_digest_ignores_access_and_folders() {
+    let handler = AdapterHandler::new(ServerRegistry::default());
+    apply(&handler, r#"{"servers":{"demo":{"command":"mcp-example","access":"folders_internet","folders":["/home/demo/a","/home/demo/b"]}}}"#).await;
+    let before = handler.server_entry_for_test("demo").await;
+    apply(&handler, r#"{"servers":{"demo":{"command":"mcp-example","access":"folders_offline","folders":["/home/demo/a","/home/demo/b"]}}}"#).await;
+    let narrower_access = handler.server_entry_for_test("demo").await;
+    assert_eq!(
+        narrower_access["server_digest"], before["server_digest"],
+        "narrowing Access must not change the digest"
+    );
+    apply(&handler, r#"{"servers":{"demo":{"command":"mcp-example","access":"folders_offline","folders":["/home/demo/a"]}}}"#).await;
+    let fewer_folders = handler.server_entry_for_test("demo").await;
+    assert_eq!(
+        fewer_folders["server_digest"], before["server_digest"],
+        "removing a folder must not change the digest"
+    );
+    assert_eq!(
+        fewer_folders["entry"],
+        json!({"command":"mcp-example","args":[],"env":{}})
+    );
+}
+
+#[tokio::test]
+async fn server_entry_digest_is_canonical_and_omits_unset_cwd() {
+    let handler = AdapterHandler::new(ServerRegistry::default());
+    apply(&handler, r#"{"servers":{"demo":{"env":{"Z":{"value":"two"},"A":{"value":"one"}},"command":"mcp-example","args":["--stdio","demo"]}}}"#).await;
+    let first = handler.server_entry_for_test("demo").await;
+    assert_eq!(
+        first["server_digest"],
+        "173c3d5fd426217005292b31b5b474d2682d4d74eb8a8e4e8aa5c486f560d6bc"
+    );
+    assert!(first["entry"].get("cwd").is_none());
+
+    apply(&handler, r#"{"servers":{"demo":{"args":["--stdio","demo"],"command":"mcp-example","env":{"A":{"value":"one"},"Z":{"value":"two"}}}}}"#).await;
+    assert_eq!(handler.server_entry_for_test("demo").await, first);
+
+    apply(&handler, r#"{"servers":{"demo":{"args":["--stdio","demo"],"command":"mcp-example","cwd":"/example/project","env":{"A":{"value":"one"},"Z":{"value":"two"}}}}}"#).await;
+    let with_cwd = handler.server_entry_for_test("demo").await;
+    assert_eq!(with_cwd["entry"]["cwd"], "/example/project");
+    assert_ne!(with_cwd["server_digest"], first["server_digest"]);
+}
+
+#[tokio::test]
+async fn server_entry_admits_only_the_attested_principal_for_the_live_route() {
+    let handler = AdapterHandler::new(ServerRegistry::default());
+    apply(&handler, SAMPLE_SETTINGS).await;
+    let admitted = RouteHandle::detached(1, 1);
+    bind(&handler, admitted, Some(plexus())).await;
+    assert!(matches!(
+        call(&handler, admitted, request("no-cwd")).await,
+        HandlerOutcome::Response(_)
+    ));
+
+    for (index, principal) in [
+        None,
+        Some(Principal::Direct),
+        Some(Principal::Unverified),
+        Some(Principal::Reserved {
+            module_id: "different-module".to_string(),
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Reusing the channel must not inherit admission from its previous route binding.
+        let route = RouteHandle::detached(1, 2 + index as u32);
+        bind(&handler, route, principal).await;
+        let claimed = json!({"op":"mcp.server_entry", "server":"no-cwd", "principal":{"kind":"reserved", "module_id":"plexus"}});
+        assert!(
+            matches!(call(&handler, route, claimed).await, HandlerOutcome::Error { code, .. } if code == "not admitted")
+        );
+    }
+    handler.on_route_gone(&admitted).await;
+    assert!(
+        matches!(call(&handler, admitted, request("no-cwd")).await, HandlerOutcome::Error { code, .. } if code == "not admitted")
+    );
+}
+
+#[tokio::test]
+async fn server_entry_refusals_name_the_bad_field_or_missing_server() {
+    let handler = AdapterHandler::new(ServerRegistry::default());
+    let route = RouteHandle::detached(1, 1);
+    bind(&handler, route, Some(plexus())).await;
+    for (body, field) in [
+        (json!({"op":"mcp.server_entry"}), "server"),
+        (json!({"op":"mcp.server_entry", "server":42}), "server"),
+        (request(""), "server"),
+        (request("../other"), "server"),
+        (request(&"a".repeat(65)), "server"),
+        (
+            json!({"op":"mcp.server_entry", "server":"missing", "command":"not-used"}),
+            "params",
+        ),
+    ] {
+        let outcome = call(&handler, route, body).await;
+        assert!(
+            matches!(outcome, HandlerOutcome::ErrorWithDetail { code, detail, .. } if code == "invalid_params" && detail == json!({"field":field}))
+        );
+    }
+    assert!(
+        matches!(call(&handler, route, request("missing")).await, HandlerOutcome::Error { code, .. } if code == "server_not_configured")
+    );
+}
+
+const SECRET: &str = "secret-returned-only-by-the-resolver";
+
+#[derive(Default)]
+struct TestResolver(AtomicUsize);
+
+#[async_trait]
+impl CredentialResolver for TestResolver {
+    async fn resolve(&self, _: &str) -> Result<String, CredentialResolutionError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(SECRET.to_string())
+    }
+}
+
+#[tokio::test]
+async fn server_entry_returns_the_reference_without_resolving_or_spawning() {
+    let resolver = Arc::new(TestResolver::default());
+    let (registry, warnings) = parse_document(Path::new("fixture.jsonc"), SAMPLE_SETTINGS).unwrap();
+    assert!(warnings.is_empty());
+    let handler = AdapterHandler::with_resolver_in_data_dir(
+        registry,
+        resolver.clone(),
+        LifecycleSettings::default(),
+        PathBuf::new(),
+    );
+    let reply = handler.server_entry_for_test("credential-ref").await;
+    assert!(!reply.to_string().contains(SECRET));
+    assert_eq!(
+        reply["entry"]["env"],
+        json!({"TOKEN":{"credential_ref":{"vault_ref":"example-token"}}})
+    );
+    assert_eq!(resolver.0.load(Ordering::Relaxed), 0);
+    assert_eq!(handler.metrics().snapshot()["spawns_total"], 0);
+}

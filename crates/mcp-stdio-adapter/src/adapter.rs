@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     env,
     ffi::OsString,
     path::PathBuf,
@@ -17,12 +17,12 @@ use subc_client_rs::{
         ConfigDeclareRequest, ConfigReviewReply, ConfigReviewRequest, ConfigState, ConfigView,
     },
     BindDecision, CallOptions, ConsumerOptions, HandlerOutcome, ModuleHandler, RequestCtx,
-    RouteBindRequest, SubcConsumer,
+    RouteBindRequest, RouteHandle, SubcConsumer,
 };
 use subc_protocol::{
     error_codes::MODULE_WARMING,
     session::{HealthReport, HealthStatus},
-    BindIdentity, ModuleHelloAckBody, RouteTarget,
+    BindIdentity, ModuleHelloAckBody, Principal, RouteTarget,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
@@ -41,6 +41,8 @@ use crate::{
     registry::{EnvironmentValue, ServerConfig, ServerRegistry},
     settings::{self, UserSettings},
 };
+
+mod server_entry;
 
 const BAD_REQUEST: &str = "bad_request";
 const SETTINGS_WARMING: &str = "MCP adapter is waiting for its initial settings";
@@ -212,6 +214,7 @@ pub struct AdapterHandler {
     metrics: Arc<HealthMetrics>,
     registry: RwLock<BTreeMap<String, Arc<ConfiguredServer>>>,
     registry_ready: AtomicBool,
+    server_entry_routes: Mutex<HashSet<RouteHandle>>,
     updating: AsyncMutex<()>,
     lifecycle: Arc<ChildLifecycle>,
     user_settings: Option<UserSettings>,
@@ -270,6 +273,7 @@ impl AdapterHandler {
                     .collect(),
             ),
             registry_ready: AtomicBool::new(true),
+            server_entry_routes: Mutex::new(HashSet::new()),
             updating: AsyncMutex::new(()),
             lifecycle: Arc::new(ChildLifecycle::new(metrics, resolver, settings, data_dir)),
             user_settings: None,
@@ -357,13 +361,29 @@ impl AdapterHandler {
         body: &[u8],
         cancel: CancellationToken,
     ) -> HandlerOutcome {
+        self.dispatch_route(None, body, cancel).await
+    }
+
+    async fn dispatch_route(
+        &self,
+        route: Option<RouteHandle>,
+        body: &[u8],
+        cancel: CancellationToken,
+    ) -> HandlerOutcome {
         // A route can reach the handler before the SDK has delivered settings.
         // Never mistake the startup placeholder for an applied, empty registry.
         if !self.registry_ready.load(Ordering::Acquire) {
             return AdapterRefusal::with_detail(MODULE_WARMING, SETTINGS_WARMING, json!({}))
                 .into_handler_outcome();
         }
-        let request = match parse_envelope(body) {
+        let value = match parse_route_json(body) {
+            Ok(value) => value,
+            Err(error) => return error.into_handler_outcome(),
+        };
+        if value.get("op").and_then(Value::as_str) == Some("mcp.server_entry") {
+            return self.server_entry(route, &value);
+        }
+        let request = match parse_envelope(&value) {
             Ok(request) => request,
             Err(error) => return error.into_handler_outcome(),
         };
@@ -459,9 +479,16 @@ impl AdapterHandler {
 
 #[async_trait]
 impl ModuleHandler for AdapterHandler {
-    async fn on_bind(&self, _: &RouteBindRequest) -> BindDecision {
+    async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
         // The SDK automatically retries a warming refusal at route.open.
         if self.registry_ready.load(Ordering::Acquire) {
+            if matches!(&request.principal, Some(Principal::Reserved { module_id }) if module_id == "plexus")
+            {
+                self.server_entry_routes
+                    .lock()
+                    .expect("server entry routes lock")
+                    .insert(request.handle);
+            }
             BindDecision::accept()
         } else {
             BindDecision::reject(MODULE_WARMING, SETTINGS_WARMING)
@@ -469,8 +496,15 @@ impl ModuleHandler for AdapterHandler {
     }
 
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
-        self.route_outcome_with_cancellation(&body, ctx.cancellation_token())
+        self.dispatch_route(Some(ctx.route_handle()), &body, ctx.cancellation_token())
             .await
+    }
+
+    async fn on_route_gone(&self, handle: &RouteHandle) {
+        self.server_entry_routes
+            .lock()
+            .expect("server entry routes lock")
+            .remove(handle);
     }
 
     async fn health(&self) -> HealthReport {
@@ -1648,15 +1682,18 @@ fn success_outcome(
     HandlerOutcome::Response(serde_json::to_vec(&body).expect("route response serializes"))
 }
 
-fn parse_envelope(body: &[u8]) -> Result<RouteRequest, EnvelopeError> {
-    let value: Value = serde_json::from_slice(body).map_err(|_| EnvelopeError::InvalidJson)?;
+fn parse_route_json(body: &[u8]) -> Result<Value, EnvelopeError> {
+    serde_json::from_slice(body).map_err(|_| EnvelopeError::InvalidJson)
+}
+
+fn parse_envelope(value: &Value) -> Result<RouteRequest, EnvelopeError> {
     let object = value
         .as_object()
         .ok_or(EnvelopeError::EnvelopeMustBeObject)?;
     let op = validate_operation(object)?;
     let server = validate_server(object)?;
     let payload = validate_payload(object, op)?;
-    if let Some(field) = find_spawn_shaped_field(&value) {
+    if let Some(field) = find_spawn_shaped_field(value) {
         return Err(EnvelopeError::SpawnShapedField { field });
     }
     Ok(RouteRequest {
@@ -1742,8 +1779,13 @@ mod tests {
     use serde_json::{json, Value};
     use subc_client_rs::{HandlerOutcome, ModuleHandler};
 
-    use super::{parse_envelope, AdapterHandler, EnvelopeError};
+    use super::{parse_route_json, AdapterHandler, EnvelopeError, RouteRequest};
     use crate::registry::parse_document;
+
+    fn parse_envelope(body: &[u8]) -> Result<RouteRequest, EnvelopeError> {
+        let value = parse_route_json(body)?;
+        super::parse_envelope(&value)
+    }
 
     fn handler() -> AdapterHandler {
         let (registry, warnings) = parse_document(

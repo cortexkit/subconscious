@@ -45,6 +45,7 @@ pub(crate) mod doctor_cli;
 #[cfg(test)]
 use doctor_cli::{collect_daemon_triage, TRIAGE_LOG_MAX_BYTES};
 use doctor_cli::{daemon_triage, triage_daemon_log_path, triage_log_fact};
+mod health_cli;
 mod inline_actions;
 mod inline_views;
 mod log_tail;
@@ -2828,7 +2829,7 @@ async fn health(
     } else if inline {
         inline_views::health(modules_array(&value), verbose);
     } else {
-        print_health_table(modules_array(&value), verbose, subc);
+        health_cli::print_health_table(modules_array(&value), verbose, subc);
     }
     Ok(())
 }
@@ -4465,7 +4466,7 @@ fn print_module_table(modules: &[Value], verbose: bool, inline: bool) {
                     ),
                     enabled_word(module.get("enabled").and_then(Value::as_bool)),
                     live_word(module),
-                    terminal_safe_string(&human_health_status(&display_field(module, "health"))),
+                    health_cli::list_health(module),
                     reload_list_marker(module).to_string(),
                     child_memory_cell(module),
                     child_cpu_cell(module),
@@ -4495,7 +4496,7 @@ fn print_module_table(modules: &[Value], verbose: bool, inline: bool) {
             let mut row = vec![
                 terminal_safe_string(&display_field(module, "module_id")),
                 inline_views::status_cell(module, &module_status_text(module), inline),
-                terminal_safe_string(&human_health_status(&display_field(module, "health"))),
+                health_cli::list_health(module),
                 reload_list_marker(module).to_string(),
             ];
             if show_nonce_source {
@@ -4773,6 +4774,12 @@ fn print_status_table(
         if let Some(metrics) = entry.get("metrics").filter(|metrics| !metrics.is_null()) {
             print_headline_metrics(metrics, 1);
         }
+    }
+    if let Some(detail) = health
+        .and_then(health_cli::cached_observed_detail)
+        .or_else(|| health_cli::observed_detail(module))
+    {
+        println!("  observed: {detail}");
     }
 
     if verbose {
@@ -5306,65 +5313,6 @@ fn format_last_exit(module: &Value) -> String {
     match module.get("last_exit_ms").and_then(Value::as_u64) {
         Some(at_ms) => format!("{exit}, {}", format_age_from_epoch_ms_now(at_ms)),
         None => exit,
-    }
-}
-
-fn print_health_table(modules: &[Value], verbose: bool, subc: Option<&Path>) {
-    if modules.is_empty() {
-        println!("no supervised modules");
-        let footer = [next_step(
-            "ck module rescan",
-            "to reconcile configured modules",
-            subc,
-        )];
-        print_help_footer(&footer);
-        return;
-    }
-
-    let id_width = modules
-        .iter()
-        .map(|module| display_field(module, "module_id").chars().count())
-        .max()
-        .unwrap_or(0);
-    let status_width = modules
-        .iter()
-        .map(|module| {
-            human_health_status(&display_field(module, "status"))
-                .chars()
-                .count()
-        })
-        .max()
-        .unwrap_or(0);
-
-    for module in modules {
-        let id = display_field(module, "module_id");
-        let status = human_health_status(&display_field(module, "status"));
-        let mut details = vec![inline_views::health_readable_line(module)];
-        // The module's operator text and the supervisor's counters are shown
-        // only on request.
-        if verbose {
-            details.extend(health_operator_detail(module));
-            let failures = module
-                .get("consecutive_failures")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            details.push(format!("{failures} consecutive failures"));
-            if let Some(action) = module
-                .get("last_action")
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-            {
-                details.push(format!("last action {}", humanize_identifier(action)));
-            }
-            if let Some(age_s) = health_record_age_secs(module) {
-                details.push(format!(
-                    "record {} old",
-                    format_duration(Duration::from_secs(age_s))
-                ));
-            }
-        }
-        let detail = details.join(" · ");
-        println!("{id:<id_width$}  {status:<status_width$}  {detail}");
     }
 }
 

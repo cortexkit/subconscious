@@ -15,7 +15,7 @@ use std::{
 use subc_client_rs::{
     CallOptions, ConnectionState, ConsumerOptions, SubcConsumer, SupervisorListResponse,
 };
-use subc_control::{StderrTail, SupervisorHealthEntry, TerminalHistory};
+use subc_control::{StderrTail, SupervisorHealthReport, TerminalHistory};
 use subc_daemon::daemon_config;
 use subc_os::{host::DiskSpace, ResourceUsage};
 use subc_protocol::{BindIdentity, RouteTarget};
@@ -97,7 +97,7 @@ pub(crate) enum SetEnabledError {
 pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse>;
     fn doctor_capabilities(&self, deadline: Instant) -> RpcResult<BTreeSet<String>>;
-    fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthEntry>>;
+    fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthReport>>;
     fn config_modules(
         &self,
         _deadline: Instant,
@@ -518,12 +518,12 @@ impl DoctorDaemon for SystemDaemon {
         })
     }
 
-    fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthEntry>> {
+    fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthReport>> {
         self.request(deadline, |consumer| async move {
             consumer
-                .supervisor_health()
+                .supervisor_health_reports()
                 .await
-                .map(|response| response.modules)
+                .map(subc_control::SupervisorHealthReports::into_modules)
         })
     }
 

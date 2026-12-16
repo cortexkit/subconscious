@@ -3182,8 +3182,7 @@ mod unix {
             child.stderr_pump = pumps.stderr;
             child.capture_stop = pumps.stop;
             let snapshot = &module.inner.snapshot;
-            set_running(snapshot, &child, module_id, &runtime.spawn_events)
-                .map_err(io::Error::other)?;
+            set_running(snapshot, &child, module_id, &runtime).map_err(io::Error::other)?;
             self.process_liveness
                 .track(module_id.clone(), snapshot.clone());
             registration.ready();
@@ -5510,6 +5509,15 @@ mod unix {
                 )
                 .await
                 .unwrap();
+            let adopted = handle.get(id).unwrap().status().unwrap();
+            let observed = handle
+                .observed_health(id, adopted.spawned_at_ms, adopted.spawn_generation)
+                .unwrap();
+            assert_eq!(observed.state, subc_control::ObservedHealthState::Ok);
+            assert_eq!(
+                observed.counts,
+                subc_control::ObservedReplyCounts::default()
+            );
             let (router, auth, info) = wire_router(&registry, &handle);
             let path = scratch.join("s");
             let listener = BoundLocalListener::Unix {

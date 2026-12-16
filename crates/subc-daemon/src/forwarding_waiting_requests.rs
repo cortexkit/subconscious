@@ -115,7 +115,7 @@ impl ChannelFlow {
                 if let Ok(permit) = self.sem.try_acquire() {
                     permit.forget();
                     let subscription = frame.header.flags.is_subscription();
-                    state.credits.acquire(corr, subscription, false);
+                    self.record_credit(&mut state.credits, corr, subscription, false);
                     return LegacyArrival::Forward {
                         frame,
                         credited: true,

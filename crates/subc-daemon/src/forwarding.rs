@@ -27,13 +27,14 @@ use subc_control::{
 use subc_protocol::{
     manifest::Concurrency,
     session::{LiveRoot, ModuleControlResponse, ModuleControlResponseToModule},
-    ErrorBody, Flags, FrameType, Principal, Priority,
+    BindIdentity, ErrorBody, Flags, FrameType, Principal, Priority,
 };
 use tokio::sync::{oneshot, Semaphore};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use crate::spawn_authority::ApprovedDeclarations;
+use crate::supervise::observed_health::{RouteSignal, Traffic};
 use crate::{
     control::{RouteBindBreakers, RouteBindConcurrency},
     observability::DaemonCounters,
@@ -639,7 +640,7 @@ struct PendingRouteBindRelayEntry {
     /// The scope admitted at `route.open`, with the tag captured then. Commit
     /// compares it with the published tag.
     scope: Option<BoundScope>,
-    harness: String,
+    identity: BindIdentity,
     build_class: Option<String>,
     operator_app: Option<crate::operator_apps::OperatorAppStamp>,
     /// The opener's spawn and epoch, captured once at `route.open` admission
@@ -716,6 +717,7 @@ pub(crate) struct ModuleHelloAck<'a> {
 
 #[derive(Debug, Default)]
 struct ForwardingInner {
+    observed_traffic: Arc<Traffic>,
     upgrade_fenced: bool,
     operator_confirms: Arc<crate::operator_confirm::OperatorConfirms>,
     daemon_draining: bool,
@@ -1634,7 +1636,7 @@ impl ForwardingTable {
         principal: Principal,
         scope: Option<BoundScope>,
         project_root: Option<ProjectRootId>,
-        harness: String,
+        identity: BindIdentity,
         build_class: Option<String>,
         operator_app: Option<crate::operator_apps::OperatorAppStamp>,
         authority: RouteAuthority,
@@ -1661,7 +1663,7 @@ impl ForwardingTable {
             principal,
             scope,
             project_root,
-            harness,
+            identity,
             build_class,
             operator_app,
             authority,
@@ -1713,7 +1715,7 @@ impl ForwardingTable {
             Principal::Direct,
             None,
             None,
-            String::new(),
+            BindIdentity::new("", ""),
             None,
             None,
             RouteAuthority::default(),
@@ -1909,7 +1911,7 @@ impl ForwardingTable {
         principal: Principal,
         scope: Option<BoundScope>,
         project_root: Option<ProjectRootId>,
-        harness: String,
+        identity: BindIdentity,
         build_class: Option<String>,
         operator_app: Option<crate::operator_apps::OperatorAppStamp>,
         authority: RouteAuthority,
@@ -2048,7 +2050,7 @@ impl ForwardingTable {
                     .then_some(DEFAULT_MODULE_MANAGED_WATCH_WINDOW),
                 principal,
                 scope,
-                harness,
+                identity,
                 build_class,
                 operator_app,
                 caller_authority: authority.caller,
@@ -4245,6 +4247,19 @@ fn commit_route_locked(
         .filter(|module| module.endpoint == reservation.module_key.endpoint)
         .cloned()
         .ok_or(ForwardingError::StaleModuleEndpoint)?;
+    let harness = pending.identity.harness.clone();
+    let flow = inner.observed_traffic.track_route(
+        reservation.module_key.endpoint,
+        pending.identity,
+        |signal| {
+            ChannelFlow::observed_route(
+                pending.request_window,
+                pending.busy_refusals,
+                pending.watch_window,
+                signal,
+            )
+        },
+    );
     let binding = Arc::new(RouteBinding {
         client_connection_id: reservation.client_key.connection_id,
         client_sink: pending.client_sink,
@@ -4258,16 +4273,12 @@ fn commit_route_locked(
         module_channel: reservation.module_key.channel,
         module_epoch: reservation.module_epoch,
         principal: pending.principal,
-        harness: pending.harness,
+        harness,
         build_class: pending.build_class,
         operator_app: pending.operator_app,
         project_root: reservation.project_root.clone(),
         bound_at: Instant::now(),
-        flow: Arc::new(if pending.busy_refusals {
-            ChannelFlow::with_admission(pending.request_window, true, pending.watch_window)
-        } else {
-            ChannelFlow::new(pending.request_window)
-        }),
+        flow,
         scope: pending.scope,
         caller_authority: pending.caller_authority,
         target_authority: pending.target_authority.pair().cloned(),
@@ -4583,6 +4594,7 @@ fn remove_module_connection_locked(
 
 mod credit_ledger;
 mod stalled_cancels;
+pub(crate) use credit_ledger::is_terminal_frame;
 use credit_ledger::CreditLedger;
 pub(crate) use stalled_cancels::StalledCancels;
 
@@ -4611,6 +4623,7 @@ pub(crate) use waiting_requests::WAITING_REQUESTS_PER_ROUTE;
 /// Per-channel request-credit accounting shared by the client and module route halves.
 #[derive(Debug)]
 pub(crate) struct ChannelFlow {
+    observed: Option<Arc<RouteSignal>>,
     sem: Semaphore,
     window: usize,
     busy_refusals: bool,
@@ -4626,13 +4639,10 @@ pub(crate) struct ChannelFlow {
 }
 
 impl ChannelFlow {
-    pub(crate) fn new(window: usize) -> Self {
-        Self::with_admission(window, false, None)
-    }
-
     fn with_admission(window: usize, busy_refusals: bool, watch_window: Option<usize>) -> Self {
         debug_assert!(window > 0, "flow-control window must be non-zero");
         Self {
+            observed: None,
             sem: Semaphore::new(window),
             window,
             busy_refusals,
@@ -4683,7 +4693,7 @@ impl ChannelFlow {
         } else {
             None
         };
-        state.credits.acquire(corr, subscription, watch.is_some());
+        self.record_credit(&mut state.credits, corr, subscription, watch.is_some());
         total.forget();
         if let Some(watch) = watch {
             watch.forget();
@@ -4725,7 +4735,7 @@ impl ChannelFlow {
         if state.closed {
             return Err(ChannelFlowClosed);
         }
-        state.credits.acquire(corr, subscription, false);
+        self.record_credit(&mut state.credits, corr, subscription, false);
         permit.forget();
         Ok(())
     }
@@ -4796,7 +4806,7 @@ impl ChannelFlow {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.closed = true;
+        self.mark_closed(&mut state);
         self.sem.close();
         if let Some(sem) = &self.watch_sem {
             sem.close();
@@ -4809,7 +4819,7 @@ impl ChannelFlow {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.closed = true;
+        self.mark_closed(&mut state);
         state.credits.close_cancel_tracking();
         self.sem.close();
         if let Some(sem) = &self.watch_sem {
@@ -4971,41 +4981,6 @@ mod tests {
 
     use super::*;
     use tokio::sync::mpsc;
-
-    #[test]
-    fn ordinary_long_running_request_is_not_excluded_from_drain() {
-        let mut ledger = CreditLedger::default();
-        ledger.acquire(1, false, false);
-
-        assert_eq!(ledger.capture_subscription_exclusions(), 0);
-        assert_eq!(ledger.drain_in_flight(), 1);
-    }
-
-    #[test]
-    fn bit_set_subscription_is_excluded_and_counted() {
-        let mut ledger = CreditLedger::default();
-        ledger.acquire(1, true, false);
-
-        assert_eq!(ledger.capture_subscription_exclusions(), 1);
-        assert_eq!(ledger.drain_in_flight(), 0);
-    }
-
-    #[test]
-    fn subscription_opened_after_drain_snapshot_is_not_excluded() {
-        let mut ledger = CreditLedger::default();
-        ledger.acquire(1, true, false);
-        assert_eq!(ledger.capture_subscription_exclusions(), 1);
-
-        ledger.acquire(2, true, false);
-
-        assert_eq!(ledger.drain_in_flight(), 1);
-    }
-
-    #[test]
-    fn drain_with_no_subscriptions_reports_zero_excluded() {
-        let mut ledger = CreditLedger::default();
-        assert_eq!(ledger.capture_subscription_exclusions(), 0);
-    }
 
     fn test_hello_ack(corr: u64) -> Frame {
         Frame::build(
@@ -5624,7 +5599,7 @@ mod tests {
                 Principal::Direct,
                 None,
                 None,
-                "fixture".into(),
+                BindIdentity::new("fixture", ""),
                 None,
                 None,
                 RouteAuthority::default(),
@@ -6620,7 +6595,7 @@ mod swap_slot_tests {
                     Principal::Direct,
                     None,
                     None,
-                    "test".into(),
+                    BindIdentity::new("test", ""),
                     None,
                     None,
                     RouteAuthority {
@@ -6680,7 +6655,7 @@ mod swap_slot_tests {
                     Principal::Direct,
                     None,
                     None,
-                    "test".into(),
+                    BindIdentity::new("test", ""),
                     None,
                     None,
                     RouteAuthority {

@@ -61,6 +61,9 @@ impl Samples {
                         "control_usage" if value["elapsed_ms"].is_number() => {
                             value["elapsed_ms"] = json!(50);
                         }
+                        "observed" if value["since_ms"].is_u64() => {
+                            value["since_ms"] = json!(AT);
+                        }
                         "spawned_from" if value.is_string() => {
                             *value = json!("/example/bin/reed-worker")
                         }

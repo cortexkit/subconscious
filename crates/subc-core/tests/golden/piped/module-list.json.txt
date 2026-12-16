@@ -30,6 +30,18 @@ exit: Some(0)
       "live": true,
       "max_restarts": 3,
       "module_id": "pin-alpha",
+      "observed": {
+        "counts": {
+          "distinct_callers": 0,
+          "enforced": false,
+          "exceeds_threshold": false,
+          "usual_error_share": 0.0,
+          "window_errors": 0,
+          "window_replies": 0
+        },
+        "since_ms": "<timestamps>",
+        "state": "ok"
+      },
       "pending_reload": {
         "image": {
           "evidence": {

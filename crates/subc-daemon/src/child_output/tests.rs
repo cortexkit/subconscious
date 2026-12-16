@@ -40,6 +40,13 @@ async fn closing_capture_control_releases_pipes_with_live_writers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_exits_with_a_stalled_sink_and_reports_drops() {
     let dir = ScratchDir::new("module-output-stall");
+    let input = dir.join("input.txt");
+    // A fixed file gives the child the exact bytes without a process generating output in a loop.
+    std::fs::write(
+        &input,
+        "a line long enough to fill a pipe with many more lines behind it\n".repeat(131072),
+    )
+    .unwrap();
     let path = dir.join("child.stderr.log");
     let sink = ChildOutputSink::open(&path, cortexkit_log::Retention::default()).unwrap();
     let ChildOutputSink::File {
@@ -52,7 +59,8 @@ async fn child_exits_with_a_stalled_sink_and_reports_drops() {
     let held = held_sink.lock().unwrap();
     let ring = Arc::new(Mutex::new(StderrRing::new(Default::default())));
     let mut child = tokio::process::Command::new("/bin/sh")
-        .args(["-c", "yes 'a line long enough to fill a pipe with many more lines behind it' | head -n 131072 >&2"])
+        .args(["-c", "exec /bin/cat \"$1\" >&2", "cat-to-stderr"])
+        .arg(&input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)

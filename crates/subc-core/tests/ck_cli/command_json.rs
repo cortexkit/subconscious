@@ -9,6 +9,106 @@ use subc_protocol::ErrorBody;
 const MODULE_ID: &str = "fixture-module";
 const READ_TIMEOUT: &str = "timed out after 10s waiting for a frame";
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn observed_health_is_visible_in_health_list_and_status_and_passes_through_json() {
+    let detail = "no replies for 1 minute; 5 calls waiting";
+    let observed = json!({"state":"unhealthy", "reason":"no_replies", "detail":detail,
+        "since_ms":60000, "module_status":"ok", "counts":subc_control::ObservedReplyCounts::default()});
+    let health_step = || {
+        ScriptedControlStep {
+        expected: ClientControlRequest::SupervisorHealth {},
+        action: ScriptedControlAction::ReplyHealthReports(serde_json::from_value(json!({
+            "op":"supervisor.health", "generation":1, "modules":[{
+                "module_id":MODULE_ID, "status":"failing", "consecutive_failures":0, "observed":observed
+            }]
+        })).unwrap()),
+    }
+    };
+    let list_step_with_observation = || {
+        let mut row = scripted_supervisor_entry(MODULE_ID, Some(0));
+        row.health = subc_control::SupervisorHealthStatus::Failing;
+        row.observed = Some(serde_json::from_value(observed.clone()).unwrap());
+        list_step(ScriptedControlAction::Reply(Box::new(
+            ClientControlResponse::SupervisorList {
+                generation: 1,
+                modules: vec![row],
+                daemon: None,
+                agent_commands: None,
+            },
+        )))
+    };
+    let reply = |expected, value| ScriptedControlStep {
+        expected,
+        action: ScriptedControlAction::Reply(Box::new(serde_json::from_value(value).unwrap())),
+    };
+    let status_steps = || {
+        vec![
+            list_step_with_observation(),
+            health_step(),
+            reply(
+                ClientControlRequest::ServerDescribe {},
+                json!({
+                    "op":"server.describe", "protocol_ver":subc_protocol::PROTOCOL_VERSION,
+                    "subc_ops":[], "capabilities":[], "connected_clients":1
+                }),
+            ),
+            reply(
+                ClientControlRequest::CatalogList { module_id: None },
+                json!({
+                    "op":"catalog.list", "generation":1, "modules":[], "subc_ops":[]
+                }),
+            ),
+        ]
+    };
+    let mut plain_status = status_steps();
+    plain_status.push(reply(ClientControlRequest::SupervisorProvenance { module_id: Some(MODULE_ID.into()) }, json!({
+        "op":"supervisor.provenance", "modules":[],
+        "daemon":{"daemon_build":{}, "daemon_observed":{"running_image":{"status":"unavailable", "reason":"not_running"}}}
+    })));
+    let mut daemon = ScriptedDaemon::start_sessions(
+        "observed-health",
+        vec![
+            vec![health_step()],
+            vec![health_step()],
+            vec![list_step_with_observation()],
+            vec![list_step_with_observation()],
+            plain_status,
+            status_steps(),
+        ],
+    )
+    .await;
+    let path = &daemon.connection_file_path;
+    let health = ck_with_subc(path, ["health"]);
+    assert_exit(&health, 0);
+    let health = text(&health.stdout);
+    assert!(
+        health
+            .lines()
+            .any(|line| line.trim() == format!("observed: {detail}")),
+        "{health}"
+    );
+    let health = assert_json_success(ck_with_subc(path, ["--json", "health"]));
+    assert_eq!(health["modules"][0]["status"], "failing");
+    assert_eq!(health["modules"][0]["observed"], observed);
+    let list = ck_with_subc(path, ["module", "list"]);
+    assert_exit(&list, 0);
+    let list = text(&list.stdout);
+    assert!(list.contains(&format!("failing: {detail}")), "{list}");
+    let list = assert_json_success(ck_with_subc(path, ["--json", "module", "list"]));
+    assert_eq!(list["modules"][0]["health"], "failing");
+    assert_eq!(list["modules"][0]["observed"], observed);
+    let status = ck_with_subc(path, ["module", "status", MODULE_ID]);
+    assert_exit(&status, 0);
+    assert!(text(&status.stdout).contains(&format!("observed: {detail}")));
+    let status = assert_json_success(ck_with_subc(
+        path,
+        ["--json", "module", "status", MODULE_ID],
+    ));
+    assert_eq!(status["module"]["observed"], observed);
+    assert_eq!(status["health"]["observed"], observed);
+    daemon.assert_complete().await;
+}
+
 fn list_step(action: ScriptedControlAction) -> ScriptedControlStep {
     ScriptedControlStep {
         expected: ClientControlRequest::SupervisorList {},

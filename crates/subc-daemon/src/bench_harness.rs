@@ -160,7 +160,7 @@ pub async fn build_bench_forwarding_setup(
                     Principal::Direct,
                     None,
                     None,
-                    "bench".into(),
+                    subc_protocol::BindIdentity::new("bench", client_index.to_string()),
                     None,
                     None,
                     Default::default(),

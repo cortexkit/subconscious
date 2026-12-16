@@ -396,6 +396,7 @@ pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation 
             }
         }
         (Layer::Module, "module.not_serving") => P::say(format!("{owner} isn't accepting requests")).run(module_status()),
+        (Layer::Module, "module.observed_unhealthy") => P::say(&finding.summary).run(module_status()),
         (Layer::Module, "module.daemon_unavailable") => P::say("Module status isn't available because the daemon didn't answer"),
         (Layer::ModuleProgram, "module_program.connection_override") => P::say("Local module checks were skipped because you selected a different connection"),
         (Layer::ModuleProgram, "module_program.config_unreadable") => P::say("Couldn't read the module settings needed to run local checks").run("ck daemon lint"),

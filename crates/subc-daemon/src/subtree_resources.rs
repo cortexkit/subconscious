@@ -207,8 +207,11 @@ impl Target {
     )> {
         #[cfg(test)]
         if matches!(self, Self::Held(_)) {
-            self.clone()
-                .read(Instant::now() + READ_TIMEOUT, &AtomicU64::new(0));
+            self.clone().read(
+                Instant::now() + READ_TIMEOUT,
+                &AtomicU64::new(0),
+                Instant::now(),
+            );
             return Some((
                 subc_control::TreeReading::new(
                     0,
@@ -272,10 +275,10 @@ impl Target {
     }
 
     #[cfg(test)]
-    fn read(self, deadline: Instant, counted: &AtomicU64) -> SubtreeReading {
+    fn read(self, deadline: Instant, counted: &AtomicU64, now: Instant) -> SubtreeReading {
         #[cfg(not(any(test, target_os = "linux", windows)))]
         let _ = counted;
-        if Instant::now() >= deadline {
+        if now >= deadline {
             return SubtreeReading::unavailable("timeout");
         }
         match self {
@@ -358,6 +361,11 @@ fn unavailable(error: &std::io::Error) -> SubtreeReading {
 
 #[cfg(test)]
 pub(crate) async fn read(targets: Vec<Target>) -> Vec<SubtreeReading> {
+    read_with_clock(targets, Instant::now).await
+}
+
+#[cfg(test)]
+async fn read_with_clock(targets: Vec<Target>, now: fn() -> Instant) -> Vec<SubtreeReading> {
     // Pipeline-budget fixtures must not compete with unrelated native process
     // walks in the daemon-wide pool; admission pressure is tested separately.
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_READERS));
@@ -368,7 +376,7 @@ pub(crate) async fn read(targets: Vec<Target>) -> Vec<SubtreeReading> {
     // later modules are queued behind earlier work in this list.
     for (index, target) in pending.by_ref().take(MAX_READERS) {
         let slots = Arc::clone(&slots);
-        tasks.spawn(async move { (index, read_target(target, slots).await) });
+        tasks.spawn(async move { (index, read_target(target, slots, now).await) });
     }
     while let Some(result) = tasks.join_next().await {
         if let Ok((index, reading)) = result {
@@ -376,22 +384,26 @@ pub(crate) async fn read(targets: Vec<Target>) -> Vec<SubtreeReading> {
         }
         if let Some((index, target)) = pending.next() {
             let slots = Arc::clone(&slots);
-            tasks.spawn(async move { (index, read_target(target, slots).await) });
+            tasks.spawn(async move { (index, read_target(target, slots, now).await) });
         }
     }
     readings
 }
 
 #[cfg(test)]
-async fn read_target(target: Target, slots: Arc<tokio::sync::Semaphore>) -> SubtreeReading {
+async fn read_target(
+    target: Target,
+    slots: Arc<tokio::sync::Semaphore>,
+    now: fn() -> Instant,
+) -> SubtreeReading {
     if matches!(target, Target::Unavailable(_)) {
-        return target.read(Instant::now() + READ_TIMEOUT, &AtomicU64::new(u64::MAX));
+        return target.read(now() + READ_TIMEOUT, &AtomicU64::new(u64::MAX), now());
     }
     let counted = Arc::new(AtomicU64::new(u64::MAX));
     let worker_count = Arc::clone(&counted);
     bounded_with_slots(
-        Instant::now() + READ_TIMEOUT,
-        move |deadline| target.read(deadline, &worker_count),
+        now() + READ_TIMEOUT,
+        move |deadline| target.read(deadline, &worker_count, now()),
         move |reason| {
             let mut reading = SubtreeReading::unavailable(reason);
             let count = counted.load(Ordering::Relaxed);
@@ -401,6 +413,7 @@ async fn read_target(target: Target, slots: Arc<tokio::sync::Semaphore>) -> Subt
             reading
         },
         slots,
+        now,
     )
     .await
 }
@@ -460,7 +473,15 @@ pub(crate) async fn bounded<T: Send + 'static>(
 ) -> T {
     static SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
     let slots = SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_READERS)));
-    bounded_with_slots(deadline, read, unavailable, Arc::clone(slots)).await
+    bounded_with_slots(
+        deadline,
+        read,
+        unavailable,
+        Arc::clone(slots),
+        #[cfg(test)]
+        Instant::now,
+    )
+    .await
 }
 
 async fn bounded_with_slots<T: Send + 'static>(
@@ -468,8 +489,11 @@ async fn bounded_with_slots<T: Send + 'static>(
     read: impl FnOnce(Instant) -> T + Send + 'static,
     unavailable: impl Fn(&'static str) -> T,
     slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(test)] now: fn() -> Instant,
 ) -> T {
-    if Instant::now() >= deadline {
+    #[cfg(not(test))]
+    let now = Instant::now;
+    if now() >= deadline {
         tracing::debug!(
             cause = "deadline",
             phase = "before_admission",
@@ -478,7 +502,7 @@ async fn bounded_with_slots<T: Send + 'static>(
         return unavailable("timeout");
     }
     let Ok(Ok(permit)) = tokio::time::timeout(
-        deadline.saturating_duration_since(Instant::now()),
+        deadline.saturating_duration_since(now()),
         slots.acquire_owned(),
     )
     .await
@@ -490,7 +514,7 @@ async fn bounded_with_slots<T: Send + 'static>(
         );
         return unavailable("timeout");
     };
-    if Instant::now() >= deadline {
+    if now() >= deadline {
         tracing::debug!(
             cause = "deadline",
             phase = "after_admission",
@@ -503,9 +527,9 @@ async fn bounded_with_slots<T: Send + 'static>(
         // caller times out. A stuck filesystem cannot grow the thread pool.
         let _permit = permit;
         let reading = read(deadline);
-        (reading, Instant::now())
+        (reading, now())
     });
-    match tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), task).await {
+    match tokio::time::timeout(deadline.saturating_duration_since(now()), task).await {
         // A delayed runtime poll must not let a completed but overdue read
         // win the race against the timer.
         Ok(Ok((reading, finished))) if finished < deadline => reading,
@@ -619,26 +643,41 @@ mod tests {
         assert_eq!(readings[1], SubtreeReading::process_sum(1, None, 1));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn later_targets_start_with_a_fresh_budget() {
         let _guard = fault_read_guard().await;
         let mut targets = Vec::new();
-        let mut releasers = tokio::task::JoinSet::new();
-        for _ in 0..6 {
-            let (target, release, started) = held();
-            targets.push(target);
-            releasers.spawn(async move {
+        let waves: Vec<_> = (0..3)
+            .map(|_| {
+                std::array::from_fn::<_, MAX_READERS, _>(|_| {
+                    let (target, release, started) = held();
+                    targets.push(target);
+                    (started, release)
+                })
+            })
+            .collect();
+        // Use the paused clock for both the async timeout and the blocking
+        // worker's deadline checks. Held workers inhibit Tokio's auto-advance.
+        let readings = tokio::spawn(read_with_clock(targets, || {
+            tokio::time::Instant::now().into_std()
+        }));
+        for wave in waves {
+            let mut releases = Vec::new();
+            for (started, release) in wave {
                 started.await.unwrap();
-                tokio::time::sleep(READ_TIMEOUT / 2).await;
+                releases.push(release);
+            }
+            // Advance only after both targets enter the pipeline. Three timely
+            // waves consume more than one budget without spending wall time.
+            tokio::time::advance(READ_TIMEOUT / 2).await;
+            for release in releases {
                 release.send(()).unwrap();
-            });
+            }
         }
-        // Three waves of individually timely reads exceed a single budget.
-        let readings = read(targets).await;
-        while let Some(result) = releasers.join_next().await {
-            result.unwrap();
-        }
-        assert_eq!(readings, vec![SubtreeReading::process_sum(1, None, 1); 6]);
+        assert_eq!(
+            readings.await.unwrap(),
+            vec![SubtreeReading::process_sum(1, None, 1); 6]
+        );
     }
 
     #[tokio::test]

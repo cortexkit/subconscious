@@ -195,6 +195,8 @@ this document. No table truncation or terminal escaping changes JSON data.
 drain budget, exit/retry/resource data, and pending-reload evidence when the
 daemon supplies them. The JSON is the roster, not the joined ckni plain table;
 it does not invent PID, uptime or build fields from other sources.
+`health` is the effective health; rows pass through the daemon's optional
+[`observed`](control-plane.md#observed-module-health) member.
 
 ### `ck.hub.move/v1`
 
@@ -295,6 +297,10 @@ A health record carries `module_id`, `status` and optional summary, detail,
 metrics, probe timing, counts and policy fields. `summary` is the module's
 plain sentence for people; `detail` is its operator note. Metrics retain the module's own JSON
 shape and units. An empty roster produces `modules:[]`.
+The optional `observed` object contains `state`, `since_ms`, `counts`, and for
+an observed failure, `reason` and `detail`. `status` is effective health. When
+an observation overrides the module's report, `observed.module_status` preserves
+the original status. See [observed module health](control-plane.md#observed-module-health).
 
 ### `ck.health.detail/v1`
 
@@ -324,6 +330,7 @@ the latest matching terminal record's disposition detail, when available. A
 module missing from the supervisor is refused.
 The catalog record describes wire registration/readiness and may be absent
 even when a process is running.
+The `module` and `health` records retain their optional `observed` members.
 
 ### `ck.module.logs/v1`
 
@@ -549,6 +556,10 @@ reason:string|null, dropped_lines:number|null, truncated:boolean, entries:[TailE
 Finding previews have at most five log lines per module. Full tails are bounded
 to 20 lines per module; daemon tails share a 64 KiB request budget. Local log
 tails read at most 8,000 bytes from the end of each active file.
+
+A daemon-observed module failure yields an error finding with ID
+`module.observed_unhealthy`. The summary gives the reason in plain words and
+`evidence.observed` carries the observation, including its reason code and counts.
 
 - Stderr tail statuses: `captured`, `incomplete`, `not_captured`, `unknown`,
   `request_failed`, `request_timed_out`. The reason carries the daemon's capture

@@ -960,6 +960,7 @@ impl LockedStack<'_> {
                     degraded_notes = Some(
                         host.cached_health(limit)
                             .into_iter()
+                            .map(subc_control::SupervisorHealthReport::into_entry)
                             .filter(|entry| entry.status == SupervisorHealthStatus::Degraded)
                             .filter_map(|entry| Some((entry.module_id, entry.detail?)))
                             .collect(),

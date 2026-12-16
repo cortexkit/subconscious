@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use subc_client_rs::SupervisorListResponse;
 use subc_control::{
     DaemonResources, StderrCaptureState, StderrTail, StderrTailEntry, SupervisorEntry,
-    SupervisorHealthEntry, SupervisorHealthStatus as Health, TerminalDisposition, TerminalEntry,
+    SupervisorHealthReport, SupervisorHealthStatus as Health, TerminalDisposition, TerminalEntry,
     TerminalExitKind, TerminalHistory,
 };
 use subc_os::{host::DiskSpace, MemoryKind, ResourceUsage};
@@ -366,7 +366,7 @@ struct FakeDaemon {
     list: Reply,
     list_gate: Option<Arc<Gate>>,
     health: Reply,
-    health_data: Vec<SupervisorHealthEntry>,
+    health_data: Vec<SupervisorHealthReport>,
     settings: Vec<subc_control::config::ConfigModule>,
     callosum_devices: Option<serde_json::Value>,
     terminal: Reply,
@@ -412,7 +412,7 @@ impl DoctorDaemon for FakeDaemon {
         })
     }
 
-    fn health(&self, _: Instant) -> RpcResult<Vec<SupervisorHealthEntry>> {
+    fn health(&self, _: Instant) -> RpcResult<Vec<SupervisorHealthReport>> {
         self.record("health", "");
         self.health.with(|| self.health_data.clone())
     }
@@ -2076,6 +2076,37 @@ fn admission_and_list_health_and_not_serving_use_the_right_inputs() {
 }
 
 #[test]
+fn observed_failure_is_an_error_with_evidence_even_without_a_probe() {
+    let mut host = Fixture::new("doctor-observed-health");
+    let mut row = module("sample", "running");
+    assert!(row.last_probe_ms.is_none());
+    let observed = json!({
+        "state": "unhealthy", "reason": "no_replies", "since_ms": 60000,
+        "detail": "no replies for 1 minute; 5 calls waiting", "module_status": "unknown",
+        "counts": subc_control::ObservedReplyCounts::default(),
+    });
+    row.health = Health::Failing;
+    host.set_daemon(FakeDaemon {
+        modules: vec![row],
+        health_data: vec![serde_json::from_value(json!({
+            "module_id":"sample", "status":"failing", "consecutive_failures":0,
+            "observed": observed,
+        }))
+        .unwrap()],
+        ..FakeDaemon::default()
+    });
+    let result = execute(host);
+    let found = finding(&result, "module.observed_unhealthy");
+    assert_eq!(found.severity, Severity::Error);
+    assert_eq!(
+        found.summary,
+        "Module sample: no replies for 1 minute; 5 calls waiting"
+    );
+    assert_eq!(found.evidence["observed"], observed);
+    assert!(!ids(&result).contains(&"module.unhealthy"));
+}
+
+#[test]
 fn intentionally_disabled_modules_ignore_stale_health_crashes_and_tail_timeouts() {
     let mut host = Fixture::new("doctor-disabled-modules");
     let disabled = |id, configured| {
@@ -2086,6 +2117,14 @@ fn intentionally_disabled_modules_ignore_stale_health_crashes_and_tail_timeouts(
         row.last_probe_ms = Some(42);
         row.restart_count = Some(3);
         row.restart_window_secs = Some(600);
+        row.observed = Some(
+            serde_json::from_value(json!({
+                "state": "unhealthy", "reason": "restart_loop", "since_ms": 60000,
+                "detail": "restarted 2 times in 4 minutes: process crashed",
+                "counts": subc_control::ObservedReplyCounts::default(),
+            }))
+            .unwrap(),
+        );
         row
     };
     host.set_daemon(FakeDaemon {

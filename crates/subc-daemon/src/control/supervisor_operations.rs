@@ -475,12 +475,20 @@ impl ControlHandler {
                     .map_err(RouterError::Forwarding)?;
             // Keep the retired field for status consumers that display whether
             // the daemon puts launch nonces in the environment.
+            let mut observed = self.supervisor.observed_health(
+                &status.module_id,
+                status.spawned_at_ms,
+                status.spawn_generation,
+            );
+            let health = observed.as_mut().map_or(status.health.status, |entry| {
+                entry.effective_status(status.health.status)
+            });
             let mut entry = SupervisorEntry::new(
                 status.module_id,
                 status.state.to_string(),
                 status.enabled,
                 status.live,
-                status.health.status,
+                health,
             )
             .with_configured_enabled(configured_enabled)
             .with_script(script)
@@ -507,6 +515,7 @@ impl ControlHandler {
             .with_restart_max_backoff_ms(Some(status.restart_max_backoff.as_millis() as u64))
             .with_resources(resources);
             entry.pending = pending;
+            entry.observed = observed;
             entry.accepting_drain = accepting_drain.then_some(true);
             modules.push(entry);
         }
@@ -1023,9 +1032,11 @@ impl ControlHandler {
                         .as_deref().map(|next| if status.process_alive { status.registration_declaration.as_deref().unwrap_or(next) } else { next }) == Some("declared"))
                     .map(|_| format!("{module_id}: HELLO registration_channel is false despite the approved channel declaration"));
                 let capability_detail = append_capability_problem_detail(capability_detail, declaration_warning);
-                Ok(SupervisorHealthEntry {
+                let mut observed = self.supervisor.observed_health(&module_id, status.spawned_at_ms, status.spawn_generation);
+                let effective = observed.as_mut().map_or(status.health.status, |entry| entry.effective_status(status.health.status));
+                Ok(SupervisorHealthReport::new(SupervisorHealthEntry {
                     module_id,
-                    status: status.health.status,
+                    status: effective,
                     detail: append_capability_problem_detail(
                         status.health.detail,
                         capability_detail,
@@ -1038,17 +1049,14 @@ impl ControlHandler {
                     last_action: status.health.last_action,
                     last_action_ms: status.health.last_action_ms,
                     last_probe_ms: status.health.last_probe_ms,
-                })
+                }, observed))
             })
             .collect::<Result<Vec<_>, RouterError>>()?;
-        let response = ClientControlResponse::SupervisorHealth {
-            generation,
-            modules,
-        };
+        let response = SupervisorHealthReports::new(generation, modules);
         Ok(vec![control_response_body_frame(
             &frame,
             &response,
-            "ClientControlResponse::SupervisorHealth",
+            "supervisor.health",
         )?])
     }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.45
+
+- Test against `subc-daemon` 0.68.1.
+
 ## 0.2.44
 
 - Build tests against `subc-daemon` 0.68. No runtime change.

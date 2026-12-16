@@ -80,6 +80,7 @@ pub struct ModuleRegistration {
 struct RegisteredModule {
     registration: ModuleRegistration,
     operation_kinds: CatalogOperationKinds,
+    readiness_changed_at: Option<tokio::time::Instant>,
 }
 
 impl RegisteredModule {
@@ -87,6 +88,7 @@ impl RegisteredModule {
         Self {
             operation_kinds: CatalogOperationKinds::from_roles(&registration.manifest.provides),
             registration,
+            readiness_changed_at: None,
         }
     }
 }
@@ -181,6 +183,7 @@ pub(crate) struct RouteRegistration {
     pub(crate) capabilities: Option<CapabilityDeclarations>,
     pub(crate) roles: Vec<AdmissionRole>,
     pub(crate) ready: bool,
+    pub(crate) readiness_changed_at: Option<tokio::time::Instant>,
     pub(crate) state: ChannelState,
     pub(crate) connection_id: ConnectionId,
 }
@@ -206,6 +209,7 @@ impl From<&ModuleRegistration> for RouteRegistration {
                 })
                 .collect(),
             ready: registration.ready,
+            readiness_changed_at: None,
             state: registration.state,
             connection_id: registration.connection_id,
         }
@@ -764,7 +768,12 @@ impl Registry {
         let mut modules = inner
             .modules
             .values()
-            .map(|entry| Arc::new(RouteRegistration::from(&entry.registration)))
+            .map(|entry| {
+                Arc::new(RouteRegistration {
+                    readiness_changed_at: entry.readiness_changed_at,
+                    ..RouteRegistration::from(&entry.registration)
+                })
+            })
             .collect::<Vec<_>>();
         modules.sort_by(|a, b| a.module_id.cmp(&b.module_id));
         let mut connections: HashMap<_, _> = modules
@@ -1049,6 +1058,9 @@ impl Registry {
             }
         }
         registration.operation_kinds.record_update(&provides)?;
+        if ready.is_some_and(|ready| ready != registration.ready) {
+            registration.readiness_changed_at = Some(tokio::time::Instant::now());
+        }
         let registration = &mut registration.registration;
         registration.manifest.provides = provides;
         if let Some(capabilities) = capabilities {

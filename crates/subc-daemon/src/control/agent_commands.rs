@@ -77,8 +77,8 @@ impl ControlHandler {
         );
     }
 
-    /// Hold at point `stage` when a test asked for it: 0 is before the
-    /// current-launch check, 1 is between that check and the launch read.
+    /// Hold before the current-launch check (0), before the launch read (1),
+    /// or after preparing validation attempt `stage - 2` (zero-based).
     #[cfg(test)]
     fn pause_agent_commands_for_test(&self, stage: u8) {
         let mut slot = self
@@ -89,7 +89,7 @@ impl ControlHandler {
             let (_, (reached, release)) = slot.take().unwrap();
             drop(slot);
             let _ = reached.send(());
-            let _ = release.recv_timeout(Duration::from_secs(5));
+            let _ = release.recv();
         }
     }
 
@@ -207,16 +207,23 @@ impl ControlHandler {
                 )
             });
             return match retained {
-                Err(crate::supervise::ResourceCommitError::Changed) => Ok(vec![control_error_frame(
-                    &frame, "not_supervised", "the declaring module launch changed during retention",
-                )?]),
+                Err(crate::supervise::ResourceCommitError::Changed) => {
+                    Ok(vec![control_error_frame(
+                        &frame,
+                        "not_supervised",
+                        "the declaring module launch changed during retention",
+                    )?])
+                }
                 Ok(Some(retained)) if retained.roots_full => Ok(vec![control_error_frame(
-                    &frame, subc_protocol::error_codes::AGENT_ROOTS_FULL,
+                    &frame,
+                    subc_protocol::error_codes::AGENT_ROOTS_FULL,
                     "live agent command root limit reached; retry unaccepted roots after capacity is available",
                 )?]),
                 Ok(Some(_)) if batch.finished.is_empty() && batch.known.is_none() => {
                     Ok(vec![control_response_body_frame(
-                        &frame, &serde_json::json!({}), "pending agent command acknowledgement",
+                        &frame,
+                        &serde_json::json!({}),
+                        "pending agent command acknowledgement",
                     )?])
                 }
                 _ => Ok(vec![control_error_frame(&frame, "busy", reason)?]),
@@ -252,6 +259,8 @@ impl ControlHandler {
                 }
                 break;
             };
+            #[cfg(test)]
+            self.pause_agent_commands_for_test(2 + attempt);
             let committed = authority.with_current(self, &launch, || {
                 self.resource_tracker.commit_fenced(
                     &id,
@@ -308,8 +317,11 @@ impl ControlHandler {
                 );
             }
             if roots_full {
-                return Ok(vec![control_error_frame(&frame, subc_protocol::error_codes::AGENT_ROOTS_FULL,
-                    "live agent command root limit reached; retry unaccepted roots after capacity is available")?]);
+                return Ok(vec![control_error_frame(
+                    &frame,
+                    subc_protocol::error_codes::AGENT_ROOTS_FULL,
+                    "live agent command root limit reached; retry unaccepted roots after capacity is available",
+                )?]);
             }
             // A successful reply acknowledges valid starts or starts retained
             // pending a complete ownership snapshot. Transient unreadability

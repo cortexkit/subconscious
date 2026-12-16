@@ -1181,6 +1181,9 @@ impl ControlHandler {
         // being restarted and has not registered yet. Nothing has to be
         // restarted for it to serve, so the crash budget does not decide it.
         let expected_back = (code == error_codes::MODULE_WARMING).then_some(true);
+        if expected_back.is_some() {
+            self.supervisor.observe_warming_refusal(module_id);
+        }
         control_error_body_frame(
             frame,
             ErrorBody {
@@ -1415,6 +1418,7 @@ impl ControlHandler {
             // an outage from the caller's side even though its process is up.
             self.route_outages
                 .record_not_serving(&target_module_id, "declared_not_ready");
+            self.supervisor.observe_warming_refusal(&target_module_id);
             // The registered process can declare itself ready without a
             // restart, so an exhausted crash budget does not prevent serving.
             return Ok(vec![control_error_body_frame(
@@ -1936,7 +1940,7 @@ impl ControlHandler {
                 principal.clone(),
                 bound_scope,
                 project_root,
-                identity.harness.clone(),
+                identity.clone(),
                 build_class,
                 None,
                 crate::forwarding::RouteAuthority {

@@ -22,6 +22,7 @@ fn admit_route(
                         capabilities: registration.manifest.capabilities.clone(),
                         roles: vec![],
                         ready: registration.ready,
+                        readiness_changed_at: None,
                         state: registration.state,
                         connection_id: registration.connection_id,
                     })

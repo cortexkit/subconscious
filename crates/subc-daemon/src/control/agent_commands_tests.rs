@@ -90,6 +90,58 @@ enum DelayedDeclaration {
     Mixed,
 }
 
+async fn declare_with_controlled_time(
+    handler: &ControlHandler,
+    ctx: &RouteCtx,
+    wire: &mut mpsc::Receiver<crate::router::OutboundFrame>,
+    frame: Frame,
+    expire_after_attempt: Option<u8>,
+) -> crate::router::OutboundFrame {
+    tokio::time::pause();
+    // Inhibit Tokio's auto-advance even if the validator is still waiting for
+    // a reader slot. The two-second wall-clock watchdog only bounds the test.
+    let (done, keep_paused) = std::sync::mpsc::channel::<()>();
+    let mut watchdog = tokio::task::spawn_blocking(move || {
+        let _ = keep_paused.recv_timeout(Duration::from_secs(2));
+    });
+    let corr = frame.header.corr;
+    let declaration = async {
+        let checkpoint = expire_after_attempt.map(|attempt| {
+            let (reached, started) = tokio::sync::oneshot::channel();
+            let (release, wait_release) = std::sync::mpsc::channel();
+            *handler.agent_commands_pause.lock().unwrap() =
+                Some((2 + attempt, (reached, wait_release)));
+            (started, release)
+        });
+        let replies = handler.handle_control_frame(ctx, frame).await.unwrap();
+        assert!(
+            replies.is_empty(),
+            "agent validation must be dispatched away from the connection reader"
+        );
+        let release = if let Some((started, release)) = checkpoint {
+            started.await.unwrap();
+            // Expire the unchanged 200 ms window after the table has been read
+            // but before the held validation attempt can publish.
+            tokio::time::advance(Duration::from_millis(201)).await;
+            Some(release)
+        } else {
+            None
+        };
+        let reply = wire.recv().await.unwrap();
+        drop(release);
+        assert_eq!(reply.header.corr, corr);
+        reply
+    };
+    let reply = tokio::select! {
+        reply = declaration => reply,
+        _ = &mut watchdog => panic!("agent declaration {corr} did not reply"),
+    };
+    tokio::time::resume();
+    drop(done);
+    watchdog.await.unwrap();
+    reply
+}
+
 async fn exercise_agent_commands_with_validation(
     conflicts: usize,
     check_list_golden: bool,
@@ -265,13 +317,7 @@ async fn exercise_agent_commands_with_validation(
         // validation without depending on the host's process-table walk cost.
         let validation_reads = handler.resource_tracker.inject_validation_table_for_test(
             subc_os::ProcessTable::read().unwrap(),
-            if !matches!(delayed, DelayedDeclaration::None) {
-                // Keep the native reader blocked beyond the unchanged 200 ms
-                // validation window so expiry, rather than contention, replies.
-                Duration::from_secs(1)
-            } else {
-                Duration::ZERO
-            },
+            Duration::ZERO,
         );
         handler
             .resource_tracker
@@ -281,18 +327,15 @@ async fn exercise_agent_commands_with_validation(
                 .resource_tracker
                 .fill_root_capacity_for_test("resource-module");
         }
-        let replies = handler
-            .handle_control_frame(&ctx, request(2, &batch))
-            .await
-            .unwrap();
-        assert!(
-            replies.is_empty(),
-            "agent validation must be dispatched away from the connection reader"
-        );
-        let replies = [tokio::time::timeout(Duration::from_secs(2), wire.recv())
-            .await
-            .unwrap()
-            .unwrap()];
+        let expire_after_attempt = (!matches!(delayed, DelayedDeclaration::None)).then_some(0);
+        let replies = [declare_with_controlled_time(
+            &handler,
+            &ctx,
+            &mut wire,
+            request(2, &batch),
+            expire_after_attempt,
+        )
+        .await];
         if matches!(delayed, DelayedDeclaration::Mixed) {
             let error: ErrorBody = serde_json::from_slice(&replies[0].body).unwrap();
             assert_eq!(error.code, "busy");
@@ -311,14 +354,14 @@ async fn exercise_agent_commands_with_validation(
                 Duration::ZERO,
             );
             for corr in [22, 23] {
-                handler
-                    .handle_control_frame(&ctx, request(corr, &batch))
-                    .await
-                    .unwrap();
-                let reply = tokio::time::timeout(Duration::from_secs(2), wire.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let reply = declare_with_controlled_time(
+                    &handler,
+                    &ctx,
+                    &mut wire,
+                    request(corr, &batch),
+                    None,
+                )
+                .await;
                 assert_eq!(
                     reply.header.ty,
                     FrameType::Response,
@@ -538,19 +581,9 @@ async fn exercise_agent_commands_with_validation(
         handler
             .resource_tracker
             .inject_validation_table_for_test(finish_table, Duration::ZERO);
-        let replies = handler
-            .handle_control_frame(&ctx, request(4, &batch))
-            .await
-            .unwrap();
-        assert!(
-            replies.is_empty(),
-            "agent validation must be dispatched away from the connection reader"
-        );
-        let replies = [tokio::time::timeout(Duration::from_secs(2), wire.recv())
-            .await
-            .unwrap()
-            .unwrap()];
-        assert_eq!(replies[0].header.ty, FrameType::Response);
+        let reply =
+            declare_with_controlled_time(&handler, &ctx, &mut wire, request(4, &batch), None).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
         let readings = measured(&handler, &handle, deadline, sampled_cpu).await;
         let credited = readings.agent_commands.as_ref().unwrap()[0].cpu_ms;
         assert!(
@@ -632,6 +665,9 @@ fn assert_supervisor_list_golden(mut body: Value, generation: u64) {
     let daemon = body["daemon"]["resources"].as_object_mut().unwrap();
     daemon.remove("swap_bytes");
     let module = body["modules"][0].as_object_mut().unwrap();
+    let since_ms = &mut module.get_mut("observed").unwrap()["since_ms"];
+    assert!(since_ms.as_u64().is_some_and(|since| since > 0));
+    *since_ms = json!(0);
     module.remove("pending_reload");
     module["resources"].as_object_mut().unwrap().remove("swap_bytes");
     if module.get("launch_nonce_source") == Some(&json!("env")) {

@@ -57,6 +57,18 @@
       "live": true,
       "max_restarts": 3,
       "module_id": "resource-module",
+      "observed": {
+        "counts": {
+          "distinct_callers": 0,
+          "enforced": false,
+          "exceeds_threshold": false,
+          "usual_error_share": 0.0,
+          "window_errors": 0,
+          "window_replies": 0
+        },
+        "since_ms": 0,
+        "state": "ok"
+      },
       "protocol": "subc",
       "resources": {
         "cpu_system_ms": 0,

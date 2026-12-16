@@ -72,8 +72,8 @@ so over a second, client connection. Test:
 | `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
-| `supervisor.list` | Supervised modules with state, health, restart counts and policy. | Each entry's optional `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
-| `supervisor.health` | Cached health for every supervised module. | Each entry's optional `summary` is the module's plain sentence for people from its latest answer, relayed only when it passes the summary rule in [module-surface.md](module-surface.md#5-health) and omitted otherwise. Show `summary` as the health line; without it, show a fixed line for `status`. `detail` is operator text. |
+| `supervisor.list` | Supervised modules with state, health, restart counts and policy. | `health` includes the optional [daemon observation](#observed-module-health). `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
+| `supervisor.health` | Cached health for every supervised module, including the optional [daemon observation](#observed-module-health). | Each entry's optional `summary` is the module's plain sentence for people from its latest answer, relayed only when it passes the summary rule in [module-surface.md](module-surface.md#5-health) and omitted otherwise. Show `summary` as the module's health line; without it, show a fixed line for the module's status. `detail` is operator text. |
 | `supervisor.health_probe` | Send one fresh `health.check` to a module and return its answer. | Refused `health_not_advertised` when the module did not list `health.check` in its HELLO `control_ops`. Carries an optional `summary` under the same rule as `supervisor.health`. |
 | `supervisor.routes` | Live routes served by one module or every module. | Answered from the forwarding table; safe during a drain. Each route may include diagnostic `opener` information: `connection_id`, `transport` (`local` or `tcp`), and, for a local endpoint, the accept-time peer `pid` if known. `command` is the process's short name at reply time and is omitted if the opener has exited or the name cannot be read. No PID lookup is done for TCP. |
 | `supervisor.provenance` | Daemon-observed process facts beside module-declared build facts. | |
@@ -113,6 +113,51 @@ values. To compare a start or stop with the configuration, read the target's
 configured entry (for example, a daemon without a config file), and on older
 daemons. Absent values are omitted rather than serialized as `null`, preserving
 older list-entry bytes.
+
+### Observed module health
+
+List and cached health rows include `observed` when the daemon has data for a
+module. `state` is `ok` or `unhealthy`; readers should tolerate new values. The
+Unix millisecond `since_ms` marks when the reported state began. An unhealthy
+observation includes a `reason` code and human-readable `detail`. The existing
+`health` or `status` field shows the worse of daemon-observed and module-reported
+health: an observation may raise it to `failing`, but does not replace `failing`
+or `unresponsive`. If overridden, `observed.module_status` preserves the module's
+own status. A fresh `supervisor.health_probe` still returns the module's answer.
+
+The daemon evaluates these conditions every ten seconds:
+
+- `not_ready`: a running module is unregistered or declared not ready for more
+  than two minutes or its configured registration timeout, whichever is longer.
+  The detail counts opens the daemon refused with `module_warming` for those
+  reasons. A missing required provider does not make the dependent unhealthy.
+- `calls_failing`: in two minutes, at least 20 terminal replies and errors for
+  at least three distinct callers (a caller is the `harness` and `session` pair
+  from the route's bind identity). The error share must be at least 25%
+  and at least 25 percentage points above its trailing six-hour error share,
+  excluding the current two-minute window. This condition is
+  measured but does not currently change health. Only module-authored terminal
+  replies on bound routes count; the daemon does not inspect their bodies.
+- `no_replies`: no terminal reply (`Response`, `Error`, or `StreamEnd`) on any
+  bound route for at least 60 seconds, at least five non-subscription requests
+  in flight, at least three of those admitted after the last terminal reply,
+  the oldest of those at least 60 seconds old, and at least one ordinary
+  admission in the last 60 seconds. A held subscription doesn't count as demand,
+  and non-terminal watch updates don't count as replies.
+- `restart_loop`: at least two automatic restarts for the same cause within
+  fifteen minutes. An operator or placement restart, reload or swap clears the
+  history instead of adding to it. The observation changes no restart rule.
+
+`observed.counts` reports `window_replies`, `window_errors`, `distinct_callers`,
+`usual_error_share` (a fraction from 0 to 1), `exceeds_threshold`, and `enforced`
+(false in measuring mode). A reported failure clears after its condition has
+been absent for two minutes. Each condition's entry and recovery are logged and
+recorded as `subc.module_observed_unhealthy` and `subc.module_observed_recovered`
+in the activity ledger.
+
+A replacement child starts with fresh readiness, silence, and short-window
+reply observations; the daemon keeps its older reply baseline. Every new daemon
+incarnation, including an in-place takeover, starts observed health fresh.
 
 ### Update checks
 

@@ -375,6 +375,7 @@ mod plain_group_regression;
 mod slow_retry;
 use slow_retry::{FailedRetry, FailureContext};
 mod host_health;
+pub(crate) mod observed_health;
 use host_health::HostHealth;
 
 #[cfg(test)]
@@ -702,6 +703,7 @@ struct SupervisorSnapshot {
     /// A second restart is waiting for the replacement already scheduled.
     coalesced_restart_pending: bool,
     spawned_at_ms: Option<u64>,
+    observed_spawned_at: Option<Instant>,
     spawned_from: Option<PathBuf>,
     launch_spec_digest: Option<LaunchSpecDigest>,
     spawned_file_identity: Option<SpawnedFileIdentity>,
@@ -806,6 +808,7 @@ impl SupervisorSnapshot {
             respawn_pending: false,
             coalesced_restart_pending: false,
             spawned_at_ms: None,
+            observed_spawned_at: None,
             spawned_from: None,
             launch_spec_digest: None,
             spawned_file_identity: None,
@@ -836,6 +839,7 @@ struct PendingRespawn {
     deadline: Instant,
     kind: RespawnKind,
     daemon_initiated: bool,
+    observed_cause: Option<observed_health::RestartCause>,
     approval: Option<crate::config_gate::runtime::ApprovalIdentity>,
 }
 
@@ -939,6 +943,7 @@ pub struct SupervisorHandle {
     #[cfg(all(test, unix))]
     plain_identity_policy_pause: Arc<Mutex<Option<(String, IdentitySamplePause)>>>,
     host_health: HostHealth,
+    observed_health: Arc<observed_health::Observations>,
     restart_intent: Arc<Mutex<DaemonRestartIntent>>,
     activity: Arc<Mutex<Option<crate::activity::ActivityLedger>>>,
     activity_images: Arc<Mutex<HashMap<String, activity::ActivityImage>>>,

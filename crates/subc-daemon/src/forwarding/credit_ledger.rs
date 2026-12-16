@@ -1,14 +1,27 @@
 use std::collections::HashMap;
 
+use subc_protocol::FrameType;
+use tokio::time::Instant;
+
+use crate::supervise::observed_health::WaitingCredits;
+
 use super::{
     stalled_cancels::{CancelObservation, StalledCancels},
-    RouteBinding,
+    ChannelFlow, ChannelFlowState, ForwardingTable, ModuleEndpointId, RouteBinding, Traffic,
 };
+
+pub(crate) fn is_terminal_frame(frame_type: FrameType) -> bool {
+    matches!(
+        frame_type,
+        FrameType::Response | FrameType::Error | FrameType::StreamEnd
+    )
+}
 
 #[derive(Debug)]
 pub(super) struct RequestCredit {
     subscription: bool,
     pub(super) watch_credit: bool,
+    admitted_at: Option<Instant>,
     excluded_from_drain: bool,
     cancel: Option<CancelObservation>,
 }
@@ -24,12 +37,19 @@ pub(super) struct CreditLedger {
 }
 
 impl CreditLedger {
-    pub(super) fn acquire(&mut self, corr: u64, subscription: bool, watch_credit: bool) {
+    fn acquire(
+        &mut self,
+        corr: u64,
+        subscription: bool,
+        watch_credit: bool,
+        admitted_at: Option<Instant>,
+    ) {
         self.total += 1;
         self.subscriptions += usize::from(subscription);
         self.by_corr.entry(corr).or_default().push(RequestCredit {
             subscription,
             watch_credit,
+            admitted_at,
             excluded_from_drain: false,
             cancel: None,
         });
@@ -115,5 +135,141 @@ impl CreditLedger {
             .collect::<Vec<_>>();
         corrs.sort_unstable();
         corrs
+    }
+}
+
+impl ChannelFlow {
+    pub(crate) fn new(window: usize) -> Self {
+        Self::with_admission(window, false, None)
+    }
+
+    pub(super) fn observed_route(
+        window: usize,
+        busy_refusals: bool,
+        watch_window: Option<usize>,
+        signal: std::sync::Arc<super::RouteSignal>,
+    ) -> Self {
+        let flow = if busy_refusals {
+            Self::with_admission(window, true, watch_window)
+        } else {
+            Self::new(window)
+        };
+        flow.with_observations(signal)
+    }
+
+    pub(crate) fn with_observations(mut self, signal: std::sync::Arc<super::RouteSignal>) -> Self {
+        self.observed = Some(signal);
+        self
+    }
+
+    pub(super) fn record_credit(
+        &self,
+        ledger: &mut CreditLedger,
+        corr: u64,
+        subscription: bool,
+        watch_credit: bool,
+    ) {
+        let admitted_at = self
+            .observed
+            .as_ref()
+            .filter(|_| !subscription)
+            .map(|signal| signal.admit_ordinary());
+        ledger.acquire(corr, subscription, watch_credit, admitted_at);
+    }
+
+    pub(crate) fn observe_module_frame(&self, frame_type: FrameType) {
+        if let Some(signal) = &self.observed {
+            signal.module_frame(frame_type);
+        }
+    }
+
+    pub(super) fn mark_closed(&self, state: &mut ChannelFlowState) {
+        if !state.closed {
+            if let Some(signal) = &self.observed {
+                signal.close();
+            }
+            state.closed = true;
+        }
+    }
+
+    pub(crate) fn observed_in_flight(&self, last_terminal: Option<Instant>) -> WaitingCredits {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.closed {
+            return WaitingCredits::default();
+        }
+        let credits = &state.credits;
+        let mut waiting = WaitingCredits {
+            in_flight: credits.total - credits.subscriptions,
+            ..WaitingCredits::default()
+        };
+        for at in credits
+            .by_corr
+            .values()
+            .flatten()
+            .filter_map(|credit| credit.admitted_at)
+        {
+            if last_terminal.is_none_or(|last| at > last) {
+                waiting.after_terminal += 1;
+                waiting.oldest_after_terminal = Some(
+                    waiting
+                        .oldest_after_terminal
+                        .map_or(at, |oldest| oldest.min(at)),
+                );
+            }
+        }
+        waiting
+    }
+}
+
+impl ForwardingTable {
+    pub(crate) fn observed_traffic(&self) -> Option<std::sync::Arc<Traffic>> {
+        Some(self.read_inner().ok()?.observed_traffic.clone())
+    }
+
+    pub(crate) fn observed_endpoints(&self) -> Option<HashMap<String, ModuleEndpointId>> {
+        Some(
+            self.read_inner()
+                .ok()?
+                .modules_by_id
+                .iter()
+                .map(|(id, module)| (id.clone(), module.endpoint))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_long_running_request_is_not_excluded_from_drain() {
+        let mut ledger = CreditLedger::default();
+        ledger.acquire(1, false, false, None);
+        assert_eq!(ledger.capture_subscription_exclusions(), 0);
+        assert_eq!(ledger.drain_in_flight(), 1);
+    }
+
+    #[test]
+    fn bit_set_subscription_is_excluded_and_counted() {
+        let mut ledger = CreditLedger::default();
+        ledger.acquire(1, true, false, None);
+        assert_eq!(ledger.capture_subscription_exclusions(), 1);
+        assert_eq!(ledger.drain_in_flight(), 0);
+    }
+
+    #[test]
+    fn subscription_opened_after_drain_snapshot_is_not_excluded() {
+        let mut ledger = CreditLedger::default();
+        ledger.acquire(1, true, false, None);
+        assert_eq!(ledger.capture_subscription_exclusions(), 1);
+        ledger.acquire(2, true, false, None);
+        assert_eq!(ledger.drain_in_flight(), 1);
+    }
+
+    #[test]
+    fn drain_with_no_subscriptions_reports_zero_excluded() {
+        let mut ledger = CreditLedger::default();
+        assert_eq!(ledger.capture_subscription_exclusions(), 0);
     }
 }

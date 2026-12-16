@@ -68,6 +68,7 @@ async fn held_pending_work(work: &str, operator_restart: bool) {
                 RespawnKind::Spawn
             },
             daemon_initiated: true,
+            observed_cause: None,
             approval: None,
         });
     }
@@ -241,6 +242,7 @@ async fn stale_config_exit_hold_keeps_reload_work_and_answers_its_caller() {
         deadline: Instant::now() + Duration::from_millis(20),
         kind: RespawnKind::Reload,
         daemon_initiated: false,
+        observed_cause: None,
         approval: None,
     });
     let (reply, held) = oneshot::channel();
@@ -314,6 +316,7 @@ async fn stale_config_exit_hold_preserves_crash_backoff_deadline() {
         deadline,
         kind: RespawnKind::Spawn,
         daemon_initiated: true,
+        observed_cause: None,
         approval: None,
     });
     let before = format!("{:?}", module.status().unwrap());

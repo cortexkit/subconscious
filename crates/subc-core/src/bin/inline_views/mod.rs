@@ -113,6 +113,9 @@ pub(super) fn health(modules: &[Value], verbose: bool) {
             glyph(status(&display_field(module, "status"))),
             trunc(&detail, columns.saturating_sub(id_width + 5))
         );
+        if let Some(observed) = super::health_cli::cached_observed_detail(module) {
+            println!("     observed: {observed}");
+        }
     }
 }
 
@@ -142,7 +145,11 @@ pub(super) fn health_readable_line(entry: &Value) -> String {
         return terminal_safe_string(summary);
     }
     serde_json::from_value::<subc_control::SupervisorHealthStatus>(
-        entry.get("status").cloned().unwrap_or(Value::Null),
+        entry
+            .pointer("/observed/module_status")
+            .or_else(|| entry.get("status"))
+            .cloned()
+            .unwrap_or(Value::Null),
     )
     .unwrap_or(subc_control::SupervisorHealthStatus::Unknown)
     .plain_line()

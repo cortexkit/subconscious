@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.67
+
+- Test against `subc-daemon` 0.68.1.
+
 ## 0.13.66
 
 - Build tests against `subc-daemon` 0.68 and `subc-core` 0.24.155. No runtime change.

@@ -32,8 +32,12 @@ else
     printf '%s  %s\n' "$SHA" "$DIR/$FILE" | shasum -a 256 -c -
 fi
 if [ ! -x "$DIR/go/bin/go" ] && [ ! -x "$DIR/go/bin/go.exe" ]; then
-    if [ "$EXT" = zip ]; then
+    if [ "$EXT" = zip ] && command -v unzip >/dev/null 2>&1; then
         unzip -q "$DIR/$FILE" -d "$DIR"
+    elif [ "$EXT" = zip ]; then
+        # Git Bash on current Windows runner images ships without unzip.
+        powershell.exe -NoProfile -NonInteractive -Command \
+            "\$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '$(cygpath -w "$DIR/$FILE")' -DestinationPath '$(cygpath -w "$DIR")'"
     else
         tar -xzf "$DIR/$FILE" -C "$DIR"
     fi

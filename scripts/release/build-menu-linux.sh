@@ -18,7 +18,14 @@ docker run --rm -v "$root:/src:ro" -v "$release:/release" -w /src \
   -e EXPECTED_VERSION="ck-menu ${core_version#ck }" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   debian:10 bash -euo pipefail -c '
     # Buster is archived; apt still verifies the signed repository metadata.
-    echo "deb [check-valid-until=no] http://archive.debian.org/debian buster main" > /etc/apt/sources.list
+    # The image carries the last security point releases (libc6 among them), so
+    # the security and updates suites must be listed too, or the -dev packages
+    # pinned to those versions cannot install.
+    printf "%s\n" \
+      "deb [check-valid-until=no] http://archive.debian.org/debian buster main" \
+      "deb [check-valid-until=no] http://archive.debian.org/debian buster-updates main" \
+      "deb [check-valid-until=no] http://archive.debian.org/debian-security buster/updates main" \
+      > /etc/apt/sources.list
     apt-get update
     apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl pkg-config libgtk-3-dev libayatana-appindicator3-dev

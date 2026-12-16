@@ -538,6 +538,9 @@ async fn daemon_crash_respawn_kills_descendants_and_closes_pipes() {
         fs::write(fixture.root.join("prepare"), "prepare").unwrap();
         fixture.wait_file("prepared").await;
         let (daemon_creation, daemon_exit) = watch_daemon_exit(pid).await;
+        // RED CONTROL (never merged): crash the replacement before the kill.
+        let _ = client.call(RouteTarget::ToolProvider { module_id: MODULE.to_owned() }, BindIdentity::new("kill-regression", "break-replacement"), serde_json::to_vec(&json!({"name": "fake_read", "arguments": {"delay_ms": 30_000}})).unwrap(), CallOptions { timeout: WAIT, ..Default::default() }).await;
+        fixture.wait_probe(|probe| exit_code(probe, &replacement) == Some(STUB_CRASH_EXIT_CODE)).await;
         let at_kill = fixture.probe();
         assert!(in_daemon_job(&at_kill, &replacement_witness),
             "replacement's parked grandchild must belong to the daemon's current job: {replacement_witness:?}{}", fixture.diagnostics());

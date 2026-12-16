@@ -42,7 +42,14 @@ const ALFONSO_DESKTOP_RELEASE: ComponentSpec = {
 
 export const COMPONENTS: readonly ComponentSpec[] = [
   { id: "core", repository: "cortexkit/subconscious", resolve: "latest-non-draft" },
-  { id: "aft", repository: "cortexkit/aft", resolve: "latest-non-draft" },
+  {
+    id: "aft",
+    repository: "cortexkit/aft",
+    resolve: "latest-non-draft",
+    withheldReleases: {
+      "v0.74.0": "its settings use x-ck-safety, which core 0.24.99 refuses (issue #2031); 0.74.1 requires the next core",
+    },
+  },
   { id: "insula", repository: "cortexkit/insula", resolve: "latest-non-draft" },
   { id: "claustrum", repository: "cortexkit/claustrum", resolve: "latest-non-draft" },
   { id: "account", repository: "cortexkit/cortexkit-account", resolve: "latest-non-draft" },

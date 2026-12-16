@@ -1,7 +1,7 @@
 use super::*;
 use crate::setup::{
     components::{component_binaries, host_alpha_target},
-    release_index::{IndexAsset, IndexComponent, ReleaseIndex},
+    release_index::{fixture_component, IndexAsset, ReleaseIndex},
     test_exec::write_executable,
 };
 use cortexkit_test_support::ScratchDir;
@@ -42,14 +42,10 @@ fn backend_with_probe(root: &ScratchDir, exit: i32, stdout: &str) -> SetupBacken
     let synapse = format!(
         "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.0.0 ;;\n--manifest) echo '{{\"cli_faces\":[{{\"name\":\"local-ai-test\",\"binary\":\"ck-synapse\"}}]}}' ;;\n--check-backend) [ \"$2\" = --json ] || exit 7; printf '%s\\n' '{stdout}'; exit {exit} ;;\n*) exit 7 ;;\nesac\n"
     );
-    let component = IndexComponent {
-        min_version: None,
-        release: "v1.0.0".into(),
-        version: Some("1.0.0".into()),
-        requires_core: None,
-        stores: None,
-        formats: None,
-        assets: BTreeMap::from([(
+    let component = fixture_component(
+        "v1.0.0",
+        "1.0.0",
+        BTreeMap::from([(
             target.label().into(),
             component_binaries(Component::Synapse)
                 .iter()
@@ -63,7 +59,7 @@ fn backend_with_probe(root: &ScratchDir, exit: i32, stdout: &str) -> SetupBacken
                 })
                 .collect(),
         )]),
-    };
+    );
     backend.artifacts = ReleaseArtifactSource::from_index(
         ReleaseIndex {
             schema: 1,

@@ -7,14 +7,12 @@ use std::{
 
 #[cfg(test)]
 use base64::Engine;
-#[cfg(test)]
-pub(super) use cortexkit_release_index::IndexComponent;
-#[cfg(test)]
-use cortexkit_release_index::RELEASE_INDEX_PUBKEY;
 use cortexkit_release_index::{
     release_index_pubkey, verify_and_parse_with_key, VerifyError, RELEASE_INDEX_KEY_GENERATION,
 };
 pub(super) use cortexkit_release_index::{IndexAsset, ReleaseIndex};
+#[cfg(test)]
+use cortexkit_release_index::{IndexComponent, RELEASE_INDEX_PUBKEY};
 use std::collections::BTreeMap;
 
 use super::{file_modes, model::Component, release_stores, runtime::powershell_command};
@@ -50,6 +48,19 @@ impl SignedIndex {
             index,
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn fixture_component(
+    release: &str,
+    version: &str,
+    assets: BTreeMap<String, BTreeMap<String, IndexAsset>>,
+) -> IndexComponent {
+    let mut component: IndexComponent =
+        serde_json::from_value(serde_json::json!({"release": release, "version": version}))
+            .unwrap();
+    component.assets = assets;
+    component
 }
 
 pub(super) trait ReleaseIndexStores {

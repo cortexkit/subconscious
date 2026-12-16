@@ -6,7 +6,7 @@ control operations.
 
 | File | What it shows |
 | --- | --- |
-| `ck-service-and-module.json` | Both a module update and a service update. |
+| `ck-service-and-module.json` | A module update with a release notes link from the signed index and a service update without a link. |
 | `ck-mixed.json` | Update rows beside an unmanaged program at an uninstalled component's destination. Desktop is installed and current. |
 | `ck-index-stale.json` | The same installation after a successful report, with a stale signed index. App and unmanaged observations are unchanged. |
 | `ck-ownership-refused.json` | An unowned companion blocks the check before it fetches the index. |

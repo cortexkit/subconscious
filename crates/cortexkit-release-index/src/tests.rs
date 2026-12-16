@@ -8,13 +8,14 @@ const FIXTURE_INDEX: &[u8] = br#"{
   "schema": 1, "channel": "stable", "generated_at_ms": 0,
   "components": {"alfonso-desktop": {
     "release": "v1.2.3", "version": "1.2.3",
+    "repository": "cortexkit/example",
     "assets": {"linux-x64": {"alfonso-desktop": {
       "url": "https://example.com/archive.zip",
       "sha256": "archive-digest", "executable_sha256": "executable-digest"
     }}, "linux-arm64": {"alfonso-desktop": {
       "url": "https://example.com/older-archive.zip", "sha256": "older-archive-digest"
     }}}
-  }}
+  }, "core": {"release": "v1.2.3"}}
 }"#;
 
 pub(super) fn fixture_key() -> SigningKey {
@@ -38,6 +39,8 @@ fn verification_accepts_the_exact_signed_bytes_only() {
     let signature = sign(&key, FIXTURE_INDEX);
     let index = verify_and_parse_with_key(FIXTURE_INDEX, &signature, &pubkey).unwrap();
     let app = &index.components["alfonso-desktop"];
+    assert_eq!(app.repository.as_deref(), Some("cortexkit/example"));
+    assert!(index.components["core"].repository.is_none());
     let asset = &app.assets["linux-x64"]["alfonso-desktop"];
     assert_eq!(
         asset.executable_sha256.as_deref(),

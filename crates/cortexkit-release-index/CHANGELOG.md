@@ -1,9 +1,9 @@
 # Changelog
 
-## 0.2.1
+## 0.3.0
 
-- Decode optional named module data formats in the signed index, preserving the
-  raw declaration for component-local validation by the installer.
+- Decode each component's named data formats (`formats`, kept raw so a malformed map refuses only its component) and its `repository` from the signed index.
+- `IndexComponent` is now non-exhaustive, so future fields don't break callers. Build one by deserializing, not with a struct literal.
 
 ## 0.2.0
 

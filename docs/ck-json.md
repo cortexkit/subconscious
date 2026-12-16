@@ -1075,7 +1075,21 @@ none. `from` is the installed version of the lowest-label program in the
 component that reports a known version, or null if none does. `to` is the
 index entry's `version`, falling back to its `release` tag. `finish` says what
 must restart: the module (`module_restart`), service (`service_restart`), or
-app (`app_restart`). `notes_url` is currently null.
+app (`app_restart`).
+
+`notes_url` is `https://github.com/{repository}/releases/tag/{release}` when
+the component's signed index entry has a `repository` matching
+`^cortexkit/[A-Za-z0-9._-]+$` and a `release` matching `^[A-Za-z0-9._+-]+$`,
+and neither the repository name nor the release is `.` or `..`. Otherwise it
+is null. The check does not follow
+the link or look up whether the page exists.
+
+Apps should open the link only if the entire value matches
+`^https://github\.com/cortexkit/[A-Za-z0-9._-]+/releases/tag/[A-Za-z0-9._+-]+$`
+exactly and neither path segment is `.` or `..`: HTTPS on `github.com`, with
+no port, userinfo, query or fragment.
+Open it in the system browser, never inside the app. For any other value,
+including null, hide the release notes button.
 
 `held` names components with skipped targets, with the same `id` and `name` as
 update rows. Each component appears at most once, with the first applicable
@@ -1088,8 +1102,9 @@ hash is over the decoded 64-byte Ed25519 signature. Rows are sorted by `id` and
 contain `{id, from, to, finish, targets}`. Each target is `{label, sha256}`
 with its signed archive hash, sorted by label. The targets cover replacements
 and Plexus catalog refreshes (including a refresh of an already current
-catalog), not companion removals. The digest excludes display names, check
-time, held entries, app observations, and unmanaged entries.
+catalog), not companion removals. The rows exclude display names and release
+notes links. The digest also excludes check time, held entries, app observations,
+and unmanaged entries.
 
 `app.installed` comes from the installer manifest or is null if ck has not
 installed Desktop. `app.staged` is reserved for an object with `version`,

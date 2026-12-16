@@ -3056,6 +3056,8 @@ mod tests {
     }
 
     fn index_with_core_linux() -> ReleaseIndex {
+        use super::super::release_index::fixture_component;
+
         let mut binaries = std::collections::BTreeMap::new();
         binaries.insert("ck-subc".to_string(), asset(Some("0.16.0")));
         binaries.insert("ck-subc-mcp".to_string(), asset(None));
@@ -3070,15 +3072,7 @@ mod tests {
         let mut components = std::collections::BTreeMap::new();
         components.insert(
             "core".to_string(),
-            super::super::release_index::IndexComponent {
-                min_version: None,
-                release: "subc-core-v0.16.0".to_string(),
-                version: Some("0.16.0".to_string()),
-                requires_core: None,
-                stores: None,
-                formats: None,
-                assets: targets,
-            },
+            fixture_component("subc-core-v0.16.0", "0.16.0", targets),
         );
         ReleaseIndex {
             schema: 1,

@@ -18,7 +18,7 @@ use super::{
     components::{component_binaries, desired_binary_path, OWNED_BINARY_KINDS},
     inventory::Inventory,
     model::UpgradeObserved,
-    release_index::IndexRefusal,
+    release_index::{IndexRefusal, SignedIndex},
     update_cache::UpdateMetadata,
     update_check::check_report_metadata,
     upgrade::{
@@ -120,11 +120,11 @@ pub async fn check_upgrade_report(
     };
     // A plan the report can't describe is refused as a whole, never printed
     // in part: a panic here would leave the daemon with no report at all.
-    let (updates, digest_targets) = match planned_updates(&plan, &observed, &discovered, &metadata)
-    {
-        Ok(planned) => planned,
-        Err(message) => return unavailable(report, "check_refused", message),
-    };
+    let (updates, digest_targets) =
+        match planned_updates(&plan, &observed, &discovered, &metadata, &index) {
+            Ok(planned) => planned,
+            Err(message) => return unavailable(report, "check_refused", message),
+        };
     let signature = match STANDARD.decode(&index.signature) {
         Ok(signature) => signature,
         Err(error) => {
@@ -254,6 +254,7 @@ fn planned_updates(
     observed: &UpgradeObserved,
     discovered: &[ManagedUpgradeTarget],
     metadata: &UpdateMetadata,
+    index: &SignedIndex,
 ) -> Result<(Vec<UpgradeCheckRow>, Vec<Vec<DigestTarget<'static>>>), String> {
     let mut groups = BTreeMap::new();
     for operation in &plan.operations {
@@ -300,13 +301,17 @@ fn planned_updates(
             Component::AlfonsoDesktop => "app_restart",
             _ => "module_restart",
         };
+        let notes_url = index
+            .components
+            .get(id)
+            .and_then(|entry| release_notes_url(entry.repository.as_deref()?, &entry.release));
         updates.push(UpgradeCheckRow {
             id: id.into(),
             name: name(component),
             from,
             to,
             finish: finish.into(),
-            notes_url: None,
+            notes_url,
             extra: BTreeMap::new(),
         });
         let mut row_targets = Vec::new();
@@ -325,6 +330,22 @@ fn planned_updates(
     }
 
     Ok((updates, digest_targets))
+}
+
+fn release_notes_url(repository: &str, release: &str) -> Option<String> {
+    let project = repository.strip_prefix("cortexkit/")?;
+    let path_byte = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-');
+    if matches!(project, "" | "." | "..") || !project.bytes().all(path_byte) {
+        return None;
+    }
+    if matches!(release, "" | "." | "..")
+        || !release.bytes().all(|byte| path_byte(byte) || byte == b'+')
+    {
+        return None;
+    }
+    Some(format!(
+        "https://github.com/{repository}/releases/tag/{release}"
+    ))
 }
 
 #[derive(Clone, Serialize)]

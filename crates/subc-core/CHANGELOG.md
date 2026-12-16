@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.24.155
+
+- Include a GitHub release notes link in update reports when the signed index names a CortexKit repository and a valid release tag. The check does not visit the link.
+- Build against `cortexkit-release-index` 0.3 and `subc-daemon` 0.68.
+
 ## 0.24.153
 
 - Record named module data formats from signed releases. `ck upgrade --undo`

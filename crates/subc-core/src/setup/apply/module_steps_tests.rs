@@ -466,7 +466,7 @@ fn new_steps_follow_component_order_and_defer_list_when_vault_bootstrap_is_pendi
 fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
     use crate::setup::{
         components::{component_binaries, host_alpha_target},
-        release_index::{IndexAsset, IndexComponent, ReleaseIndex},
+        release_index::{fixture_component, IndexAsset, ReleaseIndex},
         test_exec::write_executable,
     };
     use sha2::{Digest, Sha256};
@@ -514,21 +514,17 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
     for component in [Component::Broca, Component::Cerebellum] {
         index.components.insert(
             component.label().into(),
-            IndexComponent {
-                min_version: None,
-                release: "v1.0.0".into(),
-                version: Some("1.0.0".into()),
-                requires_core: None,
-                stores: None,
-                formats: None,
-                assets: BTreeMap::from([(
+            fixture_component(
+                "v1.0.0",
+                "1.0.0",
+                BTreeMap::from([(
                     target.label().into(),
                     component_binaries(component)
                         .iter()
                         .map(|name| (name.to_string(), asset(&root, name)))
                         .collect(),
                 )]),
-            },
+            ),
         );
     }
     backend.artifacts = ReleaseArtifactSource::from_index(index, target);
@@ -758,7 +754,7 @@ fn observed_broca_refusal_is_left_out_under_bare_setup_but_blocks_an_explicit_pi
 
 #[test]
 fn fresh_mac_extension_plan_precedes_enable_and_owned_old_program_gets_upgrade_hint() {
-    use crate::setup::release_index::{IndexAsset, IndexComponent, ReleaseIndex};
+    use crate::setup::release_index::{fixture_component, IndexAsset, ReleaseIndex};
     let root = ScratchDir::new("setup-extension-release-plan");
     let mut backend = tests::backend_without_user_manager(&root);
     backend.platform = RuntimePlatform::Macos;
@@ -778,21 +774,17 @@ fn fresh_mac_extension_plan_precedes_enable_and_owned_old_program_gets_upgrade_h
         generated_at_ms: 0,
         components: BTreeMap::from([(
             component.label().into(),
-            IndexComponent {
-                min_version: None,
-                release: "v1.0.0".into(),
-                version: Some("1.0.0".into()),
-                requires_core: None,
-                stores: None,
-                formats: None,
-                assets: BTreeMap::from([(
+            fixture_component(
+                "v1.0.0",
+                "1.0.0",
+                BTreeMap::from([(
                     "darwin-arm64".into(),
                     BTreeMap::from([
                         ("ck-cerebellum".into(), asset('1')),
                         (extension::ASSET.into(), asset('2')),
                     ]),
                 )]),
-            },
+            ),
         )]),
     };
     let mut observed = installed_observation();

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.0
+
+- Build against the incompatible 0.3 release line of `cortexkit-release-index`.
+
 ## 0.67.8
 
 - Record the module-facing fleet `config.get` and `config.review` settings samples from the daemon handlers. Fleet snapshots have no local file path or proposal ID. No runtime behavior changed.

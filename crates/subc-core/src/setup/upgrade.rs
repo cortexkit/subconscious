@@ -3812,6 +3812,8 @@ pub(super) mod tests {
 
     #[test]
     fn upgrade_planner_uses_the_artifact_sources_same_signed_index_generation() {
+        use super::super::release_index::fixture_component;
+
         let super::super::PlatformObservation::Supported(platform) =
             super::super::PlatformObservation::current()
         else {
@@ -3835,28 +3837,15 @@ pub(super) mod tests {
         let mut index_components = BTreeMap::new();
         index_components.insert(
             "core".to_string(),
-            super::super::release_index::IndexComponent {
-                min_version: None,
-                release: "subc-core-v0.17.20".to_string(),
-                version: Some("0.17.20".to_string()),
-                requires_core: None,
-                stores: None,
-                formats: None,
-                assets: assets("ck-subc", "0.17.20", "new-daemon"),
-            },
+            fixture_component(
+                "subc-core-v0.17.20",
+                "0.17.20",
+                assets("ck-subc", "0.17.20", "new-daemon"),
+            ),
         );
-        index_components.insert(
-            "aft".to_string(),
-            super::super::release_index::IndexComponent {
-                min_version: None,
-                release: "v1.0.0".to_string(),
-                version: Some("1.0.0".to_string()),
-                requires_core: Some("0.17.20".to_string()),
-                stores: None,
-                formats: None,
-                assets: assets("ck-aft", "1.0.0", "new-aft"),
-            },
-        );
+        let mut aft = fixture_component("v1.0.0", "1.0.0", assets("ck-aft", "1.0.0", "new-aft"));
+        aft.requires_core = Some("0.17.20".into());
+        index_components.insert("aft".into(), aft);
         let index = ReleaseIndex {
             schema: 1,
             channel: "alpha".to_string(),

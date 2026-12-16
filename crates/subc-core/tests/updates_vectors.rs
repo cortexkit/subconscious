@@ -55,13 +55,15 @@ fn index_bytes(generated_at_ms: u64) -> Vec<u8> {
             .iter()
             .map(|&name| (name, "22", Some("1.0.0"))),
     );
+    let mut aft = release("aft-v2.0.0", "2.0.0", &[("ck-aft", "aa", Some("2.0.0"))]);
+    aft["repository"] = json!("cortexkit/aft");
     serde_json::to_vec(&sorted_keys(json!({
         "schema": 1,
         "channel": "alpha",
         "generated_at_ms": generated_at_ms,
         "components": {
             "core": release("subc-core-v2.0.0", "2.0.0", &core),
-            "aft": release("aft-v2.0.0", "2.0.0", &[("ck-aft", "aa", Some("2.0.0"))]),
+            "aft": aft,
             "claustrum": release("claustrum-v2.0.0", "2.0.0", &[
                 ("ck-claustrum", "33", Some("2.0.0")), ("ck-auth", "44", Some("2.0.0")),
             ]),
@@ -248,14 +250,21 @@ fn placement(path: &Path, version: &str, digest: &str) -> Value {
            "archive_sha256": digest.repeat(32)})
 }
 
-fn assert_rows(report: &UpgradeCheckReport, expected: &[(&str, &str, &str)]) {
+fn assert_rows(report: &UpgradeCheckReport, expected: &[(&str, &str, &str, Option<&str>)]) {
     assert!(report.index.reason.is_none(), "{report:?}");
     assert_eq!(report.index.signed_at_ms, Some(SIGNED_AT));
     assert!(report.plan_digest.is_some());
     let rows: Vec<_> = report
         .updates
         .iter()
-        .map(|row| (row.id.as_str(), row.to.as_str(), row.finish.as_str()))
+        .map(|row| {
+            (
+                row.id.as_str(),
+                row.to.as_str(),
+                row.finish.as_str(),
+                row.notes_url.as_deref(),
+            )
+        })
         .collect();
     assert_eq!(rows, expected, "{report:?}");
 }
@@ -297,8 +306,13 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
     let mut vectors = BTreeMap::new();
 
     let expected_rows = [
-        ("aft", "2.0.0", "module_restart"),
-        ("core", "2.0.0", "service_restart"),
+        (
+            "aft",
+            "2.0.0",
+            "module_restart",
+            Some("https://github.com/cortexkit/aft/releases/tag/aft-v2.0.0"),
+        ),
+        ("core", "2.0.0", "service_restart", None),
     ];
     let mut mixed = Install::new(root, "mixed", true);
     mixed.place("bin/ck-aft", "1.0.0", "11");
@@ -339,7 +353,7 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
         held.place(&format!("bin/{label}"), "1.0.0", "11");
     }
     let (report, bytes) = held.report(&url, &public_key, true).await;
-    assert_rows(&report, &[("claustrum", "2.0.0", "module_restart")]);
+    assert_rows(&report, &[("claustrum", "2.0.0", "module_restart", None)]);
     assert_eq!(report.updates[0].from.as_deref(), Some("1.0.0"));
     assert_eq!(
         report
@@ -371,7 +385,7 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
         .push(json!({"kind": "plexus-catalog", "path": catalog,
         "archive_sha256": "cc".repeat(32), "tree_sha256": sha256(b"")}));
     let (report, bytes) = plexus.report(&url, &public_key, false).await;
-    assert_rows(&report, &[("plexus", "2.0.0", "module_restart")]);
+    assert_rows(&report, &[("plexus", "2.0.0", "module_restart", None)]);
     // Spell out the RFC 8785 canonical JSON preimage independently of the
     // production encoder. The current catalog is refreshed by the program update.
     let preimage = format!(concat!(

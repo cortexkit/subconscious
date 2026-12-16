@@ -33,6 +33,7 @@ pub struct ReleaseIndex {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[non_exhaustive]
 pub struct IndexComponent {
     pub release: String,
     #[serde(default)]
@@ -48,6 +49,9 @@ pub struct IndexComponent {
     /// Named data formats; validate separately so a malformed map only refuses its component.
     #[serde(default)]
     pub formats: Option<Box<RawValue>>,
+    /// The source repository in `owner/project` form, when declared.
+    #[serde(default)]
+    pub repository: Option<String>,
     #[serde(default)]
     pub assets: BTreeMap<String, BTreeMap<String, IndexAsset>>,
 }

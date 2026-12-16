@@ -7,6 +7,39 @@ use super::super::{
 };
 use super::*;
 
+#[test]
+fn release_notes_url_uses_the_repository_and_release_tag_verbatim() {
+    assert_eq!(
+        release_notes_url("cortexkit/Some_repo-v2.0", "V1.2.3-rc_1+build").as_deref(),
+        Some("https://github.com/cortexkit/Some_repo-v2.0/releases/tag/V1.2.3-rc_1+build")
+    );
+}
+
+#[test]
+fn release_notes_url_rejects_invalid_repository_or_release() {
+    for (repository, release) in [
+        ("local/x", "v1"),
+        ("cortexkit/x/y", "v1"),
+        ("cortexkit/", "v1"),
+        ("cortexkit/.", "v1"),
+        ("cortexkit/..", "v1"),
+        ("cortexkit/x+1", "v1"),
+        ("cortexkit/x", "v1/other"),
+        ("cortexkit/x", "."),
+        ("cortexkit/x", ".."),
+        ("cortexkit/x", ""),
+        ("cortexkit/x", "v1?query"),
+        ("cortexkit/x", "v1%2Fother"),
+        ("cortexkit/x", "v1\n"),
+    ] {
+        assert_eq!(
+            release_notes_url(repository, release),
+            None,
+            "{repository:?} {release:?}"
+        );
+    }
+}
+
 fn plexus_index_bytes() -> String {
     let assets = format!(
         concat!(
@@ -88,7 +121,13 @@ async fn digest_includes_a_current_catalog_refreshed_for_a_plexus_program_update
         .contains(&UpgradeOperation::RefreshPlexusCatalog {
             target: discovered[2].target,
         }));
-    let (rows, targets) = planned_updates(&plan, &observed, &discovered, &metadata).unwrap();
+    let index = SignedIndex {
+        bytes: bytes.into_bytes(),
+        signature: STANDARD.encode(signature),
+        index: parsed,
+    };
+    let (rows, targets) =
+        planned_updates(&plan, &observed, &discovered, &metadata, &index).unwrap();
     let preimage = digest_preimage(&signature, &rows, targets.clone());
     assert_eq!(preimage, concat!(
         r#"{"index_signature_sha256":"c6eb04a9286a0d9257d2bab0fef4621f98b2525883c51f28afdc9fd781b63536","rows":["#,

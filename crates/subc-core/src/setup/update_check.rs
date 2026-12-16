@@ -1395,6 +1395,8 @@ mod tests {
 
     #[tokio::test]
     async fn check_from_a_shared_index_writes_the_cache_once() {
+        use super::super::release_index::fixture_component;
+
         let sha = "ab".repeat(32);
         let asset = super::super::release_index::IndexAsset {
             url: "http://127.0.0.1/a.zip".to_string(),
@@ -1418,27 +1420,11 @@ mod tests {
         let mut components = std::collections::BTreeMap::new();
         components.insert(
             "core".to_string(),
-            super::super::release_index::IndexComponent {
-                min_version: None,
-                release: "subc-core-v0.99.0".to_string(),
-                version: Some("0.99.0".to_string()),
-                requires_core: None,
-                stores: None,
-                formats: None,
-                assets: core_targets,
-            },
+            fixture_component("subc-core-v0.99.0", "0.99.0", core_targets),
         );
         components.insert(
             "aft".to_string(),
-            super::super::release_index::IndexComponent {
-                min_version: None,
-                release: "v0.99.0".to_string(),
-                version: Some("0.99.0".to_string()),
-                requires_core: None,
-                stores: None,
-                formats: None,
-                assets: aft_targets,
-            },
+            fixture_component("v0.99.0", "0.99.0", aft_targets),
         );
         let index = super::super::release_index::ReleaseIndex {
             schema: 1,

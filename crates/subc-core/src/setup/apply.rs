@@ -2547,7 +2547,7 @@ mod tests {
     #[test]
     fn setup_checklist_observes_installed_state_without_bare_setup_probes() {
         use crate::setup::{
-            release_index::{IndexAsset, IndexComponent, ReleaseIndex},
+            release_index::{fixture_component, IndexAsset, ReleaseIndex},
             test_exec::write_executable,
             SetupChecklist,
         };
@@ -2592,15 +2592,11 @@ mod tests {
                 .collect();
             (
                 component.label().into(),
-                IndexComponent {
-                    min_version: None,
-                    release: "v1.0.0".into(),
-                    version: Some("1.0.0".into()),
-                    requires_core: None,
-                    stores: None,
-                    formats: None,
-                    assets: BTreeMap::from([(target.label().into(), assets)]),
-                },
+                fixture_component(
+                    "v1.0.0",
+                    "1.0.0",
+                    BTreeMap::from([(target.label().into(), assets)]),
+                ),
             )
         });
         backend.artifacts = ReleaseArtifactSource::from_index(

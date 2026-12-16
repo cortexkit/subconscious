@@ -48,6 +48,7 @@ fn backend_with_probe(root: &ScratchDir, exit: i32, stdout: &str) -> SetupBacken
         version: Some("1.0.0".into()),
         requires_core: None,
         stores: None,
+        formats: None,
         assets: BTreeMap::from([(
             target.label().into(),
             component_binaries(Component::Synapse)

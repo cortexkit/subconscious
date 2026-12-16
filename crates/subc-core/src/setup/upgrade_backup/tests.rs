@@ -163,6 +163,150 @@ fn upgrade_undo_discards_the_new_mc_store_floor_without_a_binary_format_map() {
     check_mc_release_rename_undo(true);
 }
 
+#[test]
+fn upgrade_undo_checks_named_formats_and_store_floors_against_the_prior_release() {
+    use crate::{
+        setup::{Component, UpgradeTarget},
+        window::RevertOutcome,
+    };
+
+    for (prior, store_floor, refusal) in [
+        (Some(2), 3, None),
+        (Some(3), 3, None),
+        (
+            Some(1),
+            3,
+            Some("agent-grants floor 2, restored image reads 1"),
+        ),
+        (
+            None,
+            3,
+            Some("agent-grants floor 2, restored image reads nothing"),
+        ),
+        (
+            Some(2),
+            4,
+            Some("state.sqlite floor 4, restored image reads 3"),
+        ),
+    ] {
+        let root = ScratchDir::new("upgrade-undo-named-formats");
+        let bin = root.join("bin");
+        subc_os::create_private_directory_exclusive(&bin).unwrap();
+        let module = "synapse";
+        let data_home = root.join("data");
+        let folder = data_home.join("cortexkit").join(module);
+        fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        subc_os::create_private_directory_exclusive(&folder).unwrap();
+        let config = root.join("subc.jsonc");
+        fs::write(
+            &config,
+            json!({"version":1,"storage":{"backend":"sqlite","data_home":data_home}}).to_string(),
+        )
+        .unwrap();
+
+        let target = |binary, module_id| ManagedUpgradeTarget {
+            target: UpgradeTarget {
+                component: Component::Synapse,
+                binary,
+                module_id,
+            },
+            destination: bin.join(format!("{binary}{}", std::env::consts::EXE_SUFFIX)),
+            installed_version: "1.0.0".into(),
+            installed_archive_sha256: None,
+            registration_channel_missing: false,
+        };
+        let primary = target("ck-synapse", Some(module));
+        let companion = target("ck-synapse-worker-llama", None);
+        let destination = &companion.destination;
+        write_owned_fixture_file(destination, b"prior executable");
+        let mut inventory = inventory(&root);
+        let mut row = json!({"stores":{"state.sqlite":3}});
+        if let Some(prior) = prior {
+            row["formats"] = json!({"agent-grants":prior});
+        }
+        inventory.record(
+            "managed-binary",
+            &primary.destination,
+            row.as_object().unwrap().clone(),
+        );
+        inventory.record(
+            "managed-binary",
+            destination,
+            json!({"formats":{"agent-grants":9}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        inventory.save().unwrap();
+
+        let next: ReleaseIndex = serde_json::from_value(json!({
+            "schema": 1, "channel": "alpha", "generated_at_ms": 1,
+            "components": {"synapse": {"release": "v2.0.0", "formats": {"agent-grants": 3}}}
+        }))
+        .unwrap();
+        let grants = folder.join("agent-grants");
+        write_owned_fixture_file(&grants, br#"{"data":"not SQLite"}"#);
+        let mut plan = record_fixture(&root);
+        plan.files.clear();
+        plan.plan_binary(&companion, super::super::components::host_alpha_target())
+            .unwrap();
+        plan.plan_module_stores(
+            &next,
+            &inventory,
+            &companion,
+            Some(&primary),
+            &config,
+            module,
+        )
+        .unwrap();
+        assert!(
+            plan.stores.is_empty(),
+            "named formats must not plan snapshots"
+        );
+
+        plan.apply(None, true, || {
+            inventory.start_transaction().unwrap();
+            inventory
+                .transaction()
+                .unwrap()
+                .write(destination, b"next executable", 0o755)
+                .unwrap();
+            inventory.commit_transaction(&mut FileRecovery).unwrap();
+        })
+        .unwrap();
+        drop(inventory);
+        #[cfg(windows)]
+        replace_with_owned_fixture_file(destination);
+        write_owned_fixture_file(
+            &folder.join("format-floor.json"),
+            json!({"floors":{"agent-grants":2,"state.sqlite":store_floor}})
+                .to_string()
+                .as_bytes(),
+        );
+
+        let result = Windows::at(&root, None).unwrap().undo_with_test_stack();
+        if let Some(refusal) = refusal {
+            assert_eq!(
+                result.outcome,
+                RevertOutcome::RefusedBeforeChange,
+                "{}",
+                result.human()
+            );
+            assert!(result.human().contains(refusal), "{}", result.human());
+            assert_eq!(fs::read(destination).unwrap(), b"next executable");
+        } else {
+            assert_eq!(
+                result.outcome,
+                RevertOutcome::Reverted,
+                "{}",
+                result.human()
+            );
+            assert_eq!(fs::read(destination).unwrap(), b"prior executable");
+        }
+        assert_eq!(fs::read(&grants).unwrap(), br#"{"data":"not SQLite"}"#);
+    }
+}
+
 fn write_owned_fixture_file(path: &Path, bytes: &[u8]) {
     open_journal(path, true).unwrap().write_all(bytes).unwrap();
 }
@@ -236,8 +380,18 @@ fn check_mc_release_rename_undo(write_floor: bool) {
     };
     let installed = release("1.0.0", json!({"context.db":114,"sessions.db":8}));
     let next = release("2.0.0", json!({"context.db":115,"mc.db":1,"sessions.db":8}));
-    let installed_formats = installed.store_formats_for(component).unwrap().unwrap();
-    let next_formats = next.store_formats_for(component).unwrap().unwrap();
+    let installed_formats = installed
+        .data_formats_for(component)
+        .unwrap()
+        .unwrap()
+        .stores
+        .unwrap();
+    let next_formats = next
+        .data_formats_for(component)
+        .unwrap()
+        .unwrap()
+        .stores
+        .unwrap();
     let mut inventory = inventory(&root);
     inventory.record(
         "managed-binary",

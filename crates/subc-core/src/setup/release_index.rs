@@ -54,10 +54,10 @@ impl SignedIndex {
 
 pub(super) trait ReleaseIndexStores {
     fn store_formats(&self) -> BTreeMap<Component, Result<release_stores::StoreFormats, String>>;
-    fn store_formats_for(
+    fn data_formats_for(
         &self,
         component: Component,
-    ) -> Option<Result<release_stores::StoreFormats, String>>;
+    ) -> Option<Result<release_stores::ReleaseFormats, String>>;
 }
 
 impl ReleaseIndexStores for ReleaseIndex {
@@ -65,24 +65,57 @@ impl ReleaseIndexStores for ReleaseIndex {
         Component::ALL
             .into_iter()
             .filter_map(|component| {
-                self.store_formats_for(component)
-                    .map(|formats| (component, formats))
+                self.data_formats_for(component).map(|formats| {
+                    (
+                        component,
+                        formats.map(|formats| formats.stores.unwrap_or_default()),
+                    )
+                })
             })
             .collect()
     }
 
-    fn store_formats_for(
+    fn data_formats_for(
         &self,
         component: Component,
-    ) -> Option<Result<release_stores::StoreFormats, String>> {
+    ) -> Option<Result<release_stores::ReleaseFormats, String>> {
         if component == Component::Core {
             return None;
         }
-        let raw = self.components.get(component.label())?.stores.as_deref()?;
-        Some(
-            release_stores::decode(raw)
-                .map_err(|_| format!("{component} declares malformed stores `{}`", raw.get())),
-        )
+        let entry = self.components.get(component.label())?;
+        if entry.stores.is_none() && entry.formats.is_none() {
+            return None;
+        }
+        Some((|| {
+            let stores = entry
+                .stores
+                .as_deref()
+                .map(|raw| {
+                    release_stores::decode(raw).map_err(|_| {
+                        format!("{component} declares malformed stores `{}`", raw.get())
+                    })
+                })
+                .transpose()?;
+            let named = entry
+                .formats
+                .as_deref()
+                .map(|raw| {
+                    release_stores::decode_named(raw).map_err(|_| {
+                        format!("{component} declares malformed formats `{}`", raw.get())
+                    })
+                })
+                .transpose()?
+                .unwrap_or_default();
+            if let Some(key) = stores
+                .as_ref()
+                .and_then(|stores| named.keys().find(|key| stores.contains_key(*key)))
+            {
+                return Err(format!(
+                    "{component} declares malformed formats: {key:?} also appears in stores"
+                ));
+            }
+            Ok(release_stores::ReleaseFormats { stores, named })
+        })())
     }
 }
 
@@ -650,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn older_and_newer_signed_indexes_decode_with_stores() {
+    fn older_and_newer_signed_indexes_decode_data_formats() {
         let key = test_signing_key();
         let mut document = core_index(fresh_ms());
         document["components"]["aft"] = json!({ "release": "v1.0.0" });
@@ -666,15 +699,26 @@ mod tests {
         };
         let older = parse(&document);
         assert!(older.components.contains_key("aft"));
+        assert!(older.components["aft"].formats.is_none());
         assert!(older.store_formats().is_empty());
 
         document["future_index_field"] = json!({"enabled": true});
         document["components"]["aft"]["future_component_field"] = json!([1, 2]);
         document["components"]["aft"]["stores"] = json!({"db/index.sqlite": 2147483647});
+        document["components"]["aft"]["formats"] = json!({"7.agent-grants_v2": 2147483647});
         document["components"]["core"]["stores"] = json!(false);
+        document["components"]["core"]["formats"] = json!(false);
         document["components"]["core"]["assets"]["linux-x64"]["ck"]["future_asset_field"] =
             json!("unknown");
         let newer = parse(&document);
+        assert_eq!(
+            newer
+                .data_formats_for(Component::Aft)
+                .unwrap()
+                .unwrap()
+                .named,
+            BTreeMap::from([("7.agent-grants_v2".into(), 2147483647)])
+        );
         assert_eq!(newer.components["core"].assets["linux-x64"]["ck"].bytes, 1);
         assert_eq!(
             newer.store_formats(),
@@ -736,6 +780,64 @@ mod tests {
             assert_eq!(
                 formats[&Component::Insula],
                 Ok(BTreeMap::from([("db".into(), 1)]))
+            );
+        }
+    }
+
+    #[test]
+    fn index_refuses_malformed_named_formats_only_for_their_module() {
+        let index_with = |value: &str| {
+            serde_json::from_str::<ReleaseIndex>(&format!(
+                r#"{{"schema":1,"channel":"alpha","generated_at_ms":1,"components":{{
+                    "aft":{{"release":"v1.0.0","stores":{{"db":1}},"formats":{value}}},
+                    "insula":{{"release":"v1.0.0","formats":{{"grants":1e0}}}}
+                }}}}"#
+            ))
+            .unwrap()
+        };
+        for value in ["null", "{}"] {
+            let aft = index_with(value)
+                .data_formats_for(Component::Aft)
+                .unwrap()
+                .unwrap();
+            assert!(aft.named.is_empty());
+            assert_eq!(aft.stores.unwrap().get("db"), Some(&1));
+        }
+        for value in [
+            "42",
+            "[]",
+            r#"{"":1}"#,
+            r#"{".grants":1}"#,
+            r#"{"Grants":1}"#,
+            r#"{"gréants":1}"#,
+            r#"{"grants\n":1}"#,
+            r#"{"data/grants":1}"#,
+            r#"{"grants":0}"#,
+            r#"{"grants":1.5}"#,
+            r#"{"grants":2147483648}"#,
+            r#"{"grants":"1"}"#,
+            r#"{"grants":1,"grants":2}"#,
+            r#"{"grants":1,"\u0067rants":2}"#,
+            r#"{"\u0064b":2}"#,
+            &format!(r#"{{"{}":1}}"#, "a".repeat(65)),
+        ] {
+            let index = index_with(value);
+            let formats = index.store_formats();
+            assert!(
+                formats[&Component::Aft]
+                    .as_ref()
+                    .unwrap_err()
+                    .starts_with("aft declares malformed formats"),
+                "{value}"
+            );
+            assert_eq!(
+                index
+                    .data_formats_for(Component::Insula)
+                    .unwrap()
+                    .unwrap()
+                    .named
+                    .get("grants"),
+                Some(&1)
             );
         }
     }

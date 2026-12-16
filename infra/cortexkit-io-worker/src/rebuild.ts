@@ -20,7 +20,7 @@ import {
 } from "./github";
 import { compareSemVer, parseSemVer } from "./semver";
 import { signIndex, verifyIndex } from "./sign";
-import { validStores, type StoreFormats } from "./stores";
+import { validFormats, validStores, type NamedFormats, type StoreFormats } from "./stores";
 import { zipMemberSha256 } from "./zip-member";
 
 export const KV_BUNDLE = "index.bundle";
@@ -206,6 +206,7 @@ interface ManifestFile {
   min_version?: unknown;
   requires_core?: string | null;
   stores?: unknown;
+  formats?: unknown;
   binaries?: Record<string, { reports?: string | null }>;
 }
 
@@ -274,6 +275,16 @@ async function buildEntry(
     stores = manifest.stores;
   }
 
+  let formats: NamedFormats | undefined;
+  if (spec.id !== "core" && manifest?.formats != null) {
+    if (!validFormats(manifest.formats, manifestJson) ||
+        (stores && Object.keys(manifest.formats).some((name) => Object.hasOwn(stores, name)))) {
+      refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "formats_malformed");
+      return null;
+    }
+    formats = manifest.formats;
+  }
+
   const assets: ComponentEntry["assets"] = {};
   for (const asset of release.assets ?? []) {
     const parsed = parseZipName(asset.name);
@@ -337,6 +348,7 @@ async function buildEntry(
     train: fields.train,
     requires_core: requiresCore,
     ...(stores === undefined ? {} : { stores }),
+    ...(formats === undefined ? {} : { formats }),
     assets,
   };
 }

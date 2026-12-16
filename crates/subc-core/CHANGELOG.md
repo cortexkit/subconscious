@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.153
+
+- Record named module data formats from signed releases. `ck upgrade --undo`
+  checks format floors against those names as well as SQLite stores, without
+  opening or snapshotting files for named formats.
+
 ## 0.24.152
 
 - Add `ck --json upgrade --check --report` (`ck.upgrade.check/v1`) for read-only update checks, with a plan digest and explicit reasons when a check is unavailable. Manifest observations survive an offline index, and Plexus catalog refreshes count in the plan digest. Legacy check and apply output are unchanged.

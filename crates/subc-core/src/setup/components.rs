@@ -48,6 +48,13 @@ pub trait ArtifactSource {
         Ok(Default::default())
     }
 
+    fn named_formats(
+        &mut self,
+        _component: Component,
+    ) -> Result<super::release_stores::NamedFormats, String> {
+        Ok(Default::default())
+    }
+
     /// Required programs plus the optional companions this source's chosen
     /// release actually publishes for its target.
     fn release_binaries(&mut self, component: Component) -> Result<Vec<&'static str>, String> {
@@ -516,9 +523,22 @@ impl ArtifactSource for ReleaseArtifactSource {
     ) -> Result<super::release_stores::StoreFormats, String> {
         Ok(self
             .loaded_index()?
-            .store_formats_for(component)
+            .data_formats_for(component)
             .transpose()?
+            .and_then(|formats| formats.stores)
             .unwrap_or_default())
+    }
+
+    fn named_formats(
+        &mut self,
+        component: Component,
+    ) -> Result<super::release_stores::NamedFormats, String> {
+        Ok(self
+            .loaded_index()?
+            .data_formats_for(component)
+            .transpose()?
+            .unwrap_or_default()
+            .named)
     }
 
     fn install(
@@ -1383,7 +1403,10 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
     inventory: &mut Inventory,
     source: &mut S,
 ) -> Result<(), String> {
-    let stores = source.store_formats(component)?;
+    let formats = super::release_stores::ReleaseFormats {
+        stores: Some(source.store_formats(component)?),
+        named: source.named_formats(component)?,
+    };
     let binaries = source.release_binaries(component)?;
     for binary in &binaries {
         let destination = desired_binary_path(binary_home, binary);
@@ -1415,7 +1438,7 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
                         binary,
                         &destination,
                         digests,
-                        &stores,
+                        &formats,
                         None,
                         inventory,
                     )?;
@@ -1453,7 +1476,7 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
             binary,
             &destination,
             digests,
-            &stores,
+            &formats,
             None,
             inventory,
         )?;
@@ -1534,7 +1557,7 @@ pub(super) fn record_placement(
     binary: &str,
     destination: &Path,
     digests: PlacementDigests,
-    stores: &super::release_stores::StoreFormats,
+    formats: &super::release_stores::ReleaseFormats,
     signed_version: Option<&str>,
     inventory: &mut Inventory,
 ) -> Result<(), String> {
@@ -1559,8 +1582,15 @@ pub(super) fn record_placement(
     if let Some(version) = version {
         fields.insert("version".to_string(), Value::String(version));
     }
-    if let Some(value) = super::release_stores::inventory_field(stores) {
+    if let Some(value) = formats
+        .stores
+        .as_ref()
+        .and_then(super::release_stores::inventory_field)
+    {
         fields.insert("stores".into(), value);
+    }
+    if let Some(value) = super::release_stores::inventory_field(&formats.named) {
+        fields.insert("formats".into(), value);
     }
     inventory.record("managed-binary", destination, fields);
     #[cfg(test)]
@@ -3046,6 +3076,7 @@ mod tests {
                 version: Some("0.16.0".to_string()),
                 requires_core: None,
                 stores: None,
+                formats: None,
                 assets: targets,
             },
         );

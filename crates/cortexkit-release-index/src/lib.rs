@@ -45,6 +45,9 @@ pub struct IndexComponent {
     /// Decode this declaration separately so malformed data only refuses its component.
     #[serde(default)]
     pub stores: Option<Box<RawValue>>,
+    /// Named data formats; validate separately so a malformed map only refuses its component.
+    #[serde(default)]
+    pub formats: Option<Box<RawValue>>,
     #[serde(default)]
     pub assets: BTreeMap<String, BTreeMap<String, IndexAsset>>,
 }

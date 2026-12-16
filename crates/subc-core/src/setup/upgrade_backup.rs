@@ -8,6 +8,7 @@ use chrono::{DateTime, Local};
 use super::{
     inventory::Inventory,
     release_index::{ReleaseIndex, ReleaseIndexStores},
+    release_stores::installed_named_formats,
     store_snapshot,
     upgrade::{self, ManagedUpgradeTarget},
     PlanOutcome, UpgradeOperation, UpgradePlan,
@@ -386,13 +387,20 @@ impl UpgradeBackupPlan {
         config: &Path,
         module: &str,
     ) -> Result<(), String> {
-        let installed = primary
-            .into_iter()
-            .chain([found])
-            .find_map(|asset| {
-                let row = super::components::OWNED_BINARY_KINDS
-                    .into_iter()
-                    .find_map(|kind| inventory.entry_for_path(kind, &asset.destination))?;
+        let mut rows = primary.into_iter().chain([found]).filter_map(|asset| {
+            super::components::OWNED_BINARY_KINDS
+                .into_iter()
+                .find_map(|kind| inventory.entry_for_path(kind, &asset.destination))
+        });
+        // A companion may have been upgraded separately. Its declarations
+        // cannot fill in names missing from an owned primary binary's row.
+        let named_formats = rows
+            .clone()
+            .next()
+            .map(installed_named_formats)
+            .unwrap_or_default();
+        let installed = rows
+            .find_map(|row| {
                 let formats = store_snapshot::installed_formats(row);
                 (!formats.is_empty()).then_some(formats)
             })
@@ -421,12 +429,16 @@ impl UpgradeBackupPlan {
             NativeStores {
                 folder: folder.clone(),
                 formats: installed.clone(),
+                named_formats,
             },
         );
-        let Some(declared) = index.store_formats_for(found.target.component) else {
+        let Some(declared) = index
+            .data_formats_for(found.target.component)
+            .transpose()?
+            .and_then(|formats| formats.stores)
+        else {
             return Ok(());
         };
-        let declared = declared?;
         let plan = store_snapshot::plan(&folder, &installed, &declared)?;
         self.bytes = self.bytes.saturating_add(plan.backup_bytes);
         self.stores.push((module.into(), plan));

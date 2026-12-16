@@ -2598,6 +2598,7 @@ mod tests {
                     version: Some("1.0.0".into()),
                     requires_core: None,
                     stores: None,
+                    formats: None,
                     assets: BTreeMap::from([(target.label().into(), assets)]),
                 },
             )

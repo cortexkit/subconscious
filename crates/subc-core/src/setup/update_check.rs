@@ -1424,6 +1424,7 @@ mod tests {
                 version: Some("0.99.0".to_string()),
                 requires_core: None,
                 stores: None,
+                formats: None,
                 assets: core_targets,
             },
         );
@@ -1435,6 +1436,7 @@ mod tests {
                 version: Some("0.99.0".to_string()),
                 requires_core: None,
                 stores: None,
+                formats: None,
                 assets: aft_targets,
             },
         );

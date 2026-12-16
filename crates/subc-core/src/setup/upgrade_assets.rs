@@ -147,11 +147,11 @@ impl ReleaseUpgradeAssetFetcher {
         &self.index
     }
 
-    pub(super) fn store_formats(
+    pub(super) fn data_formats(
         &self,
         component: super::model::Component,
-    ) -> Option<Result<super::release_stores::StoreFormats, String>> {
-        self.index.store_formats_for(component)
+    ) -> Option<Result<super::release_stores::ReleaseFormats, String>> {
+        self.index.data_formats_for(component)
     }
 
     pub(super) fn plexus_catalog(

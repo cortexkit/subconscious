@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{de, Deserialize, Deserializer};
+use serde::{de, Deserializer};
 use serde_json::{value::RawValue, Value};
 
 use super::install_journal::is_reparse_point;
@@ -12,13 +12,43 @@ use crate::window::journal::paths::canonical;
 
 /// Each declared store's format, keyed by its path from the module data folder.
 pub type StoreFormats = BTreeMap<String, u32>;
+/// Each non-path format name and the format number the release can read.
+pub type NamedFormats = BTreeMap<String, u32>;
+
+#[derive(Default)]
+pub(super) struct ReleaseFormats {
+    pub stores: Option<StoreFormats>,
+    pub named: NamedFormats,
+}
 
 pub(super) fn inventory_field(stores: &StoreFormats) -> Option<Value> {
     (!stores.is_empty()).then(|| serde_json::json!(stores))
 }
 
 pub(super) fn decode(raw: &RawValue) -> Result<StoreFormats, serde_json::Error> {
-    serde_json::from_str::<StoreMap>(raw.get()).map(|stores| stores.0)
+    decode_map(raw, "store path", valid_relative_path)
+}
+
+pub(super) fn decode_named(raw: &RawValue) -> Result<NamedFormats, serde_json::Error> {
+    decode_map(raw, "format name", |name| {
+        name.len() <= 64
+            && name
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            && name.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'_' | b'-')
+            })
+    })
+}
+
+pub(super) fn installed_named_formats(row: &Value) -> NamedFormats {
+    row.get("formats")
+        .and_then(|value| serde_json::value::to_raw_value(value).ok())
+        .and_then(|raw| decode_named(&raw).ok())
+        .unwrap_or_default()
 }
 
 fn valid_relative_path(path: &str) -> bool {
@@ -28,46 +58,56 @@ fn valid_relative_path(path: &str) -> bool {
             .all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
-struct StoreMap(StoreFormats);
+fn decode_map(
+    raw: &RawValue,
+    key_kind: &'static str,
+    valid_key: fn(&str) -> bool,
+) -> Result<BTreeMap<String, u32>, serde_json::Error> {
+    struct FormatVisitor {
+        key_kind: &'static str,
+        valid_key: fn(&str) -> bool,
+    }
 
-impl<'de> Deserialize<'de> for StoreMap {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StoreVisitor;
+    impl<'de> de::Visitor<'de> for FormatVisitor {
+        type Value = BTreeMap<String, u32>;
 
-        impl<'de> de::Visitor<'de> for StoreVisitor {
-            type Value = StoreMap;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a map of store paths to format integers")
-            }
-
-            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<StoreMap, A::Error> {
-                let mut stores = BTreeMap::new();
-                // A serde_json::Value map would already have lost repeated keys.
-                while let Some((path, format)) = map.next_entry::<String, &RawValue>()? {
-                    if !valid_relative_path(&path) {
-                        return Err(de::Error::custom("invalid relative store path"));
-                    }
-                    // Read the number as a double, like the worker's JSON parser.
-                    let format = format
-                        .get()
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|n| (1.0..=f64::from(i32::MAX)).contains(n) && n.fract() == 0.0)
-                        .ok_or_else(|| de::Error::custom("invalid store format"))?;
-                    match stores.entry(path) {
-                        Entry::Vacant(entry) => entry.insert(format as u32),
-                        Entry::Occupied(_) => {
-                            return Err(de::Error::custom("duplicate store path"));
-                        }
-                    };
-                }
-                Ok(StoreMap(stores))
-            }
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a map of format integers")
         }
 
-        deserializer.deserialize_map(StoreVisitor)
+        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut formats = BTreeMap::new();
+            // A serde_json::Value map would already have lost repeated keys.
+            while let Some((key, format)) = map.next_entry::<String, &RawValue>()? {
+                if !(self.valid_key)(&key) {
+                    return Err(de::Error::custom(format_args!("invalid {}", self.key_kind)));
+                }
+                // Read the number as a double, like the worker's JSON parser.
+                let format = format
+                    .get()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| (1.0..=f64::from(i32::MAX)).contains(n) && n.fract() == 0.0)
+                    .ok_or_else(|| de::Error::custom("invalid format number"))?;
+                match formats.entry(key) {
+                    Entry::Vacant(entry) => entry.insert(format as u32),
+                    Entry::Occupied(_) => {
+                        return Err(de::Error::custom(format_args!(
+                            "duplicate {}",
+                            self.key_kind
+                        )));
+                    }
+                };
+            }
+            Ok(formats)
+        }
     }
+
+    let mut deserializer = serde_json::Deserializer::from_str(raw.get());
+    deserializer.deserialize_map(FormatVisitor {
+        key_kind,
+        valid_key,
+    })
 }
 
 /// Check a declared store just before filesystem use. A missing store or parent

@@ -1,4 +1,4 @@
-import type { StoreFormats } from "./stores";
+import type { NamedFormats, StoreFormats } from "./stores";
 
 export type ComponentId =
   | "core"
@@ -102,6 +102,7 @@ export interface ComponentEntry {
   train: string | null;
   requires_core: string | null;
   stores?: StoreFormats;
+  formats?: NamedFormats;
   assets: Record<string, Record<string, AssetEntry>>;
 }
 

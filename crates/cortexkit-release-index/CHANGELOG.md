@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Decode optional named module data formats in the signed index, preserving the
+  raw declaration for component-local validation by the installer.
+
 ## 0.2.0
 
 - Read and stage a release index and its detached signature on Linux, macOS

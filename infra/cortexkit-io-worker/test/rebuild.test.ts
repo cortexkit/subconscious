@@ -848,6 +848,55 @@ describe("rebuild", () => {
     ]);
   });
 
+  it("copies named formats, keeping them separate from stores", async () => {
+    const formats = { "agent-grants": 1, "7.state_v2": 2_147_483_647, ["a".repeat(64)]: 2 };
+    const stores = { "db/state.sqlite": 3 };
+    const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"], manifest: { formats, stores } },
+      { repository: "cortexkit/subconscious", tag: "subc-core-v1.0.0", zips: ["ck-linux-x64.zip"], manifest: { formats: 0 } },
+      { repository: "cortexkit/synapse", tag: "v1.0.0", zips: ["ck-synapse-linux-x64.zip"], manifest: { formats: {} } },
+      { repository: "cortexkit/insula", tag: "v1.0.0", zips: ["ck-insula-linux-x64.zip"], manifest: { formats: null } },
+      { repository: "cortexkit/claustrum", tag: "v1.0.0", zips: ["ck-claustrum-linux-x64.zip"] },
+    ]);
+    expect(doc.components.aft.formats).toEqual(formats);
+    expect(doc.components.aft.stores).toEqual(stores);
+    expect(doc.components.synapse.formats).toEqual({});
+    for (const component of ["core", "insula", "claustrum"]) {
+      expect(Object.hasOwn(doc.components[component], "formats")).toBe(false);
+    }
+    expect(refusals).toEqual([]);
+  });
+
+  it.each([
+    ["non-object", '"grants"'],
+    ["array", "[]"],
+    ["empty name", '{"":1}'],
+    ["too long", `{"${"a".repeat(65)}":1}`],
+    ["punctuation first", '{"-grants":1}'],
+    ["uppercase", '{"Grants":1}'],
+    ["non-ASCII", '{"gréants":1}'],
+    ["path", '{"data/grants":1}'],
+    ["trailing newline", '{"grants\\n":1}'],
+    ["zero", '{"grants":0}'],
+    ["negative", '{"grants":-1}'],
+    ["fraction", '{"grants":1.5}'],
+    ["overflow", '{"grants":2147483648}'],
+    ["numeric string", '{"grants":"1"}'],
+    ["duplicate", '{"grants":1,"grants":2}'],
+    ["escaped duplicate", '{"grants":1,"\\u0067rants":2}'],
+    ["store overlap", '{"db":1}'],
+  ])("refuses malformed formats (%s) without refusing other components", async (_, raw) => {
+    const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"], manifestJson: `{"stores":{"\\u0064b":2},"formats":${raw}}` },
+      { repository: "cortexkit/synapse", tag: "v1.0.0", zips: ["ck-synapse-linux-x64.zip"], manifest: { formats: { grants: 1 } } },
+    ]);
+    expect(doc.components.aft).toBeUndefined();
+    expect(doc.components.synapse.formats).toEqual({ grants: 1 });
+    expect(refusals).toEqual([
+      expect.objectContaining({ component: "aft", asset: "release-manifest.json", reason: "formats_malformed" }),
+    ]);
+  });
+
   it("serves 503 index_inconsistent when the bundle signature does not verify the body", async () => {
     const e = testEnv();
     const body = canonicalize({ schema: 1, channel: "alpha", generated_at_ms: 1, components: {} });

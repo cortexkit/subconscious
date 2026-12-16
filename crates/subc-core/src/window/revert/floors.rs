@@ -169,9 +169,14 @@ pub(super) fn check(
             continue;
         }
         let (map, json) = if let Some(native) = native {
+            let versions = native
+                .formats
+                .iter()
+                .chain(&native.named_formats)
+                .collect::<BTreeMap<_, _>>();
             (
                 "prior inventory".to_owned(),
-                serde_json::to_value(&native.formats).map_err(|error| error.to_string())?,
+                serde_json::to_value(versions).map_err(|error| error.to_string())?,
             )
         } else {
             let map = map_path(dir, snapshot, module, &step.target)?.ok_or_else(|| {

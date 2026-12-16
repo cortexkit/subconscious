@@ -182,24 +182,39 @@ Rules:
   the malformed declaration for that module, not the index. An explicitly
   requested setup still fails if any of its requested targets is refused.
   At use time `ck` refuses store paths that traverse a symlink or reparse point
-  in the module folder. The field is additive: older `ck` versions ignore it,
+  in the module folder. Only `stores` names SQLite files for snapshotting and
+  integrity checks. The field is additive: older `ck` versions ignore it,
   and newer `ck` versions accept indexes with or without it.
+- **`formats`** declares named data formats, not paths to files.
+  The owner publishes it in `release-manifest.json` (`{"formats":{"grants":2}}`)
+  and the ingester copies it into the component entry. An absent field, `null`,
+  or `{}` declares no named formats; the ingester leaves the index field out
+  for an absent or `null` declaration. CortexKit's declaration is ignored.
+  Names are 1 to 64 bytes of lowercase ASCII letters, digits, `.`, `_` or `-`,
+  and start with a letter or digit. Values must be integers from 1 to
+  2147483647. Names must be unique, including across JSON escape spellings,
+  and must not also appear in `stores`. The ingester refuses a violation as
+  `formats_malformed`; `ck` refuses the module, not the index. Older `ck`
+  versions ignore the field; newer versions accept indexes with or without it.
+  `ck` records named formats alongside stores in the install inventory but
+  never opens or snapshots a file based on a format name.
 - **Format floors** stop `ck upgrade --undo` from putting back a program that
   would misread newer data. A module writes `format-floor.json` under its data
-  folder, `{"floors":{"db/index.sqlite":3}}`, with the same keys as its
-  `stores` declaration. Each value is the lowest format number a program must
+  folder, `{"floors":{"db/index.sqlite":3,"grants":2}}`, using keys from its
+  `stores` or `formats` declaration. Each value is the lowest format number a program must
   read for that data to be safe. Write the floor before the first write that an
   older program must not read, and never lower it. For an update made by
   `ck setup` or `ck upgrade`, before undo stops anything and again after it
   stops the stack, `ck` compares every floor in the module's data folder with
-  the `stores` declaration recorded for the release that undo would put back.
+  the combined `stores` and `formats` declarations recorded for the release
+  that undo would put back.
   It takes the floors as they will be after any store copies the undo
   restores. Undo refuses when that release declares a lower number for a
-  floored key, leaves the key out, or declares no stores at all, and when a
+  floored key, leaves the key out, or declares neither stores nor formats, and when a
   floor file is not that shape. The refusal names the module, the key, the
   floor and the number the restored release reads.
   Floors are read without following symbolic links or reparse points; keep
-  the file next to the store it covers.
+  the file next to the data it covers.
 - **Digests are verified at ingest.** The ingester downloads every listed
   archive once, computes sha256, and compares it to the sidecar; a mismatch
   refuses the whole release. `ck` still verifies the sidecar-equal digest

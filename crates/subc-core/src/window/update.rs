@@ -45,7 +45,10 @@ pub struct UpdateMetadata {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct NativeStores {
     pub folder: PathBuf,
+    /// SQLite store format numbers, keyed by path from the module folder.
     pub formats: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub named_formats: BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

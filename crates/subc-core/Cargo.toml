@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.24.152"
+version = "0.24.153"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -88,7 +88,7 @@ subc-daemon = { path = "../subc-daemon", version = "0.67.7" }
 cortexkit-doctor = "0.4.0"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
-cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.2.0" }
+cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.2.1" }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }

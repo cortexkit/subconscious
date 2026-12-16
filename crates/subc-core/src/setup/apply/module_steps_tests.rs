@@ -520,6 +520,7 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
                 version: Some("1.0.0".into()),
                 requires_core: None,
                 stores: None,
+                formats: None,
                 assets: BTreeMap::from([(
                     target.label().into(),
                     component_binaries(component)
@@ -783,6 +784,7 @@ fn fresh_mac_extension_plan_precedes_enable_and_owned_old_program_gets_upgrade_h
                 version: Some("1.0.0".into()),
                 requires_core: None,
                 stores: None,
+                formats: None,
                 assets: BTreeMap::from([(
                     "darwin-arm64".into(),
                     BTreeMap::from([

@@ -1694,12 +1694,16 @@ impl SystemUpgradeBackend {
         archive_sha256: Option<&str>,
     ) -> Result<(), String> {
         let digest = sha256_file(destination)?;
-        let stores = self
+        let declarations = self
             .assets
-            .store_formats(target.component)
-            .and_then(Result::ok)
+            .data_formats(target.component)
+            .transpose()?
+            .unwrap_or_default();
+        let stores = declarations
+            .stores
             .as_ref()
             .and_then(super::release_stores::inventory_field);
+        let formats = super::release_stores::inventory_field(&declarations.named);
         // A replacement changes the inode, so retain the extracted-binary
         // ownership digest, the archive digest currency compares to the index,
         // and the self-reported version for the next dashboard. Version text is
@@ -1739,6 +1743,9 @@ impl SystemUpgradeBackend {
                 if let Some(stores) = stores {
                     fields.insert("stores".into(), stores);
                 }
+                if let Some(formats) = formats {
+                    fields.insert("formats".into(), formats);
+                }
                 self.inventory
                     .record("binary-placement", destination, fields);
                 return Ok(());
@@ -1751,6 +1758,8 @@ impl SystemUpgradeBackend {
         for kind in kinds {
             self.inventory
                 .update_owned_field(kind, destination, "stores", stores.clone())?;
+            self.inventory
+                .update_owned_field(kind, destination, "formats", formats.clone())?;
             self.inventory
                 .update_owned_string(kind, destination, "sha256", digest.clone())?;
             match archive_sha256 {
@@ -3832,6 +3841,7 @@ pub(super) mod tests {
                 version: Some("0.17.20".to_string()),
                 requires_core: None,
                 stores: None,
+                formats: None,
                 assets: assets("ck-subc", "0.17.20", "new-daemon"),
             },
         );
@@ -3843,6 +3853,7 @@ pub(super) mod tests {
                 version: Some("1.0.0".to_string()),
                 requires_core: Some("0.17.20".to_string()),
                 stores: None,
+                formats: None,
                 assets: assets("ck-aft", "1.0.0", "new-aft"),
             },
         );

@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-release-index"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4195,7 +4195,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.24.152"
+version = "0.24.153"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

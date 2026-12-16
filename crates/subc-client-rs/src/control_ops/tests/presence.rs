@@ -7,13 +7,32 @@ fn request_body() -> Value {
     serde_json::from_str::<Value>(VERIFIED).unwrap()["request"].clone()
 }
 
-struct Prompt {
-    request: PresenceRequest,
+struct Prompt<T = PresenceRequest> {
+    request: T,
     cancel: CancellationToken,
     reply: oneshot::Sender<PresenceReply>,
 }
 
-struct PhoneHandler(mpsc::UnboundedSender<Prompt>);
+struct PhoneHandler {
+    device: mpsc::UnboundedSender<Prompt>,
+    any_device: mpsc::UnboundedSender<Prompt<AnyDevicePresenceRequest>>,
+}
+
+async fn request_prompt<T>(
+    sink: &mpsc::UnboundedSender<Prompt<T>>,
+    request: T,
+    cancel: CancellationToken,
+) -> PresenceReply {
+    let (reply, result) = oneshot::channel();
+    assert!(sink
+        .send(Prompt {
+            request,
+            cancel,
+            reply
+        })
+        .is_ok());
+    result.await.unwrap()
+}
 
 #[async_trait]
 impl ModuleHandler for PhoneHandler {
@@ -26,22 +45,22 @@ impl ModuleHandler for PhoneHandler {
         request: PresenceRequest,
         cancel: CancellationToken,
     ) -> PresenceReply {
-        let (reply, result) = oneshot::channel();
-        assert!(self
-            .0
-            .send(Prompt {
-                request,
-                cancel,
-                reply
-            })
-            .is_ok());
-        result.await.unwrap()
+        request_prompt(&self.device, request, cancel).await
+    }
+
+    async fn any_device_presence_request(
+        &self,
+        request: AnyDevicePresenceRequest,
+        cancel: CancellationToken,
+    ) -> PresenceReply {
+        request_prompt(&self.any_device, request, cancel).await
     }
 }
 
 struct PresenceRig {
     handler: Arc<PhoneHandler>,
     prompts: mpsc::UnboundedReceiver<Prompt>,
+    any_device_prompts: mpsc::UnboundedReceiver<Prompt<AnyDevicePresenceRequest>>,
     dispatcher: RequestDispatcher,
     handle: ModuleHandle,
     egress: mpsc::Sender<Frame>,
@@ -51,6 +70,7 @@ struct PresenceRig {
 impl PresenceRig {
     fn new(slots: usize) -> Self {
         let (tx, prompts) = mpsc::unbounded_channel();
+        let (any_device, any_device_prompts) = mpsc::unbounded_channel();
         let (egress, replies) = mpsc::channel(16);
         let handle = ModuleHandle::new(
             &ModuleHelloAckBody {
@@ -67,8 +87,12 @@ impl PresenceRig {
             tokio::runtime::Handle::current(),
         );
         Self {
-            handler: Arc::new(PhoneHandler(tx)),
+            handler: Arc::new(PhoneHandler {
+                device: tx,
+                any_device,
+            }),
             prompts,
+            any_device_prompts,
             dispatcher: RequestDispatcher {
                 control_slots: Arc::new(tokio::sync::Semaphore::new(slots)),
                 ..RequestDispatcher::new()
@@ -118,6 +142,74 @@ impl PresenceRig {
             .expect("no reply from the module")
             .unwrap()
     }
+}
+
+fn any_device_body() -> Value {
+    json!({
+        "op":"presence.request", "request_id":"random", "any_device":true,
+        "computer_name":"Fixture Computer", "summary":"Apply the workspace changes",
+        "asked_by":"Workspace Tools", "expires_at_ms":1796688000000_u64,
+    })
+}
+
+#[tokio::test]
+async fn any_device_presence_request_uses_separate_hook_and_cancels_on_its_correlation() {
+    let mut rig = PresenceRig::new(2);
+    let request = any_device_body();
+    rig.request(270, &request).await;
+    let prompt = timeout(WAIT, rig.any_device_prompts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(prompt.request.computer_name, "Fixture Computer");
+    assert!(rig.prompts.try_recv().is_err());
+
+    rig.frame(control(FrameType::Cancel, 270, vec![])).await;
+    timeout(WAIT, prompt.cancel.cancelled()).await.unwrap();
+    let mut reply = PresenceReply::new(PresenceOutcome::Verified, None);
+    reply.device = Some("0123456789abcdef0123456789abcdef".into());
+    prompt.reply.send(reply.clone()).unwrap();
+
+    rig.request(271, &request).await;
+    let next = timeout(WAIT, rig.any_device_prompts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!next.cancel.is_cancelled());
+    next.reply.send(reply).unwrap();
+    let frame = rig.reply().await;
+    assert_header(&frame, FrameType::Response, 271);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&frame.body).unwrap(),
+        json!({
+            "op":"presence.request", "outcome":"verified", "device":"0123456789abcdef0123456789abcdef",
+        })
+    );
+    rig.dispatcher.tasks.close();
+    timeout(WAIT, rig.dispatcher.tasks.wait()).await.unwrap();
+    assert!(rig.replies.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn any_device_presence_request_refuses_both_or_neither_routing_fields() {
+    let mut rig = PresenceRig::new(1);
+    let mut both = any_device_body();
+    both["device"] = json!("0123456789abcdef0123456789abcdef");
+    let mut neither = any_device_body();
+    neither.as_object_mut().unwrap().remove("any_device");
+    for (corr, malformed) in [(272, both), (273, neither)] {
+        rig.request(corr, &malformed).await;
+        let refusal = rig.reply().await;
+        assert_header(&refusal, FrameType::Error, corr);
+        assert_eq!(
+            serde_json::from_slice::<ErrorBody>(&refusal.body)
+                .unwrap()
+                .code,
+            "bad_request"
+        );
+    }
+    assert!(rig.prompts.try_recv().is_err());
+    assert!(rig.any_device_prompts.try_recv().is_err());
 }
 
 fn assert_header(frame: &Frame, ty: FrameType, corr: u64) {

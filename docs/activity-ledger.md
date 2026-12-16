@@ -102,6 +102,16 @@ module.
   fails, so a failed or dropped lifecycle append is logged at warn with its kind and
   counted in `activity_lifecycle_append_failures` in `server.describe`.
 
+## Any-device confirmation outcomes
+
+When a module asks for confirmation on this computer and its paired devices,
+the daemon records the first verification or decline as
+`operator_confirm_outcome`. The entry belongs to `subc`. Its `details` carry
+`outcome` (`verified` or `declined`), `asking_module`, and `request_id`. A paired
+answer includes the answering fingerprint in `device`; an answer on this
+computer uses `answered_by: "local"` instead. The ledger does not store the
+request's summary. If the append fails, the answer still stands.
+
 ## Wire
 
 Additive channel-0 operations, advertised by the capability `activity-ledger/v1` in

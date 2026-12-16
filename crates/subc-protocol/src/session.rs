@@ -31,7 +31,9 @@ pub const APP_LAUNCH_SUSPENDED_CAPABILITY: &str = "app-launch-suspended/v1";
 
 /// Catalog capability advertised by the module that handles phone presence requests.
 pub const PRESENCE_REQUEST_CAPABILITY: &str = "presence-request/v1";
-/// Daemon-to-module channel-0 operation for checking presence on the phone that opened a route.
+/// Catalog capability for asking for presence on any paired device.
+pub const ANY_DEVICE_PRESENCE_CAPABILITY: &str = "presence-request-any/v1";
+/// Daemon-to-module channel-0 operation for checking presence on paired devices.
 pub const PRESENCE_REQUEST_OP: &str = "presence.request";
 
 /// Ask the phone that opened the route to verify an `operator.confirm` request.
@@ -70,6 +72,62 @@ impl PresenceRequest {
     }
 }
 
+/// Ask for confirmation on any of the computer's paired devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnyDevicePresenceRequest {
+    op: PresenceRequestOp,
+    #[serde(deserialize_with = "require_any_device")]
+    any_device: bool,
+    #[serde(default, skip_serializing, deserialize_with = "reject_device")]
+    device: (),
+    /// Fresh opaque ID for the exchange with the paired devices.
+    pub request_id: String,
+    /// Display name supplied by the daemon, not by the requesting module.
+    pub computer_name: String,
+    /// The module's confirmation summary, unchanged.
+    pub summary: String,
+    /// The asking module's display name, or its ID if it has no display name.
+    pub asked_by: String,
+    /// The confirmation delivery deadline in Unix wall-clock milliseconds.
+    pub expires_at_ms: u64,
+}
+
+impl AnyDevicePresenceRequest {
+    pub fn new(
+        request_id: String,
+        computer_name: String,
+        summary: String,
+        asked_by: String,
+        expires_at_ms: u64,
+    ) -> Self {
+        Self {
+            op: PresenceRequestOp::Op,
+            any_device: true,
+            device: (),
+            request_id,
+            computer_name,
+            summary,
+            asked_by,
+            expires_at_ms,
+        }
+    }
+}
+
+fn require_any_device<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom("any_device must be true"))
+    }
+}
+
+fn reject_device<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "any-device presence cannot name a target device",
+    ))
+}
+
 /// Answer a presence request on its original channel-0 frame correlation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -79,6 +137,9 @@ pub struct PresenceReply {
     /// An opaque explanation when the phone check was unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Fingerprint of the answering device on an any-device verification or decline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 impl PresenceReply {
@@ -87,6 +148,7 @@ impl PresenceReply {
             op: PresenceRequestOp::Op,
             outcome,
             reason,
+            device: None,
         }
     }
 }
@@ -823,6 +885,30 @@ mod tests {
             "op": "presence.request", "outcome": "new_outcome"
         }))
         .is_err());
+    }
+
+    #[test]
+    fn any_device_presence_wire_requires_true_and_forbids_device() {
+        let request = AnyDevicePresenceRequest::new(
+            "opaque".into(),
+            "Fixture Computer".into(),
+            "Change the setting".into(),
+            "Settings".into(),
+            1796688000000,
+        );
+        let mut wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(wire["any_device"], true);
+        assert!(wire.get("device").is_none());
+        wire["future"] = serde_json::json!({"nested":true});
+        assert_eq!(
+            serde_json::from_value::<AnyDevicePresenceRequest>(wire.clone()).unwrap(),
+            request
+        );
+        wire["any_device"] = false.into();
+        assert!(serde_json::from_value::<AnyDevicePresenceRequest>(wire.clone()).is_err());
+        wire["any_device"] = true.into();
+        wire["device"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<AnyDevicePresenceRequest>(wire).is_err());
     }
 
     #[test]

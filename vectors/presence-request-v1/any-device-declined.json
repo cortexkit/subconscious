@@ -1,0 +1,26 @@
+{
+  "operator_confirm": {
+    "body": {
+      "code": "operator_declined",
+      "detail": {
+        "reason": "person"
+      },
+      "message": "operator confirmation refused"
+    },
+    "type": "ERROR"
+  },
+  "reply": {
+    "device": "0123456789abcdef0123456789abcdef",
+    "op": "presence.request",
+    "outcome": "declined"
+  },
+  "request": {
+    "any_device": true,
+    "asked_by": "Workspace Tools",
+    "computer_name": "Fixture Computer",
+    "expires_at_ms": 1796688000000,
+    "op": "presence.request",
+    "request_id": "abcdef0123456789abcdef0123456789",
+    "summary": "Apply the workspace changes"
+  }
+}

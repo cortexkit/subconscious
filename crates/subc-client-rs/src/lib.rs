@@ -137,8 +137,9 @@ pub use subc_protocol::{
         Tool, PROVENANCE_SENTINELS,
     },
     session::{
-        HealthReport, HealthStatus, PresenceOutcome, PresenceReply, PresenceRequest,
-        PRESENCE_REQUEST_CAPABILITY, PRESENCE_REQUEST_OP,
+        AnyDevicePresenceRequest, HealthReport, HealthStatus, PresenceOutcome, PresenceReply,
+        PresenceRequest, ANY_DEVICE_PRESENCE_CAPABILITY, PRESENCE_REQUEST_CAPABILITY,
+        PRESENCE_REQUEST_OP,
     },
     AdmissionClass, MachineId, SUBC_PROTOCOL_CRATE_VERSION,
 };
@@ -2412,6 +2413,19 @@ pub trait ModuleHandler: Send + Sync + 'static {
     async fn presence_request(
         &self,
         _request: PresenceRequest,
+        _cancel: CancellationToken,
+    ) -> PresenceReply {
+        PresenceReply::new(PresenceOutcome::Unavailable, Some("not_supported".into()))
+    }
+
+    /// Ask for confirmation on any of the computer's paired devices.
+    /// Advertise [`ANY_DEVICE_PRESENCE_CAPABILITY`] in the manifest to opt in.
+    /// Include the answering `device` in verified and declined replies. Stop
+    /// the device prompts when `cancel` fires on daemon CANCEL or disconnect;
+    /// the SDK discards any reply after cancellation.
+    async fn any_device_presence_request(
+        &self,
+        _request: AnyDevicePresenceRequest,
         _cancel: CancellationToken,
     ) -> PresenceReply {
         PresenceReply::new(PresenceOutcome::Unavailable, Some("not_supported".into()))

@@ -3,8 +3,14 @@ use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use subc_protocol::{
     manifest::CapabilityDeclarations,
-    session::{PresenceOutcome, PresenceReply, PresenceRequest, PRESENCE_REQUEST_CAPABILITY},
+    session::{
+        PresenceOutcome, PresenceReply, PresenceRequest, ANY_DEVICE_PRESENCE_CAPABILITY,
+        PRESENCE_REQUEST_CAPABILITY,
+    },
 };
+
+#[path = "any_device_tests.rs"]
+mod any_device_tests;
 
 const DEVICE: &str = "0123456789abcdef0123456789abcdef";
 const SUMMARY: &str = "Apply the workspace changes";
@@ -29,13 +35,22 @@ struct FakePhone {
 
 impl FakePhone {
     async fn register(f: &Fixture, capable: bool, ready: bool) -> Self {
+        Self::register_with(f, capable.then_some(PRESENCE_REQUEST_CAPABILITY), ready).await
+    }
+
+    async fn register_with(
+        f: &Fixture,
+        capabilities: impl IntoIterator<Item = &'static str>,
+        ready: bool,
+    ) -> Self {
         let (ctx, mut rx) = ctx(42, 8);
         f.supervisor
             .set_reserved_nonce("callosum", "phone-nonce".into());
+        let provides: Vec<String> = capabilities.into_iter().map(str::to_owned).collect();
         let mut manifest = ModuleManifest::builder("callosum", "0.1.0")
             .protocol_ver(PROTOCOL_VERSION)
-            .capabilities(capable.then(|| CapabilityDeclarations {
-                provides: vec![PRESENCE_REQUEST_CAPABILITY.into()],
+            .capabilities((!provides.is_empty()).then_some(CapabilityDeclarations {
+                provides,
                 requires: vec![],
                 must_never_reach: vec![],
             }))
@@ -208,22 +223,35 @@ async fn phone_vectors_match_real_handler_exchange_with_shortcut_off() {
         let mut sample = json!({ "request": sample_request, "reply": body(&reply),
             "operator_confirm": { "type": if mapped.header.ty == FrameType::Error { "ERROR" } else { "RESPONSE" },
                 "body": body(&mapped) }});
-        sample.sort_all_objects();
-        let bytes = format!("{}\n", serde_json::to_string_pretty(&sample).unwrap());
-        let file = format!("{name}.json");
-        let path = directory.join(&file);
-        if update {
-            std::fs::create_dir_all(&directory).unwrap();
-            std::fs::write(&path, &bytes).unwrap();
-        }
-        assert_eq!(std::fs::read_to_string(path).unwrap(), bytes, "{file}");
-        sums.push_str(&format!("{:x}  {file}\n", Sha256::digest(bytes)));
+        save_vector(&directory, update, name, &mut sample, &mut sums);
+    }
+    for (name, mut sample) in any_device_tests::vectors().await {
+        save_vector(&directory, update, name, &mut sample, &mut sums);
     }
     let path = directory.join("SHA256SUMS");
     if update {
         std::fs::write(&path, &sums).unwrap();
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), sums);
+
+    fn save_vector(
+        directory: &std::path::Path,
+        update: bool,
+        name: &str,
+        sample: &mut serde_json::Value,
+        sums: &mut String,
+    ) {
+        sample.sort_all_objects();
+        let bytes = format!("{}\n", serde_json::to_string_pretty(sample).unwrap());
+        let file = format!("{name}.json");
+        let path = directory.join(&file);
+        if update {
+            std::fs::create_dir_all(directory).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), bytes, "{file}");
+        sums.push_str(&format!("{:x}  {file}\n", Sha256::digest(bytes)));
+    }
 }
 
 #[tokio::test]
@@ -306,12 +334,18 @@ async fn production_phone_routes_request_presence_under_all_safety_settings() {
 #[tokio::test]
 async fn desktop_route_without_build_class_requests_presence() {
     let (f, prompts) = phone_fixture(OperatorLimits::default());
-    let mut connected_devices = FakePhone::register(&f, true, true).await;
+    let mut connected_devices = FakePhone::register_with(
+        &f,
+        [PRESENCE_REQUEST_CAPABILITY, ANY_DEVICE_PRESENCE_CAPABILITY],
+        true,
+    )
+    .await;
     let mut asker = f.module("workspace-tools", 43, "nonce").await;
     stamp_device_route(&f, &asker, "fed-app", None);
 
     assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
     let outbound = connected_devices.request().await;
+    assert!(body(&outbound).get("any_device").is_none());
     let sent: PresenceRequest = serde_json::from_slice(&outbound.body).unwrap();
     assert_eq!(sent.device, DEVICE);
     connected_devices

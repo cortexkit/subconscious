@@ -51,8 +51,7 @@ impl PhoneContext {
     }
 
     pub(crate) fn fingerprint(binding: &RouteBinding) -> Option<&str> {
-        if !matches!(&binding.principal, Principal::Reserved { module_id } if module_id == PHONE_MODULE)
-        {
+        if !Self::is_device_route(binding) {
             return None;
         }
         let fingerprint = if let Some(fingerprint) = binding.harness.strip_prefix("fed-phone:") {
@@ -65,84 +64,25 @@ impl PhoneContext {
             // build per session. Connected Devices verifies each approval signature.
             binding.harness.strip_prefix("fed-app:")?
         };
-        (fingerprint.len() == 32
-            && fingerprint
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        .then_some(fingerprint)
+        valid_fingerprint(fingerprint).then_some(fingerprint)
+    }
+
+    pub(super) fn is_device_route(binding: &RouteBinding) -> bool {
+        matches!(&binding.principal, Principal::Reserved { module_id } if module_id == PHONE_MODULE)
+            && (binding.harness.starts_with("fed-phone:")
+                || binding.harness.starts_with("fed-app:"))
     }
 
     async fn exchange(&self, forwarding: &ForwardingTable, request: &Request) -> Option<Outcome> {
-        let (_, registrations) = self.registry.list_modules_with_nonce_verification().ok()?;
-        let (registration, _) = registrations.into_iter().find(|(registration, verified)| {
-            *verified
-                && registration.manifest.module_id == PHONE_MODULE
-                && registration.ready
-                && registration
-                    .manifest
-                    .capabilities
-                    .as_ref()
-                    .is_some_and(|caps| {
-                        caps.provides
-                            .iter()
-                            .any(|cap| cap == PRESENCE_REQUEST_CAPABILITY)
-                    })
-        })?;
-        let mut random = [0; 16];
-        getrandom::getrandom(&mut random).ok()?;
-        let request_id = random.iter().map(|b| format!("{b:02x}")).collect();
-        let remaining = request
-            .delivery_deadline
-            .saturating_duration_since(Instant::now());
-        let expires_at_ms = SystemTime::now()
-            .checked_add(remaining)?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_millis()
-            .try_into()
-            .ok()?;
+        let connection = ready_presence_connection(&self.registry, PRESENCE_REQUEST_CAPABILITY)?;
         let body = PresenceRequest::new(
-            request_id,
+            presence_request_id()?,
             self.device.clone(),
             request.summary.clone(),
             self.asked_by.clone(),
-            expires_at_ms,
+            expires_at_ms(request.delivery_deadline)?,
         );
-        let pending = forwarding
-            .begin_module_control_rpc_for(
-                PHONE_MODULE,
-                PRESENCE_REQUEST_OP,
-                request.delivery_deadline,
-            )
-            .ok()?;
-        let mut rpc = PhoneRpc {
-            forwarding,
-            endpoint: pending.endpoint,
-            sink: pending.module_sink,
-            version: pending.negotiated_ver,
-            corr: pending.corr,
-            sent: false,
-            answered: false,
-        };
-        if registration.connection_id != rpc.endpoint.connection_id
-            || Instant::now() >= request.delivery_deadline
-        {
-            return None;
-        }
-        let frame = Frame::build_with_version(
-            rpc.version,
-            FrameType::Request,
-            control_flags(),
-            0,
-            0,
-            rpc.corr,
-            serde_json::to_vec(&body).ok()?,
-        )
-        .ok()?;
-        rpc.sink.send(frame).await.ok()?;
-        rpc.sent = true;
-        let reply = pending.receiver.await.ok()?;
-        rpc.answered = !matches!(reply, ModuleControlRpcOutcome::DeadlineElapsed);
+        let reply = exchange(forwarding, connection, request.delivery_deadline, &body).await?;
         Some(match reply {
             ModuleControlRpcOutcome::RawResponse(bytes) => {
                 match serde_json::from_slice::<PresenceReply>(&bytes) {
@@ -172,9 +112,91 @@ impl PhoneContext {
     }
 }
 
+pub(super) fn valid_fingerprint(fingerprint: &str) -> bool {
+    fingerprint.len() == 32
+        && fingerprint
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(super) fn ready_presence_connection(
+    registry: &Registry,
+    capability: &str,
+) -> Option<ConnectionId> {
+    let (_, registrations) = registry.list_modules_with_nonce_verification().ok()?;
+    registrations
+        .into_iter()
+        .find_map(|(registration, verified)| {
+            (verified
+                && registration.manifest.module_id == PHONE_MODULE
+                && registration.ready
+                && registration
+                    .manifest
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|caps| caps.provides.iter().any(|cap| cap == capability)))
+            .then_some(registration.connection_id)
+        })
+}
+
+pub(super) fn presence_request_id() -> Option<String> {
+    let mut random = [0; 16];
+    getrandom::getrandom(&mut random).ok()?;
+    Some(random.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub(super) fn expires_at_ms(deadline: Instant) -> Option<u64> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    SystemTime::now()
+        .checked_add(remaining)?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis()
+        .try_into()
+        .ok()
+}
+
+pub(super) async fn exchange(
+    forwarding: &ForwardingTable,
+    connection: ConnectionId,
+    deadline: Instant,
+    body: &impl serde::Serialize,
+) -> Option<ModuleControlRpcOutcome> {
+    let pending = forwarding
+        .begin_module_control_rpc_for(PHONE_MODULE, PRESENCE_REQUEST_OP, deadline)
+        .ok()?;
+    let mut rpc = PresenceRpc {
+        forwarding,
+        endpoint: pending.endpoint,
+        sink: pending.module_sink,
+        version: pending.negotiated_ver,
+        corr: pending.corr,
+        sent: false,
+        answered: false,
+    };
+    if connection != rpc.endpoint.connection_id || Instant::now() >= deadline {
+        return None;
+    }
+    let frame = Frame::build_with_version(
+        rpc.version,
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        rpc.corr,
+        serde_json::to_vec(body).ok()?,
+    )
+    .ok()?;
+    rpc.sink.send(frame).await.ok()?;
+    rpc.sent = true;
+    let reply = pending.receiver.await.ok()?;
+    rpc.answered = !matches!(reply, ModuleControlRpcOutcome::DeadlineElapsed);
+    Some(reply)
+}
+
 // The task owns the RPC so withdrawal never takes the forwarding lock while
 // holding the confirm-state lock. Dropping this guard also rejects late replies.
-struct PhoneRpc<'a> {
+struct PresenceRpc<'a> {
     forwarding: &'a ForwardingTable,
     endpoint: ModuleEndpointId,
     sink: FrameSink,
@@ -184,7 +206,7 @@ struct PhoneRpc<'a> {
     answered: bool,
 }
 
-impl Drop for PhoneRpc<'_> {
+impl Drop for PresenceRpc<'_> {
     fn drop(&mut self) {
         let _ = self
             .forwarding

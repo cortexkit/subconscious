@@ -1,10 +1,13 @@
-# Phone presence request vectors
+# Paired device presence request vectors
 
 Each sample contains the daemon's channel-0 `presence.request` body, the
-matching phone handler reply body, and the frame kind and body returned to the
-asking module. The daemon test captures the real handler output and normalizes
-only the random request ID and wall-clock deadline. The `unavailable` example
-also shows the module ID fallback when no display name is supplied.
+matching handler reply body, and the frame kind and body returned to the asking
+module. The original samples ask the device that opened the route. The
+`any-device-*` samples ask all paired devices and show what the daemon returns
+when this computer has no local presence. The daemon test captures the real
+handler output and normalizes the random request ID and wall-clock deadline,
+and the computer name for any-device requests. The original `unavailable`
+sample also shows the module ID fallback when no display name is supplied.
 
 Regenerate after a deliberate wire change with:
 

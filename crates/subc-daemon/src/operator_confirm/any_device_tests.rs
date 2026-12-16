@@ -1,0 +1,402 @@
+use super::*;
+
+const ASKING_MODULE: &str = "workspace-tools";
+
+async fn register(f: &Fixture) -> FakePhone {
+    FakePhone::register_with(f, [ANY_DEVICE_PRESENCE_CAPABILITY], true).await
+}
+
+fn remote_reply(corr: u64, outcome: PresenceOutcome) -> Frame {
+    let mut reply = PresenceReply::new(outcome, None);
+    if outcome == PresenceOutcome::Unavailable {
+        reply.reason = Some("not_connected".into());
+    } else {
+        reply.device = Some(DEVICE.into());
+    }
+    frame(
+        FrameType::Response,
+        corr,
+        serde_json::to_value(reply).unwrap(),
+    )
+}
+
+fn assert_confirmed(reply: &Frame) {
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(
+        body(reply),
+        json!({"op":"operator.confirm","outcome":"confirmed"})
+    );
+}
+
+pub(super) async fn vectors() -> Vec<(&'static str, serde_json::Value)> {
+    let mut samples = Vec::new();
+    for (name, outcome) in [
+        ("any-device-verified", PresenceOutcome::Verified),
+        ("any-device-declined", PresenceOutcome::Declined),
+        ("any-device-unavailable", PresenceOutcome::Unavailable),
+    ] {
+        let f = Fixture::new(
+            Arc::new(Immediate(ProviderResult::NoPresence)),
+            OperatorLimits::default(),
+        );
+        let mut relay = register(&f).await;
+        let mut asker = f
+            .module_with_manifest_fields(ASKING_MODULE, 43, "nonce", Some("Workspace Tools"), None)
+            .await;
+        let request = json!({
+            "op":"operator.confirm", "summary":SUMMARY,
+            "route_channel":asker.key.channel, "route_epoch":asker.epoch,
+            "computer_name":"Name from asking module", "device":DEVICE,
+        });
+        assert!(f
+            .handler
+            .handle_control_frame(&asker.ctx, frame(FrameType::Request, 7, request))
+            .await
+            .unwrap()
+            .is_empty());
+        let outbound = relay.request().await;
+        let mut sent = body(&outbound);
+        assert_eq!(
+            sent["computer_name"],
+            crate::operator_confirm::any_device::computer_name().unwrap()
+        );
+        assert_ne!(sent["computer_name"], "Name from asking module");
+        assert_eq!(sent["any_device"], true);
+        assert!(sent.get("device").is_none());
+        assert_eq!(sent["request_id"].as_str().unwrap().len(), 32);
+        sent["computer_name"] = json!("Fixture Computer");
+        sent["request_id"] = json!("abcdef0123456789abcdef0123456789");
+        sent["expires_at_ms"] = json!(1796688000000_u64);
+        let reply = remote_reply(outbound.header.corr, outcome);
+        relay.reply(&f, reply.clone()).await;
+        let mapped = receive(&mut asker.rx).await;
+        match outcome {
+            PresenceOutcome::Verified => assert_confirmed(&mapped),
+            PresenceOutcome::Declined => {
+                assert_eq!(body(&mapped)["code"], "operator_declined");
+                assert_reason(&mapped, "person");
+            }
+            PresenceOutcome::Unavailable => assert_unavailable(&mapped, "no_presence"),
+        }
+        samples.push((name, json!({"request": sent, "reply": body(&reply),
+            "operator_confirm": {"type": if mapped.header.ty == FrameType::Error { "ERROR" } else { "RESPONSE" }, "body": body(&mapped)}})));
+    }
+    samples
+}
+
+#[tokio::test]
+async fn any_device_capability_gate_preserves_local_only_confirmation() {
+    for (capability, ready) in [
+        (PRESENCE_REQUEST_CAPABILITY, true),
+        (ANY_DEVICE_PRESENCE_CAPABILITY, false),
+    ] {
+        let (provider, mut events) =
+            Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+        let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+        let mut relay = FakePhone::register_with(&f, [capability], ready).await;
+        let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+        assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+        let shown = event(&mut events).await;
+        let local_only = f
+            .forwarding
+            .operator_confirms()
+            .lock()
+            .prompt
+            .as_ref()
+            .unwrap()
+            .any_device
+            .is_none();
+        provider.release();
+        assert!(matches!(shown, Event::Shown(_)));
+        assert!(
+            local_only,
+            "relay with {capability} and ready={ready} was admitted"
+        );
+        assert_confirmed(&receive(&mut asker.rx).await);
+        assert!(relay.rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn ineligible_device_routes_never_ask_any_device() {
+    for (harness, build_class) in [("fed-phone", Some("development")), ("fed-app", None)] {
+        let (f, prompts) = phone_fixture(OperatorLimits::default());
+        let mut relay = register(&f).await;
+        let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+        stamp_device_route(&f, &asker, harness, build_class);
+        if harness == "fed-app" {
+            f.forwarding
+                .alter_operator_binding_for_test(asker.key, |binding| {
+                    binding.harness = "fed-app:invalid".into()
+                });
+        }
+        assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+        assert_confirmed(&receive(&mut asker.rx).await);
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
+        assert!(relay.rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn any_device_capability_does_not_apply_to_client_control() {
+    let (provider, mut events) =
+        Controlled::new(ProviderResult::Declined, false, false, Duration::ZERO);
+    let f = privileged_fixture(Arc::new(provider.clone()), OperatorLimits::default());
+    let mut relay = register(&f).await;
+    let (client, _) = ctx(43, 8);
+    let request = held_restart(&f, client, 7);
+    let shown = event(&mut events).await;
+    let local_only = f
+        .forwarding
+        .operator_confirms()
+        .lock()
+        .prompt
+        .as_ref()
+        .unwrap()
+        .any_device
+        .is_none();
+    provider.release();
+    assert!(matches!(shown, Event::Shown(_)));
+    assert!(local_only);
+    assert_reason(&decision(request).await, "person");
+    assert!(relay.rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn any_device_local_first_withdraws_remote_and_discards_late_reply() {
+    let (provider, mut events) = Stepped::new();
+    let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+    let mut relay = register(&f).await;
+    let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+    assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+    assert!(matches!(event(&mut events).await, Event::Shown(_)));
+    let first = relay.request().await;
+    provider.answer(ProviderResult::Approved);
+    relay.assert_cancel(first.header.corr).await;
+    assert_confirmed(&receive(&mut asker.rx).await);
+    assert_eq!(event(&mut events).await, Event::Returned);
+    let mut next = f.module("other-module", 44, "other-nonce").await;
+    assert!(f.request(&next, 7, SUMMARY).await.is_empty());
+    assert!(matches!(event(&mut events).await, Event::Shown(_)));
+    let second = relay.request().await;
+    assert_ne!(second.header.corr, first.header.corr);
+    relay
+        .reply(
+            &f,
+            remote_reply(first.header.corr, PresenceOutcome::Declined),
+        )
+        .await;
+    provider.answer(ProviderResult::Approved);
+    relay.assert_cancel(second.header.corr).await;
+    assert_confirmed(&receive(&mut next.rx).await);
+    assert!(asker.rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn any_device_remote_first_withdraws_local_and_discards_late_reply() {
+    for (outcome, local) in [
+        (PresenceOutcome::Verified, ProviderResult::Declined),
+        (PresenceOutcome::Declined, ProviderResult::Approved),
+    ] {
+        let (provider, mut events) = Controlled::new(local, false, true, Duration::ZERO);
+        let dir = cortexkit_test_support::ScratchDir::new("any-device-presence");
+        let mut f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+        f.handler = Arc::new(
+            Arc::try_unwrap(f.handler)
+                .ok()
+                .unwrap()
+                .with_activity_ledger(dir.path(), "test".into()),
+        );
+        let mut relay = register(&f).await;
+        let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+        let (reader, mut activity) = ctx(44, 8);
+        assert!(f
+            .handler
+            .handle_control_frame(
+                &reader,
+                frame(FrameType::Request, 1, json!({"op":"activity.subscribe"}))
+            )
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+        assert!(matches!(event(&mut events).await, Event::Shown(_)));
+        let outbound = relay.request().await;
+        relay
+            .reply(&f, remote_reply(outbound.header.corr, outcome))
+            .await;
+        let decision = receive(&mut asker.rx).await;
+        assert_eq!(decision.header.corr, 7);
+        if outcome == PresenceOutcome::Verified {
+            assert_confirmed(&decision);
+        } else {
+            assert_eq!(body(&decision)["code"], "operator_declined");
+            assert_reason(&decision, "person");
+            assert!(body(&decision)["detail"].get("device").is_none());
+        }
+        assert_eq!(
+            event(&mut events).await,
+            Event::Withdraw("answered_on_device".into())
+        );
+        let event_frame = receive(&mut activity).await;
+        assert_eq!(event_frame.header.ty, FrameType::StreamData);
+        let entry = &body(&event_frame)["entry"];
+        assert_eq!(entry["kind"], "operator_confirm_outcome");
+        assert_eq!(entry["summary"], "Operator confirmation answered");
+        assert_eq!(
+            entry["details"],
+            json!({"outcome":outcome, "device":DEVICE, "asking_module":ASKING_MODULE, "request_id":body(&outbound)["request_id"]})
+        );
+
+        provider.release();
+        assert_eq!(event(&mut events).await, Event::Returned);
+        let confirms = f.forwarding.operator_confirms();
+        wait_for(&confirms, || confirms.lock().prompt.is_none()).await;
+        assert!(asker.rx.try_recv().is_err());
+        assert!(relay.rx.try_recv().is_err());
+        assert!(activity.try_recv().is_err());
+    }
+}
+
+async fn wait_for(confirms: &OperatorConfirms, mut predicate: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !predicate() {
+            confirms.answer_processed.notified().await;
+        }
+    })
+    .await
+    .expect("broker state did not settle");
+}
+
+#[tokio::test]
+async fn any_device_unavailable_or_malformed_reply_leaves_local_prompt() {
+    for reply in [
+        Some((
+            FrameType::Response,
+            json!({"op":"presence.request","outcome":"unavailable","reason":"not_connected"}),
+        )),
+        Some((
+            FrameType::Response,
+            json!({"op":"presence.request","outcome":"verified"}),
+        )),
+        Some((
+            FrameType::Response,
+            json!({"op":"presence.request","outcome":"declined","device":"invalid"}),
+        )),
+        Some((
+            FrameType::Error,
+            json!({"code":"unsupported_op","message":"no handler"}),
+        )),
+        None,
+    ] {
+        let (provider, mut events) =
+            Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+        let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+        let mut relay = register(&f).await;
+        let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+        assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+        assert!(matches!(event(&mut events).await, Event::Shown(_)));
+        let outbound = relay.request().await;
+        if let Some((ty, reply)) = reply {
+            relay
+                .reply(&f, frame(ty, outbound.header.corr, reply))
+                .await;
+        } else {
+            f.handler
+                .cleanup_connection(relay.ctx.connection_id)
+                .unwrap();
+        }
+        let confirms = f.forwarding.operator_confirms();
+        wait_for(&confirms, || {
+            confirms.lock().prompt.as_ref().is_some_and(|active| {
+                active.committed || active.any_device.as_ref().unwrap().cancel_remote.is_none()
+            })
+        })
+        .await;
+        let still_pending = !confirms.lock().prompt.as_ref().unwrap().committed;
+        assert!(asker.rx.try_recv().is_err());
+        provider.release();
+        assert!(still_pending, "a non-answer must not decide the request");
+        assert_confirmed(&receive(&mut asker.rx).await);
+    }
+}
+
+#[tokio::test]
+async fn any_device_local_provider_failure_is_not_final_while_remote_pending() {
+    for (local, remote, reason) in [
+        (ProviderResult::Unavailable, PresenceOutcome::Verified, None),
+        (
+            ProviderResult::Unavailable,
+            PresenceOutcome::Unavailable,
+            Some("provider_error"),
+        ),
+        (
+            ProviderResult::NoPresence,
+            PresenceOutcome::Unavailable,
+            Some("no_presence"),
+        ),
+    ] {
+        let f = Fixture::new(Arc::new(Immediate(local)), OperatorLimits::default());
+        let mut relay = register(&f).await;
+        let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+        assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+        let outbound = relay.request().await;
+        let confirms = f.forwarding.operator_confirms();
+        wait_for(&confirms, || {
+            confirms
+                .lock()
+                .prompt
+                .as_ref()
+                .is_none_or(Active::local_finished)
+        })
+        .await;
+        assert!(asker.rx.try_recv().is_err());
+        relay
+            .reply(&f, remote_reply(outbound.header.corr, remote))
+            .await;
+        let decision = receive(&mut asker.rx).await;
+        if let Some(reason) = reason {
+            assert_unavailable(&decision, reason);
+        } else {
+            assert_confirmed(&decision);
+        }
+    }
+}
+
+#[tokio::test]
+async fn any_device_remote_deadline_keeps_existing_local_failure() {
+    let f = Fixture::new(
+        Arc::new(Immediate(ProviderResult::SetupRequired)),
+        OperatorLimits::default(),
+    );
+    let mut relay = register(&f).await;
+    let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+    assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+    let outbound = relay.request().await;
+    let confirms = f.forwarding.operator_confirms();
+    wait_for(&confirms, || {
+        confirms
+            .lock()
+            .prompt
+            .as_ref()
+            .is_none_or(Active::local_finished)
+    })
+    .await;
+    let deadline = confirms
+        .lock()
+        .prompt
+        .as_ref()
+        .unwrap()
+        .request
+        .delivery_deadline;
+    tokio::time::pause();
+    tokio::time::advance(
+        deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
+    )
+    .await;
+    relay.assert_cancel(outbound.header.corr).await;
+    assert_unavailable(
+        &receive(&mut asker.rx).await,
+        "operator_prompt_setup_required",
+    );
+}

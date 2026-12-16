@@ -22,8 +22,41 @@ pub(crate) fn validate(ops: Vec<String>) -> Result<Vec<String>, SubcModuleError>
 }
 
 enum ControlRequest {
-    Presence(PresenceRequest),
+    Presence(PresenceRequestForm),
     Custom(String, serde_json::Value),
+}
+
+enum PresenceRequestForm {
+    Device(PresenceRequest),
+    AnyDevice(AnyDevicePresenceRequest),
+}
+
+impl PresenceRequestForm {
+    fn decode(body: &serde_json::Value, bytes: &[u8]) -> Result<Self, ErrorBody> {
+        let bad_request = || ErrorBody::new("bad_request", "invalid presence.request body");
+        if body.get("any_device").is_some() {
+            serde_json::from_slice(bytes)
+                .map(Self::AnyDevice)
+                .map_err(|_| bad_request())
+        } else if body.get("device").is_none() {
+            Err(bad_request())
+        } else {
+            serde_json::from_slice(bytes)
+                .map(Self::Device)
+                .map_err(|_| ErrorBody::new("invalid_request", "invalid presence.request body"))
+        }
+    }
+
+    async fn serve<H: ModuleHandler>(
+        self,
+        handler: &H,
+        cancel: CancellationToken,
+    ) -> PresenceReply {
+        match self {
+            Self::Device(request) => handler.presence_request(request, cancel).await,
+            Self::AnyDevice(request) => handler.any_device_presence_request(request, cancel).await,
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -51,16 +84,10 @@ pub(crate) async fn request<H: ModuleHandler>(
         return Ok(false);
     };
     let request = if op == PRESENCE_REQUEST_OP {
-        match serde_json::from_slice::<PresenceRequest>(&frame.body) {
+        match PresenceRequestForm::decode(&body, &frame.body) {
             Ok(request) => ControlRequest::Presence(request),
-            Err(_) => {
-                let refusal = reply(
-                    frame,
-                    Err(ErrorBody::new(
-                        "invalid_request",
-                        "invalid presence.request body",
-                    )),
-                )?;
+            Err(error) => {
+                let refusal = reply(frame, Err(error))?;
                 send_outbound(egress, refusal).await?;
                 return Ok(true);
             }
@@ -109,7 +136,7 @@ pub(crate) async fn request<H: ModuleHandler>(
             let outcome = catch_handler_panic(async {
                 match request {
                     ControlRequest::Presence(request) => {
-                        let presence = handler.presence_request(request, cancellation.clone());
+                        let presence = request.serve(handler.as_ref(), cancellation.clone());
                         tokio::pin!(presence);
                         let reply = tokio::select! {
                             biased;

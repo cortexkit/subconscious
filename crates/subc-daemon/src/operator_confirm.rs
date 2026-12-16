@@ -27,6 +27,8 @@ use crate::{
     ConnectionId, Frame,
 };
 
+mod any_device;
+pub(crate) use any_device::AnyDeviceContext;
 mod phone;
 pub(crate) use phone::PhoneContext;
 mod shortcut;
@@ -358,6 +360,15 @@ pub(crate) struct Outcome {
     os_error_code: Option<isize>,
 }
 impl Outcome {
+    fn presence_answer(&self) -> Option<subc_protocol::session::PresenceOutcome> {
+        use subc_protocol::session::PresenceOutcome;
+        match (self.code, self.reason.as_deref()) {
+            ("confirmed", _) => Some(PresenceOutcome::Verified),
+            (error_codes::OPERATOR_DECLINED, Some("person")) => Some(PresenceOutcome::Declined),
+            _ => None,
+        }
+    }
+
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn is_backoff(&self) -> bool {
         self.reason.as_deref() == Some("backoff")
@@ -622,6 +633,7 @@ struct Request {
     prompt_ready: std::sync::atomic::AtomicBool,
     shortcut_audit: bool,
     phone: Option<PhoneContext>,
+    any_device: Option<AnyDeviceContext>,
 }
 struct Active {
     request: Arc<Request>,
@@ -630,6 +642,44 @@ struct Active {
     committed: bool,
     withdrawn: Option<(Instant, &'static str)>,
     withdraw_started: bool,
+    any_device: Option<any_device::Race>,
+}
+
+impl Active {
+    fn new(request: Arc<Request>) -> Self {
+        Self {
+            request,
+            started: None,
+            handle: None,
+            committed: false,
+            withdrawn: None,
+            withdraw_started: false,
+            any_device: None,
+        }
+    }
+
+    fn cancel_remote(&mut self) {
+        if let Some(race) = &mut self.any_device {
+            drop(race.cancel_remote.take());
+        }
+    }
+
+    fn local_finished(&self) -> bool {
+        self.any_device
+            .as_ref()
+            .is_some_and(|race| race.local_finished)
+    }
+
+    fn local_deadline(&self, timeout: Duration) -> Option<Instant> {
+        if self
+            .any_device
+            .as_ref()
+            .is_some_and(|race| race.local_failure.is_some())
+        {
+            return None;
+        }
+        self.started.map(|at| at + timeout)
+    }
 }
 struct State {
     provider: Arc<dyn OperatorProvider>,
@@ -656,6 +706,8 @@ struct State {
 pub(crate) struct OperatorConfirms {
     state: Mutex<State>,
     wake: Notify,
+    #[cfg(test)]
+    answer_processed: Notify,
 }
 
 struct WithdrawOnDrop {
@@ -697,6 +749,8 @@ impl Default for OperatorConfirms {
                 deliveries: 0,
             }),
             wake: Notify::new(),
+            #[cfg(test)]
+            answer_processed: Notify::new(),
         }
     }
 }
@@ -774,6 +828,7 @@ impl OperatorConfirms {
             PromptNames::default(),
             None,
             None,
+            None,
             false,
         )
     }
@@ -790,6 +845,7 @@ impl OperatorConfirms {
         names: PromptNames<'_>,
         shortcut: Option<ShortcutContext>,
         phone: Option<PhoneContext>,
+        any_device: Option<AnyDeviceContext>,
         app_only_refusal: bool,
     ) -> Vec<Frame> {
         let principal = binding
@@ -866,6 +922,7 @@ impl OperatorConfirms {
             prompt_ready: true.into(),
             shortcut_audit: shortcut.is_some(),
             phone,
+            any_device,
         });
         state.modules.insert(pending.module_id.clone(), pending.id);
         if let Some(shortcut) = shortcut {
@@ -1098,6 +1155,7 @@ impl OperatorConfirms {
                 prompt_ready: true.into(),
                 shortcut_audit: shortcut.is_some(),
                 phone: None,
+                any_device: None,
             });
             if let Some(shortcut) = shortcut {
                 self.start_shortcut(&mut state, pending, shortcut);
@@ -1117,14 +1175,7 @@ impl OperatorConfirms {
 
     fn enqueue(self: &Arc<Self>, state: &mut State, pending: Arc<Request>) {
         if state.prompt.is_none() && state.queue.is_empty() {
-            state.prompt = Some(Active {
-                request: pending,
-                started: None,
-                handle: None,
-                committed: false,
-                withdrawn: None,
-                withdraw_started: false,
-            });
+            state.prompt = Some(Active::new(pending));
         } else {
             state.queue.push_back(pending);
         }
@@ -1139,9 +1190,21 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         state: &mut State,
         request: Arc<Request>,
+        outcome: Outcome,
+        started: Option<Instant>,
+        shown: bool,
+    ) {
+        self.commit_with_device(state, request, outcome, started, shown, None);
+    }
+
+    fn commit_with_device(
+        self: &Arc<Self>,
+        state: &mut State,
+        request: Arc<Request>,
         mut outcome: Outcome,
         started: Option<Instant>,
         shown: bool,
+        device: Option<&str>,
     ) {
         let now = Instant::now();
         let wait = started.unwrap_or(now).duration_since(request.arrived);
@@ -1185,7 +1248,7 @@ impl OperatorConfirms {
             wait,
             prompt,
             shown,
-            request.phone.as_ref().map(PhoneContext::device),
+            device.or_else(|| request.phone.as_ref().map(PhoneContext::device)),
         );
         if let RequestKind::Privileged { answer, key, .. } = &request.kind {
             if let Some(answer) = answer.lock().unwrap_or_else(|p| p.into_inner()).take() {
@@ -1295,7 +1358,10 @@ impl OperatorConfirms {
             .filter(|a| !a.committed && predicate(&a.request))
         {
             active.committed = true;
-            active.withdrawn = Some((Instant::now(), reason));
+            active.cancel_remote();
+            if !active.local_finished() {
+                active.withdrawn.get_or_insert((Instant::now(), reason));
+            }
             let (request, started, shown) = (
                 Arc::clone(&active.request),
                 active.started,
@@ -1355,7 +1421,9 @@ impl OperatorConfirms {
     }
     fn returned(self: &Arc<Self>, id: u64, result: ProviderResult) {
         let mut state = self.lock();
-        let Some(active) = state.prompt.take() else {
+        #[cfg(test)]
+        self.answer_processed.notify_one();
+        let Some(mut active) = state.prompt.take() else {
             return;
         };
         assert_eq!(active.request.id, id);
@@ -1367,12 +1435,30 @@ impl OperatorConfirms {
                 tokio::task::spawn_blocking(move || handle.withdraw(reason));
             }
         }
+        state.stuck = false;
         if !active.committed {
-            let outcome = if Instant::now() >= active.request.delivery_deadline {
+            let expired = Instant::now() >= active.request.delivery_deadline;
+            let mut outcome = if expired {
                 Outcome::unavailable("timeout")
             } else {
                 Outcome::from_provider(result)
             };
+            if let Some(race) = &mut active.any_device {
+                // Once the local leg times out, a late provider answer cannot win.
+                if let Some(local) = race.local_failure.as_ref().filter(|_| !expired) {
+                    outcome = local.clone();
+                }
+                if !expired && outcome.presence_answer().is_none() && race.cancel_remote.is_some() {
+                    race.local_failure = Some(outcome);
+                    race.local_finished = true;
+                    active.withdrawn = None;
+                    state.prompt = Some(active);
+                    self.wake.notify_one();
+                    return;
+                }
+                race.record(&active.request, &outcome, None);
+            }
+            active.cancel_remote();
             self.commit(
                 &mut state,
                 active.request,
@@ -1383,7 +1469,6 @@ impl OperatorConfirms {
         } else {
             tracing::debug!(target: "subc_daemon::operator_confirm", ?result, "late operator provider result discarded");
         }
-        state.stuck = false;
         self.wake.notify_one();
     }
 
@@ -1411,22 +1496,31 @@ impl OperatorConfirms {
                 if let Some(active) = state.prompt.as_mut().filter(|a| {
                     !a.committed
                         && (a.request.delivery_deadline <= now
-                            || a.started.is_some_and(|at| at + timeout <= now))
+                            || a.local_deadline(timeout).is_some_and(|at| at <= now))
                 }) {
-                    active.committed = true;
-                    active.withdrawn = Some((now, "timeout"));
-                    let (request, started, shown) = (
-                        Arc::clone(&active.request),
-                        active.started,
-                        active.handle.is_some(),
-                    );
-                    self.commit(
-                        &mut state,
-                        request,
-                        Outcome::unavailable("timeout"),
-                        started,
-                        shown,
-                    );
+                    let timeout = Outcome::unavailable("timeout");
+                    if !active.local_finished() {
+                        active.withdrawn.get_or_insert((now, "timeout"));
+                    }
+                    if let Some(race) = active.any_device.as_mut().filter(|race| {
+                        now < active.request.delivery_deadline && race.cancel_remote.is_some()
+                    }) {
+                        race.local_failure = Some(timeout);
+                    } else {
+                        let outcome = active
+                            .any_device
+                            .as_mut()
+                            .and_then(|race| race.local_failure.take())
+                            .unwrap_or(timeout);
+                        let (request, started, shown) = (
+                            Arc::clone(&active.request),
+                            active.started,
+                            active.handle.is_some(),
+                        );
+                        active.committed = true;
+                        active.cancel_remote();
+                        self.commit(&mut state, request, outcome, started, shown);
+                    }
                 }
                 let grace = state.limits.stuck_grace;
                 if !state.stuck
@@ -1460,20 +1554,13 @@ impl OperatorConfirms {
                 if state
                     .prompt
                     .as_ref()
-                    .is_some_and(|a| a.started.is_none() && a.committed)
+                    .is_some_and(|a| (a.started.is_none() || a.local_finished()) && a.committed)
                 {
                     state.prompt = None;
                 }
                 if state.prompt.is_none() {
                     if let Some(request) = state.queue.pop_front() {
-                        state.prompt = Some(Active {
-                            request,
-                            started: None,
-                            handle: None,
-                            committed: false,
-                            withdrawn: None,
-                            withdraw_started: false,
-                        });
+                        state.prompt = Some(Active::new(request));
                     }
                 }
                 if let Some(active) = state.prompt.as_mut().filter(|a| {
@@ -1488,9 +1575,15 @@ impl OperatorConfirms {
                     let provider = Arc::clone(&state.provider);
                     let this = Arc::clone(&self);
                     tokio::spawn(async move {
+                        this.start_any_device(&request);
                         let publish_to = Arc::clone(&this);
                         let id = request.id;
                         let result = tokio::task::spawn_blocking(move || {
+                            if request.any_device.is_some()
+                                && publish_to.any_device_prompt_already_ended(id)
+                            {
+                                return ProviderResult::Unavailable;
+                            }
                             let publish = Box::new(move |handle| publish_to.publish(id, handle));
                             if request.gate_presence {
                                 // macOS adds its own period to the presence reason.
@@ -1517,20 +1610,14 @@ impl OperatorConfirms {
                     .map(|r| r.arrived + state.limits.queue_wait)
                     .min();
                 if let Some(active) = &state.prompt {
-                    let next = if !active.committed {
-                        Some(
-                            active
-                                .started
-                                .map_or(active.request.delivery_deadline, |at| {
-                                    (at + timeout).min(active.request.delivery_deadline)
-                                }),
-                        )
-                    } else if !state.stuck {
-                        active.withdrawn.map(|(at, _)| at + grace)
-                    } else {
-                        None
-                    };
-                    if let Some(next) = next {
+                    let end = (!active.committed).then_some(active.request.delivery_deadline);
+                    let local = (!active.committed)
+                        .then(|| active.local_deadline(timeout))
+                        .flatten();
+                    let stuck = (!state.stuck)
+                        .then(|| active.withdrawn.map(|(at, _)| at + grace))
+                        .flatten();
+                    for next in [end, local, stuck].into_iter().flatten() {
                         deadline = Some(deadline.map_or(next, |d| d.min(next)));
                     }
                 }

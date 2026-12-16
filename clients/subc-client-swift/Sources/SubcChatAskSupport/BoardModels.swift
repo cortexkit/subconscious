@@ -80,7 +80,7 @@ public struct BoardShowProps: Codable, Equatable {
 /// rather than four: the renderer labels the row from `BoardBlock.kind`, and
 /// the model does not need to know what a "report" is.
 ///
-/// Every field is optional because producers are agents writing against prompt
+/// Every field is optional because producers are Fonsos writing against prompt
 /// guidance, not a schema; `digest.title` is the guaranteed row header when
 /// `title` is absent. `body` and `path` follow the same inline-vs-pointer
 /// contract as `BoardShowProps`.
@@ -144,7 +144,7 @@ public enum BoardBlockProps: Codable, Equatable {
     }
 }
 
-/// One board block. Digest is module-derived from props at post time; agents do not
+/// One board block. Digest is module-derived from props at post time; Fonsos do not
 /// author it. A blockId's higher revision replaces its lower revision in a fold, but
 /// this model never invents or increments revisions from client-side state.
 public struct BoardBlock: Codable, Equatable, Identifiable {
@@ -202,7 +202,7 @@ public struct BoardBlock: Codable, Equatable, Identifiable {
 
         // A TYPED ARM THAT FAILS DEGRADES TO `.opaque` RATHER THAN THROWING.
         //
-        // This is a READER model for a surface whose producers are agents writing
+        // This is a READER model for a surface whose producers are Fonsos writing
         // against prompt guidance rather than a validated schema, so malformed
         // blocks are expected upstream -- the producer's own digest builder
         // already filters them, with a test named for skipping them.
@@ -293,7 +293,7 @@ public struct BoardHealth: Codable, Equatable {
 /// snapshot's other fields verbatim.
 public struct BoardState: Codable, Equatable {
     /// Present on room-addressed boards; absent on the board service's native
-    /// v3 replies, which key boards by agent instead. Absent stays nil so a
+    /// v3 replies, which key boards by Fonso instead. Absent stays nil so a
     /// v3 board round-trips without inventing keys.
     public var roomId: String?
     /// Present on room-addressed boards; absent on native v3 replies. See `roomId`.
@@ -825,7 +825,7 @@ private struct AnyCodingKey: CodingKey {
 public struct BoardSummary: Codable, Identifiable, Equatable {
     public var harness: String
     public var session: String
-    /// Agent display name (ALF, MC, SUBC...) from the rooms name source;
+    /// Fonso display name (ALF, MC, SUBC...) from the rooms name source;
     /// additive projection field, absent on older prefrontal-core builds.
     public var displayName: String?
     public var projectRoot: String?

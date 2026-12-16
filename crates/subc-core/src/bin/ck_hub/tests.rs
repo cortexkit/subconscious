@@ -278,7 +278,7 @@ async fn admission_refusals_never_switch_or_cancel() {
         (
             "agent_move_open",
             Some(json!({"moves":["cut-a","cut-b"]})),
-            "These agent moves are still open: cut-a, cut-b; finish or abort them first",
+            "These Fonso moves are still open: cut-a, cut-b; finish or abort them first",
         ),
         (
             "backfill_incomplete",
@@ -288,12 +288,12 @@ async fn admission_refusals_never_switch_or_cancel() {
         (
             "invalid_request",
             None,
-            "Agents and Projects rejected the move request. Check that ck and Agents and Projects are up to date.",
+            "Fonsos and Projects rejected the move request. Check that ck and Fonsos and Projects are up to date.",
         ),
         (
             "invalid_params",
             None,
-            "Agents and Projects rejected the move request. Check that ck and Agents and Projects are up to date.",
+            "Fonsos and Projects rejected the move request. Check that ck and Fonsos and Projects are up to date.",
         ),
     ] {
         let mut calls = Calls::default();
@@ -316,7 +316,7 @@ async fn malformed_admission_names_agents_and_projects() {
     let (result, out, err) = calls.run(move_to("Studio"), false).await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Agents and Projects did not confirm that the hub move was admitted."
+        "Fonsos and Projects did not confirm that the hub move was admitted."
     );
     assert!(out.is_empty() && err.is_empty());
 }
@@ -912,7 +912,7 @@ async fn entorhinal_vectors_admit_refusals_list_moves_and_retry() {
     for (entry, line) in [
         (
             open,
-            format!("These agent moves are still open: {moves}; finish or abort them first"),
+            format!("These Fonso moves are still open: {moves}; finish or abort them first"),
         ),
         (
             refusal("backfill_incomplete"),

@@ -4,14 +4,14 @@
    Now: Locked. You can change this later with ck safety.
 
    ╭─ Level ──────────────╮  ╭─ Locked ─────────────────────────────────────────────────────────────────────────────╮
-   │                      │  │ Agents stay inside the project folder. Almost every change asks you.                 │
+   │                      │  │ Fonsos stay inside the project folder. Almost every change asks you.                 │
    │    Open              │  │                                                                                      │
    │    Balanced          │  │ Daemon                                                                               │
    │    Careful           │  │   · Restarting or stopping a module asks you first                                   │
    │  ❯ Locked  current   │  │ Automations                                                                          │
    │                      │  │   · You approve every new automation                                                 │
    │                      │  │ Voice and Media                                                                      │
-   │                      │  │   · Agent names stay on this computer                                                │
+   │                      │  │   · Fonso names stay on this computer                                                │
    │                      │  │                                                                                      │
    │                      │  │ Your settings already match Locked.                                                  │
    │                      │  │                                                                                      │

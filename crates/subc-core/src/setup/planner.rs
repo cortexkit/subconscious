@@ -2687,7 +2687,7 @@ mod tests {
 
     #[test]
     fn bare_setup_platform_goldens() {
-        const COMMON: &str = "install CortexKit\ninstall aft\ninstall insula — file/API providers; cookies only from vault deposits on every OS, never browser stores\ninstall claustrum\ninstall CortexKit account\ninstall synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives\ninstall fusiform (Model Catalog)\ninstall cingulate (Approvals)\ninstall entorhinal (Agents and Projects)\ninstall astrocyte (Spending Tracker)\ninstall striatum (AI Model Routing)\ninstall broca (Model Runner)";
+        const COMMON: &str = "install CortexKit\ninstall aft\ninstall insula — file/API providers; cookies only from vault deposits on every OS, never browser stores\ninstall claustrum\ninstall CortexKit account\ninstall synapse — healthy immediately with an empty catalog; inference remains typed-refused until model.load arrives\ninstall fusiform (Model Catalog)\ninstall cingulate (Approvals)\ninstall entorhinal (Fonsos and Projects)\ninstall astrocyte (Spending Tracker)\ninstall striatum (AI Model Routing)\ninstall broca (Model Runner)";
         const CEREBELLUM: &str = "install cerebellum (Browser and Computer Use)";
         const PLEXUS: &str = "install plexus (Service Connections)";
         const BASAL: &str = "install basal (Automations)";

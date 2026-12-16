@@ -237,7 +237,7 @@ an unknown refusal code is not presumed retryable.
 
 An agents row is shown only after an accepted declaration in the current launch,
 for inherited active commands, for attributed CPU still in the returned hour,
-or for a recorded declaration loss/overflow. A module that never declared agents
+or for a recorded declaration loss/overflow. A module that never declared Fonsos
 does not acquire an agents row from its own process-tree uncertainty.
 When the hour is unavailable, nonzero attributed CPU conservatively keeps its
 row until a measured zero hour can show that no current-hour work remains.
@@ -246,8 +246,8 @@ Disabling or removing a module discards its resource history, so its past-hour
 contribution also leaves the stack total. A configured disabled entry may still
 appear in the supervisor's module list; that does not retain its resource stack.
 
-The daemon attributes declared live subtrees and finished CPU to
-`supervisor.list.agent_commands`. **Agent CPU counts from when the daemon first
+A Fonso is your long-lived AI partner. The daemon attributes declared live subtrees and finished CPU to
+`supervisor.list.agent_commands`. **Fonso CPU counts from when the daemon first
 measured the declared command.** That first successful measurement establishes
 its baseline: historical CPU stays in the module row and is never transferred.
 If a module restart retains the same cgroup or job object, it also retains the
@@ -290,7 +290,7 @@ metadata has the same five-minute and 256-entry limits. When that metadata has
 expired, the daemon leaves the ambiguous part module-side/lower instead of
 inventing a newer consumption time.
 
-Previously measured, post-acceptance command CPU that did not receive agent
+Previously measured, post-acceptance command CPU that did not receive Fonso
 credit may still be classified at its original observation, capped by that
 root's retained uncredited measurement and matching funding in that same
 observation. At most 256 such entries per module survive for five minutes past
@@ -329,7 +329,7 @@ without a delegated cgroup has the same limit. Such tree/agents readings carry
 current readings and are not CPU bounds.
 
 On Linux with a cgroup, the measured domain is **CPU consumed inside the
-module's cgroup, plus CPU of agent commands confirmed outside it at both ends
+module's cgroup, plus CPU of Fonso commands confirmed outside it at both ends
 of an interval**. For a root's prospective delta `r` and cgroup progress `c`:
 
 - Inside at both endpoints: agents receives `min(r, c)` from new cgroup progress;
@@ -373,17 +373,17 @@ An optional `tree.own: {cpu_ms, memory_bytes, bound?}` reports the root process'
 attributed share separately. It is omitted when that share is unknown or the
 tree is unavailable. Its memory is current root memory, capped by the row.
 Each group's and the root's `cpu_ms` is funded attributed credit earned by its
-currently live identities, not their raw native counter. Agent groups start at
+currently live identities, not their raw native counter. Fonso groups start at
 zero at the accepted baseline. The module's root and child groups may subdivide
 the module's initial counter using live own CPU, largest first (ties by PID then
 native start), capped by that row's measured CPU. A newly observed module-owned
 process reserves the CPU it had already used from the module's available credit,
-so a later agent command reported as finished can't claim that same CPU for the
-agents row. New agent identities start at zero attributed
+so a later Fonso command reported as finished can't claim that same CPU for the
+agents row. New Fonso identities start at zero attributed
 CPU at their first accepted measurement; their historical CPU stays module-side.
 The module's `own` plus all emitted child groups never exceeds the module row's
 attributed CPU or memory. The eight-group cap and retired or unattributed
-history can leave part of the row unrepresented. Agent groups likewise never
+history can leave part of the row unrepresented. Fonso groups likewise never
 exceed their agents row. A group's and `own`'s optional `bound: "lower"` follow
 their row and mark only CPU, not memory. Finished-command CPU is counted once.
 Only the unclassified portion confirmed by the daemon's counters and available

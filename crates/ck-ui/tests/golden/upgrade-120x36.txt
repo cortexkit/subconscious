@@ -1,4 +1,4 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings      This computer  20:48 
 ───────────────────────────────────────────────────────────────────────────────────━━━━━━━━━━───────────────────────────
                                                                                                                         
   Settings            │  CortexKit 0.20.110 is available                                            you have 0.20.108   
@@ -12,7 +12,7 @@
                       │  message bus           0.4.8        0.4.8        up to date                                     
                       │                                                                                                 
                       │  Upgrading restarts the daemon, which restarts every module. It takes about 40 s.               
-                      │  Running agents pause and pick up where they left off. Nothing is downgraded.                   
+                      │  Running Fonsos pause and pick up where they left off. Nothing is downgraded.                   
                       │                                                                                                 
                       │                                                                                                 
                       │   ⏎  Upgrade now     l  Later                                                                   

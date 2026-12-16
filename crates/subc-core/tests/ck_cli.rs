@@ -4016,7 +4016,7 @@ async fn setup_first_computer_puts_the_registry_refusal_in_the_log_not_the_summa
     assert!(!stdout.contains("Waiting for your approval"));
     assert!(!stdout.contains("epoch_key_unavailable"));
     assert!(!stdout.contains("the vault has no fleet epoch key"));
-    assert!(stdout.contains("the shared agents and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later."));
+    assert!(stdout.contains("the shared Fonsos and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later."));
     let log_dir = if cfg!(windows) {
         fixture.data_home.join("cortexkit/setup")
     } else {

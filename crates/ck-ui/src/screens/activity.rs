@@ -57,7 +57,7 @@ impl Chip {
         match self {
             Chip::All => "All",
             Chip::Modules => "Modules",
-            Chip::Agents => "Agents",
+            Chip::Agents => "Fonsos",
             Chip::Approvals => "Approvals",
             Chip::Settings => "Settings",
         }
@@ -78,7 +78,7 @@ impl Chip {
     /// Whether the chip lists `row`. Modules lists the daemon's module
     /// lifecycle kinds (`subc.module_started`, `_restarted`, `_stopped`,
     /// `_disabled`, `_swapped`, `_rescanned`) and every process exit;
-    /// Agents lists entries whose actor carries an agent id; Approvals
+    /// Fonsos lists entries whose actor carries an agent id; Approvals
     /// lists cingulate's kinds, which the daemon only accepts from
     /// cingulate as `cingulate.<name>`; Settings lists `subc.config_`
     /// kinds. A kind no chip names shows only under All.
@@ -192,7 +192,7 @@ const GROUP_WINDOW_MS: u64 = 10_000;
 
 /// Only daemon-written setup/lifecycle entries form runs. The actor is part of
 /// the predicate: identical display names (or two direct connections) must not
-/// merge distinct agents.
+/// merge distinct Fonsos.
 fn groupable(row: &ActivityRow) -> bool {
     row.row == ActivityRowKind::Entry
         && row.recorded_by.as_deref() == Some("subc")

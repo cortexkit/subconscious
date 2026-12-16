@@ -11,7 +11,7 @@ implementation settled. The daemon advertises `scopes/v1` when these operations 
 Several modules act on behalf of a session they did not start: Broca runs a head that
 Prefrontal owns, AFT carries that head's GitHub writes to Plexus, and Cerebellum holds grants
 "for this conversation". Each needs to know, from something it can trust, which session a route
-belongs to, who owns it, and which agent it acts for. A scope is one record the daemon holds and
+belongs to, who owns it, and which Fonso (your long-lived AI partner) it acts for. A scope is one record the daemon holds and
 stamps on the bind, in place of the self-asserted `session_ref`, `parent_session_ref`, runner
 `owner` label and separate delegation registry.
 
@@ -100,27 +100,27 @@ Fields:
   what a provider does for the session is still decided by the stamp on its own inbound route.
 - `attributes`, settable only by the owner, anything else refused by name:
   - `federated` (optional object): paired-peer facts, required only for kind `federated` (below).
-  - `agent_id` (string): the head's agent, on every head scope that belongs to an agent. It is
-    identity: the same agent id the owner already used when it admitted the session. A head
-    scope with no `agent_id` is a chat with no agent behind it; prefrontal uses one for a quick
-    session, a plain chat in a project folder. Providers treat such a scope as having no agent.
-    They grant nothing per agent on it, and they keep no lasting answer (an "always allow" or a
-    standing grant), since no agent exists to carry it. The daemon accepts a head scope without
+  - `agent_id` (string): the head's Fonso, on every head scope that belongs to a Fonso. It is
+    identity: the same Fonso id the owner already used when it admitted the session. A head
+    scope with no `agent_id` is a chat with no Fonso behind it; prefrontal uses one for a quick
+    session, a plain chat in a project folder. Providers treat such a scope as having no Fonso.
+    They grant nothing per Fonso on it, and they keep no lasting answer (an "always allow" or a
+    standing grant), since no Fonso exists to carry it. The daemon accepts a head scope without
     `agent_id`; only `delegates: true` requires one.
   - `on_behalf_of_agent` (optional string): attribution only, never authority. A provider may
     use it to choose identity-scoped presentation (bot choice, read budgets, bound repositories)
-    and for logging. It must never treat it as authority to act as that agent, hand out the
-    agent's per-agent handles or consent on its strength, or treat it as `agent_id`.
-    Worker scopes can name their head agent here without acquiring the head's authority.
-  - `delegates` (bool, default false): true lets a provider act as that agent. Refused without
+    and for logging. It must never treat it as authority to act as that Fonso, hand out the
+    Fonso's per-Fonso handles or consent on its strength, or treat it as `agent_id`.
+    Worker scopes can name their head Fonso here without acquiring the head's authority.
+  - `delegates` (bool, default false): true lets a provider act as that Fonso. Refused without
     `agent_id`.
   - `flow_id` (optional string): this scope belongs to the named flow (section 2's
     flow identity subsection).
   - `flow_version` (optional unsigned integer), `flow_code_hash` (optional string),
     `flow_install_id` (optional string): the approved installed flow identity,
     present together and only with `flow_id` (see below).
-  - `run_id` (optional string): this `ephemeral` scope belongs to one run: an agent run with
-    `agent_id`, or a worker run with `on_behalf_of_agent` (section 2's agent-run identity
+  - `run_id` (optional string): this `ephemeral` scope belongs to one run: a Fonso run with
+    `agent_id`, or a worker run with `on_behalf_of_agent` (section 2's Fonso-run identity
     subsection).
 
 **Authority gate.** `agent_id`, `on_behalf_of_agent`, `delegates`, `flow_id`,
@@ -153,7 +153,7 @@ keeps an `owner_authorized` stamp its owner has lost. Providers rely on the stam
 ### Federated identity
 
 A federated scope represents a program on a paired computer, desktop app, phone or simulator, never a
-local agent. The daemon setting `federated_scope_owner` names its exclusive reserved module
+local Fonso. The daemon setting `federated_scope_owner` names its exclusive reserved module
 owner (the pairing module). It is restart-required, like `scope_authority_owners`; rescans
 report a change but do not apply it. The owner is not added to `scope_authority_owners`.
 Even if an operator lists it there, its federated stamps always have `owner_authorized: false`.
@@ -182,10 +182,10 @@ list explicit `targets`; an untargeted entry is `scope_carrier_targets_invalid`.
 
 | Claim kind | Required members | Optional members |
 |---|---|---|
-| `agent` | `agent_id`: opaque token | `agent_name`: claimed agent's display name |
-| `worker` | `owner_module_id`: registered module-id syntax; `worker_ref`: exactly 64 lowercase hex | `on_behalf_of`: opaque token, display only; `agent_name`: display name of the agent identified by `on_behalf_of`, not the worker |
-| `run` | `agent_id`: opaque token | `run_id`: opaque token for the sending run; `agent_name`: claimed agent's display name |
-| `flow` | `flow_id`, `flow_install_id`: opaque tokens; `flow_version`: integer 1..9007199254740991; `flow_code_hash`: exactly 64 lowercase hex | `agent_id`: owning agent's opaque token from the sending flow scope, absent for operator-installed global flows; `flow_name`: flow's display name |
+| `agent` | `agent_id`: opaque token | `agent_name`: claimed Fonso's display name |
+| `worker` | `owner_module_id`: registered module-id syntax; `worker_ref`: exactly 64 lowercase hex | `on_behalf_of`: opaque token, display only; `agent_name`: display name of the Fonso identified by `on_behalf_of`, not the worker |
+| `run` | `agent_id`: opaque token | `run_id`: opaque token for the sending run; `agent_name`: claimed Fonso's display name |
+| `flow` | `flow_id`, `flow_install_id`: opaque tokens; `flow_version`: integer 1..9007199254740991; `flow_code_hash`: exactly 64 lowercase hex | `agent_id`: owning Fonso's opaque token from the sending flow scope, absent for operator-installed global flows; `flow_name`: flow's display name |
 
 The pairing module carries `origin_principal` from the sending computer's daemon stamp
 on the route that opened the call. It sits beside `remote_claim` because a module-to-module
@@ -203,7 +203,7 @@ even when their key text matches; unknown root-key kinds or members are refused.
 Protocol 0.37.4 is a readers-first release: decoders accept these optional fields and `app`
 now, but no sender may emit them until every receiver it reaches runs 0.37.4. Older strict
 readers reject each addition. Old senders remain valid; absent optional fields are omitted,
-not emitted as null. Origin principal, peer machine id, project/root pair, run id and flow owner agent id are
+not emitted as null. Origin principal, peer machine id, project/root pair, run id and flow owner Fonso id are
 identity-bearing, not display metadata.
 
 Opaque tokens use subc's 1–256 printable non-space ASCII byte rule. Module ids use the same
@@ -283,11 +283,11 @@ the opener, else the stamp, else absent. The independent `scope-workdir/v1` gate
 on both stamp members is unchanged; declaring `bind-no-project/v1` does not enable
 those stamp members.
 
-`on_behalf_of_agent` uses the agent token rule: 1–256 printable, non-space ASCII bytes
+`on_behalf_of_agent` uses the Fonso token rule: 1–256 printable, non-space ASCII bytes
 (`0x21`–`0x7E`). Malformed tokens refuse the whole sync or apply as `invalid_control_body`.
 It is mutually exclusive with `agent_id`, `delegates: true` and `flow_id`. Conflicting
 combinations refuse that record in sync or apply as `scope_attribute_not_permitted`. It may
-accompany `run_id`, which makes the record a *worker run* (see "Agent-run identity" below).
+accompany `run_id`, which makes the record a *worker run* (see "Fonso-run identity" below).
 Adding, changing or removing attribution within
 an epoch increases the content version and closes routes with `scope_delegation_changed`.
 An unchanged resend does neither.
@@ -296,7 +296,7 @@ Owners send this attribute only after the daemon advertises `scope-on-behalf-of/
 HELLO_ACK `subc_capabilities` or `server.describe`. The daemon sends it in `route.bind`
 stamps only to targets whose captured manifest provides that same capability, stripping it
 for every other target (including one declaring only `call-modes/v1`). Unlike flow or run
-identity, removing attribution cannot grant agent authority: the scope has no `agent_id`
+identity, removing attribution cannot grant Fonso authority: the scope has no `agent_id`
 or delegation. Declaring the capability promises attribution-only handling, not merely
 the ability to decode the field. The same capability gate protects describe readers:
 only a calling module declaring it receives the attribute (section 5).
@@ -445,12 +445,12 @@ it: it does not read request bodies. Each module refuses the operations it does 
 admit under a flow scope itself. The field is omitted when absent, so manifests and
 catalog entries without it keep their bytes, and older daemons ignore it.
 
-### Agent-run identity: `run_id`
+### Fonso-run identity: `run_id`
 
 The optional `attributes.run_id` identifies one run; run scopes use the existing `ephemeral`
 kind, not a new kind. A record with `run_id` carries exactly one of:
-- `agent_id`: an *agent run*, which works for and as that agent under the rules below;
-- `on_behalf_of_agent` and no `agent_id`: a *worker run*, which works for that agent without
+- `agent_id`: an *Fonso run*, which works for and as that Fonso under the rules below;
+- `on_behalf_of_agent` and no `agent_id`: a *worker run*, which works for that Fonso without
   its authority. Masons and sidekicks run codemode under worker scopes, and a worker scope
   never carries `agent_id`: giving the run one would hand the worker its head's authority.
   A worker run keeps every other refusal: `delegates` needs `agent_id` and `on_behalf_of_agent`
@@ -463,7 +463,7 @@ ASCII bytes. A malformed token refuses the whole sync or apply as `invalid_contr
 naming `run_id`. Only an owner in `scope_authority_owners` may set it; an unlisted owner gets
 `scope_attribute_not_permitted` even when the scope has a permitted expiry.
 
-After the existing delegates-without-agent check, the daemon refuses a record with:
+After the existing delegates-without-Fonso check, the daemon refuses a record with:
 - `run_id` with both `agent_id` and `on_behalf_of_agent`: `scope_attribute_not_permitted`
   (checked first, with the other attribution conflicts);
 - `run_id` with neither `agent_id` nor `on_behalf_of_agent`: `scope_run_id_without_agent`;
@@ -472,7 +472,7 @@ After the existing delegates-without-agent check, the daemon refuses a record wi
 A run record may set `delegates: true`; the run-authority rule is enforced at route admission
 and relay re-check instead of record validation. A delegating run binds only to a module
 declaring `call-modes/v1`. A non-delegating run may also bind to a legacy
-`agent-run-scopes/v1` target, which was written assuming a run never carries its agent's
+`agent-run-scopes/v1` target, which was written assuming a run never carries its Fonso's
 authority (sections 4 and 4a). `scope_run_id_delegates` remains a stable code for older peers,
 but this daemon's record validation no longer emits it. The daemon stamps `run_id` verbatim
 in `ScopeStamp.attributes` on admitted binds. Changing, adding or removing it on a live
@@ -481,7 +481,7 @@ epoch is accepted, bumps `version` and drains every route under the scope with
 retains its existing flow rules and capability gate.
 
 A worker run binds only to a module declaring `worker-runs/v1`, never to one declaring only
-`call-modes/v1` or `agent-run-scopes/v1`: both were written assuming a run carries its agent's
+`call-modes/v1` or `agent-run-scopes/v1`: both were written assuming a run carries its Fonso's
 identity (section 4b). The daemon advertises `worker-runs/v1` in HELLO_ACK `subc_capabilities`
 and `server.describe`. Rollout is readers first: the daemon ships first; providers declare
 `worker-runs/v1` only after checking their codemode path treats a run without `agent_id` as
@@ -687,7 +687,7 @@ in section 5a):
 - `target_flow_unsupported`: the scope carries `flow_id`, but the target's
   registered manifest provides neither `call-modes/v1` nor `flow-scopes/v1` in
   `capabilities.provides`. Terminal. Declaring either capability promises that the module
-  recognises the field and applies flow behaviour: it never treats a flow as its owner agent
+  recognises the field and applies flow behaviour: it never treats a flow as its owner Fonso
   for approvals, writes or grants. A protocol-version declaration alone does not
   make that promise. The refusal names the target and the capability; nothing
   is sent to the module and no bind is relayed. Never remove `flow_id` to
@@ -784,22 +784,22 @@ prefrontal's docs/designs/call-modes.md.
 
 ## 4b. Codemode runs
 
-A codemode run is one program that a carrier module runs for one agent, calling tools for that
-agent until the program finishes. Each run has its own scope, a *run scope*: a scope carrying
+A codemode run is one program that a carrier module runs for one Fonso, calling tools for that
+Fonso until the program finishes. Each run has its own scope, a *run scope*: a scope carrying
 `attributes.run_id`, on which every bind to a `call-modes/v1` provider is stamped
 `call_mode: codemode` (section 4a). This section is the contract for providers that serve
 those calls.
 
-A run is either an *agent run*, started by a head and carrying the head's `agent_id`, or a
+A run is either an *Fonso run*, started by a head and carrying the head's `agent_id`, or a
 *worker run*, started by a worker (a mason or sidekick) and carrying only
 `on_behalf_of_agent`, which names the head the worker serves without granting its authority
-(section 2). Unless a paragraph says otherwise, this section describes agent runs; worker runs
+(section 2). Unless a paragraph says otherwise, this section describes Fonso runs; worker runs
 have their own paragraph below.
 
 **Who does what.**
 - The run's owner, a module listed in `scope_authority_owners`, registers and ends run scopes.
   Only such an owner may set `agent_id` and `run_id` (section 2). A carrier asks the owner for a
-  run under its own module identity, never the agent's, and the owner decides whether the agent
+  run under its own module identity, never the Fonso's, and the owner decides whether the Fonso
   may have one.
 - The carrier opens one route per provider on the run scope and calls tools on those routes. It
   never widens the scope and never calls a provider the run does not include.
@@ -811,28 +811,28 @@ have their own paragraph below.
 **The record.** A run scope is an ordinary scope record. The daemon enforces the attribute rules
 of section 2; the rest is how the owner registers a run:
 - `kind: ephemeral`;
-- `attributes.agent_id`, the agent the run acts for, and `attributes.run_id`, the run. A
+- `attributes.agent_id`, the Fonso the run acts for, and `attributes.run_id`, the run. A
   `run_id` needs exactly one of `agent_id` or `on_behalf_of_agent` and cannot sit beside a
   `flow_id`;
 - `carriers`: the carrier module alone, targeted at the run's providers and the module that
   serves its model calls. A targeted entry lists at most 16 modules;
-- `parent`: for attribution only; it grants nothing. An agent run's parent is the scope of the
+- `parent`: for attribution only; it grants nothing. A Fonso run's parent is the scope of the
   head that started it, and a head scope always carries `attributes.agent_id`. A worker run's
   parent is the worker's task scope, which carries no `agent_id`. The daemon does not check
   the parent's kind;
 - `expires_at_ms`: the run's deadline, fixed for the epoch and at most 24 hours ahead;
 - `delegates`: either value is accepted. A delegating run binds only to providers declaring
-  `call-modes/v1`, which act as the agent only under the checks in section 7.
+  `call-modes/v1`, which act as the Fonso only under the checks in section 7.
 
-**Worker runs.** A worker run is registered like an agent run, with these differences:
+**Worker runs.** A worker run is registered like a Fonso run, with these differences:
 `attributes.on_behalf_of_agent` instead of `agent_id`, never `delegates`, and the worker's task
 scope as `parent`. Its routes bind only to providers declaring `worker-runs/v1`; every other
 target, including one declaring only `call-modes/v1` or the legacy `agent-run-scopes/v1`, is
 refused `target_agent_run_unsupported` at admission and relay re-check. Declaring
 `worker-runs/v1` promises that the provider handles a codemode bind with `run_id` and no
-`agent_id` as attribution only: it never acts as, consents for, or hands out per-agent handles
-of the attributed agent, and it does not look up the agent's own access through the parent
-link (obligation 3 below applies only to agent runs). A declarer receives `call_mode:
+`agent_id` as attribution only: it never acts as, consents for, or hands out per-Fonso handles
+of the attributed Fonso, and it does not look up the Fonso's own access through the parent
+link (obligation 3 below applies only to Fonso runs). A declarer receives `call_mode:
 codemode` and the stamp's `on_behalf_of_agent` even without `scope-on-behalf-of/v1`, since the
 attribution is the run's only identity. Lifetime, re-checks and drains are those of any run.
 Rollout is readers first: daemon, then providers declaring `worker-runs/v1`, then the owner
@@ -881,36 +881,36 @@ in-flight call with a terminal frame and stops work the run started once a termi
 **What a provider must do,** in addition to section 7:
 1. Declare `call-modes/v1`, list `codemode` only on tools it will serve inside a program, and
    refuse every other tool with `call_mode_unsupported`.
-2. Take the agent and the run only from the stamp's `attributes.agent_id` and
+2. Take the Fonso and the run only from the stamp's `attributes.agent_id` and
    `attributes.run_id`, never from arguments. A project root or session in the bind's identity
    is configuration, never authority. The stamp does not list carriers: the daemon has already
    checked that the opener, stamped as the bind's principal, is the owner or a listed carrier.
-3. Grant no more than the agent's own access: the same policy, grants and limits as the agent's
+3. Grant no more than the Fonso's own access: the same policy, grants and limits as the Fonso's
    direct calls, or narrower.
 4. Refuse new calls on a route whose stamp reads `parent_state: ended`. The daemon still admits
    binds to a live scope whose parent ended and stamps them that way. A `pending` link is
    unverified and grants nothing.
-5. Refuse with a typed reason when serving a call needs state about the agent that the provider
+5. Refuse with a typed reason when serving a call needs state about the Fonso that the provider
    cannot resolve, never serving from stale state.
 6. Record `agent_id` and `run_id` in its audit for every call.
 
-**Finding the agent's own access.** Obligation 3 needs the agent's access context: its project
+**Finding the Fonso's own access.** Obligation 3 needs the Fonso's access context: its project
 root, policy and grants. Every provider finds it the same way. It uses the run's stamped
 `parent` (owner, ref and epoch, with `parent_state: linked`) only to locate the head's scope.
 It then finds its own live route bound under that head scope at the epoch the link names,
 requires that route's stamp to carry an `attributes.agent_id` equal to the run's stamp's, and
-derives the agent's access from that route. When there is no such live route, `parent_state`
+derives the Fonso's access from that route. When there is no such live route, `parent_state`
 is not `linked`, that route's stamp has no `agent_id`, or the two `agent_id`s differ, the
 provider refuses the call with a typed, terminal error (obligation 5). A parent without an
 `agent_id` is not a head scope, and a run is never opened under anything else. The parent link
-confers nothing by itself: authority comes only from the agent's own route. Both `agent_id`s
+confers nothing by itself: authority comes only from the Fonso's own route. Both `agent_id`s
 can be compared because the daemon sets one only for a full authority owner or a checked
 narrow flow record (section 2). A run route bound before a re-point names the head's old epoch, so its calls are refused this way
 until the carrier re-opens it and gets a stamp naming the new one.
 
 A provider's own tests pin, each failing by name when its rule is removed: a codemode call to a
 tool without `codemode` in its `modes` is refused `call_mode_unsupported` with `{tool, mode}`;
-an agent named in the arguments never replaces the stamp's `agent_id`; and a route stamped
+a Fonso named in the arguments never replaces the stamp's `agent_id`; and a route stamped
 `parent_state: ended` serves no new call.
 
 ## 5. Reading: `scope.describe` and `scope.watch`
@@ -1079,7 +1079,7 @@ caller may re-open within its own deadline.
 | `scope_federated_unsupported` | `scope.describe` | the reader lacks `scope-federated/v1` for the federated owner | no |
 | `scope_federated_changed` | per upsert in sync or apply | paired-peer facts or remote claim identity changed within an epoch (not remote display names) | no |
 | `catalog_update_frozen_capability` | `catalog.update` | adding or removing `scope-federated/v1` on the same connection; re-register to change it | no |
-| `target_agent_run_unsupported` | `route.open`, admission and relay re-check | an agent run's target provides neither `call-modes/v1` nor `agent-run-scopes/v1`, or the run delegates and the target lacks `call-modes/v1`, or a worker run's target lacks `worker-runs/v1` | no |
+| `target_agent_run_unsupported` | `route.open`, admission and relay re-check | a Fonso run's target provides neither `call-modes/v1` nor `agent-run-scopes/v1`, or the run delegates and the target lacks `call-modes/v1`, or a worker run's target lacks `worker-runs/v1` | no |
 | `scope_unsupported` | carrier, before opening | the daemon does not advertise `scopes/v1` | no |
 | `not_registered` | `scope.sync`, `scope.apply`, `scope.describe` | the connection has no module registration | no |
 | `scope_sync_not_authority` | `scope.sync`, `scope.apply` | the connection fails the owner's authority check | no |
@@ -1182,19 +1182,19 @@ uses the same wall-clock source as accepted calls and admission; a timer only pr
 
 The capability promises the following behaviour, not just a decoder for the new kind:
 
-- A federated caller is never a local agent. Never apply local-agent grants to it.
+- A federated caller is never a local Fonso. Never apply local-Fonso grants to it.
   Gate on stamped `peer_class`, not a harness string. The remote claim is trusted exactly
   as far as the pairing: it means the paired stack asserts that identity, not that this
-  computer independently verified the remote agent.
+  computer independently verified the remote Fonso.
 - Refuse a federated stamp whose `parent_state` is present and not `linked`, including
   the pending state after restart.
-- Keep federated grants separate from module and local-agent authority, within the same
+- Keep federated grants separate from module and local-Fonso authority, within the same
   permission evaluation for the action and under the provider's normal ceilings and severity rules. An action
   may remain local-only; declaring the capability need not expose all authority remotely.
   A provider that otherwise refuses the federation carrier at bind admits it only when a
   federated stamp is present, and continues refusing unstamped routes.
 - Key standing grants on fingerprint, pairing id, peer class and an explicit selector:
-  `claimless` matches only absent claims; `exact_claim` matches agent id, worker
+  `claimless` matches only absent claims; `exact_claim` matches Fonso id, worker
   (`owner_module_id`, `worker_ref`), or all four flow fields; `all_claims` must be explicitly
   chosen by the person. Unknown selectors match nothing. Run claims are one-call attribution
   and never match any standing grant, including `all_claims`. Peer name and worker
@@ -1215,13 +1215,13 @@ federation owner begins creating scopes; until then existing routes and stamps a
 ### All scope-aware providers
 
 - Read identity only from the bind stamp, never from a request payload.
-- Act as an agent only when `delegates` is true, `agent_id` matches, and `owner_authorized` is
+- Act as a Fonso only when `delegates` is true, `agent_id` matches, and `owner_authorized` is
   true. `agent_id` alone is identity, never
   permission to act.
 - A provider opting into `call-modes/v1` reads the mode on every bind, handles all three known
   modes, refuses unknown modes and enforces its own per-tool mode restrictions (section 4a).
   A legacy `agent-run-scopes/v1` provider receives only non-delegating runs, so `run_id` is
-  identity, not permission to act as the agent. A declarer may receive a delegating run and
+  identity, not permission to act as the Fonso. A declarer may receive a delegating run and
   applies the same `delegates`, `agent_id` and `owner_authorized` checks as for any scope.
   A run's expiry drains routes but cannot recall a call already forwarded, just like any
   other scope end; providers can use the stamped deadline to cap work to the remaining time.

@@ -12,7 +12,7 @@
                                                                                                                         
   ╭─ Waiting for your approval ──────────────────────────────────────────────────────────────────────────────────────╮  
   │                                                                                                                  │  
-  │  CortexKit will now ask you to approve GitHub agent policies so Service Connections can let your coding agents   │  
+  │  CortexKit will now ask you to approve GitHub Fonso policies so Service Connections can let your coding agents   │  
   │  use them.                                                                                                       │  
   │                                                                                                                  │  
   ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  

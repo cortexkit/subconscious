@@ -1,8 +1,8 @@
-//! Agents: who is working, on what, and on which machine.
+//! Fonsos: who is working, on what, and on which machine.
 //!
-//! The list joins three sources on each agent's exact id, identity on the
+//! The list joins three sources on each Fonso's exact id, identity on the
 //! left: entorhinal's identity (name, project, role, workspace),
-//! prefrontal's state (working or idle, what the agent is doing, the
+//! prefrontal's state (working or idle, what the Fonso is doing, the
 //! questions it waits on) and entorhinal's places (the machine holding it).
 //! Each column ages and dims by its own source, so a fresh identity reply
 //! never makes an old state or place look current; the heading names any
@@ -11,16 +11,16 @@
 //! heading shows its error code; one that fails later keeps its last good
 //! reading, which ages and dims like any other.
 //!
-//! Below the list, Workspaces counts the listed agents by workspace, with
+//! Below the list, Workspaces counts the listed Fonsos by workspace, with
 //! the fleet's totals from entorhinal's `enumerate`, and Machines counts
-//! them by the machine that holds them. While every agent fits, the panels
+//! them by the machine that holds them. While every Fonso fits, the panels
 //! follow the list; otherwise the list runs down to them and its last row
-//! says how many agents it leaves out. The list keeps at least
+//! says how many Fonsos it leaves out. The list keeps at least
 //! [`MIN_LIST`] rows, and the panels are left out whole before it gets
-//! fewer. From 150 columns each agent also shows its role and how many of
+//! fewer. From 150 columns each Fonso also shows its role and how many of
 //! its questions wait for an answer.
 //!
-//! `↑↓` move through the list and `/` filters it by name. An agent's detail
+//! `↑↓` move through the list and `/` filters it by name. A Fonso's detail
 //! and the projects view have no screen: `⏎` opens nothing (it only ends
 //! typing in the filter), `p` does nothing, and no hint offers either.
 
@@ -31,7 +31,7 @@ use crate::theme::{Bg, St};
 use super::home::agent_glyph;
 use super::{count, View, UNKNOWN};
 
-/// What the person has selected and typed on the Agents screen.
+/// What the person has selected and typed on the Fonsos screen.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentsState {
     /// The selected row among those shown. `None` until the person moves:
@@ -41,7 +41,7 @@ pub struct AgentsState {
     pub filter: String,
 }
 
-/// The agents the list shows: those whose name holds the filter, ignoring
+/// The Fonsos the list shows: those whose name holds the filter, ignoring
 /// case. None until the first identity reading arrives.
 pub fn shown<'a>(snap: &'a Snapshot, state: &AgentsState) -> Vec<&'a Agent> {
     if !snap.agents.loaded {
@@ -56,7 +56,7 @@ pub fn shown<'a>(snap: &'a Snapshot, state: &AgentsState) -> Vec<&'a Agent> {
         .collect()
 }
 
-/// The row the list's first agent is drawn on.
+/// The row the list's first Fonso is drawn on.
 pub const LIST_TOP: i32 = 7;
 /// The fewest rows the list keeps; the panels below it are left out
 /// before it gets fewer.
@@ -114,8 +114,8 @@ pub struct Place {
     pub body: i32,
 }
 
-/// Shares a window `h` rows high between `n` agents and panels whose lists
-/// are `body` rows long. While every agent fits, the panels follow the list
+/// Shares a window `h` rows high between `n` Fonsos and panels whose lists
+/// are `body` rows long. While every Fonso fits, the panels follow the list
 /// after [`GAP`] blank rows. Otherwise the panels' last row sits just above
 /// the footer rule and the list runs down to the gap above them; when that
 /// would leave the list fewer than [`MIN_LIST`] rows, the panels are left
@@ -146,7 +146,7 @@ pub fn place(h: i32, n: usize, body: i32) -> Place {
     }
 }
 
-/// Rows each panel's list takes for these agents.
+/// Rows each panel's list takes for these Fonsos.
 pub fn panel_body(agents: &Agents) -> i32 {
     let rows = agents.workspace_list.len().max(agents.machine_list.len()) as i32;
     rows.clamp(PANEL_MIN, PANEL_MAX)
@@ -182,7 +182,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &AgentsState, typing: bool) {
 
     // The heading: how many agents and how many work, the filter, and on
     // the right each source that is old or failing.
-    c.put(2, 3, "Agents", St::B);
+    c.put(2, 3, "Fonsos", St::B);
     let summary = match (snap.agents.loaded, sources.state.loaded) {
         (false, _) => UNKNOWN.to_string(),
         (true, _) if agents.list.is_empty() => "0".to_string(),
@@ -218,7 +218,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &AgentsState, typing: bool) {
     }
 
     // The column heads and the list.
-    let mut heads = vec![(4, "Agent"), (18, "Project")];
+    let mut heads = vec![(4, "Fonso"), (18, "Project")];
     if l.wide {
         heads.push((l.role_x, "Role"));
     }
@@ -259,9 +259,9 @@ pub fn draw(c: &mut Canvas, v: &View, state: &AgentsState, typing: bool) {
                 "Reading entorhinal…"
             }
         } else if agents.list.is_empty() {
-            "No agents yet"
+            "No Fonsos yet"
         } else {
-            "No agent matches"
+            "No Fonso matches"
         };
         c.put(2, LIST_TOP, &trunc(note, (c.w - 4).max(0) as usize), St::D);
     }
@@ -287,7 +287,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &AgentsState, typing: bool) {
 
     let mut hints = vec![("↑↓", "move")];
     if snap.serves.agent_detail {
-        hints.push(("⏎", "open agent"));
+        hints.push(("⏎", "open Fonso"));
     }
     if snap.serves.agent_projects {
         hints.push(("p", "projects"));
@@ -305,13 +305,13 @@ fn source_notes(v: &View, snap: &Snapshot) -> (String, St) {
     let sources = &snap.agents.data.sources;
     let mut parts = Vec::new();
     for (label, panel) in [
-        ("agents", &sources.identity),
+        ("Fonsos", &sources.identity),
         ("state", &sources.state),
         ("machines", &sources.places),
     ] {
         if panel.error.is_some() {
             parts.push(match label {
-                "state" => "Agent states unavailable".to_string(),
+                "state" => "Fonso states unavailable".to_string(),
                 _ => format!("{label} unavailable"),
             });
             continue;
@@ -328,7 +328,7 @@ fn source_notes(v: &View, snap: &Snapshot) -> (String, St) {
     (parts.join(" · "), St::W)
 }
 
-/// One agent at screen row `y`.
+/// One Fonso at screen row `y`.
 fn agent_row(c: &mut Canvas, v: &View, l: &Layout, y: i32, a: &Agent) {
     let (glyph, glyph_st) = agent_glyph(a);
     c.put(2, y, glyph, glyph_st);
@@ -408,7 +408,7 @@ fn panels(c: &mut Canvas, v: &View, y: i32, body: i32) {
         .workspace_list
         .iter()
         .map(|w| {
-            let agents = count(w.agents as usize, "agent", "agents");
+            let agents = count(w.agents as usize, "Fonso", "Fonsos");
             let text = match w.projects {
                 Some(p) => format!("{} · {agents}", count(p as usize, "project", "projects")),
                 None => agents,
@@ -438,14 +438,14 @@ fn panels(c: &mut Canvas, v: &View, y: i32, body: i32) {
         .iter()
         .map(|m| {
             let text = if m.agents == 1 {
-                "1 agent lives here".to_string()
+                "1 Fonso lives here".to_string()
             } else {
-                format!("{} agents live here", m.agents)
+                format!("{} Fonsos live here", m.agents)
             };
             let text = if width(&text) <= room {
                 text
             } else {
-                count(m.agents as usize, "agent", "agents")
+                count(m.agents as usize, "Fonso", "Fonsos")
             };
             (m.name.clone(), text)
         })

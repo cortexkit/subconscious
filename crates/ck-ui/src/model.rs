@@ -607,7 +607,7 @@ pub struct ActivityRow {
     /// "ck on this computer"); the live app leaves it `None`, and the pane reads
     /// `who`.
     pub by: Option<String>,
-    /// Whether the actor carries an agent id: the Agents chip lists these.
+    /// Whether the actor carries an agent id: the Fonsos chip lists these.
     pub by_agent: bool,
     /// The entry's kind as recorded ("subc.module_restarted"); `None` for
     /// exits and labels.
@@ -681,10 +681,10 @@ pub struct Agent {
     pub state: String,
     pub machine: String,
     pub doing: Option<String>,
-    /// The role the identity source gives the agent; `None` when it gives
+    /// The role the identity source gives the Fonso; `None` when it gives
     /// none.
     pub role: Option<String>,
-    /// How many of the agent's questions wait for an answer, as the state
+    /// How many of the Fonso's questions wait for an answer, as the state
     /// source counts them; `None` when it doesn't say.
     pub pending_asks: Option<u32>,
 }
@@ -699,7 +699,7 @@ impl Agent {
     }
 }
 
-/// A workspace and how many of the listed agents belong to it.
+/// A workspace and how many of the listed Fonsos belong to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Workspace {
     pub name: String,
@@ -710,7 +710,7 @@ pub struct Workspace {
     pub projects: Option<u32>,
 }
 
-/// A machine that holds agents, and how many of the listed agents it holds.
+/// A machine that holds Fonsos, and how many of the listed Fonsos it holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Machine {
     pub name: String,
@@ -720,16 +720,16 @@ pub struct Machine {
     pub online: Option<bool>,
 }
 
-/// When each source joined into the agents list last reported, and how it
+/// When each source joined into the Fonsos list last reported, and how it
 /// is doing, so each column can age and dim by its own source: a fresh
 /// identity reply never makes an old state or place look current.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentSources {
     /// Names, projects, roles and workspaces.
     pub identity: Panel<()>,
-    /// Working or idle, what each agent is doing, its waiting questions.
+    /// Working or idle, what each Fonso is doing, its waiting questions.
     pub state: Panel<()>,
-    /// Which machine holds each agent.
+    /// Which machine holds each Fonso.
     pub places: Panel<()>,
     /// The fleet's workspace and project totals.
     pub counts: Panel<()>,
@@ -766,9 +766,9 @@ pub struct Agents {
     pub machines: Option<u32>,
     pub workspaces: Option<u32>,
     pub projects: Option<u32>,
-    /// One row per workspace the listed agents belong to.
+    /// One row per workspace the listed Fonsos belong to.
     pub workspace_list: Vec<Workspace>,
-    /// One row per machine holding any of the listed agents.
+    /// One row per machine holding any of the listed Fonsos.
     pub machine_list: Vec<Machine>,
     pub sources: AgentSources,
 }
@@ -947,7 +947,7 @@ impl Tab {
             Tab::Modules => "Modules",
             Tab::Activity => "Activity",
             Tab::Usage => "Usage",
-            Tab::Agents => "Agents",
+            Tab::Agents => "Fonsos",
             Tab::Devices => "Devices",
             Tab::Settings => "Settings",
         }
@@ -1066,10 +1066,10 @@ pub struct Serves {
     /// `r` on Usage: refresh now. The quota module offers no refresh
     /// operation the app could call.
     pub usage_refresh: bool,
-    /// `⏎` on Agents: an agent's detail. The design draws the key but no
+    /// `⏎` on Fonsos: a Fonso's detail. The design draws the key but no
     /// layout for it.
     pub agent_detail: bool,
-    /// `p` on Agents: the projects view. The design draws the key but no
+    /// `p` on Fonsos: the projects view. The design draws the key but no
     /// layout for it.
     pub agent_projects: bool,
 }
@@ -1511,7 +1511,7 @@ mod fixture {
             who: s(&a["who"]),
             subject: s(&a["mod"]),
             what: s(&a["what"]),
-            kind: s(&a["kind"]),
+            kind: crate::live::map::kind_label(&s(&a["kind"])),
         };
         let activity = arr(&v["activity"])
             .iter()

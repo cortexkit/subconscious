@@ -615,7 +615,7 @@ extension AskModelsTests {
 
     /// The producer's own samples for clarification delivery
     /// (Fixtures/ask-thread-delivered-v1). A person entry confirmed in the
-    /// asking Alfonso's chat carries `deliveredMs`; every other entry reads
+    /// asking Fonso's chat carries `deliveredMs`; every other entry reads
     /// nil, and the copies must still match the producer's digests.
     func testAskThreadDeliveredSamplesDecodeDeliveredMs() throws {
         let directory = try XCTUnwrap(Bundle.module.resourceURL)

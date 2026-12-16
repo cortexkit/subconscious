@@ -1,4 +1,4 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings                                              This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings                                              This computer  20:48 
 ─────────────────────────━━━━━━━━━──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                                                 
   Modules 25                                                                                    / to filter  │  broca                                     ● ok  
@@ -16,7 +16,7 @@
   ● claustrum           ok         0.1%    31 MB    9h 12m   6a5603e6    88 credentials serving              │  Sessions held     212                           
   ● condition-runner    ok         0.0%    18 MB    9h 12m   0.2.1       Idle                                │  Restart drains    up to 30 s                    
   ▲ engram              degraded   3.2%   302 MB       24m   9d8a178c    Cloud backup 2 days behind · uplo…  │                                                  
-  ● entorhinal          ok         0.7%    96 MB     3h 0m   0.1.39      33 agents · 134 sessions            │  CPU and memory                     last 10 min  
+  ● entorhinal          ok         0.7%    96 MB     3h 0m   0.1.39      33 Fonsos · 134 sessions            │  CPU and memory                     last 10 min  
   ● fusiform            ok         0.2%   120 MB     8h 0m   299a69c     Model catalog checked 4 minutes a…  │  ──────────────────────────────────────────────  
   ● insula              ok         0.5%    58 MB    9h 12m   0.4.2       11 accounts tracked; none degraded  │  ▆▄▅▅▃▄▂▄▃▄▄▆▆▅▇▇▆▇▇▆▄▄▆▃▅▆▃▄▃▆▆▆▆▅▅▇▄▇     14%  
   ● magic-context       ok         2.1%   690 MB    9h 12m   0.49.13     Idle; nothing in flight             │  ▅▄▆▅▄▆▆████▄▅▆▄▅▂▅▄▆▂▅▇▇▆▆▇▆▇█▇▅▃▄▆▃▃▄  576 MB  

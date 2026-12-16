@@ -679,7 +679,7 @@ fn doctor_missing_hub_suggests_the_remedy_for_the_computer_roster() {
         assert_eq!(finding.evidence["remedy"], remedy);
         assert!(finding
             .summary
-            .contains("Shared rooms, agent locations, and memory sharing"));
+            .contains("Shared rooms, Fonso locations, and memory sharing"));
         assert!(finding.summary.ends_with(&format!("Run {remedy}.")));
     }
 }

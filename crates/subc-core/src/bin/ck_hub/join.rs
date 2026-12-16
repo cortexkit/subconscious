@@ -408,10 +408,10 @@ fn write_report(out: &mut impl Write, name: &str, report: &Report) -> Result<(),
             let age = location_age(residence.read_at_ms, SystemTime::now());
             output_line(
                 out,
-                format_args!("Agents carried (location checked {age}):"),
+                format_args!("Fonsos carried (location checked {age}):"),
             )?;
         } else {
-            output_line(out, format_args!("Agents carried:"))?;
+            output_line(out, format_args!("Fonsos carried:"))?;
         }
         for agent in &report.agents {
             let name = terminal_safe_string(&agent.name);
@@ -420,7 +420,7 @@ fn write_report(out: &mut impl Write, name: &str, report: &Report) -> Result<(),
         }
     }
     if !report.staying.is_empty() {
-        output_line(out, format_args!("These agents stay in the old fleet:"))?;
+        output_line(out, format_args!("These Fonsos stay in the old fleet:"))?;
         for agent in &report.staying {
             let name = terminal_safe_string(&agent.name);
             let holder =
@@ -459,7 +459,7 @@ pub(super) fn write_id_changes(out: &mut impl Write, changes: &[IdChange]) -> Re
     }
     output_line(
         out,
-        format_args!("Project ID changes: {projects}; agent ID changes: {agents}."),
+        format_args!("Project ID changes: {projects}; Fonso ID changes: {agents}."),
     )?;
     for change in changes {
         if let IdChange::AgentName {
@@ -468,7 +468,7 @@ pub(super) fn write_id_changes(out: &mut impl Write, changes: &[IdChange]) -> Re
         {
             let old = terminal_safe_string(old_name);
             let new = terminal_safe_string(new_name);
-            output_line(out, format_args!("agent {old} is renamed {new}"))?;
+            output_line(out, format_args!("Fonso {old} is renamed {new}"))?;
         }
     }
     Ok(())
@@ -494,11 +494,11 @@ fn apply_failure(error: CallFailure, previous: Option<&str>) -> CkError {
 
 fn join_refusal(code: &str) -> Option<&'static str> {
     Some(match code {
-        "join_residence_unknown" => "This computer hasn't confirmed where its agents run yet, so run `ck hub join` again shortly.",
-        "join_agent_retired_in_fleet" => "An agent that's live on this computer is already retired in the selected fleet.",
-        "join_agent_conflict" => "An agent's role or relationships conflict with the selected fleet's records.",
-        "join_agent_held_in_fleet" => "Another computer in the selected fleet already holds an agent this computer would carry.",
-        "join_agent_name_unavailable" => "There is no available name for one of the agents in the selected fleet.",
+        "join_residence_unknown" => "This computer hasn't confirmed where its Fonsos run yet, so run `ck hub join` again shortly.",
+        "join_agent_retired_in_fleet" => "A Fonso that's live on this computer is already retired in the selected fleet.",
+        "join_agent_conflict" => "A Fonso's role or relationships conflict with the selected fleet's records.",
+        "join_agent_held_in_fleet" => "Another computer in the selected fleet already holds a Fonso this computer would carry.",
+        "join_agent_name_unavailable" => "There is no available name for one of the Fonsos in the selected fleet.",
         "join_record_refused" => "The selected fleet would not accept one of this computer's records.",
         "join_hub_replaced" => "The hub has changed, so switch back to the hub this join was for before trying again.",
         "join_not_cancellable" => "The join has already started changing this computer and can only finish.",

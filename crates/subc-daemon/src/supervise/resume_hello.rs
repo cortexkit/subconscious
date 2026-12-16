@@ -5,7 +5,7 @@
 //! with the adopted roster entry and verified program binding attached. Publish
 //! the supervisor's live launch snapshot before accepting its HELLO. The
 //! daemon compares that snapshot to the spawn's process identity when granting
-//! authority to publish scopes (`scope.sync`) or declare agent processes
+//! authority to publish scopes (`scope.sync`) or declare Fonso processes
 //! (`supervisor.agent_commands`).
 //! A successful HELLO returns the fresh delivery state on `accepted`. Exit
 //! and timeout handling belong to the adopter: `take_expired` returns the entry only at or after its deadline, and

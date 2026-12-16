@@ -7,7 +7,9 @@ implementation is `crates/subc-daemon/src/activity.rs` and the wire shapes are i
 
 ## Purpose
 
-One place that answers "what have my agents and modules been doing?", readable from
+A Fonso is your long-lived AI partner.
+
+One place that answers "what have my Fonsos and modules been doing?", readable from
 the phone and the desktop. It records consequential state changes, not every tool
 call (transcripts already hold those). Examples:
 
@@ -57,7 +59,7 @@ sends can set them; an unknown field refuses `activity_malformed`.
   synced, the ref is live, the epoch is current and the deadline has not passed. It
   then stamps the scope owner and the scope's `agent_id`, `run_id` and `flow_id`. Any
   failed check refuses `activity_actor_unknown`. This is how prefrontal records events
-  about an agent's work after the route that started it has closed.
+  about a Fonso's work after the route that started it has closed.
 - **No citation.** The actor is the module itself, for system actions such as a
   scheduled cleanup.
 
@@ -230,7 +232,7 @@ The last three are the activity feed's counterparts of `supervisor.spawn_subscri
 
 ### Who may read
 
-Reads expose what every agent has done, so they are operator surfaces only.
+Reads expose what every Fonso has done, so they are operator surfaces only.
 
 - On a registered module connection, the reader is that module's reserved principal,
   and any `consumer_identity` in the request is ignored, so a module cannot borrow
@@ -250,8 +252,8 @@ Admitted readers:
 - `reserved:ckbus`, which reads the ledger to republish it on the bus (see "Bus
   mirror").
 
-Every other principal refuses `activity_read_forbidden`. Agent sessions never reach
-channel 0, so no agent can read the ledger.
+Every other principal refuses `activity_read_forbidden`. Fonso sessions never reach
+channel 0, so no Fonso can read the ledger.
 
 The activity reader allowlist above admits the `Direct` principal assigned to a connection without `consumer_identity`; that principal does not prove the connection belongs to the operator, so another local process omitting identity receives the same read admission.
 
@@ -364,7 +366,7 @@ consumer-side query and subscribe helpers.
 
 ## First events from prefrontal
 
-All are recorded on the scope prefrontal owns, so each names its agent:
+All are recorded on the scope prefrontal owns, so each names its Fonso:
 
 - a worker launched, settled, rejected, cancelled or failed;
 - a work graph started or closed;
@@ -381,9 +383,9 @@ All are recorded on the scope prefrontal owns, so each names its agent:
 - **Notices from rules.** User notices become rules over the ledger, possibly flows
   that subscribe and write to the user's notice sink. A notice service would read as
   `reserved:basal`, admitted alongside the readers above.
-- **An agent reading entries about itself.** A lead agent may later want its own
+- **A Fonso reading entries about itself.** A lead Fonso may later want its own
   workers' entries. Because every entry already carries the daemon-stamped `agent_id`
-  and scope owner, that is a read filter fixed to the caller's own agent, added
+  and scope owner, that is a read filter fixed to the caller's own Fonso, added
   without changing the entry format.
 
 ## Open questions

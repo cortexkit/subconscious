@@ -64,7 +64,7 @@ avoid repeating an action — fails as a *clean start*, which is indistinguishab
 from having nothing to do. Fences move first, and are verified by inspecting what
 is pending, never by the file existing.
 
-**Ask the resident agent separately from the component owner.** These are
+**Ask the resident Fonso (your long-lived AI partner) separately from the component owner.** These are
 different subjects with different failure modes, and asking an owner "is your
 state safe" reliably gets the component answer, because component state is what an
 owner thinks of as theirs. A working session binds a project root at startup and

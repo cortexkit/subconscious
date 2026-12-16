@@ -1,4 +1,4 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings      This computer  20:48 
 ───────────────────────────────────────────────────────────────────────━━━━━━━━━────────────────────────────────────────
                                                                                                                         
   ← Studio PC · computer · id 84126d0d                                                                     ● connected  
@@ -17,7 +17,7 @@
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
     ◉ on    Use this computer's vault               claustrum                                                           
     ○ off   Run builds on this computer             motor                                                               
-    ○ off   See this computer's agents              entorhinal                                                          
+    ○ off   See this computer's Fonsos              entorhinal                                                          
                                                                                                                         
                                                                                                                         
                                                                                                                         

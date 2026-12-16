@@ -1,7 +1,7 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings                                              This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings                                              This computer  20:48 
 ────────────────━━━━━━──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                                                 
-  ▲ 2 things need attention   ·   23 of 25 modules healthy   ·   5 agents working   ·   2 devices online                                                        
+  ▲ 2 things need attention   ·   23 of 25 modules healthy   ·   5 Fonsos working   ·   2 devices online                                                        
                                                                                                                                                                 
    ▲ engram             Cloud backup 2 days behind · uploading generation 45                                                          since 18:20 · 2h 28m  ⏎   
    ▲ thalamus-harness   OpenCode configuration is missing or unreadable                                                              since 09:30 · 11h 18m      
@@ -23,14 +23,14 @@
   ● fusiform             0.2%                                                                                   Load         6.2 · 4.8 · 4.1   1, 5 and 15 min  
                                                                                                                                                                 
                                                                                                                                                                 
-  Activity                                                                                          live   ●    Agents                               5 working  
+  Activity                                                                                          live   ●    Fonsos                               5 working  
   ───────────────────────────────────────────────────────────────────────────────────────────────────────────   ──────────────────────────────────────────────  
   18:20  engram            restarted on build 9d8a178c                                     module          ck   ● ARGUS     web-app                    working  
   18:15  motor             restarted on build 222d833f                                     module          ck   ● IRIS      api-server                 working  
   18:02  cingulate         approved a tool permission for IRIS on iPhone                   approval       you   ● ORION     mobile-app                 working  
   17:54  motor             settings changed: hosted spill off                              config          ck   ○ NOVA      docs-site                  idle 4m  
   17:53  motor             restarted on build 17c0a7d6                                     module          ck   ● ECHO      data-pipeline              working  
-  17:21  prefrontal-core   started worker for llm-runner 0.3.8                             agent         IRIS   ○ KITE      design-system             idle 12m  
+  17:21  prefrontal-core   started worker for llm-runner 0.3.8                             Fonso         IRIS   ○ KITE      design-system             idle 12m  
   17:02  astrocyte         restarted on build ad21ee36                                     module          ck   ○ MOSS      infra                     idle 31m  
   16:40  basal             flow ci-router delivered 3 notices                              flow         basal   ○ PIKE      billing                    idle 1h  
   15:48  entorhinal        restarted on 0.1.39 · store upgraded to schema 14               module          ck   ● REED      search                     working  

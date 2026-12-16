@@ -33,7 +33,7 @@ pub fn draw(c: &mut Canvas, v: &View, d: &DaemonDown) {
         0,
         c.w,
         top + 4,
-        "Nothing is supervising your modules right now, so agents can't reach",
+        "Nothing is supervising your modules right now, so Fonsos can't reach",
         St::D,
     );
     c.center(0, c.w, top + 5, "AFT, Magic Context or the vault.", St::D);

@@ -3,17 +3,17 @@ title: What CortexKit is
 description: An overview of the CortexKit daemon, modules, and apps.
 ---
 
-CortexKit runs on your own computers and gives your AI agents shared tools, memory, and credentials. You install it once per computer with a one-line installer. After that you manage it with the `ck` command.
+CortexKit runs on your own computers and gives your Fonsos (your long-lived AI partners) shared tools, memory, and credentials. You install it once per computer with a one-line installer. After that you manage it with the `ck` command.
 
 ## The daemon and the modules
 
-Each computer runs one background service, the daemon. The daemon starts the modules, restarts them when they fail, and passes messages between them. Each module does one job. For example, [Credential Vault](https://docs.cortexkit.io/modules/claustrum) keeps secrets, [Approvals](https://docs.cortexkit.io/modules/cingulate) asks you before something important happens, and [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp) lets your agents use the tools the modules offer.
+Each computer runs one background service, the daemon. The daemon starts the modules, restarts them when they fail, and passes messages between them. Each module does one job. For example, [Credential Vault](https://docs.cortexkit.io/modules/claustrum) keeps secrets, [Approvals](https://docs.cortexkit.io/modules/cingulate) asks you before something important happens, and [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp) lets your Fonsos use the tools the modules offer.
 
 You choose the modules during [first-time setup](./first-setup.md). Every installation includes the daemon, the [Message Bus](https://docs.cortexkit.io/modules/ckbus), MCP Gateway, and Credential Vault. [Modules and the daemon](../how-it-works/modules-and-daemon.md) explains how they fit together.
 
 ## The apps
 
-- **`ck`** is the command line. Type `ck` on its own in a terminal to open a full-screen view of the daemon, modules, agents, and paired devices. Type `ck <command>` to run one command. See [Using ck](../using-ck/index.md).
+- **`ck`** is the command line. Type `ck` on its own in a terminal to open a full-screen view of the daemon, modules, Fonsos, and paired devices. Type `ck <command>` to run one command. See [Using ck](../using-ck/index.md).
 - **The desktop app** shows your chats and approval requests and lets you change settings. See [Add the desktop app](./desktop-app.md).
 - **The CortexKit phone app** pairs with a computer so you can reach CortexKit from your phone. See [Add a phone](./phone.md).
 

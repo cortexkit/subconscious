@@ -395,7 +395,7 @@ array setting. See [Declaring a setting for a preset](site/how-it-works/settings
 `x-ck-apply` names when a change takes effect: `live`, `new_sessions`,
 `route_rebind`, `next_supervision`, `module_restart` or `daemon_restart`.
 `new_sessions` means the module takes the change at once but applies it only to
-sessions (agent sessions, conversations) that start afterwards; the daemon
+sessions (Fonso sessions, conversations; a Fonso is your long-lived AI partner) that start afterwards; the daemon
 delivers it exactly like `live`, restarting and rebinding nothing, and apps can
 show it as "Applies to new sessions". A daemon that predates `new_sessions`
 refuses it as an unknown value and with it the module's whole declaration, so a
@@ -1206,7 +1206,7 @@ that aren't installed or haven't declared their settings here (state
 `waiting`, reason `guard_unavailable`); `module_id` narrows it to one module,
 installed or not.
 
-### Agent policy trust root
+### Fonso policy trust root
 
 These channel-0 requests reject unknown fields. `server.describe` advertises the
 operator ops; `HELLO_ACK` advertises the module ops.
@@ -1953,7 +1953,7 @@ to a module that lists it.
 | `catalog.update` | Request | Replace the module's `provides` roles, optionally its capability declaration, and optionally its readiness, without re-registering. Test: `catalog_update_refreshes_catalog_without_disrupting_bound_routes` (`crates/subc-core/tests/catalog_update.rs`). |
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
- | `policy_root.get` | Request | Read the current agent policy trust root and its generation. |
+ | `policy_root.get` | Request | Read the current Fonso policy trust root and its generation. |
  | `policy_root.rotate` | Request | Propose a signed trust-root rotation from the launch-verified vault. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
@@ -1998,7 +1998,7 @@ a program in another folder, such as Downloads, and ask for it; such a module ca
 already start programs in other ways. The protections are these: only Browser and
 Computer Use's verified registration can ask, its app policy offers only Start
 menu apps without arguments and excludes script hosts such as Command Prompt and
-PowerShell, the person approves each app before agents use it, and the daemon
+PowerShell, the person approves each app before Fonsos use it, and the daemon
 logs every launch with its image, requester and outcome.
 
 The daemon creates the app outside its root job and the module's job, atomically

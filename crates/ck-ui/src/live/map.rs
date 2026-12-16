@@ -938,14 +938,14 @@ pub fn access_groups(field: Option<&Value>) -> AccessGroups {
 
 // ---- agents --------------------------------------------------------------------
 
-/// One live agent's identity from entorhinal's `agent.fleet_identity`.
+/// One live Fonso's identity from entorhinal's `agent.fleet_identity`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentIdentity {
     pub id: String,
     pub name: String,
     pub project: String,
     pub role: Option<String>,
-    /// The name of the workspace the agent belongs to.
+    /// The name of the workspace the Fonso belongs to.
     pub workspace: Option<String>,
 }
 
@@ -997,7 +997,7 @@ pub fn agent_identities(reply: &Value) -> Result<Vec<AgentIdentity>, Fault> {
         .collect())
 }
 
-/// An agent's state from `fleet.status`.
+/// A Fonso's state from `fleet.status`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentResidence {
     /// "busy", "idle" or "unknown".
@@ -1009,7 +1009,7 @@ pub struct AgentResidence {
     pub pending_asks: Option<u32>,
 }
 
-/// A session residence is not the machine that holds the agent.
+/// A session residence is not the machine that holds the Fonso.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct FleetResidence {
     pub harness: String,
@@ -1070,7 +1070,7 @@ pub fn agent_residences(reply: &Value) -> Result<HashMap<String, AgentResidence>
         .collect())
 }
 
-/// Where each agent lives, from entorhinal's `agent.where_many`: the holding
+/// Where each Fonso lives, from entorhinal's `agent.where_many`: the holding
 /// machine's name, or `here` (this machine's label) when it is held here.
 pub fn agent_places(reply: &Value, here: &str) -> Result<HashMap<String, String>, Fault> {
     if let Some(err) = reply_error(reply) {
@@ -1127,15 +1127,15 @@ pub fn fleet_counts(reply: &Value) -> Result<(Option<u32>, Option<u32>), Fault> 
     Ok((count("workspaces"), count("projects")))
 }
 
-/// The agents panel: identity on the left, joined on exact agent id with
-/// state and place. With no state for an agent (none read yet, a refused
-/// source, or an agent the reply leaves out), its state is "unknown",
+/// The Fonsos panel: identity on the left, joined on exact agent id with
+/// state and place. With no state for a Fonso (none read yet, a refused
+/// source, or a Fonso the reply leaves out), its state is "unknown",
 /// never idle.
 ///
-/// The Workspaces rows count the listed agents by their identity's
+/// The Workspaces rows count the listed Fonsos by their identity's
 /// workspace name; the Machines rows count them by the machine that holds
-/// them, leaving out unclaimed agents and those whose place isn't known.
-/// Both list the most agents first. No source counts projects per workspace
+/// them, leaving out unclaimed Fonsos and those whose place isn't known.
+/// Both list the most Fonsos first. No source counts projects per workspace
 /// or says whether a machine is reachable, so those stay `None`. The
 /// returned [`Agents::sources`] are placeholders for the caller to fill.
 pub fn agents(
@@ -1246,7 +1246,7 @@ fn tally<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String, u32)> {
 
 // ---- activity ------------------------------------------------------------------
 
-/// Who asked for an entry: the agent's display name when the actor carries
+/// Who asked for an entry: the Fonso's display name when the actor carries
 /// an agent id, or the id itself while identity has no name for it; the
 /// module that acted; "Local program" for a direct connection; and an
 /// explicit unverified-caller label. Raw principal syntax stays in the
@@ -1292,12 +1292,18 @@ pub fn activity_entry(e: &WireActivity, names: &HashMap<String, String>) -> Acti
 }
 
 /// A short label for an activity kind: every `subc.module_*` kind is
-/// "module"; any other is its text before the first `.` or `_`.
+/// "module"; any other is its text before the first `.` or `_`. The wire's
+/// "agent" label is shown as "Fonso".
 pub fn kind_label(kind: &str) -> String {
     if kind.starts_with("subc.module_") {
         return "module".into();
     }
-    kind.split(['.', '_']).next().unwrap_or(kind).to_string()
+    let label = kind.split(['.', '_']).next().unwrap_or(kind);
+    if label == "agent" {
+        "Fonso".into()
+    } else {
+        label.to_string()
+    }
 }
 
 const RESTARTED: &str = "subc.module_restarted";
@@ -1719,7 +1725,7 @@ pub fn parse_rfc3339(s: &str) -> Option<Timestamp> {
     Some(base.add_millis((hour * 3600 + minute * 60 + second - offset_secs) * 1000 + millis))
 }
 
-/// Names for agent ids, for the activity list's "who".
+/// Names for Fonso ids, for the activity list's "who".
 pub fn agent_names(identities: &[AgentIdentity]) -> HashMap<String, String> {
     identities
         .iter()

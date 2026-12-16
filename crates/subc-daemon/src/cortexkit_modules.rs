@@ -24,7 +24,7 @@ const MODULES: &[Module] = &[
     Module::new("claustrum", "Credential Vault", &[]),
     Module::new("colliculus", "Voice and Media", &[]),
     Module::new("engram", "Backup and Restore", &["backup/v1"]),
-    Module::new("entorhinal", "Agents and Projects", &[]),
+    Module::new("entorhinal", "Fonsos and Projects", &[]),
     Module::new("fusiform", "Model Catalog", &[]),
     Module::new("inspect", "Process Inspector", &[]),
     Module::new("insula", "Usage Limits", &[]),

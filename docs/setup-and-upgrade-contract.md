@@ -402,7 +402,7 @@ The command surface is:
   `<data home>/cortexkit/plexus/catalog/`. Upgrade uses the same journaled
   replacement and places the catalog before restarting Plexus. Once setup has
   committed, it waits until `ck-plexus-admin connector-home status` reports
-  Plexus admitted as the connector host. It checks whether signed GitHub agent policies are
+  Plexus admitted as the connector host. It checks whether signed GitHub Fonso (your long-lived AI partner) policies are
   already enabled, and otherwise uses
   `ck-plexus-admin` to ask for operator confirmation. A refusal is not an install
   failure. Upgrade does not offer to change the policy.
@@ -590,7 +590,7 @@ hub, then enables the shared registry. Setup waits briefly for the hub to
 become ready. If the hub or registry step cannot finish, setup continues and
 reports it as not done with `ck callosum hub set self` or
 `ck projects log enable` to retry. The registry also waits until Prefrontal
-has started once, because Prefrontal's first start records which agents
+has started once, because Prefrontal's first start records which Fonsos
 already exist; if setup reports that, start Prefrontal and then run
 `ck projects log enable`. For an additional computer, setup does not
 create a hub; it prints the enrollment and pairing commands instead.

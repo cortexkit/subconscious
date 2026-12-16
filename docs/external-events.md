@@ -14,7 +14,7 @@ disagrees with this contract must be corrected or the contract explicitly revise
                event cause an action.
     prefrontal delivers. Consumes the log (list/ack), merges with its own
                scheduled fires and advisory backlog into ONE idle digest
-               and ONE mid-work status line. Owns per-agent seen-state.
+               and ONE mid-work status line. Owns per-Fonso (your long-lived AI partner) seen-state.
     magic-context authors. ctx_note compiles prose conditions to provider
                configs at write time; keeps note-body custody (events
                reference notes, never copy them).
@@ -29,8 +29,7 @@ disagrees with this contract must be corrected or the contract explicitly revise
    (a manifest test asserts nothing else leaks there); subscribe itself
    is an agent-facing tool op refused with `poll_grant_required` when no
    grant covers the action (same route and principal, opposite outcomes,
-   with the grant as the only difference). An
-   agent may CREATE a watch; it cannot create the AUTHORITY a watch
+   with the grant as the only difference). A Fonso may CREATE a watch; it cannot create the AUTHORITY a watch
    needs. Poll grants carry mandatory finite expiry. Consumption never
    extends a lease — reading an event log must not be the act that
    authorizes more polling.
@@ -39,7 +38,7 @@ disagrees with this contract must be corrected or the contract explicitly revise
    composition would make the ask tool a subscription minter).
 
 2. EVENTS CARRY STABLE PROVIDER-MINTED IDENTITY (source + external id).
-   Downstream dedup and per-agent seen-state key on `event_id` (plexus's
+   Downstream dedup and per-Fonso seen-state key on `event_id` (plexus's
    own id), never `vendor_event_id` (nullable, unique only per
    subscription).
 
@@ -184,7 +183,7 @@ This section specifies the public cross-repository delivery contract for schedul
 
 One WAKE concept: SOURCE (timer | Plexus event | condition script)
 → POLICY (per-source store rows on prefrontal; scope ladder
-Global > Workspace > Project > Alfonso, MOST-SPECIFIC-WINS) → DELIVERY (one
+Global > Workspace > Project > Fonso, MOST-SPECIFIC-WINS) → DELIVERY (one
 composer, existing wake-effect machinery over this contract's transport —
 nothing new rides subc).
 
@@ -201,7 +200,7 @@ Cross-repo pins, verbatim from the room (seq cites in the plan doc's fold):
    (interpolated, renders as data with a visible source). Required
    independently by security and by rendering.
 3. QUIET HOURS AND URGENCY REMAP GATE EVERY USER-REACHING PLANE. A policy
-   the user set gates agent wakes AND pushes; the push producer consults
+   the user set gates Fonso wakes AND pushes; the push producer consults
    the same policy rows. Quiet windows carry an IANA zone.
 4. EFFECTIVE-VALUE OPS EMIT `{value, winning_scope, resolution}`. The
    wakes ladder emits `resolution: "most_specific"`; the MCP-router ladder
@@ -229,8 +228,8 @@ rule, available once the Prefrontal consumer exists to pin against.
 
 ## `deliver_to` delivery routing
 
-Multi-repo ownership broke the one-repo-one-agent assumption: a repo with no
-resident agent (commons) had observation but no delivery target, and its
+Multi-repo ownership broke the one-repo-one-Fonso assumption: a repo with no
+resident Fonso (commons) had observation but no delivery target, and its
 events surfaced only as unowned digest residue (measured: 22h unseen on an
 outside contributor's items). The fix is subscription-level routing metadata,
 shipped in plexus v22 (`2f1cac2`) and stamped on the first live rows the same
@@ -239,8 +238,8 @@ week.
 Contract, from the shipped wire (field names are the producer's, not a
 paraphrase):
 
-- `deliver_to` (optional, registry agent **id**, e.g. `agent_2bfd6927602f7977`):
-  resolved from agent name at SET time and frozen as the id — names drift,
+- `deliver_to` (optional, registry Fonso **id**, e.g. `agent_2bfd6927602f7977`):
+  resolved from Fonso name at SET time and frozen as the id — names drift,
   ids do not. Validation outcomes at set time are three-way: mistyped
   (`deliver_to_agent_unknown`), retired (`deliver_to_agent_retired` — Prefrontal's
   registry serves retired ids as a positive "gone", distinct from unknown),

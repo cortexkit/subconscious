@@ -348,7 +348,7 @@ pub(super) fn draw(c: &mut Canvas, v: &View, stopping: &impl Fn(&Module) -> bool
             let extra = &snap.resource_rows[i - snap.modules.data.len()];
             let (label, health) = match &extra.kind {
                 ResourceRowKind::Daemon => ("subc daemon", "ok".into()),
-                ResourceRowKind::Agents { via } => ("agents' commands", format!("via {via}")),
+                ResourceRowKind::Agents { via } => ("Fonsos' commands", format!("via {via}")),
             };
             c.put(2, y, "●", St::O);
             c.put(4, y, label, St::D);
@@ -468,7 +468,7 @@ fn extra_pane(c: &mut Canvas, r: &ResourceRow, lw: i32) {
     let dw = c.w - x - 2;
     let label = match &r.kind {
         ResourceRowKind::Daemon => "subc daemon".into(),
-        ResourceRowKind::Agents { via } => format!("agents' commands · via {via}"),
+        ResourceRowKind::Agents { via } => format!("Fonsos' commands · via {via}"),
     };
     c.put(x, 3, &trunc(&label, dw.max(0) as usize), St::B);
     if !r.build.is_empty() {

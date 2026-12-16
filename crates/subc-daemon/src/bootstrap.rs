@@ -673,7 +673,7 @@ impl BootstrapConfig {
     }
 
     /// Set the module ids whose head and ephemeral flow scopes may carry the
-    /// flow identity and its optional author agent id and delegation.
+    /// flow identity and its optional author Fonso id and delegation.
     pub fn with_flow_scope_authority_owners(mut self, owners: Vec<String>) -> Self {
         self.flow_scope_authority_owners = owners;
         self

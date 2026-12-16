@@ -39,7 +39,7 @@ fn choices() -> Vec<SafetyChoice> {
         highlight(
             "colliculus",
             "Voice and Media",
-            "Agent names go with the audio for better transcripts",
+            "Fonso names go with the audio for better transcripts",
         ),
         highlight(
             "colliculus",
@@ -48,10 +48,10 @@ fn choices() -> Vec<SafetyChoice> {
         ),
     ];
     [
-        ("Open", "You watch your agents yourself and want almost no questions."),
-        ("Balanced", "Agents work freely in their own projects. Anything that widens what they can do asks you."),
-        ("Careful", "You approve more of what agents start."),
-        ("Locked", "Agents stay inside the project folder. Almost every change asks you."),
+        ("Open", "You watch your Fonsos yourself and want almost no questions."),
+        ("Balanced", "Fonsos work freely in their own projects. Anything that widens what they can do asks you."),
+        ("Careful", "You approve more of what Fonsos start."),
+        ("Locked", "Fonsos stay inside the project folder. Almost every change asks you."),
     ]
     .into_iter()
     .map(|(label, sentence)| SafetyChoice {
@@ -62,7 +62,7 @@ fn choices() -> Vec<SafetyChoice> {
             vec![
                 highlight("daemon", "Daemon", "Restarting or stopping a module asks you first"),
                 highlight("basal", "Automations", "You approve every new automation"),
-                highlight("colliculus", "Voice and Media", "Agent names stay on this computer"),
+                highlight("colliculus", "Voice and Media", "Fonso names stay on this computer"),
             ]
         } else {
             previews.to_vec()
@@ -166,7 +166,7 @@ fn safety_level_selection_paints_the_whole_option_in_both_themes() {
 fn safety_level_preview_pages_and_resets_on_selection_change() {
     let mut choices = choices();
     choices[1].highlights.extend([
-        highlight("daemon", "Daemon", "Settings changes ask only when they would let agents do more than the computer has already approved"),
+        highlight("daemon", "Daemon", "Settings changes ask only when they would let Fonsos do more than the computer has already approved"),
         highlight("basal", "Automations", "External destinations require your approval"),
         highlight("colliculus", "Voice and Media", "Transcripts can be edited before sending"),
         highlight("colliculus", "Voice and Media", "Microphone access uses your system permission"),
@@ -216,11 +216,11 @@ fn safety_level_numbered_prompt_golden_transcript_and_dismissal() {
         String::from_utf8(out).unwrap(),
         concat!(
             "How careful should CortexKit be on this computer?\n",
-            "  1  Open       You watch your agents yourself and want almost no questions.\n",
-            "› 2  Balanced   Agents work freely in their own projects. Anything that widens\n",
+            "  1  Open       You watch your Fonsos yourself and want almost no questions.\n",
+            "› 2  Balanced   Fonsos work freely in their own projects. Anything that widens\n",
             "                what they can do asks you.  (recommended)\n",
-            "  3  Careful    You approve more of what agents start.\n",
-            "  4  Locked     Agents stay inside the project folder. Almost every change asks\n",
+            "  3  Careful    You approve more of what Fonsos start.\n",
+            "  4  Locked     Fonsos stay inside the project folder. Almost every change asks\n",
             "                you.\n",
             "\nBalanced:\n",
             "  Daemon\n",
@@ -230,7 +230,7 @@ fn safety_level_numbered_prompt_golden_transcript_and_dismissal() {
             "    Personality automations can start without asking you, up to a limit\n",
             "    Automations that report only to their creator can start without asking you\n",
             "  Voice and Media\n",
-            "    Agent names go with the audio for better transcripts\n",
+            "    Fonso names go with the audio for better transcripts\n",
             "    Voice messages and dictation use cloud speech engines\n",
             "  + 2 more (press ?)\n",
             "Choose a level [1-4], ? <number> for details, or Enter to keep current settings: Careful details:\n",

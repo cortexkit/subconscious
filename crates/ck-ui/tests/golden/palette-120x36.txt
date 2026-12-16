@@ -1,7 +1,7 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings      This computer  20:48 
 ────────────────━━━━━━──────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                         
-  ▲ 2 things need attention   ·   23 of 25 modules healthy   ·   5 agents working                                       
+  ▲ 2 things need attention   ·   23 of 25 modules healthy   ·   5 Fonsos working                                       
                          ╭────────────────────────────────────────────────────────────────────╮                         
    ▲ engram             C│ : br▏                                                              │    since 18:20      ⏎   
    ▲ thalamus-harness   O│────────────────────────────────────────────────────────────────────│    since 09:30          
@@ -22,7 +22,7 @@
   ● entorhinal        ● w╰────────────────────────────────────────────────────────────────────╯   none waiting          
   ● fusiform                                                                                                            
                                                                                                                         
-  Activity                                                               live   ●    Agents                  5 working  
+  Activity                                                               live   ●    Fonsos                  5 working  
   ────────────────────────────────────────────────────────────────────────────────   ─────────────────────────────────  
   18:20  engram            restarted on build 9d8a178c                          ck   ● ARGUS                   working  
   18:15  motor             restarted on build 222d833f                          ck   ● IRIS                    working  

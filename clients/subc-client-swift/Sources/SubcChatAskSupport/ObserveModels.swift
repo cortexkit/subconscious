@@ -50,8 +50,8 @@ public struct ConsultRow: Codable, Identifiable {
     public var evidenceCount: Int?
     public var verdictCount: Int?
     /// Session that requested the consult, letting a client attribute each row to
-    /// one agent. Absent for consults raised outside a session context, which
-    /// belong to no single agent rather than to an unknown one.
+    /// one Fonso. Absent for consults raised outside a session context, which
+    /// belong to no single Fonso rather than to an unknown one.
     public var callerSession: String?
 
     public enum CodingKeys: String, CodingKey {
@@ -388,7 +388,7 @@ public struct SpecCampaign: Codable, Identifiable, Equatable {
     public var updatedAtMs: Int64?
     public var draftPath: String?
     /// Attribution fields (additive; absent until prefrontal-core serves them):
-    /// the agent session that fired the campaign, for project/agent grouping.
+    /// the Fonso session that fired the campaign, for project/Fonso grouping.
     public var callerSessionId: String?
     public var callerHarness: String?
     public var displayName: String?

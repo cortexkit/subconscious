@@ -1,9 +1,9 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings      This computer  20:48 
 ────────────────────────────────────────────────────────────━━━━━━━━────────────────────────────────────────────────────
                                                                                                                         
-  Agents 12 · 5 working                                                                                                 
+  Fonsos 12 · 5 working                                                                                                 
                                                                                                                         
-    Agent         Project           Doing                                       State         Machine                   
+    Fonso         Project           Doing                                       State         Machine                   
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
   ● ARGUS         web-app           Checkout page redesign                      working       This computer             
   ● IRIS          api-server        Rate limiter review                         working       This computer             
@@ -21,8 +21,8 @@
                                                                                                                         
   Workspaces                                             2    Machines                                               2  
   ────────────────────────────────────────────────────────    ────────────────────────────────────────────────────────  
-  CortexKit         31 projects · 29 agents                   ● This computer   11 agents live here                     
-  Scratch           4 projects · 3 agents                     ● CortexKit Box 2 1 agent lives here                      
+  CortexKit         31 projects · 29 Fonsos                   ● This computer   11 Fonsos live here                     
+  Scratch           4 projects · 3 Fonsos                     ● CortexKit Box 2 1 Fonso lives here                      
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -33,4 +33,4 @@
                                                                                                                         
                                                                                                                         
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  ↑↓  move    ⏎  open agent    p  projects    /  filter                                                 from entorhinal 
+  ↑↓  move    ⏎  open Fonso    p  projects    /  filter                                                 from entorhinal 

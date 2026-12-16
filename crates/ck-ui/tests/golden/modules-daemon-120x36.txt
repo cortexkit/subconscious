@@ -1,4 +1,4 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings      This computer  20:48 
 ─────────────────────────━━━━━━━━━──────────────────────────────────────────────────────────────────────────────────────
                                                                                                                         
   Modules 25                                                 / to filter  │  subc daemon                                
@@ -27,7 +27,7 @@
   ● thalamus            ok         0.7%      0.01    88 MB   9h 12m       │                                             
   ▲ thalamus-harness    degraded   1.4%      0.05   651 MB   9h 12m       │                                             
   ● wernicke            ok         0.2%      0.00    35 MB   9h 12m       │                                             
-  ● agents' commands    via aft    181%      1.41   2.2 GB                │                                             
+  ● Fonsos' commands    via aft    181%      1.41   2.2 GB                │                                             
   ● subc daemon         ok         1.9%      0.02   117 MB   9h 12m       │                                             
   ──────────────────────────────────────────────────────────────────────  │                                             
     All of CortexKit               235%      2.26  11.5 GB                │                                             

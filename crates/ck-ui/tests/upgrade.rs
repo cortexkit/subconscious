@@ -202,7 +202,7 @@ fn live_shows_the_installed_version_and_the_check_age_and_hides_unsourced_rows()
         "signed by",
         "release notes",
         "It takes about",
-        "Running agents pause",
+        "Running Fonsos pause",
         "releases.cortexkit.io",
         "simulates",
     ] {

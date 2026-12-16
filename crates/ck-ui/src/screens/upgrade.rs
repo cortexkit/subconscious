@@ -194,7 +194,7 @@ pub fn draw(c: &mut Canvas, v: &View, x: i32) {
                 }
                 lines.push(Line::Text(
                     if design {
-                        "Running agents pause and pick up where they left off. Nothing is downgraded."
+                        "Running Fonsos pause and pick up where they left off. Nothing is downgraded."
                     } else {
                         "Nothing is downgraded."
                     }

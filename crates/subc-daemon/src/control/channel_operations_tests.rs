@@ -525,7 +525,7 @@ async fn channel_operations_registration_reads_row_keeps_each_existing_requireme
     assert_eq!(
         code(&ask(&mut swap.candidate, &agents).await),
         "not_supervised",
-        "agent commands come only from the module's current launch"
+        "Fonso commands come only from the module's current launch"
     );
     let _release = cut_over(&rig, &mut swap).await;
     ok(&ask(&mut swap.incumbent, &live_roots).await);

@@ -604,7 +604,7 @@ impl ConfigGate {
         {
             return Err(GateError::new(
                 "value_invalid",
-                "use a policy_root operation to change the stamped agent policy trust root",
+                "use a policy_root operation to change the stamped Fonso policy trust root",
             ));
         }
         let changed: BTreeSet<InputKey> = approved

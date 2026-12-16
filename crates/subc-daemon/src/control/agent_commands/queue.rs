@@ -117,7 +117,7 @@ impl Queues {
             queue.refusals.send(control_error_frame(
                 &frame,
                 "busy",
-                "four agent command declarations are in flight; retry",
+                "four Fonso command declarations are in flight; retry",
             )?);
             return Ok(Vec::new());
         };
@@ -293,7 +293,7 @@ async fn validate(
         control_error_frame(
             &timeout_frame,
             "busy",
-            "agent command validation timed out; retry",
+            "Fonso command validation timed out; retry",
         )
         .map(|reply| vec![reply])
     };
@@ -310,7 +310,7 @@ async fn validate(
             DeclarationValidation {
                 fence: &retention,
                 arrival,
-                defer: Some("agent command validation timed out; retry uncompleted finished and known entries"),
+                defer: Some("Fonso command validation timed out; retry uncompleted finished and known entries"),
             },
         )
     };
@@ -411,7 +411,7 @@ mod tests {
             control_error_frame(
                 &frame(1),
                 "busy",
-                "agent command validation timed out; retry",
+                "Fonso command validation timed out; retry",
             )
             .unwrap()
             .body

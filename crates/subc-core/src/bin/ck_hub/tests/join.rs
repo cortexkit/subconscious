@@ -273,7 +273,7 @@ async fn join_switches_to_the_reported_hub_instead_of_the_selected_computer() {
     result.unwrap();
     assert_eq!(
         out,
-        "Joining the hub on Workshop:\nProject ID changes: 0; agent ID changes: 0.\ndone\n"
+        "Joining the hub on Workshop:\nProject ID changes: 0; Fonso ID changes: 0.\ndone\n"
     );
     assert!(err.is_empty());
 }
@@ -366,7 +366,7 @@ async fn join_waits_for_a_live_link_on_a_different_hub() {
     calls.join_status("done", Some(NEW), changes());
     let (result, out, _) = calls.run(join_target("Studio"), false).await;
     result.unwrap();
-    assert!(out.ends_with("Project ID changes: 2; agent ID changes: 1.\ndone\n"));
+    assert!(out.ends_with("Project ID changes: 2; Fonso ID changes: 1.\ndone\n"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -390,7 +390,7 @@ async fn join_displays_and_applies_one_refreshed_report() {
         concat!(
             "Joining the hub on Studio:\n  Keep spacing  \nSecond line\n",
             "Joining the hub on Studio:\nNew report\n",
-            "Project ID changes: 2; agent ID changes: 1.\ndone\n",
+            "Project ID changes: 2; Fonso ID changes: 1.\ndone\n",
         )
     );
     assert!(err.is_empty());
@@ -450,7 +450,7 @@ async fn join_can_resume_while_applying_without_asking_for_confirmation_again() 
     calls.join_status("done", Some(NEW), changes());
     let (result, out, _) = calls.run(join_target("Studio"), false).await;
     result.unwrap();
-    assert_eq!(out, "Joining the hub on Studio:\nAdd the workspace.\nProject ID changes: 2; agent ID changes: 1.\ndone\n");
+    assert_eq!(out, "Joining the hub on Studio:\nAdd the workspace.\nProject ID changes: 2; Fonso ID changes: 1.\ndone\n");
 }
 
 #[tokio::test(start_paused = true)]
@@ -556,23 +556,23 @@ macro_rules! join_refusal_test {
 
 join_refusal_test!(
     join_residence_unknown,
-    "This computer hasn't confirmed where its agents run yet, so run `ck hub join` again shortly."
+    "This computer hasn't confirmed where its Fonsos run yet, so run `ck hub join` again shortly."
 );
 join_refusal_test!(
     join_agent_retired_in_fleet,
-    "An agent that's live on this computer is already retired in the selected fleet."
+    "A Fonso that's live on this computer is already retired in the selected fleet."
 );
 join_refusal_test!(
     join_agent_conflict,
-    "An agent's role or relationships conflict with the selected fleet's records."
+    "A Fonso's role or relationships conflict with the selected fleet's records."
 );
 join_refusal_test!(
     join_agent_held_in_fleet,
-    "Another computer in the selected fleet already holds an agent this computer would carry."
+    "Another computer in the selected fleet already holds a Fonso this computer would carry."
 );
 join_refusal_test!(
     join_agent_name_unavailable,
-    "There is no available name for one of the agents in the selected fleet."
+    "There is no available name for one of the Fonsos in the selected fleet."
 );
 join_refusal_test!(
     join_record_refused,
@@ -727,13 +727,13 @@ impl ModuleCalls for CheckReportBeforeApply<'_> {
             let bytes = self.out.bytes.borrow();
             let visible = std::str::from_utf8(&bytes[..self.out.flushed.get()]).unwrap();
             assert!(
-                visible.contains("Agents carried (location checked "),
+                visible.contains("Fonsos carried (location checked "),
                 "{visible}"
             );
             assert!(
                 visible.ends_with(concat!(
                     "  Local head\n  Robin\n  Retired\n",
-                    "These agents stay in the old fleet:\n",
+                    "These Fonsos stay in the old fleet:\n",
                     "  Wren (held by fedcba9876543210fedcba9876543210)\n",
                 )),
                 "{visible}"
@@ -811,7 +811,7 @@ async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
     assert!(err.is_empty());
     let out = String::from_utf8(stdout.bytes.into_inner()).unwrap();
     println!("{out}");
-    let (summary, lists) = out.split_once("Agents carried (location checked ").unwrap();
+    let (summary, lists) = out.split_once("Fonsos carried (location checked ").unwrap();
     assert_eq!(
         summary,
         concat!(
@@ -834,9 +834,9 @@ async fn entorhinal_join_vectors_review_report_applies_recorded_id_changes() {
         lists,
         concat!(
             "  Local head\n  Robin\n  Retired\n",
-            "These agents stay in the old fleet:\n",
+            "These Fonsos stay in the old fleet:\n",
             "  Wren (held by fedcba9876543210fedcba9876543210)\n",
-            "Project ID changes: 1; agent ID changes: 1.\n",
+            "Project ID changes: 1; Fonso ID changes: 1.\n",
             "done\n",
         )
     );
@@ -864,7 +864,7 @@ async fn entorhinal_join_vectors_report_marks_returning_agents_and_named_holders
         "{out}"
     );
     assert!(
-        out.contains("These agents stay in the old fleet:\n  Wren (held by Desk)\n"),
+        out.contains("These Fonsos stay in the old fleet:\n  Wren (held by Desk)\n"),
         "{out}"
     );
 }
@@ -884,8 +884,8 @@ async fn entorhinal_join_vectors_removed_member_must_be_readmitted() {
 }
 
 const RENAME_OUTPUTS: [&str; 2] = [
-    "Project ID changes: 1; agent ID changes: 1.\nagent Robin is renamed Robin-Workshop\n",
-    "Project ID changes: 0; agent ID changes: 0.\nagent Robin-Workshop is renamed Robin-Workshop-Workshop\n",
+    "Project ID changes: 1; Fonso ID changes: 1.\nFonso Robin is renamed Robin-Workshop\n",
+    "Project ID changes: 0; Fonso ID changes: 0.\nFonso Robin-Workshop is renamed Robin-Workshop-Workshop\n",
 ];
 
 #[tokio::test(start_paused = true)]
@@ -948,7 +948,7 @@ async fn entorhinal_join_vectors_empty_report_finishes_without_a_review() {
     assert!(err.is_empty());
     assert_eq!(
         out,
-        "Joining the hub on Studio:\nProject ID changes: 0; agent ID changes: 0.\ndone\n"
+        "Joining the hub on Studio:\nProject ID changes: 0; Fonso ID changes: 0.\ndone\n"
     );
 }
 
@@ -1053,7 +1053,7 @@ async fn entorhinal_join_vectors_status_states_gate_resume() {
             "{file}"
         );
         assert!(
-            out.ends_with("Project ID changes: 1; agent ID changes: 1.\ndone\n"),
+            out.ends_with("Project ID changes: 1; Fonso ID changes: 1.\ndone\n"),
             "{file}"
         );
     }

@@ -117,13 +117,13 @@ fn safety_highlights_deduplicate_within_each_module_without_hiding_other_setting
             "colliculus",
             "Colliculus",
             "/privacy/transcribe/bias_remote",
-            "Share agent names",
+            "Share Fonso names",
         ),
         (
             "colliculus",
             "Colliculus",
             "/privacy/stream_transcribe/bias_remote",
-            "Share agent names",
+            "Share Fonso names",
         ),
         (
             "colliculus",
@@ -132,7 +132,7 @@ fn safety_highlights_deduplicate_within_each_module_without_hiding_other_setting
             "Use cloud speech engines",
         ),
         ("basal", "Basal", "/creator", "Report only to the creator"),
-        ("local", "Local", "/names", "Share agent names"),
+        ("local", "Local", "/names", "Share Fonso names"),
         ("daemon", "Daemon", "/undo", "Undo without asking"),
     ]
     .map(|(module, name, path, title)| {
@@ -151,10 +151,10 @@ fn safety_highlights_deduplicate_within_each_module_without_hiding_other_setting
         [
             ("Daemon", "Restart without asking"),
             ("Automations", "Limit automations"),
-            ("Voice and Media", "Share agent names"),
+            ("Voice and Media", "Share Fonso names"),
             ("Voice and Media", "Use cloud speech engines"),
             ("Automations", "Report only to the creator"),
-            ("Local", "Share agent names"),
+            ("Local", "Share Fonso names"),
             ("Daemon", "Undo without asking"),
         ]
     );

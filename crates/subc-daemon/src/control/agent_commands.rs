@@ -140,7 +140,7 @@ impl ControlHandler {
             return Ok(vec![control_error_frame(
                 &frame,
                 "not_supervised",
-                "agent commands require the module's supervised connection",
+                "Fonso commands require the module's supervised connection",
             )?]);
         };
         let id = registration.manifest.module_id;
@@ -170,7 +170,7 @@ impl ControlHandler {
             return Ok(vec![control_error_frame(
                 &frame,
                 "not_supervised",
-                "agent commands require the module's current supervised launch",
+                "Fonso commands require the module's current supervised launch",
             )?]);
         };
         #[cfg(test)]
@@ -217,13 +217,13 @@ impl ControlHandler {
                 Ok(Some(retained)) if retained.roots_full => Ok(vec![control_error_frame(
                     &frame,
                     subc_protocol::error_codes::AGENT_ROOTS_FULL,
-                    "live agent command root limit reached; retry unaccepted roots after capacity is available",
+                    "live Fonso command root limit reached; retry unaccepted roots after capacity is available",
                 )?]),
                 Ok(Some(_)) if batch.finished.is_empty() && batch.known.is_none() => {
                     Ok(vec![control_response_body_frame(
                         &frame,
                         &serde_json::json!({}),
-                        "pending agent command acknowledgement",
+                        "pending Fonso command acknowledgement",
                     )?])
                 }
                 _ => Ok(vec![control_error_frame(&frame, "busy", reason)?]),
@@ -298,14 +298,14 @@ impl ControlHandler {
                 module_id = id,
                 attempts = attempt + 1,
                 latency_ms = validation.arrival.elapsed().as_millis() as u64,
-                "agent command declaration validated"
+                "Fonso command declaration validated"
             );
             for root in committed.rejected {
                 tracing::warn!(
                     module_id = id,
                     pid = root.pid,
                     start_time_ms = root.start_time_ms,
-                    "agent command root was not admitted"
+                    "Fonso command root was not admitted"
                 );
             }
             for root in committed.exited_before_admission {
@@ -313,14 +313,14 @@ impl ControlHandler {
                     module_id = id,
                     pid = root.pid,
                     start_time_ms = root.start_time_ms,
-                    "agent command root exited before admission"
+                    "Fonso command root exited before admission"
                 );
             }
             if roots_full {
                 return Ok(vec![control_error_frame(
                     &frame,
                     subc_protocol::error_codes::AGENT_ROOTS_FULL,
-                    "live agent command root limit reached; retry unaccepted roots after capacity is available",
+                    "live Fonso command root limit reached; retry unaccepted roots after capacity is available",
                 )?]);
             }
             // A successful reply acknowledges valid starts or starts retained
@@ -329,7 +329,7 @@ impl ControlHandler {
             return Ok(vec![control_response_body_frame(
                 &frame,
                 &serde_json::json!({}),
-                "agent command acknowledgement",
+                "Fonso command acknowledgement",
             )?]);
         }
         self.handle_agent_commands_fenced(

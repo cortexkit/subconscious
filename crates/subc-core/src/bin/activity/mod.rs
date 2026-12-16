@@ -9,12 +9,12 @@ use subc_control::{ActivityEntry, ActivityQueryRequest};
 
 use super::{discover_connection_file, print_table, CkError, Command, JsonOutput};
 
-pub(super) const HELP: &str = "ck activity — consequential agent and module events
+pub(super) const HELP: &str = "ck activity — consequential Fonso and module events
 
 usage: ck [--json] activity [<filters>] [--follow]
 
 filters (exact matches, combined):
-  --agent <id>          daemon-stamped agent id
+  --agent <id>          daemon-stamped Fonso id
   --project <path>      daemon-stamped project root
   --module <id>         recording module
   --kind <kind>         event kind, such as subc.module_restarted

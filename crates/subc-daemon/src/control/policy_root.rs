@@ -169,7 +169,7 @@ impl ControlHandler {
                 .on_blocking(move |owner| owner.rescan_policy_root(section))
                 .await
             {
-                tracing::warn!(%error, "agent policy trust root could not be reconciled");
+                tracing::warn!(%error, "Fonso policy trust root could not be reconciled");
             }
         }
     }

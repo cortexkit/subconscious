@@ -36,10 +36,10 @@ const POLICY_SUBSCRIBE_OP: &str = "policy.subscribe";
 /// encoding.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub enum Subject {
-    /// A stable registry agent identifier.
+    /// A stable registry Fonso identifier.
     #[serde(rename = "agent_id")]
     AgentId(String),
-    /// A session identifier that the resolver maps to an agent.
+    /// A session identifier that the resolver maps to a Fonso.
     #[serde(rename = "session_id")]
     SessionToResolve(String),
 }

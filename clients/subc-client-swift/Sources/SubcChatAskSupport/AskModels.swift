@@ -216,13 +216,13 @@ public struct AskRequest: Codable, Equatable, Identifiable {
     public var purpose: String?
     public var recipientKind: String?
     public var askerSessionID: String?
-    /// The lead agent of a worker's ask, resolved by the producer from the verified
+    /// The lead Fonso of a worker's ask, resolved by the producer from the verified
     /// scope chain; absent on a head's own ask. The wire key is spelled `headAgentId`
     /// (lowercase d), unlike `requestID` and `askerSessionID`. It places the ask under
-    /// its lead agent for display only and confers no approval authority.
+    /// its lead Fonso for display only and confers no approval authority.
     public var headAgentId: String?
-    /// The agent of the session that filed the ask. The producer resolves it from that
-    /// session's saved registration, so it stays present even when the agent has no
+    /// The Fonso of the session that filed the ask. The producer resolves it from that
+    /// session's saved registration, so it stays present even when the Fonso has no
     /// running session.
     /// Display only, like `headAgentId`, and it confers no authority. The wire key ends
     /// in `ID`, unlike `headAgentId`.
@@ -551,8 +551,8 @@ private struct AnyAskCodingKey: CodingKey {
 /// order they were sent. Each is absent when the entry has none of that kind.
 ///
 /// `deliveredMs` is the epoch-millisecond time at which a person-authored
-/// (`who == "user"`) clarification was confirmed in the asking Alfonso's chat.
-/// The producer omits it (never null) until then, and agent entries never carry
+/// (`who == "user"`) clarification was confirmed in the asking Fonso's chat.
+/// The producer omits it (never null) until then, and Fonso entries never carry
 /// it. Absent reads as nil; encoding omits it when nil, like the other
 /// optional members.
 public struct AskThreadEntry: Codable, Equatable, Hashable {

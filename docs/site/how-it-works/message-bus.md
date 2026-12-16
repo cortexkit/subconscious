@@ -18,7 +18,7 @@ The keys the bus uses to sign its logins are kept in the [Credential Vault](./va
 
 ## The hub
 
-When you have more than one computer, one of them is the hub. The other computers connect their local bus to the hub's bus. Shared rooms, agent locations and memory sharing go through the hub. Everything else keeps working on each computer without it.
+When you have more than one computer, one of them is the hub. The other computers connect their local bus to the hub's bus. Shared rooms, locations for your Fonsos (your long-lived AI partners), and memory sharing go through the hub. Everything else keeps working on each computer without it.
 
 What protects the link between computers:
 
@@ -30,7 +30,7 @@ What protects the link between computers:
 
 The first time you run `ck setup`, it asks whether this is your first CortexKit computer:
 
-- On your **first computer**, setup makes it the hub and turns on the shared registry, which your computers need before they can share rooms, agent locations and memory. You can give the answer in advance with `ck setup --first-computer`.
+- On your **first computer**, setup makes it the hub and turns on the shared registry, which your computers need before they can share rooms, Fonso locations and memory. You can give the answer in advance with `ck setup --first-computer`.
 - On an **additional computer**, setup leaves the hub alone. Use `ck setup --add-computer`, then follow [Add a second computer](../getting-started/second-computer.md).
 
 Joining a computer to the others takes two steps, both from Connected Devices:

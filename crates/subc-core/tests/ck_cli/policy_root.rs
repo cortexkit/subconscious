@@ -37,7 +37,7 @@ fn policy_root_set_reads_vault_cli_and_prepares_a_plan() {
     assert_eq!(response["state"], "pending");
     assert_eq!(
         response["review"],
-        "Set the agent policy trust root: 21fe 31df a154 a261 626b f854 046f d227"
+        "Set the Fonso policy trust root: 21fe 31df a154 a261 626b f854 046f d227"
     );
     assert_eq!(
         response["apply_command"],
@@ -89,7 +89,7 @@ async fn policy_root_set_from_public_key_prepares_a_reviewable_pin() {
     assert_eq!(review["path"], "/agent_policy_root");
     assert_eq!(
         review["summary"],
-        format!("Set the agent policy trust root: {FINGERPRINT}")
+        format!("Set the Fonso policy trust root: {FINGERPRINT}")
     );
     let next = &review["change"]["next"];
     assert_eq!(next["key_id"], KEY_ID);

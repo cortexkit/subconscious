@@ -1,11 +1,11 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings      This computer  20:48 
 ────────────────────────────────────────────────────────────━━━━━━━━────────────────────────────────────────────────────
                                                                                                                         
-  Agents 0                                                                                    Agent states unavailable  
+  Fonsos 0                                                                                    Fonso states unavailable  
                                                                                                                         
-    Agent         Project           Doing                                       State         Machine                   
+    Fonso         Project           Doing                                       State         Machine                   
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
-  No agents yet                                                                                                         
+  No Fonsos yet                                                                                                         
                                                                                                                         
                                                                                                                         
   Workspaces                                             0    Machines                                                  
@@ -33,4 +33,4 @@
                                                                                                                         
                                                                                                                         
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  ↑↓  move    ⏎  open agent    p  projects    /  filter                                                 from entorhinal 
+  ↑↓  move    ⏎  open Fonso    p  projects    /  filter                                                 from entorhinal 

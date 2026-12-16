@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.38
+
+- User-facing text says Fonso for the partner (Alfonso stays the app name).
+
 ## 0.9.37
 
 - Build against the control and client 0.52 release lines.

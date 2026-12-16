@@ -223,7 +223,7 @@ pub fn help(c: &mut Canvas, serves: Serves, visible: TabSet) {
     };
     c.put(x + 4, y + 15, mouse, St::D);
     if serves.ckni {
-        c.put(x + 4, y + 17, "Scripts and agents", St::B);
+        c.put(x + 4, y + 17, "Scripts and Fonsos", St::B);
         c.put(
             x + 4,
             y + 19,

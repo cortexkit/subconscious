@@ -108,7 +108,7 @@ pub(super) fn missing_hub(
         "module.hub_not_set_up",
         Layer::Module,
         Severity::Info,
-        format!("No hub on this computer yet. Shared rooms, agent locations, and memory sharing are waiting for a hub. Run {remedy}."),
+        format!("No hub on this computer yet. Shared rooms, Fonso locations, and memory sharing are waiting for a hub. Run {remedy}."),
         json!({"other_computer_paired": paired, "remedy": remedy}),
     ).for_module(callosum::MODULE)))
 }

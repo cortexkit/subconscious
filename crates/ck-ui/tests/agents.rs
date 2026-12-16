@@ -208,7 +208,7 @@ fn every_size_says_how_many_agents_it_leaves_out_and_keeps_the_panels_below() {
         assert_whole_hints(&buf, w, h, &["↑↓  move", "/  filter"]);
         let footer = row(&buf, h - 1);
         assert!(
-            !footer.contains("open agent") && !footer.contains("projects"),
+            !footer.contains("open Fonso") && !footer.contains("projects"),
             "{w}×{h}: {footer}"
         );
     }
@@ -226,8 +226,8 @@ fn a_panel_with_more_rows_than_fit_says_how_many_it_leaves_out() {
     let panel: Vec<String> = (ws_y + 2..=ws_y + 7)
         .map(|y| text(&buf, 2, y, 56).trim_end().to_string())
         .collect();
-    assert_eq!(panel[0], format!("ws-1{}8 agents", " ".repeat(14)));
-    assert_eq!(panel[4], format!("ws-5{}8 agents", " ".repeat(14)));
+    assert_eq!(panel[0], format!("ws-1{}8 Fonsos", " ".repeat(14)));
+    assert_eq!(panel[4], format!("ws-5{}8 Fonsos", " ".repeat(14)));
     assert_eq!(panel[5], "+4 more");
     // The heading counts the fleet's workspaces and, since no row can say
     // how many projects its workspace has, the fleet's projects.
@@ -354,7 +354,7 @@ fn each_column_dims_by_its_own_source() {
     // All fresh: nothing dims and the heading names no source.
     let buf = render(&agents_app(), &aged([1.0, 1.0, 1.0]), 120, 36);
     assert!((0..36).all(|y| (0..120).all(|x| !dimmed(&buf, x, y))));
-    assert_eq!(row(&buf, 3).trim_end(), "  Agents 12 · 5 working");
+    assert_eq!(row(&buf, 3).trim_end(), "  Fonsos 12 · 5 working");
 }
 
 // ---- the live join ----------------------------------------------------------------
@@ -586,10 +586,10 @@ fn a_refused_state_source_shows_unavailable_without_its_code() {
     let heading = row(&buf, 3);
     // Nobody is known to be working: the heading counts the agents only,
     // and says the source is unavailable without printing the refusal.
-    assert!(heading.starts_with("  Agents 3  "), "{heading}");
+    assert!(heading.starts_with("  Fonsos 3  "), "{heading}");
     assert!(!heading.contains("working"), "{heading}");
     assert!(
-        heading.trim_end().ends_with("Agent states unavailable"),
+        heading.trim_end().ends_with("Fonso states unavailable"),
         "{heading}"
     );
     assert!(!heading.contains("principal_not_permitted"), "{heading}");
@@ -605,7 +605,7 @@ fn the_live_screen_hides_what_no_source_reports() {
     let buf = render_live(&snap);
     let screen = screen(&buf);
     assert!(
-        row(&buf, 3).starts_with("  Agents 3 · 1 working"),
+        row(&buf, 3).starts_with("  Fonsos 3 · 1 working"),
         "{screen}"
     );
     assert!(
@@ -625,11 +625,11 @@ fn the_live_screen_hides_what_no_source_reports() {
     );
     assert_eq!(
         text(&buf, 2, ws_y + 2, 56).trim_end(),
-        format!("Main{}2 agents", " ".repeat(14))
+        format!("Main{}2 Fonsos", " ".repeat(14))
     );
     assert_eq!(
         text(&buf, 2, ws_y + 3, 56).trim_end(),
-        format!("Side{}1 agent", " ".repeat(14))
+        format!("Side{}1 Fonso", " ".repeat(14))
     );
     // Machines: no online dot, since nothing reports one.
     assert_eq!(
@@ -638,7 +638,7 @@ fn the_live_screen_hides_what_no_source_reports() {
     );
     assert_eq!(
         text(&buf, 62, ws_y + 2, 56).trim_end(),
-        format!("Box 2{}1 agent lives here", " ".repeat(13))
+        format!("Box 2{}1 Fonso lives here", " ".repeat(13))
     );
     for y in ws_y + 2..ws_y + 4 {
         assert!(!text(&buf, 62, y, 56).contains('●'), "{screen}");
@@ -646,7 +646,7 @@ fn the_live_screen_hides_what_no_source_reports() {
     assert!(!screen.contains("projects ·"), "{screen}");
     // No hint for the views that have no screen.
     let footer = row(&buf, 35);
-    for gone in ["open agent", "projects", "⏎"] {
+    for gone in ["open Fonso", "projects", "⏎"] {
         assert!(!footer.contains(gone), "{footer}");
     }
     assert!(footer.contains("/  filter"), "{footer}");
@@ -689,7 +689,7 @@ fn slash_filters_by_name_and_enter_and_p_do_nothing_live() {
     assert_eq!(names, ["IRIS", "ORION", ""], "{}", screen(&buf));
     assert!(row(&buf, 3).contains("/ Ri▏2 matches"), "{}", row(&buf, 3));
     // The heading still counts every agent.
-    assert!(row(&buf, 3).contains("Agents 12 · 5 working"));
+    assert!(row(&buf, 3).contains("Fonsos 12 · 5 working"));
 
     // ⏎ keeps the filter and closes the field; esc then clears it.
     assert!(press(&mut app, &snap, KeyCode::Enter));
@@ -701,7 +701,7 @@ fn slash_filters_by_name_and_enter_and_p_do_nothing_live() {
     // A name that matches nothing says so.
     app.agents.filter = "zzz".into();
     let buf = render(&app, &snap, 120, 36);
-    assert!(row(&buf, FIRST).contains("No agent matches"));
+    assert!(row(&buf, FIRST).contains("No Fonso matches"));
 }
 
 #[test]
@@ -710,9 +710,9 @@ fn the_design_draws_the_keys_the_live_app_does_not_serve() {
     design.serves = Serves::DESIGN;
     let buf = render(&agents_app(), &design, 120, 36);
     let footer = row(&buf, 35);
-    assert!(footer.contains("⏎  open agent") && footer.contains("p  projects"));
+    assert!(footer.contains("⏎  open Fonso") && footer.contains("p  projects"));
     let live = live_with(Snapshot::fixture().agents.data);
     let buf = render(&agents_app(), &live, 120, 36);
     let footer = row(&buf, 35);
-    assert!(!footer.contains("open agent") && !footer.contains("projects"));
+    assert!(!footer.contains("open Fonso") && !footer.contains("projects"));
 }

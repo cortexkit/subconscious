@@ -175,21 +175,21 @@ fn admit_failure(error: CallFailure) -> CkError {
                     .collect::<Vec<_>>()
                     .join(", ");
                 if moves.is_empty() {
-                    return message("Agent moves are still open; finish or abort them first.");
+                    return message("Fonso moves are still open; finish or abort them first.");
                 }
                 return message(format!(
-                    "These agent moves are still open: {moves}; finish or abort them first"
+                    "These Fonso moves are still open: {moves}; finish or abort them first"
                 ));
             }
             "backfill_incomplete" => {
                 "This computer hasn't caught up with the shared registry yet; retry shortly."
             }
             "invalid_request" | "invalid_params" => {
-                "Agents and Projects rejected the move request. Check that ck and Agents and Projects are up to date."
+                "Fonsos and Projects rejected the move request. Check that ck and Fonsos and Projects are up to date."
             }
-            _ => "Agents and Projects refused to prepare for the hub move.",
+            _ => "Fonsos and Projects refused to prepare for the hub move.",
         },
-        _ => "Agents and Projects did not answer the request to prepare for the hub move.",
+        _ => "Fonsos and Projects did not answer the request to prepare for the hub move.",
     };
     message(reason)
 }
@@ -332,7 +332,7 @@ async fn run_with(
         || admitted["result"]["hold_until_ms"].as_i64().is_none()
     {
         return Err(message(
-            "Agents and Projects did not confirm that the hub move was admitted.",
+            "Fonsos and Projects did not confirm that the hub move was admitted.",
         ));
     }
     let params = if target.this_computer {
@@ -343,7 +343,7 @@ async fn run_with(
     let switch = switch_hub(calls, params).await;
     if let Err(error) = switch {
         // Only a refusal tells us that the switch didn't take place. If the
-        // answer was lost, keep the hold so agent moves cannot race the switch.
+        // answer was lost, keep the hold so Fonso moves cannot race the switch.
         if matches!(
             error,
             CallFailure::Refused(_) | CallFailure::RouteUnavailable
@@ -351,7 +351,7 @@ async fn run_with(
         {
             output_line(
                 err,
-                format_args!("Could not release the hold on agent moves. It expires on its own."),
+                format_args!("Could not release the hold on Fonso moves. It expires on its own."),
             )?;
         }
         return Err(switch_failure("Not moved", &error));

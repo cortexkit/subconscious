@@ -162,12 +162,12 @@ impl Move {
             return Err(refuse("policy_root_key_reused"));
         }
         let review = match (current, departure) {
-            (None, _) => format!("Set the agent policy trust root: {}", next.fingerprint()),
+            (None, _) => format!("Set the Fonso policy trust root: {}", next.fingerprint()),
             (Some(old), reason) => {
                 let heading = if reason == Some(ledger::Departure::Retired) {
                     "This replaces the trust root without the old root's consent. Use it only if the old root is lost or leaked."
                 } else {
-                    "Replace the agent policy trust root."
+                    "Replace the Fonso policy trust root."
                 };
                 format!(
                     "{heading} Old: {}. New: {}.",
@@ -223,7 +223,7 @@ fn verify(current: &Key, body: &[u8], signature_hex: &str) -> Result<(), GateErr
 
 pub(crate) fn refuse(code: &'static str) -> GateError {
     let detail = match code {
-        "policy_root_absent" => "no agent policy trust root is pinned",
+        "policy_root_absent" => "no Fonso policy trust root is pinned",
         "policy_root_signature_invalid" => {
             "the rotation signature does not verify under the current pin"
         }
@@ -233,12 +233,12 @@ pub(crate) fn refuse(code: &'static str) -> GateError {
         "policy_root_wrong_from_key" => "the statement does not replace the current pin",
         "policy_root_key_id_mismatch" => "the key id does not derive from the public key",
         "policy_root_key_reused" => "the proposed key is current or has previously left the pin",
-        "policy_root_pin_exists" => "the daemon already has a valid agent policy trust root",
-        "policy_root_change_pending" => "another agent policy trust root change is pending",
+        "policy_root_pin_exists" => "the daemon already has a valid Fonso policy trust root",
+        "policy_root_change_pending" => "another Fonso policy trust root change is pending",
         "policy_root_caller_not_permitted" => {
             "this connection may not perform the requested policy root operation"
         }
-        _ => "the agent policy root was refused",
+        _ => "the Fonso policy root was refused",
     };
     GateError::new(code, detail)
 }

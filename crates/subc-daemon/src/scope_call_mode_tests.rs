@@ -397,7 +397,7 @@ async fn call_modes_delegating_run_refused_at_admission_before_reservation() {
     assert!(body["message"]
         .as_str()
         .unwrap()
-        .contains("delegating agent authority"));
+        .contains("delegating Fonso authority"));
     assert!(body["message"]
         .as_str()
         .unwrap()
@@ -448,7 +448,7 @@ async fn relay_to_legacy_replacement(delegates: bool) {
         assert!(body["message"]
             .as_str()
             .unwrap()
-            .contains("delegating agent authority"));
+            .contains("delegating Fonso authority"));
         assert!(
             replacement_rx.try_recv().is_err(),
             "no delegating bind reaches the legacy replacement"
@@ -496,8 +496,8 @@ async fn call_modes_relay_delegating_run_refused_and_reservation_released() {
     relay_to_legacy_replacement(true).await;
 }
 
-/// A codemode run registered for a worker: attributed to its head agent, but
-/// carrying no agent_id and so none of that agent's authority.
+/// A codemode run registered for a worker: attributed to its head Fonso, but
+/// carrying no agent_id and so none of that Fonso's authority.
 fn worker_run_scope() -> ScopeRecord {
     ScopeRecord::new("s", 1, ScopeKind::Ephemeral)
         .with_carriers(vec![carrier(AFT, None)])

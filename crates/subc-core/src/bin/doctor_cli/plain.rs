@@ -369,7 +369,7 @@ pub(super) fn present(report: &DoctorReport, finding: &Finding) -> Presentation 
         (Layer::Window, "window.unhealthy_update" | "window.interrupted" | "window.revert_interrupted") => undo(),
         (Layer::Window, "window.reverting") if finding.severity == Severity::Warning => P::say(&finding.summary).run("ck upgrade --undo --list"),
         (Layer::Module, "module.hub_not_set_up") => {
-            let row = P::say("This computer has no shared hub yet, so rooms, agent locations and memory can't be shared");
+            let row = P::say("This computer has no shared hub yet, so rooms, Fonso locations and memory can't be shared");
             match evidence["other_computer_paired"].as_bool() {
                 Some(true) => row.run("ck callosum hub set <computer>"),
                 Some(false) => row.run("ck upgrade"),

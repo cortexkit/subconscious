@@ -1519,7 +1519,7 @@
    "commit": "a66e0001",
    "cpu": 0.7,
    "mem": 96,
-   "summary": "33 agents · 134 sessions",
+   "summary": "33 Fonsos · 134 sessions",
    "routes": 31,
    "cpu_history": [
     0.6848347258255614,
@@ -4376,7 +4376,7 @@
    {
     "module": "entorhinal",
     "share": "agents",
-    "label": "See this computer's agents",
+    "label": "See this computer's Fonsos",
     "enabled": false,
     "needs_review": false
    }

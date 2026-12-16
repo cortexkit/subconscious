@@ -92,19 +92,19 @@
       "display_name": "Daemon",
       "levels": {
         "balanced": {
-          "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+          "line": "Routine actions like renaming a Fonso ask only outside the Alfonso app",
           "value": "app_only"
         },
         "careful": {
-          "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+          "line": "Routine actions like renaming a Fonso ask only outside the Alfonso app",
           "value": "app_only"
         },
         "locked": {
-          "line": "Routine actions like renaming an agent ask you, even in the app",
+          "line": "Routine actions like renaming a Fonso ask you, even in the app",
           "value": "prompt"
         },
         "open": {
-          "line": "Routine actions like renaming an agent don't ask",
+          "line": "Routine actions like renaming a Fonso don't ask",
           "value": "no_prompt"
         }
       },

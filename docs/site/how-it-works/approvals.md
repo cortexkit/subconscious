@@ -7,7 +7,7 @@ Some actions change what CortexKit is allowed to do, or touch data you care abou
 
 ## Why CortexKit asks
 
-Agents and modules run as your user, so they can do much of what you can do. An approval makes sure that a person, not a program, decided on an important change. CortexKit asks before, for example:
+Fonsos (your long-lived AI partners) and modules run as your user, so they can do much of what you can do. An approval makes sure that a person, not a program, decided on an important change. CortexKit asks before, for example:
 
 - a module makes a change that it has asked you to confirm first;
 - a settings change needs approval on a stamped install (see [Settings and how they are approved](./settings.md));

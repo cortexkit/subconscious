@@ -10,7 +10,7 @@
                                                                                                                         
                                            The CortexKit daemon isn't running                                           
                                                                                                                         
-                          Nothing is supervising your modules right now, so agents can't reach                          
+                          Nothing is supervising your modules right now, so Fonsos can't reach                          
                                             AFT, Magic Context or the vault.                                            
                                                                                                                         
                                                                                                                         

@@ -581,7 +581,7 @@ fn pane(c: &mut Canvas, v: &View, sel: usize, lw: i32, stopping: bool) {
             c.put(
                 x,
                 y,
-                &trunc("Agents' commands have their own row", dw.max(0) as usize),
+                &trunc("Fonsos' commands have their own row", dw.max(0) as usize),
                 St::D,
             );
             y += 1;

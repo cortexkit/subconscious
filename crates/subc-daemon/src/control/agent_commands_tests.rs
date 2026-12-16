@@ -116,7 +116,7 @@ async fn declare_with_controlled_time(
         let replies = handler.handle_control_frame(ctx, frame).await.unwrap();
         assert!(
             replies.is_empty(),
-            "agent validation must be dispatched away from the connection reader"
+            "Fonso validation must be dispatched away from the connection reader"
         );
         let release = if let Some((started, release)) = checkpoint {
             started.await.unwrap();
@@ -134,7 +134,7 @@ async fn declare_with_controlled_time(
     };
     let reply = tokio::select! {
         reply = declaration => reply,
-        _ = &mut watchdog => panic!("agent declaration {corr} did not reply"),
+        _ = &mut watchdog => panic!("Fonso declaration {corr} did not reply"),
     };
     tokio::time::resume();
     drop(done);
@@ -290,7 +290,7 @@ async fn exercise_agent_commands_with_validation(
             stop_resource_fixture(&module, &dir).await;
             assert!(
                 no_agents,
-                "a module's own process-tree uncertainty is not an agent declaration"
+                "a module's own process-tree uncertainty is not a Fonso declaration"
             );
         }
         let tree = before_declaration.modules["resource-module"]

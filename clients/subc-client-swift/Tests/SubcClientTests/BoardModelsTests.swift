@@ -304,7 +304,7 @@ final class BoardModelsTests: XCTestCase {
 
     // MARK: - Native board v3 (roomId/sessionId/lanes omitted)
 
-    /// The board service's native v3 replies key boards by agent and omit
+    /// The board service's native v3 replies key boards by Fonso and omit
     /// `roomId`, `sessionId` and `lanes`. Every vendored v3 file must still
     /// match the producer's manifest, so a drifted copy fails here rather
     /// than decoding as a silently different board.
@@ -325,7 +325,7 @@ final class BoardModelsTests: XCTestCase {
 
     /// Each v3 sample carrying a board state decodes through `BoardState` with
     /// no room or session and no lane names. The phone keys these boards by
-    /// the agent and version it reads beside the state, so those are asserted
+    /// the Fonso and version it reads beside the state, so those are asserted
     /// from the raw sample while the state facts come from the decoder.
     ///
     /// The samples are the board service's v3 set, kept byte for byte under

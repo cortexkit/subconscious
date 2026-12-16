@@ -1,4 +1,4 @@
-//! Arrival-to-validation latency of agent-command declarations, measured
+//! Arrival-to-validation latency of Fonso-command declarations, measured
 //! against this machine's real process table. Ignored by default because the
 //! numbers describe the host, not the code: run it explicitly with
 //! `cargo test -p subc-daemon --lib declaration_latency -- --ignored --nocapture`.

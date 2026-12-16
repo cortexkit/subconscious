@@ -145,7 +145,7 @@ pub struct App {
     pub activity: ActivityState,
     /// The Usage screen's selected provider, account and windows.
     pub usage: UsageState,
-    /// The Agents screen's selection and filter.
+    /// The Fonsos screen's selection and filter.
     pub agents: AgentsState,
     /// The Devices screen's selected row.
     pub devices: DevicesState,
@@ -1361,9 +1361,9 @@ impl App {
         next != current
     }
 
-    /// Keys for the Agents screen ahead of the app-wide ones. `None` lets
+    /// Keys for the Fonsos screen ahead of the app-wide ones. `None` lets
     /// the key fall through to them (tabs, palette, help, quit, moving).
-    /// An agent's detail and the projects view have no screen, so `⏎`
+    /// A Fonso's detail and the projects view have no screen, so `⏎`
     /// opens nothing (it only ends typing in the filter field) and `p` is
     /// not handled.
     fn agents_key(&mut self, key: KeyEvent, snap: &Snapshot) -> Option<bool> {
@@ -1384,7 +1384,7 @@ impl App {
         Some(true)
     }
 
-    /// Moves the Agents selection by `delta` rows among the agents shown.
+    /// Moves the Fonsos selection by `delta` rows among the Fonsos shown.
     /// The first move from no selection selects the first row.
     fn move_agents(&mut self, delta: i32, snap: &Snapshot) -> bool {
         let len = screens::agents::shown(snap, &self.agents).len();

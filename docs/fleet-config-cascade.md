@@ -2,21 +2,21 @@
 
 The configuration resolver operation and shared client helper implement the scope and verdict rules below.
 
-Fleet config gates use GLOBAL > WORKSPACE > PROJECT > ALFONSO with override at each level and one common mechanism for every enforcing module.
+Fleet config gates use GLOBAL > WORKSPACE > PROJECT > FONSO (your long-lived AI partner) with override at each level and one common mechanism for every enforcing module.
 
 ## Roles
 
 - **prefrontal** owns RESOLUTION, as a second POLICY DOMAIN on the existing
   wake-policy ladder (`crates/prefrontal-core-store/src/wake_policy.rs`, which
-  already resolves agent > project > workspace > global with per-field
+  already resolves Fonso > project > workspace > global with per-field
   most-specific-wins) — approval posture is new policy content, not new
   machinery. Op: `policy.resolve(domain, gate_id, subject, project_root) ->
   {verdict, revision, ttl_ms}` where subject is the registry AGENT_ID (or a
   session id the resolver maps to one): consumers never learn identity
-  topology — the resolver owns the session/principal-to-agent mapping just as
+  topology — the resolver owns the session/principal-to-Fonso mapping just as
   it owns the scope hierarchy. `revision` is a single monotonic policy
   generation across all scopes; any policy write bumps it, so push
-  invalidation and cache watermarks are the same number. It holds agent
+  invalidation and cache watermarks are the same number. It holds Fonso
   identity, already stamps admission facts modules trust (cerebellum's
   `sessionKind`), and queries entorhinal for workspace/project membership, so the hierarchy has exactly one home.
 - **subc** owns TRANSPORT + STALENESS: revision-stamped verdicts, TTL floor,
@@ -76,7 +76,7 @@ The producer's fixture above pins the encoded bytes, envelope, vocabulary and ro
 
 Rejected by its own proposer (plexus) before this design existed: adding
 `grantee_principal` to consumer policy rows materializes a view of a hierarchy
-the consumer cannot see. Add a 13th Alfonso to a workspace and nobody remembers
+the consumer cannot see. Add a 13th Fonso to a workspace and nobody remembers
 the row; remove one and it lingers holding authority. The sharper framing is
 OWNERSHIP, not caching: the consumer holds rows whose correctness depends on
 state it has no way to observe, so it cannot even detect that they are stale.
@@ -88,7 +88,7 @@ retry with zero asks (constraint 2, adopted verbatim). Ask identity is a pure
 function of `(gate_id, subject_agent_id)`: ONE open ask per gate+subject,
 subsequent refused actions queue behind it and never mint siblings — the
 dedupe that keeps a slow answer from becoming an ask wall. An answer writes an
-ALFONSO-scope policy row: the answer IS policy authoring, so it persists,
+FONSO-scope policy row: the answer IS policy authoring, so it persists,
 bumps the revision, and no per-action re-asks occur. The answer-authored row
 is ATTRIBUTED (`authored_by: ask-answer`, ask id in provenance) so a policy
 audit distinguishes operator-authored rows from answer-authored ones — the

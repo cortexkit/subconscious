@@ -3,8 +3,8 @@ use super::{flag, value, CommandSpec};
 const VERBOSE: super::OptionSpec = flag("--verbose", "include diagnostic detail");
 
 pub(super) const COMMANDS: &[CommandSpec] = &[
-    command!("activity", "", "show consequential agent and module events", true, [
-        value("--agent", "id", "match the daemon-stamped agent ID"),
+    command!("activity", "", "show consequential Fonso and module events", true, [
+        value("--agent", "id", "match the daemon-stamped Fonso ID"),
         value("--project", "path", "match the daemon-stamped project root"),
         value("--module", "id", "match the recording module"),
         value("--kind", "kind", "match an event kind"),

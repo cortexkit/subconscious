@@ -289,7 +289,7 @@ impl Prompter for Terminal {
 
     fn confirm_deep_stop(&self, module: &str) -> bool {
         self.yes(&format!(
-            "Stop {module} for up to 30 minutes to finish its deep checks? Agents that use it wait until it is back. [y/N] "
+            "Stop {module} for up to 30 minutes to finish its deep checks? Fonsos that use it wait until it is back. [y/N] "
         ))
     }
 

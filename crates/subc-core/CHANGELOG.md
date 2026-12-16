@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.157
+
+- User-facing text says Fonso for the partner (Alfonso stays the app name).
+
 ## 0.24.156
 
 - Show when the daemon observes that calls are not working, even if the module reports healthy. `ck health`, `ck module list`, `ck module status` and `ck doctor` give the reason and preserve the daemon's observation in JSON.

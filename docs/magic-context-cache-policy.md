@@ -27,12 +27,14 @@ Tools / MCP tools are scoped at four levels that **compose** into one resolved s
 Global, Harness, Project, Session. Only the **session** pins a concrete schema, derived at
 session-start from the composition.
 
-**Composition owner = caller (CK app / Alfonso), not the loop.** [F1 LOCKED] The caller
-composes global -> harness -> project -> session (+ hiree manifests from a head agent
+A Fonso is your long-lived AI partner.
+
+**Composition owner = caller (CK app / Fonso), not the loop.** [F1 LOCKED] The caller
+composes global -> harness -> project -> session (+ hiree manifests from a head Fonso
 hiring a durable hiree) into a **flat resolved policy** (provider + tool-name selection —
 NOT schemas) and hands it to the loop at session-start and on refresh. The loop resolves
 schemas from the live subc catalog and pins them. Keeps the durable loop generic; keeps
-scope/policy semantics where the config and the agent hierarchy live.
+scope/policy semantics where the config and the Fonso hierarchy live.
 
 ## The render-config epoch (SINGLE unit)
 
@@ -59,7 +61,7 @@ Two ways a harness KNOWS a bust happened:
   wire. This causal authorship is the ONLY thing that makes now/defer/forced possible.
 
 Authored bust sources (our harness): user added a tool / added an MCP / changed an MCP
-toolset (expand or shrink) / added or removed an MCP server / head agent added tools to a
+toolset (expand or shrink) / added or removed an MCP server / head Fonso added tools to a
 hiree. Each is a render-config mutation -> epoch-transition candidate -> policy decision:
 
 - **defer** (default for most): queue the transition; it rides the next HARD bust the loop

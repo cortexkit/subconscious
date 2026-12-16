@@ -1,7 +1,7 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings      This computer  20:48 
 ────────────────━━━━━━──────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                         
-  ▲ 2 things need attention   ·   23 of 25 modules healthy   ·   5 agents working                                       
+  ▲ 2 things need attention   ·   23 of 25 modules healthy   ·   5 Fonsos working                                       
           ╭─ Keys ───────────────────────────────────────────────────────────────────────────────────────────╮          
    ▲ engra│                                                                                                  │      ⏎   
    ▲ thala│   Everywhere                      Lists                         Modules                          │          
@@ -19,7 +19,7 @@
   ● claust│                                                                                                  │w         
   ● condit│   Click to select, double-click to open, scroll anywhere. Nothing needs the mouse.               │          
   ▲ engram│                                                                                                  │Phone +1  
-  ● entorh│   Scripts and agents                                                                             │          
+  ● entorh│   Scripts and Fonsos                                                                             │          
   ● fusifo│                                                                                                  │          
           │   ckni runs any command without this app: plain text, or --json. Everything here has a           │          
   Activity│   ckni form, and the palette shows it.                                                           │ working  

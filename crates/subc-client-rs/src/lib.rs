@@ -2840,7 +2840,7 @@ pub struct RouteBindRequest {
     /// The daemon's stamp of the scope the route was admitted under (owner,
     /// ref, epoch, kind, attributes), copied from the bind unchanged. It is
     /// the daemon's, never the opener's. `attributes.on_behalf_of_agent` is
-    /// attribution only, never authority, consent or access to per-agent handles.
+    /// attribution only, never authority, consent or access to per-Fonso handles.
     /// A target must declare `scope-on-behalf-of/v1` to receive that field. The stamp
     /// is fixed for the route's life: a change that revokes authority closes
     /// the route. `None` means the route was opened without a scope, or by a

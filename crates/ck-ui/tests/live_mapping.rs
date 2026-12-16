@@ -771,6 +771,7 @@ fn kind_labels_are_short() {
     assert_eq!(map::kind_label("cingulate.consent_answered"), "cingulate");
     assert_eq!(map::kind_label("broca_run"), "broca");
     assert_eq!(map::kind_label("config"), "config");
+    assert_eq!(map::kind_label("agent"), "Fonso");
 }
 
 #[test]

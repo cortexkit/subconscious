@@ -26,7 +26,7 @@
 //! first, the module's current launch for the second. Each handler enforces
 //! its own role rule: config delivery accepts only the active or candidate
 //! target, `route.authorize` reads only active registrations, and scope sync
-//! authority and agent command declarations go only to the current launch
+//! authority and Fonso command declarations go only to the current launch
 //! ([`ControlHandler::connection_is_current_launch`]).
 //!
 //! This module adds the two rules every row shares. A connection bound by a
@@ -146,7 +146,7 @@ impl ControlHandler {
     }
 
     /// Whether `connection` belongs to `owner`'s current supervised launch, for
-    /// scope sync authority and agent command declarations. A registration
+    /// scope sync authority and Fonso command declarations. A registration
     /// channel is current only while its spawn is the module's live serving
     /// spawn: a swap candidate is not current before cutover, and the incumbent
     /// is not current after it, even though both are alive. Any other
@@ -166,7 +166,7 @@ impl ControlHandler {
     /// one hold of the scope table's write lock, so a change admitted for the
     /// incumbent just before cutover can still publish just after it, as with
     /// nonces, but it cannot overtake a sync the promoted spawn has completed.
-    /// Agent declarations repeat the check at commit, under the supervisor's
+    /// Fonso declarations repeat the check at commit, under the supervisor's
     /// launch locks.
     ///
     /// Scope sync calls this under the scope table's write lock. It takes the

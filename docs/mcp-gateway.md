@@ -10,7 +10,7 @@ understanding a tool, a schema, a policy, or a payload is a **module** concern.
 Tool schemas, policy, and payload-aware features belong to modules or callers, never the daemon.
 ## 2. The caller-composed tool-surface policy (the deliverable)
 
-**Goal:** per-agent / per-model / per-session tool-surface customization.
+**Goal:** per-Fonso (your long-lived AI partner) / per-model / per-session tool-surface customization.
 
 
 ### 2.1 Principle: layers compose to a resolved flat policy
@@ -38,13 +38,13 @@ global  <  harness  <  project  <  agent-role  <  model  <  session
 
 ### 2.2 Two composition sites (mirrors config-unification)
 
-- **Owned-harness / CK-app path (full power):** the **caller** (CK app / Alfonso /
+- **Owned-harness / CK-app path (full power):** the **caller** (CK app / Fonso /
   llm-runner) knows agent-role + model + session and reads the config layers, so
   the CALLER composes all six layers and hands the module the resolved flat
-  policy. Full per-agent/model/session scoping.
+  policy. Full per-Fonso/model/session scoping.
 - **Generic-MCP-host path (degraded):** a dumb upstream host (Claude Code, Cursor)
-  supplies no agent/model/session policy, so the **module** composes from
-  config-home (**static layers only**: global/harness/project). No agent/model
+  supplies no Fonso/model/session policy, so the **module** composes from
+  config-home (**static layers only**: global/harness/project). No Fonso/model
   dynamism beyond the host's own session. This is the same asymmetry as config
   unification: the module reads its own config-home for the static part; the
   caller supplies the dynamic part when it can.

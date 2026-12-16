@@ -39,9 +39,9 @@ The computer must already be paired with the hub computer. If it isn't, `ck` pri
 What happens:
 
 1. Your computer asks you to approve the hub change.
-2. `ck` prints a report that starts with `Joining the hub on <computer>:`. It lists the agents that come along and any that stay in the old fleet.
+2. `ck` prints a report that starts with `Joining the hub on <computer>:`. It lists the Fonsos (your long-lived AI partners) that come along and any that stay in the old fleet.
 3. You confirm the join when asked.
-4. `ck` follows the join until it prints `done`, with the number of project and agent IDs that changed.
+4. `ck` follows the join until it prints `done`, with the number of project and Fonso IDs that changed.
 
 A computer that's already in the fleet must be awake and connected for the join to start. If it isn't, `ck` says so and this computer stays on its hub. Run `ck hub join` again later.
 

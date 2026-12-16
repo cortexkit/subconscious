@@ -214,7 +214,7 @@ pub struct DaemonConfig {
     /// longer has, and a restart closes every route.
     pub scope_authority_owners: Vec<String>,
     /// Module ids whose flow scopes may carry a flow identity, an optional
-    /// author agent id and delegation. They cannot grant any other authority.
+    /// author Fonso id and delegation. They cannot grant any other authority.
     /// Restart-required for the same live-stamp reason as
     /// `scope_authority_owners`.
     pub flow_scope_authority_owners: Vec<String>,

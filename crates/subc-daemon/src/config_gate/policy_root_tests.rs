@@ -517,7 +517,7 @@ fn policy_root_rotation_and_recovery_preserve_ledger_and_refuse_replays() {
     let new = fingerprint(&SigningKey::from_bytes(&[2; 32]).verifying_key().to_bytes());
     assert_eq!(
         row["summary"],
-        format!("Replace the agent policy trust root. Old: {old}. New: {new}.")
+        format!("Replace the Fonso policy trust root. Old: {old}. New: {new}.")
     );
     assert_eq!(apply(&owner, &pending.digest).unwrap(), 3);
     assert!(pin(&owner).unwrap().retired_key_ids.is_empty());

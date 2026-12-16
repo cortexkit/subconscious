@@ -317,7 +317,7 @@ mod transfer_tests {
         assert_eq!(
             agents.last_hour_at(3_780_000).unwrap().cpu_ms,
             0,
-            "the next sample cannot replay the expired transfer as new agent work"
+            "the next sample cannot replay the expired transfer as new Fonso work"
         );
     }
     #[test]

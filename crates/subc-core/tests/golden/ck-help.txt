@@ -5,7 +5,7 @@ usage:
 
 commands:
   help             show help for a command
-  activity         show consequential agent and module events
+  activity         show consequential Fonso and module events
   catalog          show what is registered on the wire
   health           show module health
   provenance       show daemon-attested and module-declared build and process facts

@@ -94,7 +94,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     ]),
     command!("module release", "<id>", "release a removed module's reserved ID", true, []),
 
-    command!("policy-root", "<command>", "inspect or prepare changes to the agent policy root", false, [], hidden = true),
+    command!("policy-root", "<command>", "inspect or prepare changes to the Fonso policy root", false, [], hidden = true),
     command!("policy-root show", "", "show the active policy root", true, []),
     command!("policy-root set", "", "prepare a plan to set the policy root", true, [
         value("--vault-key", "name", "select a key stored in the vault"),

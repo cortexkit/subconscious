@@ -842,7 +842,7 @@ fn the_live_app_advertises_only_what_it_serves() {
     assert_eq!(app.agents.sel, Some(0));
     let before = (app.tab, app.agents.clone(), app.overlay);
     for code in [KeyCode::Enter, KeyCode::Char('p')] {
-        assert!(!served(&mut app, code), "{code:?} acts on Agents");
+        assert!(!served(&mut app, code), "{code:?} acts on Fonsos");
         assert!(app.requests.is_empty() && app.confirm.is_none(), "{code:?}");
         assert_eq!(
             (app.tab, app.agents.clone(), app.overlay),
@@ -862,7 +862,7 @@ fn the_live_app_advertises_only_what_it_serves() {
     for shown in ["move", "/  filter", "from entorhinal"] {
         assert!(footer.contains(shown), "{shown:?} missing: {footer}");
     }
-    for gone in ["open agent", "projects", "⏎"] {
+    for gone in ["open Fonso", "projects", "⏎"] {
         assert!(
             !footer.contains(gone),
             "the live footer offers {gone:?}: {footer}"
@@ -880,7 +880,7 @@ fn the_live_app_advertises_only_what_it_serves() {
     assert!(row(&buf, 35).contains("settings"));
     assert!(row(&buf, 0).contains("3 Activity"), "{}", row(&buf, 0));
     assert!(row(&buf, 0).contains("4 Usage"), "{}", row(&buf, 0));
-    assert!(row(&buf, 0).contains("5 Agents"), "{}", row(&buf, 0));
+    assert!(row(&buf, 0).contains("5 Fonsos"), "{}", row(&buf, 0));
     assert!(row(&buf, 0).contains("6 Devices"), "{}", row(&buf, 0));
     assert!(row(&buf, 0).contains("2 Modules"));
     // Each tab's filter is served on its own: serving it on the other lists
@@ -899,7 +899,7 @@ fn the_live_app_advertises_only_what_it_serves() {
         .collect();
     assert_eq!(
         tabs_offered,
-        ["Home", "Modules", "Activity", "Usage", "Agents", "Devices", "Settings"]
+        ["Home", "Modules", "Activity", "Usage", "Fonsos", "Devices", "Settings"]
     );
 
     // Every palette command runs: a restart request or the log view.
@@ -950,14 +950,14 @@ fn a_tab_whose_module_is_missing_is_skipped_everywhere() {
     // The bar skips 4 and keeps every other number.
     let home = render(&App::new(Theme::test()), &s, 120, 36);
     assert!(
-        row(&home, 0).contains("3 Activity   5 Agents   6 Devices   7 Settings"),
+        row(&home, 0).contains("3 Activity   5 Fonsos   6 Devices   7 Settings"),
         "{}",
         row(&home, 0)
     );
     assert!(!row(&home, 0).contains("Usage"), "{}", row(&home, 0));
     let short = render(&App::new(Theme::test()), &s, 80, 24);
     assert!(
-        row(&short, 0).contains("3 Activity  5 Agents"),
+        row(&short, 0).contains("3 Activity  5 Fonsos"),
         "{}",
         row(&short, 0)
     );
@@ -1406,9 +1406,9 @@ fn counts_of_one_are_singular() {
         "{}",
         row(&buf, 3)
     );
-    assert!(row(&buf, 3).contains("1 agent working"), "{}", row(&buf, 3));
+    assert!(row(&buf, 3).contains("1 Fonso working"), "{}", row(&buf, 3));
     let buf = render(&App::new(Theme::test()), &s, 160, 48);
-    assert!(row(&buf, 3).contains("1 agent working"), "{}", row(&buf, 3));
+    assert!(row(&buf, 3).contains("1 Fonso working"), "{}", row(&buf, 3));
 }
 
 #[test]

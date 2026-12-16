@@ -1,6 +1,6 @@
 import Foundation
 
-/// One agent session's aggregated presence inside a project: its board summary
+/// One Fonso session's aggregated presence inside a project: its board summary
 /// (when board.list serves it), the spec campaigns it fired, and its pending
 /// asks. Identity is (harness, session) — the same composite the board uses.
 public struct AgentPresence: Identifiable, Equatable {
@@ -13,7 +13,7 @@ public struct AgentPresence: Identifiable, Equatable {
 
     public var id: String { "\(harness)\u{1}\(session)" }
 
-    /// Human label: agent name when the projection carries one, else a
+    /// Human label: Fonso name when the projection carries one, else a
     /// recognizable session-id tail.
     public var label: String {
         if let name = displayName, !name.isEmpty { return name }
@@ -33,10 +33,10 @@ public struct AgentPresence: Identifiable, Equatable {
     }
 }
 
-/// A project grouping: every agent working under one project root, plus the
-/// campaigns that could not be attributed to a specific agent yet (the
+/// A project grouping: every Fonso working under one project root, plus the
+/// campaigns that could not be attributed to a specific Fonso yet (the
 /// spec_status projection grows callerSessionId later; until then draftPath
-/// only proves the PROJECT, not the agent).
+/// only proves the PROJECT, not the Fonso).
 public struct ProjectGroup: Identifiable, Equatable {
     public var root: String
     public var agents: [AgentPresence]
@@ -71,9 +71,9 @@ public enum ProjectGrouping {
     }
 
     /// Fold boards, campaigns, and pending asks into project groups. Boards
-    /// anchor agents (they carry the root and identity); campaigns attach to
-    /// an agent when callerSessionId matches one, else ride the project as
-    /// unattributed; asks attach by askerSessionID and never create agents or
+    /// anchor Fonsos (they carry the root and identity); campaigns attach to
+    /// a Fonso when callerSessionId matches one, else ride the project as
+    /// unattributed; asks attach by askerSessionID and never create Fonsos or
     /// projects on their own (they lack a root).
     public static func build(
         boards: [BoardSummary],

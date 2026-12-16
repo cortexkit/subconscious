@@ -41,7 +41,7 @@ Every installation includes these parts of CortexKit:
 
 - the daemon, which starts and watches the modules
 - [Message Bus](https://docs.cortexkit.io/modules/ckbus), which carries messages between modules and between your computers
-- [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp), which lets your agents use the modules' tools
+- [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp), which lets your Fonsos (your long-lived AI partners) use the modules' tools
 - [Credential Vault](https://docs.cortexkit.io/modules/claustrum), which keeps your secrets
 
 A plain `ck setup` installs these and every module available for your system. It doesn't ask you to pick modules.
@@ -53,7 +53,7 @@ ck setup aft
 ck setup --with aft,insula --dry-run
 ```
 
-A module you name also brings the modules it needs. For example, `ck setup --with basal` also installs Approvals and Agents and Projects.
+A module you name also brings the modules it needs. For example, `ck setup --with basal` also installs Approvals and Fonsos and Projects.
 
 These are the names to use with `ck setup`:
 
@@ -66,7 +66,7 @@ These are the names to use with `ck setup`:
 | `synapse` | [Local AI Engine](https://docs.cortexkit.io/modules/synapse) |
 | `fusiform` | [Model Catalog](https://docs.cortexkit.io/modules/fusiform) |
 | `cingulate` | [Approvals](https://docs.cortexkit.io/modules/cingulate) |
-| `entorhinal` | [Agents and Projects](https://docs.cortexkit.io/modules/entorhinal) |
+| `entorhinal` | [Fonsos and Projects](https://docs.cortexkit.io/modules/entorhinal) |
 | `astrocyte` | [Spending Tracker](https://docs.cortexkit.io/modules/astrocyte) |
 | `striatum` | [AI Model Routing](https://docs.cortexkit.io/modules/striatum) |
 | `broca` | [Model Runner](https://docs.cortexkit.io/modules/broca) |
@@ -90,7 +90,7 @@ The setup questions only confirm your choices. Some actions also require separat
 - Windows asks for Windows Hello or your password.
 - Linux asks for your password through polkit. This needs a one-time `ck setup operator-prompt`; see [Install on Linux](./install-linux.md#approval-prompts-on-linux).
 
-During setup, this can happen when the first computer becomes the hub, or when a module asks before turning on a feature. If you decline, or the prompt can't be shown, setup still finishes the local install and prints the command to run later. Local features work without the hub. Shared rooms, agent locations, and memory sharing wait until the hub and shared registry are set up.
+During setup, this can happen when the first computer becomes the hub, or when a module asks before turning on a feature. If you decline, or the prompt can't be shown, setup still finishes the local install and prints the command to run later. Local features work without the hub. Shared rooms, Fonso locations, and memory sharing wait until the hub and shared registry are set up.
 
 [Approvals and prompts](../how-it-works/approvals.md) explains why CortexKit asks.
 

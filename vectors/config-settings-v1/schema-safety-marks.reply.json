@@ -144,19 +144,19 @@
         ],
         "x-ck-safety": {
           "balanced": {
-            "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+            "line": "Routine actions like renaming a Fonso ask only outside the Alfonso app",
             "value": "app_only"
           },
           "careful": {
-            "line": "Routine actions like renaming an agent ask only outside the Alfonso app",
+            "line": "Routine actions like renaming a Fonso ask only outside the Alfonso app",
             "value": "app_only"
           },
           "locked": {
-            "line": "Routine actions like renaming an agent ask you, even in the app",
+            "line": "Routine actions like renaming a Fonso ask you, even in the app",
             "value": "prompt"
           },
           "open": {
-            "line": "Routine actions like renaming an agent don't ask",
+            "line": "Routine actions like renaming a Fonso don't ask",
             "value": "no_prompt"
           }
         }
@@ -261,5 +261,5 @@
       "user"
     ]
   },
-  "schema_digest": "sha256:661ebefd97ea4865f2a315c188efd990b7dbadd2be01a7080e9fa691db024e1f"
+  "schema_digest": "sha256:4e28f9643d0d35ff35538ae2627c9ad87d0f8b67d86a71a8debfc1dfe74a057a"
 }

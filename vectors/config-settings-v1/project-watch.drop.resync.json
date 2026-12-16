@@ -39,7 +39,7 @@
       "display_name": "Daemon",
       "gated": true,
       "module_id": "daemon",
-      "schema_digest": "sha256:661ebefd97ea4865f2a315c188efd990b7dbadd2be01a7080e9fa691db024e1f",
+      "schema_digest": "sha256:4e28f9643d0d35ff35538ae2627c9ad87d0f8b67d86a71a8debfc1dfe74a057a",
       "status": "adopted"
     }
   ],

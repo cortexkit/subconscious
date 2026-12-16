@@ -908,7 +908,7 @@ async fn claims_transient_content_deferral_does_not_retire_live_registration() {
 // their own window. The tests of that limit keep the production value.
 const AGENT_COMMAND_CONTRACT_TEST_WINDOW: Duration = Duration::from_secs(5);
 
-/// A gated spawn carries no launch nonce, so its agent command declarations
+/// A gated spawn carries no launch nonce, so its Fonso command declarations
 /// must commit through its registration channel's spawn instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gated_channel_agent_commands_commit_through_the_channel_spawn() {

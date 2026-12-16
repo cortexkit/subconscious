@@ -6,13 +6,13 @@
 
   ╭─ How careful should CortexKit be on this computer? ────────────╮
   │                                                                │
-  │    1  Open       You watch your agents yourself and want       │
+  │    1  Open       You watch your Fonsos yourself and want       │
   │                  almost no questions.                          │
-  │  ❯ 2  Balanced   Agents work freely in their own projects.     │
+  │  ❯ 2  Balanced   Fonsos work freely in their own projects.     │
   │                  Anything that widens what they can do asks    │
   │                  you.  (recommended)                           │
-  │    3  Careful    You approve more of what agents start.        │
-  │    4  Locked     Agents stay inside the project folder.        │
+  │    3  Careful    You approve more of what Fonsos start.        │
+  │    4  Locked     Fonsos stay inside the project folder.        │
   │                  Almost every change asks you.                 │
   │                                                                │
   ╰────────────────────────────────────────────────────────────────╯
@@ -24,7 +24,7 @@
        Personality automations can start without asking you, up …
        Automations that report only to their creator can start w…
      Voice and Media
-       Agent names go with the audio for better transcripts
+       Fonso names go with the audio for better transcripts
 ──────────────────────────────────────────────────────────────────────
   ↑↓  choose    ?  every setting
   ⏎  apply    esc/q  keep current settings

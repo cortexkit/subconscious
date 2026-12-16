@@ -3,13 +3,13 @@
 **Scope:** Federation modules connect separate loopback-only subc daemons; local profiles select exposed tools and execution context for authenticated remote devices, and optional cloud discovery and relay services carry roaming-client traffic.
 ## 1. Motivation & use cases
 
-Users will run subc on more than one machine and want their tools and agents to feel like one fabric:
+Users will run subc on more than one machine and want their tools and Fonsos (their long-lived AI partners) to feel like one fabric:
 
-1. **Peer federation (laptop ↔ VPS).** Some agents run on the VPS, some on the computer; an agent on either must call a tool registered on the other, seamlessly. The CK app sets it up: install subc on both, connect, discover catalogs, transparent cross-machine calls.
+1. **Peer federation (laptop ↔ VPS).** Some Fonsos run on the VPS, some on the computer; a Fonso on either must call a tool registered on the other, seamlessly. The CK app sets it up: install subc on both, connect, discover catalogs, transparent cross-machine calls.
 2. **Cloud single-login federation.** A single account login makes a user's subc instances discover and connect automatically. The convenience tier (plausibly paid) over the same mechanism.
 3. **Roaming client reaches home (mobile / iPad).** An unsavvy user reaches their home subc from the CK app on a phone/iPad when away, with zero networking setup, via a small cloud relay endpoint, securely.
 
-Common thread: **make a user's tools and agents reachable across machines, securely, with zero manual networking, without weakening subc's same-host security model or thickening subc-core.**
+Common thread: **make a user's tools and Fonsos reachable across machines, securely, with zero manual networking, without weakening subc's same-host security model or thickening subc-core.**
 
 ---
 
@@ -26,7 +26,7 @@ The cloud is a **control plane only**: identity, discovery, policy distribution.
 - The session key is derived **end-to-end** between the two endpoints; any relay forwards **ciphertext it cannot read**.
 - Noise also gives per-frame integrity + anti-replay (which symmetric-HMAC-then-plaintext does not), and per-device keys give clean revocation.
 
-**Why Noise, not WireGuard/Tailscale (scope decision, Ufuk):** WireGuard's crypto core *is* Noise IK; WireGuard = Noise IK + an IP-tunnel device + key/peer mgmt. We want the security core, not the IP-tunnel packaging: (1) WireGuard does **not** provide discovery/NAT-traversal/relay — those are our cloud control plane either way; (2) an IP-tunnel device is **friction exactly in the unsavvy-mobile case** (iOS needs a Network Extension entitlement; a Noise channel in the app is just userspace crypto over a socket); (3) our transport unit is the tool-RPC stream, not arbitrary IP traffic. WireGuard/Tailscale-grade would be the end-state only if CortexKit federates **arbitrary services** (web/SSH/db) — a general-VPN product, not the current tool/agent scope. If that vision lands, revisit adopting Tailscale/headscale rather than rebuilding. The expensive layer (coordination/relay/identity) is reusable regardless, so this is not a throwaway-and-migrate.
+**Why Noise, not WireGuard/Tailscale (scope decision, Ufuk):** WireGuard's crypto core *is* Noise IK; WireGuard = Noise IK + an IP-tunnel device + key/peer mgmt. We want the security core, not the IP-tunnel packaging: (1) WireGuard does **not** provide discovery/NAT-traversal/relay — those are our cloud control plane either way; (2) an IP-tunnel device is **friction exactly in the unsavvy-mobile case** (iOS needs a Network Extension entitlement; a Noise channel in the app is just userspace crypto over a socket); (3) our transport unit is the tool-RPC stream, not arbitrary IP traffic. WireGuard/Tailscale-grade would be the end-state only if CortexKit federates **arbitrary services** (web/SSH/db) — a general-VPN product, not the current tool/Fonso scope. If that vision lands, revisit adopting Tailscale/headscale rather than rebuilding. The expensive layer (coordination/relay/identity) is reusable regardless, so this is not a throwaway-and-migrate.
 
 ### 2.3 F2 — default-deny `federation_exposure` (NOT `execution_mode`)
 Federation **inverts subc's trust boundary** (a remote machine can invoke local tools), and `execution_mode` is the **wrong axis** for the boundary: it classifies **retry-safety** (`pure` = safe to re-run), not **confidentiality**. A `read`/`grep`/`search`/env-dump/vault-read is `pure` yet exposes file contents and secrets, so "pure federatable by default" would expose the entire read/exfiltration surface with zero opt-in. A popped VPS could read every file on home without touching a mutator.
@@ -95,8 +95,8 @@ A **profile** is the federation membership + policy descriptor:
 - The CK app authors profiles; cloud-login distributes one (signed); manual pairing assembles one locally. The profile is the single source of truth the federation module reads.
 
 ### 3.4 Node taxonomy — peers vs leaves
-- **Peers** (laptop, VPS): full subc daemon + federation module; host tools/agents and hold tunnels. Symmetric.
-- **Leaves** (phone, iPad): **no** daemon. Thin relayed consumers — the native Swift subc client in consumer mode, dialing the relay to reach a home peer over a Noise session. Can drive/observe a peer's tools/agents, cannot host. The Noise handshake runs **end-to-end** leaf↔home through the relay, so home authenticates the leaf by its device key, and the leaf gets the same `federation_exposure` gating as any peer.
+- **Peers** (laptop, VPS): full subc daemon + federation module; host tools/Fonsos and hold tunnels. Symmetric.
+- **Leaves** (phone, iPad): **no** daemon. Thin relayed consumers — the native Swift subc client in consumer mode, dialing the relay to reach a home peer over a Noise session. Can drive/observe a peer's tools/Fonsos, cannot host. The Noise handshake runs **end-to-end** leaf↔home through the relay, so home authenticates the leaf by its device key, and the leaf gets the same `federation_exposure` gating as any peer.
 
 ---
 
@@ -107,9 +107,9 @@ A **profile** is the federation membership + policy descriptor:
 2. A learns B's **exposed** catalog (the subset B's `federation_exposure` permits) and re-registers it into A's local subc under the `fed:<B-pubkey-fingerprint>:` namespace via a per-peer provider HELLO (prefix-reserved, §2.6 P2).
 3. Catalog changes on B propagate to A, which applies them in place via `catalog.update` (§2.6 P1) on the affected (peer, module) connection — in-flight routes are undisturbed; a call to a since-removed tool gets a **module-side typed error, never a route-GOODBYE** (§2.6 P1). Liveness/staleness is bounded and signed (§6.2).
 
-### 4.2 Cross-machine tool call (VPS agent calls a home tool)
+### 4.2 Cross-machine tool call (VPS Fonso calls a home tool)
 ```
-[Agent on VPS] → VPS subc → VPS federation-module (provider for `home:*`)
+[Fonso on VPS] → VPS subc → VPS federation-module (provider for `home:*`)
               → Noise IK session (direct or relay, E2E) → Home federation-module
               → loopback → Home subc → [home tool]
               → response retraces the path
@@ -123,10 +123,10 @@ A **profile** is the federation membership + policy descriptor:
 [CK app on iPad] (native Swift consumer, Noise over relay-dial)
    → Cloud relay (rendezvous + auth-before-resource; forwards ciphertext only)
    → Home federation-module (holds the persistent outbound tunnel)
-   → loopback → Home subc → home tools / agents
+   → loopback → Home subc → home tools / Fonsos
 ```
 - The relay is the **normal** path here (neither side has a direct route), still E2E: the iPad and home derive the Noise session key end-to-end; the relay can't read it.
-- Reuse: the Swift client's subscribe-streaming lets the iPad **watch a home agent's live token stream over the relay**.
+- Reuse: the Swift client's subscribe-streaming lets the iPad **watch a home Fonso's live token stream over the relay**.
 
 ---
 
@@ -198,6 +198,6 @@ Two federated nodes may run different `subc-protocol` versions. Typed enums are 
 
 ## 7. Reference model
 
-Closely analogous to **Tailscale**: a coordination server (identity, key distribution, ACLs, device mgmt) + a Noise-based data plane (WireGuard's core is Noise IK) with relay fallback, direct-when-possible. We deliberately take the **Noise IK security core** and our own thin relay, and **not** the IP-tunnel fabric (§2.2 scope decision). Our unit of access is a **tool/agent capability** (gated by `federation_exposure`), not raw IP connectivity.
+Closely analogous to **Tailscale**: a coordination server (identity, key distribution, ACLs, device mgmt) + a Noise-based data plane (WireGuard's core is Noise IK) with relay fallback, direct-when-possible. We deliberately take the **Noise IK security core** and our own thin relay, and **not** the IP-tunnel fabric (§2.2 scope decision). Our unit of access is a **tool/Fonso capability** (gated by `federation_exposure`), not raw IP connectivity.
 
 ---

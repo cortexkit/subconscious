@@ -322,7 +322,7 @@ fn daemon_settings_defaults_schema_and_reserved_declaration() {
             "Restarting, stopping or reloading a module asks you",
             "Undoing an update asks you",
             "Dangerous actions work only from the Alfonso app",
-            "Routine actions like renaming an agent ask you, even in the app",
+            "Routine actions like renaming a Fonso ask you, even in the app",
             "Every screen-reader action in Alfonso Desktop asks you",
             "Every settings change asks you",
         ]

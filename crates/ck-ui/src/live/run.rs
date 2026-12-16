@@ -60,7 +60,7 @@ struct Shared {
     activity_due: Notify,
     /// Which sources are wanted, from what the app shows.
     demand: watch::Sender<Sources>,
-    /// Wakes the agents-place source once identity rows have arrived.
+    /// Wakes the Fonsos-place source once identity rows have arrived.
     identity_ready: Notify,
     /// The latest reply or error recorded for each daemon and module
     /// request, for diagnosis.

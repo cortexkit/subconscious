@@ -31,9 +31,9 @@ Your computers share one hub: the computer that holds the shared records for all
    ck hub join <name of the hub computer>
    ```
 
-   Approve the hub change when your computer asks. `ck` then prints a report that starts with `Joining the hub on <name>:`. The report lists the agents that come along and any that stay behind. Read it, then confirm the join when asked.
+   Approve the hub change when your computer asks. `ck` then prints a report that starts with `Joining the hub on <name>:`. The report lists the Fonsos (your long-lived AI partners) that come along and any that stay behind. Read it, then confirm the join when asked.
 
-When the join is done, `ck` prints `done`, with the number of project and agent IDs that changed. If an agent is renamed, a line says `agent <old> is renamed <new>`.
+When the join is done, `ck` prints `done`, with the number of project and Fonso IDs that changed. If a Fonso is renamed, a line says `Fonso <old> is renamed <new>`.
 
 If you see `Pair with <name> first.`, finish step 3 first. If you see `A computer that's already in the fleet must be awake and connected.`, wake the hub computer, check it's online, and run `ck hub join` again.
 
@@ -41,7 +41,7 @@ If `ck` stops waiting, the join goes on by itself. Run `ck hub status` to follow
 
 ## What is shared
 
-After the join, the new computer uses the hub's shared records. Its projects and agents become part of the shared registry, which is why some IDs can change during the join. Shared rooms, agent locations, and memory sharing work across all the joined computers.
+After the join, the new computer uses the hub's shared records. Its projects and Fonsos become part of the shared registry, which is why some IDs can change during the join. Shared rooms, Fonso locations, and memory sharing work across all the joined computers.
 
 Each computer still runs its own daemon and its own modules. [The message bus and connected computers](../how-it-works/message-bus.md) explains how computers connect, and [The vault](../how-it-works/vault.md#sharing-between-computers) explains how secrets are shared.
 

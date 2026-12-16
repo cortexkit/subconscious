@@ -18,7 +18,7 @@ The daemon is a background service that runs under your own user account. There 
 The daemon does three things:
 
 - **Starts and supervises modules.** It starts every module that is turned on in its configuration, checks their health, and restarts a module that crashes.
-- **Routes calls.** Agents, apps, the `ck` command and other modules all reach a module through the daemon. It forwards each call to the right module and the reply back to the caller.
+- **Routes calls.** Fonsos (your long-lived AI partners), apps, the `ck` command and other modules all reach a module through the daemon. It forwards each call to the right module and the reply back to the caller.
 - **Stays out of your data.** The daemon forwards calls without reading what is inside them. It reads only its own control messages, such as "open a connection to this module".
 
 The daemon listens only on your own computer (`127.0.0.1`). Other computers can't connect to it directly. To link computers, see [The message bus and connected computers](./message-bus.md).
@@ -73,7 +73,7 @@ You can also restart a module yourself:
 ck module restart <id>
 ```
 
-A restart waits for calls already in progress to finish, then stops the module and starts it again. Agents that were connected reconnect on their own. A call that was in progress when the module stopped may or may not have completed; check before you repeat it.
+A restart waits for calls already in progress to finish, then stops the module and starts it again. Fonsos that were connected reconnect on their own. A call that was in progress when the module stopped may or may not have completed; check before you repeat it.
 
 `ck module stop <id>` and `ck module start <id>` change only the running daemon. The next time the daemon starts, it again runs every module its configuration turns on.
 

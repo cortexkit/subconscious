@@ -24,11 +24,11 @@
 
 ## Scope and composition rules
 
-1. **Scope chain: Global → Workspace → Project → Alfonso.** Persona is not a
-   separate scope — an Alfonso derives from a Persona, so persona-declared
-   selections materialize at the Alfonso layer as a preset.
+1. **Scope chain: Global → Workspace → Project → Fonso (your long-lived AI partner).** Persona is not a
+   separate scope — a Fonso derives from a Persona, so persona-declared
+   selections materialize at the Fonso layer as a preset.
 2. **Ceiling-narrowing invariant.** Each level sets a ceiling; narrower scopes
-   SELECT WITHIN it, never widen. Per-Alfonso "enable GitHub here only" is
+   SELECT WITHIN it, never widen. Per-Fonso "enable GitHub here only" is
    legal iff every wider scope left GitHub in the ceiling: selection within a
    ceiling is not widening.
 3. **Granular management surfaces first, app UX later.** The capability (wire
@@ -43,7 +43,7 @@
 - **subc — process supervision only.** `subc.jsonc` adapter entries are
   DERIVED from plexus's registry via operator ceremony (`ck` writes config +
   `rescan`). The daemon stays state-free; no registration API grows on it.
-- **subc-mcp — exposure.** The scoped policy router decides what an Alfonso
+- **subc-mcp — exposure.** The scoped policy router decides what a Fonso
   SEES; plexus governance decides what a call may DO. Collapsing these layers
   puts one policy mistake a step from actuation — keep them separate.
 

@@ -1,7 +1,7 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings      This computer  20:48 
 ─────────────────────────────────────━━━━━━━━━━─────────────────────────────────────────────────────────────────────────
                                                                                                                         
-  Activity     All   Modules   Agents   Approvals   Settings                                                    live ●  
+  Activity     All   Modules   Fonsos   Approvals   Settings                                                    live ●  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
   Today                                                                     │  engram restarted on build 9d8a178c       
   18:20  engram            restarted on build 9d8a178c                  ck  │  18:20:36 local · UTC+2                   

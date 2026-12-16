@@ -454,10 +454,12 @@ closed. Failure to establish the mark does not stop an unstamped launch.
 - Rolling back a development placement removes its `development` proof.
   The restored program can still qualify independently as a signed release.
 
-### Agent policy trust root
+### Fonso policy trust root
+
+A Fonso is your long-lived AI partner.
 
 The optional `agent_policy_root` section of `subc.jsonc` pins the public Ed25519
-key used to verify agent policies. It contains `key_id` (the first eight bytes
+key used to verify Fonso policies. It contains `key_id` (the first eight bytes
 of SHA-256 of the raw key, as lowercase hex) and `public_key_hex` (the raw
 32-byte key, as lowercase hex). A missing or invalid section means no pin, not
 an implicit trust root. Check `ck config status` for configuration problems.

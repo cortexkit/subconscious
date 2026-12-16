@@ -1,4 +1,4 @@
- ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Agents   6 Devices   7 Settings      This computer  20:48 
+ ◆ CortexKit    1 Home   2 Modules   3 Activity   4 Usage   5 Fonsos   6 Devices   7 Settings      This computer  20:48 
 ─────────────────────────━━━━━━━━━──────────────────────────────────────────────────────────────────────────────────────
                                                                                                                         
   Modules 25                                                 / to filter  │  aft                                  ● ok  
@@ -20,7 +20,7 @@
   ● fusiform            ok         0.2%      0.00   120 MB    8h 0m       │  ─────────────────────────────────────────  
   ● insula              ok         0.5%      0.00    58 MB   9h 12m       │  own process                ≥3.4%   2.9 GB  
   ● magic-context       ok         2.1%      0.03   690 MB   9h 12m       │  rust-analyzer               ≥12%   1.4 GB  
-  ● motor               ok         0.9%      0.02    72 MB      30m       │  Agents' commands have their own row        
+  ● motor               ok         0.9%      0.02    72 MB      30m       │  Fonsos' commands have their own row        
   ● nats-server         ok         0.4%      0.00    49 MB   9h 12m       │                                             
   ● plexus              ok         1.6%      0.01   137 MB    6h 6m       │  Log                                live ●  
   ● prefrontal-core     ok         4.8%      0.12   410 MB      42m       │  ─────────────────────────────────────────  

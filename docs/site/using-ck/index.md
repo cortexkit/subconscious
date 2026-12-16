@@ -7,7 +7,7 @@ description: An overview of the CortexKit command line.
 
 ## How ck works
 
-Type `ck` on its own in a terminal to open the full-screen view. It has tabs for Home, Modules, Activity, Usage, Agents, Devices, and Settings. Press a tab's number (`1` to `7`) to switch to it, `?` for help, and `q` to quit. When you pipe `ck` into another program, it prints a short summary instead.
+Type `ck` on its own in a terminal to open the full-screen view. It has tabs for Home, Modules, Activity, Usage, Fonsos (your long-lived AI partners), Devices, and Settings. Press a tab's number (`1` to `7`) to switch to it, `?` for help, and `q` to quit. When you pipe `ck` into another program, it prints a short summary instead.
 
 To run one command, type a domain and a verb:
 
@@ -30,7 +30,7 @@ The domains you'll use most:
 | `ck module` | List, restart, stop, and start modules, and read their logs. |
 | `ck stack` | Stop, start, and check the whole stack. |
 
-Some modules add their own domains. For example, `ck projects` comes from [Agents and Projects](https://docs.cortexkit.io/modules/entorhinal) and `ck callosum` comes from [Connected Devices](https://docs.cortexkit.io/modules/callosum). `ck` passes their arguments on unchanged, so use `--help` with those commands to see their options.
+Some modules add their own domains. For example, `ck projects` comes from [Fonsos and Projects](https://docs.cortexkit.io/modules/entorhinal) and `ck callosum` comes from [Connected Devices](https://docs.cortexkit.io/modules/callosum). `ck` passes their arguments on unchanged, so use `--help` with those commands to see their options.
 
 The [command reference](https://docs.cortexkit.io/using-ck/reference/setup) shows the full help for every built-in domain.
 

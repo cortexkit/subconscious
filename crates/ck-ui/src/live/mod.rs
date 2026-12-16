@@ -1337,10 +1337,10 @@ fn module_view(state: &State, e: &SupervisorEntry) -> Module {
 
 // ---- agents' places ------------------------------------------------------------
 
-/// The most agent ids one `agent.where_many` request may carry.
+/// The most Fonso ids one `agent.where_many` request may carry.
 pub const WHERE_MANY_BATCH: usize = 64;
 
-/// One round of the agents-place source: nothing (`None`) until there are
+/// One round of the Fonsos-place source: nothing (`None`) until there are
 /// identity rows; then one `agent.where_many` call through `call` per batch
 /// of up to [`WHERE_MANY_BATCH`] ids, merged. The first failing batch's error
 /// is the round's.

@@ -47,10 +47,10 @@ The normal run is quick. For a deeper check:
 ck doctor --full
 ```
 
-`--full` checks modules one at a time, and each check can take up to 30 minutes. If a deep check needs the module to stop, `ck doctor` asks first:
+`--full` checks modules one at a time, and each check can take up to 30 minutes. If a deep check needs the module to stop, `ck doctor` asks first. Fonsos are your long-lived AI partners:
 
 ```text
-Stop <module> for up to 30 minutes to finish its deep checks? Agents that use it wait until it is back. [y/N]
+Stop <module> for up to 30 minutes to finish its deep checks? Fonsos that use it wait until it is back. [y/N]
 ```
 
 ## Fixes that ask first

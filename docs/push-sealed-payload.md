@@ -347,12 +347,12 @@ without a lookup the device performs itself.**
 A rule answers "may I add X" with a test; an enumeration answers with silence.
 The reason is the forgery bound: since v1 blobs are unauthenticated, **a forged
 payload becomes more convincing by carrying more true information.** An unknown
-ask id dead-ends. A real asker session id resolves to a legitimate agent and
+ask id dead-ends. A real asker session id resolves to a legitimate Fonso (your long-lived AI partner) and
 renders a fabrication under its name.
 
 Admissible: the ask id.
 
-Not admissible: session ids, agent names, project names, workspace paths, or the
+Not admissible: session ids, Fonso names, project names, workspace paths, or the
 question text itself.
 
 The device joins the ask id against live fleet state and renders from that. A

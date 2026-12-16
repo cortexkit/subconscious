@@ -89,7 +89,7 @@ existing hubs alone.
 On the first computer, setup makes it the hub and
 starts the shared registry. If either needs your approval and cannot finish,
 setup reports what to run later. Local features still work; shared rooms,
-agent locations, and memory sharing wait for the hub and registry.
+Fonso locations (the locations of your long-lived AI partners), and memory sharing wait for the hub and registry.
 
 On an additional computer, setup leaves the hub alone. On the new computer, run
 `ck callosum enroll` and approve the enrollment on an existing device. On each
@@ -162,7 +162,7 @@ vault deposits on every OS.
 
 `ck setup --with plexus` also selects its hard dependencies, Claustrum and
 Entorhinal. It installs `ck-plexus-admin` in the managed `bin` directory; run it
-by path, not as a `ck` subcommand. Setup offers to enable signed GitHub agent
+by path, not as a `ck` subcommand. Setup offers to enable signed GitHub Fonso
 policies through operator confirmation once Plexus reports that it may act as
 the connector host. Declining does not stop setup; setup prints the
 command to enable policies later. `ck upgrade` refreshes the programs and

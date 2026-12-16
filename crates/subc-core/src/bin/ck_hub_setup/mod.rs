@@ -133,7 +133,7 @@ impl NotDone {
     fn summary(&self, app: bool) -> String {
         let unfinished = match self.step {
             Step::Hub => "the message hub isn't ready yet",
-            Step::Registry => "the shared agents and projects registry isn't on yet",
+            Step::Registry => "the shared Fonsos and projects registry isn't on yet",
         };
         let remedy = if app { self.remedy.1 } else { self.remedy.0 };
         format!("installed; {unfinished}: {}. {remedy}", self.reason)
@@ -153,7 +153,7 @@ impl std::fmt::Display for NotDone {
 fn unavailable(step: Step) -> NotDone {
     let (module, remedy) = match step {
         Step::Hub => ("Connected Devices", HUB_REMEDY),
-        Step::Registry => ("Agents and Projects", REGISTRY_REMEDY),
+        Step::Registry => ("Fonsos and Projects", REGISTRY_REMEDY),
     };
     NotDone {
         step,
@@ -300,13 +300,13 @@ fn registry_failure(error: CallFailure) -> NotDone {
         }
         "operator_declined" => "shared registry approval was declined".into(),
         "operator_presence_unavailable" => "shared registry approval was unavailable".into(),
-        "hub_not_ready" => "Agents and Projects could not get access to the message hub yet".into(),
-        "hub_unavailable" => "Agents and Projects could not reach the message hub".into(),
+        "hub_not_ready" => "Fonsos and Projects could not get access to the message hub yet".into(),
+        "hub_unavailable" => "Fonsos and Projects could not reach the message hub".into(),
         "identity_log_contended" => "another change to the shared registry was in progress".into(),
         "epoch_key_unavailable" => {
             "this computer is missing a key needed for the shared registry".into()
         }
-        _ => "Agents and Projects could not turn it on; see the setup log".into(),
+        _ => "Fonsos and Projects could not turn it on; see the setup log".into(),
     };
     NotDone {
         step: Step::Registry,
@@ -371,7 +371,7 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
     wait_for_hub(calls).await?;
     presentation::working(
         Component::Core,
-        "turning on the shared agents and projects registry",
+        "turning on the shared Fonsos and projects registry",
     );
     let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({}))
         .await
@@ -379,7 +379,7 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
     if reply.get("result").unwrap_or(&reply)["state"] != "enabled" {
         return Err(NotDone {
             step: Step::Registry,
-            reason: "Agents and Projects did not report the shared registry as enabled".into(),
+            reason: "Fonsos and Projects did not report the shared registry as enabled".into(),
             remedy: REGISTRY_REMEDY,
         });
     }
@@ -771,8 +771,8 @@ mod tests {
             "epoch_key_unavailable",
             "the vault has no fleet epoch key",
         )));
-        assert_eq!(error.summary(false), "installed; the shared agents and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later.");
-        assert_eq!(error.summary(true), "installed; the shared agents and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Try turning on the shared registry again later.");
+        assert_eq!(error.summary(false), "installed; the shared Fonsos and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Run `ck projects log enable` later.");
+        assert_eq!(error.summary(true), "installed; the shared Fonsos and projects registry isn't on yet: this computer is missing a key needed for the shared registry. Try turning on the shared registry again later.");
     }
 
     #[test]

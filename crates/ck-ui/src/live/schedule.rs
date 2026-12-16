@@ -56,9 +56,9 @@ pub enum Source {
     Devices,
     /// entorhinal `agent.fleet_identity`.
     Identity,
-    /// Agent activity and residence from the fleet status read.
+    /// Fonso activity and residence from the fleet status read.
     Residence,
-    /// entorhinal `agent.where_many`, for where each agent lives.
+    /// entorhinal `agent.where_many`, for where each Fonso lives.
     Places,
     /// entorhinal `enumerate`, for the fleet's project and workspace counts.
     Counts,
@@ -900,7 +900,7 @@ mod tests {
         }
     }
 
-    /// Whether drawing the Agents screen of `snap` at `now` dims any cell.
+    /// Whether drawing the Fonsos screen of `snap` at `now` dims any cell.
     fn agents_dimmed(snap: &crate::model::Snapshot, now: Timestamp) -> bool {
         use ratatui::buffer::Buffer;
         use ratatui::layout::Rect;

@@ -95,7 +95,7 @@ test('fixture builds serve searchable, light-only docs and remove stale module c
 
   await t.test('follows search results for stack, verified module and command body text', async () => {
     for (const [phrase, route, title] of [
-      ['gives your AI agents shared tools', '/getting-started', 'What CortexKit is'],
+      ['shared tools, memory, and credentials', '/getting-started', 'What CortexKit is'],
       [modulePhrase, moduleRoute, 'Message Bus'],
       [commandPhrase, '/using-ck/reference/alpha', 'ck alpha'],
     ]) {

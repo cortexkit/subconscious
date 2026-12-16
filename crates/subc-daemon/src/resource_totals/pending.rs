@@ -207,7 +207,7 @@ impl Module {
                 tracing::warn!(
                     module_id,
                     pid = root.pid,
-                    "pending agent command validation expired"
+                    "pending Fonso command validation expired"
                 );
                 continue;
             }
@@ -245,7 +245,7 @@ impl Module {
                     tracing::debug!(
                         module_id,
                         pid = root.pid,
-                        "pending agent command exited before validation"
+                        "pending Fonso command exited before validation"
                     );
                     continue;
                 }
@@ -262,7 +262,7 @@ impl Module {
                     module_id,
                     pid = root.pid,
                     start_time_ms = root.start_time_ms,
-                    "agent command root was not admitted"
+                    "Fonso command root was not admitted"
                 );
             }
         }

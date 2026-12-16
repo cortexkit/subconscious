@@ -24,9 +24,9 @@ its own repository: `aft`, `magic-context`, `insula`, `claustrum`, `synapse`,
 `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`, `broca`,
 `cerebellum`, `plexus` (GitHub and web search connectors), `basal`
 (scheduled and event-driven automations), `callosum` (links to other computers
-and phones), `thalamus-harness` (the agent runner), `prefrontal` (agents, their
+and phones), `thalamus-harness` (the agent runner), `prefrontal` (Fonsos, their
 boards and their work), `occipital` (the app server and tool display),
-`colliculus` (voice and media), and `engram` (backups and agent moves). Other
+`colliculus` (voice and media), and `engram` (backups and Fonso moves). Other
 modules may run too; `{{ck}} module list` shows them all.
 
 ## Diagnose before making changes

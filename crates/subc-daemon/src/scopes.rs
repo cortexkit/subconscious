@@ -531,9 +531,9 @@ pub(crate) fn check_target_required_stamp(
     Ok(())
 }
 
-/// A worker run: a run scope attributed to an agent through
+/// A worker run: a run scope attributed to a Fonso through
 /// `on_behalf_of_agent` but without its `agent_id`, so it carries none of that
-/// agent's authority. Record validation guarantees a `run_id` without `agent_id`
+/// Fonso's authority. Record validation guarantees a `run_id` without `agent_id`
 /// carries `on_behalf_of_agent`, so the test needs only the first two fields.
 pub(crate) fn is_worker_run(stamp: &ScopeStamp) -> bool {
     stamp.attributes.run_id.is_some() && stamp.attributes.agent_id.is_none()
@@ -541,9 +541,9 @@ pub(crate) fn is_worker_run(stamp: &ScopeStamp) -> bool {
 
 /// A run requires `call-modes/v1` or, during migration, `agent-run-scopes/v1`.
 /// Delegating runs require `call-modes/v1`: legacy providers assumed a run never
-/// carries its agent's authority, so decoding the stamp alone is not sufficient.
+/// carries its Fonso's authority, so decoding the stamp alone is not sufficient.
 /// A worker run requires `worker-runs/v1` and nothing else admits it: both older
-/// capabilities were written assuming a run carries its agent's identity, so a
+/// capabilities were written assuming a run carries its Fonso's identity, so a
 /// provider declaring only those could read a run without `agent_id` wrongly.
 pub(crate) fn check_target_agent_run_support(
     stamp: &ScopeStamp,
@@ -576,7 +576,7 @@ pub(crate) fn check_target_agent_run_support(
     Err(ScopeAdmissionRefusal {
         code: error_codes::TARGET_AGENT_RUN_UNSUPPORTED,
         message: if stamp.attributes.delegates {
-            format!("target module '{target_module}' does not provide capability '{CALL_MODES_CAPABILITY}', required for a run scope delegating agent authority")
+            format!("target module '{target_module}' does not provide capability '{CALL_MODES_CAPABILITY}', required for a run scope delegating Fonso authority")
         } else {
             format!("target module '{target_module}' does not provide capability '{CALL_MODES_CAPABILITY}' or '{AGENT_RUN_SCOPES_CAPABILITY}', required for a scope carrying run_id")
         },

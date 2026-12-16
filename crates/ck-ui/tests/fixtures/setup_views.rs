@@ -120,7 +120,7 @@ pub fn view(name: &str) -> SetupView {
         }
         "setup-prompt-120x36" => {
             view.rows = rows([running, done, done, done, done, (Working, "configuring")]);
-            view.prompt = Some("CortexKit will now ask you to approve GitHub agent policies so Service Connections can let your coding agents use them.".into());
+            view.prompt = Some("CortexKit will now ask you to approve GitHub Fonso policies so Service Connections can let your coding agents use them.".into());
         }
         "setup-limited-120x36" => {
             view.rows = rows([
@@ -183,7 +183,7 @@ pub fn view(name: &str) -> SetupView {
                 view.question = Some(Question::new(
                     "Search by meaning",
                     &[
-                        "Your agents can find code, memories, notes and skills by what they mean, not only by exact words. It's used by code search, memory and history search, and skill search.",
+                        "Your Fonsos can find code, memories, notes and skills by what they mean, not only by exact words. It's used by code search, memory and history search, and skill search.",
                         "Any language: Qwen3 Embedding 0.6B + Qwen3 Reranker 0.6B, from huggingface.co, published by Qwen (Alibaba Cloud).",
                         "English only, smaller: GTE ModernBERT Base + GTE Reranker ModernBERT Base, from huggingface.co, published by Alibaba's NLP group.",
                         "These models run on this computer. Your text never leaves it.",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.68.4
+
+- User-facing text says Fonso for the partner (Alfonso stays the app name).
+
 ## 0.68.3
 
 - Use the shared settings parser when reading layers for approval and display. The rules for reading settings are unchanged.

@@ -99,7 +99,7 @@ accepted for the reason above: the text line is the human lane.
 
 ### Bound fields
 
-Two field-binding scopes are required below: session identity for tool/compaction modules such as AFT and Magic Context, and agent identity for Prefrontal.
+Two field-binding scopes are required below: session identity for tool/compaction modules such as AFT and Magic Context, and Fonso (your long-lived AI partner) identity for Prefrontal.
 
 - **Process-level** — bound once at `init` and present on every line the
   process writes. For a plugin, `harness=<pi|opencode|omp|claude-code|…>` is

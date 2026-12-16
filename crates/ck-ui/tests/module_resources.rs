@@ -232,7 +232,7 @@ fn resource_rows_scroll_above_pinned_total_and_auxiliary_rows_cannot_control_mod
     assert_eq!(app.mod_sel, row_count(&snap) - 1);
     let screen = render(&app, &snap, 80, 24);
     assert!(row(&screen, 20).contains("All of CortexKit"));
-    assert!(text(&screen).contains("agents' commands"));
+    assert!(text(&screen).contains("Fonsos' commands"));
     assert!(text(&screen).contains("subc daemon"));
     assert_eq!(row_at(80, 24, &snap, app.mod_sel, 20), None);
     assert_eq!(row_at(80, 24, &snap, app.mod_sel, 18), Some(app.mod_sel));

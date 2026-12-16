@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.9
+
+- User-facing text says Fonso for the partner (Alfonso stays the app name).
+
 ## 0.52.8
 
 - Expose the daemon's settings layer parser in `config`. The module example now reads settings with the same rules during review and when falling back to a local file on an older daemon.

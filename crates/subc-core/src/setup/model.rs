@@ -1250,7 +1250,7 @@ mod tests {
             ("claustrum", "Credential Vault"),
             ("colliculus", "Voice and Media"),
             ("engram", "Backup and Restore"),
-            ("entorhinal", "Agents and Projects"),
+            ("entorhinal", "Fonsos and Projects"),
             ("fusiform", "Model Catalog"),
             ("inspect", "Process Inspector"),
             ("insula", "Usage Limits"),

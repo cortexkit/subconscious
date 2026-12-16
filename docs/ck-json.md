@@ -262,8 +262,8 @@ JoinReport = {state:"review"|"applying"|"done", hub_id:string, report_digest:str
 field. The report is the most recent one read, or `null` if none was available.
 The state describes where the command stopped, not the state of the report.
 Before the link has been confirmed, `hub_id` is null. The completed result
-lists changed IDs; an agent ID appears only if the agent was merged into the
-fleet's agent.
+lists changed IDs; a Fonso (your long-lived AI partner) ID appears only if the Fonso was merged into the
+fleet's Fonso.
 
 ### `ck.hub.join.cancel/v1`
 

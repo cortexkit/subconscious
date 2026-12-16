@@ -228,7 +228,7 @@ pub(crate) enum RouteOpenerConnection {
 pub struct ControlHandler {
     #[cfg(test)]
     activity_request_pause: Arc<Mutex<Option<Arc<ActivityRequestPause>>>>,
-    /// Holds connection cleanup at a numbered point: 0 is just after the agent
+    /// Holds connection cleanup at a numbered point: 0 is just after the Fonso
     /// declaration queue closes, 1 just after the registration channel is
     /// forgotten.
     #[cfg(test)]
@@ -241,7 +241,7 @@ pub struct ControlHandler {
     /// channel and before the blocking HELLO handler starts.
     #[cfg(test)]
     hello_ingress_pause: Arc<Mutex<Option<AsyncTestPause>>>,
-    /// Holds an agent command declaration at a numbered point in its handler.
+    /// Holds a Fonso command declaration at a numbered point in its handler.
     #[cfg(test)]
     agent_commands_pause: Arc<Mutex<Option<(u8, TestPause)>>>,
     claims: Arc<claims::Claims>,

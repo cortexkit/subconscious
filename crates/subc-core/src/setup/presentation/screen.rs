@@ -89,7 +89,7 @@ pub struct SearchModelChoice {
 pub fn model_download_question(choices: &[SearchModelChoice]) -> Question {
     let mut question = Question::new(
         SEARCH_BY_MEANING,
-        &["Your agents can find code, memories, notes and skills by what they mean, not only by exact words. It's used by code search, memory and history search, and skill search."],
+        &["Your Fonsos can find code, memories, notes and skills by what they mean, not only by exact words. It's used by code search, memory and history search, and skill search."],
         &[],
     );
     for (index, choice) in choices.iter().enumerate() {

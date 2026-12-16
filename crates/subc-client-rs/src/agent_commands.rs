@@ -1,10 +1,10 @@
-//! Module declarations of agent-requested command roots.
+//! Module declarations of Fonso-requested command roots.
 
 use crate::{AgentCommandFinished, AgentCommandRoot, ModuleHandle};
 use subc_protocol::{session::ModuleControlRequestFromModule, ErrorBody, Frame, FrameType};
 use tokio::sync::oneshot;
 
-/// A refused or incomplete agent-command declaration never closes the module's connection.
+/// A refused or incomplete Fonso-command declaration never closes the module's connection.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AgentCommandsError {
@@ -33,27 +33,27 @@ impl AgentCommandsError {
 impl std::fmt::Display for AgentCommandsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsupported => f.write_str("daemon does not support agent command declarations"),
+            Self::Unsupported => f.write_str("daemon does not support Fonso command declarations"),
             Self::NotSupervised => {
-                f.write_str("agent commands require this module's supervised connection")
+                f.write_str("Fonso commands require this module's supervised connection")
             }
             Self::Refused(body) => write!(
                 f,
-                "agent command declaration refused: {} ({})",
+                "Fonso command declaration refused: {} ({})",
                 body.message, body.code
             ),
             Self::ConnectionClosed => {
-                f.write_str("connection closed before agent command acknowledgement")
+                f.write_str("connection closed before Fonso command acknowledgement")
             }
-            Self::Timeout => f.write_str("agent command acknowledgement timed out"),
-            Self::Protocol(message) => write!(f, "invalid agent command reply: {message}"),
+            Self::Timeout => f.write_str("Fonso command acknowledgement timed out"),
+            Self::Protocol(message) => write!(f, "invalid Fonso command reply: {message}"),
         }
     }
 }
 impl std::error::Error for AgentCommandsError {}
 
 impl ModuleHandle {
-    /// Attribute commands to agents rather than to this module. Start times must
+    /// Attribute commands to Fonsos rather than to this module. Start times must
     /// come from `subc_os::process_start_time_ms`. `known` replaces the whole live
     /// set; omitting it only applies starts and finishes. An older daemon returns
     /// [`AgentCommandsError::Unsupported`], which callers may safely ignore.

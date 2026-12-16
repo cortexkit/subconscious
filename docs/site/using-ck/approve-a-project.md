@@ -3,14 +3,16 @@ title: Approve a project folder
 description: Approving project folders and managing their settings.
 ---
 
-CortexKit treats a folder as part of a project only after you approve it. Approving is how you tell CortexKit that it may treat a folder on your computer as that project. Projects are kept by [Agents and Projects](https://docs.cortexkit.io/modules/entorhinal), and you manage them with `ck projects` and `ck workspaces`.
+CortexKit treats a folder as part of a project only after you approve it. Approving is how you tell CortexKit that it may treat a folder on your computer as that project. Projects are kept by [Fonsos and Projects](https://docs.cortexkit.io/modules/entorhinal), and you manage them with `ck projects` and `ck workspaces`.
+
+Fonsos are your long-lived AI partners.
 
 ## Projects and workspaces
 
 - A **project** has a name and one or more root folders. Each root is a checkout of the project on one of your computers.
 - A **workspace** groups projects. It can have a root folder of its own.
 
-When an agent connects through [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp), CortexKit asks Agents and Projects which project the agent's folder belongs to. To see the answer for any folder, run:
+When an agent connects through [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp), CortexKit asks Fonsos and Projects which project the agent's folder belongs to. To see the answer for any folder, run:
 
 ```sh
 ck projects resolve <dir>
@@ -71,7 +73,7 @@ ck workspaces unapprove <workspace>
 
 `ck workspaces root` sets a workspace's root folder and approves it, with one confirmation. `ck workspaces approve` approves the root it already has. `ck workspaces unapprove` withdraws the approval but keeps the root.
 
-Run `ck projects --help` or `ck workspaces --help` to see every command. See the [Agents and Projects](https://docs.cortexkit.io/modules/entorhinal) page for the rest.
+Run `ck projects --help` or `ck workspaces --help` to see every command. See the [Fonsos and Projects](https://docs.cortexkit.io/modules/entorhinal) page for the rest.
 
 ## Project settings
 

@@ -3,7 +3,7 @@
 //! Three layouts. Below 120×36 the answer and the essentials; from 120
 //! columns the full set of panels; from 150 columns the same panels with
 //! more facts in them (CPU beside every module, account totals, this computer's
-//! memory, disk and load). Activity and agent lists run to the footer at any
+//! memory, disk and load). Activity and Fonso lists run to the footer at any
 //! height. A list with more entries than rows ends in a "+N more" note, so
 //! nothing is dropped without saying so.
 
@@ -712,13 +712,13 @@ fn activity_list(
     }
 }
 
-/// Agents from `top` down to `last`. With `project`, a dim project column
+/// Fonsos from `top` down to `last`. With `project`, a dim project column
 /// follows each name.
 fn agent_list(c: &mut Canvas, v: &View, (cx, top, cw, last): (i32, i32, i32, i32), project: bool) {
     let rows = (last - top + 1).max(0) as usize;
     let list = &v.snap.agents.data.list;
     if rows > 0 && v.snap.agents.loaded && list.is_empty() {
-        c.put(cx, top, "No agents yet", St::D);
+        c.put(cx, top, "No Fonsos yet", St::D);
         return;
     }
     // Like every list here: when the agents outnumber the rows, the last row
@@ -762,12 +762,12 @@ fn agents_heading(c: &mut Canvas, v: &View, (x, y, w): (i32, i32, i32)) -> bool 
     };
     let mut meta = v.meta(panel, &normal);
     if panel.error.is_some() {
-        meta.text = "Agents unavailable".into();
+        meta.text = "Fonsos unavailable".into();
     } else if state.error.is_some() {
         meta = v.meta(state, "");
-        meta.text = "Agent states unavailable".into();
+        meta.text = "Fonso states unavailable".into();
     }
-    heading_st(c, x, y, w, "Agents", &meta.text, meta.st);
+    heading_st(c, x, y, w, "Fonsos", &meta.text, meta.st);
     meta.dim
 }
 
@@ -793,7 +793,7 @@ fn draw_regular(c: &mut Canvas, v: &View) {
                 "   ·   {} of {} healthy   ·   {} working",
                 ok_count(v),
                 count(total, "module", "modules"),
-                count(snap.agents.data.working as usize, "agent", "agents")
+                count(snap.agents.data.working as usize, "Fonso", "Fonsos")
             ),
             St::D,
         );
@@ -1053,7 +1053,7 @@ fn draw_large(c: &mut Canvas, v: &View) {
                 "   ·   {} of {} healthy   ·   {} working   ·   {}",
                 ok_count(v),
                 count(total, "module", "modules"),
-                count(snap.agents.data.working as usize, "agent", "agents"),
+                count(snap.agents.data.working as usize, "Fonso", "Fonsos"),
                 count(
                     snap.devices.data.online as usize,
                     "device online",

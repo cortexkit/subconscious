@@ -4,6 +4,8 @@ The contracts defined in the sections below take precedence over the summary in 
 
 ## Intent
 
+A Fonso is your long-lived AI partner.
+
 `ck-bus` is the supervised module at `crates/ck-bus/`, binary `ck-bus`, module ID `ckbus`. It issues and revokes credentials, registers participants in the census, bootstraps streams and consumers, reports liveness through its sentinel, and consumes dead-letter and process-spawn streams. Federation separates local and cross-machine accounts, configures the leaf link to a hub, and encrypts each delivery to its recipient while signing its sender context.
 
 The local message plane works without a hub and remains isolated from federation accounts. Cross-machine delivery connects a local NATS leaf server to the hub, retains pending items in a durable outbox, and encrypts/signs deliveries using recipient public keys from Callosum's verified peer records; see “Federation role” below.
@@ -626,7 +628,7 @@ Ownership of acts.
   1. Fence against the spawn snapshot's generation.
   2. Advance and fsync `epoch_high_water`.
   3. Generate the nkey in memory and sign the JWT.
-  4. (Retired by R15: agent durables are created by prefrontal through
+  4. (Retired by R15: Fonso durables are created by prefrontal through
      `ckbus.agent_durable_bind`, not at issuance.)
   5. Write the census key.
   6. Answer `ckbus.credential`.
@@ -745,7 +747,7 @@ Ownership of acts.
   appear in the detail text as `orphaned_module_durables: <count>`, while zero
   leaves the normal health text unchanged. Bootstrap never deletes
   orphans. The plane's low-level `delete_durable` can delete by stream and name,
-  but there is no module-orphan deletion command; agent membership operations do
+  but there is no module-orphan deletion command; Fonso membership operations do
   not manage module cursors. Only the bus bootstrap user can list those consumers.
 
   Bootstrap also provisions the shared `MODULE_BUCKETS` rows. The bucket name comes from
@@ -1543,40 +1545,40 @@ The index summarizes normative requirements; where an index line and a section d
   ck-bus updates the account JWT's revocation list using its exact signing grant.
   The operator root stays out of daily use; changing the operator signer requires
   setup to replace the install JWTs under a fresh root.
-- R15: agent bus access is account-scoped. A participant's
-  credential names no agents, and its grant may pull from any agent's durable in its box
-  account. The operator accepts that any bus module on the machine can read any agent's
+- R15: Fonso bus access is account-scoped. A participant's
+  credential names no Fonsos, and its grant may pull from any Fonso's durable in its box
+  account. The operator accepts that any bus module on the machine can read any Fonso's
   queue, as within the machine's existing trust boundary: every participant is a
   daemon-attested module running as the same user. The rejected alternative listed each
-  process's agents in its credential and reissued it, with a reconnect, on every
+  process's Fonsos in its credential and reissued it, with a reconnect, on every
   residence change.
-  Agent streams and the whole-token grant. An agent has one durable,
-  `consumer_name(agent_id)` (`c_{agent_id}`), on each of the three agent streams:
+  Fonso streams and the whole-token grant. A Fonso has one durable,
+  `consumer_name(agent_id)` (`c_{agent_id}`), on each of the three Fonso streams:
   `CK_{ACCT}_WAKE` (filter `wake_fire(agent)`), `CK_{ACCT}_PEER` (`peer_filter(agent)`)
   and `CK_{ACCT}_EFFECT` (`effect_filter(agent)`). ROOM, EFFECT_DEAD and EVENT are not
-  agent streams. NATS wildcards are whole-token only, so the grant cannot say `c_*`: it is a
-  whole-token `*` in the consumer position on each agent stream
+  Fonso streams. NATS wildcards are whole-token only, so the grant cannot say `c_*`: it is a
+  whole-token `*` in the consumer position on each Fonso stream
   (`$JS.API.CONSUMER.MSG.NEXT.<S>.*`, `$JS.API.CONSUMER.INFO.<S>.*`, `$JS.ACK.<S>.*.>`,
   plus `$JS.API.STREAM.INFO.<S>`). WAKE and PEER also carry the named federation
   readers for the two authority IDs. JWT denies on the exact pull, info and ack
   subjects keep each reader private to its owner. `ckbus.agent_durable_list` omits
-  only these known service readers; an unexpected non-agent durable is still reported.
-  Three grants, chosen by the attested principal at issuance, none naming an agent. The
+  only these known service readers; an unexpected non-Fonso durable is still reported.
+  Three grants, chosen by the attested principal at issuance, none naming a Fonso. The
   module id each is generated for is the daemon-stamped route principal, never a
   request field:
   - participant (every module except the delivery authority IDs and basal): its own `_INBOX`,
-    pull, ack and info on any agent durable as above, the `effect_dead` publish, census
+    pull, ack and info on any Fonso durable as above, the `effect_dead` publish, census
     read, and publish on its own module events, `ck.{acct}.event.{module_id}.>`, and on
     no other module's. No workload publish at all.
   - delivery authority (`reserved:prefrontal`): the participant set plus
     publish on `ck.{acct}.wake.*.fire`, `ck.{acct}.peer.*.*.deliver`,
-    `ck.{acct}.effect.*.*.intent` for every agent, and the ROOM binding
+    `ck.{acct}.effect.*.*.intent` for every Fonso, and the ROOM binding
     `ck.{acct}.room.*.post` for every room, and pull, ack and info on the ROOM
     durable matching the caller's own ID (no consumer create or delete on ROOM).
   - flow engine (only `reserved:basal`, `FLOW_ENGINE_MODULE`): its own `_INBOX`, census
     read, the `effect_dead` publish, pull, ack and info on its own durable `m_basal` on
     EVENT, and for dry-run replay unnamed consumer create, consumer info and flow control
-    (`$JS.FC.<EVENT>.>`) on EVENT. No workload publish, no event publish and no agent
+    (`$JS.FC.<EVENT>.>`) on EVENT. No workload publish, no event publish and no Fonso
     durable.
   The naming crate owns the three constructors (`participant_permissions(account,
   credential_public, module_id, bound_rooms)`, `delivery_authority_permissions(..)` with
@@ -1584,9 +1586,9 @@ The index summarizes normative requirements; where an index line and a section d
   credential_public, module_id)` with a `flow-engine` principal) and the bus-grant
   additions below (commons `f884fabe`, then `e4fb106f` for the event stream, the
   flow-engine grant and the ROOM durable). Nothing in the participant grant depends on
-  agents, so a participant is never reissued when agents come or go: a credential
+  Fonsos, so a participant is never reissued when Fonsos come or go: a credential
   issued before a bind pulls from the durable bound afterwards.
-  Prefrontal owns residence. It creates, removes and reads each agent's durables through
+  Prefrontal owns residence. It creates, removes and reads each Fonso's durables through
   ops on ck-bus's management interface (`ManagementSurface`), accepted only from `reserved:prefrontal`
   (anything else, `Direct` included, is refused with `ckbus_caller_not_permitted`), with
   every name taken from the naming crate:
@@ -1598,21 +1600,21 @@ The index summarizes normative requirements; where an index line and a section d
     (`ckbus_agent_durable_conflict`, naming the stream and each differing field), never
     replaced. A refusal on one stream leaves the others as they are; a retry converges.
   - `ckbus.agent_durable_delete {agent_id}` deletes the three durables, then purges the
-    agent's filter subject from each stream, so its undelivered messages are gone and a
+    Fonso's filter subject from each stream, so its undelivered messages are gone and a
     later bind does not deliver them again. It replies `{agent_id, deleted: [stream..],
     purged: {stream: count}}`. Deleting an absent durable succeeds. The purge needs
     `$JS.API.STREAM.PURGE.<S>` in the bus grant; the filter travels in the request body,
-    which permissions cannot see, so ck-bus's code restricts each purge to one agent's
+    which permissions cannot see, so ck-bus's code restricts each purge to one Fonso's
     filter.
-  - `ckbus.agent_durables_list` replies one row per consumer on an agent stream,
+  - `ckbus.agent_durables_list` replies one row per consumer on a Fonso stream,
     `[{agent_id, stream, durable, pending, filter_subject}]`, where `pending` is the
-    durable's undelivered count (`num_pending`). A consumer that is not an agent durable
+    durable's undelivered count (`num_pending`). A consumer that is not a Fonso durable
     is listed with `agent_id: null`. It needs `$JS.API.CONSUMER.NAMES.<S>` in the bus
     grant. Prefrontal reconciles against it at boot and on a slow cadence: it binds
     durables its registry says should exist, and deletes a durable only once that
-    agent's registry row is terminal, never on absence alone.
+    Fonso's registry row is terminal, never on absence alone.
   - `ckbus.agent_effects_pending {agent_id}` replies `{agent_id, stream, durable, bound,
-    undelivered, in_flight, pending}` for the agent's EFFECT durable: `pending` is
+    undelivered, in_flight, pending}` for the Fonso's EFFECT durable: `pending` is
     `undelivered + in_flight`, each also reported on its own. In-flight
     (delivered-and-unacked) intents count because a merge deletes `from` and purges its
     subjects, so an intent mid-claim whose claimant then naks would be lost. Losing an
@@ -1624,18 +1626,18 @@ The index summarizes normative requirements; where an index line and a section d
     `dad55b95`) writes the dead-letter record on the next-to-last delivery and terms on
     the last, so an intent stays stuck only if its claimant dies on both of those
     deliveries, and in the usual case its record was already written on the first. ck-bus
-    holds no ack grant on agent durables and cannot release it. Prefrontal escalates to
+    holds no ack grant on Fonso durables and cannot release it. Prefrontal escalates to
     the operator when `pending == in_flight` (non-zero) persists past
     `max_deliver x ack_wait` (5 x 30 s on a bound durable).
   Merge is prefrontal's, not a ck-bus op, and no stream-to-stream copy runs (this replaces an
   earlier copy order). A merge is decided core-side,
-  in prefrontal's store, where the message bodies live: it terminalizes the source agent,
+  in prefrontal's store, where the message bodies live: it terminalizes the source Fonso,
   supersedes its fires and bounces its queued deliveries, so copying their announcements
   to the survivor would deliver nothing. Prefrontal then calls
   `ckbus.agent_durable_delete {from}`, which deletes the source's durables and purges its
   subjects. ck-bus holds no workload publish either way (line 609 stands; ck-bus holds
   signing power and must not also inject messages), and nothing in ck-bus assumes a
-  copy runs: its behaviour is unchanged. Merge and dispose both terminalize the agent,
+  copy runs: its behaviour is unchanged. Merge and dispose both terminalize the Fonso,
   then delete its durables only once `ckbus.agent_effects_pending` reports `pending ==
   0`, for the reason given above. A non-zero answer, or a failed call, means no delete:
   prefrontal leaves the durables in place and retries on its slow reconcile cadence.
